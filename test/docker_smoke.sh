@@ -39,6 +39,7 @@ for attempt in {1..60}; do
     docker inspect --format 'exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' "$cid"
     # Allowlist exception types and source positions only, never raw logs.
     docker logs "$cid" 2>&1 | grep -Eo '(/app/|^)(bin/start|lib/[a-z_]+[.]rb):[0-9]+|Errno::[A-Z]+|[A-Za-z]+Error|Mount /tmp as tmpfs|Nginx exited|Data directory busy|One-time setup token|Segmentation fault|[a-z_]+[.]rb:[0-9]+' | head -30 || true
+    docker logs "$cid" 2>&1 | grep -Eo 'nginx: \[(emerg|alert|warn|crit|error)\][^[:cntrl:]]{0,180}' | sed -E 's/[A-Za-z0-9_-]{26,}/[redacted]/g' | head -3 || true
     echo "$platform stopped before the management page was ready" >&2
     exit 1
   fi

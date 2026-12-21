@@ -21,7 +21,7 @@
     const bits = await subtle.deriveBits({ name: 'X25519', public: peer }, pair.privateKey, 256);
     const shared = await subtle.importKey('raw', bits, 'HKDF', false, ['deriveKey']);
     const key = await subtle.deriveKey({
-      name: 'HKDF', hash: 'SHA-256', salt: encode(id), info: encode('nrg/form/v1')
+      name: 'HKDF', hash: 'SHA-256', salt: encode(id), info: encode('secure form submission')
     }, shared, { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const data = await subtle.encrypt({ name: 'AES-GCM', iv, additionalData: encode(id) },

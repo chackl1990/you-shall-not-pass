@@ -29,8 +29,14 @@ class ConsoleTest < GateTest
       response = request('GET','/_gate/login',scope:scope)
       assert_equal 200, response.status
       refute_match(/tabler|nginx|puma|ruby|private label|192\.0\.2\.1|Accounting|Europe\/Vienna/i,response.body)
-      %w[tabler.min.js tabler.min.css certificates.js gate.js].each do |asset|
+      %w[tabler.min.js tabler.min.css certificates.js gate.js access.js gate.css stream.js].each do |asset|
         refute_equal 200, request('GET',"/_gate/#{asset}",scope:scope).status
+      end
+      App::PUBLIC_ASSETS.each do |asset|
+        file = request('GET',"/_gate/#{asset}",scope:scope)
+        assert_equal 200, file.status
+        assert_equal 'no-store', file['cache-control']
+        refute_match(%r{tabler|nginx|puma|ruby|\bnrg\b|/v\d+|\d+\.\d+\.\d+|stream|private label|Accounting}i, file.body)
       end
     end
     refute_equal Certificates.paths(nil).first, Certificates.fallback_paths.first
@@ -53,6 +59,9 @@ class ConsoleTest < GateTest
 
   def test_grants_require_active_session_and_matching_ip
     token = Identity.issue(@scope,@service,@member)
+    assert_equal 200, request('GET','/_gate/stream.js',token:token,scope:@scope).status
+    pending = Identity.issue(@scope,@service,@member,step:'verify')
+    refute_equal 200, request('GET','/_gate/stream.js',token:pending,scope:@scope).status
     first,second = 2.times.map { SecureRandom.hex(32) }
     post = lambda do |id, action|
       request('POST','/_gate/stream',token:token,scope:@scope,params:{'token'=>id,'action'=>action})
@@ -80,5 +89,39 @@ class ConsoleTest < GateTest
     assert_equal 401, call.call(IP, '').status
     assert_equal 200, call.call(IP,header).status
     assert_equal 401, call.call('192.0.2.15',header).status
+  end
+
+  def test_network_exception_requires_a_live_tab_on_a_protected_stream
+    list = Store.save('lists', 'type'=>'ip','name'=>'Private','entries'=>[IP, '192.0.2.2'])
+    id = @service['id']
+    %w[totp gui].each do |method|
+      field = method == 'totp' ? 'otp_bypass_ids' : 'bypass_ids'
+      stream = Store.save('streams', @service.merge('login'=>method,field=>[list['id']]))
+      refute Gate.stream_allowed?(id,IP)
+      page = request('GET','/_gate/stream',scope:@scope)
+      assert_equal 200, page.status
+      assert_includes page.body, 'sharing your public IP'
+      refute_match(/Private label|192\.0\.2\.1|nginx|puma|ruby|tabler/i, page.body)
+      confirm = {'action'=>'confirm'}
+      assert_equal 403, request('POST','/_gate/stream',scope:@scope,params:confirm,csrf:false).status
+      response = request('POST','/_gate/stream',scope:@scope,params:confirm)
+      assert_equal 303, response.status
+      cookie = response['set-cookie'].split(';').first.split('=').last
+      refute Gate.stream_allowed?(id,IP)
+      action = {'action'=>'start','token'=>SecureRandom.hex(32)}
+      assert_equal 200, request('POST','/_gate/stream',scope:@scope,token:cookie,params:action).status
+      assert Gate.stream_allowed?(id,IP)
+      refute_equal 200, request('POST','/_gate/stream',scope:@scope,token:cookie,ip:'192.0.2.2',params:action).status
+      refute Gate.stream_allowed?(id,'192.0.2.2')
+      assert_equal 200, request('POST','/_gate/stream',scope:@scope,token:cookie,params:action.merge('action'=>'stop')).status
+      refute Gate.stream_allowed?(id,IP)
+      action['token'] = SecureRandom.hex(32)
+      assert_equal 200, request('POST','/_gate/stream',scope:@scope,token:cookie,params:action).status
+      Store.save('streams',stream.merge(field=>[]))
+      refute Gate.stream_allowed?(id,IP)
+      Gate.clear_leases(id)
+    end
+    Store.save('streams',@service.merge('login'=>'none'))
+    assert Gate.stream_allowed?(id,IP)
   end
 end

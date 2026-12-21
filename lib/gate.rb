@@ -22,19 +22,25 @@ module Gate
     Identity.identities.where(scope: "streams:#{id}").delete
   end
 
+  # A network exception can satisfy the credential policy. It must not turn
+  # an authenticated stream into an always-open port. Only the derived copy
+  # used for this request can carry an IP-only session.
+  def stream_context(stream, ip, decision)
+    stream.merge('skip_otp'=>Access.skip_otp?(stream, ip),
+                 'network_grant_ip'=>(ip if decision == :allow && Proxy.login?(stream)))
+  end
+
   def stream_allowed?(id, ip)
     stream = Store.get('streams', id)
     return false unless stream && stream['enabled']
-    case Access.check(stream, ip, scope: "streams:#{id}")
-    when :allow then true
-    when :login
-      now = Time.now.to_i
-      stream['skip_otp'] = Access.skip_otp?(stream,ip)
-      Store.db[:leases].where(stream: id, ip: ip).where { expires > now }.any? do |grant|
-        ticket = Identity.validate_session("streams:#{id}", stream, grant[:session])
-        ticket && ticket[:step] == 'active'
-      end
-    else false
+    decision = Access.check(stream, ip, scope: "streams:#{id}")
+    return false unless %i[allow login].include?(decision)
+    return decision == :allow unless Proxy.login?(stream)
+    now = Time.now.to_i
+    stream = stream_context(stream, ip, decision)
+    Store.db[:leases].where(stream: id, ip: ip).where { expires > now }.any? do |grant|
+      ticket = Identity.validate_session("streams:#{id}", stream, grant[:session])
+      ticket && ticket[:step] == 'active'
     end
   rescue StandardError => e
     warn "Stream authorization failed (#{e.class})"

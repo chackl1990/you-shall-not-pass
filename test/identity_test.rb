@@ -189,7 +189,7 @@ class IdentityTest < GateTest
     pair = OpenSSL::PKey.generate_key('X25519')
     server = OpenSSL::PKey.read(Base64.strict_decode64(info[:public_key]))
     cipher = OpenSSL::Cipher.new('aes-256-gcm').encrypt
-    cipher.key = OpenSSL::KDF.hkdf(pair.derive(server), salt: info[:id], info: 'nrg/form/v1', length: 32, hash: 'SHA256')
+    cipher.key = OpenSSL::KDF.hkdf(pair.derive(server), salt: info[:id], info: 'secure form submission', length: 32, hash: 'SHA256')
     iv = cipher.random_iv
     cipher.auth_data = info[:id]
     bytes = cipher.update(JSON.generate(password: PASSWORD)) + cipher.final + cipher.auth_tag

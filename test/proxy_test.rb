@@ -77,6 +77,8 @@ class ProxyTest < GateTest
       version = File.read("#{Proxy.directory}/nginx.conf")[/return 200 "([a-f0-9]{24})"/, 1]
       sleep(0.01) until Proxy.serving?(version)
       Proxy.apply
+      plain = Net::HTTP.new('127.0.0.1', Proxy.http_port, nil)
+      assert_equal '404', private_response(plain.get('/_gate/auth.js', 'Host'=>'redirect.example.test')).code
       [403, 200].each do |status|
         answer = Thread.new do
           client = server.accept

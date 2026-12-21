@@ -5,3 +5,4 @@
 <div class="alert alert-warning d-block"><strong>Keep this tab open.</strong> Closing it revokes your authorization. A lost connection expires after <%= @resource.fetch('timeout',30) %> seconds.<br><br>Access applies to your public IP. Other people and devices sharing this address can use the stream while any authorization is active.</div>
 <form action="/_gate/logout" method="post"><%= csrf_field %><button class="btn btn-danger w-100">Revoke access and sign out</button></form>
 </div></main>
+<script src="/_gate/stream.js" defer></script>

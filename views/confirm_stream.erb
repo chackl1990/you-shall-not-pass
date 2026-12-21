@@ -1,0 +1,11 @@
+<main class="container container-tight">
+  <div class="card">
+    <h1>Authorize access</h1>
+    <p>Keep this tab open. Closing it ends this authorization.</p>
+    <p class="alert">Every device sharing your public IP can use this connection while access is active.</p>
+    <form method="post" action="/_gate/stream">
+      <%= csrf_field %>
+      <button class="btn btn-primary" name="action" value="confirm">Continue</button>
+    </form>
+  </div>
+</main>

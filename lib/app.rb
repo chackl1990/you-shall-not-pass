@@ -16,7 +16,7 @@ class App
 
   ROOT = File.expand_path('..',__dir__)
   PUBLIC_ASSETS = %w[form.css form.js auth.js].freeze
-  ASSETS = %w[tabler.min.css tabler.min.js gate.css gate.js auth.js certificates.js access.js].freeze
+  ASSETS = %w[tabler.min.css tabler.min.js gate.css gate.js certificates.js access.js].freeze
   HEADERS = {
     'cache-control'=>'no-store', 'referrer-policy'=>'same-origin',
     'x-content-type-options'=>'nosniff', 'x-frame-options'=>'DENY',
@@ -48,16 +48,18 @@ class App
           end
     @decision = Access.check(@scope == 'admin' ? nil : @resource,@ip,scope:@scope,peer:peer)
     return denied if @decision == :deny
-    if @scope != 'admin'
+    if @scope.start_with?('streams:')
+      @resource = Gate.stream_context(@resource, @ip, @decision)
+    elsif @scope != 'admin'
       @resource['skip_otp'] = Access.skip_otp?(@resource,@ip)
     end
     return [204,{},[]] if @scope == 'admin' && env['HTTP_X_GATE_CHECK'] == '1' && @path == '/_gate/check'
     return check if env['HTTP_X_GATE_CHECK'] == '1' && @path == '/_gate/check' && @scope.start_with?('hosts:')
     return denied unless @req.ssl?
     file = @path.delete_prefix('/_gate/')
-    if @path.start_with?('/_gate/') && (PUBLIC_ASSETS.include?(file) || (@scope == 'admin' && ASSETS.include?(file) && manager?(current_user)))
-      return [200,{'content-type'=>file.end_with?('.css') ? 'text/css' : 'text/javascript',
-                   'x-content-type-options'=>'nosniff'},[File.binread(File.join(ROOT,'public',file))]]
+    if @path.start_with?('/_gate/') && asset_allowed?(file)
+      type = file.end_with?('.css') ? 'text/css' : 'text/javascript'
+      return [200, HEADERS.merge('content-type'=>type), [File.binread(File.join(ROOT,'public',file))]]
     end
 
     if @scope == 'admin' && @path.start_with?('/api/')
@@ -94,6 +96,12 @@ class App
     json({error:'Request failed'},500)
   end
 
+  def asset_allowed?(file)
+    return true if PUBLIC_ASSETS.include?(file)
+    return manager?(current_user) if @scope == 'admin' && ASSETS.include?(file)
+    file == 'stream.js' && @scope.start_with?('streams:') && authorized?
+  end
+
   def dispatch
     result = auth_routes
     return result if result
@@ -117,6 +125,11 @@ class App
   end
 
   def stream_page
+    if @resource['network_grant_ip'] && !authorized?
+      return render('confirm_stream','Access') if @req.get?
+      return denied unless @params['action'] == 'confirm'
+      return issue_login(nil)
+    end
     return redirect('/_gate/login') unless authorized?
     if @req.post?
       Gate.touch(@resource,@ip,@params['token'],@params['action'],session:ticket.fetch(:verifier))

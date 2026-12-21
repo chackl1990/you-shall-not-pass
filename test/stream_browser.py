@@ -76,6 +76,30 @@ def smoke(token):
                 assert target.recv(1) == b"", "upstream was not disconnected"
                 assert client.recv(1) == b"", "client was not disconnected"
         print("PASS IP-specific OTP exemption, password required, browser grant, TCP transfer, tab close and active disconnect")
+        # Even if the only factor is waived, a protected port needs an open tab.
+        page.goto(BASE + "/streams")
+        page.get_by_text("Edit", exact=True).first.click()
+        page.get_by_role("tab", name="Login").click()
+        page.select_option("#f-login", "totp")
+        page.fill("#f-new_key", "Test key")
+        page.get_by_role("button", name="Save changes").click()
+        page.get_by_text("Back to service").wait_for()
+        viewer = context.new_page()
+        viewer.set_default_timeout(5000)
+        viewer.goto("https://localhost:18091/_gate/stream")
+        assert "Private stream" not in viewer.content()
+        viewer.get_by_role("button", name="Continue").click()
+        viewer.get_by_text("Stream access active").wait_for()
+        with socket.create_connection(incoming, timeout=4) as client:
+            target, _ = upstream.accept()
+            with target:
+                target.settimeout(4)
+                client.sendall(b"ok")
+                assert target.recv(2) == b"ok"
+                viewer.close(run_before_unload=True)
+                assert target.recv(1) == b""
+                assert client.recv(1) == b""
+        print("PASS TOTP-only network exception, explicit tab confirmation and disconnect")
         browser.close()
 
 

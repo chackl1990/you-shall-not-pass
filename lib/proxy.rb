@@ -380,7 +380,7 @@ module Proxy
         #{'http2 on;' if secure && item['http2']}
         #{"add_header Strict-Transport-Security \"max-age=31536000#{'; includeSubDomains' if item['hsts_subdomains']}\" always;" if hsts}
         #{exploits if item['block_exploits']}
-        #{portal(scope)}
+        #{login?(item) ? portal(scope) : 'location ^~ /_gate/ { return 404; }'}
     NGINX
     if stream
       config << guarded_response('return 303 /_gate/stream;')

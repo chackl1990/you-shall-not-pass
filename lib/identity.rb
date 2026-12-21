@@ -193,6 +193,7 @@ module Identity
       # factor cannot be transferred to a client subject to that factor.
       policy = [resource['skip_otp'] == true, resource.values_at('login', 'totp_keys', 'domains',
                 'auth_domain', 'user_list_ids'), member_list(user)]
+      policy << resource['network_grant_ip'] if scope.start_with?('streams:') && resource['network_grant_ip']
     end
     digest(JSON.generate([scope, policy, user_fields]))
   end
@@ -220,7 +221,8 @@ module Identity
       user = Store.get(scope == 'admin' ? 'users' : 'members', row[:uid])
       return unless permitted?(scope, resource, user)
     else
-      return unless scope != 'admin' && resource['enabled'] && resource['login'] == 'totp'
+      return if scope == 'admin' || !resource['enabled']
+      return unless resource['login'] == 'totp' || (scope.start_with?('streams:') && resource['network_grant_ip'])
     end
     return unless same?(row[:fingerprint], fingerprint(scope, resource, user))
     if !row[:boot] && row[:step] == 'active' && row[:expires] < now + REMEMBER - 3600
@@ -254,7 +256,7 @@ module Identity
     raise ArgumentError unless peer.respond_to?(:oid) && peer.oid == 'X25519'
     sk = OpenSSL::PKey.read(Base64.strict_decode64(Store.decrypt(row[:private_key])))
     aes = OpenSSL::Cipher.new('aes-256-gcm').decrypt
-    aes.key = OpenSSL::KDF.hkdf(sk.derive(peer), salt: row[:id], info: 'nrg/form/v1', length: 32, hash: 'SHA256')
+    aes.key = OpenSSL::KDF.hkdf(sk.derive(peer), salt: row[:id], info: 'secure form submission', length: 32, hash: 'SHA256')
     aes.iv = decode.call('iv')
     bytes = decode.call('data')
     raise ArgumentError unless bytes.bytesize.between?(17, 131_072)

@@ -18,7 +18,7 @@
     for (const block of form.querySelectorAll('[data-provider]')) {
       block.hidden = block.dataset.provider !== provider;
       for (const field of block.querySelectorAll('[data-credential]')) {
-        field.required = !block.hidden;
+        field.required = !block.hidden && !field.hasAttribute('data-optional');
         field.disabled = block.hidden;
       }
     }
@@ -26,7 +26,7 @@
 
   // Capture before the secure form handler snapshots the secret fields.
   form.addEventListener('submit', () => {
-    const credentials = Object.fromEntries([...apiFields].filter(i => !i.disabled)
+    const credentials = Object.fromEntries([...apiFields].filter(i => !i.disabled && (!i.hasAttribute('data-optional') || i.value.trim()))
       .map(i => [i.dataset.credential, i.value]));
     input('dns-credentials').value = JSON.stringify(credentials);
     if (input('certificate-type').value !== 'import') input('private-key').value = '';

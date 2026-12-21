@@ -9,7 +9,7 @@ services:
     ports:
       - "80:80"
       - "443:443"
-      - "${ADMIN_BIND:-127.0.0.1}:81:81"
+      - "81:81"
       # Publish each additional stream port explicitly, for example
       # - "25565:25565/tcp"
       # - "25565:25565/udp"
@@ -18,10 +18,7 @@ services:
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
     volumes:
-      - data:/data
+      - ./data:/data
     environment:
       TZ: ${TZ:-Europe/Vienna}
     stop_grace_period: 30s
-
-volumes:
-  data:

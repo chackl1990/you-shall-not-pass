@@ -8,14 +8,23 @@
     return btoa(binary);
   };
 
+  class ChallengeError extends Error {}
+
   async function seal(fields, op, csrf) {
     const response = await fetch('/_gate/challenge', {
       method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
       headers: { 'X-CSRF-Token': csrf },
       body: new URLSearchParams({ operation: op })
-    });
-    if (!response.ok) throw new Error('Challenge unavailable');
-    const { id, public_key } = await response.json();
+    }).catch(() => { throw new ChallengeError('Could not reach this site. Check your connection and reload.'); });
+    if (response.status === 421) {
+      throw new ChallengeError('This address was rejected (HTTP 421). Open the site using its configured hostname.');
+    }
+    if (response.status === 403) {
+      throw new ChallengeError('Access denied (HTTP 403). Check that cookies are enabled and reload this page.');
+    }
+    if (!response.ok) throw new ChallengeError('Secure form unavailable (HTTP ' + response.status + '). Try again later.');
+    const { id, public_key } = await response.json().catch(() => ({}));
+    if (!id || !public_key) throw new ChallengeError('Invalid secure form response. Reload this page.');
     const peer = await subtle.importKey('spki', from64(public_key), 'X25519', false, []);
     const pair = await subtle.generateKey('X25519', false, ['deriveBits']);
     const bits = await subtle.deriveBits({ name: 'X25519', public: peer }, pair.privateKey, 256);
@@ -31,7 +40,9 @@
 
   for (const form of document.querySelectorAll('form[data-sealed]')) {
     const warn = msg => {
+      form.querySelector('[data-seal-error]')?.remove();
       const area = document.createElement('div');
+      area.dataset.sealError = '1';
       area.className = 'alert alert-danger';
       area.setAttribute('role', 'alert');
       area.textContent = msg;
@@ -63,9 +74,11 @@
         form.append(box);
         for (const input of inputs) input.disabled = true;
         HTMLFormElement.prototype.submit.call(form);
-      } catch {
+      } catch (error) {
         delete form.dataset.busy;
-        warn('Cannot encrypt this request. Reload the page and use a browser supporting X25519.');
+        if (error instanceof ChallengeError) warn(error.message);
+        else if (error.name === 'NotSupportedError') warn('This browser does not support the required Web Crypto algorithms. Update it and retry.');
+        else warn('Could not encrypt this form. Reload the page and try again.');
       }
     });
   }

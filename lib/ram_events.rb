@@ -49,6 +49,7 @@ module RamEvents
   end
 
   def reset
+    @last_misdirected = nil
     @ring = Array.new(CAPACITY)
     @guard = Mutex.new
     @history = Mutex.new
@@ -79,6 +80,10 @@ module RamEvents
 
   def record(row, at)
     scope = row['scope']
+    if scope == 'admin' && row['status'] == 421 && (!@last_misdirected || at >= @last_misdirected + 60)
+      @last_misdirected = at
+      warn 'NGINX: management HTTP 421. Use the configured management hostname or check bin/recover status offline.'
+    end
     return unless Logbook::SCOPE.match?(scope.to_s)
     if row['ip'].to_s.match?(/\A[0-9a-fA-F.:]{2,45}\z/)
       method = row['method']

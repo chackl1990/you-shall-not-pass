@@ -13,7 +13,7 @@ Use an administrator account. Enter a comma- or whitespace-separated list of nam
 | Self-signed | Creates a one-year P-256 keypair and leaf certificate. Clients need to trust the replacement after rotation. |
 | Internal certificate authority | Issues a one-year P-256 certificate from a local root. Download the public root at `/certificates/ca.pem` as an administrator. Verify the fingerprint separately before trusting the root. |
 | Import | Paste PEM leaf first, followed by any intermediate certificates. Provide the matching unencrypted RSA or EC PEM key. Dates, key match, names and chain order are checked. Verify issuer trust independently. Replace imports manually before expiry. |
-| Let's Encrypt | Accept the subscriber agreement and specify an email. Leave staging enabled while testing. Create a separate production order with staging disabled once validation works. |
+| Let's Encrypt | Accept the subscriber agreement and specify an email. The form defaults to production. Select staging for tests. The API still defaults to staging unless explicitly overridden. |
 
 The internal CA has a ten-year lifetime. Trusting it permits this server to issue certificates for any DNS domain. Plan a trust rollover before the CA expires. Automatic root rotation and revocation distribution are outside the current implementation.
 
@@ -23,7 +23,7 @@ HTTP-01 requires public port 80 to reach YouShallNotPass for every listed domain
 
 | Provider | Required fields |
 | --- | --- |
-| Cloudflare | Scoped API token with DNS Edit, zone ID or `auto` with Zone Read |
+| Cloudflare | Scoped API token with DNS Edit and Zone Read for discovery. An explicit zone ID is optional. |
 | DigitalOcean | API token, zone name |
 | DNSimple | API token, account ID, zone name |
 | Hetzner Cloud | Cloud API token, zone name |

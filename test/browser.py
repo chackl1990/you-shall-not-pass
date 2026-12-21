@@ -43,6 +43,8 @@ def smoke(token):
         page.on("pageerror", lambda exc: errors.append(type(exc).__name__))
         page.goto(BASE + "/")
         page.wait_for_url(BASE + "/_gate/setup")
+        assert not page.locator('[name=management_domain]').count()
+        assert page.locator('#password').get_attribute('minlength') == '10'
         page.fill("#token", token)
         page.fill("#username", "test-admin")
         page.fill("#password", PASSWORD)

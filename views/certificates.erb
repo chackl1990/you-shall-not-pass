@@ -63,22 +63,30 @@
           <% Certificates.providers.each do |slug, provider| %>
             <div class="row g-3" data-provider="<%= h(slug) %>" hidden>
               <% provider['fields'].each do |field| %>
-                <label class="col-md-6">
-                  <span class="form-label required"><%= h(field.tr('_', ' ').capitalize) %></span>
-                  <input type="password" class="form-control" data-credential="<%= h(field) %>" <%= 'value="auto"' if slug=='cloudflare' && field=='zone_id' %> autocomplete="off" spellcheck="false" disabled>
-                </label>
+                <% if slug == 'cloudflare' && field == 'zone_id' %>
+                  <details class="col-md-6">
+                    <summary>Advanced · specify a zone ID</summary>
+                    <label class="form-label mt-2" for="cloudflare-zone">Zone ID (optional)</label>
+                    <input type="text" class="form-control" id="cloudflare-zone" data-credential="zone_id" data-optional placeholder="Detect automatically" autocomplete="off" spellcheck="false" disabled>
+                  </details>
+                <% else %>
+                  <label class="col-md-6">
+                    <span class="form-label required"><%= h(field.tr('_', ' ').capitalize) %></span>
+                    <input type="password" class="form-control" data-credential="<%= h(field) %>" autocomplete="off" spellcheck="false" disabled>
+                  </label>
+                <% end %>
               <% end %>
             </div>
           <% end %>
           <input type="hidden" name="dns_credentials" id="dns-credentials" data-secret disabled>
           <label class="form-label mt-3" for="propagation">DNS propagation wait (seconds)</label>
           <input type="number" class="form-control" name="propagation" id="propagation" value="60" min="0" max="900">
-          <div class="form-hint">Use a token scoped to DNS changes in the requested zone. For Cloudflare, use auto as Zone ID for discovery with Zone Read permission or enter a fixed ID.</div>
+          <div class="form-hint">Use a token scoped to DNS changes in the requested zone. Cloudflare detects the zone automatically with Zone Read and DNS Edit permissions.</div>
         </div>
         <div class="col-12">
           <label class="form-check">
-            <input class="form-check-input" type="checkbox" name="staging" value="1" checked>
-            <span class="form-check-label">Use staging for testing (untrusted certificates)</span>
+            <input class="form-check-input" type="checkbox" name="staging" value="1">
+            <span class="form-check-label">Use staging for testing only (untrusted certificates). Leave off for production.</span>
           </label>
           <label class="form-check">
             <input class="form-check-input" type="checkbox" name="terms" value="1" id="acme-terms">

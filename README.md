@@ -8,34 +8,32 @@ Self-hosted NGINX reverse proxy with a Ruby dashboard, automatic HTTPS, LDAP, TO
 
 ## Updating an existing installation
 
-The [repository](https://github.com/chackl1990/you-shall-not-pass) and image names changed. The Compose service `gate`, volume key `data`, database, master key, environment variables, API paths and existing authenticator secrets are unchanged. Keep your checkout directory or set `COMPOSE_PROJECT_NAME` to the **existing** project name before starting from a renamed directory. Otherwise Compose can create a new empty volume.
-
-[Back up the full installation](docs/backup.md) first. From the running installation, record its project and volume before switching directories.
+The default Compose file now mounts `./data:/data` and publishes HTTPS port 81 on all host interfaces. Restrict it at the network firewall before starting. Confirm which storage the current container uses **before** replacing the Compose file.
 
 ```sh
-docker inspect "$(docker compose ps -q gate)" --format '{{ index .Config.Labels "com.docker.compose.project" }}'
-docker inspect "$(docker compose ps -q gate)" --format '{{ range .Mounts }}{{ if eq .Destination "/data" }}{{ .Name }} {{ .Source }}{{ end }}{{ end }}'
-git remote set-url origin https://github.com/chackl1990/you-shall-not-pass.git
+docker inspect "$(docker compose ps -q gate)" --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Type}} {{.Name}} {{.Source}}{{end}}{{end}}'
 ```
 
-Check the same volume is mounted after the update. If an existing installation unexpectedly shows first-time setup, stop it and check the project name and mounts. Keep the original data and never run two containers against the same writable directory.
+[Back up the full installation](docs/backup.md) first. If you have a named volume, keep its original Compose mapping and project name until you migrate. To switch, stop the original service and restore an offline snapshot into a fresh `./data` directory as described in the backup guide. Keep the original volume for rollback. Never start two services on the same writable data or initialize a new administrator if setup unexpectedly reappears.
 
 ## Start an isolated instance
 
 Use Docker Compose with ports 80, 443 and 81 available. On a machine already running NPM, test this project on a separate machine or change the published host ports first. Give YouShallNotPass a separate writable volume.
 
 ```sh
+# First install on Linux. Use an empty directory owned by the service.
+sudo install -d -m 0700 -o 10001 -g 10001 ./data
 docker compose up -d --build
 docker compose logs gate
 ```
 
-1. On the Docker host visit [https://localhost:81](https://localhost:81). The bridge configuration binds management to loopback. For a remote server, use an SSH tunnel or an equivalent trusted connection. For example, forward local port 8181 to the Docker host's 127.0.0.1:81 and open https://localhost:8181.
+1. Open `https://SERVER-IP:81` in your browser. Replace SERVER-IP with the Docker host's LAN address. The console requires HTTPS. No tunnel is needed.
 2. Compare the certificate SHA-256 fingerprint with the container log before entering the one-time setup token. Keep the log private. A restart regenerates the token while there are no management accounts.
-3. Create the first administrator and optionally enroll an authenticator. Save recovery codes outside the installation. Leave the hostname empty until DNS works. Setting a hostname restricts management requests after reload.
+3. Create the first administrator and optionally enroll an authenticator. Save recovery codes outside the installation. To restrict the console to one name later, open it under that name first and use **Settings → Management**. Leave the field blank for IP access.
 4. Assign a trusted certificate in **Settings → Management**. The initial server timezone is Europe/Vienna unless overridden by TZ. The browser suggests its own time zone during setup and renders log times locally.
 5. For a first private application, follow the example below. To stage existing services, use [NPM import](docs/migration.md).
 
-The service runs as UID/GID 10001. Back up the entire named volume including its master key. Bridge mode requires explicit TCP and UDP port mappings for each stream. Host networking is optional on Linux and exposes management on all interfaces. Restrict it with a firewall before starting.
+The service runs as UID/GID 10001. Back up the entire data directory including its master key. Bridge mode requires explicit TCP and UDP port mappings for each stream. Host networking is optional on Linux and exposes management on all interfaces. Restrict it with a firewall before starting.
 
 ```sh
 docker compose -f compose.yaml -f compose.host.yaml up -d --build

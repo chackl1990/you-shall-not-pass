@@ -24,6 +24,24 @@ class ConsoleTest < GateTest
                  'HTTP_X_GATE_IP'=>ip,'HTTP_COOKIE'=>cookie,params:params)
   end
 
+  def test_management_head_preserves_redirect_and_drops_body
+    response = request('HEAD','/')
+    assert_equal 303, response.status
+    assert_equal '/_gate/login', response['location']
+    assert_empty response.body
+  end
+
+  def test_hostname_restriction_requires_an_exact_working_name
+    admin = Store.save('users', 'username'=>'admin', 'admin'=>true, 'enabled'=>true)
+    token = Identity.issue('admin',Store.settings,admin)
+    %w[admin.example.test *.example.test].each do |wrong|
+      page = request('POST','/settings',token:token,params:{'management_domain'=>wrong})
+      assert_equal 422, page.status
+      assert_includes page.body, 'exact hostname'
+      assert_nil Store.settings['management_domain']
+    end
+  end
+
   def test_management_and_application_assets_are_private
     %w[admin].push(@scope).each do |scope|
       response = request('GET','/_gate/login',scope:scope)

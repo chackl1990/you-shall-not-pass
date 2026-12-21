@@ -37,20 +37,16 @@ changes to provider files or keys during capture.
 
 ### Recover from a console snapshot
 
-Use the identifier shown under **Snapshot directory**. Find the name of
-the original Compose data volume before stopping the original project.
-Mount that volume read-only at a different path in the recovery container.
-The example uses a new project called `gate-recovered`. Review the
-snapshotted providers and access policy before startup.
+Use the identifier shown under **Snapshot directory**. With the default bind mount, a new project name still points to the same directory. Stop the service and keep the original directory intact. The example assumes a separate, empty destination next to the original. Replace SNAPSHOT_DIRECTORY before running the restore.
 
 ```sh
-original=$(docker inspect "$(docker compose ps -q gate)" --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}')
-test -n "$original" || exit 1
 docker compose stop gate
-docker compose -p gate-recovered run --rm --no-deps -v "$original:/previous:ro" gate \
+sudo install -d -m 0700 -o 10001 -g 10001 ./data-recovered
+docker compose run --rm --no-deps -v "$PWD/data:/previous:ro" -v "$PWD/data-recovered:/data" gate \
   bundle exec ruby bin/backup restore /previous/backups/SNAPSHOT_DIRECTORY
-docker compose -p gate-recovered up -d
 ```
+
+After successful verification, change the Compose mount to `./data-recovered:/data`, review the providers and access policy and start the service with `docker compose up -d`.
 
 Sign in again after restoration. The restored schedule is the one saved
 with the snapshot. Confirm the settings before resuming normal operation.
@@ -81,25 +77,16 @@ ACME challenge files. Raw Nginx access logs are omitted, while database log
 records are preserved. Nginx is regenerated on startup. It preserves the
 application's versioned certificate links and rejects other links.
 
-## Restore an offline snapshot into an empty volume
+## Restore an offline snapshot into an empty directory
 
-Keep the previous Compose project stopped and its volumes intact. Use a
-fresh Compose project name to create a separate data volume. For example,
-the following commands use `gate-recovered`. Do not deploy the recovered
-instance until you have reviewed its configuration and DNS providers.
+Use the same image version as the original installation. Keep the previous service stopped and its storage intact. The CLI refuses to overwrite an existing installation. Use a fresh destination on every attempt.
 
 ```sh
 docker compose stop gate
-docker compose -p gate-recovered run --rm --no-deps \
+sudo install -d -m 0700 -o 10001 -g 10001 ./data-recovered
+docker compose run --rm --no-deps -v "$PWD/data-recovered:/data" \
   -v "$PWD/backups:/backups:ro" gate \
   bundle exec ruby bin/backup restore /backups/before-change
-docker compose -p gate-recovered up -d
 ```
 
-Use the same image version as the original installation. Keep using the
-new project name for subsequent Compose commands. The CLI refuses to
-overwrite an existing installation. If an operation is interrupted, use a
-fresh destination for the retry. Check HTTPS, sign in again and verify
-access policies, stream port mappings and certificates before switching
-production traffic. To roll back, stop the recovered project before
-starting the original one.
+After successful verification, update the Compose mount to `./data-recovered:/data` and start the service. When migrating from a named volume, an empty `./data` can instead be used for both the restore and deployment. Check HTTPS, sign in again and verify access policies, stream port mappings and certificates before switching production traffic. To roll back, stop the recovered service before restoring the original mount.

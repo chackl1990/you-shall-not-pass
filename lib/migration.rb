@@ -347,7 +347,7 @@ class Migration
       if @seen.key?(name) && @seen[name] != password
         @warnings << "Basic credential conflict for #{name}. Different passwords retained per access list."
       end
-      @warnings << "Basic password for #{name} is below the 12-character minimum. Rotate after migration." if password.length < 12
+      @warnings << "Basic password for #{name} is below the 10-character minimum. Rotate after migration." if password.length < 10
       @seen[name] = password
       placeholder = password.length <= 3 && password.chars.uniq.size == 1
       if placeholder

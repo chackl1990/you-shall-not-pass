@@ -162,6 +162,13 @@ module Admin
                       value.to_s.strip
                     end
     end
+    if @kind == 'settings' && result.key?('management_domain')
+      target = result['management_domain'].downcase
+      if !target.empty? && target != @record['management_domain'].to_s.downcase && target != @req.host.downcase
+        raise ArgumentError, 'Open the console at the exact hostname first, then restrict access. Leave this blank for IP access. Wildcards belong under Certificates.'
+      end
+      result['management_domain'] = target
+    end
     if @kind == 'users' || (@kind == 'members' && @parent['type']=='local')
       fields = sealed_fields
       if !fields['password'].to_s.empty?

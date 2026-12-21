@@ -5,6 +5,13 @@ class Certificates::Cloudflare < Certificates::DNSProvider
   FIELDS = %w[api_token zone_id].freeze
   HOST = 'api.cloudflare.com'
 
+  def initialize(credentials)
+    if credentials.is_a?(Hash) && credentials['zone_id'].to_s.strip.empty?
+      credentials = credentials.merge('zone_id'=>'auto')
+    end
+    super(credentials)
+  end
+
   def create_txt(name, value)
     zone = automatic? ? find_zone(name) : record_id(@credentials.fetch('zone_id'))
     path = "/client/v4/zones/#{zone}/dns_records"

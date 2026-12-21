@@ -131,7 +131,10 @@ class ImportReviewTest < GateTest
   end
 
   def test_cloudflare_zone_lookup_and_exact_cleanup
-    provider=Certificates::Cloudflare.new('api_token'=>'example','zone_id'=>'auto')
+    provider=Certificates::Cloudflare.new('api_token'=>'example')
+    assert Certificates::Cloudflare.new('api_token'=>'example','zone_id'=>'').send(:automatic?)
+    assert Certificates::Cloudflare.new('api_token'=>'example','zone_id'=>'auto').send(:automatic?)
+    assert_raises(ArgumentError) { Certificates::Cloudflare.new({}) }
     paths=[]
     provider.define_singleton_method(:request) do |method,path,**options|
       paths << [method,path]

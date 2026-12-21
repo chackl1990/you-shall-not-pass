@@ -8,6 +8,9 @@ $stdout.sync = true
 File.umask(0o077)
 data = ENV.fetch('DATA','/data')
 FileUtils.mkdir_p(data)
+unless File.writable?(data)
+  abort "Data directory is not writable. Grant UID #{Process.uid} write access to the /data mount."
+end
 lock = File.open(File.join(data,'.offline.lock'), File::RDWR | File::CREAT | File::NOFOLLOW, 0o600)
 abort 'Data directory busy' unless lock.flock(File::LOCK_EX | File::LOCK_NB)
 at_exit { lock.close }
@@ -35,6 +38,8 @@ else
 end
 monitor = Monitoring.current
 http = server.run
+puts 'Ruby: management and isolated portal started. HTTPS on container port 81.'
+warn 'Management hostname restriction active. Requests to other names receive HTTP 421.' unless Store.settings['management_domain'].to_s.empty?
 error_reader, error_writer = IO.pipe
 nginx = spawn('nginx', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf', '-g', 'daemon off;', err: error_writer)
 error_writer.close

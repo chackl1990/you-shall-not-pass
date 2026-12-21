@@ -60,8 +60,8 @@ module Identity
   end
 
   def password_hash(password)
-    unless password.is_a?(String) && password.length >= 12 && password.bytesize <= 512
-      raise ArgumentError, 'Choose a password with at least 12 characters and at most 512 bytes.'
+    unless password.is_a?(String) && password.length >= 10 && password.bytesize <= 512
+      raise ArgumentError, 'Choose a password with at least 10 characters and at most 512 bytes.'
     end
     Argon2::Password.create(password, t_cost: 3, m_cost: 15, p_cost: 1)
   end

@@ -8,6 +8,11 @@ class IdentityTest < GateTest
   PASSWORD = 'correct-horse-123!'
   HASH = Identity.password_hash(PASSWORD)
 
+  def test_minimum_password_length
+    assert_raises(ArgumentError) { Identity.password_hash('123456789') }
+    assert Identity.matches?(Identity.password_hash('1234567890'), '1234567890')
+  end
+
   def setup
     super
     @list = Store.save('user_lists', 'name'=>'Operators', 'type'=>'local', 'enabled'=>true)

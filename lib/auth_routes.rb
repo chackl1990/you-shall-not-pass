@@ -167,19 +167,17 @@ module AuthRoutes
     secrets = sealed_fields
     return invalid_login(:setup, setup: true) unless Identity.same?(Identity.setup_token, secrets['token'])
     name = @params['username'].to_s.strip
-    domain = @params['management_domain'].to_s.downcase.strip
     zone = @params['timezone'].to_s.strip
     unless name.match?(/\A[a-z0-9._@+-]{1,100}\z/i) &&
-           (domain.empty? || Access.dns?(domain)) &&
            zone.match?(%r{\A[a-zA-Z0-9_+-]+(?:/[a-zA-Z0-9_+-]+)*\z}) &&
            File.file?("/usr/share/zoneinfo/#{zone}")
-      return auth_page(:setup, 'Check settings', 'Provide a valid username, optional domain and IANA time zone.')
+      return auth_page(:setup, 'Check settings', 'Provide a valid username and IANA time zone.')
     end
     return auth_page(:setup, 'Check settings', 'Passwords must match.') unless secrets['password'] == secrets['confirm']
     password = Identity.password_hash(secrets['password'])
     user = Store.db.transaction(mode: :immediate) do
       next unless Store.all('users').empty? && Access.attempt('admin', @ip, true, setup: true)
-      @resource = Store.save('settings', Store.settings.merge('timezone'=>zone, 'management_domain'=>domain))
+      @resource = Store.save('settings', Store.settings.merge('timezone'=>zone))
       Store.save('users', 'username'=>name, 'name'=>name, 'password_hash'=>password,
                           'admin'=>true, 'enabled'=>true, 'totp_required'=>@params['totp'] == '1')
     end

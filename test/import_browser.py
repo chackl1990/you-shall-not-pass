@@ -34,7 +34,18 @@ def smoke(token):
         assert page.input_value("#certificate-type") == "acme"
         assert page.input_value("#dns-provider") == "cloudflare"
         assert page.input_value("#certificate-domains") == "*.example.test"
-        assert page.locator('[data-provider=cloudflare] [data-credential=zone_id]').input_value() == "auto"
+        zone = page.locator('#cloudflare-zone')
+        assert zone.input_value() == "" and not zone.is_visible()
+        assert not zone.evaluate('field => field.required')
+        assert not page.locator('input[name=staging]').is_checked()
+        page.fill('#acme-email', 'example@example.test')
+        page.fill('[data-provider=cloudflare] [data-credential=api_token]', 'test-token')
+        page.check('#acme-terms')
+        page.route('**/_gate/challenge', lambda r: r.fulfill(status=421, body='Request failed'))
+        page.get_by_role("button", name="Add certificate").click()
+        page.get_by_text('HTTP 421', exact=False).wait_for()
+        assert 'X25519' not in page.content()
+        page.unroute('**/_gate/challenge')
         page.select_option("#certificate-type", "self_signed")
         page.get_by_role("button", name="Add certificate").click()
         page.wait_for_url(BASE + "/certificates?saved=1")

@@ -37,7 +37,7 @@ Additional series use the `youshallnotpass_` prefix.
 
 The optional endpoint is **HTTPS GET /metrics on the management listener**, normally port 81. No additional port is opened. Existing network policy still applies. The dedicated bearer secret grants only aggregate read access. An application login, administrator session or management API token cannot replace it. The endpoint returns HTTP 403 until a valid secret is mounted. The dashboard continues to work independently.
 
-1. Choose a private management address reachable by Prometheus. The default published port is loopback-only. For containers, prefer an isolated management network and a DNS name matching the management certificate. Keep public ingress closed. Use a trusted certificate or configure the private signing CA for Prometheus.
+1. Choose a private management address reachable by Prometheus. Compose publishes port 81 on all interfaces by default. Restrict access to trusted clients. For containers, prefer an isolated management network and a DNS name matching the management certificate. Keep public ingress closed. Use a trusted certificate or configure the private signing CA for Prometheus.
 2. Create a random secret **outside the checkout and data volume**. In a private directory on the Docker host, use a fresh filename and limit read permission to the required service identities. On Linux the following example assumes the gateway's default UID. Give Prometheus a separate, equally protected copy or a secret mount readable by its service identity.
 
 ```sh

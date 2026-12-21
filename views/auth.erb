@@ -48,7 +48,7 @@
             <div class="bg-white text-center p-3 mb-2"><%= @qr %></div>
             <details class="mb-3"><summary>Enter key manually</summary><code class="text-break"><%= h(@secret) %></code></details>
           <% elsif @stage == :change %>
-            <p>Enter your current password and choose a new one with at least 12 characters.</p>
+            <p>Enter your current password and choose a new one with at least 10 characters.</p>
           <% end %>
           <form action="/_gate/<%= @stage %>" method="post" data-sealed>
             <%= csrf_field %>
@@ -69,18 +69,16 @@
             <% else %>
               <label class="form-label" for="password"><%= @stage == :change ? 'Current password' : 'Password' %></label>
               <input class="form-control mb-3" id="password" name="password" type="password" required data-secret disabled
-                     autocomplete="<%= @stage == :setup ? 'new-password' : 'current-password' %>" <%= @stage == :setup ? 'minlength="12"' : '' %>>
+                     autocomplete="<%= @stage == :setup ? 'new-password' : 'current-password' %>" <%= @stage == :setup ? 'minlength="10"' : '' %>>
               <% if @stage == :change %>
                 <label class="form-label" for="new_password">New password</label>
-                <input class="form-control mb-3" id="new_password" name="new_password" type="password" minlength="12" required data-secret disabled autocomplete="new-password">
+                <input class="form-control mb-3" id="new_password" name="new_password" type="password" minlength="10" required data-secret disabled autocomplete="new-password">
               <% end %>
               <% if [:setup, :change].include?(@stage) %>
                 <label class="form-label" for="confirm">Confirm password</label>
-                <input class="form-control mb-3" id="confirm" name="confirm" type="password" minlength="12" required data-secret disabled autocomplete="new-password">
+                <input class="form-control mb-3" id="confirm" name="confirm" type="password" minlength="10" required data-secret disabled autocomplete="new-password">
               <% end %>
               <% if @stage == :setup %>
-                <label class="form-label" for="domain">Domain <span class="text-secondary">(optional)</span></label>
-                <input class="form-control mb-3" id="domain" name="management_domain" placeholder="example.org">
                 <label class="form-label" for="timezone">Time zone</label>
                 <input class="form-control mb-3" id="timezone" name="timezone" required value="">
                 <label class="form-check">

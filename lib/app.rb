@@ -31,7 +31,21 @@ class App
   end
 
   def call(env)
-    self.class.new(portal: @portal).handle(env)
+    # curl -I should follow the same access checks and redirects as GET /.
+    head = env['HTTP_X_GATE_SCOPE'] == 'admin' && env['REQUEST_METHOD'] == 'HEAD' && env['PATH_INFO'] == '/'
+    result = self.class.new(portal: @portal).handle(head ? env.merge('REQUEST_METHOD'=>'GET') : env)
+    return [result[0], result[1], []] if head
+    if env['HTTP_X_GATE_SCOPE'] == 'admin' && env['PATH_INFO'] == '/_gate/challenge' && result[0] >= 400
+      self.class.warn_challenge(result[0])
+    end
+    result
+  end
+
+  def self.warn_challenge(status)
+    now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    return if @challenge_warning && now - @challenge_warning < 60
+    @challenge_warning = now
+    warn "Ruby: management form challenge failed (HTTP #{status}). Check the browser origin and cookies."
   end
 
   def handle(env)

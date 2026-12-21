@@ -37,7 +37,7 @@
      sections['Account'] = [['username','Username'],['name','Display name'],['email','Email'],['enabled','Active',:check]]
      sections['Account'] << ['admin','Administrator',:check] if @kind == 'users'
      if local_password
-       sections['Account'] += [['password','Password · minimum 12 characters',:secret],['confirm','Repeat password',:secret],
+       sections['Account'] += [['password','Password · minimum 10 characters',:secret],['confirm','Repeat password',:secret],
          ['force_change','Change password at next sign-in',:check]]
      end
      sections['Account'] << ['totp_required', @kind=='users' ? 'Require authenticator for management' : 'Require TOTP on GUI login',:check]
@@ -48,7 +48,7 @@
      sections['Directory'] += [['ldap_host','Directory hostname'],['ldap_port','LDAPS port',:number,636],
        ['ldap_dn','Bind DN · e.g. uid={username},ou=People,dc=example,dc=org']] unless r['type']=='local'
    elsif @kind == 'settings'
-     sections['Management'] = [['management_domain','Management hostname'],['management_certificate_id','Certificate',certs],
+     sections['Management'] = [['management_domain','Restrict console to this hostname (optional)'],['management_certificate_id','Certificate',certs],
        ['timezone','Server time zone',:text,'Europe/Vienna'],['retention','Login and audit log retention in days',:number,30]]
      sections['Network'] = [['global_ids','Global blocklist · overrides every exemption',lists],
        ['trusted_proxies','Trusted reverse proxies · IP, CIDR or DNS per line',:area],['dns_grace','DNS failure grace in seconds',:number,300],['geoip_url','Country MMDB update URL']]
@@ -86,7 +86,7 @@
         <% Array(r['totp_keys']).each_with_index do |key,n| %><label class="form-check"><input class="form-check-input" name="remove_keys[]" value="<%= n %>" type="checkbox">Remove <%= h key['name'] %></label><% end %>
       <% when 'Advanced' %><p>Raw directives are trusted configuration and can override access controls.</p>
       <% when 'Network' %><div class="alert alert-warning">A global block can lock you out of this console. Recovery requires local command-line access.</div>
-      <% when 'Management' %><p>Changing the hostname restricts access on port 81. Prepare DNS before applying.</p>
+      <% when 'Management' %><p>Leave the hostname blank to allow access by IP or hostname. To restrict access, first open this console at the exact hostname you want to keep. This will block localhost and IP access. Configure wildcard names under Certificates.</p>
       <% when 'General' %><% unless web %><p>The authorization page grants access to the entire client IP. Keep the tab open. Publish the stream ports in Docker before use.</p><% end %>
       <% end %>
       <div class="row g-3">
@@ -107,7 +107,7 @@
             <% elsif mode==:area %>
               <textarea class="form-control font-monospace" id="f-<%= key %>" name="<%= key %>" spellcheck="false" rows="<%= %w[advanced advanced_http locations].include?(key) ? 8 : 3 %>"><%= h(key=='locations' ? JSON.pretty_generate(value || []) : Array(value).join("\n")) %></textarea>
             <% elsif mode==:secret %>
-              <input id="f-<%= key %>" type="password" class="form-control" autocomplete="new-password" name="<%= key %>" data-secret disabled <%= 'required' unless r['id'] %>>
+              <input id="f-<%= key %>" type="password" class="form-control" autocomplete="new-password" minlength="10" name="<%= key %>" data-secret disabled <%= 'required' unless r['id'] %>>
             <% else %>
               <input id="f-<%= key %>" type="<%= mode==:number ? 'number' : 'text' %>" class="form-control" name="<%= key %>" value="<%= h value %>" <%= 'readonly' if key=='username' && r['id'] %>>
             <% end %>

@@ -28,3 +28,4 @@ public/tabler.min.*
 **/metrics_token.*
 
 lib/portal_templates.rb
+data-recovered/

@@ -9,6 +9,7 @@ require 'securerandom'
 require 'socket'
 require 'time'
 require_relative 'store'
+require_relative 'location_policy'
 
 # Only administrator-authored advanced sections are allowed to contain raw
 # Nginx directives. Everything else is rendered from validated scalar values.
@@ -173,13 +174,14 @@ module Proxy
     NGINX
   end
 
-  def backend(scope, check: false)
+  def backend(scope, check: false, selector: nil)
     raise ConfigError, 'Invalid gate scope' unless scope.match?(/\A(?:admin|(?:hosts|streams):[0-9]+)\z/)
     <<~NGINX
       proxy_http_version 1.1;
       proxy_set_header Host $http_host;
       proxy_set_header X-Gate-Scope #{scope};
-      proxy_set_header X-Gate-IP $remote_addr;
+      proxy_set_header X-Gate-IP $realip_remote_addr;
+      proxy_set_header X-Gate-Location #{selector || '""'};
       proxy_set_header X-Gate-Original $request_uri;
       proxy_set_header X-Gate-Check #{check ? '1' : '""'};
       proxy_set_header X-Forwarded-Proto $scheme;
@@ -282,33 +284,43 @@ module Proxy
     NGINX
   end
 
-  def access(item)
+  def access(item, uri: '/_nrg/check', inherit: true)
     # A rewrite-phase "return" would skip the access phase. For redirects
     # and 404s, try_files jumps to the final handler *after* authorization.
     gui = login?(item) && item['login'] != 'basic'
     <<~NGINX
-      auth_request /_nrg/check;
+      auth_request #{uri};
       recursive_error_pages on;
       #{errors(except: gui ? [401, 403] : [403])}
       auth_request_set $backend_cookie $upstream_http_x_gate_cookie;
       auth_request_set $gate_redirect $upstream_http_x_gate_redirect;
       #{gui ? 'error_page 401 = @login;' : ''}
-      error_page 403 = @denied;
+      #{inherit ? 'error_page 403 = @denied;' : 'error_page 403 @generic_error;'}
     NGINX
   end
 
-  def location(item, route)
+  def location(item, route, index)
+    policy = index.zero? ? nil : LocationPolicy.policy(route)
+    effective = policy || item
+    uri = "/_nrg/check/#{index}"
+    scope = "hosts:#{Integer(item['id'])}"
+    selector = LocationPolicy.selector(item, index)
     upgrade = item['websockets']
     <<~NGINX
+      location = #{uri} {
+        internal;
+        #{backend(scope, check: true, selector: selector)}
+      }
       location #{path(route['path'])} {
-        #{access(item)}
+        #{access(effective, uri: uri, inherit: policy.nil?)}
         proxy_pass #{upstream(route)};
         proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header Host $forward_host;
+        proxy_set_header X-Forwarded-Host $forward_host;
         proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header X-Forwarded-For $remote_addr;
-        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-Scheme $scheme;
+        proxy_set_header X-Forwarded-For $realip_remote_addr;
+        proxy_set_header X-Real-IP $realip_remote_addr;
         proxy_set_header Forwarded "";
         proxy_set_header Upgrade #{upgrade ? '$http_upgrade' : '""'};
         proxy_set_header Connection #{upgrade ? '$connection_upgrade' : '""'};
@@ -317,7 +329,8 @@ module Proxy
         proxy_set_header X-Gate-IP "";
         proxy_set_header X-Gate-Original "";
         proxy_set_header X-Gate-Check "";
-        proxy_set_header Authorization #{item['forward_auth'] ? '$http_authorization' : '""'};
+        proxy_set_header X-Gate-Location "";
+        proxy_set_header Authorization #{effective['forward_auth'] ? '$http_authorization' : '""'};
         proxy_ignore_headers X-Accel-Redirect;
         proxy_ssl_server_name on;
         proxy_read_timeout #{upgrade ? '3600s' : '60s'};
@@ -330,9 +343,12 @@ module Proxy
   def locations(item)
     case item['type']
     when 'proxy'
-      routes = Array(item['locations']).dup
-      routes << item.merge('path' => '/', 'advanced' => '') unless routes.any? { |r| r['path'] == '/' }
-      routes.map { |r| location(item, r) }.join("\n")
+      routes = Array(item['locations'])
+      blocks = routes.each_with_index.map { |r, i| location(item, r, i + 1) }
+      unless routes.any? { |r| r['path'] == '/' }
+        blocks << location(item, item.merge('path' => '/', 'advanced' => ''), 0)
+      end
+      blocks.join("\n")
     when 'redirect', 'dead'
       response = item['type'] == 'dead' ? 'return 404;' : redirect(item)
       <<~NGINX
@@ -348,11 +364,28 @@ module Proxy
     end
   end
 
+  # NPM snippets commonly use these aliases inside headers and rewrites.
+  # Only validated values may be interpolated into the nginx configuration.
+  def compatibility_variables(item)
+    return unless item['type'] == 'proxy' && !item['target'].to_s.empty?
+    upstream(item)
+    server = endpoint(host(item['target'].to_s.split('/').first))
+    <<~NGINX
+      set $forward_scheme #{item.fetch('scheme', 'http')};
+      set $server #{server};
+      set $port #{port(item['port'])};
+    NGINX
+  end
+
   def server(item, names, stream: false)
     id = Integer(item['id'])
     scope = "#{stream ? 'streams' : 'hosts'}:#{id}"
-    secure = stream || login?(item) || item['certificate_id'] || item['force_ssl']
-    force = secure && (item['force_ssl'] || login?(item) || stream)
+    if item['type'] == 'proxy'
+      LocationPolicy.validate!(item, references: false)
+      location_login = Array(item['locations']).any? { |route| route.dig('access', 'login') == 'basic' }
+    end
+    force = stream || login?(item) || location_login || item['force_ssl']
+    secure = force || item['certificate_id']
     # Explicit Force SSL follows NPM. An implicit portal upgrade retains the method.
     upgrade_code = item['force_ssl'] ? 301 : 308
     secure_port = https_port == 443 ? '' : ":#{https_port}"
@@ -383,6 +416,7 @@ module Proxy
         #{'http2 on;' if secure && item['http2']}
         #{"add_header Strict-Transport-Security \"max-age=31536000#{'; includeSubDomains' if item['hsts_subdomains']}\" always;" if hsts}
         #{exploits if item['block_exploits']}
+        location ^~ /_nrg/ { return 404; }
         #{login?(item) ? portal(scope) : 'location ^~ /_gate/ { return 404; }'}
     NGINX
     if stream
@@ -398,6 +432,7 @@ module Proxy
           if ($gate_redirect = change) { return 303 /_gate/login; }
           return 403;
         }
+        #{compatibility_variables(item)}
         #{item['advanced']}
         #{locations(item)}
       NGINX
@@ -447,8 +482,14 @@ module Proxy
         fastcgi_temp_path #{dir}/fastcgi;
         uwsgi_temp_path #{dir}/uwsgi;
         scgi_temp_path #{dir}/scgi;
+        map "$host|$http_host" $forward_host {
+          "~*^(?<gate_name>[^|]+)\\|\\k<gate_name>(?<gate_port>:[0-9]+)$" "$host$gate_port";
+          default $host;
+        }
+        map $scheme $x_forwarded_scheme { default $scheme; }
+        map $scheme $x_forwarded_proto { default $scheme; }
         map $request $gate_log_scope { default default; }
-        log_format safe escape=json '{"scope":"$gate_log_scope","ip":"$remote_addr","time":"$time_iso8601","host":"$host","method":"$request_method","uri":"$uri","status":$status}';
+        log_format safe escape=json '{"scope":"$gate_log_scope","ip":"$realip_remote_addr","time":"$time_iso8601","host":"$host","method":"$request_method","bytes":$body_bytes_sent,"status":$status}';
         access_log #{dir}/access.log safe;
         ssl_protocols TLSv1.2 TLSv1.3;
         map $http_upgrade $connection_upgrade { default upgrade; '' close; }

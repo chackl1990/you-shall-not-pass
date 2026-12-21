@@ -10,3 +10,8 @@
 /backups/
 __pycache__/
 /snapshot/
+
+**/keys.json
+**/database.sqlite*
+**/letsencrypt/
+**/custom_ssl/

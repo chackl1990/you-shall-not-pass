@@ -54,9 +54,24 @@
        ['trusted_proxies','Trusted reverse proxies · IP, CIDR or DNS per line',:area],['dns_grace','DNS failure grace in seconds',:number,300],['geoip_url','Country MMDB update URL']]
      sections['Nginx'] = [['default_site','Unmatched requests',%w[404 444 welcome redirect html]],['default_redirect_url','Default redirect URL'],['default_html','Default site HTML',:area],['advanced_http','HTTP directives',:area]]
    end %>
+<% if r['npm_reset_required'] %><div class="alert alert-warning">The source password was missing or looked like a placeholder. Set a new password before enabling this account.</div><% end %>
 <% if r['npm_origin'] %><div class="alert alert-warning">Imported from <%= h r['npm_origin'] %>. Review all access rules and directives before enabling.</div><% end %>
 <form method="post" class="card" action="/<%= @kind %><%= "/#{r['id']}" if r['id'] %>" <%= 'data-sealed' if local_password %>>
   <%= csrf_field %>
+  <% if service && r['migration_blocked'] %>
+  <div class="alert alert-warning m-3 d-block">
+    <strong>Review this import before enabling it.</strong>
+    <% if r['npm_certificate_id'] %>
+      <p class="mb-1">Assign a certificate covering this service. Source certificate #<%= h r['npm_certificate_id'] %>.</p>
+      <% if r['npm_tls_mismatch'] %><p class="mb-1">The original certificate names did not cover every hostname.</p><% end %>
+    <% end %>
+    <% Array(r['npm_review_reasons']).each do |reason| %><div><%= h reason %></div><% end %>
+    <% if admin %>
+      <label class="form-check mt-2"><input class="form-check-input" type="checkbox" name="review_import" value="1">
+        I have checked the destination, access rules, custom directives and TLS settings.</label>
+    <% else %><p>An administrator must complete this review.</p><% end %>
+  </div>
+  <% end %>
   <% if @parent %><input type="hidden" name="list_id" value="<%= @parent['id'] %>"><p class="p-3 mb-0">Application member of <strong><%= h @parent['name'] %></strong> · <%= h @parent['type'] %></p><% end %>
   <div class="card-header flex-wrap"><ul class="nav nav-tabs card-header-tabs">
     <% sections.keys.each_with_index do |section,i| %><li class="nav-item"><button type="button" class="nav-link <%= 'active' if i.zero? %>" data-bs-toggle="tab" data-bs-target="#panel-<%= i %>"><%= section %></button></li><% end %>
@@ -69,7 +84,7 @@
       <% when 'Directory' %><p>Only members listed below can access assigned services. Management accounts are separate. The directory source cannot be changed after creation.</p>
       <% when 'Login' %><p class="alert alert-warning">An OTP exception retains the password on GUI logins. In TOTP-only mode it skips the only sign-in check for matching addresses.</p><p class="text-secondary">Leave authentication off for public access. A TOTP-only key identifies the key, not the person. The setup code appears once after saving.</p>
         <% Array(r['totp_keys']).each_with_index do |key,n| %><label class="form-check"><input class="form-check-input" name="remove_keys[]" value="<%= n %>" type="checkbox">Remove <%= h key['name'] %></label><% end %>
-      <% when 'Advanced' %><p>Example location <code>[{"path":"/api/","scheme":"http","target":"api","port":8080}]</code>. Raw directives are trusted configuration and can override access controls.</p>
+      <% when 'Advanced' %><p>Raw directives are trusted configuration and can override access controls.</p>
       <% when 'Network' %><div class="alert alert-warning">A global block can lock you out of this console. Recovery requires local command-line access.</div>
       <% when 'Management' %><p>Changing the hostname restricts access on port 81. Prepare DNS before applying.</p>
       <% when 'General' %><% unless web %><p>The authorization page grants access to the entire client IP. Keep the tab open. Publish the stream ports in Docker before use.</p><% end %>
@@ -79,7 +94,9 @@
              value = r.fetch(key,default)
              multiple = key.end_with?('_ids') %>
           <div class="<%= mode==:area ? 'col-12' : 'col-md-6' %>">
-          <% if mode == :check %>
+          <% if key=='locations' %>
+            <%= partial('locations') %>
+          <% elsif mode == :check %>
             <label class="form-check form-switch mt-2"><input class="form-check-input" type="checkbox" name="<%= key %>" value="1" <%= 'checked' if value %>><span class="form-check-label"><%= label %></span></label>
           <% else %>
             <label class="form-label" for="f-<%= key %>"><%= label %></label>
@@ -126,7 +143,7 @@
 <a class="ms-auto btn btn-primary" href="/members/new?list_id=<%= r['id'] %>">Add member</a></div>
 <div class="table-responsive"><table class="table table-vcenter card-table"><thead><tr><th>Username</th><th>Status</th><th>Require OTP</th><th></th></tr></thead><tbody>
 <% Store.all('members').select { |u| u['list_id']==r['id'] }.each do |m| %>
-<tr><td><a href="/members/<%= m['id'] %>"><%= h m['username'] %></a></td><td><%= m['enabled'] ? 'Enabled' : 'Disabled' %></td><td><%= m['totp_required'] ? 'Yes' : 'No' %></td>
+<tr><td><a href="/members/<%= m['id'] %>"><%= h m['username'] %></a></td><td><%= m['npm_reset_required'] ? 'Reset required' : m['enabled'] ? 'Enabled' : 'Disabled' %></td><td><%= m['totp_required'] ? 'Yes' : 'No' %></td>
 <td><form method="post" action="/members/<%= m['id'] %>/delete"><%= csrf_field %><button class="btn btn-sm btn-outline-danger" data-confirm="Remove this member from this list?">Remove</button></form></td></tr>
 <% end %></tbody></table></div></div>
 <% end %>

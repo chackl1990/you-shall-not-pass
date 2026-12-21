@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Run only a local image, without mounting an existing data volume.
+set -euo pipefail
+
+image=${1:?Usage: bash test/docker_smoke.sh IMAGE [linux/arm64|linux/amd64] [REVISION]}
+platform=${2:-linux/arm64}
+case "$platform" in
+  linux/amd64|linux/arm64) ;;
+  *) echo 'Expected linux/amd64 or linux/arm64' >&2; exit 2 ;;
+esac
+actual=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")
+[[ "$actual" == "$platform" ]] || {
+  echo "Expected $platform but inspected $actual" >&2
+  exit 1
+}
+if [[ -n "${3:-}" ]]; then
+  revision=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")
+  [[ "$revision" == "$3" ]] || { echo "Unexpected image revision for $platform" >&2; exit 1; }
+fi
+
+page=$(mktemp)
+cid=''
+cleanup() {
+  rm -f -- "$page"
+  if [[ -n "$cid" ]]; then docker rm -fv "$cid" >/dev/null; fi
+}
+trap cleanup EXIT
+# The anonymous /data volume holds the installation key. Never print container logs.
+cid=$(docker run --pull=never --platform "$platform" -d --init --cap-drop ALL \
+  --cap-add NET_BIND_SERVICE -p 127.0.0.1::81/tcp "$image")
+address=$(docker port "$cid" 81/tcp)
+[[ "$address" =~ ^127\.0\.0\.1:[0-9]+$ ]] || {
+  echo "Expected one loopback-only port binding" >&2
+  exit 1
+}
+# The first boot generates a self-signed certificate. Allow for QEMU startup.
+for attempt in {1..60}; do
+  if [[ "$(docker inspect --format '{{.State.Running}}' "$cid")" != true ]]; then
+    echo "$platform stopped before the management page was ready" >&2
+    exit 1
+  fi
+  if status=$(curl --noproxy '*' -ks --connect-timeout 2 --max-time 8 -o "$page" \
+      -w '%{http_code}' "https://$address/_gate/setup") &&
+      [[ "$status" == 200 ]] && grep -Fq 'action="/_gate/setup"' "$page" && grep -Fq 'id="token"' "$page"; then
+    docker stop --time 30 "$cid" >/dev/null
+    [[ "$(docker inspect --format '{{.State.ExitCode}}' "$cid")" == 0 ]] || {
+      echo "$platform did not shut down cleanly" >&2
+      exit 1
+    }
+    echo "$platform passed initial HTTPS setup and graceful shutdown"
+    exit 0
+  fi
+  sleep 2
+done
+echo "$platform timed out waiting for HTTPS setup" >&2
+exit 1

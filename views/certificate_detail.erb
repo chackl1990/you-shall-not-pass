@@ -1,0 +1,63 @@
+<% cert = @record
+   url = "/certificates/#{cert.fetch('id')}"
+   usable = !Certificates::INACTIVE.include?(cert['status']) && File.file?(Certificates.paths(cert['id']).first)
+   assigned = %w[hosts streams].flat_map { |kind| Store.all(kind).select { |r| r['certificate_id']==cert['id'] }.map { |r| ["/#{kind}/#{r['id']}",r['name']] } }
+   assigned << ['/settings','Management'] if Store.settings['management_certificate_id']==cert['id'] %>
+<div class="row g-3">
+<div class="col-lg-5"><section class="card card-body">
+  <h2 class="card-title">Certificate details</h2>
+  <dl class="mb-1">
+    <dt>Source</dt><dd><%= h cert['type'] %><%= ' · Staging' if cert['staging'] %></dd>
+    <dt>Status</dt><dd><%= h cert['status'] %></dd>
+    <dt>Names</dt><dd class="text-break"><%= h cert['domains'].join(', ') %></dd>
+    <% if cert['expires_at'] %><dt>Expires</dt><dd><time data-time="<%= cert['expires_at'] %>"></time></dd><% end %>
+    <% if cert['type']!='import' && cert['renew_at'] %><dt>Renewal due</dt><dd><time data-time="<%= cert['renew_at'] %>"></time></dd><% end %>
+    <% if cert['sha256'] %><dt>SHA-256</dt><dd class="text-break"><code><%= h cert['sha256'] %></code></dd><% end %>
+    <dt>Assignments</dt><dd><% if assigned.empty? %>None<% else %><% assigned.each do |href,name| %><a class="d-block" href="<%= h href %>"><%= h name %></a><% end %><% end %></dd>
+  </dl>
+  <a href="/certificates" class="btn">All certificates</a>
+</section></div>
+<div class="col-lg-7">
+<% if @inspection %><section class="card card-body mb-3"><h2 class="card-title">Inspection only · no changes saved</h2>
+  <p><%= h @inspection['domains'].join(', ') %> · <%= h @inspection['issuer'] %></p>
+  <p>Expires <time data-time="<%= @inspection['expires_at'] %>"></time></p>
+  <code class="text-break"><%= h @inspection['sha256'] %></code></section><% end %>
+<% if usable %>
+<section class="card card-body mb-3">
+  <h2 class="card-title">Download</h2>
+  <form method="post" action="<%= url %>/download"><%= csrf_field %><button class="btn">Download public chain</button></form>
+  <details class="mt-3"><summary>Export with private key</summary>
+    <p class="mt-2">This ZIP contains an unencrypted key. Store it in a safe location.</p>
+    <form method="post" action="<%= url %>/download" data-sealed><%= csrf_field %><input type="hidden" name="include_key" value="1">
+      <label class="form-label">Confirm your management password<input type="password" class="form-control" autocomplete="current-password" data-secret disabled required name="password"></label>
+      <button class="btn btn-warning" data-confirm="Export the unencrypted private key?">Export certificate and key</button>
+    </form>
+  </details>
+</section>
+<% end %>
+<% if cert['type']=='import' %>
+<section class="card card-body mb-3">
+  <h2 class="card-title">Validate or replace</h2>
+  <form method="post" action="<%= url %>/replace" data-sealed>
+    <%= csrf_field %>
+    <label class="form-label">Chain in PEM format<textarea class="form-control font-monospace" spellcheck="false" name="fullchain" required rows="5"></textarea></label>
+    <label class="form-label">Private key in PEM format · blank keeps existing key<textarea class="form-control font-monospace" spellcheck="false" autocomplete="off" disabled data-secret name="private_key" rows="3"></textarea></label>
+    <label class="form-check mt-2"><input class="form-check-input" type="checkbox" name="inspect" value="1" checked>Inspect only, leave current files in place</label>
+    <button class="btn btn-primary mt-2">Submit certificate</button>
+  </form>
+</section>
+<% end %>
+<% if cert['type']=='acme' && cert['status']!='revoked' && cert['sha256'] %>
+<details class="card card-body"><summary>Revoke at issuer</summary>
+  <% if assigned.any? %><p class="mt-2">Remove all assignments before revoking this certificate.</p>
+  <% else %>
+    <form method="post" class="mt-3" action="<%= url %>/revoke" data-sealed><%= csrf_field %>
+      <p>This action invalidates the certificate at the issuer. It cannot be undone.</p>
+      <label class="form-label">Reason<select class="form-select" name="reason"><option value="0">Unspecified</option><option value="1">Key compromise</option><option value="4">Superseded</option><option value="5">Cessation of operation</option></select></label>
+      <label class="form-label">Confirm your management password<input type="password" class="form-control" name="password" autocomplete="current-password" data-secret disabled required></label>
+      <button class="btn btn-danger" data-confirm="Permanently revoke this certificate?">Revoke certificate</button>
+    </form>
+  <% end %>
+</details>
+<% end %>
+</div></div>

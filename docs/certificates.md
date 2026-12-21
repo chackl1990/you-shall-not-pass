@@ -32,7 +32,46 @@ HTTP-01 requires public port 80 to reach NginxRubyGate for every listed domain. 
 | Porkbun | API key, secret API key, zone name |
 | Vultr | API token, zone name |
 
-### Operations
+## Managing issued certificates
+
+The routes below require an administrator token over HTTPS. Both the native API and its compatibility routes use these operations. The path names below are relative to `/api/v1/certificates`. Keep PEM inputs in request bodies, never in query strings or URLs.
+
+| Operation | Request | Result |
+| --- | --- | --- |
+| Inspect PEM | `POST /validate` | Validates the supplied certificate, key and optional intermediates without storing them. |
+| Replace an import | `POST /{id}/upload` | Installs a matching chain and private key under the existing ID. |
+| Renew | `POST /{id}/renew` | Queues a new ACME, internal or self-signed certificate. |
+| Download public chain | `GET /{id}/download` | Returns a ZIP archive with leaf and full chain, plus intermediate certificates when present. |
+| Export keypair | `GET /{id}/download?include_private_key=true` | Adds the unencrypted private key only after a fresh password check via the `X-Confirm-Password` header. |
+| Revoke | `POST /{id}/revoke` | Sends an explicit, irreversible revocation request for an unassigned ACME certificate. |
+| Delete | `DELETE /{id}` | Removes stored files and metadata locally. This does not revoke the certificate. |
+
+### PEM inspection and replacement
+
+Use the fields `certificate`, `certificate_key` and `intermediate_certificate` as JSON strings or multipart files. Submit the leaf certificate first, followed by any intermediate certificates in issuer order. The server verifies validity dates, chain order, issuer signatures, TLS server purpose, requested identities and key correspondence. Do not treat successful inspection as proof of public trust. A supplied final issuer can be a private trust anchor.
+
+Supply an unencrypted RSA or EC private key for the first upload. For a replacement, omit `certificate_key` to reuse the current key. If the certificate uses a different key, include it in the same request. Supply the entire chain on every upload. The service limits keys to 64 KiB and chains to 20 certificates and 512 KiB. Replacements must preserve the configured domain names, including attached hosts and stream authentication domains. If validation or the Nginx reload callback fails, the transaction restores the previous record and active files.
+
+The NPM compatibility API also supports the two-step workflow for custom certificates. An empty initial `other` record stays in `awaiting_upload` until the first valid upload provides a keypair. An import without an explicit domain list uses the certificate's DNS and IP subject alternative names, falling back to the common name for certificates without SANs.
+
+A ZIP containing `privkey.pem` is sensitive even after its certificate expires. Keep it off shared devices and prevent intermediaries and client tooling from logging the password header. The API only exports the selected server key, never the CA signing key, DNS credentials or ACME account key.
+
+### Revocation
+
+Detach the certificate from management, hosts and streams first, including disabled assignments. The service contacts the issuing ACME directory using its existing account. A record imported from NPM has no associated ACME account in this installation. Revoke that certificate with the original issuer separately.
+
+Supply a JSON body with `confirm` set to true and an optional `reason` number. Choose the [Let's Encrypt reason](https://letsencrypt.org/docs/revoking/) that describes the incident.
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Unspecified |
+| 1 | Key compromise |
+| 4 | Superseded |
+| 5 | Cessation of operation |
+
+The record enters `revoking` before contacting the issuer. A successful response or an issuer report that the certificate is already revoked sets `revoked`. If confirmation fails, the record enters `revoke_failed`. Verify account availability and retry the same request. All three statuses block new assignments, renewal and download. A request interrupted by a restart can be retried. Never assume a network failure means the issuer ignored the request.
+
+### Worker and storage
 
 The certificate worker processes pending orders and renewals. Generated leaves renew with one third of their lifetime remaining, or half for lifetimes up to ten days. Failed attempts use increasing delays up to twelve hours. Check the certificate status and retry after correcting configuration. A request failure does not replace the live certificate. A forced shutdown during validation can leave challenge data behind. Verify the exact TXT record before removing it to avoid affecting another pending order.
 
@@ -50,6 +89,6 @@ Install a trusted Ruby file in `/data/providers/dns/` and restart the service. O
 
 ## Verification and coverage
 
-Run `bundle exec ruby test/certificates_test.rb`. The suite covers real local issuance, import, rotation and a simulated ACME transaction using a local signer. DNS adapter tests use simulated responses. No public ACME issuer or live DNS account was modified during testing. The eight bundled adapters cover a subset of the [reference catalog](https://github.com/NginxProxyManager/nginx-proxy-manager/blob/v2.17.1/backend/certbot/dns-plugins.json). Other providers, delegated CNAME handling, independent connection tests, multi-zone DNS credentials, ACME account management, ARI and issuer-side revocation remain open.
+Run `bundle exec ruby test/certificates_test.rb` and `bundle exec ruby test/certificate_lifecycle_test.rb`. The suite covers real local issuance, import, rotation and a simulated ACME transaction using a local signer. DNS adapter and issuer revocation tests use simulated responses. No public ACME issuer or live DNS account was modified during testing. The eight bundled adapters cover a subset of the [reference catalog](https://github.com/NginxProxyManager/nginx-proxy-manager/blob/v2.17.1/backend/certbot/dns-plugins.json). Other providers, delegated CNAME handling, independent connection tests, multi-zone DNS credentials, ACME account management and ARI remain open.
 
 Review the [Let's Encrypt integration guide](https://letsencrypt.org/docs/integration-guide/), [validation methods](https://letsencrypt.org/docs/challenge-types/) and [Ruby ACME client](https://github.com/unixcharles/acme-client).

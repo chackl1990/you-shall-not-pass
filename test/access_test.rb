@@ -248,4 +248,13 @@ class AccessTest < GateTest
     refute Access.skip_otp?({ 'otp_bypass_ids' => [valid] }, 'bad-address')
     refute Access.skip_otp?(nil, IP)
   end
+
+  def test_import_safety_block_precedes_allow_and_login_bypasses
+    ids = [list('ip', IP)['id']]
+    blocked = { 'migration_blocked' => true, 'login' => 'totp', 'allow_ids' => ids,
+                'logic' => 'or', 'bypass_ids' => ids, 'otp_bypass_ids' => ids }
+    assert_equal :deny, decide(blocked)
+    assert_equal :deny, Access.check(blocked, IP, scope: 'streams:1')
+    assert_equal :allow, decide(blocked.merge('migration_blocked' => false))
+  end
 end

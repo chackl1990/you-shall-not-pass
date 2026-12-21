@@ -4,6 +4,7 @@ require 'ipaddr'
 require 'time'
 require_relative 'store'
 require_relative 'feeds'
+require_relative 'logbook'
 
 # All decisions work on local data. DNS, HTTP and GeoIP downloads happen in Feeds.tick.
 module Access
@@ -12,6 +13,7 @@ module Access
 
   def setup
     Feeds.setup
+    Logbook.setup
     Store.db.create_table?(:failed_attempts) do
       String :scope, null: false
       String :ip, null: false
@@ -232,6 +234,7 @@ module Access
 
   # :allow = no login needed, :login = validate session or credentials, :deny = refuse.
   def check(host, ip, scope:, peer: ip)
+    return :deny if host && host['migration_blocked']
     matcher = Matcher.new(address(ip))
     return :deny if matcher.any?(Store.settings['global_ids'])
     return :deny if host && host['cloudflare_only'] && !Feeds.cloudflare?(address(peer))
@@ -272,29 +275,11 @@ module Access
     labels
   end
 
-  # Keep the amount read bounded even on very large log files. The scope was
-  # emitted by the selected server block. Never infer ownership from Host.
-  def http_log
-    File.open(File.join(Store.data, 'nginx/access.log'), 'rb') do |file|
-      start = [file.size - 2_097_152, 0].max
-      file.seek(start)
-      text = file.read(2_097_152).to_s.force_encoding('UTF-8').scrub
-      rows = text.lines
-      rows.shift if start.positive?
-      rows.reverse_each.filter_map do |line|
-        row = JSON.parse(line)
-        next unless row.is_a?(Hash)
-        row['at'] = Time.iso8601(row.fetch('time')).to_i
-        row
-      rescue JSON::ParserError, KeyError, TypeError, ArgumentError
-        nil
-      end
-    end
-  rescue Errno::ENOENT
-    []
-  end
+  # The NPM log API filters this projection by authorized scope.
+  def http_log = Logbook.recent_http
 
   def recent_log(kind, user, scope: '', ip: '', result: '')
+    return Logbook.errors(user) if kind == 'errors'
     raise ArgumentError, 'Unknown log' unless %w[access login_logs audit].include?(kind)
     labels = scope_labels(user)
     if kind == 'access'
@@ -312,6 +297,23 @@ module Access
         query = query.where(Sequel.function(:json_extract, :payload, '$.success') => (result == 'success' ? 1 : 0))
       end
     end
-    query.reverse_order(:id).limit(500).select_map(:payload).map { |s| JSON.parse(s) }
+    query.reverse_order(:id).limit(500).select_map(:payload).map do |s|
+      row = JSON.parse(s)
+      if kind == 'login_logs'
+        row.slice('at', 'ip', 'scope', 'success', 'setup')
+      else
+        # A manager can audit their service without learning other operators' names.
+        actor = if user['admin']
+                  row['actor']
+                elsif row['actor'] == user['username']
+                  'You'
+                else
+                  'Another operator'
+                end
+        action = row['action']
+        action = 'Configuration change' unless user['admin'] || %w[Created Updated Deleted].include?(action)
+        row.slice('at', 'scope').merge('actor' => actor, 'action' => action)
+      end
+    end
   end
 end

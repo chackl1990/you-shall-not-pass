@@ -2,6 +2,10 @@
 
 require 'time'
 require_relative 'gate'
+require_relative 'api_users'
+require_relative 'api_operations'
+require_relative 'api_certificates'
+require_relative 'api_access_lists'
 
 # API credentials are never interchangeable with browser sessions. Challenges
 # are single-use, IP-bound and expire without granting any resource access.
@@ -31,6 +35,49 @@ module ApiTokens
                   kind: challenge_ip ? 'challenge' : 'admin')
     return {requires_2fa: true, challenge_token: token} if challenge_ip
     {token: token, expires: Time.at(expires).utc.iso8601}
+  end
+
+  def rotate(token)
+    Store.db.transaction(mode: :immediate) do
+      actor = lookup(token)
+      next unless actor && table.where(verifier: Identity.digest(token)).delete == 1
+      issue(actor)
+    end
+  end
+
+  # A preview can only read the target manager's assigned resources. Keep a
+  # verifier for the parent authorization, never its clear bearer credential.
+  def start_preview(bearer, ip, actor, target)
+    Store.db.transaction(mode: :immediate) do
+      raise Management::Forbidden unless actor['admin'] && lookup(bearer) == actor
+      raise Management::Forbidden unless Store.get('users',target['id']) == target && manager_target?(target)
+      parent = table[verifier:Identity.digest(bearer)]
+      expires = [Time.now.to_i + 300, parent[:expires]].min
+      proof = JSON.generate([parent[:verifier],Identity.fingerprint('admin',{},target)])
+      token = SecureRandom.urlsafe_base64(32)
+      table.insert(verifier:Identity.digest(token), kind:'preview', uid:target['id'], ip:ip,
+                   expires:expires, fp:proof)
+      Management.audit(actor,'Started read-only manager preview',"users:#{target['id']}")
+      {token:token, expires:Time.at(expires).utc.iso8601, read_only:true}
+    end
+  end
+
+  def manager_target?(target)
+    ENV['GATE_MANAGER_PREVIEW'] == '1' && Identity.manager?(target) && !target['admin'] && !target['force_change']
+  end
+
+  def preview(token, ip)
+    return unless token && ENV['GATE_MANAGER_PREVIEW'] == '1'
+    row = table[verifier:Identity.digest(token), kind:'preview', ip:ip]
+    return unless row && row[:expires] > Time.now.to_i
+    parent_id, target_fp = JSON.parse(row[:fp])
+    parent = table[verifier:parent_id, kind:'admin']
+    return unless parent && parent[:expires] > Time.now.to_i
+    actor = Store.get('users',parent[:uid])
+    return unless actor && actor['enabled'] && actor['admin'] && !actor['force_change']
+    return unless Identity.same?(parent[:fp], Identity.fingerprint('admin',{},actor))
+    target = Store.get('users',row[:uid])
+    target if manager_target?(target) && Identity.same?(target_fp, Identity.fingerprint('admin',{},target))
   end
 
   def lookup(token, challenge_ip: nil)
@@ -67,18 +114,41 @@ module ApiRoutes
   IDS = %w[allow_ids deny_ids bypass_ids otp_bypass_ids user_list_ids manager_ids].freeze
   PUBLIC_FIELDS = (TEXT + NUMBERS + FLAGS + IDS + %w[domains locations]).freeze
 
+  PREVIEW_READS = %r{\A/api/(?:(?:v1/)?(?:users/me|reports/hosts)|logs/(?:sources|tail)|(?:v1/(?:hosts|streams)|nginx/(?:proxy-hosts|redirection-hosts|dead-hosts|streams))(?:/[1-9]\d{0,16})?)\z}
+
   def api_routes
     path = @req.path_info.delete_suffix('/')
     return api_error(404) if ENV['NPM_API'] == '0' && !path.start_with?('/api/v1/')
+    @bearer = @req.get_header('HTTP_AUTHORIZATION').to_s[/\ABearer ([a-zA-Z0-9_-]{43})\z/i, 1]
+    @actor = ApiTokens.lookup(@bearer)
+    if !@actor && (preview = ApiTokens.preview(@bearer,@ip))
+      return api_error(403) unless @req.get? && PREVIEW_READS.match?(path)
+      @actor = preview
+    end
     if @req.post? && %w[/api/tokens /api/tokens/2fa /api/v1/tokens /api/v1/tokens/2fa].include?(path)
       return api_login(path.end_with?('/2fa'))
     end
-    @bearer = @req.get_header('HTTP_AUTHORIZATION').to_s[/\ABearer ([a-zA-Z0-9_-]{43})\z/i, 1]
-    @actor = ApiTokens.lookup(@bearer)
     return api_error(401) unless @actor
+    if @req.get? && %w[/api/tokens /api/v1/tokens].include?(path)
+      return api_error(403) if Access.lock('admin', @ip) == :soft
+      refreshed = ApiTokens.rotate(@bearer)
+      return refreshed ? json(refreshed) : api_error(401)
+    end
     if @req.delete? && %w[/api/tokens /api/v1/tokens].include?(path)
       ApiTokens.table.where(verifier: Identity.digest(@bearer)).delete
       return json(true)
+    end
+    if (match = %r{\A/api/users(?:/(me|[1-9]\d{0,16})(?:/(auth|permissions|login|2fa(?:/enable|/backup-codes)?))?)?\z}.match(path))
+      return api_users(*match.captures)
+    end
+    if (match = %r{\A/api/(?:nginx|v1)/certificates(?:/([1-9]\d{0,16}|validate|test-http|dns-providers)(?:/(renew|download|upload|revoke))?)?\z}.match(path))
+      return api_certificates(*match.captures, native: path.start_with?('/api/v1/'))
+    end
+    if (match = %r{\A/api/nginx/access-lists(?:/([1-9]\d{0,16}))?\z}.match(path))
+      return api_access_lists(match[1]&.to_i)
+    end
+    if %w[/api /api/schema /api/version/check /api/settings /api/settings/default-site /api/logs/sources /api/logs/tail].include?(path)
+      return api_operations(path)
     end
     if @req.get?
       case path
@@ -86,10 +156,10 @@ module ApiRoutes
         counts = api_visible('hosts').map { |r| r['type'] }.tally
         return json({proxy: counts.fetch('proxy', 0), redirection: counts.fetch('redirect', 0),
                      dead: counts.fetch('dead', 0), stream: api_visible('streams').size})
-      when '/api/users/me', '/api/v1/users/me'
+      when '/api/v1/users/me'
         return json(@actor.slice('id', 'name', 'username', 'email', 'admin'))
       end
-      if (ref = %r{\A/api/(nginx/certificates|users|audit-log|v1/certificates|v1/users|v1/user_lists|v1/audit)(?:/([1-9]\d{0,16}))?\z}.match(path))
+      if (ref = %r{\A/api/(audit-log|v1/users|v1/user_lists|v1/audit)(?:/([1-9]\d{0,16}))?\z}.match(path))
         return api_index(ref[1], ref[2]&.to_i)
       end
     end
@@ -128,6 +198,29 @@ module ApiRoutes
     object = JSON.parse(input)
     raise ArgumentError unless object.is_a?(Hash)
     object
+  end
+
+  def api_confirm_admin?
+    return false unless @actor['admin'] && Access.lock('admin', @ip) != :soft
+    verified = Identity.matches?(@actor['password_hash'], @req.get_header('HTTP_X_CONFIRM_PASSWORD'))
+    Access.attempt('admin', @ip, verified)
+  end
+
+  def api_fields!(input, keys)
+    raise ArgumentError unless input.is_a?(Hash) && (input.keys - keys).empty?
+    input
+  end
+
+  def api_boolean!(value)
+    raise ArgumentError unless value == true || value == false
+    value
+  end
+
+  def api_filter(rows, *keys)
+    query = @req.GET.fetch('query', '')
+    raise ArgumentError unless query.is_a?(String) && query.bytesize <= 512
+    return rows if query.empty?
+    rows.select { |row| row.values_at(*keys).flatten.any? { |str| str.to_s.downcase.include?(query.downcase) } }
   end
 
   def api_login(second_factor)
@@ -169,12 +262,6 @@ module ApiRoutes
     return api_error(404) if id && data.empty?
     rows = data.map do |r|
       case endpoint
-      when 'nginx/certificates'
-        {'id'=>r['id'], 'nice_name'=>r['name'], 'domain_names'=>r['domains'],
-         'provider'=>r['type'] == 'acme' ? 'letsencrypt' : 'other'}
-      when 'v1/certificates' then r.slice('id','name','domains','type','status','expires_at')
-      when 'users'
-        r.slice('id','name','email').merge('is_disabled'=>!r['enabled'], 'roles'=>r['admin'] ? ['admin'] : [])
       when 'v1/user_lists' then r.slice('id','name','enabled','type')
       when 'v1/users' then r.slice('id','name','enabled','username','admin')
       when 'audit-log'
@@ -194,6 +281,9 @@ module ApiRoutes
     keys = %w[name type enabled entries list_ids format interval column]
     view = ->(row) { row.slice('id', *keys) }
     return json(id ? view.call(current) : Store.all(kind).map(&view)) if @req.get?
+    if id && Store.all('api_acls').any? { |acl| acl.fetch('networks',{}).value?(id) }
+      return api_error(422)
+    end
     if @req.delete? && id
       Management.delete(kind, id, @actor)
       return json(true)
@@ -232,6 +322,7 @@ module ApiRoutes
       return json(api_present(current, type)) if id
       rows = api_visible(kind)
       rows.select! { |r| r['type'] == type } if type && kind == 'hosts'
+      rows = api_filter(rows, 'name', 'domains', 'target', 'incoming_port')
       return json(rows.map { |r| api_present(r, type) })
     end
     if @req.delete? && id
@@ -240,9 +331,20 @@ module ApiRoutes
     end
     return api_error(405) unless id ? @req.put? : @req.post?
     input = api_payload
+    acl_id = type == 'proxy' ? input.delete('access_list_id') { 0 } : 0
+    raise ArgumentError unless acl_id.is_a?(Integer) && acl_id >= 0
+    location_acls = {}
+    if type == 'proxy' && input['locations'].is_a?(Array)
+      input['locations'].each_with_index do |location, index|
+        raise ArgumentError unless location.is_a?(Hash)
+        list_id = location.delete('access_list_id') { 0 }
+        raise ArgumentError unless list_id.is_a?(Integer) && list_id >= 0
+        location_acls[index] = list_id if list_id.positive?
+      end
+    end
     attrs = type ? npm_attributes(input, type, current) : input
     api_validate!(attrs,kind)
-    if type && current && attrs.key?('locations') && Array(current['locations']).any? { |l| !l['advanced'].to_s.empty? }
+    if current && attrs.key?('locations') && Array(current['locations']).any? { |l| !l['advanced'].to_s.empty? || l['access'] }
       raise ArgumentError, 'Use the GUI to update custom snippets'
     end
     if id
@@ -253,7 +355,16 @@ module ApiRoutes
       attrs['login'] ||= 'none'
       attrs['forward_auth'] = true if type == 'proxy'
     end
-    saved = Management.save(kind, attrs, @actor)
+    if current && current['api_acl_id']
+      policy_fields = LocationPolicy::DEFAULTS.keys + ['type']
+      attrs['api_acl_id'] = nil if attrs.slice(*policy_fields).any? { |key,value| current[key] != value }
+    end
+    saved = Store.db.transaction(mode: :immediate) do
+      raise ArgumentError if id && Store.get(kind,id) != current
+      attrs.merge!(api_assigned_policy(acl_id)) if acl_id.positive?
+      location_acls.each { |i,list| attrs['locations'][i]['access'] = api_assigned_policy(list) }
+      Management.save(kind, attrs, @actor)
+    end
     json(api_present(saved, type), id ? 200 : 201)
   end
 
@@ -329,7 +440,17 @@ module ApiRoutes
     NPM_MAP.fetch(type).each { |key, field| output[key] = row[field] if row.key?(field) }
     output['certificate_id'] ||= 0
     if type == 'proxy'
-      output['locations'] = Array(row['locations']).map { |l| l.transform_keys(LOCATION.invert) }
+      output['access_list_id'] = api_assigned_id(record)
+      output['locations'] = Array(row['locations']).map.with_index do |location, index|
+        result = location.transform_keys(LOCATION.invert)
+        policy = record['locations'][index]['access']
+        if policy
+          id = api_assigned_id(policy)
+          result['access_list_id'] = id if id.positive?
+          result['access_managed_externally'] = true unless id.positive?
+        end
+        result
+      end
     elsif type == 'redirect'
       scheme, dest = row['redirect_url'].to_s.split('://', 2)
       output.merge!('forward_scheme'=>scheme == '$scheme' ? 'auto' : scheme, 'forward_domain_name'=>dest)

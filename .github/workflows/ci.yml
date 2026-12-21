@@ -28,15 +28,31 @@ jobs:
       - name: Run Ruby tests in the non-root runtime
         run: |
           docker run --rm gate:test bundle exec ruby -Itest -e 'Dir["test/*_test.rb"].sort.each { |f| require_relative f }'
-      - name: Verify the setup page over HTTPS
+      - name: Verify AMD64 startup over HTTPS
+        run: bash test/docker_smoke.sh gate:test linux/amd64
+
+  arm64:
+    # Manually exercise the foreign architecture without publishing to GHCR.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        id: builder
+      - name: Build and boot ARM64 locally
+        env:
+          PLATFORMS: ${{ steps.builder.outputs.platforms }}
         run: |
-          docker run --name gate-ci -d --init --cap-drop ALL --cap-add NET_BIND_SERVICE \
-            -p 127.0.0.1:8081:81 gate:test
-          trap 'docker rm -fv gate-ci >/dev/null' EXIT
-          curl -kfsS --retry 12 --retry-delay 2 --retry-all-errors --max-time 8 \
-            https://localhost:8081/_gate/setup -o setup.html
-          grep -iq '<form' setup.html
-          docker stop gate-ci
+          bash test/docker_platforms.sh "$PLATFORMS"
+          docker buildx build --platform linux/arm64 --load -t gate:test-arm64 \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" .
+          bash test/docker_smoke.sh gate:test-arm64 linux/arm64 "$GITHUB_SHA"
 
   publish:
     needs: test
@@ -54,7 +70,13 @@ jobs:
         with:
           platforms: arm64
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - name: Publish multi-architecture images
+        id: builder
+      - name: Check both builder platforms
+        env:
+          PLATFORMS: ${{ steps.builder.outputs.platforms }}
+        run: bash test/docker_platforms.sh "$PLATFORMS"
+      - name: Build private commit image
+        id: candidate
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -82,7 +104,32 @@ jobs:
             *) echo "Unable to verify package visibility (HTTP $status)." >&2; exit 1 ;;
           esac
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker buildx build --platform linux/amd64,linux/arm64 --push \
+          unset GH_TOKEN
+          result="$RUNNER_TEMP/gate-build.json"
+          docker buildx build --platform linux/amd64,linux/arm64 --push --build-arg "GATE_REVISION=$GITHUB_SHA" --metadata-file "$result" \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-            -t "$image:$tag" -t "$image:sha-$GITHUB_SHA" .
+            -t "$image:sha-$GITHUB_SHA" .
+          digest=$(jq -er '."containerimage.digest" | select(test("^sha256:[a-f0-9]{64}$"))' "$result")
+          printf 'image=%s\ntag=%s\ndigest=%s\n' "$image" "$tag" "$digest" >> "$GITHUB_OUTPUT"
+      - name: Verify exact AMD64 and ARM64 images before promotion
+        env:
+          IMAGE: ${{ steps.candidate.outputs.image }}
+          DIGEST: ${{ steps.candidate.outputs.digest }}
+        run: |
+          index="$RUNNER_TEMP/gate-index.json"
+          docker buildx imagetools inspect --raw "$IMAGE@$DIGEST" > "$index"
+          for arch in amd64 arm64; do
+            child=$(jq -er --arg arch "$arch" '
+              [.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch)]
+              | select(length == 1) | .[0].digest | select(test("^sha256:[a-f0-9]{64}$"))
+            ' "$index")
+            docker pull --platform "linux/$arch" "$IMAGE@$child"
+            bash test/docker_smoke.sh "$IMAGE@$child" "linux/$arch" "$GITHUB_SHA"
+          done
+      - name: Promote the verified index
+        env:
+          IMAGE: ${{ steps.candidate.outputs.image }}
+          DIGEST: ${{ steps.candidate.outputs.digest }}
+          TAG: ${{ steps.candidate.outputs.tag }}
+        run: docker buildx imagetools create --tag "$IMAGE:$TAG" "$IMAGE@$DIGEST"

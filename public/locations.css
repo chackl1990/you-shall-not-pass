@@ -1,0 +1,10 @@
+#custom-locations [hidden] { display: none !important; }
+#custom-locations .loc-item > summary { overflow-wrap: anywhere; }
+#custom-locations .loc-item > summary:hover { background-color: var(--tblr-bg-surface-secondary); }
+#custom-locations .loc-item[open] > summary { background-color: rgba(var(--tblr-primary-rgb), .05); }
+#custom-locations .loc-target { font-size: .85rem; }
+#custom-locations .form-hint { overflow-wrap: anywhere; }
+#custom-locations select[multiple] { min-height: 7rem; }
+@media (max-width: 575px) {
+  #custom-locations .loc-target { display: block; margin-block: .4rem; }
+}

@@ -1,0 +1,86 @@
+<% raise Management::Forbidden unless @user['admin']
+   policy = Backups.policy
+   snapshots = Backups.entries %>
+<div class="row g-3">
+  <section class="col-lg-5">
+    <div class="card h-100">
+      <div class="card-body">
+        <h2 class="card-title">Local snapshots</h2>
+        <p>Save the current configuration, database, certificates and provider scripts while the proxy runs. Restoring a snapshot signs everyone out.</p>
+        <p class="text-secondary">Snapshots in <code>/data/backups</code> contain private keys. Keep an encrypted copy off this server. Restore from the host into an empty volume with <code>bin/backup</code>.</p>
+        <form method="post" action="/backups">
+          <%= csrf_field %>
+          <button type="submit" class="btn btn-primary" name="action" value="create">Create snapshot</button>
+        </form>
+      </div>
+    </div>
+  </section>
+  <section class="col-lg-7">
+    <div class="card h-100">
+      <div class="card-body">
+        <h2 class="card-title">Automatic backups</h2>
+        <form method="post" action="/backups">
+          <%= csrf_field %>
+          <div class="row g-3 align-items-end">
+            <label class="col-sm-6">
+              <span class="form-label">Frequency</span>
+              <select class="form-select" name="interval">
+              <% Backups::INTERVALS.each_key do |key| %>
+                <option value="<%= key %>" <%= 'selected' if policy['interval'] == key %>><%= key.capitalize %></option>
+              <% end %>
+              </select>
+            </label>
+            <label class="col-sm-6">
+              <span class="form-label">Scheduled snapshots to keep</span>
+              <input class="form-control" type="number" name="keep" min="1" max="100" required value="<%= h policy['keep'] %>">
+            </label>
+          </div>
+          <p class="form-hint mt-2">Older scheduled snapshots are removed after the next successful run. Manual snapshots stay until you delete them.</p>
+          <button type="submit" class="btn btn-outline-primary" name="action" value="schedule">Save schedule</button>
+          <% if policy['next'] %>
+            <% next_at = [policy['next'], policy['failure'].to_i + 900].max %>
+            <span class="ms-2 text-secondary">Next run <time data-time="<%= next_at %>"><%= Time.at(next_at).utc %></time></span>
+          <% end %>
+        </form>
+      </div>
+    </div>
+  </section>
+  <% if policy['failure'] %>
+    <div class="col-12"><div class="alert alert-danger">The last scheduled backup failed. Check disk space and permissions. The scheduler retries after 15 minutes.</div></div>
+  <% end %>
+  <section class="col-12">
+    <div class="card">
+      <div class="card-header">
+        <h2 class="card-title">Saved snapshots</h2>
+        <span class="ms-auto text-secondary">Verify compares files with their saved checksums.</span>
+      </div>
+      <div class="table-responsive">
+        <table class="table table-vcenter card-table">
+          <thead><tr><th>Created</th><th>Snapshot directory</th><th>Type</th><th></th></tr></thead>
+          <tbody>
+          <% snapshots.each do |item| %>
+            <tr>
+              <td><time data-time="<%= item[:created] %>"><%= Time.at(item[:created]).utc %></time></td>
+              <td><code><%= h item[:name] %></code>
+                <% if policy['verified'] == item[:name] %>
+                  <div class="text-secondary small">Last checked <time data-time="<%= policy['verified_at'] %>"><%= Time.at(policy['verified_at']).utc %></time></div>
+                <% end %>
+              </td>
+              <td><span class="badge bg-blue-lt"><%= h item[:type].capitalize %></span></td>
+              <td>
+                <form method="post" action="/backups" class="d-flex justify-content-end gap-2">
+                  <%= csrf_field %>
+                  <input type="hidden" name="backup_id" value="<%= h item[:name] %>">
+                  <button type="submit" class="btn btn-sm btn-outline-secondary" name="action" value="verify">Verify</button>
+                  <button type="submit" class="btn btn-sm btn-outline-danger" data-confirm="Permanently delete this snapshot?" name="action" value="delete">Delete</button>
+                </form>
+              </td>
+            </tr>
+          <% end %>
+          <% if snapshots.empty? %><tr><td class="text-secondary p-4" colspan="4">No local snapshots yet.</td></tr><% end %>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+</div>

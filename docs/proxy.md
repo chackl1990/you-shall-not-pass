@@ -19,8 +19,38 @@ An initial startup performs the first two checks and writes the configuration be
 - Login-enabled hosts force HTTPS. Without an assigned certificate, Nginx uses a separate self-signed fallback that does not contain the management hostname. Replace it with a matching certificate before signing in. The application session cookies are stripped from requests to the backend. Set Forward Authorization only when required by the backend.
 - Explicit Force HTTPS uses a 301 redirect for NPM compatibility. The implicit upgrade on login-enabled sites uses 308. On redirection hosts, Preserve path and query appends the original request URI directly. Omit a trailing slash in the destination to avoid a double slash.
 - Static asset caching sets a 30-minute browser expiration. It does not create a shared response cache. The common-exploit option is a small rule set, not a WAF. HTTPS upstream connections use SNI. Configure upstream verification with the relevant trust bundle using trusted advanced directives if required.
-- The access log under `$DATA/nginx/access.log` records the selected configuration scope, direct peer, method, path without query, host and status. Configure external rotation for this file, then signal Nginx with USR1 to reopen it. The application retention setting applies separately to its SQLite logs.
+- The HTTP access log under `$DATA/nginx/access.log` records the selected configuration scope, direct peer, method, host, response bytes and status. It omits the request path and query. The embedded worker aggregates and rotates access logs, then signals Nginx with USR1. Runtime errors pass through a separate pipe for classification and redaction.
 - In production keep Puma and the status endpoint on their default private Unix sockets. The loopback TCP substitutes `NRG_PUMA_PORT` and `NRG_STATUS_PORT` are for isolated integration tests only. Calling Puma directly bypasses trusted Nginx header generation.
+
+## Custom locations
+
+Use a literal prefix such as `/reports/`. Nginx selects the most specific prefix for the normalized request path. Each configured location and the implicit root invoke a dedicated internal authorization check. Nginx overwrites the incoming selector and scope, and strips them before contacting the backend. A revision ties the selector to the stored configuration. A stale worker selecting a superseded route receives a denial.
+
+Omit `access` to inherit all host authentication and network rules. To require a separate Basic account list **and** a local network list, use this structure with the IDs of your own lists.
+
+```json
+{
+  "path": "/reports/",
+  "scheme": "http",
+  "target": "reports",
+  "port": 8080,
+  "access": {
+    "login": "basic",
+    "user_list_ids": [12],
+    "default_rule": "deny",
+    "allow_ids": [15],
+    "deny_ids": [],
+    "conflict": "deny",
+    "logic": "and",
+    "forward_auth": false
+  }
+}
+```
+
+- A separate location policy replaces login, network rules and exceptions. Global blocks, Cloudflare requirements, host locks and log scope still apply. A network-only policy uses `"login": "none"` and no user lists. A policy with `"logic": "or"` and a permissive network decision can skip Basic authentication.
+- A Basic location upgrades the entire host to HTTPS. Explicit overrides do not forward Authorization unless enabled. For imported overrides the source list determines forwarding. Set this only if the upstream is trusted to receive the credentials.
+- `{"blocked":true}` denies the location. Missing or disabled linked lists and out-of-date API assignments fail closed. Resolve imported ACL errors before activation. A forced password change on an account assigned only to a Basic sublocation requires administrator intervention. The host portal cannot change a location-only password.
+- Common advanced fragments can use `$forward_scheme`, `$server` and `$port` for the host target and `$forward_host` for the normalized original host with its matching port. Both `$x_forwarded_scheme` and `$x_forwarded_proto` reflect the connection to Nginx. Access checks start from `$realip_remote_addr` before applying Gate's trusted proxy rules. Existing NPM include files are not installed. Translate them before activation.
 
 ## Public response privacy
 
@@ -42,4 +72,4 @@ The event loop in `nginx/relay.rb` owns the incoming TCP and UDP sockets, forwar
 
 ## Smoke tests
 
-Run `bundle exec ruby test/proxy_test.rb` with Ruby dependencies, Nginx and the stream module installed. The tests exercise live HTTP and HTTPS forwarding, Basic Auth, the GUI redirect, custom defaults, global blocking, HTTP challenges, cookie filtering, reload failure, TCP and UDP delivery and active revocation. TLS stream configuration is syntax tested separately. The test runner substitutes loopback for Unix sockets on restricted hosts.
+Run `bundle exec ruby test/proxy_test.rb` with Ruby dependencies, Nginx and the stream module installed. The tests exercise live HTTP and HTTPS forwarding, Basic Auth, the GUI redirect, custom defaults, global blocking, HTTP challenges, cookie filtering, reload failure, TCP and UDP delivery and active revocation. A TLS client verifies the selected stream certificate and exchanges data with a plaintext test backend. The test runner substitutes loopback for Unix sockets on restricted hosts.

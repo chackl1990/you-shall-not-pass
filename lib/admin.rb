@@ -1,5 +1,8 @@
 # frozen_string_literal: true
 
+require_relative 'backups'
+require_relative 'import_review'
+
 module Admin
   NAMES = {'hosts'=>'Hosts','streams'=>'Streams','users'=>'Management users','user_lists'=>'User lists','members'=>'List members',
            'lists'=>'Access lists','locks'=>'Security','settings'=>'Settings','certificates'=>'Certificates'}.freeze
@@ -32,6 +35,7 @@ module Admin
                  ['/locks','Security','M12 3 3 6v5q1 7 9 10 8-3 9-10V6z M8 12l3 3 5-6'],
                  ['/certificates','Certificates','M6 9a6 6 0 1 0 12 0a6 6 0 1 0 -12 0 M8 14l-2 7 6-3 6 3-2-7']],
       'Operations'=>[['/logs','Logs','M4 3h16v18H4z M8 8h8 M8 12h8 M8 16h4'],
+                     ['/backups','Backups','M3 5h18v6H3z M3 13h18v6H3z M6 8h1 M6 16h1'],
                      ['/migration','NPM import','M12 3v12 M7 10l5 5 5-5 M4 16v5h16v-5'],
                      ['/config','Nginx','M8 6l-6 6 6 6 M16 6l6 6-6 6 M14 3l-4 18'],
                      ['/settings','Settings','M4 6h16 M4 12h16 M4 18h16 M9 4v4 M16 10v4 M7 16v4']]
@@ -53,11 +57,18 @@ module Admin
       raise Management::Forbidden unless @scope_filter.to_s.empty? || Management.scoped?(@user,@scope_filter)
       return render('logs','Logs')
     when '/locks' then return render('locks','Security') if @req.get?
+    when '/backups'
+      raise Management::Forbidden unless @user['admin']
+      if @req.post?
+        Backups.perform(@params, @user)
+        return redirect('/backups?saved=1')
+      end
+      return render('backups','Backups')
     when '/migration','/config','/certificates/ca.pem'
       raise Management::Forbidden unless @user['admin']
       return operations
     end
-    match = %r{\A/(hosts|streams|users|user_lists|members|lists|settings|locks|certificates)(?:/(new|\d+)(?:/(delete|renew|refresh|rollback|revoke))?)?\z}.match(@path)
+    match = %r{\A/(hosts|streams|users|user_lists|members|lists|settings|locks|certificates)(?:/(new|\d+)(?:/(delete|renew|refresh|rollback|revoke|replace|download|inspect))?)?\z}.match(@path)
     return json({error:'Not found'},404) unless match
     @kind, id, action = match.captures
     id = '1' if @kind == 'settings'
@@ -87,7 +98,13 @@ module Admin
     end
     raise Management::Forbidden unless @user['admin'] || @record
     @record ||= {'enabled'=>true}
-    return render('certificates','New certificate') if @kind == 'certificates'
+    if @kind == 'certificates'
+      if @record['id']
+        return render('certificate_detail', @record['name'])
+      end
+      @plan = Store.get('certificate_plans', @params['plan']) if @params['plan']
+      return render('certificates', 'New certificate')
+    end
     render(@kind == 'lists' ? 'lists' : 'editor', @record['id'] ? (@record['name'].to_s.empty? ? title : @record['name']) : "Add #{title.downcase.delete_suffix('s')}")
   end
 
@@ -95,8 +112,21 @@ module Admin
     case @path
     when '/migration'
       if @req.post?
-        @report = @params['action']=='import' ? Migration.import(@params.fetch('snapshot','')) : Migration.preview
-        Management.audit(@user,'Imported NPM database','admin') if @params['action']=='import'
+        case @params['action']
+        when 'import'
+          @report = Migration.import(@params.fetch('snapshot',''))
+          Management.audit(@user,'Imported NPM database','admin')
+        when 'default'
+          ImportReview.apply_default(@params['report'],@user)
+          return redirect('/migration?saved=1')
+        when 'assign'
+          @assigned = ImportReview.assign(@params['plan'], @params['certificate'], @user)
+          @report = Store.get('imports', @params['report'])
+        else
+          @report = Migration.preview
+        end
+      elsif @params['report']
+        @report = Store.get('imports', @params['report'])
       end
       render('migration','NPM import')
     when '/config'
@@ -148,6 +178,7 @@ module Admin
         @qr = RQRCode::QRCode.new(uri).as_svg(module_size:4,use_path:true)
       end
       result['totp_keys'] = keys
+      result['review_import'] = true if @user['admin'] && @params['review_import']=='1'
     end
     result
   end
@@ -159,7 +190,32 @@ module Admin
     elsif action
       raise Management::Forbidden unless @user['admin']
       case [@kind,action]
-      when ['certificates','renew'] then Certificates.renew(id)
+      when ['certificates','renew']
+        Certificates.renew(id)
+        Management.audit(@user,'Requested renewal',"certificates:#{id}")
+      when ['certificates','download']
+        private_key = @params['include_key']=='1'
+        if private_key
+          raise Management::Forbidden unless Identity.matches?(@user['password_hash'],sealed_fields['password'])
+        end
+        archive = Certificates.download(id,include_private_key: private_key)
+        Management.audit(@user,private_key ? 'Exported certificate with private key' : 'Exported public certificate',"certificates:#{id}")
+        return [200,App::HEADERS.merge('content-type'=>'application/zip',
+          'content-disposition'=>"attachment; filename=certificate-#{id}.zip"),[archive]]
+      when ['certificates','replace'], ['certificates','inspect']
+        private_key = sealed_fields['private_key']
+        private_key = nil if private_key.to_s.empty?
+        chain = @params['fullchain'].to_s
+        if action=='inspect' || @params['inspect']=='1'
+          @inspection = Certificates.validate_import(fullchain:chain,private_key:private_key)
+          return render('certificate_detail', @record['name'])
+        end
+        Certificates.replace(id,fullchain:chain,private_key:private_key) { Proxy.apply }
+        Management.audit(@user,'Replaced certificate',"certificates:#{id}")
+      when ['certificates','revoke']
+        raise Management::Forbidden unless Identity.matches?(@user['password_hash'],sealed_fields['password'])
+        Certificates.revoke(id,reason:@params['reason'])
+        Management.audit(@user,'Revoked certificate',"certificates:#{id}")
       when ['lists','refresh']
         raise ArgumentError, 'Only feed lists can be downloaded' unless @record['type']=='feed'
         Feeds.refresh(@record)

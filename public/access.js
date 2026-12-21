@@ -51,4 +51,29 @@
       if (refresh.checked && !document.hidden && !document.activeElement?.closest('form')) location.reload()
     }, 10000)
   }
-})()
+})();
+
+(() => {
+  const report = document.getElementById('traffic-report')
+  if (!report) return
+  const days = document.querySelector('[data-axis]')?.dataset.unit === '7'
+  const axisFormat = new Intl.DateTimeFormat(undefined, days
+    ? { day: 'numeric', month: 'short', timeZone: 'UTC' }
+    : { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+  const detailFormat = new Intl.DateTimeFormat(undefined, days
+    ? { dateStyle: 'medium', timeZone: 'UTC' }
+    : { dateStyle: 'medium', timeStyle: 'short' })
+  document.querySelectorAll('[data-axis]').forEach(label => {
+    label.textContent = axisFormat.format(Number(label.dataset.axis) * 1000)
+  })
+  document.querySelectorAll('[data-traffic]').forEach(bar => {
+    const at = detailFormat.format(Number(bar.dataset.traffic) * 1000)
+    const description = at + (days ? ' UTC' : '') + ' · ' + bar.dataset.report
+    bar.setAttribute('aria-label', description)
+    bar.title = description
+    const show = () => { report.textContent = description }
+    bar.addEventListener('mouseenter', show)
+    bar.addEventListener('focus', show)
+    bar.addEventListener('click', show)
+  })
+})();

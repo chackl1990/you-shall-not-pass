@@ -1,115 +1,6 @@
 # frozen_string_literal: true
 
-require 'digest'
-require 'tmpdir'
-require_relative '../lib/store'
-
-# Operate only on a stopped instance. Never load provider code or follow
-# arbitrary symlinks while processing a snapshot.
-module OfflineBackup
-  extend self
-  SKIP = %w[.offline.lock run nginx acme gate.sqlite-shm].freeze
-
-  def lock(data)
-    File.open(File.join(data, '.offline.lock'), File::RDWR | File::CREAT | File::NOFOLLOW, 0o600) do |f|
-      abort 'Stop NginxRubyGate before backup or restore.' unless f.flock(File::LOCK_EX | File::LOCK_NB)
-      yield
-    end
-  end
-
-  def walk(root, rel = '', &block)
-    Dir.each_child(File.join(root, rel)) do |name|
-      next if rel.empty? && SKIP.include?(name)
-      path = rel.empty? ? name : File.join(rel, name)
-      file = File.join(root, path)
-      stat = File.lstat(file)
-      case
-      when stat.directory?
-        block.call(path, :dir, nil)
-        walk(root, path, &block)
-      when stat.file? && stat.nlink == 1
-        block.call(path, :file, file)
-      when stat.symlink?
-        label = path[%r{\Acertificates/(management|[0-9]+)\z}, 1]
-        link = File.readlink(file)
-        abort 'Unsafe symbolic link' unless label && link.match?(%r{\A\.versions/#{label}/[0-9a-f]{32}\z})
-        block.call(path, :link, link)
-      else
-        abort 'Unexpected file type or hard link'
-      end
-    end
-  end
-
-  def copy(src, dest)
-    walk(src) do |path, type, value|
-      target = File.join(dest, path)
-      case type
-      when :dir then Dir.mkdir(target, 0o700)
-      when :link then File.symlink(value, target)
-      when :file
-        File.open(value, File::RDONLY | File::NOFOLLOW) do |input|
-          File.open(target, 'wx', 0o600) { |out| IO.copy_stream(input, out) }
-        end
-      end
-    end
-  end
-
-  def manifest(dir)
-    entries = {}
-    walk(dir) do |path, type, value|
-      entries[path] = [type.to_s, type == :file ? Digest::SHA256.file(value).hexdigest : value]
-    end
-    { 'version' => 1, 'entries' => entries }
-  end
-
-  def check(dir)
-    db = File.join(dir, 'gate.sqlite')
-    key = File.join(dir, 'master.key')
-    abort 'Missing database or key' unless File.file?(db) && File.size?(db) && File.file?(key) && File.size(key) == 32
-    # This is the staged copy. Recover any WAL, validate the key and discard
-    # session state. The live database is never opened by the command.
-    SQLite3::Database.open(db) do |db_copy|
-      db_copy.execute('PRAGMA trusted_schema = OFF')
-      row = db_copy.get_first_value("SELECT payload FROM records WHERE kind = 'settings' AND id = 1")
-      abort 'Not a valid NginxRubyGate snapshot' unless row && JSON.parse(row)['check']
-    end
-    Store.setup(dir)
-    abort 'Database integrity failure' unless Store.db.fetch('PRAGMA integrity_check').first[:integrity_check] == 'ok'
-    %i[identities form_keys leases api_tokens].each { |table| Store.db[table].delete if Store.db.table_exists?(table) }
-    Store.db.run('VACUUM')
-    Store.db.disconnect
-    FileUtils.remove_entry(File.join(dir, 'run'))
-  end
-
-  def create(data, location)
-    abort 'Snapshot directory already exists' if File.exist?(location) || File.symlink?(location)
-    Dir.mktmpdir('.snapshot-', File.dirname(location)) do |tmp|
-      staging = File.join(tmp, 'backup')
-      files = File.join(staging, 'files')
-      FileUtils.mkdir_p(files, mode: 0o700)
-      copy(data, files)
-      check(files)
-      File.write(File.join(staging, 'manifest.json'), JSON.generate(manifest(files)), perm: 0o600)
-      File.rename(staging, location)
-    end
-  end
-
-  def restore(data, location)
-    abort 'Restore into an empty data volume only' unless Dir.children(data) == ['.offline.lock']
-    files = File.join(location, 'files')
-    manifest_path = File.join(location, 'manifest.json')
-    abort 'Invalid snapshot' unless File.lstat(files).directory? && File.lstat(manifest_path).file?
-    Dir.mktmpdir('.restore-', data) do |tmp|
-      copy(files, tmp)
-      abort 'Backup checksum mismatch' unless JSON.parse(File.read(manifest_path)) == manifest(tmp)
-      check(tmp)
-      # Publish the database last. Never overwrite an existing installation.
-      Dir.children(tmp).sort_by { |name| name == 'gate.sqlite' ? 1 : 0 }.each do |name|
-        File.rename(File.join(tmp, name), File.join(data, name))
-      end
-    end
-  end
-end
+require_relative '../lib/backup_snapshot'
 
 File.umask(0o077)
 command, path = ARGV
@@ -118,5 +9,11 @@ data = File.expand_path(ENV.fetch('DATA', '/data'))
 path = File.expand_path(path)
 abort 'Use real paths, not symlinks' if File.realpath(data) != data || File.realpath(File.dirname(path)) != File.dirname(path) || File.symlink?(path)
 abort 'Data and backup paths must be separate' if path == data || path.start_with?(data + '/') || data.start_with?(path + '/')
-OfflineBackup.lock(data) { OfflineBackup.public_send(command, data, path) }
+begin
+  BackupSnapshot.lock(File.join(data, '.offline.lock')) { BackupSnapshot.public_send(command, data, path) }
+rescue BackupSnapshot::Busy
+  abort 'Stop NginxRubyGate before backup or restore.'
+rescue BackupSnapshot::Invalid => e
+  abort e.message
+end
 puts 'Backup operation complete. Store snapshots privately. They contain credentials and keys.'

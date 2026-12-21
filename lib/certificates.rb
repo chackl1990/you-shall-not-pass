@@ -7,6 +7,7 @@ require 'securerandom'
 require 'json'
 require 'net/http'
 require_relative 'store'
+require_relative 'certificate_lifecycle'
 
 module Certificates
   extend self
@@ -76,7 +77,11 @@ module Certificates
 
   # Only ACME operations are asynchronous. An unvalidated upload never becomes visible to Nginx.
   def issue(options)
-    domains = normalize(options.fetch('domains', []))
+    names = options.fetch('domains', [])
+    if options['type'] == 'import' && Array(names).empty?
+      names = validate_import(fullchain: options['fullchain']).fetch('domains')
+    end
+    domains = normalize(names)
     row = { 'name' => options['name'].to_s.strip, 'domains' => domains, 'type' => options['type'],
             'status' => 'pending', 'generation' => SecureRandom.hex(16) }
     row['name'] = domains.first if row['name'].empty?
@@ -88,7 +93,7 @@ module Certificates
       cert, key = generate(domains, internal: row['type'] == 'internal')
       chain = cert.to_pem
     when 'import'
-      key = OpenSSL::PKey.read(options['private_key'].to_s, '')
+      key = parse_private_key(options['private_key'])
       chain = options['fullchain'].to_s
     else
       raise ArgumentError, 'Invalid certificate type'
@@ -96,13 +101,6 @@ module Certificates
     install(row, chain, key)
   rescue OpenSSL::OpenSSLError
     raise ArgumentError, 'Invalid certificate or private key. Use PEM and an unencrypted private key.'
-  end
-
-  def renew(id)
-    row = Store.get('certificates', id)
-    raise ArgumentError, 'Unknown certificate' unless row
-    raise ArgumentError, 'Imported certificates require replacement' if row['type'] == 'import'
-    Store.save('certificates', row.merge('status' => 'pending', 'next_attempt' => 0, 'failures' => 0))
   end
 
   def purge(id)
@@ -117,7 +115,7 @@ module Certificates
     lock('renewal', nonblocking: true) do
       changed = ensure_management
       Store.all('certificates').each do |row|
-        next if row['type'] == 'import'
+        next if row['type'] == 'import' || INACTIVE.include?(row['status'])
         next if row['next_attempt'].to_i > Time.now.to_i
         next if row['status'] == 'ready' && row['renew_at'].to_i > Time.now.to_i
         begin
@@ -241,28 +239,18 @@ module Certificates
   end
 
   def install(row, chain, key)
-    certs = chain.scan(/-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----/m)
-                 .map { |pem| OpenSSL::X509::Certificate.new(pem) }
+    certs = checked_chain(chain, key, row['domains'])
     leaf = certs.first
-    raise ArgumentError, 'Unsupported private key' unless key.is_a?(OpenSSL::PKey::RSA) || key.is_a?(OpenSSL::PKey::EC)
-    raise ArgumentError, 'Private key does not match certificate' unless leaf && key.private? && leaf.check_private_key(key)
-    constraints = leaf.extensions.find { |extension| extension.oid == 'basicConstraints' }
-    raise ArgumentError, 'A CA cannot be used as a server certificate' if constraints&.value&.include?('CA:TRUE')
-    raise ArgumentError, 'Certificate is not currently valid' unless certs.all? { |c| Time.now.between?(c.not_before, c.not_after) }
-    raise ArgumentError, 'Invalid certificate chain order' unless certs.each_cons(2).all? { |a, b| a.issuer == b.subject && a.verify(b.public_key) }
-    row['domains'].each do |name|
-      test_name = name.sub(/\A\*\./) { "#{SecureRandom.hex(16)}." }
-      raise ArgumentError, "Certificate does not cover #{name}" unless OpenSSL::SSL.verify_certificate_identity(leaf, test_name)
-    end
     expires = leaf.not_after.to_i
     lifetime = expires - leaf.not_before.to_i
     renew_at = expires - lifetime / (lifetime <= 10 * DAY ? 2 : 3)
-    updated = row.merge('status' => 'ready', 'expires_at' => expires, 'renew_at' => renew_at,
+    updated = row.merge('status' => 'ready', 'sha256' => fingerprint(leaf), 'expires_at' => expires, 'renew_at' => renew_at,
                         'error' => nil, 'failures' => 0, 'next_attempt' => 0)
     Store.db.transaction(mode: :immediate) do
       next if row['id'] && !current?(row)
       record = Store.save('certificates', updated)
       publish(record['id'], certs.map(&:to_pem).join, key)
+      yield if block_given?
       record
     end
   end
@@ -276,8 +264,20 @@ module Certificates
     FileUtils.mkdir_p(dir, mode: 0o700)
     File.write(File.join(dir, 'fullchain.pem'), fullchain, perm: 0o644)
     File.write(File.join(dir, 'privkey.pem'), key.private_to_pem, perm: 0o600)
+    target = File.join(directory, label)
+    previous = File.readlink(target) if File.symlink?(target)
     File.symlink(relative, temp)
-    File.rename(temp, File.join(directory, label))
+    File.rename(temp, target)
+    Store.db.after_rollback(savepoint: true) do
+      next unless File.symlink?(target) && File.readlink(target) == relative
+      if previous
+        File.symlink(previous, temp)
+        File.rename(temp, target)
+      else
+        File.unlink(target)
+      end
+      FileUtils.rm_rf(dir)
+    end
   ensure
     FileUtils.rm_f(temp) if temp
   end
@@ -307,6 +307,9 @@ module Certificates
     require 'acme-client'
     endpoint = row['staging'] ? STAGING : ACME
     file = File.join(directory, "account-#{OpenSSL::Digest::SHA256.hexdigest(endpoint + row.fetch('email'))}.json")
+    if row['status'] == 'revoking' && !File.exist?(file)
+      raise OrderError, 'ACME account unavailable'
+    end
     unless File.exist?(file)
       save_secret(file, 'key' => OpenSSL::PKey::EC.generate('prime256v1').private_to_pem)
     end
@@ -315,6 +318,7 @@ module Certificates
                               kid: account['kid'], bad_nonce_retry: 2,
                               connection_options: { request: { timeout: 30, open_timeout: 10 } })
     unless account['kid']
+      raise OrderError, 'ACME account unavailable' if row['status'] == 'revoking'
       client.new_account(contact: "mailto:#{row.fetch('email')}", terms_of_service_agreed: row.fetch('terms'))
       save_secret(file, account.merge('kid' => client.kid))
     end

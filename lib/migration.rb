@@ -16,6 +16,18 @@ class Migration
   TABLES = %w[proxy_host redirection_host dead_host stream access_list access_list_client
               access_list_auth user user_permission auth certificate setting migrations].freeze
 
+  # Shared with the NPM API adapter. The converter does not use a snapshot.
+  def self.converted_rules(rows) = allocate.send(:converted_rules, rows)
+
+  def self.covers_name?(patterns, name)
+    name = name.to_s.downcase.delete_suffix('.')
+    Array(patterns).any? do |pattern|
+      pattern = pattern.to_s.downcase.delete_suffix('.')
+      pattern == name || (pattern.start_with?('*.') && name.count('.') == pattern.count('.') &&
+                          name.end_with?(pattern.delete_prefix('*')))
+    end
+  end
+
   def self.preview
     new(false).run
   end
@@ -35,18 +47,33 @@ class Migration
   end
 
   def run(reviewed_snapshot = nil)
-    file = source_file('data/database.sqlite')
-    raise ArgumentError, 'Missing /migration/data/database.sqlite' unless file
+    paths = %w[data/database.sqlite database.sqlite].filter_map { |path| source_file(path) }.uniq
+    raise ArgumentError, 'Mount one database.sqlite under /migration or /migration/data.' unless paths.size == 1
+    file = paths.first
 
     @fingerprint = Digest::SHA256.file(file).hexdigest
-    if reviewed_snapshot && reviewed_snapshot != @fingerprint
+    if reviewed_snapshot && reviewed_snapshot.to_s.split('.').first != @fingerprint
       raise ArgumentError, 'The SQLite snapshot changed. Preview it again before importing.'
     end
     rows = read_database(file)
     @schema = rows['migrations'].last&.fetch('name', nil) || 'legacy or unknown'
+    @inventory = {}
+    @plans = {}
+    @service_rows = []
+    @domain_names = {}
+    @cert_files = {}
+    rows['certificate'].each do |cert|
+      number = Integer(cert.fetch('id'))
+      dir = cert['provider'] == 'letsencrypt' ? "letsencrypt/live/npm-#{number}" : "data/custom_ssl/npm-#{number}"
+      @cert_files[number] = %w[fullchain.pem privkey.pem].map { |file_name| source_file("#{dir}/#{file_name}") }
+    end
+    @bundle = bundle_digest
+    if reviewed_snapshot && reviewed_snapshot != snapshot_token
+      raise ArgumentError, 'Certificate files changed. Preview the snapshot again.'
+    end
     raise ArgumentError, 'Source changed during read' unless Digest::SHA256.file(file).hexdigest == @fingerprint
     Store.db.transaction(mode: @write ? :immediate : :deferred) do
-      duplicate = Store.all('imports').any? { |record| record['snapshot'] == @fingerprint }
+      duplicate = Store.all('imports').any? { |record| record['snapshot'].to_s.split('.').first == @fingerprint }
       if duplicate
         raise ArgumentError, 'This SQLite snapshot has already been imported' if @write
         @warnings << 'This snapshot has already been imported.'
@@ -63,9 +90,15 @@ class Migration
         rows[table].each { |row| import_host(table, row) }
       end
       import_audit(file)
-      @warnings << 'Review NPM settings and default site manually.' unless rows['setting'].empty?
+      default = rows['setting'].find { |entry| entry['id'] == 'default-site' }&.dig('value')
+      @default = { 'congratulations'=>'welcome', '404'=>'404', '444'=>'444' }[default]
+      @warnings << 'Review the source default site before applying it.' if default
+      @warnings << 'Recreate custom redirects or HTML in Settings.' if default && !@default
+      @warnings << 'Old NPM signing keys, sessions and API tokens are never imported.' if source_file('data/keys.json') || source_file('keys.json')
+      raise ArgumentError, 'Certificate files changed during import.' if @bundle != bundle_digest
       raise ArgumentError, 'Source changed during migration' unless Digest::SHA256.file(file).hexdigest == @fingerprint
-      report = {'schema' => @schema, 'snapshot' => @fingerprint, 'counts' => @counts,
+      report = {'schema' => @schema, 'snapshot' => snapshot_token, 'counts' => @counts,
+                'default_site'=>@default, 'inventory'=>@inventory.values, 'services'=>@service_rows, 'duplicate'=>duplicate,
                 'warnings' => @warnings.uniq, 'items' => @items}
       if @write
         report['name'] = "NPM #{Time.now.utc.iso8601}"
@@ -80,6 +113,17 @@ class Migration
   end
 
   private
+
+  def snapshot_token = "#{@fingerprint}.#{@bundle}"
+
+  def bundle_digest
+    digest = Digest::SHA256.new
+    @cert_files.each do |id, paths|
+      digest << id.to_s << ':'
+      paths.each { |p| digest << (p ? Digest::SHA256.file(p).hexdigest : '-') << ':' }
+    end
+    digest.hexdigest
+  end
 
   def source_file(relative)
     file = File.realpath(File.join(@root, relative))
@@ -96,14 +140,28 @@ class Migration
     db = SQLite3::Database.new(file, readonly: true)
     db.execute('PRAGMA trusted_schema = OFF')
     db.execute('PRAGMA query_only = ON')
+    raise ArgumentError, 'SQLite integrity check failed.' unless db.get_first_value('PRAGMA quick_check') == 'ok'
     db.results_as_hash = true
     available = db.execute("SELECT name FROM sqlite_schema WHERE type = 'table' AND sql LIKE 'CREATE TABLE %'").map { |r| r['name'] }
     raise ArgumentError, 'Missing NPM proxy_host table' unless available.include?('proxy_host')
+    # Never materialize DNS secrets, historic audit details or unrelated keys.
+    columns = {
+      'certificate'=>%w[id provider nice_name domain_names expires_on is_deleted],
+      'setting'=>%w[id value], 'access_list_auth'=>%w[id username password access_list_id is_deleted]
+    }
     if available.include?('access_list') && !available.include?('access_list_auth')
       raise ArgumentError, 'Incomplete NPM access list tables'
     end
     TABLES.to_h do |name|
-      records = available.include?(name) ? db.execute(%(SELECT * FROM "#{name}" ORDER BY id)) : []
+      records = []
+      if available.include?(name)
+        existing = db.execute(%(PRAGMA table_info("#{name}"))).map { |r| r['name'] }
+        fields = columns[name] ? (columns[name] & existing).join(',') : '*'
+        if name == 'certificate' && existing.include?('meta')
+          fields += ", CASE WHEN json_valid(meta) THEN json_extract(meta, '$.dns_provider') END AS dns_provider"
+        end
+        records = db.execute(%(SELECT #{fields} FROM "#{name}" ORDER BY id))
+      end
       [name, records.reject { |row| yes?(row['is_deleted']) }]
     end
   rescue SQLite3::Exception
@@ -137,30 +195,41 @@ class Migration
     certs.each do |cert|
       id = Integer(cert.fetch('id'))
       le = cert['provider'] == 'letsencrypt'
-      dir = le ? "letsencrypt/live/npm-#{id}" : "data/custom_ssl/npm-#{id}"
-      pem, key = %w[fullchain.pem privkey.pem].map { |f| source_file("#{dir}/#{f}") }
-      unless pem && key
-        @warnings << "Certificate ##{id} missing. Attach a valid certificate before activating its services."
-        next
-      end
-      @warnings << "Certificate ##{id} requires a new ACME renewal configuration." if le
       domains = parsed(cert['domain_names'], [])
+      @domain_names[id] = domains
       name = cert['nice_name'].to_s.empty? ? "NPM ##{id}" : cert['nice_name']
-      if @write
+      provider = cert['dns_provider'].to_s
+      provider = nil unless provider.match?(/\A[a-z0-9-]{1,60}\z/)
+      info = @inventory[id] = { 'number'=>id, 'name'=>name, 'domains'=>domains,
+        'provider'=>le ? 'acme' : 'import', 'dns_provider'=>provider, 'references'=>0,
+        'expiry'=>cert['expires_on'].to_s[/\A\d{4}-\d{2}-\d{2}/], 'available'=>false }
+      pem, key = @cert_files.fetch(id)
+      if pem && key
         begin
-          issued = Certificates.issue('name' => name, 'domains' => domains, 'type' => 'import',
-                                      'fullchain' => File.read(pem), 'private_key' => File.read(key))
-          @certificates[id] = issued.fetch('id')
-          @created_certs << issued.fetch('id')
+          raise ArgumentError if File.size(pem)>1_048_576 || File.size(key)>131_072
+          fullchain, private_key = File.read(pem), File.read(key)
+          Certificates.validate_import(fullchain: fullchain, private_key: private_key, domains: domains)
+          if @write
+            issued = Certificates.issue('name'=>name, 'domains'=>domains, 'type'=>'import',
+                                        'fullchain'=>fullchain, 'private_key'=>private_key)
+            @certificates[id] = issued.fetch('id')
+            @created_certs << issued.fetch('id')
+          else
+            @certificates[id] = -id
+          end
+          info['available'] = true
+          @items << "certificates · #{name}"
+          @counts['certificates'] += 1
+          @warnings << "Certificate ##{id} requires a new ACME renewal configuration." if le
         rescue ArgumentError
           @warnings << "Certificate ##{id} rejected. Check expiry, names and key pair."
-          next
         end
       else
-        @certificates[id] = -id
+        @warnings << "Certificate ##{id} missing. Attach a valid certificate before activating its services."
       end
-      @items << "certificates · #{name}"
-      @counts['certificates'] += 1
+      next if info['available'] && !le
+      @plans[id] = save('certificate_plans', info.except('references').merge('source'=>@fingerprint))
+      info['plan_id'] = @plans[id] if @write
     end
   end
 
@@ -205,15 +274,17 @@ class Migration
       secret = meta['totp_secret'] if totp
       secret = nil unless secret.to_s.match?(/\A[A-Z2-7]{8,128}\z/i)
       hash = auth['secret'].to_s
+      needs_reset = false
       unless hash.match?(/\A\$2[aby]\$(?:0[4-9]|1[0-4])\$[.\/A-Za-z0-9]{53}\z/)
         @warnings << "NPM account ##{row['id']} needs a password reset."
+        needs_reset = true
         hash = @write ? Identity.password_hash(SecureRandom.hex(32)) : ''
       end
       @warnings << "NPM account ##{row['id']} needs TOTP re-enrollment." if totp && !secret
       save('users', 'username' => username, 'email' => row['email'], 'name' => row['name'] || username,
                     'enabled' => false, 'admin' => false, 'force_change' => false, 'password_hash' => hash,
                     'totp_required' => totp, 'totp_secret' => (@write && secret ? Store.encrypt(secret) : nil),
-                    'npm_user_id' => row['id'], 'npm_roles' => parsed(row['roles'], []),
+                    'npm_reset_required'=>needs_reset, 'npm_user_id' => row['id'], 'npm_roles' => parsed(row['roles'], []),
                     'npm_permissions' => (permissions[row['id']] || {}).except('meta'))
     end
   end
@@ -237,6 +308,17 @@ class Migration
                               'entries' => entries, 'list_ids' => [])
           list["#{mode}_ids"] = [lid]
         end
+      end
+      unless list['invalid'] || (auth.empty? && rules.empty?)
+        networks = {}
+        %w[allow deny].each do |directive|
+          lid = Array(list["#{directive}_ids"]).first
+          networks[directive] = lid if lid
+        end
+        list['api_acl_id'] = save('api_acls','name'=>name,'pass_auth'=>yes?(row['pass_auth']),
+          'satisfy_any'=>yes?(row['satisfy_any']),'networks'=>networks,'entries'=>converted_rules(rules),
+          'clients'=>rules.map { |r| r.slice('directive','address') },'has_items'=>!auth.empty?,
+          'list_id'=>list['user_list_ids'].first)
       end
       @lists[id] = list
     end
@@ -266,15 +348,21 @@ class Migration
       end
       @warnings << "Basic password for #{name} is below the 12-character minimum. Rotate after migration." if password.length < 12
       @seen[name] = password
-      members << [name, password]
+      placeholder = password.length <= 3 && password.chars.uniq.size == 1
+      if placeholder
+        @warnings << "Basic member #{name} in list ##{list_id} has a possible placeholder. Account disabled until password reset."
+      end
+      members << [name, password, placeholder]
     end
     id = save('user_lists', 'name' => label, 'type' => 'local', 'enabled' => !list['invalid'],
                              'npm_access_list_id' => list_id)
     list['user_list_ids'] = [id]
-    members.each do |name, password|
-      hash = @write ? Argon2::Password.create(password, t_cost: 3, m_cost: 15, p_cost: 1) : ''
+    members.each do |name, password, placeholder|
+      source = placeholder ? SecureRandom.hex(32) : password
+      hash = @write ? Argon2::Password.create(source, t_cost: 3, m_cost: 15, p_cost: 1) : ''
       save('members', 'list_id' => id, 'username' => name, 'name' => name, 'email' => '',
-                      'enabled' => true, 'force_change' => false, 'totp_required' => false,
+                      'enabled'=>!placeholder, 'npm_reset_required'=>placeholder,
+                      'force_change' => false, 'totp_required' => false,
                       'password_hash' => hash)
     end
   end
@@ -319,11 +407,14 @@ class Migration
   def import_host(table, row)
     stream = table == 'stream'
     origin = "#{table} ##{row['id']}"
-    data = {'enabled' => false, 'login' => 'none', 'manager_ids' => [], 'user_list_ids' => [], 'otp_bypass_ids' => [],
+    data = {'enabled' => false, 'login' => 'none', 'manager_ids' => [], 'user_list_ids' => [], 'otp_bypass_ids' => [], 'bypass_ids'=>[],
             'allow_ids' => [], 'deny_ids' => [], 'default_rule' => 'allow', 'conflict' => 'deny',
             'logic' => 'and', 'npm_origin' => origin, 'npm_enabled' => yes?(row['enabled']),
             'npm_owner_user_id' => row['owner_user_id']}
     blocked = false
+    data['npm_snapshot'] = @fingerprint
+    data['npm_id'] = row['id']
+    data['npm_review_reasons'] = []
     if stream
       port = row.fetch('incoming_port')
       @warnings << "#{origin} port #{port} conflicts with an existing stream." if @ports.include?(port)
@@ -347,8 +438,18 @@ class Migration
           location_acl = loc['access_list_id'].to_i
           if location_acl.positive? && location_acl != row['access_list_id'].to_i
             result['npm_access_list_id'] = location_acl
-            @warnings << "#{origin} blocked. Location #{loc['path']} overrides ACL with list ##{location_acl}. Review manually."
-            blocked = true
+            policy = @lists[location_acl]
+            if policy && !policy['invalid']
+              result['access'] = policy.merge('conflict'=>'deny', 'allow_ids'=>policy.fetch('allow_ids',[]),
+                  'deny_ids'=>policy.fetch('deny_ids',[]))
+              @warnings << "#{origin} overrides ACL with list ##{location_acl} at a custom location. Review the assignment."
+              data['npm_review_reasons'] << 'Location access override'
+            else
+              result['access'] = {'blocked'=>true}
+              @warnings << "#{origin} overrides ACL with unresolved list ##{location_acl}. Location blocked."
+              data['npm_review_reasons'] << 'Unresolved location access'
+              blocked = true
+            end
           end
           result
         end
@@ -366,6 +467,19 @@ class Migration
       end
       if data['advanced'] != '' || Array(data['locations']).any? { |l| l['advanced'] != '' }
         @warnings << "#{origin} contains raw Nginx directives. Review manually before activation."
+        data['npm_review_reasons'] << 'Custom Nginx directives'
+        snippets = [data['advanced'], *Array(data['locations']).map { |r| r['advanced'] }].join("\n")
+        if snippets.match?(/^\s*access_log\s+off\s*;/i)
+          data['npm_review_reasons'] << 'HTTP logging disabled by source'
+        end
+        if snippets.match?(/(?:set_real_ip_from|real_ip_header|real_ip_recursive|http_cf_connecting_ip)\b/i)
+          data['npm_review_reasons'] << 'Client IP trust settings'
+          if data['advanced'].match?(/if\s*\(\s*\$http_cf_connecting_ip\s*=\s*(?:""|'')\s*\)\s*\{\s*return\s+(?:403|444)\s*;/i)
+            data['cloudflare_only'] = true
+            data['npm_review_reasons'] << 'Cloudflare peer check added'
+          end
+          @warnings << "#{origin} changes client IP handling. Check trusted peers and Cloudflare rules."
+        end
       end
     end
     acl = row['access_list_id'].to_i
@@ -376,19 +490,35 @@ class Migration
       else
         blocked = true
         @warnings << "#{origin} blocked. Review access list ##{acl}."
+        data['npm_review_reasons'] << 'Missing or invalid access list'
+        data.merge!('default_rule'=>'deny','allow_ids'=>[],'logic'=>'and')
       end
     end
     cert = row['certificate_id'].to_i
     if cert.positive?
+      data['npm_certificate_id'] = cert
+      @inventory[cert]['references'] += 1 if @inventory[cert]
+      data['certificate_plan_id'] = @plans[cert] if @plans[cert]
       data['stream_tls'] = true if stream && data['tcp']
+      if !stream && @domain_names.key?(cert) && !data['domains'].all? { |name| Migration.covers_name?(@domain_names[cert], name) }
+        data['npm_tls_mismatch'] = true
+        @warnings << "#{origin} hostname does not match the names recorded for certificate ##{cert}. Check the actual certificate."
+        blocked = true
+      end
       data['certificate_id'] = @certificates[cert]
       unless data['certificate_id']
         @warnings << "#{origin} blocked. Review certificate ##{cert}."
         blocked = true
       end
     end
-    data.merge!('default_rule' => 'deny', 'allow_ids' => [], 'logic' => 'and') if blocked
-    save(stream ? 'streams' : 'hosts', data)
+    data['migration_blocked'] = blocked || !data['npm_review_reasons'].empty?
+    kind = stream ? 'streams' : 'hosts'
+    saved_id = save(kind, data)
+    @service_rows << { 'kind'=>kind, 'id'=>(saved_id if @write), 'origin'=>origin, 'name'=>data['name'],
+      'active'=>data['npm_enabled'], 'login'=>data['login'], 'locations'=>Array(data['locations']).length,
+      'review'=>data['npm_review_reasons'], 'certificate'=>data['npm_certificate_id'],
+      'missing'=>cert.positive? && !data['certificate_id'], 'mismatch'=>data['npm_tls_mismatch'] }
+
   end
 
   def proxy_fields(row)

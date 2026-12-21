@@ -18,9 +18,9 @@ class ApiTest < GateTest
                        'password_hash'=>Identity.password_hash(@password))
   end
 
-  def api(method, path, body=nil, expect: 200, ip:'192.0.2.1')
+  def api(method, path, body=nil, expect: 200, ip:'192.0.2.1', confirm:nil)
     response = @app.request(method, "https://gate.test/api/#{path}", 'HTTP_X_GATE_SCOPE'=>'admin',
-      'HTTP_X_GATE_IP'=>ip, 'CONTENT_TYPE'=>'application/json', 'HTTP_AUTHORIZATION'=>"Bearer #{@token}",
+      'HTTP_X_GATE_IP'=>ip, 'HTTP_X_CONFIRM_PASSWORD'=>confirm, 'CONTENT_TYPE'=>'application/json', 'HTTP_AUTHORIZATION'=>"Bearer #{@token}",
       input: JSON.generate(body))
     assert_equal expect, response.status, "#{method} #{path} returned #{response.body.bytesize} bytes"
     JSON.parse(response.body)
@@ -130,5 +130,282 @@ class ApiTest < GateTest
     api('PUT',"v1/hosts/#{host['id']}",{'manager_ids'=>[]},expect:403)
     api('POST','v1/hosts',{'domains'=>['evil.test']},expect:403)
     api('DELETE',"v1/hosts/#{host['id']}",expect:403)
+  end
+
+  def test_private_status_schema_refresh_and_default_site
+    %w[schema settings logs/sources nginx/access-lists nginx/certificates/dns-providers version/check].each do |path|
+      api('GET',path,expect:401)
+    end
+    @token = login['token']
+    rotated = api('GET','tokens')['token']
+    api('GET','schema',expect:401)
+    @token = rotated
+    assert_equal 'OK', api('GET','')['status']
+    assert_includes api('GET','schema')['paths'].keys,'/nginx/access-lists'
+    assert api('GET','version/check').key?('current')
+    assert_equal '404', api('GET','settings').first['value']
+    Proxy.stub(:apply,true) do
+      api('PUT','settings/default-site',{'value'=>'444'})
+      assert_equal '444', api('GET','settings/default-site')['value']
+      api('PUT','settings/default-site',{'value'=>'redirect','meta'=>{'advanced'=>'unsafe'}},expect:422)
+    end
+  end
+
+  def test_user_management_permissions_and_scoped_logs
+    @token = login.fetch('token')
+    body = {'email'=>'member@example.org','name'=>'Member','nickname'=>'member','roles'=>[],
+            'auth'=>{'type'=>'password','secret'=>'new-member-password'}}
+    user = api('POST','users',body,expect:201)
+    id = user['id']
+    refute_includes user.to_s,'new-member-password'
+    api('PUT',"users/#{id}",{'nickname'=>'edited'})
+    assert_equal 'edited', api('GET',"users/#{id}")['nickname']
+    host = Store.save('hosts','type'=>'proxy','domains'=>['assigned.test'])
+    hidden = Store.save('hosts','type'=>'proxy','domains'=>['private.test'])
+    api('PUT',"users/#{id}/permissions",{'proxy_hosts'=>'view'},expect:422)
+    api('PUT',"users/#{id}/permissions",{'proxy_hosts'=>'manage','meta'=>{'proxy_host_ids'=>[host['id']]}})
+    assert_equal [host['id']],api('GET',"users/#{id}?expand=permissions")['permissions']['meta']['proxy_host_ids']
+    admin = @token
+    @token = api('POST','tokens',{'identity'=>body['email'],'secret'=>body['auth']['secret']})['token']
+    assert_equal [host['id']],api('GET','logs/sources')['hosts']['proxy'].map { |r| r['id'] }
+    %w[settings schema nginx/access-lists nginx/certificates/dns-providers logs/tail?type=system].each do |path|
+      api('GET',path,expect:403)
+    end
+    api('PUT','users/me',{'roles'=>['admin']},expect:403)
+    api('POST','users',body,expect:403)
+    api('DELETE',"users/#{id}",expect:403)
+    api('GET',"logs/tail?type=host&host_type=proxy&host_id=#{hidden['id']}&channel=access",expect:404)
+    records = [hidden,host].map { |h| {'scope'=>"hosts:#{h['id']}",'host'=>h['domains'].first,'status'=>403} }
+    Logbook.stub(:recent_http,records) do
+      result = api('GET',"logs/tail?type=host&host_type=proxy&host_id=#{host['id']}&channel=error")
+      assert_equal 1,result['lines'].size
+      refute_includes result.to_s,'private.test'
+    end
+    change = {'type'=>'password','secret'=>'replacement-password'}
+    api('PUT','users/me/auth',change,expect:403)
+    api('PUT','users/me/auth',change.merge('current'=>body['auth']['secret']))
+    api('GET','users/me',expect:401)
+    @token = admin
+    api('PUT',"users/#{id}/permissions",{'proxy_hosts'=>'hidden'})
+    assert_empty Store.get('hosts',host['id'])['manager_ids']
+    api('DELETE',"users/#{id}")
+    api('GET',"users/#{id}",expect:404)
+  end
+
+  def test_two_factor_activation_backup_rotation_and_disable
+    @token = login['token']
+    refute api('GET','users/me/2fa')['enabled']
+    secret = api('POST','users/me/2fa')['secret']
+    totp = ROTP::TOTP.new(secret)
+    api('POST','users/me/2fa/enable',{'code'=>totp.now},expect:422,ip:'192.0.2.2')
+    codes = api('POST','users/me/2fa/enable',{'code'=>totp.now})['backup_codes']
+    assert_equal 8,codes.size
+    api('GET','users/me',expect:401)
+    user = Store.get('users',@user['id'])
+    @token = ApiTokens.issue(user)[:token]
+    assert_equal 8, api('GET','users/me/2fa')['backup_codes_remaining']
+    api('POST','users/me/2fa',expect:422)
+    api('DELETE','users/me/2fa?code=000000',expect:422)
+    new_codes = api('POST','users/me/2fa/backup-codes',{'code'=>totp.at(Time.now.to_i+30)})['backup_codes']
+    refute_equal codes,new_codes
+    refute Identity.accept_recovery(user,codes.first)
+    @token = ApiTokens.issue(user)[:token]
+    Store.db[:used_codes].delete
+    api('DELETE','users/me/2fa',{'code'=>totp.now})
+    refute Store.get('users',user['id'])['totp_secret']
+    api('GET','users/me',expect:401)
+  end
+
+  def test_acl_assignment_changes_first_match_and_secret_retention
+    @token = login['token']
+    account = {'username'=>'service','password'=>'service-secret-password'}
+    data = {'name'=>'Visitors','items'=>[account], 'satisfy_any'=>true, 'clients'=>[
+      {'directive'=>'deny','address'=>'192.0.2.20'}, {'directive'=>'allow','address'=>'192.0.2.0/24'}]}
+    lists = 'nginx/access-lists'
+    original = api('POST',lists,data,expect:201)
+    refute_includes original.to_s,'password'
+    acl = original['id']
+    assert_equal [original],api('GET',lists)
+    host = {'domain_names'=>['private.test'],'forward_host'=>'app','forward_port'=>80,'access_list_id'=>acl}
+    Proxy.stub(:apply,true) do
+      saved = api('POST','nginx/proxy-hosts',host,expect:201)
+      assert_equal acl,saved['access_list_id']
+      path = "nginx/proxy-hosts/#{saved['id']}"
+      row = Store.get('hosts',saved['id'])
+      scope = "hosts:#{saved['id']}"
+      assert_equal :login, Access.check(row,'192.0.2.20',scope:scope)
+      assert_equal :allow, Access.check(row,'192.0.2.21',scope:scope)
+      refute row['forward_auth']
+      assert Identity.password_user(scope,row,'service',account['password'])
+      api('DELETE',"#{lists}/#{acl}",expect:422)
+      api('PUT',"#{lists}/#{acl}",{'satisfy_any'=>false,'items'=>[account.except('password')]})
+      row = Store.get('hosts',saved['id'])
+      assert Identity.password_user(scope,row,'service',account['password'])
+      assert_equal :deny, Access.check(row,'192.0.2.20',scope:scope)
+      assert_equal :login, Access.check(row,'192.0.2.21',scope:scope)
+      api('PUT',path,{'access_list_id'=>0})
+      assert_equal acl,api('GET',path)['access_list_id']
+      api('PUT',"#{lists}/#{acl}",{'items'=>[],'clients'=>[]},expect:422)
+      assert Identity.password_user(scope,row,'service',account['password'])
+      assert_equal 1,api('GET',"#{lists}/#{acl}?expand=proxy_hosts")['proxy_host_count']
+      api('DELETE',path)
+      api('DELETE',"#{lists}/#{acl}")
+      assert_empty Store.all('members')
+      assert_empty Store.all('lists')
+    end
+  end
+
+  def test_certificate_upload_validation_and_download
+    @token = login['token']
+    path = 'nginx/certificates'
+    source = Certificates.issue('type'=>'self_signed','domains'=>['test.example'])
+    cert,key = Certificates.paths(source['id']).map { |p| File.read(p) }
+    files = {'certificate'=>cert, 'certificate_key'=>key}
+    assert api('POST',"#{path}/validate",files)['certificate_key']
+    api('POST',"#{path}/validate",files.merge('certificate_key'=>'invalid'),expect:422)
+    assert_includes api('GET',"#{path}/dns-providers").map { |p| p['id'] },'cloudflare'
+    placeholder = api('POST',path,{'provider'=>'other','nice_name'=>'Example'},expect:201)
+    url = "#{path}/#{placeholder['id']}"
+    Proxy.stub(:apply,true) do
+      result = api('POST',"#{url}/upload",files)
+      refute_includes result.to_s,'PRIVATE KEY'
+      assert_equal ['test.example'],result['domain_names']
+    end
+    api('GET',"#{url}/download?include_private_key=true",expect:403)
+    zip = @app.request('GET',"https://gate.test/api/#{url}/download",'HTTP_X_GATE_SCOPE'=>'admin',
+      'HTTP_X_GATE_IP'=>'192.0.2.1','HTTP_AUTHORIZATION'=>"Bearer #{@token}")
+    assert_equal 200,zip.status
+    assert_equal 'application/zip', zip['content-type']
+    refute_includes zip.body, 'privkey.pem'
+    api('DELETE',url)
+    assert_equal 'pending',api('POST',"#{path}/#{source['id']}/renew")['status']
+    api('POST',path,{'provider'=>'letsencrypt','domain_names'=>['test.example']},expect:422)
+    acme = api('POST',path,{'provider'=>'letsencrypt','domain_names'=>['test.example'],
+      'meta'=>{'letsencrypt_agree'=>true,'letsencrypt_email'=>'test@example.org'}},expect:201)
+    assert acme['meta']['staging']
+    api('POST',"#{path}/#{acme['id']}/revoke",{'confirm'=>false},expect:422)
+  end
+
+  def test_location_policies_track_their_acl_without_expanding_access
+    @token = login['token']
+    acl = api('POST','nginx/access-lists',
+      {'name'=>'Nested','clients'=>[{'directive'=>'allow','address'=>'192.0.2.0/24'}]},expect:201)
+    id = acl.fetch('id')
+    location = {'forward_host'=>'backend','forward_port'=>8080,'forward_scheme'=>'http',
+                'path'=>'/staff/','access_list_id'=>id}
+    host = {'domain_names'=>['api.test'],'forward_host'=>'backend','forward_port'=>80,'locations'=>[location]}
+    Proxy.stub(:apply,true) do
+      created = api('POST','nginx/proxy-hosts',host,expect:201)
+      assert_equal location,created['locations'].first
+      path = "nginx/proxy-hosts/#{created['id']}"
+      native = "v1/hosts/#{created['id']}"
+      net_id = Store.get('api_acls',id)['networks']['allow']
+      api('PUT',"v1/lists/#{net_id}",{'entries'=>[]},expect:422)
+      api('DELETE',"v1/lists/#{net_id}",expect:422)
+      api('PUT',native,{'locations'=>[]},expect:422)
+      api('PUT',path,{'locations'=>[]},expect:422)
+      api('DELETE',"nginx/access-lists/#{id}",expect:422)
+      updated = api('PUT',"nginx/access-lists/#{id}",
+        {'items'=>[{'username'=>'test','password'=>'new-strong-pass'}]})
+      assert_equal 1,updated['proxy_host_count']
+      row = Store.get('hosts',created['id'])
+      area = LocationPolicy.resolve(row,LocationPolicy.selector(row,1))
+      assert_equal 'basic',area['login']
+      assert_equal 'none',row['login']
+      assert_equal :login, Access.check(area,'192.0.2.30',scope:"hosts:#{row['id']}")
+      assert_equal :deny, Access.check(area,'203.0.113.1',scope:"hosts:#{row['id']}")
+      api('DELETE',path)
+      api('DELETE',"nginx/access-lists/#{id}")
+    end
+  end
+
+  def test_local_http_validation_writes_and_removes_a_unique_file
+    @token = login['token']
+    client = Object.new
+    def client.get(path, headers)
+      raise ArgumentError unless headers['Host'] == 'test.example'
+      Struct.new(:code,:body).new('200',File.read(File.join(Store.data,'acme',path)))
+    end
+    def client.open_timeout=(value)
+      @open = value
+    end
+    def client.read_timeout=(value)
+      @read = value
+    end
+    receiver = lambda do |dest,port,proxy|
+      assert_equal ['127.0.0.1',Proxy.http_port,nil],[dest,port,proxy]
+      client
+    end
+    Net::HTTP.stub(:new,receiver) do
+      route = 'nginx/certificates/test-http'
+      assert_equal 'ok',api('POST',route,{'domains'=>['test.example']})['test.example']
+      api('POST',route,{'domains'=>["invalid\nname"]},expect:422)
+    end
+    assert_empty Dir.children(File.join(Store.data,'acme/.well-known/acme-challenge'))
+  end
+
+  def test_private_version_check_uses_only_operator_metadata
+    before = ENV.to_h.slice('GATE_REVISION','GATE_LATEST_REVISION')
+    ENV['GATE_REVISION'] = 'build-1'
+    ENV.delete('GATE_LATEST_REVISION')
+    api('GET','version/check',expect:401)
+    @token = login['token']
+    assert_nil api('GET','version/check')['update_available']
+    ENV['GATE_LATEST_REVISION'] = 'build-2'
+    assert_equal({'current'=>'build-1','latest'=>'build-2','update_available'=>true},api('GET','version/check'))
+    ENV['GATE_LATEST_REVISION'] = 'build-1'
+    refute api('GET','version/check')['update_available']
+    Store.save('hosts','type'=>'dead','manager_ids'=>[@user['id']])
+    Store.save('users', @user.merge('admin'=>false))
+    @token = login['token']
+    api('GET','version/check',expect:403)
+  ensure
+    %w[GATE_REVISION GATE_LATEST_REVISION].each { |k| ENV[k] = before[k] }
+  end
+
+  def test_preview_is_opt_in_read_only_temporary_and_bound_to_parent_token_and_ip
+    prior = ENV.delete('GATE_MANAGER_PREVIEW')
+    admin = @token = login.fetch('token')
+    target = Store.save('users','enabled'=>true,'admin'=>false,'username'=>'manager')
+    path = "users/#{target['id']}/login"
+    api('POST',path,expect:403,confirm:@password)
+    ENV['GATE_MANAGER_PREVIEW'] = '1'
+    api('POST','users/me/login',expect:403,confirm:@password)
+    api('POST',path,expect:403,confirm:@password)
+    assigned = Store.save('hosts','type'=>'proxy','manager_ids'=>[target['id']])
+    hidden = Store.save('hosts','type'=>'proxy')
+    api('POST',path,expect:403)
+    result = api('POST',path,confirm:@password)
+    assert result['read_only']
+    assert_operator Time.iso8601(result['expires']).to_i, :<=, Time.now.to_i+300
+    @token = result['token']
+    assert_includes Store.recent('audit',1).first['action'], 'preview'
+    refute Identity.session('admin',Store.settings,@token)
+    assert_equal [assigned['id']],api('GET','v1/hosts').map { |r| r['id'] }
+    api('GET',"v1/hosts/#{hidden['id']}",expect:404)
+    api('GET','v1/hosts',ip:'192.0.2.2',expect:401)
+    api('POST',"nginx/proxy-hosts/#{assigned['id']}/disable",expect:403)
+    api('DELETE',"v1/hosts/#{assigned['id']}",expect:403)
+    api('PUT','users/me/auth',expect:403)
+    api('POST','tokens',{'identity'=>'alice','secret'=>@password},expect:403)
+    api('GET','tokens',expect:403)
+    api('GET','v1/tokens',expect:403)
+    api('GET','version/check',expect:403)
+    api('POST',path,expect:403,confirm:@password)
+    preview = @token
+    @token = admin
+    api('GET','tokens')
+    @token = preview
+    api('GET','v1/hosts',expect:401)
+    @token = login['token']
+    @token = api('POST',path,confirm:@password)['token']
+    ApiTokens.table.where(verifier:Identity.digest(@token)).update(expires:Time.now.to_i-1)
+    api('GET','v1/hosts',expect:401)
+    @token = login['token']
+    @token = api('POST',path,confirm:@password)['token']
+    Store.save('users',target.merge('admin'=>true))
+    api('GET','v1/hosts',expect:401)
+  ensure
+    ENV['GATE_MANAGER_PREVIEW'] = prior
   end
 end

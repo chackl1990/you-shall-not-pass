@@ -1,12 +1,95 @@
-<section class="card card-body mb-4"><h2>Import from SQLite</h2>
-<p>Mount a consistent copy of NPM's data directory at <code>/migration/data</code> and certificates at <code>/migration/letsencrypt</code>, both read-only. Source files are never changed. Imported services start disabled.</p>
-<form method="post"><%= csrf_field %><button class="btn btn-primary">Check source and preview</button></form></section>
-<% if @report %>
-<section class="card card-body mb-4"><h2><%= @report['id'] ? 'Import complete' : 'Review import' %></h2>
-<p>Schema <%= h @report['schema'] %></p><% @report.fetch('counts',{}).each do |key,count| %><p><%= h key %> · <%= h count %></p><% end %>
-<% Array(@report['warnings']).each do |msg| %><div class="alert alert-warning"><%= h msg %></div><% end %>
-<details class="mb-3"><summary>Source records</summary><% Array(@report['items']).each do |msg| %><p><%= h msg %></p><% end %></details>
-<% unless @report['id'] %><form method="post"><%= csrf_field %><input type="hidden" name="snapshot" value="<%= h @report['snapshot'] %>"><button name="action"  value="import" class="btn btn-primary" data-confirm="Import this snapshot for review?">Import disabled services</button></form><% end %></section>
+<section class="card card-body mb-4">
+  <h2 class="card-title">Review a SQLite snapshot</h2>
+  <p>Mount a consistent copy at <code>/migration/database.sqlite</code> or <code>/migration/data/database.sqlite</code>, read-only. You can also mount the matching certificate directories. Keep <code>keys.json</code> on the old installation.</p>
+  <p class="text-secondary">Preview makes no changes. Imported services and management accounts start disabled. DNS credentials, signing keys and active sessions are excluded.</p>
+  <form method="post"><%= csrf_field %><button class="btn btn-primary">Check source and preview</button></form>
+</section>
+<% if @assigned %><div class="alert alert-success">Assigned a matching certificate to <%= @assigned %> disabled services. No services were activated.</div><% end %>
+<% if @report
+   report_id = @report['id']
+   services = Array(@report['services'])
+   inventory = Array(@report['inventory'])
+   ready_certs = Store.all('certificates').select { |c| c['status']=='ready' && !c['staging'] } %>
+<section class="card card-body mb-3">
+  <h2><%= report_id ? 'Import review' : 'Preview' %></h2>
+  <p>Last source migration · <code class="text-break"><%= h @report['schema'] %></code></p>
+  <div class="row g-2">
+    <% @report.fetch('counts',{}).each do |key,count| %>
+      <div class="col-6 col-md-3"><strong class="fs-2"><%= h count %></strong> <%= h key.tr('_',' ') %></div>
+    <% end %>
+  </div>
+  <% if services.any? %>
+    <p class="mt-3 mb-0"><%= services.count { |row| row['active'] } %> previously enabled · <%= services.count { |row| row['missing'] } %> missing TLS files · <%= services.count { |row| row['mismatch'] } %> certificate name mismatches at import</p>
+  <% end %>
+  <% if @report['default_site'] %>
+    <p class="mt-2">Source default site · <strong><%= h @report['default_site'] %></strong>. Current default · <%= h Store.settings.fetch('default_site','404') %></p>
+    <% if report_id && Store.settings.fetch('default_site','404') != @report['default_site'] %>
+      <form method="post" action="/migration"><%= csrf_field %><input type="hidden" name="report" value="<%= report_id %>">
+        <button class="btn" name="action" value="default" data-confirm="Apply this default site and reload Nginx?">Apply source default site</button>
+      </form>
+    <% end %>
+  <% end %>
+</section>
+<% if inventory.any? %>
+<section class="card mb-3">
+  <div class="card-header"><h2 class="card-title">1 · Certificates</h2></div>
+  <p class="card-body mb-0">Recreate ACME orders with fresh credentials or import PEM files. Assignment applies only to matching, disabled services without an assigned certificate.</p>
+  <div class="table-responsive"><table class="table table-vcenter card-table">
+    <thead><tr><th>Source</th><th>Names</th><th>Services</th><th>At import</th><th>Replacement</th></tr></thead><tbody>
+    <% inventory.each do |c| %><tr>
+      <td>#<%= h c['number'] %> · <%= h(c['dns_provider'] || c['provider']) %><br><span class="text-secondary"><%= h c['expiry'] %></span></td>
+      <td class="text-wrap"><%= h c['domains'].join(', ') %></td><td><%= h c['references'] %></td>
+      <td><%= c['available'] ? 'PEM available' : 'Files missing' %></td><td>
+      <% if c['plan_id'] && report_id %>
+        <a class="btn btn-sm" href="/certificates/new?plan=<%= c['plan_id'] %>">Prepare certificate</a>
+        <% if c['references'].positive? && ready_certs.any? %>
+          <form method="post" class="d-flex gap-1 mt-2" action="/migration">
+            <%= csrf_field %><input type="hidden" name="plan" value="<%= c['plan_id'] %>"><input type="hidden" name="report" value="<%= report_id %>">
+            <select class="form-select form-select-sm" required name="certificate" aria-label="Certificate for source <%= c['number'] %>">
+              <option value="">Select…</option>
+              <% ready_certs.each do |candidate| %><option value="<%= candidate['id'] %>"><%= h candidate['name'] %></option><% end %>
+            </select>
+            <button class="btn btn-sm" name="action" value="assign" data-confirm="Assign to matching disabled services?">Assign</button>
+          </form>
+        <% end %>
+      <% else %>—<% end %></td>
+    </tr><% end %></tbody>
+  </table></div>
+</section>
+<% end %>
+<% if services.any? %>
+<section class="card mb-3">
+  <div class="card-header"><h2 class="card-title">2 · Service checklist</h2>
+    <input type="search" data-filter class="form-control ms-auto w-auto" aria-label="Filter services" placeholder="Filter services">
+  </div>
+  <div class="table-responsive"><table class="table table-vcenter card-table">
+    <thead><tr><th>Service</th><th>Source status</th><th>Login</th><th>Source TLS</th><th>Review</th><th>Current status</th></tr></thead><tbody>
+    <% services.each do |r|
+         item = report_id && r['id'] && Store.get(r['kind'],r['id']) %>
+    <tr data-row>
+      <td><% if item %><a href="/<%= h r['kind'] %>/<%= r['id'] %>"><%= h r['name'] %></a><% else %><%= h r['name'] %><% end %>
+        <div class="small text-secondary"><%= h r['origin'] %> · <%= r['locations'] %> locations</div></td>
+      <td><%= r['active'] ? 'Enabled' : 'Disabled' %></td><td><%= h r['login'] %></td>
+      <td><%= r['certificate'] ? "##{h r['certificate']}" : '—' %>
+        <% if r['mismatch'] %><span class="badge bg-red-lt">Name mismatch</span><% end %>
+        <% if r['missing'] %><span class="badge bg-orange-lt">Missing PEM</span><% end %></td>
+      <td class="text-wrap"><%= h r['review'].join(' · ') %></td>
+      <td><%= !report_id ? 'Preview' : !item ? 'Removed' : item['migration_blocked'] ? 'Needs review' : item['enabled'] ? 'Enabled' : 'Disabled' %></td>
+    </tr><% end %></tbody>
+  </table></div>
+</section>
+<% end %>
+<section class="card card-body mb-4">
+  <h2 class="card-title">3 · Warnings and records</h2>
+  <details class="mb-3"><summary><%= Array(@report['warnings']).size %> import notices</summary>
+    <ul class="mt-2"><% Array(@report['warnings']).each do |msg| %><li><%= h msg %></li><% end %></ul></details>
+  <details class="mb-3"><summary>Source records</summary><ul class="mt-2"><% Array(@report['items']).each do |msg| %><li><%= h msg %></li><% end %></ul></details>
+  <% unless report_id || @report['duplicate'] %>
+    <form method="post" action="/migration"><%= csrf_field %><input type="hidden" name="snapshot" value="<%= h @report['snapshot'] %>">
+      <button name="action" value="import" class="btn btn-primary" data-confirm="Stage this snapshot? Keep a backup of this installation.">Import disabled services</button>
+    </form>
+  <% end %>
+</section>
 <% end %>
 <h2>Previous imports</h2>
-<% Store.recent('imports',20).each do |r| %><details class="card card-body"><summary>Import #<%= r['id'] %> · <%= h r['counts'] %></summary><%= h r['warnings'] %></details><% end %>
+<% Store.recent('imports',20).each do |r| %><a class="card card-body mb-2" href="/migration?report=<%= r['id'] %>"><%= h r['name'] %> · <%= h Array(r['services']).size %> services</a><% end %>

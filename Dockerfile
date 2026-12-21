@@ -18,6 +18,8 @@ RUN gem install --conservative --no-document bundler -v 2.5.22 \
     && rm -rf /usr/local/bundle/cache
 
 FROM ruby AS runtime
+ARG GATE_REVISION=development
+ENV GATE_REVISION=$GATE_REVISION
 ENV DATA=/data TZ=Europe/Vienna \
     NGINX_STREAM_MODULE=/usr/lib/nginx/modules/ngx_stream_module.so
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \

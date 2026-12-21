@@ -1,0 +1,129 @@
+# frozen_string_literal: true
+
+require 'time'
+require_relative 'backup_snapshot'
+
+module Backups
+  extend self
+  INTERVALS = { 'off' => 0, 'hourly' => 3600, 'daily' => 86_400, 'weekly' => 604_800 }.freeze
+  NAME = /\A(\d{8}T\d{6}Z)-(manual|scheduled)-[0-9a-f]{12}\z/
+
+  def policy
+    Store.all('backup_policy').first || { 'interval' => 'off', 'keep' => 7 }
+  end
+
+  def root
+    path = File.join(Store.data, 'backups')
+    Dir.mkdir(path, 0o700) unless File.exist?(path)
+    stat = File.lstat(path)
+    raise BackupSnapshot::Invalid unless stat.directory? && stat.uid == Process.euid && stat.mode & 0o077 == 0
+    path
+  end
+
+  def entries
+    dir = root
+    Dir.children(dir).sort.reverse.filter_map do |name|
+      match = NAME.match(name)
+      next unless match && File.lstat(File.join(dir, name)).directory?
+      { name: name, created: Time.strptime(match[1], '%Y%m%dT%H%M%S%Z').to_i, type: match[2] }
+    rescue Errno::ENOENT, ArgumentError
+      nil
+    end
+  end
+
+  def perform(params, user)
+    raise Management::Forbidden unless user && user['enabled'] && user['admin']
+    actor = user.fetch('username')
+    lock do
+      case params['action']
+      when 'schedule'
+        frequency = params['interval']
+        count = params['keep'].to_s
+        unless INTERVALS.key?(frequency) && count.match?(/\A[0-9]{1,3}\z/) && count.to_i.between?(1, 100)
+          raise ArgumentError, 'Select a schedule and keep between 1 and 100 scheduled snapshots.'
+        end
+        schedule = policy
+        next_run = frequency == 'off' ? nil : Time.now.to_i + INTERVALS.fetch(frequency)
+        Store.save('backup_policy', schedule.merge('interval' => frequency, 'keep' => count.to_i,
+                                                   'next' => next_run, 'failure' => nil))
+        audit(actor, "Changed backup schedule to #{frequency}")
+      when 'create'
+        name = create('manual', Time.now.to_i)
+        audit(actor, "Created backup #{name}")
+      when 'verify', 'delete'
+        name = params['backup_id']
+        raise ArgumentError, 'Select an existing snapshot.' unless name.is_a?(String) && entries.any? { |e| e[:name] == name }
+        if params['action'] == 'verify'
+          BackupSnapshot.verify(File.join(root, name))
+          Store.save('backup_policy', policy.merge('verified' => name, 'verified_at' => Time.now.to_i))
+          audit(actor, "Verified backup #{name}")
+        else
+          remove(name)
+          audit(actor, "Deleted backup #{name}")
+        end
+      else
+        raise ArgumentError, 'Unknown backup action.'
+      end
+    end
+  rescue BackupSnapshot::Busy
+    raise ArgumentError, 'A backup or certificate operation is in progress. Try again shortly.'
+  rescue BackupSnapshot::Invalid, SystemCallError, IOError, SQLite3::Exception, JSON::ParserError
+    raise ArgumentError, 'Backup operation failed. Check storage permissions, available space and snapshot integrity.'
+  end
+
+  def tick(now = Time.now.to_i)
+    return unless due?(policy, now)
+    lock do
+      schedule = policy
+      next unless due?(schedule, now)
+      begin
+        name = create('scheduled', now)
+        interval = INTERVALS.fetch(schedule.fetch('interval'))
+        # Skip missed periods after an outage without shifting the original cadence.
+        previous = schedule.fetch('next')
+        following = previous + ((now - previous) / interval + 1) * interval
+        stale = entries.select { |e| e[:type] == 'scheduled' }.drop(schedule.fetch('keep'))
+        stale.each { |e| remove(e[:name]) unless e[:name] == name }
+        Store.save('backup_policy', schedule.merge('next' => following, 'failure' => nil))
+        audit('scheduler', "Created backup #{name}")
+      rescue BackupSnapshot::Busy
+        # A certificate update is in progress. Retry on the next worker tick.
+        nil
+      rescue StandardError
+        Store.save('backup_policy', schedule.merge('failure' => now))
+        audit('scheduler', 'Scheduled backup failed')
+      end
+    end
+  rescue BackupSnapshot::Busy
+    nil
+  end
+
+  private
+
+  def due?(schedule, now)
+    schedule['interval'] != 'off' && schedule['next'] && schedule['next'] <= now &&
+      (!schedule['failure'] || schedule['failure'] + 900 <= now)
+  end
+
+  def lock(&block)
+    BackupSnapshot.lock(File.join(Store.data, '.backups.lock'), &block)
+  end
+
+  def audit(actor, action)
+    Store.save('audit', 'at' => Time.now.to_i, 'actor' => actor, 'action' => action, 'scope' => 'admin')
+  end
+
+  def create(type, at)
+    name = "#{Time.at(at).utc.strftime('%Y%m%dT%H%M%SZ')}-#{type}-#{SecureRandom.hex(6)}"
+    BackupSnapshot.create(Store.data, File.join(root, name), online: true)
+    name
+  end
+
+  def remove(name)
+    raise BackupSnapshot::Invalid unless NAME.match?(name)
+    dir = File.join(root, name)
+    raise BackupSnapshot::Invalid unless File.lstat(dir).directory? &&
+      File.lstat(File.join(dir, 'manifest.json')).file? && File.lstat(File.join(dir, 'files')).directory?
+    FileUtils.remove_entry_secure(dir)
+  end
+end

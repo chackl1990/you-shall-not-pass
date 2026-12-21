@@ -1,4 +1,5 @@
 <% labels = { 'login_logs'=>'Sign-ins', 'access'=>'HTTP access', 'audit'=>'Changes' }
+   labels['errors'] = 'Nginx errors' if @user['admin']
    kind = labels.key?(@params['log']) ? @params['log'] : 'login_logs'
    scope = (@scope_filter || @params['scope']).to_s
    ip = @params['ip'].to_s.strip
@@ -21,6 +22,7 @@
   <div class="card-body">
     <form method="get" action="/logs" class="row g-2 align-items-end" id="log-filters">
       <input type="hidden" name="log" value="<%= kind %>">
+      <% unless kind == 'errors' %>
       <label class="col-md-4">
         <span class="form-label">Scope</span>
         <select name="scope" class="form-select">
@@ -30,7 +32,8 @@
           <% end %>
         </select>
       </label>
-      <% unless kind == 'audit' %>
+      <% end %>
+      <% if %w[login_logs access].include?(kind) %>
         <label class="col-md-3">
           <span class="form-label"><%= kind=='access' ? 'Peer' : 'Client' %> IP</span>
           <input class="form-control" name="ip" value="<%= h ip %>" placeholder="Filter by address">
@@ -60,16 +63,19 @@
         </label>
       </div>
     <% elsif kind == 'access' %>
-      <div class="form-hint">The peer address can be a reverse proxy. Results cover the most recent 2 MiB of the Nginx log.</div>
+      <div class="form-hint">Peer IP may identify a reverse proxy. Results cover the most recent 2 MiB across current and rotated logs. Paths and request headers are omitted.</div>
+    <% elsif kind == 'errors' %>
+      <div class="form-hint">Server-wide diagnostics grouped by minute. Only severity, category and occurrence count are retained. Updated about once a minute.</div>
     <% end %>
   </div>
   <div class="table-responsive">
     <table class="table table-vcenter card-table">
       <thead><tr>
-        <th>Time</th><th>Scope</th>
+        <th>Time</th><% unless kind == 'errors' %><th>Scope</th><% end %>
         <% case kind
            when 'login_logs' %><th>Client IP</th><th>Result</th><th>Current rule</th><th></th>
-        <% when 'access' %><th>Peer IP</th><th>Method</th><th>Path</th><th>Status</th>
+        <% when 'access' %><th>Peer IP</th><th>Method</th><th>Body sent</th><th>Status</th>
+        <% when 'errors' %><th>Severity</th><th>Category</th><th>Occurrences</th>
         <% when 'audit' %><th>Actor</th><th>Action</th>
         <% end %>
       </tr></thead>
@@ -77,7 +83,7 @@
         <% records.slice((page-1)*10,10).each do |row| %>
           <tr>
             <td><time data-time="<%= row['at'].to_i %>"><%= Time.at(row['at'].to_i).utc %></time></td>
-            <td><%= h(scopes[row['scope']] || row['scope']) %></td>
+            <% unless kind == 'errors' %><td><%= h(scopes[row['scope']] || row['scope']) %></td><% end %>
             <% case kind
                when 'login_logs' %>
               <td><code><%= h row['ip'] %></code> <%= '· You' if row['ip'] == @ip %></td>
@@ -101,8 +107,12 @@
             <% when 'access' %>
               <td><code><%= h row['ip'] %></code></td>
               <td><%= h row['method'] %></td>
-              <td class="text-break"><%= h row['host'] %><%= h row['uri'] %></td>
+              <td><%= h Logbook.bytes(row['bytes']) %></td>
               <td><%= h row['status'] %></td>
+            <% when 'errors' %>
+              <td><span class="badge <%= row['severity'] == 'warn' ? 'bg-yellow-lt' : 'bg-red-lt' %>"><%= h row['severity'] %></span></td>
+              <td><%= h row['category'] %></td>
+              <td><%= h row['occurrences'] %></td>
             <% when 'audit' %>
               <td><%= h row['actor'] %></td><td><%= h row['action'] %></td>
             <% end %>

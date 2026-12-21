@@ -51,7 +51,11 @@ module Management
     REFERENCES.each do |target, keys|
       keys.each do |key|
         Array(row[key]).each do |id|
-          raise ArgumentError, "Unknown reference in #{key}" unless id.is_a?(Integer) && Store.get(target,id)
+          reference = id.is_a?(Integer) && Store.get(target,id)
+          raise ArgumentError, "Unknown reference in #{key}" unless reference
+          if target == 'certificates' && %w[revoking revoked revoke_failed awaiting_upload].include?(reference['status'])
+            raise ArgumentError, 'Choose an available certificate'
+          end
         end
       end
     end
@@ -70,13 +74,26 @@ module Management
     if row.keys.intersect?(%w[user_ids group_ids totp_user_ids basic_credentials])
       raise ArgumentError, 'Select application user lists before enabling this legacy assignment.'
     end
+    if row['enabled'] && row['migration_blocked']
+      raise ArgumentError, 'Complete the import review before enabling this service.'
+    end
+    if row['enabled'] && row['npm_certificate_id'] && !suitable_certificate?(row, row['certificate_id'])
+      raise ArgumentError, 'Assign a valid certificate covering the imported service.'
+    end
     if kind == 'hosts'
+      LocationPolicy.validate!(row)
       raise ArgumentError, 'Enter at least one domain' if Array(row['domains']).empty?
       raise ArgumentError, 'Invalid host type' unless %w[proxy redirect dead].include?(row['type'])
       raise ArgumentError, 'Locations must be an array of objects' unless row.fetch('locations',[]).is_a?(Array) && Array(row['locations']).all? { |a| a.is_a?(Hash) }
     else
       raise ArgumentError, 'Choose a timeout between 5 and 3600 seconds' unless row.fetch('timeout',30).to_i.between?(5,3600)
     end
+  end
+
+  def suitable_certificate?(row, id)
+    return false unless id && Store.get('certificates',id)&.dig('status') == 'ready'
+    names = row['domains'] || [row['auth_domain']].compact.reject(&:empty?)
+    names.all? { |name| Certificates.covers?(id, name) }
   end
 
   def save(kind, input, user)
@@ -90,7 +107,25 @@ module Management
           raise Forbidden if input.key?(key) && input[key] != old[key]
         end
       end
+      review = input.delete('review_import')
+      raise Forbidden if review && !user['admin']
       row = (old || {}).merge(input)
+      if old && old['npm_origin'] && RESOURCES.include?(kind)
+        # Review can only be cleared explicitly in an administrator's editor.
+        row['migration_blocked'] = old['migration_blocked'] || row['migration_blocked']
+        if review && row['migration_blocked']
+          if row['npm_certificate_id'] && !suitable_certificate?(row, row['certificate_id'])
+            raise ArgumentError, 'Assign a valid certificate before completing the import review.'
+          end
+          row['migration_blocked'] = false
+          row['npm_reviewed_at'] = Time.now.to_i
+          audit(user, 'Reviewed NPM import', "#{kind}:#{old['id']}")
+        end
+      end
+      if old && old['api_acl_id'] && !input.key?('api_acl_id') && kind=='hosts'
+        fields = LocationPolicy::DEFAULTS.keys + ['type']
+        row['api_acl_id'] = nil if fields.any? { |key| old[key] != row[key] }
+      end
       validate_refs!(row)
       case kind
       when 'hosts', 'streams'
@@ -108,6 +143,12 @@ module Management
           Store.all('members').each { |m| Identity.revoke(m['id']) if m['list_id'] == old['id'] }
         end
       when 'users','members'
+        if old && old['npm_reset_required']
+          row['npm_reset_required'] = input['password_hash'].to_s.empty? || input['password_hash'] == old['password_hash']
+          if row['enabled'] && row['npm_reset_required']
+            raise ArgumentError, 'Reset the imported password before enabling this account.'
+          end
+        end
         if kind == 'members'
           list = Store.get('user_lists',row['list_id']) or raise ArgumentError, 'Choose a user list'
           raise Forbidden if row['admin'] || (old && old['list_id'] != row['list_id'])
@@ -147,14 +188,25 @@ module Management
     end
   end
 
-  def delete(kind, id, user)
+  def delete(kind, id, user, acl_id: nil)
     raise Forbidden unless (KINDS - ['settings']).include?(kind)
     Store.db.transaction(mode: :immediate) do
       row = Store.get(kind,id) or raise ArgumentError, 'Record no longer exists'
       raise Forbidden unless user['admin'] || (kind == 'locks' && row['type'] == 'soft' && permitted?(user,kind,row))
+      raise ArgumentError, 'Certificate revocation is in progress.' if kind == 'certificates' && row['status']=='revoking'
+      if %w[lists user_lists].include?(kind)
+        in_acl = Store.all('api_acls').any? do |acl|
+          acl['id'] != acl_id && (acl['list_id'] == row['id'] || acl.fetch('networks',{}).value?(row['id']))
+        end
+        raise ArgumentError, 'Remove the associated NPM access list first.' if in_acl
+      end
       if REFERENCES[kind]
         (KINDS - %w[certificates locks]).each do |other|
-          next unless Store.all(other).any? { |r| REFERENCES[kind].any? { |k| Array(r[k]).include?(row['id']) } }
+          used = Store.all(other).any? do |r|
+            sources = [r] + Array(r['locations']).filter_map { |loc| loc['access'] }
+            sources.any? { |item| REFERENCES[kind].any? { |k| Array(item[k]).include?(row['id']) } }
+          end
+          next unless used
           raise ArgumentError, "Still referenced in #{other}. Remove assignments first."
         end
       end

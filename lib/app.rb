@@ -16,7 +16,7 @@ class App
 
   ROOT = File.expand_path('..',__dir__)
   PUBLIC_ASSETS = %w[form.css form.js auth.js].freeze
-  ASSETS = %w[tabler.min.css tabler.min.js gate.css gate.js certificates.js access.js].freeze
+  ASSETS = %w[tabler.min.css tabler.min.js gate.css gate.js certificates.js access.js locations.js locations.css].freeze
   HEADERS = {
     'cache-control'=>'no-store', 'referrer-policy'=>'same-origin',
     'x-content-type-options'=>'nosniff', 'x-frame-options'=>'DENY',
@@ -39,6 +39,10 @@ class App
       return denied unless @resource && @resource['enabled']
     else
       return denied
+    end
+    if @scope.start_with?('hosts:') && env['HTTP_X_GATE_CHECK'] == '1' && @path == '/_gate/check'
+      @resource = LocationPolicy.resolve(@resource, env['HTTP_X_GATE_LOCATION'])
+      return denied unless @resource
     end
     peer = env.fetch('HTTP_X_GATE_IP')
     @ip = if @resource['cloudflare_only']

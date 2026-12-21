@@ -2,13 +2,14 @@
 
 ## Runtime
 
-The service entry point is [bin/start](../bin/start). It acquires an exclusive storage lock and prepares the schema, default certificate and runtime sockets. An Nginx master and threaded Puma server share the container. A Ruby event loop owns stream ports. Separate threads schedule certificate work, feed refresh and retention. The supervisor exits if a critical server stops. Use one replica per data directory. Form challenges, login concurrency controls and boot-bound sessions assume a single Ruby process.
+The service entry point is [bin/start](../bin/start). It acquires an exclusive storage lock and prepares the schema, default certificate and runtime sockets. An Nginx master and threaded Puma server share the container. A Ruby event loop owns stream ports. Separate threads schedule certificate work, feed refresh, backups and log retention. The supervisor exits if a critical server stops. Use one replica per data directory. Form challenges, login concurrency controls and boot-bound sessions assume a single Ruby process.
 
 | Path | Purpose |
 | --- | --- |
 | /data/gate.sqlite | Sequel storage with SQLite WAL and indexed record kinds |
 | /data/master.key | Installation encryption key. Loss prevents recovery of encrypted values |
 | /data/nginx | Generated configuration, PID, temporary paths and access log |
+| /data/backups | Owner-only [online snapshots](backup.md) with a copy of the installation key. Protect the volume as a secret. |
 | /data/run | Private Puma socket |
 | /data/certificates | Versioned key pairs, local authority and ACME state |
 | /data/acme | HTTP-01 challenges |
@@ -41,3 +42,35 @@ Store uses integer keys and JSON documents in the records table. Identity ticket
 ## Extension points
 
 Use [DNS adapters](certificates.md) for new providers and the [management API](api.md) for automation. Nginx changes belong in the settings or host editor. Configuration generation, validation, activation and failed reload recovery are described in [routing](proxy.md).
+
+## Container verification
+
+Run **Test and publish** manually in GitHub Actions to exercise AMD64 and
+emulated ARM64 without publishing. On a private release push, the workflow
+checks that the Buildx builder reports both platforms and first uploads
+a private commit candidate tagged `sha-<commit>`. It reads the index
+digest emitted by BuildKit and selects one Linux image digest per target
+architecture. Each image must match the commit label, boot with an empty
+volume, return the management setup form over HTTPS and exit cleanly on
+SIGTERM. QEMU provides ARM64 execution on the AMD64 runner.
+
+Only after both images pass does the workflow promote that same index to
+`latest`, `develop` or the version tag. A failed candidate can remain
+under its commit tag. The smoke check never prints the setup token.
+
+### Optional local ARM64 check
+
+Run with a Docker engine that supports ARM64, either natively or through
+a registered emulator. From the repository root, build a single local
+image and test it with the same script used by CI.
+
+```sh
+docker buildx build --platform linux/arm64 --load -t gate:test-arm64 .
+bash test/docker_smoke.sh gate:test-arm64 linux/arm64
+```
+
+The script also accepts a preloaded image reference and an optional third
+argument with the expected commit SHA. It uses a fresh anonymous volume,
+an ephemeral loopback port and the disposable installation's self-signed
+certificate. It removes the container and anonymous volume on exit. This
+checks startup and shutdown. Test throughput on native hardware separately.

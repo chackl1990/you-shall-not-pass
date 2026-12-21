@@ -1,3 +1,6 @@
+<% if @plan %>
+<div class="alert alert-info d-block">Based on NPM certificate #<%= h @plan['number'] %>. Confirm the names, enter fresh credentials and check staging. Issuance does not enable any service.</div>
+<% end %>
 <form class="card" method="post" action="/certificates" data-sealed id="new-cert">
   <%= csrf_field %>
   <div class="card-header">
@@ -7,20 +10,20 @@
     <div class="row g-3">
       <div class="col-md-6">
         <label class="form-label" for="certificate-name">Display name</label>
-        <input class="form-control" id="certificate-name" name="name" maxlength="160" placeholder="Uses the first domain by default">
+        <input class="form-control" id="certificate-name" name="name" maxlength="160" value="<%= h @plan&.dig('name') %>" placeholder="Uses the first domain by default">
       </div>
       <div class="col-md-6">
         <label class="form-label" for="certificate-type">Source</label>
         <select class="form-select" name="type" id="certificate-type">
           <option value="self_signed">Self-signed</option>
           <option value="internal">Internal certificate authority</option>
-          <option value="import">Import PEM files</option>
-          <option value="acme">Let's Encrypt</option>
+          <option value="import" <%= 'selected' if @plan&.dig('provider')=='import' %>>Import PEM files</option>
+          <option value="acme" <%= 'selected' if @plan&.dig('provider')=='acme' %>>Let's Encrypt</option>
         </select>
       </div>
       <div class="col-12">
         <label class="form-label required" for="certificate-domains">Domain names</label>
-        <textarea required class="form-control" rows="2" name="domains" id="certificate-domains" placeholder="example.org, *.example.org" spellcheck="false"></textarea>
+        <textarea required class="form-control" rows="2" name="domains" id="certificate-domains" placeholder="example.org, *.example.org" spellcheck="false"><%= h Array(@plan&.dig('domains')).join(", ") %></textarea>
         <div class="form-hint">Separate names with commas or spaces. For Let's Encrypt, wildcards require DNS verification.</div>
       </div>
     </div>
@@ -49,7 +52,7 @@
           <select class="form-select" name="dns_provider" id="dns-provider">
             <option value="">HTTP-01 · public port 80</option>
             <% Certificates.providers.each do |slug, provider| %>
-              <option value="<%= h(slug) %>">DNS-01 · <%= h(provider['name']) %></option>
+              <option value="<%= h(slug) %>" <%= 'selected' if @plan&.dig('dns_provider')==slug %>>DNS-01 · <%= h(provider['name']) %></option>
             <% end %>
           </select>
         </div>
@@ -62,7 +65,7 @@
               <% provider['fields'].each do |field| %>
                 <label class="col-md-6">
                   <span class="form-label required"><%= h(field.tr('_', ' ').capitalize) %></span>
-                  <input type="password" class="form-control" data-credential="<%= h(field) %>" autocomplete="off" spellcheck="false" disabled>
+                  <input type="password" class="form-control" data-credential="<%= h(field) %>" <%= 'value="auto"' if slug=='cloudflare' && field=='zone_id' %> autocomplete="off" spellcheck="false" disabled>
                 </label>
               <% end %>
             </div>
@@ -70,7 +73,7 @@
           <input type="hidden" name="dns_credentials" id="dns-credentials" data-secret disabled>
           <label class="form-label mt-3" for="propagation">DNS propagation wait (seconds)</label>
           <input type="number" class="form-control" name="propagation" id="propagation" value="60" min="0" max="900">
-          <div class="form-hint">Use a token scoped to DNS changes in the requested zone.</div>
+          <div class="form-hint">Use a token scoped to DNS changes in the requested zone. For Cloudflare, use auto as Zone ID for discovery with Zone Read permission or enter a fixed ID.</div>
         </div>
         <div class="col-12">
           <label class="form-check">

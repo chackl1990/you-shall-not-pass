@@ -18,3 +18,8 @@ log
 **/*.bak
 compose*.yaml
 public/tabler.min.*
+
+**/keys.json
+**/database.sqlite*
+**/letsencrypt/
+**/custom_ssl/

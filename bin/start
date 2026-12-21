@@ -31,7 +31,10 @@ else
   server.add_unix_listener(socket)
 end
 http = server.run
-nginx = spawn('nginx', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf', '-g', 'daemon off;')
+error_reader, error_writer = IO.pipe
+nginx = spawn('nginx', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf', '-g', 'daemon off;', err: error_writer)
+error_writer.close
+error_thread = Thread.new { Logbook.consume(error_reader) }
 stopping = false
 %w[INT TERM].each { |signal| Signal.trap(signal) { stopping = true } }
 relay = Thread.new { Relay.new { |id, ip| Gate.stream_allowed?(id, ip) }.run }
@@ -49,6 +52,8 @@ def worker(name, &task)
   end
 end
 
+worker('Logs') { Logbook.tick(nginx) }
+worker('Backups') { Backups.tick }
 worker('Feeds') { Feeds.tick }
 worker('Certificates') do
   if Certificates.tick
@@ -76,5 +81,7 @@ ensure
     Process.kill('TERM',nginx) rescue nil
     Process.waitpid(nginx)
   end
+  error_thread.join(2)
+  Logbook.tick
   server.stop(true)
 end

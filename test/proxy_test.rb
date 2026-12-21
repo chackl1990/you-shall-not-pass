@@ -96,6 +96,8 @@ class ProxyTest < GateTest
       end
       entry = File.foreach("#{Proxy.directory}/access.log").map { |line| JSON.parse(line) }.find { |r| r['host'] == 'redirect.example.test' }
       assert_equal "hosts:#{redirect['id']}", entry.fetch('scope')
+      assert_kind_of Integer, entry.fetch('bytes')
+      refute entry.key?('uri')
       file = "#{Proxy.directory}/nginx.conf"
       before = File.read(file)
       Store.save('hosts', redirect.merge('advanced'=>'invalid_nginx_directive;'))
@@ -188,6 +190,95 @@ class ProxyTest < GateTest
     puma&.stop(true)
   end
 
+  def test_custom_locations_real_nginx_overrides_and_stale_configuration
+    skip 'nginx required' unless system('nginx', '-v', out: File::NULL, err: File::NULL)
+    puma = Puma::Server.new(App.new, nil, min_threads: 1, max_threads: 2)
+    puma.add_tcp_listener('127.0.0.1', Integer(ENV['NRG_PUMA_PORT']))
+    puma.run
+    target = TCPServer.new('127.0.0.1', 0)
+    credentials = SecureRandom.hex(16)
+    visitors = Store.save('user_lists', 'name'=>'Visitors', 'type'=>'local', 'enabled'=>true)
+    member = Store.save('members', 'list_id'=>visitors['id'], 'enabled'=>true, 'username'=>'sample',
+                          'password_hash'=>Identity.password_hash(credentials))
+    network = Store.save('lists', 'name'=>'Fixture', 'type'=>'network', 'enabled'=>true, 'entries'=>['127.0.0.1'])
+    upstream = { 'target'=>'127.0.0.1', 'port'=>target.local_address.ip_port }
+    basic = { 'login'=>'basic', 'user_list_ids'=>[visitors['id']], 'forward_auth'=>false }
+    routes = [
+      { 'path'=>'/inherit/' },
+      { 'path'=>'/basic/', 'access'=>basic },
+      { 'path'=>'/basic/forward/', 'access'=>basic.merge('forward_auth'=>true),
+        'advanced'=>'proxy_set_header X-Upstream "$forward_scheme://$server:$port";' },
+      { 'path'=>'/network/', 'access'=>{ 'login'=>'none', 'default_rule'=>'deny', 'allow_ids'=>[network['id']] } },
+      { 'path'=>'/hidden/', 'access'=>{ 'login'=>'none', 'default_rule'=>'deny' } },
+      { 'path'=>'/unresolved/', 'access'=>{ 'blocked'=>true } }
+    ].map { |r| r.merge(upstream) }
+    record = proxy_record.merge(upstream).merge('locations'=>routes, 'login'=>'none',
+      'advanced'=>'set_real_ip_from 127.0.0.1; real_ip_header X-Real-IP;')
+    public_host = Store.save('hosts', record)
+    Store.save('hosts', record.merge('domains'=>['portal.example.test'], 'login'=>'gui'))
+    Proxy.apply(bootstrap: true)
+    pid = spawn('nginx', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf', '-g', 'daemon off;')
+    upstream_thread = Thread.new do
+      loop do
+        peer = target.accept
+        headers = +''
+        headers << peer.readpartial(4096) until headers.include?("\r\n\r\n")
+        flags = []
+        flags << 'credentials' if headers.match?(/^Authorization:/i)
+        flags << 'alias' if headers.include?("X-Upstream: http://127.0.0.1:#{target.local_address.ip_port}")
+        flags << 'internal' if headers.match?(/^X-Gate-/i)
+        body = JSON.generate(flags)
+        peer.write("HTTP/1.1 200 OK\r\nContent-Length: #{body.bytesize}\r\nConnection: close\r\n\r\n#{body}")
+        peer.close
+      end
+    end
+    Timeout.timeout(15) do
+      version = File.read("#{Proxy.directory}/nginx.conf")[/return 200 "([a-f0-9]{24})"/, 1]
+      sleep(0.01) until Proxy.serving?(version)
+      fetch = lambda do |path, status, host: 'app.example.test', auth: false, forwarding: false|
+        http = Net::HTTP.new(host, Proxy.https_port, nil)
+        http.ipaddr = '127.0.0.1'
+        http.use_ssl = true
+        http.verify_mode = OpenSSL::SSL::VERIFY_NONE
+        request = Net::HTTP::Get.new(path)
+        # Client-supplied values must not choose a different ACL or management scope.
+        request['X-Gate-Location'] = LocationPolicy.selector(public_host, 0)
+        request['X-Gate-Scope'] = 'admin'
+        request['X-Gate-Check'] = '1'
+        request['X-Real-IP'] = '192.0.2.1'
+        request.basic_auth('sample', credentials) if auth
+        response = http.request(request)
+        assert_equal status.to_s, response.code, path
+        assert_equal(forwarding ? %w[credentials alias] : [], JSON.parse(response.body)) if status == 200
+      end
+      fetch.call('/', 200)
+      fetch.call('/inherit/file', 303, host: 'portal.example.test')
+      fetch.call('/network/file', 200, host: 'portal.example.test')
+      fetch.call('/basic/file', 401, host: 'portal.example.test')
+      fetch.call('/%62asic/file?name=abc', 401)
+      fetch.call('/basic/file', 200, auth: true)
+      fetch.call('/basic/forward/file', 200, auth: true, forwarding: true)
+      Store.save('members', member.merge('force_change'=>true))
+      fetch.call('/basic/file', 403, auth: true)
+      fetch.call('/hidden/file', 403)
+      fetch.call('/unresolved/file', 403)
+      fetch.call('/_nrg/check/2', 404)
+      Store.delete('lists', network['id'])
+      fetch.call('/network/file', 403)
+      Store.save('hosts', public_host.merge('locations'=>routes.reverse))
+      fetch.call('/inherit/file', 403)
+      fetch.call('/', 403)
+    end
+  ensure
+    upstream_thread&.kill&.join
+    target&.close
+    if pid
+      Process.kill('TERM', pid)
+      Process.wait(pid)
+    end
+    puma&.stop(true)
+  end
+
   def test_stream_tls_uses_private_socket_and_requires_a_certificate
     row = { 'id'=>7, 'stream_tls'=>true, 'tcp'=>true, 'incoming_port'=>25454, 'target'=>'127.0.0.1', 'port'=>8080 }
     assert_raises(Proxy::ConfigError) { Proxy.validate_streams([row]) }
@@ -197,22 +288,59 @@ class ProxyTest < GateTest
     assert_includes config, "listen unix:#{Proxy.stream_socket(row)} ssl;"
     assert_includes config, 'proxy_pass 127.0.0.1:8080;'
     assert_raises(Proxy::ConfigError) { Proxy.validate_streams([row.merge('tcp'=>false, 'udp'=>true)]) }
-    if system('nginx', '-v', out: File::NULL, err: File::NULL) &&
-       File.file?(ENV.fetch('NGINX_STREAM_MODULE','/usr/lib/nginx/modules/ngx_stream_module.so'))
-      Store.save('streams', row.reject { |key, _| key == 'id' })
-      FileUtils.mkdir_p(Proxy.directory)
-      candidate = "#{Proxy.directory}/test.conf"
-      # Some CI sandboxes disallow AF_UNIX. Validate the same TLS server on
-      # loopback there. Production always binds in the private data directory.
-      begin
-        UNIXServer.open("#{Proxy.directory}/probe.sock", &:close)
-        text = Proxy.preview
-      rescue Errno::EPERM
-        port = TCPServer.open('127.0.0.1', 0) { |s| s.local_address.ip_port }
-        text = Proxy.preview.sub(%r{listen unix:[^ ]+/tls-[0-9]+\.sock ssl;}, "listen 127.0.0.1:#{port} ssl;")
-      end
-      File.write(candidate, text)
-      Proxy.validate(candidate)
+  end
+
+  def test_live_nginx_stream_tls_termination
+    skip 'nginx required' unless system('nginx', '-v', out: File::NULL, err: File::NULL)
+    skip 'nginx stream module required' unless File.file?(ENV.fetch('NGINX_STREAM_MODULE','/usr/lib/nginx/modules/ngx_stream_module.so'))
+    target = TCPServer.new('127.0.0.1', 0)
+    cert = Certificates.issue('type'=>'self_signed', 'domains'=>['tcp.example.test'])
+    stream = Store.save('streams', 'name'=>'TLS fixture', 'enabled'=>true, 'stream_tls'=>true, 'tcp'=>true,
+                        'incoming_port'=>25454, 'target'=>'127.0.0.1', 'port'=>target.local_address.ip_port,
+                        'login'=>'none', 'certificate_id'=>cert.fetch('id'))
+    version = SecureRandom.hex(12)
+    text = Proxy.preview(version: version).gsub(/listen (\d+)(?= |;)/, 'listen 127.0.0.1:\1')
+    FileUtils.mkdir_p(Proxy.directory)
+    endpoint = Proxy.stream_socket(stream)
+    begin
+      UNIXServer.open("#{Proxy.directory}/probe.sock", &:close)
+    rescue Errno::EPERM
+      # In sandboxes without AF_UNIX, expose only this test listener on loopback.
+      port = TCPServer.open('127.0.0.1', 0) { |s| s.local_address.ip_port }
+      text = text.sub("listen unix:#{endpoint} ssl;", "listen 127.0.0.1:#{port} ssl;")
+    end
+    candidate = "#{Proxy.directory}/test.conf"
+    File.write(candidate, text)
+    Proxy.validate(candidate)
+    pid = spawn('nginx', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', candidate, '-g', 'daemon off;')
+    Timeout.timeout(10) do
+      sleep(0.01) until Proxy.serving?(version)
+      transport = port ? TCPSocket.new('127.0.0.1', port) : UNIXSocket.new(endpoint)
+      expected = OpenSSL::X509::Certificate.new(File.read(Certificates.paths(cert['id']).first))
+      context = OpenSSL::SSL::SSLContext.new
+      context.cert_store = OpenSSL::X509::Store.new.tap { |store| store.add_cert(expected) }
+      context.verify_mode = OpenSSL::SSL::VERIFY_PEER
+      context.verify_hostname = true
+      tls = OpenSSL::SSL::SSLSocket.new(transport, context)
+      tls.hostname = 'tcp.example.test'
+      tls.connect
+      assert_equal expected.to_der, tls.peer_cert.to_der
+      sample = SecureRandom.random_bytes(4096)
+      tls.write(sample)
+      plain = target.accept
+      assert_equal sample, plain.read(sample.bytesize)
+      plain.write('ok')
+      assert_equal 'ok', tls.read(2)
+    ensure
+      tls&.close
+      transport&.close
+      plain&.close
+    end
+  ensure
+    target&.close
+    if pid
+      Process.kill('TERM', pid)
+      Process.wait(pid)
     end
   end
 

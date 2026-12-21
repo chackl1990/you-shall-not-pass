@@ -1,4 +1,5 @@
 name: Test and publish
+run-name: ${{ inputs.publish && 'Test and publish private images' || 'Test only' }} · ${{ github.ref_name }}
 on:
   workflow_dispatch:
     inputs:
@@ -15,12 +16,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: gate-${{ github.ref }}
+  group: gate-${{ github.ref }}-${{ inputs.publish }}
   cancel-in-progress: true
 
 jobs:
   test:
-    if: ${{ !inputs.publish || !github.event.repository.private }}
+    if: ${{ !inputs.publish }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -42,7 +43,7 @@ jobs:
 
   arm64:
     # Manually exercise the foreign architecture without publishing to GHCR.
-    if: ${{ !inputs.publish || !github.event.repository.private }}
+    if: ${{ !inputs.publish }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -64,7 +65,7 @@ jobs:
           bash test/docker_smoke.sh gate:test-arm64 linux/arm64 "$GITHUB_SHA"
 
   publish:
-    if: inputs.publish && github.event.repository.private
+    if: inputs.publish
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:

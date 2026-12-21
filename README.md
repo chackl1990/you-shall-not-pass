@@ -21,10 +21,9 @@ docker inspect "$(docker compose ps -q gate)" --format '{{range .Mounts}}{{if eq
 Use Docker Compose with ports 80, 443 and 81 available. On a machine already running NPM, test this project on a separate machine or change the published host ports first. Give YouShallNotPass a separate writable volume.
 
 ```sh
-# First install on Linux. Use an empty directory owned by the service.
-sudo install -d -m 0700 -o 10001 -g 10001 ./data
-docker compose up -d --build
-docker compose logs gate
+# Linux bind mount, from a non-root account with Docker access
+sh bin/compose up -d --build
+sh bin/compose logs gate
 ```
 
 1. Open `https://SERVER-IP:81` in your browser. Replace SERVER-IP with the Docker host's LAN address. The console requires HTTPS. No tunnel is needed.
@@ -33,10 +32,12 @@ docker compose logs gate
 4. Assign a trusted certificate in **Settings → Management**. The initial server timezone is Europe/Vienna unless overridden by TZ. The browser suggests its own time zone during setup and renders log times locally.
 5. For a first private application, follow the example below. To stage existing services, use [NPM import](docs/migration.md).
 
-The service runs as UID/GID 10001. Back up the entire data directory including its master key. Bridge mode requires explicit TCP and UDP port mappings for each stream. Host networking is optional on Linux and exposes management on all interfaces. Restrict it with a firewall before starting.
+The image defaults to UID/GID 10001. On Linux, `sh bin/compose` creates a new private `./data` as your normal user and runs the container as the non-root owner of that directory. Use the wrapper consistently for bind-mounted installations. It never changes ownership or permissions of existing data. A root-owned directory cannot be used this way. For a fresh install from a root shell, Docker can manage a named volume instead. Use `docker compose -f compose.yaml -f compose.volume.yaml up -d --build` and keep those same two files for subsequent operations. Do not switch storage modes on an existing installation without migrating the data first.
+
+Back up the entire data directory including its master key. Bridge mode requires explicit TCP and UDP port mappings for each stream. Host networking is optional on Linux and exposes management on all interfaces. Restrict it with a firewall before starting.
 
 ```sh
-docker compose -f compose.yaml -f compose.host.yaml up -d --build
+sh bin/compose -f compose.yaml -f compose.host.yaml up -d --build
 ```
 
 The [release workflow](.github/workflows/ci.yml) runs only on manual dispatch. Use local tests during development. Publishing requires selecting the publish checkbox. The workflow tests the non-root container and its HTTPS setup endpoint before attempting a private multi-architecture push to GHCR. Main builds target `ghcr.io/chackl1990/you-shall-not-pass:latest`. Verify the workflow result and image digest before deployment. The commands above build the local checkout directly.

@@ -1,0 +1,9 @@
+# Optional Docker-managed storage. Use consistently for this installation.
+services:
+  gate:
+    user: "10001:10001"
+    volumes:
+      - data:/data
+
+volumes:
+  data:

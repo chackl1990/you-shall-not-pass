@@ -4,6 +4,7 @@ services:
     image: you-shall-not-pass:local
     restart: unless-stopped
     init: true
+    user: "${YSNP_USER:-10001:10001}"
     cap_drop: [ALL]
     cap_add: [NET_BIND_SERVICE]
     ports:

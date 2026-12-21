@@ -1,0 +1,518 @@
+# frozen_string_literal: true
+
+require 'fileutils'
+require 'digest'
+require 'ipaddr'
+require 'io/wait'
+require 'open3'
+require 'securerandom'
+require 'socket'
+require 'time'
+require_relative 'store'
+
+# Only administrator-authored advanced sections are allowed to contain raw
+# Nginx directives. Everything else is rendered from validated scalar values.
+module Proxy
+  extend self
+  ConfigError = Class.new(ArgumentError)
+  MUTEX = Mutex.new
+  LABEL = /[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?/i
+  SAFE_PATH = %r{\A/[a-zA-Z0-9._~+%/@=-]*\z}
+  REDIRECT_CODES = [300, 301, 302, 303, 307, 308].freeze
+
+  def port(value)
+    n = Integer(value.to_s, 10)
+    raise ConfigError, 'Port must be in 1..65535' unless (1..65_535).cover?(n)
+    n
+  end
+
+  def host(value, wildcard: false)
+    name = value.to_s.downcase
+    return IPAddr.new(name).to_s if name.include?(':') && !name.include?('/')
+    bare = wildcard ? name.delete_prefix('*.') : name
+    raise ConfigError, 'Invalid hostname' unless name.bytesize <= 253 && bare.match?(/\A#{LABEL}(?:\.#{LABEL})*\z/)
+    name
+  rescue IPAddr::InvalidAddressError
+    raise ConfigError, 'Invalid IPv6 address'
+  end
+
+  def path(value)
+    raise ConfigError, 'Invalid location path' unless SAFE_PATH.match?(value.to_s) && !value.include?('/../')
+    value
+  end
+
+  def endpoint(hostname)
+    hostname.include?(':') ? "[#{hostname}]" : hostname
+  end
+
+  def upstream(record)
+    scheme = record.fetch('scheme', 'http')
+    raise ConfigError, 'Expected http or https upstream' unless %w[http https].include?(scheme)
+    name, separator, suffix = record['target'].to_s.partition('/')
+    route = separator.empty? ? '' : path("/#{suffix}")
+    "#{scheme}://#{endpoint(host(name))}:#{port(record['port'])}#{route}"
+  end
+
+  def redirect(record)
+    code = Integer(record.fetch('redirect_code', 301).to_s, 10)
+    url = record['redirect_url'].to_s
+    pattern = %r{\A(?:https?|\$scheme)://(\[[0-9a-fA-F:]+\]|[a-zA-Z0-9._-]+)(?::([0-9]+))?(/[a-zA-Z0-9_./~+%?&=@:-]*)?\z}
+    match = url.match(pattern)
+    raise ConfigError, 'Invalid redirect URL or code' unless match && REDIRECT_CODES.include?(code)
+    host(match[1])
+    port(match[2]) if match[2]
+    url = url.delete_suffix('/') + '$request_uri' if record['preserve_path']
+    "return #{code} #{url};"
+  end
+
+  def safe_file(file)
+    raise ConfigError, 'Unsafe path in configuration' unless file.to_s.match?(%r{\A/[a-zA-Z0-9_./-]+\z})
+    file
+  end
+
+  def directory
+    safe_file(File.join(Store.data, 'nginx'))
+  end
+
+  def http_port
+    port(ENV.fetch('NRG_HTTP_PORT', '80'))
+  end
+
+  def https_port
+    port(ENV.fetch('NRG_HTTPS_PORT', '443'))
+  end
+
+  def admin_port
+    port(ENV.fetch('NRG_ADMIN_PORT', '81'))
+  end
+
+  def validate_streams(streams)
+    ports = [http_port, https_port, admin_port]
+    raise ConfigError, 'HTTP, HTTPS and management ports must differ' unless ports.uniq.size == 3
+    used = {}
+    streams.each do |stream|
+      listen = port(stream['incoming_port'])
+      raise ConfigError, 'Reserved HTTP or management port' if ports.include?(listen)
+      host(stream['target'])
+      port(stream['port'])
+      protocols = %w[tcp udp].select { |p| stream[p] }
+      raise ConfigError, 'Select TCP or UDP' if protocols.empty?
+      protocols.each do |protocol|
+        raise ConfigError, "Duplicate #{protocol} listener on #{listen}" if used[[listen, protocol]]
+        used[[listen, protocol]] = true
+      end
+      if stream['stream_tls'] && (!stream['tcp'] || !stream['certificate_id'])
+        raise ConfigError, 'Stream TLS requires TCP and a certificate'
+      end
+      next unless login?(stream)
+      host(stream['auth_domain'])
+      timeout = Integer(stream.fetch('timeout', 30).to_s)
+      raise ConfigError, 'Stream timeout must be positive' unless timeout.positive?
+    end
+  end
+
+  def stream_socket(stream)
+    "#{directory}/tls-#{Integer(stream['id'])}.sock"
+  end
+
+  def stream_config(streams)
+    items = streams.select { |s| s['stream_tls'] }
+    return '' if items.empty?
+    servers = items.map do |stream|
+      <<~NGINX
+        server {
+          listen unix:#{stream_socket(stream)} ssl;
+          #{tls(stream.fetch('certificate_id'))}
+          ssl_protocols TLSv1.2 TLSv1.3;
+          proxy_pass #{endpoint(host(stream['target']))}:#{port(stream['port'])};
+          proxy_connect_timeout 5s;
+          proxy_timeout 1h;
+        }
+      NGINX
+    end
+    module_path = ENV.fetch('NGINX_STREAM_MODULE', '/usr/lib/nginx/modules/ngx_stream_module.so')
+    <<~NGINX
+      load_module #{safe_file(module_path)};
+      stream {
+        #{servers.join("\n")}
+      }
+    NGINX
+  end
+
+  def login?(item)
+    ![nil, '', 'none'].include?(item['login'])
+  end
+
+  def listen(number, flags = '')
+    result = "listen #{number} #{flags};\n"
+    result << "listen [::]:#{number} #{flags};\n" unless ENV['NRG_IPV6'] == '0'
+    result
+  end
+
+  def tls(id)
+    chain, key = Certificates.paths(id)
+    <<~NGINX
+      ssl_certificate #{safe_file(chain)};
+      ssl_certificate_key #{safe_file(key)};
+    NGINX
+  end
+
+  def challenge
+    <<~NGINX
+      location = /_nrg/global {
+        internal;
+        #{backend('admin', check: true)}
+      }
+      location ^~ /.well-known/acme-challenge/ {
+        auth_request /_nrg/global;
+        root #{Store.data}/acme;
+        default_type text/plain;
+        try_files $uri =404;
+      }
+    NGINX
+  end
+
+  def backend(scope, check: false)
+    raise ConfigError, 'Invalid gate scope' unless scope.match?(/\A(?:admin|(?:hosts|streams):[0-9]+)\z/)
+    <<~NGINX
+      proxy_http_version 1.1;
+      proxy_set_header Host $http_host;
+      proxy_set_header X-Gate-Scope #{scope};
+      proxy_set_header X-Gate-IP $remote_addr;
+      proxy_set_header X-Gate-Original $request_uri;
+      proxy_set_header X-Gate-Check #{check ? '1' : '""'};
+      proxy_set_header X-Forwarded-Proto $scheme;
+      proxy_set_header X-Forwarded-Host $http_host;
+      proxy_set_header Forwarded "";
+      proxy_set_header Upgrade #{check ? '""' : '$http_upgrade'};
+      proxy_set_header Connection #{check ? '""' : '$connection_upgrade'};
+      #{check ? 'proxy_method GET; proxy_pass_request_body off; proxy_set_header Content-Length "";' : ''}
+      proxy_pass http://gate#{check ? '/_gate/check' : ''};
+    NGINX
+  end
+
+  def management(settings)
+    domain = settings['management_domain'].to_s
+    <<~NGINX
+      server {
+        set $gate_log_scope admin;
+        #{listen(admin_port, 'ssl default_server')}
+        #{tls(settings['management_certificate_id'])}
+        #{domain.empty? ? '' : "if ($host != #{host(domain)}) { return 421; }"}
+        client_max_body_size 100m;
+        location / {
+          #{backend('admin')}
+        }
+      }
+    NGINX
+  end
+
+  def default_page(settings)
+    content = settings['default_html'].to_s
+    raise ConfigError, 'Default HTML is empty or over 256 KiB' unless content.bytesize.between?(1, 262_144)
+    "default-#{Digest::SHA256.hexdigest(content)}.html"
+  end
+
+  def default_site(settings)
+    action = case settings.fetch('default_site', '404')
+             when '404' then 'return 404;'
+             when '444' then 'return 444;'
+             when 'redirect'
+               redirect('redirect_code'=>302, 'redirect_url'=>settings['default_redirect_url'])
+             when 'html'
+               <<~NGINX
+                 default_type text/html;
+                 add_header Content-Security-Policy "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; frame-ancestors 'none'" always;
+                 root #{directory};
+                 try_files /#{default_page(settings)} =404;
+               NGINX
+             when 'welcome'
+               'default_type text/html; return 200 "<!doctype html><title>NginxRubyGate</title><h1>NginxRubyGate</h1><p>No application is configured for this hostname.</p>";'
+             else
+               raise ConfigError, 'Invalid default site'
+             end
+    guarded_response(action)
+  end
+
+  # Native return runs in the rewrite phase before access checks. Keep policy
+  # enforcement ahead of even the default and redirect-only responses.
+  def guarded_response(action)
+    <<~NGINX
+      location = /_nrg/check {
+        internal;
+        #{backend('admin', check: true)}
+      }
+      location / {
+        auth_request /_nrg/check;
+        root #{directory}/empty;
+        try_files /_never_exists @reply;
+      }
+      location @reply { #{action} }
+    NGINX
+  end
+
+  def portal(scope)
+    <<~NGINX
+      location ^~ /_gate/ {
+        #{backend(scope)}
+      }
+    NGINX
+  end
+
+  def access(item)
+    # A rewrite-phase "return" would skip the access phase. For redirects
+    # and 404s, try_files jumps to the final handler *after* authorization.
+    gui = login?(item) && item['login'] != 'basic'
+    <<~NGINX
+      auth_request /_nrg/check;
+      auth_request_set $backend_cookie $upstream_http_x_gate_cookie;
+      auth_request_set $gate_redirect $upstream_http_x_gate_redirect;
+      #{gui ? 'error_page 401 = @login;' : ''}
+      error_page 403 = @denied;
+    NGINX
+  end
+
+  def location(item, route)
+    upgrade = item['websockets']
+    <<~NGINX
+      location #{path(route['path'])} {
+        #{access(item)}
+        proxy_pass #{upstream(route)};
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Forwarded "";
+        proxy_set_header Upgrade #{upgrade ? '$http_upgrade' : '""'};
+        proxy_set_header Connection #{upgrade ? '$connection_upgrade' : '""'};
+        proxy_set_header Cookie $backend_cookie;
+        proxy_set_header X-Gate-Scope "";
+        proxy_set_header X-Gate-IP "";
+        proxy_set_header X-Gate-Original "";
+        proxy_set_header X-Gate-Check "";
+        proxy_set_header Authorization #{item['forward_auth'] ? '$http_authorization' : '""'};
+        proxy_ignore_headers X-Accel-Redirect;
+        proxy_ssl_server_name on;
+        proxy_read_timeout #{upgrade ? '3600s' : '60s'};
+        #{item['cache'] ? 'expires $asset_age;' : ''}
+        #{route['advanced']}
+      }
+    NGINX
+  end
+
+  def locations(item)
+    case item['type']
+    when 'proxy'
+      routes = Array(item['locations']).dup
+      routes << item.merge('path' => '/', 'advanced' => '') unless routes.any? { |r| r['path'] == '/' }
+      routes.map { |r| location(item, r) }.join("\n")
+    when 'redirect', 'dead'
+      response = item['type'] == 'dead' ? 'return 404;' : redirect(item)
+      <<~NGINX
+        location / {
+          #{access(item)}
+          root #{directory}/empty;
+          try_files /_never_exists @destination;
+        }
+        location @destination { #{response} }
+      NGINX
+    else
+      raise ConfigError, 'Unknown host type'
+    end
+  end
+
+  def server(item, names, stream: false)
+    id = Integer(item['id'])
+    scope = "#{stream ? 'streams' : 'hosts'}:#{id}"
+    secure = stream || login?(item) || item['certificate_id'] || item['force_ssl']
+    force = secure && (item['force_ssl'] || login?(item) || stream)
+    secure_port = https_port == 443 ? '' : ":#{https_port}"
+    hsts = item['hsts'] && secure
+    exploits = <<~'NGINX'
+      if ($args ~* "(union.+select|base64_decode|proc/self/environ|(%3c|<)script|=\.\./|=https?://)") { return 403; }
+      if ($uri ~* "/(\.env|\.git|\.svn)(/|$)") { return 403; }
+    NGINX
+    plain = <<~NGINX
+      server {
+        #{listen(http_port)}
+        set $gate_log_scope #{scope};
+        server_name #{names};
+        #{challenge}
+        #{guarded_response("return 308 https://$host#{secure_port}$request_uri;")}
+      }
+    NGINX
+    config = <<~NGINX
+      server {
+        #{listen(http_port) unless force}
+        set $gate_log_scope #{scope};
+        server_name #{names};
+        #{challenge}
+        #{listen(https_port, 'ssl') if secure}
+        #{tls(item['certificate_id']) if secure}
+        #{'http2 on;' if secure && item['http2']}
+        #{"add_header Strict-Transport-Security \"max-age=31536000#{'; includeSubDomains' if item['hsts_subdomains']}\" always;" if hsts}
+        #{exploits if item['block_exploits']}
+        #{portal(scope)}
+    NGINX
+    if stream
+      config << guarded_response('return 303 /_gate/stream;')
+    else
+      config << <<~NGINX
+        location = /_nrg/check {
+          internal;
+          #{backend(scope, check: true)}
+        }
+        location @login { return 303 /_gate/login; }
+        location @denied {
+          if ($gate_redirect = change) { return 303 /_gate/login; }
+          return 403;
+        }
+        #{item['advanced']}
+        #{locations(item)}
+      NGINX
+    end
+    (force ? plain : '') + config + "}\n"
+  end
+
+  def listener(key, socket)
+    ENV[key] ? "127.0.0.1:#{port(ENV[key])}" : "unix:#{socket}"
+  end
+
+  def preview(version: 'preview')
+    settings = Store.settings
+    domains = [settings['management_domain'].to_s.downcase]
+    servers = []
+    streams = Store.all('streams').select { |s| s.fetch('enabled', true) }
+    validate_streams(streams)
+    streams.select { |s| login?(s) }.each do |stream|
+      name = host(stream['auth_domain'])
+      domains << name
+      servers << server(stream, name, stream: true)
+    end
+    Store.all('hosts').each do |item|
+      next unless item.fetch('enabled', true)
+      names = Array(item['domains']).map { |name| host(name, wildcard: true) }
+      raise ConfigError, 'At least one domain is required' if names.empty?
+      domains.concat(names)
+      servers << server(item, names.join(' '))
+    end
+    raise ConfigError, 'Duplicate domain' unless domains.uniq.size == domains.size
+    dir = directory
+    <<~NGINX
+      #{stream_config(streams)}
+      worker_processes 2;
+      pid #{dir}/nginx.pid;
+      error_log stderr warn;
+      events { worker_connections 2048; }
+      http {
+        server_tokens off;
+        client_body_temp_path #{dir}/body;
+        proxy_temp_path #{dir}/proxy;
+        fastcgi_temp_path #{dir}/fastcgi;
+        uwsgi_temp_path #{dir}/uwsgi;
+        scgi_temp_path #{dir}/scgi;
+        map $request $gate_log_scope { default default; }
+        log_format safe escape=json '{"scope":"$gate_log_scope","ip":"$remote_addr","time":"$time_iso8601","host":"$host","method":"$request_method","uri":"$uri","status":$status}';
+        access_log #{dir}/access.log safe;
+        ssl_protocols TLSv1.2 TLSv1.3;
+        map $http_upgrade $connection_upgrade { default upgrade; '' close; }
+        map $uri $asset_age { default off; ~*\\.(css|js|gif|png|jpg|jpeg|webp|svg|ico|woff2?)$ 30m; }
+        upstream gate { server #{listener('NRG_PUMA_PORT', "#{Store.data}/run/app.sock")}; }
+        server { listen #{listener('NRG_STATUS_PORT', "#{dir}/status.sock")}; access_log off; location / { return 200 "#{version}"; } }
+        server {
+          #{listen(http_port, 'default_server')}
+          #{challenge}
+          #{default_site(settings)}
+        }
+        server {
+          #{listen(https_port, 'ssl default_server')}
+          ssl_reject_handshake on;
+          return 404;
+        }
+        #{settings['advanced_http']}
+        #{management(settings)}
+        #{servers.join("\n")}
+      }
+    NGINX
+  end
+
+  def validate(file)
+    log, result = Open3.capture2e('nginx', '-e', 'stderr', '-t', '-p', "#{directory}/", '-c', file)
+    raise ConfigError, log.lines.first(5).join unless result.success? && !log.include?('conflicting server name')
+  end
+
+  def serving?(version)
+    check = proc do |io|
+      io.write("GET / HTTP/1.0\r\n\r\n")
+      return false unless io.wait_readable(0.25)
+      io.read_nonblock(4096, exception: false).to_s.end_with?(version)
+    end
+    if ENV['NRG_STATUS_PORT']
+      TCPSocket.open('127.0.0.1', port(ENV['NRG_STATUS_PORT']), &check)
+    else
+      UNIXSocket.open("#{directory}/status.sock", &check)
+    end
+  rescue SystemCallError, IOError
+    false
+  end
+
+  def apply(bootstrap: false)
+    MUTEX.synchronize do
+      dir = directory
+      FileUtils.mkdir_p("#{dir}/empty")
+      # Changes can originate in the certificate worker and management process.
+      File.open("#{dir}/apply.lock", File::RDWR | File::CREAT, 0o600) do |lock|
+        lock.flock(File::LOCK_EX)
+        install(dir, bootstrap)
+      end
+    end
+  rescue SystemCallError => e
+    raise ConfigError, e.message
+  end
+
+  def install(dir, bootstrap)
+    version = SecureRandom.hex(12)
+    temp = "#{dir}/candidate-#{version}.conf"
+    file = "#{dir}/nginx.conf"
+    previous = File.read(file) if File.file?(file)
+    begin
+      if bootstrap
+        # A SIGKILL can leave unbound Unix socket paths in the persistent volume.
+        [*Dir.glob("#{dir}/tls-*.sock"), "#{dir}/status.sock"].each do |socket|
+          File.unlink(socket) if File.socket?(socket)
+        end
+      end
+      settings = Store.settings
+      if settings['default_site'] == 'html'
+        File.write(temp, settings.fetch('default_html', ''), perm: 0o600)
+        File.rename(temp, "#{dir}/#{default_page(settings)}")
+      end
+      File.write(temp, preview(version: version), perm: 0o600)
+      validate(temp)
+      File.rename(temp, file)
+      return true if bootstrap
+      begin
+        pid = Integer(File.read("#{dir}/nginx.pid").strip, 10)
+        raise ConfigError, 'Invalid Nginx PID' unless pid.positive?
+        Process.kill('HUP', pid)
+        50.times do
+          return true if serving?(version)
+          sleep 0.1
+        end
+        raise ConfigError, 'Nginx did not activate candidate configuration'
+      rescue StandardError
+        if previous
+          File.write(temp, previous, perm: 0o600)
+          File.rename(temp, file)
+          Process.kill('HUP', pid) if pid&.positive?
+        end
+        raise
+      end
+    ensure
+      FileUtils.rm_f(temp)
+    end
+  end
+  private :install
+end

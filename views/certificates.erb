@@ -1,0 +1,94 @@
+<form class="card" method="post" action="/certificates" data-sealed id="new-cert">
+  <%= csrf_field %>
+  <div class="card-header">
+    <h2 class="card-title">Add a TLS certificate</h2>
+  </div>
+  <div class="card-body">
+    <div class="row g-3">
+      <div class="col-md-6">
+        <label class="form-label" for="certificate-name">Display name</label>
+        <input class="form-control" id="certificate-name" name="name" maxlength="160" placeholder="Uses the first domain by default">
+      </div>
+      <div class="col-md-6">
+        <label class="form-label" for="certificate-type">Source</label>
+        <select class="form-select" name="type" id="certificate-type">
+          <option value="self_signed">Self-signed</option>
+          <option value="internal">Internal certificate authority</option>
+          <option value="import">Import PEM files</option>
+          <option value="acme">Let's Encrypt</option>
+        </select>
+      </div>
+      <div class="col-12">
+        <label class="form-label required" for="certificate-domains">Domain names</label>
+        <textarea required class="form-control" rows="2" name="domains" id="certificate-domains" placeholder="example.org, *.example.org" spellcheck="false"></textarea>
+        <div class="form-hint">Separate names with commas or spaces. For Let's Encrypt, wildcards require DNS verification.</div>
+      </div>
+    </div>
+    <div class="mt-4 alert alert-info" data-for-type="self_signed">
+      Only clients that explicitly trust this certificate will accept it.
+    </div>
+    <div class="mt-4 alert alert-info" data-for-type="internal" hidden>
+      <div>Install the <a href="/certificates/ca.pem" class="alert-link">local CA certificate</a> only on devices you manage.
+        Devices trusting it will trust certificates this installation signs for any domain.</div>
+    </div>
+    <section class="mt-4" data-for-type="import" hidden>
+      <label class="form-label required" for="fullchain">Certificate chain (PEM)</label>
+      <textarea class="form-control font-monospace mb-3" rows="5" spellcheck="false" name="fullchain" id="fullchain" placeholder="Server certificate first, then intermediates"></textarea>
+      <label class="form-label required" for="private-key">Private key (unencrypted PEM)</label>
+      <textarea class="form-control font-monospace" rows="5" id="private-key" name="private_key" data-secret disabled autocomplete="off" spellcheck="false"></textarea>
+      <div class="form-hint">The key is sealed by this browser before submission. Replace imported certificates manually before expiry.</div>
+    </section>
+    <section class="mt-4" data-for-type="acme" hidden>
+      <div class="row g-3">
+        <div class="col-md-6">
+          <label for="acme-email" class="form-label required">ACME account email</label>
+          <input type="email" name="email" id="acme-email" class="form-control">
+        </div>
+        <div class="col-md-6">
+          <label for="dns-provider" class="form-label">Validation</label>
+          <select class="form-select" name="dns_provider" id="dns-provider">
+            <option value="">HTTP-01 · public port 80</option>
+            <% Certificates.providers.each do |slug, provider| %>
+              <option value="<%= h(slug) %>">DNS-01 · <%= h(provider['name']) %></option>
+            <% end %>
+          </select>
+        </div>
+        <div class="col-12" id="http-description">
+          Ensure each domain points to this installation. The public HTTP challenge path must be reachable on port 80.
+        </div>
+        <div class="col-12" id="dns-settings" hidden>
+          <% Certificates.providers.each do |slug, provider| %>
+            <div class="row g-3" data-provider="<%= h(slug) %>" hidden>
+              <% provider['fields'].each do |field| %>
+                <label class="col-md-6">
+                  <span class="form-label required"><%= h(field.tr('_', ' ').capitalize) %></span>
+                  <input type="password" class="form-control" data-credential="<%= h(field) %>" autocomplete="off" spellcheck="false" disabled>
+                </label>
+              <% end %>
+            </div>
+          <% end %>
+          <input type="hidden" name="dns_credentials" id="dns-credentials" data-secret disabled>
+          <label class="form-label mt-3" for="propagation">DNS propagation wait (seconds)</label>
+          <input type="number" class="form-control" name="propagation" id="propagation" value="60" min="0" max="900">
+          <div class="form-hint">Use a token scoped to DNS changes in the requested zone.</div>
+        </div>
+        <div class="col-12">
+          <label class="form-check">
+            <input class="form-check-input" type="checkbox" name="staging" value="1" checked>
+            <span class="form-check-label">Use staging for testing (untrusted certificates)</span>
+          </label>
+          <label class="form-check">
+            <input class="form-check-input" type="checkbox" name="terms" value="1" id="acme-terms">
+            <span class="form-check-label">I accept the <a href="https://letsencrypt.org/repository/" rel="noopener noreferrer" target="_blank">Let's Encrypt Subscriber Agreement</a>.</span>
+          </label>
+          <div class="form-hint">The background worker will process your request and renew the certificate.</div>
+        </div>
+      </div>
+    </section>
+  </div>
+  <div class="card-footer d-flex justify-content-end gap-2">
+    <a class="btn" href="/certificates">Cancel</a>
+    <button class="btn btn-primary" type="submit">Add certificate</button>
+  </div>
+</form>
+<script defer src="/_gate/certificates.js"></script>

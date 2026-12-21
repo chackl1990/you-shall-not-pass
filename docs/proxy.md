@@ -1,0 +1,36 @@
+# Nginx routing and streams
+
+The database is the source of truth. `lib/proxy.rb` generates `$DATA/nginx/nginx.conf` and the management UI can preview it. Avoid editing the generated file, which is replaced on startup and configuration changes.
+
+## Applying a change
+
+1. Validate structured fields, duplicate names, protocol and port combinations. Render a private candidate file under the data directory.
+2. Run `nginx -t` against the candidate. A failing check leaves the previous file active.
+3. Rename the candidate atomically and signal the Nginx master to reload.
+4. Probe a private status socket for the candidate's unique identifier. A failure restores the old file, requests a second reload and raises an error to roll back the management transaction.
+
+An initial startup performs the first two checks and writes the configuration before starting the Nginx master. Restore saved host revisions through management to roll back an intentional edit. Raw HTTP, server and location directives are trusted administrative code with the full privileges of the Nginx runtime. Review all migrated fragments before activation. In particular, custom rewrite or location directives may circumvent the generated access checks. Keep data, certificate and configuration directories private.
+
+## HTTP
+
+- Port 81 serves the HTTPS management application. A configured management hostname restricts acceptable Host names. Use a distinct domain for administration. Install an appropriate certificate before exposing the service remotely.
+- The HTTP and HTTPS defaults are 80 and 443. Unknown HTTPS names fail during TLS negotiation. For unknown HTTP names choose 404, 444, a welcome page, a 302 redirect or sandboxed custom HTML. Custom pages have a 256 KiB limit. Static snapshots are stored by content digest.
+- Application requests use Nginx `auth_request` before the content phase, including custom locations, redirects and 404 hosts. Reserved paths begin with `/_gate/`, `/_nrg/` and `/.well-known/acme-challenge/`. Avoid overlapping custom locations. HTTP challenges and HTTP-to-HTTPS redirects use the global management IP checks, including hard locks. If certificate validation is blocked by these policies, use DNS validation.
+- Login-enabled hosts force HTTPS. Without an assigned certificate, Nginx uses the management certificate as an initial fallback. Replace it with a matching certificate before signing in. The application session cookies are stripped from requests to the backend. Set Forward Authorization only when required by the backend.
+- Static asset caching sets a 30-minute browser expiration. It does not create a shared response cache. The common-exploit option is a small rule set, not a WAF. HTTPS upstream connections use SNI. Configure upstream verification with the relevant trust bundle using trusted advanced directives if required.
+- The access log under `$DATA/nginx/access.log` records the selected configuration scope, direct peer, method, path without query, host and status. Configure external rotation for this file, then signal Nginx with USR1 to reopen it. The application retention setting applies separately to its SQLite logs.
+- In production keep Puma and the status endpoint on their default private Unix sockets. The loopback TCP substitutes `NRG_PUMA_PORT` and `NRG_STATUS_PORT` are for isolated integration tests only. Calling Puma directly bypasses trusted Nginx header generation.
+
+## TCP and UDP
+
+The event loop in `nginx/relay.rb` owns the incoming TCP and UDP sockets, forwards bytes and evaluates each new peer using the shared access policy. This permits live, per-IP revocation without reloading Nginx for every authorization. Optional TCP TLS termination uses an internal Nginx stream listener on a private Unix socket. It requires a certificate. An authentication page always uses HTTPS and can use the same certificate. UDP payloads are passed through unchanged.
+
+- In bridge mode publish each incoming port for each selected protocol. Confirm that the address reaching the relay is the original source IP. Do not put an address-translating stream proxy in front of IP-based authorization. Publishing ports through Docker Desktop or a user-space proxy may hide the original address.
+- Keep the stream page connected. The grant belongs to the source IP. **Other devices sharing this address can use the stream.** Multiple independent browser grants may coexist. A missed close notification is handled by the configured timeout.
+- The relay reviews active permissions about every half second. A denial closes both TCP sides and discards UDP state. Editing the stream closes existing flows for that stream. Idle TCP connections have a one-hour timeout and idle UDP associations expire in 60 seconds. TCP half-closes are propagated.
+- This initial implementation has a global cap of 384 simultaneous TCP and UDP flows. Measure load before production use. Destination names resolve when a listener starts. Restart or reconfigure the stream after changing an upstream DNS address.
+- Stream bind or resolution failures are retried and logged by the relay. Nginx syntax validation does not establish that the public relay port is available. Log status 200 denotes acceptance by the stream policy, not successful delivery to the upstream service.
+
+## Smoke tests
+
+Run `bundle exec ruby test/proxy_test.rb` with Ruby dependencies, Nginx and the stream module installed. The tests exercise live HTTP and HTTPS forwarding, Basic Auth, the GUI redirect, custom defaults, global blocking, HTTP challenges, cookie filtering, reload failure, TCP and UDP delivery and active revocation. TLS stream configuration is syntax tested separately. The test runner substitutes loopback for Unix sockets on restricted hosts.

@@ -1,0 +1,252 @@
+# frozen_string_literal: true
+
+require 'socket'
+require_relative '../lib/proxy'
+
+# A dedicated event loop owns stream sockets so browser revocation can tear down
+# one IP's live TCP sessions and UDP associations without reloading Nginx or
+# disconnecting other clients. No forwarded HTTP headers enter this process.
+class Relay
+  Listener = Struct.new(:socket, :record, :protocol, :destination)
+  Flow = Struct.new(:listener, :client, :peer, :backend, :deadline, :pending, :buffers, :eof)
+  CAPACITY = 384
+  CHUNK = 32_768
+  ACL_INTERVAL = 0.5
+
+  def self.run
+    relay = new { |id, ip| Gate.stream_allowed?(id, ip) }
+    %w[TERM INT].each { |signal| Signal.trap(signal) { relay.stop } }
+    relay.run
+  end
+
+  def initialize(&decision)
+    @decision = decision
+    @listeners = {}
+    @flows = {}
+    @associations = {}
+    @next_review = 0
+    @denied = {}
+    @stopped = false
+  end
+
+  def run
+    tick until @stopped
+  ensure
+    close
+  end
+
+  def stop
+    @stopped = true
+  end
+
+  def close
+    @flows.values.each { |f| drop(f) }
+    @listeners.each_value { |listener| listener.socket.close }
+    @listeners.clear
+  end
+
+  def tick
+    review if now >= @next_review
+    readable = @listeners.values.to_h { |l| [l.socket, l] }
+    writable = {}
+    @flows.each_value do |flow|
+      if flow.pending
+        writable[flow.backend] = flow
+      elsif flow.client.nil?
+        readable[flow.backend] = flow
+      else
+        [flow.client, flow.backend].each do |io|
+          readable[io] = flow if !flow.eof[io] && flow.buffers[opposite(flow, io)].empty?
+          writable[io] = flow unless flow.buffers[io].empty?
+        end
+      end
+    end
+    ready = IO.select(readable.keys, writable.keys, [], 0.2)
+    return unless ready
+    ready[0].each do |io|
+      next if io.closed?
+      item = readable.fetch(io)
+      item.is_a?(Listener) ? accept(item) : receive(item, io)
+    end
+    ready[1].each { |io| flush(writable.fetch(io), io) unless io.closed? }
+  end
+
+  private
+
+  def now
+    Process.clock_gettime(Process::CLOCK_MONOTONIC)
+  end
+
+  def permitted?(listener, peer)
+    @decision.call(listener.record['id'], peer.ip_address) == true
+  rescue StandardError => e
+    warn "Stream authorization unavailable (#{e.class})"
+    false
+  end
+
+  def admit(listener, peer)
+    key = [listener.record.fetch('id'), peer.ip_address]
+    return false if @denied.key?(key)
+
+    result = @flows.size < CAPACITY && permitted?(listener, peer)
+    @denied[key] = true if !result && @denied.size < CAPACITY
+    log(listener, peer, result ? 200 : 403)
+    result
+  end
+
+  def log(listener, peer, status)
+    record = listener.record
+    event = { scope: "streams:#{record['id']}", ip: peer.ip_address,
+              time: Time.now.utc.iso8601, host: record['name'], method: listener.protocol.upcase,
+              uri: ":#{record['incoming_port']}", status: status }
+    File.open("#{Proxy.directory}/access.log", 'a') { |file| file.write("#{JSON.generate(event)}\n") }
+  rescue SystemCallError
+    # Logging errors do not change a policy decision.
+    nil
+  end
+
+  def review
+    @denied.clear
+    @next_review = now + ACL_INTERVAL
+    desired = {}
+    records = Store.all('streams').select { |s| s.fetch('enabled', true) }
+    Proxy.validate_streams(records)
+    records.each do |record|
+      %w[tcp udp].each do |protocol|
+        next unless record[protocol]
+        addresses = ENV['NRG_IPV6'] == '0' ? ['0.0.0.0'] : ['0.0.0.0', '::']
+        addresses.each { |address| desired[[protocol, address, Proxy.port(record['incoming_port'])]] = record }
+      end
+    end
+    @listeners.delete_if do |key, listener|
+      if listener.record != desired[key]
+        @flows.values.each { |flow| drop(flow) if flow.listener.equal?(listener) }
+        listener.socket.close
+        true
+      end
+    end
+    allowed = {}
+    @flows.values.each do |flow|
+      key = [flow.listener.record['id'], flow.peer.ip_address]
+      allowed[key] = permitted?(flow.listener, flow.peer) unless allowed.key?(key)
+      log(flow.listener, flow.peer, 403) unless allowed[key]
+      drop(flow) if now > flow.deadline || !allowed[key]
+    end
+    desired.each do |key, record|
+      next if @listeners.key?(key)
+      @listeners[key] = bind(*key, record)
+    rescue SocketError, SystemCallError => e
+      warn "Stream #{record['id']} unavailable (#{e.class})"
+    end
+  rescue StandardError => e
+    close
+    warn "Stream refresh failed, closing listeners (#{e.class})"
+  end
+
+  def bind(protocol, address, number, record)
+    type = protocol == 'tcp' ? Socket::SOCK_STREAM : Socket::SOCK_DGRAM
+    target = if protocol == 'tcp' && record['stream_tls']
+               Addrinfo.unix(Proxy.stream_socket(record))
+             else
+               Addrinfo.getaddrinfo(Proxy.host(record['target']), Proxy.port(record['port']), nil, type,
+                                    0, 0, timeout: 1).first
+             end
+    local = Addrinfo.getaddrinfo(address, number, nil, type).first
+    io = Socket.new(local.afamily, type)
+    io.setsockopt(:SOCKET, :REUSEADDR, 1) if protocol == 'tcp'
+    io.setsockopt(:IPV6, :V6ONLY, 1) if local.ipv6?
+    io.bind(local)
+    io.listen(128) if protocol == 'tcp'
+    Listener.new(io, record, protocol, target)
+  rescue StandardError
+    io&.close
+    raise
+  end
+
+  def accept(listener)
+    return packet(listener) if listener.protocol == 'udp'
+    accepted = listener.socket.accept_nonblock(exception: false)
+    return if accepted == :wait_readable
+    client, peer = accepted
+    unless admit(listener, peer)
+      client.close
+      return
+    end
+    dest = listener.destination
+    backend = Socket.new(dest.afamily, :STREAM)
+    pending = backend.connect_nonblock(dest, exception: false) == :wait_writable
+    buffers = { client => +''.b, backend => +''.b }
+    @flows[backend] = Flow.new(listener, client, peer, backend, now + (pending ? 5 : 3600), pending, buffers, {})
+  rescue SystemCallError, IOError
+    client&.close
+    backend&.close
+  end
+
+  def packet(listener)
+    incoming = listener.socket.recvfrom_nonblock(65_535, exception: false)
+    return if incoming == :wait_readable
+    data, peer = incoming
+    key = [listener.socket, peer.to_sockaddr]
+    flow = @associations[key]
+    unless flow
+      return unless admit(listener, peer)
+      dest = listener.destination
+      backend = Socket.new(dest.afamily, :DGRAM)
+      backend.connect(dest)
+      flow = Flow.new(listener, nil, peer, backend)
+      @flows[backend] = @associations[key] = flow
+    end
+    flow.deadline = now + 60
+    flow.backend.write_nonblock(data, exception: false)
+  rescue SystemCallError, IOError
+    flow ? drop(flow) : backend&.close
+  end
+
+  def receive(flow, source)
+    unless flow.client
+      packet = source.recv_nonblock(65_535, exception: false)
+      return if packet == :wait_readable
+      flow.listener.socket.send(packet, Socket::MSG_DONTWAIT, flow.peer)
+      return
+    end
+
+    data = source.read_nonblock(CHUNK, exception: false)
+    return if data == :wait_readable
+    destination = opposite(flow, source)
+    if data.nil?
+      flow.eof[source] = true
+      destination.shutdown(Socket::SHUT_WR)
+      drop(flow) if flow.eof.size == 2
+    else
+      flow.buffers[destination] << data
+      flow.deadline = now + 3600
+    end
+  rescue SystemCallError, IOError
+    drop(flow)
+  end
+
+  def opposite(flow, io)
+    io == flow.client ? flow.backend : flow.client
+  end
+
+  def flush(flow, destination)
+    if flow.pending
+      return drop(flow) if destination.getsockopt(:SOCKET, :ERROR).int != 0
+      flow.pending = false
+      flow.deadline = now + 3600
+      return
+    end
+    bytes = flow.buffers[destination]
+    sent = destination.write_nonblock(bytes, exception: false)
+    bytes.slice!(0, sent) unless sent == :wait_writable
+  rescue SystemCallError, IOError
+    drop(flow)
+  end
+
+  def drop(flow)
+    @flows.delete(flow.backend)
+    @associations.delete([flow.listener.socket, flow.peer.to_sockaddr]) unless flow.client
+    flow.backend.close
+    flow.client&.close
+  end
+end

@@ -60,8 +60,11 @@ Use [DNS adapters](certificates.md) for new providers and the [management API](a
 
 ## Container verification
 
-Run **Test and publish** manually in GitHub Actions to exercise AMD64 and
-emulated ARM64 without publishing. On a private release push, the workflow
+Use local tests during development. Pushes, pull requests and tags do not
+start GitHub Actions. At release time, open **Test and publish → Run workflow**
+and select the release ref. The default checks AMD64 and emulated ARM64
+without publishing. Select **Publish verified release images to private GHCR**
+to publish from `main`, `develop` or a `vX.Y.Z` tag. The private release job
 checks that the Buildx builder reports both platforms and first uploads
 a private commit candidate tagged `sha-<commit>`. It reads the index
 digest emitted by BuildKit and selects one Linux image digest per target

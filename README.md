@@ -41,7 +41,7 @@ The service runs as UID/GID 10001. Back up the entire named volume including its
 docker compose -f compose.yaml -f compose.host.yaml up -d --build
 ```
 
-The [build workflow](.github/workflows/ci.yml) tests the non-root container and its HTTPS setup endpoint before attempting a private multi-architecture push to GHCR. Main builds target `ghcr.io/chackl1990/you-shall-not-pass:latest`. Verify the workflow result and image digest before deployment. The commands above build the local checkout directly.
+The [release workflow](.github/workflows/ci.yml) runs only on manual dispatch. Use local tests during development. Publishing requires selecting the publish checkbox. The workflow tests the non-root container and its HTTPS setup endpoint before attempting a private multi-architecture push to GHCR. Main builds target `ghcr.io/chackl1990/you-shall-not-pass:latest`. Verify the workflow result and image digest before deployment. The commands above build the local checkout directly.
 
 ## Protect a host
 

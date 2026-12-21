@@ -1,10 +1,11 @@
 name: Test and publish
 on:
-  pull_request:
-  push:
-    branches: [main, develop]
-    tags: ['v*']
   workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publish verified release images to private GHCR'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -34,7 +35,7 @@ jobs:
 
   arm64:
     # Manually exercise the foreign architecture without publishing to GHCR.
-    if: github.event_name == 'workflow_dispatch'
+    if: ${{ !inputs.publish || !github.event.repository.private }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -57,7 +58,7 @@ jobs:
 
   publish:
     needs: test
-    if: github.event_name == 'push' && github.event.repository.private
+    if: inputs.publish && github.event.repository.private
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:

@@ -1,21 +1,17 @@
 #!/bin/sh
-# Linux, local Docker engine. Keep the bind mount private without chown.
+# Compatibility for installations created under a different non-root UID.
 set -eu
 cd "$(dirname "$0")/.."
-if [ ! -e data ] && [ ! -L data ]; then
-  if [ "$(id -u)" = 0 ]; then
-    echo 'For a new bind mount, run as a non-root user. For new Docker-managed storage see compose.volume.yaml.' >&2
-    exit 1
-  fi
-  mkdir -m 0700 data
-fi
-if [ ! -d data ] || [ -L data ]; then
+if [ -L data ]; then
   echo 'Expected a local data directory, not a link.' >&2
   exit 1
 fi
-owner=$(stat -c '%u:%g' data)
-case "$owner" in
-  0:*|*:0) echo 'Refusing to run as root. Existing data was left untouched.' >&2; exit 1 ;;
-esac
-export YSNP_USER="$owner"
+if [ -d data ]; then
+  owner=$(stat -c '%u:%g' data)
+  case "$owner" in
+    0:*) ;; # Compose initializes an empty root-owned mount.
+    *:0) echo 'Refusing a root group for the application.' >&2; exit 1 ;;
+    *) export YSNP_USER="$owner" ;;
+  esac
+fi
 exec docker compose "$@"

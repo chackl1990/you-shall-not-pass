@@ -2,6 +2,10 @@ name: Test and publish
 on:
   workflow_dispatch:
     inputs:
+      force_rebuild_base:
+        description: 'Force rebuild base image during private publication'
+        type: boolean
+        default: false
       publish:
         description: 'Publish verified release images to private GHCR'
         type: boolean
@@ -16,6 +20,7 @@ concurrency:
 
 jobs:
   test:
+    if: ${{ !inputs.publish || !github.event.repository.private }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -24,9 +29,11 @@ jobs:
           persist-credentials: false
       - run: |
           docker compose config --quiet
+          docker compose -f compose.yaml -f compose.volume.yaml config --quiet
           docker compose -f compose.yaml -f compose.host.yaml config --quiet
           YSNP_METRICS_TOKEN_PATH="$RUNNER_TEMP/metrics_token" docker compose -f compose.yaml -f compose.monitoring.yaml config --quiet
           docker build --tag gate:test .
+      - run: bash test/docker_init.sh gate:test
       - name: Run Ruby tests in the non-root runtime
         run: |
           docker run --rm gate:test bundle exec ruby -Itest -e 'Dir["test/*_test.rb"].sort.each { |f| require_relative f }'
@@ -57,7 +64,6 @@ jobs:
           bash test/docker_smoke.sh gate:test-arm64 linux/arm64 "$GITHUB_SHA"
 
   publish:
-    needs: test
     if: inputs.publish && github.event.repository.private
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -77,9 +83,10 @@ jobs:
         env:
           PLATFORMS: ${{ steps.builder.outputs.platforms }}
         run: bash test/docker_platforms.sh "$PLATFORMS"
-      - name: Build private commit image
+      - name: Verify visibility, prepare base and test before publishing
         id: candidate
         env:
+          FORCE_BASE: ${{ inputs.force_rebuild_base }}
           GH_TOKEN: ${{ github.token }}
         run: |
           case "$GITHUB_REF" in
@@ -92,23 +99,36 @@ jobs:
           esac
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
           # Do not publish a private build over an existing public package.
-          package="$GITHUB_API_URL/users/$GITHUB_REPOSITORY_OWNER/packages/container/${GITHUB_REPOSITORY#*/}"
-          metadata="$(mktemp)"
-          trap 'rm -f "$metadata"' EXIT
-          status="$(curl -sS -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
-            -o "$metadata" -w '%{http_code}' "$package")"
-          case "$status" in
-            200) jq -e '.visibility == "private"' "$metadata" >/dev/null || {
-              echo 'Refusing to overwrite a package that is not private.' >&2
-              exit 1
-            } ;;
-            404) echo 'New GHCR package. Using default private visibility.' ;;
-            *) echo "Unable to verify package visibility (HTTP $status)." >&2; exit 1 ;;
-          esac
+          for name in "${GITHUB_REPOSITORY#*/}" ysnp-base; do
+            package="$GITHUB_API_URL/users/$GITHUB_REPOSITORY_OWNER/packages/container/$name"
+            metadata="$(mktemp)"
+            trap 'rm -f "$metadata"' EXIT
+            status="$(curl -sS -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
+              -o "$metadata" -w '%{http_code}' "$package")"
+            case "$status" in
+              200) jq -e '.visibility == "private"' "$metadata" >/dev/null || {
+                echo 'Refusing to overwrite a package that is not private.' >&2
+                exit 1
+              } ;;
+              404) echo 'New GHCR package. Using default private visibility.' ;;
+              *) echo "Unable to verify package visibility (HTTP $status)." >&2; exit 1 ;;
+            esac
+          done
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           unset GH_TOKEN
+          docker compose config --quiet
+          docker compose -f compose.yaml -f compose.volume.yaml config --quiet
+          docker compose -f compose.yaml -f compose.host.yaml config --quiet
+          YSNP_METRICS_TOKEN_PATH="$RUNNER_TEMP/metrics_token" docker compose -f compose.yaml -f compose.monitoring.yaml config --quiet
+          base=$(bash .github/base-image.sh)
+          echo "Building from $base"
+          docker buildx build --platform linux/amd64 --load -t gate:test \
+            --build-arg "BASE_IMAGE=$base" --build-arg "GATE_REVISION=$GITHUB_SHA" .
+          bash test/docker_init.sh gate:test
+          docker run --rm gate:test bundle exec ruby -Itest -e 'Dir["test/*_test.rb"].sort.each { |f| require_relative f }'
+          bash test/docker_smoke.sh gate:test linux/amd64
           result="$RUNNER_TEMP/gate-build.json"
-          docker buildx build --platform linux/amd64,linux/arm64 --push --build-arg "GATE_REVISION=$GITHUB_SHA" --metadata-file "$result" \
+          docker buildx build --platform linux/amd64,linux/arm64 --push --build-arg "BASE_IMAGE=$base" --build-arg "GATE_REVISION=$GITHUB_SHA" --metadata-file "$result" \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             -t "$image:sha-$GITHUB_SHA" .

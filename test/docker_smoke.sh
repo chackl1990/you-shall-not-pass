@@ -51,6 +51,8 @@ for attempt in {1..60}; do
   if status=$(curl --noproxy '*' -ks --connect-timeout 2 --max-time 8 -o "$page" \
       -w '%{http_code}' "https://$address/_gate/setup") &&
       [[ "$status" == 200 ]] && grep -Fq 'action="/_gate/setup"' "$page" && grep -Fq 'id="token"' "$page"; then
+    docker exec "$cid" sh -ec 'test "$(id -u)" = 10001'
+    docker top "$cid" -eo pid,uid | awk 'NR > 1 && $2 == 0 { bad=1 } END { exit (NR < 2 || bad) }'
     docker exec "$cid" ruby test/docker_metrics.rb
     for check in {1..20}; do
       [[ "$(docker inspect --format '{{.State.Health.Status}}' "$cid")" == healthy ]] && break

@@ -1,4 +1,5 @@
 # syntax=docker/dockerfile:1
+ARG BASE_IMAGE=base
 FROM ruby:4.0.10-slim-trixie@sha256:eaecebca63205af55a09292294e4d2421c20b07ae5ee7192ae6a9c3f7aff07f5 AS ruby
 WORKDIR /app
 ENV BUNDLE_FROZEN=true BUNDLE_PATH__SYSTEM=true
@@ -22,11 +23,7 @@ RUN ruby -rfiddle -e 'puts $LOADED_FEATURES.grep(%r{/fiddle[.]so$}).fetch(0)' > 
     && bundle _4.0.24_ exec ruby -rfiddle -e 'abort unless $LOADED_FEATURES.grep(%r{/fiddle[.]so$}).fetch(0) == File.read("/tmp/base-fiddle").strip; puts "Using base image Fiddle #{Fiddle::VERSION}"' \
     && rm -rf /usr/local/bundle/cache
 
-FROM ruby AS runtime
-LABEL org.opencontainers.image.title="YouShallNotPass" \
-      org.opencontainers.image.description="Self-hosted NGINX reverse proxy with a Ruby dashboard, automatic HTTPS, LDAP, TOTP, and TCP/UDP forwarding. Runs in Docker."
-ARG GATE_REVISION=development
-ENV GATE_REVISION=$GATE_REVISION
+FROM ruby AS base
 ENV YSNP_CONTAINER=1 DATA=/data TZ=Europe/Vienna \
     NGINX_STREAM_MODULE=/usr/lib/nginx/modules/ngx_stream_module.so
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
@@ -37,8 +34,14 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     && setcap cap_net_bind_service=ep /usr/sbin/nginx \
     && setcap cap_net_bind_service=ep "$(readlink -f "$(command -v ruby)")"
 COPY --from=build /usr/local/bundle /usr/local/bundle
-COPY . .
 COPY --from=build /app/public/ public/
+
+FROM ${BASE_IMAGE} AS app
+LABEL org.opencontainers.image.title="YouShallNotPass" \
+      org.opencontainers.image.description="Self-hosted NGINX reverse proxy with a Ruby dashboard, automatic HTTPS, LDAP, TOTP, and TCP/UDP forwarding. Runs in Docker."
+ARG GATE_REVISION=development
+ENV GATE_REVISION=$GATE_REVISION
+COPY . .
 RUN ruby --disable=all bin/compile_portal > lib/portal_templates.rb
 USER 10001:10001
 VOLUME ["/data"]

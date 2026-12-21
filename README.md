@@ -21,9 +21,8 @@ docker inspect "$(docker compose ps -q gate)" --format '{{range .Mounts}}{{if eq
 Use Docker Compose with ports 80, 443 and 81 available. On a machine already running NPM, test this project on a separate machine or change the published host ports first. Give YouShallNotPass a separate writable volume.
 
 ```sh
-# Linux bind mount, from a non-root account with Docker access
-sh bin/compose up -d --build
-sh bin/compose logs gate
+docker compose up -d --build
+docker compose logs gate
 ```
 
 1. Open `https://SERVER-IP:81` in your browser. Replace SERVER-IP with the Docker host's LAN address. The console requires HTTPS. No tunnel is needed.
@@ -32,15 +31,31 @@ sh bin/compose logs gate
 4. Assign a trusted certificate in **Settings → Management**. The initial server timezone is Europe/Vienna unless overridden by TZ. The browser suggests its own time zone during setup and renders log times locally.
 5. For a first private application, follow the example below. To stage existing services, use [NPM import](docs/migration.md).
 
-The image defaults to UID/GID 10001. On Linux, `sh bin/compose` creates a new private `./data` as your normal user and runs the container as the non-root owner of that directory. Use the wrapper consistently for bind-mounted installations. It never changes ownership or permissions of existing data. A root-owned directory cannot be used this way. For a fresh install from a root shell, Docker can manage a named volume instead. Use `docker compose -f compose.yaml -f compose.volume.yaml up -d --build` and keep those same two files for subsequent operations. Do not switch storage modes on an existing installation without migrating the data first.
+Compose uses the same image twice. The short-lived `init-data` service runs without networking, with a read-only root filesystem and only the CHOWN capability. It sets an empty root-owned `./data` to mode 0700 and UID/GID 10001, then exits. An exited initializer with code 0 is normal. The application starts only after successful initialization. Ruby, Nginx, the health check and normal exec sessions run as the unprivileged service account. Plain `docker run` bypasses Compose initialization and needs an already writable mount.
+
+Existing non-root directories keep their ownership and permissions. If you previously used `sh bin/compose` with a different non-root owner, continue using that wrapper or set `YSNP_USER` to the same numeric UID and GID. A populated root-owned directory stops initialization, including when it contains only hidden files. Verify your mount and backup before restoring as the service user. No recursive permission changes are made.
+
+For a fresh install from a root shell, Docker can manage a named volume instead. Use `docker compose -f compose.yaml -f compose.volume.yaml up -d --build` and keep those same two files for subsequent operations. Do not switch storage modes on an existing installation without migrating the data first.
 
 Back up the entire data directory including its master key. Bridge mode requires explicit TCP and UDP port mappings for each stream. Host networking is optional on Linux and exposes management on all interfaces. Restrict it with a firewall before starting.
 
 ```sh
-sh bin/compose -f compose.yaml -f compose.host.yaml up -d --build
+docker compose -f compose.yaml -f compose.host.yaml up -d --build
 ```
 
-The [release workflow](.github/workflows/ci.yml) runs only on manual dispatch. Use local tests during development. Publishing requires selecting the publish checkbox. The workflow tests the non-root container and its HTTPS setup endpoint before attempting a private multi-architecture push to GHCR. Main builds target `ghcr.io/chackl1990/you-shall-not-pass:latest`. Verify the workflow result and image digest before deployment. The commands above build the local checkout directly.
+## Images and releases
+
+The [release workflow](.github/workflows/ci.yml) runs only on manual dispatch. For private publication select **Publish verified release images to private GHCR**. The first release builds the AMD64 and ARM64 base `ghcr.io/chackl1990/ysnp-base:4.0.10-<hash>`. The hash covers the Dockerfile stages preceding the application, Gemfile and Gemfile.lock. The base includes Ruby, Nginx, system packages, installed gems and Tabler. Keep all dependency inputs in that hash if adding new files to the base.
+
+Subsequent releases resolve the matching base by digest. Select **Force rebuild base image** with publication enabled to refresh Debian packages. Update the pinned Ruby digest separately for upstream image fixes. Local builds and test-only dispatches build from source without private registry credentials. The workflow tests initialization, Ruby and HTTPS before pushing an application candidate. It starts both architectures by digest before promoting the main image to `latest`.
+
+To use the published image after a successful release, authenticate Docker to private GHCR and run these commands from the matching checkout. Keep the same `YSNP_IMAGE` setting in your deployment environment.
+
+```sh
+export YSNP_IMAGE=ghcr.io/chackl1990/you-shall-not-pass:latest
+docker compose pull gate
+docker compose up -d --no-build --pull never
+```
 
 ## Protect a host
 

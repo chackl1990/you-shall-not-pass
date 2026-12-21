@@ -3,10 +3,15 @@ require_relative 'management'
 module Gate
   extend self
   def setup
+    # Grants are ephemeral. Replace pre-session grants during an upgrade.
+    if Store.db.table_exists?(:leases) && !Store.db[:leases].columns.include?(:session)
+      Store.db.drop_table(:leases)
+    end
     Store.db.create_table?(:leases) do
       String :token, primary_key: true
       Integer :stream
       String :ip
+      String :session, null: false
       Integer :expires
       index %i[stream ip]
     end
@@ -14,6 +19,7 @@ module Gate
 
   def clear_leases(id)
     Store.db[:leases].where(stream: Integer(id)).delete
+    Identity.identities.where(scope: "streams:#{id}").delete
   end
 
   def stream_allowed?(id, ip)
@@ -23,7 +29,11 @@ module Gate
     when :allow then true
     when :login
       now = Time.now.to_i
-      Store.db[:leases].where(stream: id, ip: ip).where { expires > now }.any?
+      stream['skip_otp'] = Access.skip_otp?(stream,ip)
+      Store.db[:leases].where(stream: id, ip: ip).where { expires > now }.any? do |grant|
+        ticket = Identity.validate_session("streams:#{id}", stream, grant[:session])
+        ticket && ticket[:step] == 'active'
+      end
     else false
     end
   rescue StandardError => e
@@ -32,9 +42,9 @@ module Gate
   end
 
   # Store a per-tab verifier. A closed tab cannot extend another tab's grant.
-  def touch(resource, ip, token, action)
+  def touch(resource, ip, token, action, session:)
     raise ArgumentError, 'Invalid lease' unless token.to_s.match?(/\A[a-f0-9]{64}\z/)
-    key = {token: Identity.digest(token), stream:resource['id'], ip:ip}
+    key = {token: Identity.digest(token), stream:resource['id'], ip:ip, session:session}
     now = Time.now.to_i
     expiry = now + resource.fetch('timeout',30)
     leases = Store.db[:leases]

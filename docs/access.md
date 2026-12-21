@@ -38,7 +38,7 @@ Only trusted peers may supply the client IP. The forwarded chain is traversed fr
 
 ## OTP exemptions
 
-Assign individual IP or network lists to the resource's OTP exemptions. A visitor on an enabled matching list can skip the one-time code. The password and user or group assignment still apply to GUI sign-ins. With TOTP Only, the code is the sole credential, so a match can open access directly. Every device sharing the address receives that exception. Use narrowly scoped, trusted addresses.
+Assign individual IP or network lists to the resource's OTP exemptions. A visitor on an enabled matching list can skip the one-time code. The password and user list membership still apply to GUI sign-ins. With TOTP Only, the code is the sole credential, so a match can open access directly. Every device sharing the address receives that exception. Use narrowly scoped, trusted addresses.
 
 The OTP exception never overrides a global block, Cloudflare requirement, hard lock or failed network decision. A soft lock still blocks a new sign-in. In OR mode a client that failed the network check must still supply the credential required by TOTP Only. Full login exceptions are separate. Missing references, invalid addresses and unsupported list types disable the OTP exception. DNS, country, combined and external feed lists cannot grant it.
 

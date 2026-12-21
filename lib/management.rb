@@ -112,6 +112,7 @@ module Management
           list = Store.get('user_lists',row['list_id']) or raise ArgumentError, 'Choose a user list'
           raise Forbidden if row['admin'] || (old && old['list_id'] != row['list_id'])
           if list['type']=='ldap'
+            raise ArgumentError, 'Unsupported LDAP username' unless Directory::NAME.match?(row['username'].to_s)
             row.delete('password_hash')
             row['force_change'] = false
           end
@@ -128,6 +129,10 @@ module Management
       when 'settings'
         raise Forbidden unless old && old['id'] == 1
         Access.validate_settings!(row)
+        zone = row['timezone'].to_s
+        unless zone.match?(%r{\A[a-zA-Z0-9_+-]+(?:/[a-zA-Z0-9_+-]+)*\z}) && File.file?("/usr/share/zoneinfo/#{zone}")
+          raise ArgumentError, 'Choose an IANA time zone'
+        end
         Proxy.host(row['management_domain']) unless row['management_domain'].to_s.empty?
       when 'certificates' then raise Forbidden
       end
@@ -137,6 +142,7 @@ module Management
       audit(user, old ? 'Updated' : 'Created', scope)
       Gate.clear_leases(record['id']) if kind == 'streams'
       Proxy.apply if %w[hosts streams settings].include?(kind)
+      ENV['TZ'] = record['timezone'] if kind == 'settings'
       record
     end
   end

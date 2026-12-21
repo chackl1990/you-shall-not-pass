@@ -1,0 +1,84 @@
+"""Full loopback test: GUI+TOTP with OTP exemption, relay and tab departure."""
+import socket
+import time
+
+import browser as harness
+from browser import BASE, PASSWORD, shutil, sync_playwright
+
+
+def smoke(token):
+    with socket.socket() as upstream, socket.socket() as reserve, sync_playwright() as runtime:
+        upstream.bind(("127.0.0.1", 0))
+        upstream.listen()
+        upstream.settimeout(4)
+        reserve.bind(("127.0.0.1", 0))
+        incoming = reserve.getsockname()
+        reserve.close()
+        browser = runtime.chromium.launch(executable_path=shutil.which("chromium"))
+        context = browser.new_context(ignore_https_errors=True)
+        page = context.new_page()
+        page.set_default_timeout(5000)
+        page.goto(BASE + "/")
+        page.fill("#token", token)
+        page.fill("#username", "manager")
+        page.fill("#password", PASSWORD)
+        page.fill("#confirm", PASSWORD)
+        page.click("button[type=submit]")
+        page.wait_for_url(BASE + "/")
+
+        page.goto(BASE + "/user_lists/new")
+        page.fill("#f-name","Streaming")
+        page.get_by_role("button", name="Save changes").click()
+        page.get_by_text("Add member").click()
+        page.fill("#f-username","listener")
+        page.fill("#f-password",PASSWORD)
+        page.fill("#f-confirm",PASSWORD)
+        page.get_by_role("button", name="Save changes").click()
+        page.get_by_text("listener", exact=True).wait_for()
+
+        page.goto(BASE + "/lists/new")
+        page.fill("#list-editor [name=name]","Home")
+        page.fill("#entries","127.0.0.1")
+        page.locator("#list-editor button[type=submit]").click()
+        page.wait_for_url(BASE + "/lists?saved=1")
+
+        page.goto(BASE + "/streams/new")
+        page.fill("#f-name","Private stream")
+        page.fill("#f-target","127.0.0.1")
+        page.fill("#f-incoming_port",str(incoming[1]))
+        page.fill("#f-port",str(upstream.getsockname()[1]))
+        page.fill("#f-auth_domain","localhost")
+        page.get_by_role("tab", name="Login").click()
+        page.select_option("#f-login","gui_totp")
+        page.select_option("#f-user_list_ids",label="Streaming")
+        page.select_option("#f-otp_bypass_ids",label="Home")
+        page.get_by_role("button", name="Save changes").click()
+        page.wait_for_url(BASE + "/streams?saved=1")
+        portal = context.new_page()
+        portal.set_default_timeout(5000)
+        portal.goto("https://localhost:18091/_gate/stream")
+        portal.locator("#username").wait_for()
+        assert "Private stream" not in portal.content()
+        portal.fill("#username","listener")
+        portal.fill("#password",PASSWORD)
+        portal.click("button[type=submit]")
+        portal.get_by_text("Stream access active").wait_for()
+        assert 'public IP' in portal.locator('body').inner_text()
+        time.sleep(0.8)
+        with socket.create_connection(incoming,timeout=4) as client:
+            target, _ = upstream.accept()
+            with target:
+                target.settimeout(4)
+                client.sendall(b"hello")
+                assert target.recv(5) == b"hello"
+                portal.close(run_before_unload=True)
+                page.wait_for_timeout(900)
+                assert target.recv(1) == b"", "upstream was not disconnected"
+                assert client.recv(1) == b"", "client was not disconnected"
+        print("PASS IP-specific OTP exemption, password required, browser grant, TCP transfer, tab close and active disconnect")
+        browser.close()
+
+
+if __name__ == "__main__":
+    harness.smoke = smoke
+    harness.run()

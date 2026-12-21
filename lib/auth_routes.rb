@@ -184,6 +184,7 @@ module AuthRoutes
                           'admin'=>true, 'enabled'=>true, 'totp_required'=>@params['totp'] == '1')
     end
     return invalid_login(:setup, logged: true) unless user
+    ENV['TZ'] = zone
     return issue_login(user, step: 'enroll', pending: ROTP::Base32.random) if user['totp_required']
     issue_login(user, remember: @params['remember'] == '1')
   end

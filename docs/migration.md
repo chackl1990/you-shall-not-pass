@@ -4,7 +4,7 @@ Use a **trusted, offline snapshot**. NPM can store plaintext Basic passwords, DN
 
 1. Back up Gate's complete data directory, including its master key. Stop NPM before copying or use SQLite's own backup operation to capture a consistent database. A live WAL is rejected.
 2. Stage `data/database.sqlite`, `data/custom_ssl/npm-<id>/{fullchain,privkey}.pem` and `letsencrypt/live/npm-<id>/{fullchain,privkey}.pem`. Preserve the Let's Encrypt archive if relative symlinks are used. Only regular files resolving inside the snapshot root are followed.
-3. Bind-mount the snapshot root read-only at `/migration` in the Gate container. Example Compose volume entry: `- ./snapshot:/migration:ro`. Override the root with `NPM_DIR` if needed.
+3. Bind-mount the snapshot root read-only at `/migration` in the Gate container. Example Compose volume entry: `- ../snapshot:/migration:ro`. Override the root with `NPM_DIR` if needed.
 4. Sign in as an administrator and preview the migration. Confirm the latest database migration filename, counts, warnings, locations, and username conflicts. The schema revision is not a release number.
 5. Import the reviewed immutable snapshot. The report records its SHA-256 digest. The same SQLite snapshot cannot be imported twice. Preview only checks certificate presence. Import validates the key and chain, which may change the result.
 6. Review every resource. Check passwords, owners, HTTPS, client ACLs, advanced configuration, certificate expiration, forwarded headers, port publishing and upstream destinations. Enable services individually in an isolated deployment and test before switching DNS or ports.

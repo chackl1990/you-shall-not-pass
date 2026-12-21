@@ -209,7 +209,11 @@ module Identity
 
   def session(scope, resource, token)
     return unless token && token.bytesize == 43
-    row = identities[verifier: digest(token), scope: scope]
+    validate_session(scope,resource,digest(token))
+  end
+
+  def validate_session(scope,resource,verifier)
+    row = identities[verifier: verifier, scope: scope]
     now = Time.now.to_i
     return unless row && row[:expires] > now && [nil, BOOT].include?(row[:boot])
     if row[:uid]

@@ -119,7 +119,7 @@ class App
   def stream_page
     return redirect('/_gate/login') unless authorized?
     if @req.post?
-      Gate.touch(@resource,@ip,@params['token'],@params['action'])
+      Gate.touch(@resource,@ip,@params['token'],@params['action'],session:ticket.fetch(:verifier))
       return json({active:@params['action']!='stop'})
     end
     render('stream','Stream access')

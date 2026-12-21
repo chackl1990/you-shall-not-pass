@@ -12,6 +12,7 @@ lock = File.open(File.join(data,'.offline.lock'), File::RDWR | File::CREAT | Fil
 abort 'Data directory busy' unless lock.flock(File::LOCK_EX | File::LOCK_NB)
 at_exit { lock.close }
 Store.setup(data)
+ENV['TZ'] = Store.settings.fetch('timezone','Europe/Vienna')
 Access.setup
 Gate.setup
 Identity.setup

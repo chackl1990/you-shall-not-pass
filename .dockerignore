@@ -5,6 +5,8 @@ vendor/bundle
 .env*
 **/node_modules
 data
+snapshot
+**/__pycache__
 backups
 tmp
 log

@@ -9,3 +9,4 @@
 /log/
 /backups/
 __pycache__/
+/snapshot/

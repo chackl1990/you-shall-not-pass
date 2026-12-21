@@ -16,5 +16,5 @@ body{font-variant-numeric:tabular-nums}
 pre{white-space:pre-wrap;overflow-wrap:anywhere}
 textarea{resize:vertical}
 details>summary{cursor:pointer}
-@media(min-width:992px){.navbar-vertical .navbar-brand{justify-content:flex-start;padding-inline-start:1.25rem}.navbar-vertical nav{overflow-y:auto}}
+@media(min-width:992px){.navbar-vertical .navbar-brand{justify-content:flex-start!important;padding-inline-start:1.25rem}.navbar-vertical nav{overflow-y:auto}}
 @media(max-width:600px){.card-header{display:flex;flex-wrap:wrap}.card-header input[type=search]{max-width:55%}.card-header-tabs{margin-bottom:0}.page-wrapper header .small{display:none}}

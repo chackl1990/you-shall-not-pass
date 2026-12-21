@@ -28,7 +28,7 @@
   });
   document.querySelector('[data-filter]')?.addEventListener('input', event => {
     const value = event.target.value.trim().toLowerCase();
-    for (const row of document.querySelectorAll('[data-row]')) row.hidden = !row.innerText.toLowerCase().includes(value);
+    for (const row of document.querySelectorAll('[data-row]')) row.hidden = !row.textContent.toLowerCase().includes(value);
   });
   const hostType = document.querySelector('#f-type');
   if (hostType?.querySelector('option[value="proxy"]')) {
@@ -40,4 +40,25 @@
     hostType.addEventListener('change',filter);
     filter();
   }
+})();
+(() => {
+  function showFields(selector, mapping) {
+    const field = document.querySelector(selector);
+    if (!field) return;
+    function update() {
+      for (const [key, values] of Object.entries(mapping)) {
+        const input = document.getElementById('f-'+key);
+        if (input) input.closest('.col-md-6, .col-12').hidden = !values.includes(field.value);
+      }
+    }
+    field.addEventListener('change', update);
+    update();
+  }
+  showFields('#f-type', {ldap_host:['ldap'], ldap_port:['ldap'], ldap_dn:['ldap']});
+  showFields('#f-default_site', {default_redirect_url:['redirect'], default_html:['html']});
+  showFields('#f-login', {
+    user_list_ids:['basic','gui','gui_totp'],
+    otp_bypass_ids:['gui','gui_totp','totp'],
+    new_key:['totp']
+  });
 })();

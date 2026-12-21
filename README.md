@@ -1,12 +1,28 @@
-# NginxRubyGate
+# <img src="public/mark.svg" width="48" height="48" align="center" alt=""> YouShallNotPass
 
-Private preview of a Ruby-managed reverse proxy for Docker. One container runs Nginx, a Puma application, a TCP/UDP relay and background workers. The English console uses local Tabler assets and a left navigation bar. SQLite, secrets and certificates live in one persistent data volume.
+Self-hosted NGINX reverse proxy with a Ruby dashboard, automatic HTTPS, LDAP, TOTP, and TCP/UDP forwarding. Runs in Docker.
+
+**Private preview.** One container runs Nginx, a Puma application, a TCP/UDP relay and background workers. The English console uses local Tabler assets and a left navigation bar. SQLite, secrets and certificates live in one persistent data volume.
 
 **Status** · Suitable for isolated evaluation. The [compatibility checklist](docs/npm-feature-matrix.md) tracks Nginx Proxy Manager v2.17.1. Full parity, a live migration and production readiness remain open. See [release gates](ROADMAP.md).
 
+## Updating an existing installation
+
+The [repository](https://github.com/chackl1990/you-shall-not-pass) and image names changed. The Compose service `gate`, volume key `data`, database, master key, environment variables, API paths and existing authenticator secrets are unchanged. Keep your checkout directory or set `COMPOSE_PROJECT_NAME` to the **existing** project name before starting from a renamed directory. Otherwise Compose can create a new empty volume.
+
+[Back up the full installation](docs/backup.md) first. From the running installation, record its project and volume before switching directories.
+
+```sh
+docker inspect "$(docker compose ps -q gate)" --format '{{ index .Config.Labels "com.docker.compose.project" }}'
+docker inspect "$(docker compose ps -q gate)" --format '{{ range .Mounts }}{{ if eq .Destination "/data" }}{{ .Name }} {{ .Source }}{{ end }}{{ end }}'
+git remote set-url origin https://github.com/chackl1990/you-shall-not-pass.git
+```
+
+Check the same volume is mounted after the update. If an existing installation unexpectedly shows first-time setup, stop it and check the project name and mounts. Keep the original data and never run two containers against the same writable directory.
+
 ## Start an isolated instance
 
-Use Docker Compose with ports 80, 443 and 81 available. On a machine already running NPM, test this project on a separate machine or change the published host ports first. Do not mount the NPM data volume as Gate's writable volume.
+Use Docker Compose with ports 80, 443 and 81 available. On a machine already running NPM, test this project on a separate machine or change the published host ports first. Give YouShallNotPass a separate writable volume.
 
 ```sh
 docker compose up -d --build
@@ -25,13 +41,13 @@ The service runs as UID/GID 10001. Back up the entire named volume including its
 docker compose -f compose.yaml -f compose.host.yaml up -d --build
 ```
 
-The [build workflow](.github/workflows/ci.yml) tests the non-root container and its HTTPS setup endpoint before attempting a private multi-architecture push to GHCR. Main builds target `ghcr.io/chackl1990/nginx-ruby-gate:latest`. Verify the workflow result and image digest before deployment. The commands above build the local checkout directly.
+The [build workflow](.github/workflows/ci.yml) tests the non-root container and its HTTPS setup endpoint before attempting a private multi-architecture push to GHCR. Main builds target `ghcr.io/chackl1990/you-shall-not-pass:latest`. Verify the workflow result and image digest before deployment. The commands above build the local checkout directly.
 
 ## Protect a host
 
 1. Under **User lists**, create a local list. Select **Add member** and set a password. For [LDAP](docs/ldap.md), choose LDAP over TLS and add only permitted usernames. Management users are separate and have no implicit application access.
 2. Under **Certificates**, issue or import a certificate covering the service hostname. Test ACME with staging before production.
-3. Under **Hosts**, create a proxy host, enter the domain and destination, and select the certificate. For a service in another container, join a shared Docker network and enter the upstream service name. Loopback inside Gate refers to Gate itself.
+3. Under **Hosts**, create a proxy host, enter the domain and destination, and select the certificate. For a service in another container, join a shared Docker network and enter the upstream service name. Loopback points to the proxy container itself.
 4. In **Login**, select GUI login + TOTP and the user lists allowed to sign in. The first successful password check prompts for authenticator enrollment.
 5. To skip only the code on a trusted network, create an IP or network list under **Access lists**. Assign it under **Login → Skip OTP only**. Password and membership still apply. In TOTP-only mode this exception removes the sole credential.
 6. In **Access**, choose AND to require both network approval and login. Default allow with OR can make the service public. Full login exemptions are independent of OTP exceptions.
@@ -47,10 +63,12 @@ The [build workflow](.github/workflows/ci.yml) tests the non-root container and 
 | Sign in, enroll TOTP or change passwords | [Authentication](docs/auth.md) |
 | Configure access rules, GeoIP, IP feeds and locks | [Network policies](docs/access.md) |
 | Configure LDAPS | [Directory lists](docs/ldap.md) |
-| Issue TLS certificates and add DNS scripts | [Certificate services](docs/certificates.md) |
+| Issue and replace TLS certificates | [Certificate services](docs/certificates.md) |
+| Configure additional DNS adapters | [DNS providers](docs/dns-providers.md) |
+| Route subpaths to other upstreams | [Custom locations](docs/locations.md) |
 | Preview a SQLite migration | [Import procedure](docs/migration.md) |
 | Automate changes | [Native and NPM-style APIs](docs/api.md) |
-| Back up or restore an installation | [Offline backup](docs/backup.md) |
+| Back up or restore an installation | [Scheduled snapshots and offline restore](docs/backup.md) |
 | Resolve lockout from the Docker host | [Local recovery](docs/recovery.md) |
 | Review trust boundaries before exposure | [Security](SECURITY.md) |
 
@@ -60,7 +78,7 @@ Run the Ruby suite in the same image as the application. Tests use disposable da
 
 ```sh
 docker compose build gate
-docker run --rm nginx-ruby-gate:local bundle exec ruby -Itest -e 'Dir["test/*_test.rb"].sort.each { |f| require_relative f }'
+docker run --rm you-shall-not-pass:local bundle exec ruby -Itest -e 'Dir["test/*_test.rb"].sort.each { |f| require_relative f }'
 ```
 
 For local development use Ruby 3.3, Bundler, Nginx with auth_request, headers-more and stream support. Install the exact Tabler assets as shown in the Dockerfile. With Chromium and Python Playwright available, run the browser checks **sequentially** in an isolated environment. They share test ports and temporarily ignore self-signed TLS for the disposable installation.
@@ -70,6 +88,8 @@ python test/browser.py
 python test/console.py
 python test/isolation.py
 python test/stream_browser.py
+python test/locations.py
+python test/import_browser.py
 ```
 
 This private repository has no public license grant. The [Tabler license](docs/Tabler-LICENSE) applies to its bundled assets.

@@ -18,6 +18,8 @@ RUN gem install --conservative --no-document bundler -v 2.5.22 \
     && rm -rf /usr/local/bundle/cache
 
 FROM ruby AS runtime
+LABEL org.opencontainers.image.title="YouShallNotPass" \
+      org.opencontainers.image.description="Self-hosted NGINX reverse proxy with a Ruby dashboard, automatic HTTPS, LDAP, TOTP, and TCP/UDP forwarding. Runs in Docker."
 ARG GATE_REVISION=development
 ENV GATE_REVISION=$GATE_REVISION
 ENV DATA=/data TZ=Europe/Vienna \

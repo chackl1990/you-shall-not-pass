@@ -70,7 +70,7 @@ abort 'Expected an existing data volume.' unless %w[master.key gate.sqlite].all?
   File.file?(File.join(data, name)) && !File.symlink?(File.join(data, name))
 end
 File.open(File.join(data, '.offline.lock'), File::RDWR | File::CREAT | File::NOFOLLOW, 0o600) do |lock|
-  abort 'Stop NginxRubyGate before recovery.' unless lock.flock(File::LOCK_EX | File::LOCK_NB)
+  abort 'Stop YouShallNotPass before recovery.' unless lock.flock(File::LOCK_EX | File::LOCK_NB)
   Store.setup(data)
   if ARGV == ['status']
     puts JSON.pretty_generate(

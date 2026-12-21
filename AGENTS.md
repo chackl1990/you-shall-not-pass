@@ -1,4 +1,4 @@
-# NginxRubyGate
+# YouShallNotPass
 
 This private project targets Nginx Proxy Manager v2.17.1 feature parity before a stable release. Keep a testable gap list under docs. No public licensing decision has been made.
 

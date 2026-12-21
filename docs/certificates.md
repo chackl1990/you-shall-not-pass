@@ -19,11 +19,11 @@ The internal CA has a ten-year lifetime. Trusting it permits this server to issu
 
 ### Domain validation
 
-HTTP-01 requires public port 80 to reach NginxRubyGate for every listed domain. Nginx serves challenges under `/.well-known/acme-challenge/` before normal host authentication. DNS-01 supports wildcards. Use one DNS zone per order with the DNS scripts below. Specify the propagation delay in seconds (0–900). Some providers require several minutes. Where possible restrict token privileges to DNS updates in that zone.
+HTTP-01 requires public port 80 to reach YouShallNotPass for every listed domain. Nginx serves challenges under `/.well-known/acme-challenge/` before normal host authentication. DNS-01 supports wildcards. Use one DNS zone per order with the DNS scripts below. Specify the propagation delay in seconds (0–900). Some providers require several minutes. Where possible restrict token privileges to DNS updates in that zone.
 
 | Provider | Required fields |
 | --- | --- |
-| Cloudflare | API token with DNS edit permission, zone ID |
+| Cloudflare | Scoped API token with DNS Edit, zone ID or `auto` with Zone Read |
 | DigitalOcean | API token, zone name |
 | DNSimple | API token, account ID, zone name |
 | Hetzner Cloud | Cloud API token, zone name |
@@ -31,6 +31,8 @@ HTTP-01 requires public port 80 to reach NginxRubyGate for every listed domain. 
 | netcup | Customer number, API key, API password, zone name |
 | Porkbun | API key, secret API key, zone name |
 | Vultr | API token, zone name |
+
+The [additional DNS adapters](dns-providers.md) cover 17 more providers. With Cloudflare automatic discovery, the gateway tries each parent name, most specific first, and requires one active matching zone visible to the token. Use an explicit ID if the token cannot list zones. A migration records the provider name and never copies a DNS token. Supply fresh credentials for renewals.
 
 ## Managing issued certificates
 

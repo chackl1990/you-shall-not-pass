@@ -1,7 +1,7 @@
 services:
   gate:
     build: .
-    image: nginx-ruby-gate:local
+    image: you-shall-not-pass:local
     restart: unless-stopped
     init: true
     cap_drop: [ALL]

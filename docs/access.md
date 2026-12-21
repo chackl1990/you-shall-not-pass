@@ -2,7 +2,7 @@
 
 ## Lists
 
-NginxRubyGate creates no access lists on first startup. Administrators define lists and assign them to hosts, streams or the global blocklist. Managers can release a soft lock for an assigned resource. Only administrators can create or change lists, add locks, lift hard locks or exempt an address.
+YouShallNotPass creates no access lists on first startup. Administrators define lists and assign them to hosts, streams or the global blocklist. Managers can release a soft lock for an assigned resource. Only administrators can create or change lists, add locks, lift hard locks or exempt an address.
 
 Use these entry formats.
 

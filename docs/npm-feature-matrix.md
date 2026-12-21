@@ -1,7 +1,7 @@
 # Nginx Proxy Manager compatibility
 
 Reference [Nginx Proxy Manager v2.17.1](https://github.com/NginxProxyManager/nginx-proxy-manager/tree/v2.17.1).
-This is an acceptance checklist. Check a box only after a corresponding NPM fixture and Gate configuration pass a side-by-side behavior test. A working UI or a successful import alone does not establish parity.
+This is an acceptance checklist. Check a box only after a corresponding NPM fixture and YouShallNotPass configuration pass a side-by-side behavior test. A working UI or a successful import alone does not establish parity.
 
 ## Local comparisons
 
@@ -17,7 +17,18 @@ NPM_SOURCE=/path/to/nginx-proxy-manager-2.17.1 bundle exec ruby test/compare/htt
 | 3,276 matching decisions | 52 synthetic SQLite policies, 21 client addresses and three credential states | Compares imported network and password decisions to Nginx directives equivalent to the NPM access template. Includes overlaps, IPv4-mapped IPv6, implicit deny and both satisfy modes. No browser sessions. |
 | 136 matching responses | 34 redirect and 404 hosts over HTTP and HTTPS with two request paths each | Compares status and Location against the NPM templates rendered with a limited Liquid interpreter. Covers force SSL, preserving paths, query strings, percent encoding, schemes and trailing slashes. The harness changes file paths and listeners. |
 
-These are repeatable checks for specific behaviors. A full NPM deployment and real operator snapshots remain separate acceptance work.
+These are repeatable checks for specific behaviors. A full side-by-side rehearsal using the operator’s deployment and snapshots remains separate acceptance work.
+
+## Current implementation
+
+| Area | Available for evaluation | Limits to verify before cutover |
+| --- | --- | --- |
+| [SQLite import](migration.md) | Read-only preview, certificate validation, console checks for source changes, disabled services and management accounts, saved reports and current service status | Reconcile every conflict, masked password, access override, custom directive, TLS gap and source permission. Test backup recovery separately. |
+| [HTTP and streams](proxy.md) | Proxy, redirect and 404 hosts, TLS, [visual location editing](locations.md), prefix-specific access, administrator snippets, revisions, configuration validation and reload checks | Translate external includes. Test proxy headers, upstream trust, custom paths and both protocols on every published stream port. The relay caps simultaneous flows at 384 and resolves upstream names at listener startup. |
+| [Access](access.md) | Independent application lists, ordered NPM network conversion, Basic credentials, form login, named TOTP, OTP exemptions, LDAPS, global blocks and per-service locks | Validate network decisions and bypasses from several source addresses. Browser stream grants apply to everyone sharing the IP until revoked or expired. |
+| Default site | Welcome, 404, 444, HTML and redirects for unmatched HTTP traffic | Applying a supported source default requires administrator confirmation. Recreate HTML and redirects manually. Unknown HTTPS names fail during TLS negotiation. |
+| [TLS](certificates.md) | PEM validation, replacement, ZIP export, local issuers, HTTP-01 and DNS-01, renewal worker and revocation of unassigned ACME certificates | Imported PEMs need manual renewal or replacement. Import plans need explicit orders and new credentials. Check real DNS propagation, external HTTP routing and expiry. |
+| Operations | Scoped sign-in, access and audit views, administrator-only categorized Nginx errors, HTTP traffic for 24 hours or seven UTC days, rotation and [scheduled backups](backup.md) | Traffic charts exclude raw stream bytes. Snapshots contain keys and require protected off-host storage. Restore runs offline into an empty volume. |
 
 ## Acceptance matrix
 
@@ -44,7 +55,9 @@ These are repeatable checks for specific behaviors. A full NPM deployment and re
 
 ### Scope decisions
 
-The local management interface uses an HTTPS form on port 81. A host manager receives explicit assignments rather than NPM's visibility model. Raw Nginx changes remain admin-only. Existing NPM sessions and tokens must never grant access to Gate. SQLite is the sole supported source database. DNS integrations use Ruby provider files instead of installing Certbot packages.
+The management interface uses an HTTPS form on port 81. Managers receive explicit service assignments. Raw Nginx changes remain administrator-only. Application user lists and LDAP identities are separate from management users. NPM sessions and tokens cannot sign in to the gateway. SQLite is the sole supported migration source. DNS integrations are Ruby provider scripts.
+
+Anonymous responses omit gateway revision details. Operators must also review upstream content, custom pages and headers for identifying information. The administrator revision check uses locally supplied values. A restricted, opt-in manager preview replaces unrestricted impersonation. Document these intentional differences separately when comparing the installations.
 
 ### Source map
 
@@ -55,7 +68,11 @@ The local management interface uses an HTTPS form on port 81. A host manager rec
 
 ## NPM API inventory
 
-The [OpenAPI document](https://github.com/NginxProxyManager/nginx-proxy-manager/blob/v2.17.1/backend/schema/swagger.json) declares 70 operations under /api. Record support per method as contract tests land.
+The [OpenAPI document](https://github.com/NginxProxyManager/nginx-proxy-manager/blob/v2.17.1/backend/schema/swagger.json) declares 70 operations under `/api`. The authenticated route index covers all 70 method and path pairs. It also lists `DELETE /tokens` and `POST /nginx/certificates/{certID}/revoke`. The checklist below tracks behavior for each reference route. Its boxes remain open until all listed methods have passed a comparison against the reference installation.
+
+Run `bundle exec ruby test/api_test.rb` for isolated tests of token rotation and revocation, TOTP, manager isolation and preview, scoped logs, default settings, host and stream operations, shared access lists and location links, PEM validation and export, HTTP challenge routing and private revision reporting. These tests use synthetic data. They cover selected requests and rejection cases. The schema endpoint supplies an operation index without complete models.
+
+Review the [API guide](api.md) before connecting automation. Opaque bearer tokens, exact resource assignments, restricted fields, filtered logs, default-site settings, opt-in preview and password confirmation for key export differ from NPM. HTTP validation checks the local listener only. Compare payloads, response fields, status codes, filters, expansions and error handling with the client in use.
 
 | Verified | Path | Methods |
 | --- | --- | --- |
@@ -108,7 +125,9 @@ The [OpenAPI document](https://github.com/NginxProxyManager/nginx-proxy-manager/
 
 ## DNS integrations (90)
 
-The [upstream plugin registry](https://github.com/NginxProxyManager/nginx-proxy-manager/blob/v2.17.1/backend/certbot/dns-plugins.json) is a target inventory. Verify scoped credentials, creation, concurrent challenges, TXT propagation, cleanup after failure and renewal per provider.
+The [upstream plugin registry](https://github.com/NginxProxyManager/nginx-proxy-manager/blob/v2.17.1/backend/certbot/dns-plugins.json) lists 90 integrations. **25 of 90** have a bundled Ruby adapter. The remaining 65 need implementation. The word “bundled” below identifies files in [providers/dns](../providers/dns/). Each checkbox tracks live acceptance for that provider.
+
+See [certificate setup](certificates.md) and [DNS adapter configuration](dns-providers.md). Local request tests in `test/dns_adapters_test.rb` intercept HTTP. For each provider verify scoped credentials, creation, concurrent challenges, public TXT propagation, cleanup after failure and renewal against an operator-controlled zone.
 
 - [ ] `acmedns`
 - [ ] `active24`
@@ -117,9 +136,9 @@ The [upstream plugin registry](https://github.com/NginxProxyManager/nginx-proxy-
 - [ ] `azure`
 - [ ] `baidu`
 - [ ] `beget`
-- [ ] `bunny`
+- [ ] `bunny` · bundled
 - [ ] `cdmon`
-- [ ] `cloudflare`
+- [ ] `cloudflare` · bundled
 - [ ] `cloudns`
 - [ ] `cloudxns`
 - [ ] `constellix`
@@ -127,76 +146,76 @@ The [upstream plugin registry](https://github.com/NginxProxyManager/nginx-proxy-
 - [ ] `cpanel`
 - [ ] `ddnss`
 - [ ] `desec`
-- [ ] `digitalocean`
+- [ ] `digitalocean` · bundled
 - [ ] `directadmin`
-- [ ] `dnsimple`
-- [ ] `dnsmadeeasy`
+- [ ] `dnsimple` · bundled
+- [ ] `dnsmadeeasy` · bundled
 - [ ] `dnsmulti`
 - [ ] `dnspod`
 - [ ] `domainoffensive`
-- [ ] `domeneshop`
+- [ ] `domeneshop` · bundled
 - [ ] `duckdns`
-- [ ] `dynu`
+- [ ] `dynu` · bundled
 - [ ] `easydns`
 - [ ] `edgedns`
 - [ ] `edgeone`
 - [ ] `eurodns`
 - [ ] `firstdomains`
 - [ ] `freedns`
-- [ ] `gandi`
+- [ ] `gandi` · bundled
 - [ ] `gcore`
-- [ ] `glesys`
-- [ ] `godaddy`
+- [ ] `glesys` · bundled
+- [ ] `godaddy` · bundled
 - [ ] `google`
 - [ ] `googledomains`
 - [ ] `he`
 - [ ] `he-ddns`
 - [ ] `hetzner`
-- [ ] `hetzner-cloud`
+- [ ] `hetzner-cloud` · bundled
 - [ ] `hosterby`
 - [ ] `hostinger`
 - [ ] `hostingnl`
 - [ ] `hover`
-- [ ] `infomaniak`
+- [ ] `infomaniak` · bundled
 - [ ] `inwx`
-- [ ] `ionos`
+- [ ] `ionos` · bundled
 - [ ] `ip-projects`
 - [ ] `ispconfig`
 - [ ] `isset`
 - [ ] `joker`
 - [ ] `kas`
 - [ ] `leaseweb`
-- [ ] `linode`
+- [ ] `linode` · bundled
 - [ ] `loopia`
-- [ ] `luadns`
+- [ ] `luadns` · bundled
 - [ ] `lws`
 - [ ] `mchost24`
 - [ ] `mijnhost`
 - [ ] `namecheap`
-- [ ] `namecom`
-- [ ] `netcup`
+- [ ] `namecom` · bundled
+- [ ] `netcup` · bundled
 - [ ] `nicru`
 - [ ] `njalla`
 - [ ] `nsone`
 - [ ] `oci`
-- [ ] `ovh`
+- [ ] `ovh` · bundled
 - [ ] `plesk`
-- [ ] `porkbun`
-- [ ] `powerdns`
+- [ ] `porkbun` · bundled
+- [ ] `powerdns` · bundled
 - [ ] `rcode0`
 - [ ] `regru`
 - [ ] `rfc2136`
 - [ ] `rockenstein`
 - [ ] `route53`
-- [ ] `scaleway`
+- [ ] `scaleway` · bundled
 - [ ] `selectelv2`
-- [ ] `simply`
-- [ ] `spaceship`
+- [ ] `simply` · bundled
+- [ ] `spaceship` · bundled
 - [ ] `strato`
 - [ ] `tencentcloud`
 - [ ] `timeweb`
 - [ ] `transip`
-- [ ] `vultr`
-- [ ] `websupport`
+- [ ] `vultr` · bundled
+- [ ] `websupport` · bundled
 - [ ] `wedos`
 - [ ] `zoneedit`

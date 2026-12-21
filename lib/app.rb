@@ -16,7 +16,7 @@ class App
 
   ROOT = File.expand_path('..',__dir__)
   PUBLIC_ASSETS = %w[form.css form.js auth.js].freeze
-  ASSETS = %w[tabler.min.css tabler.min.js gate.css gate.js certificates.js access.js locations.js locations.css].freeze
+  ASSETS = %w[mark.svg icon.svg tabler.min.css tabler.min.js gate.css gate.js certificates.js access.js locations.js locations.css].freeze
   HEADERS = {
     'cache-control'=>'no-store', 'referrer-policy'=>'same-origin',
     'x-content-type-options'=>'nosniff', 'x-frame-options'=>'DENY',
@@ -62,7 +62,7 @@ class App
     return denied unless @req.ssl?
     file = @path.delete_prefix('/_gate/')
     if @path.start_with?('/_gate/') && asset_allowed?(file)
-      type = file.end_with?('.css') ? 'text/css' : 'text/javascript'
+      type = Rack::Mime.mime_type(File.extname(file))
       return [200, HEADERS.merge('content-type'=>type), [File.binread(File.join(ROOT,'public',file))]]
     end
 

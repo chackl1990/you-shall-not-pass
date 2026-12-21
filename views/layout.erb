@@ -9,7 +9,8 @@
   <script src="/_gate/auth.js" defer></script>
   <script src="/_gate/form.js" defer></script>
   <% else %>
-  <title><%= h @title %> · NginxRubyGate</title>
+  <title><%= h @title %> · YouShallNotPass</title>
+  <link rel="icon" type="image/svg+xml" href="/_gate/icon.svg">
   <link rel="stylesheet" href="/_gate/tabler.min.css">
   <link rel="stylesheet" href="/_gate/gate.css">
   <script src="/_gate/tabler.min.js" defer></script>
@@ -25,9 +26,12 @@
   <aside class="navbar navbar-vertical navbar-expand-lg" data-bs-theme="dark">
     <div class="container-fluid">
       <button class="navbar-toggler" data-bs-toggle="collapse" data-bs-target="#navigation" aria-label="Toggle navigation"><span class="navbar-toggler-icon"></span></button>
-      <a class="navbar-brand py-4" href="/"><svg width="26" height="26" viewBox="0 0 32 32" aria-hidden="true"><path fill="#fa566c" d="M1 12 9 3h14l8 9-15 17z"/><path fill="#ff9a94" d="M1 12h30l-8-9H9z"/><path fill="#fff" opacity=".45" d="m9 12 7-9 7 9-7 17z"/></svg> NginxRubyGate</a>
-      <nav class="collapse navbar-collapse" id="navigation">
-        <ul class="navbar-nav pt-lg-2 mx-2">
+      <a class="navbar-brand" href="/" aria-label="YouShallNotPass">
+        <img src="/_gate/mark.svg" width="44" height="44" alt="">
+        <span>YouShall<span class="brand-accent">NotPass</span></span>
+      </a>
+      <nav class="collapse navbar-collapse" id="navigation" aria-label="Management">
+        <ul class="navbar-nav mx-2">
         <% navigation.each do |heading,links| %>
           <li class="nav-label"><%= heading %></li>
           <% links.each do |url,label,icon| %>
@@ -47,8 +51,10 @@
       <div class="container-xl">
         <span class="text-secondary small"><span class="status-dot bg-green me-2"></span>Management console</span>
         <div class="ms-auto d-flex align-items-center gap-3">
-          <button type="button" class="btn btn-icon btn-ghost-secondary" id="theme" title="Toggle color theme" aria-label="Toggle color theme">◐</button>
-          <a class="d-flex align-items-center link-body-emphasis" href="/_gate/account"><span class="avatar avatar-sm bg-blue-lt me-2"><%= h @user['username'][0].upcase %></span><%= h @user['username'] %></a>
+          <button type="button" class="btn btn-icon btn-ghost-secondary" id="theme" title="Toggle color theme" aria-label="Toggle color theme">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path fill="currentColor" d="M12 3a9 9 0 0 1 0 18Z"/></svg>
+          </button>
+          <a class="d-flex align-items-center link-body-emphasis" href="/_gate/account"><span class="avatar avatar-sm bg-teal-lt me-2"><%= h @user['username'][0].upcase %></span><%= h @user['username'] %></a>
           <form action="/_gate/logout" method="post"><%= csrf_field %><button class="btn btn-sm">Sign out</button></form>
         </div>
       </div>
@@ -61,7 +67,7 @@
       <% if @params['saved'] %><div class="alert alert-success">Changes saved.</div><% end %>
       <%= @content %>
     </main>
-    <footer class="footer mt-auto"><div class="container-xl d-flex justify-content-between"><span>NginxRubyGate · Private preview</span><span id="timezone"></span></div></footer>
+    <footer class="footer mt-auto"><div class="container-xl d-flex justify-content-between"><span>YouShallNotPass · Private preview</span><span id="timezone"></span></div></footer>
   </div>
 </div>
 <% end %>

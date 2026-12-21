@@ -4,7 +4,7 @@ The API listens on the management interface. Use the certificate's hostname and 
 
 ## Tokens
 
-Send `POST /api/v1/tokens` with `Content-Type: application/json` and an object containing `identity` (Gate username) and `secret` (password). The optional `scope` must be `user`. A successful response contains an opaque `token` and an ISO 8601 `expires` timestamp. Send the token as `Authorization: Bearer <token>` for subsequent requests.
+Send `POST /api/v1/tokens` with `Content-Type: application/json` and an object containing `identity` (YouShallNotPass username) and `secret` (password). The optional `scope` must be `user`. A successful response contains an opaque `token` and an ISO 8601 `expires` timestamp. Send the token as `Authorization: Bearer <token>` for subsequent requests.
 
 * When `requires_2fa` is true, send the `challenge_token` and a six-digit string `code` to `POST /api/v1/tokens/2fa` within 120 seconds from the same IP. A challenge is consumed once. Finish TOTP enrollment and required password changes in the management GUI beforehand.
 * Management IP policy, locks, attempt logging and user assignments apply to API clients. Only management users can sign in. Local user list members and LDAP identities cannot authenticate to the management API.
@@ -75,7 +75,7 @@ TOTP enrollment is limited to the caller. A pending secret and provisioning URI 
 
 ### NPM access lists
 
-Use `GET, POST /api/nginx/access-lists` and `GET, PUT, DELETE /api/nginx/access-lists/{id}`. These composite records join a local user list with ordered IP rules. The importer creates compatible records for supported NPM lists. Never assume a source primary key survived migration. Use the Gate-issued ID in `access_list_id` on proxy hosts or individual locations.
+Use `GET, POST /api/nginx/access-lists` and `GET, PUT, DELETE /api/nginx/access-lists/{id}`. These composite records join a local user list with ordered IP rules. The importer creates compatible records for supported NPM lists. Never assume a source primary key survived migration. Use the YouShallNotPass-issued ID in `access_list_id` on proxy hosts or individual locations.
 
 * `clients` contains ordered objects with `directive` set to `allow` or `deny` and `address` set to an IP, CIDR or `all`. A nonempty set has an implicit deny. Overlapping ranges retain first-match behavior.
 * `items` contains objects with `username` and `password`. Omit the password of an existing username to retain it. Replacing `items` removes omitted accounts. New passwords follow the current minimum length. Responses return usernames only. A single write accepts up to 100 members and 1,000 network entries.
@@ -97,7 +97,7 @@ Use `/api/nginx/certificates` for the compatibility format and `/api/v1/certific
 | POST | `/{id}/renew` | Queue renewal for a managed certificate |
 | POST | `/{id}/revoke` | Request issuer revocation of an unassigned ACME certificate. Requires JSON `confirm` set to true and accepts an optional `reason` code |
 
-For NPM custom certificates, POST with `provider` set to `other` and a `nice_name`. Upload `certificate`, `certificate_key` and optional `intermediate_certificate` as JSON or multipart PEM fields. A placeholder is not assignable until validation succeeds. Use `provider` set to `letsencrypt`, a `domain_names` array and explicit `meta.letsencrypt_agree` for ACME. Set `meta.letsencrypt_email` or use the account's email. The default is staging. Explicitly set `meta.staging` to false for production. For DNS-01 set `meta.dns_challenge` to true and supply `dns_provider`, `dns_provider_credentials` and optional `propagation_seconds` in the same object. Credentials follow the Ruby provider's JSON structure. Generated ACME keys use ECDSA. Native creation accepts the Gate fields from the [certificate guide](certificates.md) with `type` set to `self_signed`, `internal`, `import` or `acme`.
+For NPM custom certificates, POST with `provider` set to `other` and a `nice_name`. Upload `certificate`, `certificate_key` and optional `intermediate_certificate` as JSON or multipart PEM fields. A placeholder is not assignable until validation succeeds. Use `provider` set to `letsencrypt`, a `domain_names` array and explicit `meta.letsencrypt_agree` for ACME. Set `meta.letsencrypt_email` or use the account's email. The default is staging. Explicitly set `meta.staging` to false for production. For DNS-01 set `meta.dns_challenge` to true and supply `dns_provider`, `dns_provider_credentials` and optional `propagation_seconds` in the same object. Credentials follow the Ruby provider's JSON structure. Generated ACME keys use ECDSA. Native creation accepts the YouShallNotPass fields from the [certificate guide](certificates.md) with `type` set to `self_signed`, `internal`, `import` or `acme`.
 
 ### Settings, logs and compatibility limits
 

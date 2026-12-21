@@ -28,19 +28,39 @@ class ConsoleTest < GateTest
     %w[admin].push(@scope).each do |scope|
       response = request('GET','/_gate/login',scope:scope)
       assert_equal 200, response.status
-      refute_match(/tabler|nginx|puma|ruby|private label|192\.0\.2\.1|Accounting|Europe\/Vienna/i,response.body)
-      %w[tabler.min.js tabler.min.css certificates.js gate.js access.js gate.css stream.js].each do |asset|
+      refute_match(/youshallnotpass|mark\.svg|icon\.svg|tabler|nginx|puma|ruby|private label|192\.0\.2\.1|Accounting|Europe\/Vienna/i,response.body)
+      %w[mark.svg icon.svg tabler.min.js tabler.min.css certificates.js gate.js access.js gate.css stream.js].each do |asset|
         refute_equal 200, request('GET',"/_gate/#{asset}",scope:scope).status
       end
       App::PUBLIC_ASSETS.each do |asset|
         file = request('GET',"/_gate/#{asset}",scope:scope)
         assert_equal 200, file.status
         assert_equal 'no-store', file['cache-control']
-        refute_match(%r{tabler|nginx|puma|ruby|\bnrg\b|/v\d+|\d+\.\d+\.\d+|stream|private label|Accounting}i, file.body)
+        refute_match(%r{youshallnotpass|tabler|nginx|puma|ruby|\bnrg\b|/v\d+|\d+\.\d+\.\d+|stream|private label|Accounting}i, file.body)
       end
     end
     refute_equal Certificates.paths(nil).first, Certificates.fallback_paths.first
     assert_equal 403, request('POST','/_gate/challenge',csrf:false).status
+  end
+
+  def test_branding_is_limited_to_the_authenticated_console
+    token = Identity.issue('admin',Store.settings,@owner)
+    pending = Identity.issue('admin',Store.settings,@owner,step:'verify')
+    member = Identity.issue(@scope,@service,@member)
+    page = request('GET','/',token:token)
+    assert_equal 200, page.status
+    assert_includes page.body, 'YouShallNotPass'
+    %w[mark.svg icon.svg].each do |asset|
+      path = "/_gate/#{asset}"
+      assert_includes page.body, path
+      file = request('GET',path,token:token)
+      assert_equal 200, file.status
+      assert_equal 'image/svg+xml',file['content-type']
+      assert_equal 'no-store',file['cache-control']
+      refute_match(/<script|<foreignObject|href=|onload=/i,file.body)
+      refute_equal 200,request('GET',path,token:pending).status
+      refute_equal 200,request('GET',path,token:member,scope:@scope).status
+    end
   end
 
   def test_manager_can_remove_only_assigned_soft_locks

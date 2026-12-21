@@ -12,7 +12,7 @@ abort 'Data and backup paths must be separate' if path == data || path.start_wit
 begin
   BackupSnapshot.lock(File.join(data, '.offline.lock')) { BackupSnapshot.public_send(command, data, path) }
 rescue BackupSnapshot::Busy
-  abort 'Stop NginxRubyGate before backup or restore.'
+  abort 'Stop YouShallNotPass before backup or restore.'
 rescue BackupSnapshot::Invalid => e
   abort e.message
 end

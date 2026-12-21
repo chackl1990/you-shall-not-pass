@@ -534,7 +534,7 @@ if $PROGRAM_NAME == __FILE__
   abort 'Run setup in the management GUI before migrating.' unless File.file?(File.join(ENV.fetch('DATA', '/data'), 'gate.sqlite'))
   File.umask(0o077)
   lock = File.open(File.join(ENV.fetch('DATA', '/data'), '.offline.lock'), File::RDWR | File::CREAT | File::NOFOLLOW, 0o600)
-  abort 'Stop Gate and other offline commands first.' unless lock.flock(File::LOCK_EX | File::LOCK_NB)
+  abort 'Stop YouShallNotPass and other offline commands first.' unless lock.flock(File::LOCK_EX | File::LOCK_NB)
   Store.setup
   abort 'No active administrator. Finish setup first.' unless Store.all('users').any? { |u| u['admin'] && u['enabled'] }
   begin

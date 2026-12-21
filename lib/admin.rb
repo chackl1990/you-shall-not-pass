@@ -174,7 +174,7 @@ module Admin
         raise ArgumentError, 'Duplicate key name' if keys.any? { |key| key['name'] == name }
         @secret = ROTP::Base32.random
         keys << {'name'=>name,'secret'=>Store.encrypt(@secret)}
-        uri = ROTP::TOTP.new(@secret,issuer:'NginxRubyGate').provisioning_uri(name)
+        uri = ROTP::TOTP.new(@secret,issuer:'YouShallNotPass').provisioning_uri(name)
         @qr = RQRCode::QRCode.new(uri).as_svg(module_size:4,use_path:true)
       end
       result['totp_keys'] = keys

@@ -1,33 +1,85 @@
-# Migrating an NPM SQLite installation
+# Migrating Nginx Proxy Manager to YouShallNotPass
 
-Use a **trusted, offline snapshot**. NPM can store plaintext Basic passwords, DNS credentials and private keys. Keep the entire snapshot private. Do not copy it into the repository or Docker build context.
+Use an administrator account and a **trusted, offline SQLite snapshot**. The reference release is [NPM v2.17.1](npm-feature-matrix.md). MySQL, MariaDB and PostgreSQL sources are unsupported. The importer stages every service and management account **disabled**. It leaves the running default site unchanged.
 
-1. Back up Gate's complete data directory, including its master key. Stop NPM before copying or use SQLite's own backup operation to capture a consistent database. A live WAL is rejected.
-2. Stage `data/database.sqlite`, `data/custom_ssl/npm-<id>/{fullchain,privkey}.pem` and `letsencrypt/live/npm-<id>/{fullchain,privkey}.pem`. Preserve the Let's Encrypt archive if relative symlinks are used. Only regular files resolving inside the snapshot root are followed.
-3. Bind-mount the snapshot root read-only at `/migration` in the Gate container. Example Compose volume entry: `- ../snapshot:/migration:ro`. Override the root with `NPM_DIR` if needed.
-4. Sign in as an administrator and preview the migration. Confirm the latest database migration filename, counts, warnings, locations, and username conflicts. The schema revision is not a release number.
-5. Import the reviewed immutable snapshot. The report records its SHA-256 digest. The same SQLite snapshot cannot be imported twice. Preview only checks certificate presence. Import validates the key and chain, which may change the result.
-6. Review every resource. Check passwords, owners, HTTPS, client ACLs, advanced configuration, certificate expiration, forwarded headers, port publishing and upstream destinations. Enable services individually in an isolated deployment and test before switching DNS or ports.
-7. Unmount and securely store the snapshot. To roll back a completed migration restore the pre-import Gate backup. This procedure never modifies the original NPM installation.
+## Before importing
 
-## Conversion rules
+1. Set up the gateway on a separate test host or isolated ports. Match the container time zone to the source for NPM’s local audit timestamps. Create and verify a [backup](backup.md) of the destination, including its master key. Keep an encrypted copy outside the volume.
+2. Stop NPM before copying the source, or use SQLite’s backup operation and capture matching certificate files. A nonempty WAL is rejected. Never discard a live WAL to bypass this check.
+3. Stage the files below outside the repository and Docker build context. The source can contain plaintext passwords, provider credentials and private keys. Leave `keys.json`, Certbot accounts and hooks on the original installation.
+4. Add `- ../snapshot:/migration:ro` under the application service’s Compose `volumes` alongside its existing writable data volume. Recreate the container with `docker compose up -d`. Restrict read access to the application user (normally UID 10001). Set `NPM_DIR` only if changing the snapshot root inside the container.
 
-* The importer reads NPM tables directly in SQLite read-only mode. MySQL, MariaDB and PostgreSQL are out of scope. Deleted records are excluded. Target writes share one transaction and newly imported certificate files are removed on failure.
-* HTTP hosts, redirects, 404 hosts, custom locations and TCP/UDP streams are staged **disabled**. Source owner IDs and enabled flags are informational. Raw fragments require administrator review. Port and domain warnings are advisory. Verify wildcards and conflicts before activation.
-* For NPM's ordered address rules, the importer processes client rows in increasing ID order, subtracting already decided ranges before creating disjoint lists. A non-empty client ACL has an implicit deny. Compare against the actual source configuration if its order differed. Satisfy Any applies only if both network and password checks exist.
-* Each NPM Access List containing Basic accounts becomes one local user list. All hosts referencing that Access List share it. Memberships and passwords stay separate across lists even for identical usernames. Existing passwords are hashed with Argon2id. Short passwords and password conflicts across lists produce warnings. Application credentials are independent of management accounts.
-* Duplicate credentials within the same list or a missing referenced ACL produce a warning and deny access to affected services until reviewed. Missing certificates and location ACLs that differ from the host ACL also default to deny. Reconcile those locations manually before activation. Do not enable services with unresolved warnings.
-* Management accounts import disabled without administrative or manager grants. Original roles and permissions remain source metadata. Supported bcrypt hashes and enabled TOTP secrets are retained. The latter are re-encrypted. Reset any invalid credentials, review roles, and assign rights explicitly. No sessions, backup codes or API tokens are carried over.
-* Historical audit events are labeled NPM and visible to administrators. Only timestamps, action, object and source identifiers transfer. Match the Gate container time zone to the source before import because NPM stores local SQLite timestamps. Avoid copying raw event metadata, which can contain secrets.
-* Both custom and Let's Encrypt PEMs become imported certificates. Configure new ACME orders and DNS credentials before expiry. Certbot accounts, automated renewal settings, global includes, default-site configuration and NPM global settings need separate handling. No upstream shell commands or Certbot hooks run during import.
+| Path relative to the snapshot root | Contents |
+| --- | --- |
+| `data/database.sqlite` or `database.sqlite` | Exactly one consistent copy |
+| `data/custom_ssl/npm-<id>/` | Optional custom `fullchain.pem` and `privkey.pem` |
+| `letsencrypt/live/npm-<id>/` | Optional Let’s Encrypt `fullchain.pem` and `privkey.pem` |
+| `letsencrypt/archive/` | Keep the original layout when the live files are relative symlinks |
 
-For the test suite run `bundle exec ruby test/migration_test.rb`. Fixtures exercise simulated SQLite snapshots. A live NPM test remains required before cutover.
+The importer reads regular files resolving inside the snapshot root. It opens SQLite read-only, enables query-only mode, disables trusted schema, checks database integrity and skips deleted rows. A database alone is sufficient for review. Services referencing unavailable TLS material need a replacement before activation.
 
-## Local CLI
+## Preview and stage
 
-After initial administrator setup stop the service and run these commands from the project directory in a one-off application container with the same data volume and read-only snapshot mounted. Review the first report before running the second command. The CLI has the same source layout and disabled-by-default policy as the GUI.
+As an administrator open **Operations → NPM import** and select **Check source and preview**. Review the counts, last source migration filename, certificate inventory, source service states, warnings and records. The migration filename identifies a schema revision. Confirm the application release separately. Preview validates the available PEM pairs and checks recorded certificate names against hostnames. Treat reports as private because they contain service names, addresses and account identifiers.
+
+Choose **Import disabled services** only after reviewing the snapshot. The console binds the reviewed SQLite and certificate file set to SHA-256 digests. If either changes, preview again. The same SQLite bytes cannot be imported twice, even if PEMs arrive later. Use the certificate workflow below for late files. Staging writes the target records in one transaction and removes newly created certificate files on failure.
+
+Reopen a report under **Previous imports**. The page lists the 20 most recent imports. Certificate availability and source details describe the original snapshot. The service checklist also shows the current state of each destination record.
+
+| Current status | Next step |
+| --- | --- |
+| Needs review | Open the service, correct blocking issues and check any remaining administrator review requirement. |
+| Disabled | Verify every setting before enabling the service individually. |
+| Enabled | Check routing, TLS, allowed and rejected requests, and logs in the test environment. |
+| Removed | The original import record remains available after the destination service is deleted. |
+
+## Resolve access and identity warnings
+
+- **Management users** start disabled with no grants. Source roles, permissions and owner IDs provide context only. Resolve renamed accounts if emails were missing or already in use. Supported bcrypt hashes are retained. Valid enabled TOTP secrets are re-encrypted. Reset unsupported credentials, complete any required TOTP enrollment and grant administration or explicit service assignments separately. Signing keys, sessions, API tokens and recovery codes stay behind.
+- **Basic users** stay in separate local application user lists. Services sharing a source list share its destination list. Different passwords for an identical username across lists are preserved independently and flagged. Passwords are hashed with Argon2id. Rotate passwords shorter than 12 characters. A password consisting of one character repeated one to three times, such as a mask of `xxx`, is treated as a possible placeholder. That member stays disabled until an explicit password reset. The original mask cannot authenticate. Check longer masks manually.
+- **Invalid credentials** or duplicate usernames within one list invalidate that list. Services with an invalid or missing referenced list require review and default to deny. Reconcile accounts and assignments before removing restrictions.
+- **Network access** follows source client rows in increasing ID order. Already decided ranges are subtracted to preserve first-match behavior in disjoint allow and deny lists. A nonempty client list implies default deny. Satisfy Any applies when both network rules and credentials exist. Check source ordering, Authorization forwarding, trusted peers and the [effective policy](access.md). Supported composite lists retain links to their API records.
+- **Custom locations** inherit host policy unless a distinct positive source access list overrides it. A resolved override retains its own policy and requires review. An unresolved override blocks that prefix. Inspect every [custom location](locations.md), including the longest matching prefix and any new upstream path.
+- **Audit history** transfers only timestamps, action, object and source identifiers. Historical event payloads can contain secrets and are excluded.
+
+## Restore TLS coverage
+
+Both custom and Let’s Encrypt PEM pairs become imported certificates. Their renewal remains manual. The inventory includes source names, expiry, provider hints and reference counts. A certificate plan is created for missing or rejected files and for every source Let’s Encrypt certificate, even when a valid pair was imported. Plans never issue orders automatically.
+
+1. Choose **Prepare certificate** for a plan. Check the prefilled names, source and supported provider. Import the correct PEM pair or create a new managed [certificate](certificates.md). Supply fresh credentials for [DNS-01](dns-providers.md). Provider credentials and renewal configuration do not transfer. Test ACME staging first and create a separate production order once validation works.
+2. Select a ready, non-staging certificate and choose **Assign**. This only updates disabled services linked to the same snapshot and plan with no assigned certificate. Actual certificate coverage is checked against the service names. For a stream without an authorization domain the plan’s names must be covered.
+3. Review the result for each service. Assignment can clear a TLS-only block. Other review reasons remain in place. Enabled services and existing assignments are skipped. Replace a mismatched or expiring assignment in the individual editor, including any imported Let’s Encrypt pair that should switch to managed renewal.
+
+## Review and cut over
+
+Review proxies, redirects, 404 hosts and TCP/UDP streams individually. Verify domain and port conflicts, wildcard coverage, destination, HTTPS behavior, WebSockets and published stream protocols. Source enabled flags are informational. Treat imported Nginx fragments as privileged code. Translate unavailable includes, check client IP trust and inspect any disabled access logging. A recognized legacy check for a missing Cloudflare client header adds a Cloudflare peer restriction. Verify the origin path and trusted proxies before enabling it.
+
+When the service editor requires review, an administrator must check the box labeled **I have checked the destination, access rules, custom directives and TLS settings.** A referenced source certificate requires suitable TLS coverage before confirmation. Saving a review and activating a service are separate decisions. The API cannot dismiss this review.
+
+For unmatched HTTP names, **Apply source default site** explicitly applies a recognized welcome (`congratulations`), 404 or 444 default and reloads Nginx. This affects the running default immediately. Recreate custom redirects, HTML, global includes and other settings manually.
+
+Enable each service in isolation. Compare the source and destination with valid, missing and rejected credentials, allowed and blocked addresses, and direct requests to protected paths. For authenticated streams verify browser grant expiry and shared-IP behavior. Review logs, confirm upstream isolation, restart and retest before moving DNS or ports. Remove the snapshot mount and recreate the container. Store the original snapshot securely. For rollback, return traffic to the original installation and [restore the verified pre-import backup](backup.md) into a separate empty volume.
+
+## Offline CLI and tests
+
+After administrator setup run the following from the project directory with the local image built. The CLI takes an exclusive offline lock. Review the first report before running the import. Keep the source immutable between commands because the CLI does not pass the console’s preview token between invocations.
 
 ```sh
-bundle exec ruby lib/migration.rb preview
-bundle exec ruby lib/migration.rb import
+docker compose stop gate
+docker compose run --rm --no-deps -v "$PWD/../snapshot:/migration:ro" gate bundle exec ruby lib/migration.rb preview
 ```
+
+```sh
+docker compose run --rm --no-deps -v "$PWD/../snapshot:/migration:ro" gate bundle exec ruby lib/migration.rb import
+docker compose start gate
+```
+
+Use synthetic fixtures to check conversion and the administrator workflow. The browser test requires the local application dependencies, Chromium and Python Playwright.
+
+```sh
+bundle exec ruby test/migration_test.rb
+bundle exec ruby test/import_review_test.rb
+python3 test/import_browser.py
+```
+
+A rehearsal against the actual installation remains necessary before cutover.

@@ -25,12 +25,22 @@ def smoke(token):
             assert page.url == BASE + url + "?saved=1", (page.url, page.locator("body").inner_text()[-400:])
 
         page.goto(BASE + "/")
+        assert "YouShallNotPass" not in page.content()
+        assert not page.locator('link[rel="icon"]').count()
         page.fill("#token", token)
         page.fill("#username", "gate-admin")
         page.fill("#password", PASSWORD)
         page.fill("#confirm", PASSWORD)
         page.click("button[type=submit]")
         page.wait_for_url(BASE + "/")
+        assert "YouShallNotPass" in page.title()
+        brand = page.get_by_role("link", name="YouShallNotPass", exact=True)
+        brand.wait_for()
+        assert brand.locator("img").evaluate("img => img.complete && img.naturalWidth > 0")
+        for width in (360, 1024, 1280):
+            page.set_viewport_size({"width":width, "height":820})
+            assert brand.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
         for path in ["hosts","streams","users","user_lists","lists","certificates"]:
             check("/" + path)
             check("/" + path + "/new")
@@ -68,12 +78,21 @@ def smoke(token):
         check("/")
         if os.getenv("SCREENSHOTS"):
             page.screenshot(path="../overview.png")
+            page.click("#theme")
+            page.screenshot(path="../overview-dark.png")
+            page.set_viewport_size({"width":375,"height":812})
+            page.get_by_label("Toggle navigation").click()
+            page.locator("#navigation.show").wait_for()
+            page.screenshot(path="../overview-mobile.png")
+            page.set_viewport_size({"width":1280,"height":820})
+            page.click("#theme")
         portal = "https://localhost:18091"
-        assert context.request.get(portal + "/", max_redirects=0).status == 303
-        page.goto(portal + "/")
+        with page.expect_response(portal + "/") as redirect:
+            page.goto(portal + "/")
+        assert redirect.value.status == 303
         page.wait_for_url(portal + "/_gate/login")
         assert "Private service" not in page.content() and "Renamed" not in page.content()
-        assert not re.search(r"nginx|tabler|ruby|puma",page.content(),re.I)
+        assert not re.search(r"nginx|tabler|ruby|puma|YouShallNotPass|mark[.]svg|icon[.]svg",page.content(),re.I)
         page.fill("#username","gate-user")
         page.fill("#password",PASSWORD)
         page.click("button[type=submit]")
@@ -88,7 +107,7 @@ def smoke(token):
         page.get_by_role("tab", name="Access").click()
         page.select_option("#f-deny_ids",label="Local IP")
         save("/hosts")
-        assert context.request.get(portal + "/",max_redirects=0).status == 403
+        assert page.goto(portal + "/").status == 403
         print("PASS console, user and host creation, revision, protected redirect, network denial")
         browser.close()
 

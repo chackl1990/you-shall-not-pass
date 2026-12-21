@@ -36,6 +36,9 @@ address=$(docker port "$cid" 81/tcp)
 # The first boot generates a self-signed certificate. Allow for QEMU startup.
 for attempt in {1..60}; do
   if [[ "$(docker inspect --format '{{.State.Running}}' "$cid")" != true ]]; then
+    docker inspect --format 'exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' "$cid"
+    # Allowlist exception types and source positions only, never raw logs.
+    docker logs "$cid" 2>&1 | grep -Eo '(/app/|^)(bin/start|lib/[a-z_]+[.]rb):[0-9]+|Errno::[A-Z]+|[A-Za-z]+Error|Mount /tmp as tmpfs|Nginx exited|Data directory busy|One-time setup token|Segmentation fault|[a-z_]+[.]rb:[0-9]+' | head -30 || true
     echo "$platform stopped before the management page was ready" >&2
     exit 1
   fi

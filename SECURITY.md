@@ -1,0 +1,10 @@
+# Security notes for private testing
+
+- Keep the administrative port on a trusted network and use a dedicated hostname with a verified certificate. Browser cookies are shared across ports on one hostname. Never give an untrusted upstream the same origin as the management service.
+- Choose trusted managers. They can change the upstream, login method, access assignments and reachable network destinations of their assigned services. This project has user separation and no tenant isolation. Restrict network egress at the deployment boundary.
+- A global block can deny the administrator too. Retain console access, a known-good backup and the [local recovery commands](docs/recovery.md).
+- Configure trusted proxies narrowly. Confirm client addresses in the sign-in log before enforcing IP rules. Cloudflare-only tests the network peer. Shared Cloudflare IPs alone cannot authenticate your zone. Add zone-specific origin authentication when needed.
+- Public forms deliberately omit product names, versions, deployment names, IP details and management UI assets. Generic errors and a neutral Basic realm limit disclosure. Nginx removes common implementation headers. TLS metadata, public DNS, protocol behavior and content sent by upstream applications remain observable. Inspect upstream pages, custom HTML and administrator-supplied directives independently.
+- Unauthenticated private-host requests must be blocked before reaching upstreams. Re-test this after migration, custom location changes, certificate changes, restarts and upgrades. Review raw Nginx directives as privileged code. Review operator-installed Ruby DNS scripts with the same care.
+- Use only trusted immutable SQLite snapshots. Never send live backups, passwords, bearer tokens, private keys or authenticator secrets in issue reports. Contact the repository owner privately for security issues.
+- Apply log rotation and retention at the host. Test the proxy's behavior under load before allowing internet traffic. There has been no independent security audit.

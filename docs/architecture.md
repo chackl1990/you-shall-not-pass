@@ -1,0 +1,43 @@
+# Architecture and data boundaries
+
+## Runtime
+
+The service entry point is [bin/start](../bin/start). It acquires an exclusive storage lock and prepares the schema, default certificate and runtime sockets. An Nginx master and threaded Puma server share the container. A Ruby event loop owns stream ports. Separate threads schedule certificate work, feed refresh and retention. The supervisor exits if a critical server stops. Use one replica per data directory. Form challenges, login concurrency controls and boot-bound sessions assume a single Ruby process.
+
+| Path | Purpose |
+| --- | --- |
+| /data/gate.sqlite | Sequel storage with SQLite WAL and indexed record kinds |
+| /data/master.key | Installation encryption key. Loss prevents recovery of encrypted values |
+| /data/nginx | Generated configuration, PID, temporary paths and access log |
+| /data/run | Private Puma socket |
+| /data/certificates | Versioned key pairs, local authority and ACME state |
+| /data/acme | HTTP-01 challenges |
+| /data/providers/dns | Operator-installed Ruby extensions |
+| /data/country.mmdb | Optional country database |
+| /migration | Optional read-only source snapshot |
+
+The operating system account can read private keys. Encryption at rest for selected values protects a database copied without the key. An attacker with access to the full volume can obtain both. Preserve file permissions and encrypt off-host backups.
+
+## Request path
+
+Nginx supplies the trusted management, host or stream scope and the connection address via a private socket. Ruby applies trusted proxy rules, the global blocklist, locks, network decisions and login requirements. The protected backend receives filtered cookies. Form authentication state is scoped to the resource. Administrative assets are served only for authorized management sessions. The public form uses a small separate stylesheet and encrypted input script.
+
+Each authenticated stream tab sends periodic HTTPS requests with its own random identifier. Only a verifier is stored. The relay checks expiration, session validity, membership and IP policy on each active review. Closing a tab sends a best-effort stop message. A network drop, suspended background tab or blocked beacon can delay closure until the configured timeout. The last matching grant controls access. A full network bypass or OTP-only exemption grants access without a browser session by design.
+
+## Data model
+
+Store uses integer keys and JSON documents in the records table. Identity tickets, challenges, OTP replay protection, recovery codes, API tokens, stream grants, failed attempt counters and feed snapshots have dedicated tables. References are validated at write time. Linked accounts, lists and certificates must be detached before removal.
+
+| Object | References and constraints |
+| --- | --- |
+| Management user | May be administrator or appear in manager_ids on hosts and streams. No application password lookup uses this store |
+| Application user list | Local or LDAPS. Each member belongs to exactly one list. A username may recur across lists |
+| Host or stream | Assigns managers and user lists separately. References allow, deny, full bypass and OTP-only exemption lists |
+| Network list | IP, network, DNS, country, feed or combination. Combined lists reject cycles |
+| Settings | Global block references, trusted proxies, GeoIP source, management TLS selection, default site and HTTP directives |
+| Lock | Global, management or per-resource scope. Only scoped soft lock removal is delegated |
+| Revision | Encrypted previous service record. Restore revalidates references, configuration and access settings |
+
+## Extension points
+
+Use [DNS adapters](certificates.md) for new providers and the [management API](api.md) for automation. Nginx changes belong in the settings or host editor. Configuration generation, validation, activation and failed reload recovery are described in [routing](proxy.md).

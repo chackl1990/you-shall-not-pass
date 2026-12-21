@@ -90,6 +90,8 @@ def smoke(token):
 
 
 def run():
+    # The disposable Nginx listeners below are IPv4-only.
+    os.environ.setdefault("NODE_OPTIONS", "--dns-result-order=ipv4first")
     assert Path("public/tabler.min.css").exists(), "Install local Tabler assets first"
     with tempfile.TemporaryDirectory() as folder:
         env = dict(os.environ, DATA=folder, NRG_STATUS_PORT="18889", NRG_PUMA_PORT="18888",

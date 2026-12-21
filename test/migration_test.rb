@@ -76,6 +76,23 @@ class MigrationTest < GateTest
     assert_equal :deny, Access.check(b, '192.0.2.1', scope: 'hosts:2')
   end
 
+  def test_ipv4_mapped_rules_do_not_override_the_ipv4_policy
+    @source.execute_batch <<~SQL
+      INSERT INTO access_list_client VALUES
+        (1,1,'::ffff:192.0.2.0/120','allow'),(2,1,'192.0.2.5','allow'),(3,1,'all','deny'),
+        (4,2,'::ffff:192.0.2.1','deny'),(5,2,'all','allow');
+    SQL
+    Migration.import
+    a, b = Store.all('hosts')
+    %w[192.0.2.1 ::ffff:192.0.2.1].each do |ip|
+      assert_equal :deny, Access.check(a, ip, scope:'hosts:1')
+      assert_equal :allow, Access.check(b, ip, scope:'hosts:2')
+    end
+    assert_equal :allow, Access.check(a,'::ffff:192.0.2.5',scope:'hosts:1')
+    assert_equal :deny, Access.check(a,'2001:db8::1',scope:'hosts:1')
+    assert_equal :allow, Access.check(b,'2001:db8::1',scope:'hosts:2')
+  end
+
   def test_missing_certificate_does_not_open_an_http_host
     @source.execute("UPDATE proxy_host SET certificate_id=123 WHERE id=1")
     Migration.import

@@ -68,6 +68,7 @@ For local development use Ruby 3.3, Bundler, Nginx with auth_request, headers-mo
 ```sh
 python test/browser.py
 python test/console.py
+python test/isolation.py
 python test/stream_browser.py
 ```
 

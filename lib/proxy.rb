@@ -61,7 +61,8 @@ module Proxy
     raise ConfigError, 'Invalid redirect URL or code' unless match && REDIRECT_CODES.include?(code)
     host(match[1])
     port(match[2]) if match[2]
-    url = url.delete_suffix('/') + '$request_uri' if record['preserve_path']
+    # NPM appends the original path and query verbatim, including leading "/".
+    url += '$request_uri' if record['preserve_path']
     "return #{code} #{url};"
   end
 
@@ -352,6 +353,8 @@ module Proxy
     scope = "#{stream ? 'streams' : 'hosts'}:#{id}"
     secure = stream || login?(item) || item['certificate_id'] || item['force_ssl']
     force = secure && (item['force_ssl'] || login?(item) || stream)
+    # Explicit Force SSL follows NPM. An implicit portal upgrade retains the method.
+    upgrade_code = item['force_ssl'] ? 301 : 308
     secure_port = https_port == 443 ? '' : ":#{https_port}"
     hsts = item['hsts'] && secure
     exploits = <<~'NGINX'
@@ -365,7 +368,7 @@ module Proxy
         server_name #{names};
         #{privacy}
         #{challenge}
-        #{guarded_response("return 308 https://$host#{secure_port}$request_uri;")}
+        #{guarded_response("return #{upgrade_code} https://$host#{secure_port}$request_uri;")}
       }
     NGINX
     config = <<~NGINX

@@ -3,6 +3,22 @@
 Reference [Nginx Proxy Manager v2.17.1](https://github.com/NginxProxyManager/nginx-proxy-manager/tree/v2.17.1).
 This is an acceptance checklist. Check a box only after a corresponding NPM fixture and Gate configuration pass a side-by-side behavior test. A working UI or a successful import alone does not establish parity.
 
+## Local comparisons
+
+The following checks use disposable databases and loopback Nginx processes. Run them with the same dependencies as the Ruby suite, an unprivileged user and a trusted source checkout. The HTTP comparison uses source templates as executable Nginx configuration. Do not point it at an untrusted repository.
+
+```sh
+bundle exec ruby test/compare/access.rb
+NPM_SOURCE=/path/to/nginx-proxy-manager-2.17.1 bundle exec ruby test/compare/http.rb
+```
+
+| Result | Scope | Boundaries |
+| --- | --- | --- |
+| 3,276 matching decisions | 52 synthetic SQLite policies, 21 client addresses and three credential states | Compares imported network and password decisions to Nginx directives equivalent to the NPM access template. Includes overlaps, IPv4-mapped IPv6, implicit deny and both satisfy modes. No browser sessions. |
+| 136 matching responses | 34 redirect and 404 hosts over HTTP and HTTPS with two request paths each | Compares status and Location against the NPM templates rendered with a limited Liquid interpreter. Covers force SSL, preserving paths, query strings, percent encoding, schemes and trailing slashes. The harness changes file paths and listeners. |
+
+These are repeatable checks for specific behaviors. A full NPM deployment and real operator snapshots remain separate acceptance work.
+
 ## Acceptance matrix
 
 | Verified | Reference | Scenarios to compare |

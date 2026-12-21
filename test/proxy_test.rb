@@ -49,6 +49,7 @@ class ProxyTest < GateTest
     assert_equal 'http://[::1]:9999', Proxy.upstream(proxy_record.merge('target'=>'::1'))
     assert_equal '*.example.test', Proxy.host('*.example.test', wildcard: true)
     assert_equal 'return 301 $scheme://target$request_uri;', Proxy.redirect('redirect_url'=>'$scheme://target','preserve_path'=>true)
+    assert_equal 'return 302 https://target/base/$request_uri;', Proxy.redirect('redirect_url'=>'https://target/base/','redirect_code'=>302,'preserve_path'=>true)
   end
 
   def test_domains_and_ports_must_be_unambiguous
@@ -122,6 +123,7 @@ class ProxyTest < GateTest
       Store.save('hosts', proxy_record.merge('domains'=>["#{login}.example.test"], 'login'=>login,
                                              'port'=>target.local_address.ip_port, 'user_list_ids'=>[list['id']]))
     end
+    Store.save('hosts', proxy_record.merge('domains'=>['force.example.test'], 'type'=>'dead', 'login'=>'none', 'force_ssl'=>true))
     Proxy.apply(bootstrap: true)
     pid = spawn('nginx', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf', '-g', 'daemon off;')
     Timeout.timeout(10) do
@@ -159,6 +161,9 @@ class ProxyTest < GateTest
       File.write("#{Store.data}/acme#{challenge}", 'test-response')
       assert_equal 'test-response', http.get(challenge).body
       assert_equal '308', private_response(http.get('/', 'Host'=>'gui.example.test')).code
+      upgrade = private_response(http.get('/a%20b?r=2', 'Host'=>'force.example.test'))
+      assert_equal '301', upgrade.code
+      assert_equal "https://force.example.test:#{Proxy.https_port}/a%20b?r=2", upgrade['Location']
       Store.save('settings', Store.settings.merge('default_site'=>'welcome'))
       Proxy.apply
       assert_includes private_response(http.get('/')).body, 'Welcome'

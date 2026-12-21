@@ -1,0 +1,184 @@
+# frozen_string_literal: true
+
+require_relative 'helper'
+require_relative '../lib/access'
+
+class AccessTest < GateTest
+  IP = '203.0.113.12'
+  SCOPE = 'hosts:2'
+
+  def list(type, *entries, **options)
+    row = { 'name' => type, 'type' => type, 'entries' => entries }.merge(options.transform_keys(&:to_s))
+    Store.save('lists', Access.validate!(row))
+  end
+
+  def lock(type, rule = IP, scope = SCOPE)
+    Store.save('locks', Access.validate_lock!('scope' => scope, 'rule' => rule, 'type' => type))
+  end
+
+  def settings(**options)
+    Store.save('settings', Access.validate_settings!(Store.settings.merge(options.transform_keys(&:to_s))))
+  end
+
+  def decide(host, ip = IP, peer: ip)
+    Access.check(host, ip, peer: peer, scope: SCOPE)
+  end
+
+  def test_no_lists_preinstalled
+    assert_empty Store.all('lists')
+    Feeds.tick
+    assert_empty Store.all('lists')
+    assert_equal :allow, decide({})
+    assert_equal :deny, decide({ 'default_rule' => 'deny' })
+    assert_equal :login, decide({ 'login' => 'basic' })
+  end
+
+  def test_rule_conflicts_and_explicit_exemptions
+    allow = list('ip', IP)['id']
+    deny = list('network', '203.0.113.8/29')['id']
+    host = { 'allow_ids' => [allow], 'deny_ids' => [deny], 'login' => 'gui' }
+    assert_equal :deny, decide(host)
+    host['conflict'] = 'allow'
+    assert_equal :login, decide(host)
+    host['bypass_ids'] = [allow]
+    assert_equal :allow, decide(host)
+    assert_equal :deny, decide(host, '203.0.113.10')
+    assert_equal :login, decide(host, '203.0.113.1')
+    host['logic'] = 'or'
+    assert_equal :allow, decide(host)
+    assert_equal :login, decide(host, '203.0.113.10')
+    settings(global_ids: [deny])
+    lock('white')
+    assert_equal :deny, decide(host)
+    assert_equal :deny, Access.check(nil, IP, scope: 'admin')
+  end
+
+  def test_network_forms_and_dual_stack
+    ranges = Access::Ranges.new(['192.0.2.90/24', '2001:db8::1-2001:db8::5', '2001:db8::2/127', '::1'])
+    %w[192.0.2.0 192.0.2.255 2001:db8::1 2001:db8::5 ::1 ::ffff:192.0.2.100].each do |ip|
+      assert ranges.include?(Access.address(ip))
+    end
+    refute ranges.include?(Access.address('2001:db8::6'))
+    refute ranges.include?(Access.address('0.0.0.1'))
+    %w[10.0.0.2-10.0.0.1 127.0.0.1-::1 192.0.2.2/40 0.0.0.0/ ::1%eth0].each do |bad|
+      assert_raises(ArgumentError) { list('network', bad) }
+    end
+    assert_raises(ArgumentError) { list('ip', '192.0.2.3/24') }
+    assert_raises(ArgumentError) { list('dns', 'localhost') }
+  end
+
+  def test_nested_list_and_cycle
+    single = list('ip', IP)
+    combined = list('combined', list_ids: [single['id']])
+    upper = list('combined', list_ids: [combined['id']])
+    host = { 'deny_ids' => [upper['id']] }
+    assert_equal :deny, decide(host)
+    assert_equal :allow, decide(host, '::1')
+    assert_raises(ArgumentError) { Access.validate!(combined.merge('list_ids' => [upper['id']])) }
+    Store.delete('lists', single['id'])
+    assert_equal :deny, decide(host, '::1')
+  end
+
+  def test_lock_precedence_and_per_host_counts
+    4.times { refute Access.attempt(SCOPE, IP, false) }
+    assert Access.attempt(SCOPE, IP, true)
+    4.times { refute Access.attempt(SCOPE, IP, false) }
+    assert_nil Access.lock(SCOPE, IP)
+    refute Access.attempt(SCOPE, IP, false)
+    assert_equal :soft, Access.lock(SCOPE, IP)
+    assert_equal :login, decide({ 'login' => 'gui' })
+    refute Access.attempt(SCOPE, IP, true)
+    assert Access.attempt('admin', IP, true)
+    assert_nil Access.lock('streams:2', IP)
+    lock('hard', '203.0.113.1-203.0.113.13', 'global')
+    assert_equal :deny, decide({})
+    assert_equal :hard, Access.lock(SCOPE, IP)
+    white = lock('white', '203.0.113.0/24')
+    assert_equal :allow, decide({})
+    assert_equal :white, Access.lock(SCOPE, IP)
+    refute Access.attempt(SCOPE, IP, false)
+    assert Access.attempt(SCOPE, IP, true)
+    Store.delete('locks', white['id'])
+    assert_equal :hard, Access.lock(SCOPE, IP)
+    assert_equal 14, Store.all('login_logs').count
+    assert_empty Store.db[:failed_attempts].all
+  end
+
+  def test_forwarded_ip_trust_and_cloudflare
+    settings(trusted_proxies: ['10.0.0.0/8'])
+    assert_equal IP, Access.client_ip(IP, '1.2.3.4', '10.0.0.1')
+    assert_equal IP, Access.client_ip('10.0.0.1', "1.2.3.4, #{IP}, 10.1.1.3")
+    assert_equal IP, Access.client_ip('10.0.0.1', '', IP)
+    host = { 'cloudflare_only' => true }
+    peer = '192.0.2.10'
+    assert_equal :deny, decide(host, IP, peer: peer)
+    Feeds.update('cloudflare', ['192.0.2.0/24'], 3600)
+    assert_equal :allow, decide(host, IP, peer: peer)
+    assert_equal :deny, decide(host)
+    assert_equal IP, Access.client_ip(peer, nil, IP, cloudflare: true)
+    assert_equal peer, Access.client_ip(peer, IP)
+  end
+
+  def test_dns_last_known_good_until_grace
+    dns = list('dns', 'home.Example.org')
+    host = { 'allow_ids' => [dns['id']], 'default_rule' => 'deny' }
+    assert_equal :deny, decide(host)
+    key = 'dns:home.example.org'
+    Feeds.update(key, [IP], -30, grace: 100)
+    Feeds.failed(key, IOError.new)
+    assert_equal :allow, decide(host)
+    Feeds.source(key).update(expires_at: Time.now.to_i - 1)
+    assert_equal :deny, decide(host)
+  end
+
+  def test_feed_formats
+    assert_equal [IP], Feeds.parse("# comment\n#{IP};test\n#{IP}", {})
+    assert_equal [IP], Feeds.parse("name,#{IP}", { 'format' => 'csv', 'column' => 1 })
+    assert_equal [IP], Feeds.parse([IP].to_json, { 'format' => 'json' })
+    assert_equal [IP], Feeds.parse({ 'cidr' => IP }.to_json, { 'format' => 'ndjson', 'column' => 'cidr' })
+    assert_raises(ArgumentError) { Feeds.parse('', {}) }
+    assert_raises(ArgumentError) { Feeds.parse('invalid address', {}) }
+    Feeds.catalog.each { |item| Feeds.validate!(item) }
+  end
+
+  def test_feed_rejects_non_public_targets
+    %w[http://example.org https://example.org:8080 https://token@example.org].each do |uri|
+      assert_raises(ArgumentError) { Feeds.url(uri) }
+    end
+    %w[::1 ::ffff:10.1.1.1 100.64.0.1 169.254.169.254 127.0.0.1 fe80::1 fc00::1 64:ff9b::a00:1].each do |ip|
+      refute Feeds.public_ip?(IPAddr.new(ip))
+    end
+    assert Feeds.public_ip?(IPAddr.new('1.1.1.1'))
+    assert_raises(ArgumentError) { Feeds.download('https://127.0.0.1/') }
+  end
+
+  def test_feed_snapshot_keeps_last_good_on_failure_and_invalidates_on_change
+    row = list('feed', url: 'https://example.org/test')
+    host = { 'deny_ids' => [row['id']] }
+    key = Feeds.key_for(row)
+    assert_equal :deny, decide(host)
+    Feeds.update(key, ['203.0.113.0/24'], 500)
+    Feeds.failed(key, ArgumentError.new('private'))
+    assert_equal :deny, decide(host)
+    assert_equal :allow, decide(host, '::1')
+    refute_includes Feeds.status(row)['status'], 'private'
+    Feeds.update(key, ['::1'], 500)
+    assert_equal :allow, decide(host)
+    assert_equal 1, Feeds.status(row)['removed']
+    Store.save('lists', row.merge('url' => 'https://example.org/new'))
+    assert_equal :deny, decide(host)
+  end
+
+  def test_country_without_database_fails_closed
+    countries = list('country', 'AT', 'CH')
+    assert_equal :deny, decide({ 'deny_ids' => [countries['id']] })
+    assert_raises(ArgumentError) { list('country', 'Asia') }
+  end
+
+  def test_log_retention
+    Store.save('login_logs', 'scope' => 'admin', 'ip' => IP, 'at' => 0)
+    Access.attempt('admin', IP, true)
+    Feeds.tick
+    assert_equal 1, Store.all('login_logs').size
+  end
+end

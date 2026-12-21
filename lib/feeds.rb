@@ -1,0 +1,278 @@
+# frozen_string_literal: true
+
+require 'csv'
+require 'digest'
+require 'json'
+require 'maxmind/db'
+require 'net/http'
+require 'openssl'
+require 'resolv'
+require 'tempfile'
+require 'timeout'
+require 'uri'
+require 'zlib'
+
+# Downloaded snapshots are separate from editable configuration. An edit that
+# changes a feed's source or parser must never inherit the old addresses.
+module Feeds
+  extend self
+  MAX = 8 * 1024 * 1024
+  CF = %w[https://www.cloudflare.com/ips-v4 https://www.cloudflare.com/ips-v6].freeze
+  PRIVATE = %w[
+    0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12
+    192.0.0.0/24 192.0.2.0/24 192.88.99.0/24 192.168.0.0/16 198.18.0.0/15
+    198.51.100.0/24 203.0.113.0/24 224.0.0.0/3 2001::/23 2001:db8::/32 2002::/16
+  ].map { |s| IPAddr.new(s) }.freeze
+
+  def setup
+    @cache = {}
+    @guard = Mutex.new
+    Store.db.create_table?(:access_sources) do
+      String :key, primary_key: true
+      String :entries, null: false, default: '[]'
+      String :status
+      String :version
+      Integer :updated_at
+      Integer :refresh_at, default: 0
+      Integer :expires_at, default: 0
+      Integer :added, default: 0
+      Integer :removed, default: 0
+      Integer :count, default: 0
+    end
+  end
+
+  def catalog
+    JSON.parse(File.read(File.expand_path('../catalog/feeds.json', __dir__)))
+  end
+
+  def validate!(list)
+    url(list['url'])
+    raise ArgumentError, 'Interval must be 300–604800 seconds' unless Integer(list.fetch('interval', 21_600)).between?(300, 604_800)
+    raise ArgumentError, 'Unknown feed format' unless %w[plain csv json ndjson].include?(list.fetch('format', 'plain'))
+    if list['format'] == 'csv' && !list['column'].to_s.match?(/\A\d{0,3}\z/)
+      raise ArgumentError, 'Expected CSV column index'
+    end
+  end
+
+  def url(raw)
+    uri = URI.parse(raw.to_s)
+    raise ArgumentError unless uri.is_a?(URI::HTTPS) && uri.hostname && uri.port == 443 && !uri.userinfo && !uri.fragment
+    uri
+  rescue URI::Error, ArgumentError
+    raise ArgumentError, 'Expected HTTPS URL on port 443 without credentials or fragment'
+  end
+
+  def public_ip?(ip)
+    ip = ip.native if ip.ipv4_mapped?
+    (ip.ipv4? || IPAddr.new('2000::/3').include?(ip)) && PRIVATE.none? { |net| net.include?(ip) }
+  end
+
+  # Resolve once, refuse all private destinations and pin the approved address.
+  # Keep the hostname for TLS verification. No proxy environment or redirects.
+  def download(raw, limit: MAX)
+    uri = url(raw)
+    Timeout.timeout(25) do
+      addresses = Addrinfo.getaddrinfo(uri.hostname, 443, nil, :STREAM).map { |a| Access.address(a.ip_address) }
+      raise ArgumentError, 'Public destination required' unless addresses.any? && addresses.all? { |a| public_ip?(a) }
+      http = Net::HTTP.new(uri.hostname, 443, nil)
+      http.ipaddr = addresses.first.to_s
+      http.use_ssl = true
+      http.verify_mode = OpenSSL::SSL::VERIFY_PEER
+      http.open_timeout = 5
+      http.read_timeout = 10
+      http.max_retries = 0
+      request = Net::HTTP::Get.new(uri.request_uri, 'Accept-Encoding' => 'identity')
+      data = String.new(encoding: Encoding::BINARY)
+      http.request(request) do |response|
+        raise IOError, "Response #{response.code}" unless response.code == '200'
+        response.read_body do |chunk|
+          raise IOError, 'Download too large' if data.bytesize + chunk.bytesize > limit
+          data << chunk
+        end
+      end
+      if data.start_with?("\x1f\x8b".b)
+        require 'stringio'
+        data = Zlib::GzipReader.wrap(StringIO.new(data)) { |gz| gz.read(limit + 1) }
+        raise IOError, 'Expanded download too large' if data.bytesize > limit
+      end
+      data
+    end
+  end
+
+  def parse(raw, list)
+    column = list['column'].to_s
+    text = raw.dup.force_encoding('UTF-8')
+    raise ArgumentError, 'Invalid text' unless text.valid_encoding?
+    rows = case list.fetch('format', 'plain')
+           when 'plain' then text.each_line.map { |s| s.sub(/[#;].*/, '').strip }.reject(&:empty?)
+           when 'csv' then CSV.parse(text, skip_blanks: true).map { |row| row.fetch(column.to_i) }
+           when 'json'
+             json = JSON.parse(text)
+             json = json.fetch(column) if json.is_a?(Hash)
+             raise ArgumentError, 'Expected an array' unless json.is_a?(Array)
+             json.map { |item| item.is_a?(Hash) ? item.fetch(column) : item }
+           when 'ndjson'
+             text.each_line.filter_map do |line|
+               next if line.strip.empty?
+               row = JSON.parse(line)
+               next if row.is_a?(Hash) && row.key?('copyright') && !row.key?(column)
+               row.fetch(column)
+             end
+           else raise ArgumentError, 'Unknown feed format'
+           end
+    raise ArgumentError, 'Expected 1–250000 records' unless rows.length.between?(1, 250_000)
+    rows.map do |value|
+      raise ArgumentError, 'Expected IP string' unless value.is_a?(String)
+      value = value.strip
+      Access.range(value)
+      value
+    end.uniq.sort
+  end
+
+  def source(key)
+    Store.db[:access_sources].where(key: key)
+  end
+
+  def key_for(list)
+    "feed:#{list.fetch('id')}:" + Digest::SHA256.hexdigest(JSON.generate(list.values_at('url', 'format', 'column')))
+  end
+
+  def status(list)
+    row = source(key_for(list)).select(:status, :count, :updated_at, :added, :removed).first
+    row ? row.transform_keys(&:to_s) : { 'status' => 'Pending', 'count' => 0 }
+  end
+
+  def update(key, entries, ttl, grace: 0)
+    old = JSON.parse(source(key).get(:entries) || '[]')
+    now = Time.now.to_i
+    encoded = JSON.generate(entries)
+    fields = { status: 'OK', count: entries.length, added: (entries - old).size, removed: (old - entries).size,
+               updated_at: now, refresh_at: now + ttl, expires_at: now + ttl + grace,
+               entries: encoded, version: Digest::SHA256.hexdigest(encoded) }
+    Store.db[:access_sources].insert_conflict(target: :key, update: fields).insert(fields.merge(key: key))
+    true
+  end
+
+  def failed(key, error)
+    # Never include URIs with secrets, credentials or response bodies in status.
+    fields = { status: "Failed (#{error.class})", refresh_at: Time.now.to_i + 60 }
+    Store.db[:access_sources].insert_conflict(target: :key, update: fields).insert(fields.merge(key: key))
+    false
+  end
+
+  def refresh(list)
+    key = key_for(list)
+    validate!(list)
+    update(key, parse(download(list['url']), list), Integer(list.fetch('interval', 21_600)))
+  rescue StandardError => e
+    failed(key, e)
+  end
+
+  def ranges(list)
+    index(key_for(list))
+  end
+
+  def index(key)
+    row = source(key).select(:version, :expires_at).first
+    raise Access::Unavailable unless row && row[:version]
+    raise Access::Unavailable if key == 'cloudflare' && row[:expires_at] < Time.now.to_i
+    @guard.synchronize do
+      cached = @cache[key]
+      return cached.last if cached && cached.first == row[:version]
+      ranges = Access::Ranges.new(JSON.parse(source(key).get(:entries) || '[]'))
+      @cache.delete(@cache.keys.first) if @cache.size >= 128
+      @cache[key] = [row[:version], ranges]
+      ranges
+    end
+  end
+
+  def cloudflare?(ip)
+    index('cloudflare').include?(ip)
+  rescue Access::Unavailable
+    false
+  end
+
+  def refresh_cloudflare
+    update('cloudflare', CF.flat_map { |url| parse(download(url), {}) }, 21_600, grace: 86_400)
+  rescue StandardError => e
+    failed('cloudflare', e)
+  end
+
+  def dns(name)
+    row = source("dns:#{name.downcase}").first
+    return [] unless row && row[:expires_at] > Time.now.to_i
+    JSON.parse(row[:entries])
+  end
+
+  def resolve(name)
+    key = "dns:#{name.downcase}"
+    records = Resolv::DNS.open do |resolver|
+      resolver.timeouts = [2, 3]
+      [Resolv::DNS::Resource::IN::A, Resolv::DNS::Resource::IN::AAAA].flat_map do |type|
+        resolver.getresources("#{name}.", type)
+      end
+    end
+    raise Resolv::ResolvError, 'Empty answer' if records.empty?
+    ttl = [records.map(&:ttl).min, 60].max
+    update(key, records.map { |r| Access.address(r.address.to_s).to_s }.uniq, ttl,
+           grace: Integer(Store.settings.fetch('dns_grace', 300)))
+  rescue StandardError => e
+    failed(key, e)
+  end
+
+  def mmdb
+    File.join(Store.data, 'country.mmdb')
+  end
+
+  def country(ip)
+    reader = MaxMind::DB.new(mmdb)
+    reader.get(ip.to_s)&.dig('country', 'iso_code')
+  rescue StandardError
+    raise Access::Unavailable
+  ensure
+    reader&.close
+  end
+
+  def refresh_geoip(url)
+    bytes = download(url, limit: 64 * 1024 * 1024)
+    Tempfile.create('geoip', Store.data) do |file|
+      file.binmode
+      file.write(bytes)
+      file.flush
+      reader = MaxMind::DB.new(file.path)
+      begin
+        raise ArgumentError, 'Country database required' unless reader.get('1.1.1.1')&.dig('country', 'iso_code')
+      ensure
+        reader.close
+      end
+      File.rename(file.path, mmdb)
+    end
+    update('geoip', [], 86_400)
+  rescue StandardError => e
+    failed('geoip', e)
+  end
+
+  def due?(key)
+    source(key).get(:refresh_at).to_i <= Time.now.to_i
+  end
+
+  def tick
+    lists = Store.all('lists').select { |list| list['enabled'] != false }
+    settings = Store.settings
+    names = lists.select { |l| l['type'] == 'dns' }.flat_map { |l| Array(l['entries']) }
+    names.concat(Store.all('locks').map { |l| l['rule'] }).concat(Array(settings['trusted_proxies']))
+    names.select { |s| Access.dns?(s) }.map(&:downcase).uniq.each do |name|
+      resolve(name) if due?("dns:#{name}")
+    end
+    if due?('cloudflare') && %w[hosts streams].any? { |kind| Store.all(kind).any? { |h| h['cloudflare_only'] } }
+      refresh_cloudflare
+    end
+    lists.each { |list| refresh(list) if list['type'] == 'feed' && due?(key_for(list)) }
+    refresh_geoip(settings['geoip_url']) if due?('geoip') && !settings['geoip_url'].to_s.empty?
+    if due?('retention')
+      before = Time.now.to_i - 86_400 * Integer(settings.fetch('retention', 30))
+      Store.db[:records].where(kind: 'login_logs').where(Sequel.function(:json_extract, :payload, '$.at') < before).delete
+      update('retention', [], 3600)
+    end
+  end
+end

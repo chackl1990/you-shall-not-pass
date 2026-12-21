@@ -1,0 +1,6 @@
+[
+  {"name":"Spamhaus DROP IPv4","url":"https://www.spamhaus.org/drop/drop_v4.json","format":"ndjson","column":"cidr"},
+  {"name":"Spamhaus DROP IPv6","url":"https://www.spamhaus.org/drop/drop_v6.json","format":"ndjson","column":"cidr"},
+  {"name":"Cloudflare IPv4","url":"https://www.cloudflare.com/ips-v4","format":"plain"},
+  {"name":"Cloudflare IPv6","url":"https://www.cloudflare.com/ips-v6","format":"plain"}
+]

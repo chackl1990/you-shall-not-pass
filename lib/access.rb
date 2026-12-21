@@ -1,0 +1,290 @@
+# frozen_string_literal: true
+
+require 'ipaddr'
+require 'time'
+require_relative 'store'
+require_relative 'feeds'
+
+# All decisions work on local data. DNS, HTTP and GeoIP downloads happen in Feeds.tick.
+module Access
+  extend self
+  class Unavailable < StandardError; end
+
+  def setup
+    Feeds.setup
+    Store.db.create_table?(:failed_attempts) do
+      String :scope, null: false
+      String :ip, null: false
+      Integer :attempts, null: false
+      primary_key %i[scope ip]
+    end
+  end
+
+  def address(value)
+    raise ArgumentError, 'Expected one IP address' unless value.is_a?(String) && value.match?(/\A[\da-fA-F.:]+\z/)
+
+    ip = IPAddr.new(value)
+    ip.ipv4_mapped? ? ip.native : ip
+  end
+
+  def range(value)
+    first, last = value.split('-', 2)
+    if last
+      left, right = address(first), address(last)
+      raise ArgumentError, 'Invalid IP range' unless left.family == right.family && left.to_i <= right.to_i
+      left..right
+    elsif value.include?('/')
+      raise ArgumentError, 'Expected CIDR' unless value.match?(/\A[\da-fA-F.:]+\/\d{1,3}\z/)
+      raise ArgumentError, 'Use IPv4 CIDR instead' if IPAddr.new(value.split('/').first).ipv4_mapped?
+      IPAddr.new(value).to_range
+    else
+      ip = address(value)
+      ip..ip
+    end
+  end
+
+  # Binary search over disjoint intervals, shared by feed and local list matching.
+  class Ranges
+    def initialize(values)
+      @by_family = values.map { |value| Access.range(value) }.group_by { |r| r.begin.family }
+      @by_family.transform_values! do |ranges|
+        ranges.sort_by { |r| r.begin.to_i }.each_with_object([]) do |r, result|
+          if !result.empty? && result.last[1] + 1 >= r.begin.to_i
+            result.last[1] = [result.last[1], r.end.to_i].max
+          else
+            result << [r.begin.to_i, r.end.to_i]
+          end
+        end
+      end
+    end
+
+    def include?(ip)
+      value = ip.to_i
+      found = @by_family[ip.family]&.bsearch { |_, last| last >= value }
+      !!found && value >= found.first
+    end
+  end
+
+  def dns?(entry)
+    entry.bytesize <= 253 && entry.match?(/[A-Za-z]/) && entry.include?('.') &&
+      entry.split('.', -1).all? { |s| s.match?(/\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\z/i) }
+  end
+
+  def validate!(list)
+    raise ArgumentError, 'List name required' if list['name'].to_s.strip.empty?
+    entries = Array(list['entries'])
+    raise ArgumentError, 'Invalid list entries' unless entries.all? { |e| e.is_a?(String) && !e.empty? }
+    case list['type']
+    when 'ip' then entries.each { |e| address(e) }
+    when 'network' then entries.each { |e| range(e) }
+    when 'country'
+      raise ArgumentError, 'Expected two-letter country code' unless entries.all? { |e| e.match?(/\A[a-z]{2}\z/i) }
+    when 'dns'
+      raise ArgumentError, 'Expected DNS name' unless entries.all? { |e| dns?(e) }
+    when 'feed' then Feeds.validate!(list)
+    when 'combined'
+      by_id = Store.all('lists').to_h { |item| [item['id'], item] }
+      by_id[list['id']] = list
+      validate_tree!(list, by_id, [], {})
+    else raise ArgumentError, 'Unknown list type'
+    end
+    list
+  end
+
+  def validate_tree!(list, by_id, path, visited)
+    id = list['id']
+    raise ArgumentError, 'Combined list cycle or excessive nesting' if path.include?(id) || path.size > 32
+    return if visited[id]
+    Array(list['list_ids']).each do |child_id|
+      child = by_id[child_id]
+      raise ArgumentError, 'Unknown nested list' unless child
+      validate_tree!(child, by_id, path + [id], visited) if child['type'] == 'combined'
+    end
+    visited[id] = true
+  end
+
+  def validate_lock!(record)
+    raise ArgumentError, 'Unknown lock' unless %w[white soft hard].include?(record['type'])
+    raise ArgumentError, 'Invalid scope' unless record['scope'].to_s.match?(/\A(?:admin|global|(?:hosts|streams):[1-9]\d*)\z/)
+    value = record.fetch('rule', '').to_s
+    range(value) unless dns?(value)
+    record
+  end
+
+  def validate_settings!(settings)
+    Array(settings['trusted_proxies']).each { |value| range(value) unless dns?(value) }
+    Feeds.url(settings['geoip_url']) unless settings['geoip_url'].to_s.empty?
+    raise ArgumentError, 'DNS grace outside 0–86400s' unless Integer(settings.fetch('dns_grace', 300)).between?(0, 86_400)
+    raise ArgumentError, 'Retention outside 1–365 days' unless Integer(settings.fetch('retention', 30)).between?(1, 365)
+    settings
+  end
+
+  def matches?(rule, ip)
+    if dns?(rule)
+      Feeds.dns(rule).include?(ip.to_s)
+    else
+      r = range(rule)
+      r.begin.family == ip.family && r.cover?(ip)
+    end
+  end
+
+  # Walk from the TCP peer inward. Untrusted peers cannot choose the visitor address.
+  def client_ip(peer, xff = nil, real = nil, cloudflare: false)
+    current = address(peer)
+    trusted = Array(Store.settings['trusted_proxies'])
+    cloud = cloudflare && Feeds.cloudflare?(current)
+    chain = xff.to_s.strip.empty? ? real.to_s : xff.to_s
+    chain.split(',', -1).reverse_each do |hop|
+      break unless cloud || trusted.any? { |rule| matches?(rule, current) }
+      current = address(hop.strip)
+      cloud = false
+    end
+    current.to_s
+  end
+
+  def lock(scope, ip)
+    visitor = address(ip)
+    matches = Store.all('locks').filter_map do |row|
+      next unless [scope, 'global'].include?(row['scope'])
+      next if row['expires_at'].to_i.positive? && row['expires_at'].to_i <= Time.now.to_i
+      row['type'] if matches?(row['rule'], visitor)
+    end
+    %w[white hard soft].find { |kind| matches.include?(kind) }&.to_sym
+  end
+
+  # SQLite's immediate transaction serializes successful resets and failed attempts.
+  def attempt(scope, ip, success, setup: false)
+    ip = address(ip).to_s
+    Store.db.transaction(mode: :immediate) do
+      state = lock(scope, ip)
+      accepted = !!success && !%i[soft hard].include?(state)
+      key = { scope: scope, ip: ip }
+      counter = Store.db[:failed_attempts].where(key)
+      if accepted
+        counter.delete
+      elsif state.nil?
+        count = counter.get(:attempts).to_i + 1
+        counter.delete
+        if count >= 5
+          Store.save('locks', 'scope' => scope, 'type' => 'soft', 'rule' => ip,
+                              'automatic' => true, 'at' => Time.now.to_i)
+        else
+          Store.db[:failed_attempts].insert(key.merge(attempts: count))
+        end
+      end
+      Store.save('login_logs', 'scope' => scope, 'ip' => ip, 'success' => accepted,
+                               'setup' => setup, 'at' => Time.now.to_i) unless state == :hard
+      accepted
+    end
+  end
+
+  class Matcher
+    def initialize(ip)
+      @ip = ip
+      @results = {}
+    end
+
+    def any?(ids, path = [])
+      Array(ids).any? do |id|
+        raise Unavailable if path.include?(id) || path.length > 32
+        @results.fetch(id) do
+          list = Store.get('lists', id) || raise(Unavailable)
+          @results[id] = list['enabled'] != false && match?(list, path + [id])
+        end
+      end
+    end
+
+    def match?(list, path)
+      entries = Array(list['entries'])
+      case list['type']
+      when 'ip', 'network' then Ranges.new(entries).include?(@ip)
+      when 'dns' then entries.any? { |name| Feeds.dns(name).include?(@ip.to_s) }
+      when 'country' then entries.map(&:upcase).include?(Feeds.country(@ip))
+      when 'feed' then Feeds.ranges(list).include?(@ip)
+      when 'combined' then any?(list['list_ids'], path)
+      else raise Unavailable
+      end
+    end
+  end
+
+  # :allow = no login needed, :login = validate session or credentials, :deny = refuse.
+  def check(host, ip, scope:, peer: ip)
+    matcher = Matcher.new(address(ip))
+    return :deny if matcher.any?(Store.settings['global_ids'])
+    return :deny if host && host['cloudflare_only'] && !Feeds.cloudflare?(address(peer))
+    return :deny if lock(scope, ip) == :hard
+    return :allow unless host
+
+    positive, negative = matcher.any?(host['allow_ids']), matcher.any?(host['deny_ids'])
+    permitted = if positive && negative
+                  host['conflict'] == 'allow'
+                elsif positive || negative
+                  positive
+                else
+                  host.fetch('default_rule', 'allow') == 'allow'
+                end
+    return permitted ? :allow : :deny if host.fetch('login', 'none') == 'none'
+    return permitted ? :allow : :login if host['logic'] == 'or'
+    return :deny unless permitted
+
+    matcher.any?(host['bypass_ids']) ? :allow : :login
+  rescue Unavailable, ArgumentError
+    :deny
+  end
+
+  def scope_labels(user)
+    labels = user['admin'] ? { 'admin' => 'Administration', 'global' => 'Global' } : {}
+    %w[hosts streams].each do |kind|
+      Store.all(kind).each do |resource|
+        next unless user['admin'] || Array(resource['manager_ids']).include?(user['id'])
+        key = "#{kind}:#{resource['id']}"
+        name = resource['name'].to_s
+        labels[key] = name.empty? ? key : "#{name} · #{key}"
+      end
+    end
+    labels
+  end
+
+  # Keep the amount read bounded even on very large log files. The scope was
+  # emitted by the selected server block. Never infer ownership from Host.
+  def http_log
+    File.open(File.join(Store.data, 'nginx/access.log'), 'rb') do |file|
+      start = [file.size - 2_097_152, 0].max
+      file.seek(start)
+      text = file.read(2_097_152).to_s.force_encoding('UTF-8').scrub
+      rows = text.lines
+      rows.shift if start.positive?
+      rows.reverse_each.filter_map do |line|
+        row = JSON.parse(line)
+        next unless row.is_a?(Hash)
+        row['at'] = Time.iso8601(row.fetch('time')).to_i
+        row
+      rescue JSON::ParserError, KeyError, TypeError, ArgumentError
+        nil
+      end
+    end
+  rescue Errno::ENOENT
+    []
+  end
+
+  def recent_log(kind, user, scope: '', ip: '', result: '')
+    raise ArgumentError, 'Unknown log' unless %w[access login_logs audit].include?(kind)
+    labels = scope_labels(user)
+    if kind == 'access'
+      return http_log.lazy.select { |row| user['admin'] || labels.key?(row['scope']) }
+                 .select { |row| scope.empty? || scope == row['scope'] }
+                 .select { |row| row['ip'].to_s.include?(ip) }.take(500).to_a
+    end
+    query = Store.db[:records].where(kind: kind)
+    scope_key = Sequel.function(:json_extract, :payload, '$.scope')
+    query = query.where(scope_key => labels.keys) unless user['admin']
+    query = query.where(scope_key => scope) unless scope.empty?
+    if kind == 'login_logs'
+      query = query.where(Sequel.function(:instr, Sequel.function(:json_extract, :payload, '$.ip'), ip) > 0) unless ip.empty?
+      if %w[success failed].include?(result)
+        query = query.where(Sequel.function(:json_extract, :payload, '$.success') => (result == 'success' ? 1 : 0))
+      end
+    end
+    query.reverse_order(:id).limit(500).select_map(:payload).map { |s| JSON.parse(s) }
+  end
+end

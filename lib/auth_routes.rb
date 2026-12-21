@@ -1,0 +1,249 @@
+# frozen_string_literal: true
+
+require 'rack'
+require 'rack/auth/basic'
+require_relative 'identity'
+require_relative 'access'
+
+module AuthRoutes
+  def manager?(user) = Identity.manager?(user)
+
+  def auth_cookie
+    "__Host-nrg_#{@scope.tr(':', '_')}"
+  end
+
+  def auth_token = @req.cookies[auth_cookie]
+
+  def ticket
+    return @ticket if defined?(@ticket)
+    @ticket = Identity.session(@scope, @resource, auth_token)
+  end
+
+  def current_user
+    ticket[:user] if ticket && ticket[:step] == 'active'
+  end
+
+  def basic_host?
+    @scope.start_with?('hosts:') && @resource['login'] == 'basic'
+  end
+
+  def authorized?
+    return false unless @req.ssl?
+    return !!(ticket && ticket[:step] == 'active') unless basic_host?
+
+    auth = Rack::Auth::Basic::Request.new(@req.env)
+    return false unless auth.provided? && auth.basic?
+    name, password = auth.credentials
+    user = Identity.password_user(@scope, @resource, name, password)
+    if user && user['force_change']
+      @force_change = true
+      return false
+    end
+    accepted = Access.attempt(@scope, @ip, !!user)
+    login_delay unless accepted
+    accepted
+  end
+
+  def form_binding(operation)
+    JSON.generate([@scope, @ip, @csrf, auth_token, operation])
+  end
+
+  # Used also by non-login management forms. No plaintext fallback.
+  def sealed_fields
+    raise ArgumentError, 'HTTPS is required.' unless @req.ssl?
+    data = JSON.parse(@params['_sealed'].to_s)
+    raise ArgumentError unless data.is_a?(Hash)
+    Identity.unseal(form_binding(@req.path_info), data)
+  rescue JSON::ParserError
+    raise ArgumentError, 'Secure form required. Reload and try again.'
+  end
+
+  def auth_routes
+    path = @req.path_info
+    if path == '/_gate/challenge' && @req.post?
+      return json({error: 'HTTPS required'}, 403) unless @req.ssl?
+      op = @params['operation'].to_s
+      raise ArgumentError unless op.start_with?('/') && op.bytesize <= 512
+      return json(Identity.challenge(form_binding(op)))
+    end
+    if @scope == 'admin' && Store.all('users').empty?
+      return redirect('/_gate/setup') unless path == '/_gate/setup'
+      return setup_route
+    end
+    return unless path.match?(%r{\A/_gate/(?:setup|login|logout|verify|account|change)\z})
+    return json({error: 'HTTPS required'}, 403) unless @req.ssl?
+    return json({error: 'Method not allowed'}, 405) unless @req.get? || @req.post?
+    return redirect('/') if @scope != 'admin' && !%w[basic gui gui_totp totp].include?(@resource['login'])
+    case path
+    when '/_gate/setup' then redirect('/_gate/login')
+    when '/_gate/login' then login_route
+    when '/_gate/logout'
+      return json({error: 'POST required'}, 405) unless @req.post?
+      Identity.destroy(auth_token)
+      response = redirect('/_gate/login')
+      Rack::Utils.delete_cookie_header!(response[1], auth_cookie, path: '/', secure: true)
+      response
+    when '/_gate/verify' then verify_route
+    when '/_gate/change' then change_route
+    when '/_gate/account' then account_route
+    end
+  end
+
+  def auth_page(step, title, error = nil)
+    @standalone = true
+    @stage, @auth_error, @auth_title = step, error, title
+    response = render('auth', title)
+    response[1]['cache-control'] = 'no-store'
+    response
+  end
+
+  def login_delay
+    sleep(5)
+  end
+
+  def invalid_login(step, setup: false, logged: false)
+    Access.attempt(@scope, @ip, false, setup: setup) unless logged
+    login_delay
+    auth_page(step, 'Check your credentials', 'Access denied. Check your credentials or contact an administrator.')
+  end
+
+  def issue_login(user, step: 'active', pending: nil, remember: false)
+    Identity.destroy(auth_token) if auth_token
+    token = Identity.issue(@scope, @resource, user, remember: remember, step: step, pending: pending)
+    path = case step
+           when 'active' then '/'
+           when 'change' then '/_gate/change'
+           else '/_gate/verify'
+           end
+    result = redirect(path)
+    options = { value: token, secure: true, httponly: true, same_site: :strict, path: '/' }
+    options[:max_age] = Identity::REMEMBER if remember && step == 'active'
+    Rack::Utils.set_cookie_header!(result[1], auth_cookie, options)
+    result
+  end
+
+  def setup_route
+    return json({error: 'HTTPS required'}, 403) unless @req.ssl?
+    return auth_page(:setup, 'Set up NginxRubyGate') unless @req.post?
+    secrets = sealed_fields
+    return invalid_login(:setup, setup: true) unless Identity.same?(Identity.setup_token, secrets['token'])
+    name = @params['username'].to_s.strip
+    domain = @params['management_domain'].to_s.downcase.strip
+    zone = @params['timezone'].to_s.strip
+    unless name.match?(/\A[a-z0-9._@+-]{1,100}\z/i) &&
+           (domain.empty? || Access.dns?(domain)) &&
+           zone.match?(%r{\A[a-zA-Z0-9_+-]+(?:/[a-zA-Z0-9_+-]+)*\z}) &&
+           File.file?("/usr/share/zoneinfo/#{zone}")
+      return auth_page(:setup, 'Check settings', 'Provide a valid username, optional domain and IANA time zone.')
+    end
+    return auth_page(:setup, 'Check settings', 'Passwords must match.') unless secrets['password'] == secrets['confirm']
+    password = Identity.password_hash(secrets['password'])
+    user = Store.db.transaction(mode: :immediate) do
+      next unless Store.all('users').empty? && Access.attempt('admin', @ip, true, setup: true)
+      @resource = Store.save('settings', Store.settings.merge('timezone'=>zone, 'management_domain'=>domain))
+      Store.save('users', 'username'=>name, 'name'=>name, 'password_hash'=>password,
+                          'admin'=>true, 'enabled'=>true, 'totp_required'=>@params['totp'] == '1')
+    end
+    return invalid_login(:setup, logged: true) unless user
+    return issue_login(user, step: 'enroll', pending: ROTP::Base32.random) if user['totp_required']
+    issue_login(user, remember: @params['remember'] == '1')
+  end
+
+  def login_route
+    return redirect('/') if ticket && ticket[:step] == 'active'
+    return auth_page(:basic, 'Basic authentication') if basic_host?
+    return auth_page(:login, 'Sign in') unless @req.post?
+    return invalid_login(:login) if %i[hard soft].include?(Access.lock(@scope, @ip))
+    fields = sealed_fields
+    remember = @params['remember'] == '1'
+    if @resource['login'] == 'totp' && @scope != 'admin'
+      valid = Array(@resource['totp_keys']).any? do |item|
+        item.fetch('enabled', true) && Identity.accept_code(Store.decrypt(item.fetch('secret')), fields['code'])
+      end
+      return invalid_login(:login) unless valid
+      return complete_login(nil, false)
+    end
+    user = Identity.password_user(@scope, @resource, @params['username'], fields['password'])
+    return invalid_login(:login) unless user
+
+    if Identity.totp_required?(@scope, @resource, user)
+      if user['totp_secret'].to_s.empty?
+        return issue_login(user, step: 'enroll', pending: ROTP::Base32.random, remember: remember)
+      end
+      return issue_login(user, step: 'verify', remember: remember)
+    end
+    complete_login(user, remember)
+  end
+
+  def complete_login(user, remember)
+    if user && user['force_change']
+      return issue_login(user, step: 'change')
+    end
+    return invalid_login(:login, logged: true) unless Access.attempt(@scope, @ip, true)
+    issue_login(user, remember: remember)
+  end
+
+  def verify_route
+    return redirect('/_gate/login') unless ticket && %w[enroll verify].include?(ticket[:step])
+    user = ticket.fetch(:user)
+    enroll = ticket[:step] == 'enroll'
+    secret = Store.decrypt(enroll ? ticket.fetch(:pending) : user.fetch('totp_secret'))
+    if enroll
+      uri = ROTP::TOTP.new(secret, issuer: 'NginxRubyGate').provisioning_uri(user.fetch('username'))
+      @qr = RQRCode::QRCode.new(uri).as_svg(module_size: 4, use_path: true)
+      @secret = secret
+    end
+    return auth_page(:verify, enroll ? 'Set up your authenticator' : 'Two-step verification') unless @req.post?
+    valid = !%i[soft hard].include?(Access.lock(@scope, @ip)) && Identity.accept_code(secret, sealed_fields['code'])
+    return invalid_login(:verify) unless valid
+    if enroll
+      user = update_credential(user, 'totp_secret'=>Store.encrypt(secret))
+    end
+    complete_login(user, ticket[:boot].nil?)
+  end
+
+  def update_credential(user, changes)
+    Store.db.transaction(mode: :immediate) do
+      fresh = Store.get('users', user['id'])
+      raise ArgumentError, 'Account has changed. Sign in again.' unless fresh == user
+      Identity.revoke(user['id'])
+      Store.save('users', user.merge(changes))
+    end
+  end
+
+  def account_route
+    return redirect('/_gate/login') unless current_user
+    return auth_page(:account, 'My account') if @req.get?
+    return redirect('/_gate/login') if basic_host?
+    if @params['action'] == 'signout'
+      Identity.revoke(current_user['id'])
+      return redirect('/_gate/login')
+    end
+    return redirect('/_gate/account') unless @scope == 'admin' && current_user['totp_secret'].to_s.empty?
+    return invalid_login(:account) unless Identity.matches?(current_user['password_hash'], sealed_fields['password'])
+    issue_login(current_user, step: 'enroll', pending: ROTP::Base32.random)
+  end
+
+  def change_route
+    forced = ticket && ticket[:step] == 'change'
+    return redirect('/_gate/login') unless basic_host? || forced || current_user
+    return auth_page(:change, 'Change password') if @req.get?
+    fields = sealed_fields
+    user = if basic_host?
+             Identity.password_user(@scope, @resource, @params['username'], fields['password'])
+           else
+             ticket[:user]
+           end
+    # A legacy, per-host password must never authorize a global account change.
+    allowed = user && Identity.matches?(user['password_hash'], fields['password'])
+    allowed &&= user['force_change'] if basic_host?
+    return invalid_login(:change) unless allowed && !%i[hard soft].include?(Access.lock(@scope, @ip))
+    unless fields['new_password'] == fields['confirm'] && !Identity.same?(fields['new_password'], fields['password'])
+      return auth_page(:change, 'Change password', 'Choose a different password and check both entries match.')
+    end
+    password = Identity.password_hash(fields['new_password'])
+    user = update_credential(user, 'password_hash'=>password, 'force_change'=>false)
+    return auth_page(:changed, 'Password changed') if basic_host?
+    complete_login(user, false)
+  end
+end

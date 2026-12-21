@@ -1,0 +1,104 @@
+<div class="page page-center">
+  <main class="container container-tight py-5">
+    <div class="text-center mb-4">
+      <span class="avatar bg-primary text-white me-2 fw-bold">RG</span>
+      <span class="h2">NginxRubyGate</span>
+    </div>
+    <div class="card card-md">
+      <div class="card-body">
+        <div class="subheader mb-2"><%= @scope == 'admin' ? 'Administration' : h(@resource['name']) %></div>
+        <h1 class="h2 mb-3"><%= h(@auth_title) %></h1>
+        <% if @auth_error %><div class="alert alert-danger" role="alert"><%= h(@auth_error) %></div><% end %>
+
+        <% if @stage == :basic %>
+          <p>Use your browser’s sign-in prompt. If an administrator requires a password change, open the secure form and then sign in again.</p>
+          <a class="btn btn-primary w-100" href="/_gate/change" target="_blank" rel="noopener">Change password in a new tab ↗</a>
+          <a class="btn w-100 mt-2" href="/">Return to application</a>
+        <% elsif @stage == :changed %>
+          <p>You can close this tab and reload the application. Your browser may ask for the new password.</p>
+        <% elsif @stage == :account %>
+          <p class="mb-1">Signed in as <b><%= h(current_user['username']) %></b></p>
+          <p>Authenticator <span class="badge bg-secondary-lt"><%= current_user['totp_secret'].to_s.empty? ? 'Not set up' : 'Enabled' %></span></p>
+          <% if @scope == 'admin' && current_user['totp_secret'].to_s.empty? %>
+            <form method="post" action="/_gate/account" data-sealed class="mb-3">
+              <%= csrf_field %>
+              <label class="form-label">Confirm your password</label>
+              <input aria-label="Current password" class="form-control mb-2" type="password" name="password" required autocomplete="current-password" data-secret disabled>
+              <button class="btn btn-primary w-100">Set up authenticator</button>
+            </form>
+          <% end %>
+          <a class="btn w-100" href="/_gate/change">Change password</a>
+          <form method="post" action="/_gate/account" class="mt-2">
+            <%= csrf_field %>
+            <input type="hidden" name="action" value="signout">
+            <button class="btn btn-outline-danger w-100">Sign out all sessions</button>
+          </form>
+          <a class="btn btn-link w-100 mt-2" href="/">Back</a>
+        <% else %>
+          <% code_only = @resource['login'] == 'totp' && @scope != 'admin' %>
+          <% if @stage == :setup %>
+            <p class="text-secondary">Create the first administrator. The single-use setup token appears in your container log.</p>
+          <% elsif @stage == :verify && @qr %>
+            <p>Scan the QR code in your authenticator app, then enter the six-digit code to confirm.</p>
+            <div class="bg-white text-center p-3 mb-2"><%= @qr %></div>
+            <details class="mb-3"><summary>Enter key manually</summary><code class="text-break"><%= h(@secret) %></code></details>
+          <% elsif @stage == :change %>
+            <p>Enter your current password and choose a new one with at least 12 characters.</p>
+          <% end %>
+          <form action="/_gate/<%= @stage %>" method="post" data-sealed>
+            <%= csrf_field %>
+            <% if @stage == :setup %>
+              <label class="form-label" for="token">Setup token</label>
+              <input id="token" class="form-control mb-3" name="token" type="password" required autocomplete="off" disabled data-secret>
+            <% end %>
+            <% if !code_only && ([:login, :setup].include?(@stage) || (@stage == :change && basic_host?)) %>
+              <label class="form-label" for="username">Username</label>
+              <input class="form-control mb-3" name="username" id="username" required autocomplete="username" autocapitalize="none">
+            <% end %>
+            <% if @stage == :verify || code_only %>
+              <label class="form-label" for="code">Authenticator code</label>
+              <input class="form-control form-control-lg text-center mb-3" id="code" name="code" type="text"
+                     autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="000000" required data-secret disabled>
+            <% else %>
+              <label class="form-label" for="password"><%= @stage == :change ? 'Current password' : 'Password' %></label>
+              <input class="form-control mb-3" id="password" name="password" type="password" required data-secret disabled
+                     autocomplete="<%= @stage == :setup ? 'new-password' : 'current-password' %>" <%= @stage == :setup ? 'minlength="12"' : '' %>>
+              <% if @stage == :change %>
+                <label class="form-label" for="new_password">New password</label>
+                <input class="form-control mb-3" id="new_password" name="new_password" type="password" minlength="12" required data-secret disabled autocomplete="new-password">
+              <% end %>
+              <% if [:setup, :change].include?(@stage) %>
+                <label class="form-label" for="confirm">Confirm password</label>
+                <input class="form-control mb-3" id="confirm" name="confirm" type="password" minlength="12" required data-secret disabled autocomplete="new-password">
+              <% end %>
+              <% if @stage == :setup %>
+                <label class="form-label" for="domain">Management domain <span class="text-secondary">(optional)</span></label>
+                <input class="form-control mb-3" id="domain" name="management_domain" placeholder="gate.example.org">
+                <label class="form-label" for="timezone">Server time zone</label>
+                <input class="form-control mb-3" id="timezone" name="timezone" required value="<%= h(Store.settings['timezone']) %>">
+                <label class="form-check">
+                  <input class="form-check-input" name="totp" type="checkbox" value="1">
+                  <span class="form-check-label">Set up an authenticator now</span>
+                </label>
+              <% end %>
+              <% if [:setup, :login].include?(@stage) && !@scope.start_with?('streams:') %>
+                <label class="form-check">
+                  <input class="form-check-input" name="remember" type="checkbox" value="1">
+                  <span class="form-check-label">Stay signed in on this trusted device</span>
+                </label>
+              <% end %>
+            <% end %>
+            <button type="submit" class="btn btn-primary w-100 mt-2">
+              <%= {setup: 'Create administrator', login: 'Sign in', verify: 'Verify code', change: 'Update password'}[@stage] %>
+            </button>
+            <noscript>Enable JavaScript to send encrypted credentials.</noscript>
+          </form>
+        <% end %>
+        <% if [:verify, :change].include?(@stage) && !basic_host? %>
+          <form action="/_gate/logout" method="post"><%= csrf_field %><button class="btn btn-link w-100 mt-2">Cancel</button></form>
+        <% end %>
+      </div>
+    </div>
+    <p class="text-center text-secondary mt-3 small">Your IP <%= h(@ip) %></p>
+  </main>
+</div>

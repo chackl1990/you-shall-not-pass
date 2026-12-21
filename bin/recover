@@ -1,0 +1,94 @@
+# frozen_string_literal: true
+
+require 'io/console'
+require_relative '../lib/identity'
+
+USAGE = <<~TEXT
+  Stop the service and create a private snapshot first.
+  ruby bin/recover status
+  ruby bin/recover unlock LOCK_ID --confirm
+  ruby bin/recover unblock LIST_ID --confirm
+  ruby bin/recover reset-management --confirm
+  ruby bin/recover reset-password ADMIN [--reset-totp] --confirm
+TEXT
+
+def reset_password(username, reset_totp)
+  user = Store.all('users').find { |u| u['username'] == username && u['enabled'] && u['admin'] }
+  abort 'Expected an enabled administrator.' unless user
+  abort 'Use an interactive terminal for password entry.' unless $stdin.tty?
+  fields = ['New password', 'Repeat password'].map do |label|
+    $stderr.print("#{label}: ")
+    input = $stdin.noecho(&:gets)
+    $stderr.puts
+    abort 'Cancelled.' unless input
+    input.chomp
+  end
+  abort 'Passwords do not match.' unless fields[0] == fields[1]
+  user['password_hash'] = Identity.password_hash(fields.first)
+  user['force_change'] = false
+  if reset_totp
+    user.delete('totp_secret')
+    user['totp_required'] = true
+  end
+  Identity.revoke(user['id'])
+  Store.save('users', user)
+  "Reset password for user #{user['id']}#{' and require TOTP enrollment' if reset_totp}"
+end
+
+def recover(args)
+  case args
+  in ['unlock', id]
+    row = Store.get('locks', Integer(id, 10))
+    abort 'Identify one management or global lock.' unless row &&
+      %w[admin global].include?(row['scope']) && %w[hard soft].include?(row['type'])
+    Store.delete('locks', row['id'])
+    if Store.db.table_exists?(:failed_attempts)
+      Store.db[:failed_attempts].where(scope: row['scope'], ip: row['rule']).delete
+    end
+    "Removed #{row['scope']} lock #{row['id']}"
+  in ['unblock', id]
+    list = Integer(id, 10)
+    ids = Array(Store.settings['global_ids'])
+    abort 'List is not on the global blocklist.' unless ids.include?(list)
+    Store.save('settings', Store.settings.merge('global_ids' => ids - [list]))
+    "Removed list #{list} from global blocklist"
+  in ['reset-management']
+    Store.save('settings', Store.settings.merge('management_domain' => nil, 'management_certificate_id' => nil))
+    'Reset management domain and certificate selection'
+  in ['reset-password', username]
+    reset_password(username, false)
+  in ['reset-password', username, '--reset-totp']
+    reset_password(username, true)
+  else
+    abort USAGE
+  end
+end
+
+File.umask(0o077)
+data = File.expand_path(ENV.fetch('DATA', '/data'))
+abort 'Expected an existing data volume.' unless %w[master.key gate.sqlite].all? do |name|
+  File.file?(File.join(data, name)) && !File.symlink?(File.join(data, name))
+end
+File.open(File.join(data, '.offline.lock'), File::RDWR | File::CREAT | File::NOFOLLOW, 0o600) do |lock|
+  abort 'Stop NginxRubyGate before recovery.' unless lock.flock(File::LOCK_EX | File::LOCK_NB)
+  Store.setup(data)
+  if ARGV == ['status']
+    puts JSON.pretty_generate(
+      settings: Store.settings.slice('management_domain', 'management_certificate_id', 'global_ids'),
+      locks: Store.all('locks').select { |row| %w[admin global].include?(row['scope']) }
+                  .map { |row| row.slice('id', 'type', 'scope', 'rule', 'expires_at') },
+      administrators: Store.all('users').select { |u| u['admin'] && u['enabled'] }.map { |u| u['username'] }
+    )
+    exit
+  end
+  abort USAGE unless ARGV.pop == '--confirm'
+  Store.db.transaction(mode: :immediate) do
+    action = recover(ARGV)
+    Store.save('audit', 'at' => Time.now.to_i, 'actor' => 'offline-recovery', 'action' => action, 'scope' => 'admin')
+  end
+  puts 'Recovery change saved. Restart the service and review your settings.'
+rescue ArgumentError => error
+  abort error.message
+ensure
+  Store.db&.disconnect
+end

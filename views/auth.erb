@@ -1,12 +1,7 @@
 <div class="page page-center">
   <main class="container container-tight py-5">
-    <div class="text-center mb-4">
-      <span class="avatar bg-primary text-white me-2 fw-bold">RG</span>
-      <span class="h2">NginxRubyGate</span>
-    </div>
     <div class="card card-md">
       <div class="card-body">
-        <div class="subheader mb-2"><%= @scope == 'admin' ? 'Administration' : h(@resource['name']) %></div>
         <h1 class="h2 mb-3"><%= h(@auth_title) %></h1>
         <% if @auth_error %><div class="alert alert-danger" role="alert"><%= h(@auth_error) %></div><% end %>
 
@@ -17,7 +12,7 @@
           </ul>
           <a class="btn btn-primary w-100" href="<%= h @continue_path %>">Continue</a>
         <% elsif @stage == :basic %>
-          <p>Use your browser’s sign-in prompt. If an administrator requires a password change, open the secure form and then sign in again.</p>
+          <p>Use your browser’s sign-in prompt. If a password change is required, open the secure form and then sign in again.</p>
           <a class="btn btn-primary w-100" href="/_gate/change" target="_blank" rel="noopener">Change password in a new tab ↗</a>
           <a class="btn w-100 mt-2" href="/">Return to application</a>
         <% elsif @stage == :changed %>
@@ -33,7 +28,11 @@
               <button class="btn btn-primary w-100">Set up authenticator</button>
             </form>
           <% end %>
-          <a class="btn w-100" href="/_gate/change">Change password</a>
+          <% if local_password?(current_user) %>
+            <a class="btn w-100" href="/_gate/change">Change password</a>
+          <% else %>
+            <p class="text-secondary">Your directory manages your password.</p>
+          <% end %>
           <form method="post" action="/_gate/account" class="mt-2">
             <%= csrf_field %>
             <input type="hidden" name="action" value="signout">
@@ -43,7 +42,7 @@
         <% else %>
           <% code_only = @resource['login'] == 'totp' && @scope != 'admin' %>
           <% if @stage == :setup %>
-            <p class="text-secondary">Create the first administrator. The single-use setup token appears in your container log.</p>
+            <p class="text-secondary">Enter your one-time setup token and choose your sign-in details.</p>
           <% elsif @stage == :verify && @qr %>
             <p>Scan the QR code in your authenticator app, then enter the six-digit code to confirm.</p>
             <div class="bg-white text-center p-3 mb-2"><%= @qr %></div>
@@ -80,10 +79,10 @@
                 <input class="form-control mb-3" id="confirm" name="confirm" type="password" minlength="12" required data-secret disabled autocomplete="new-password">
               <% end %>
               <% if @stage == :setup %>
-                <label class="form-label" for="domain">Management domain <span class="text-secondary">(optional)</span></label>
-                <input class="form-control mb-3" id="domain" name="management_domain" placeholder="gate.example.org">
-                <label class="form-label" for="timezone">Server time zone</label>
-                <input class="form-control mb-3" id="timezone" name="timezone" required value="<%= h(Store.settings['timezone']) %>">
+                <label class="form-label" for="domain">Domain <span class="text-secondary">(optional)</span></label>
+                <input class="form-control mb-3" id="domain" name="management_domain" placeholder="example.org">
+                <label class="form-label" for="timezone">Time zone</label>
+                <input class="form-control mb-3" id="timezone" name="timezone" required value="">
                 <label class="form-check">
                   <input class="form-check-input" name="totp" type="checkbox" value="1">
                   <span class="form-check-label">Set up an authenticator now</span>
@@ -97,7 +96,7 @@
               <% end %>
             <% end %>
             <button type="submit" class="btn btn-primary w-100 mt-2">
-              <%= {setup: 'Create administrator', login: 'Sign in', verify: 'Verify code', change: 'Update password'}[@stage] %>
+              <%= {setup: 'Create account', login: 'Sign in', verify: 'Verify code', change: 'Update password'}[@stage] %>
             </button>
             <noscript>Enable JavaScript to send encrypted credentials.</noscript>
           </form>
@@ -107,6 +106,5 @@
         <% end %>
       </div>
     </div>
-    <p class="text-center text-secondary mt-3 small">Your IP <%= h(@ip) %></p>
   </main>
 </div>

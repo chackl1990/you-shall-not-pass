@@ -36,6 +36,12 @@ A disabled list matches nothing. Changes apply to all assignments. Review the gl
 
 Only trusted peers may supply the client IP. The forwarded chain is traversed from right to left until the first untrusted hop. Configure the edge proxy to overwrite public forwarding headers. A directly connected untrusted sender cannot change its address by supplying these headers.
 
+## OTP exemptions
+
+Assign individual IP or network lists to the resource's OTP exemptions. A visitor on an enabled matching list can skip the one-time code. The password and user or group assignment still apply to GUI sign-ins. With TOTP Only, the code is the sole credential, so a match can open access directly. Every device sharing the address receives that exception. Use narrowly scoped, trusted addresses.
+
+The OTP exception never overrides a global block, Cloudflare requirement, hard lock or failed network decision. A soft lock still blocks a new sign-in. In OR mode a client that failed the network check must still supply the credential required by TOTP Only. Full login exceptions are separate. Missing references, invalid addresses and unsupported list types disable the OTP exception. DNS, country, combined and external feed lists cannot grant it.
+
 ## Locks and logs
 
 Five consecutive failures for one client IP on the same host, stream or management scope produce a permanent soft lock. Successful authentication before the fifth failure clears that counter. Removing an automatic lock starts a fresh count. A whitelist preserves overlapping locks, so removing that exemption can reactivate an earlier block.

@@ -26,6 +26,8 @@ module Certificates
     %w[fullchain.pem privkey.pem].map { |file| File.join(directory, label, file) }
   end
 
+  def fallback_paths = paths(0)
+
   def setup
     FileUtils.mkdir_p(directory, mode: 0o700)
     FileUtils.mkdir_p(challenge_dir, mode: 0o755)
@@ -38,11 +40,19 @@ module Certificates
 
   def ensure_management
     lock('management') do
+      # Keep the management SAN and key off public virtual hosts.
+      fallback = fallback_paths.first
+      renewed = false
+      unless File.exist?(fallback) && OpenSSL::X509::Certificate.new(File.read(fallback)).not_after > Time.now + 30 * DAY
+        cert, key = generate(['localhost'])
+        publish(0, cert.to_pem, key)
+        renewed = true
+      end
       domains = normalize(['localhost', '127.0.0.1', '::1', Store.settings['management_domain']].compact)
       pem, key = paths(nil)
       if File.exist?(pem) && File.exist?(key)
         leaf = OpenSSL::X509::Certificate.new(File.read(pem))
-        return false if leaf.not_after > Time.now + 30 * DAY &&
+        return renewed if leaf.not_after > Time.now + 30 * DAY &&
                         domains.all? { |domain| OpenSSL::SSL.verify_certificate_identity(leaf, domain) }
       end
       cert, private_key = generate(domains)
@@ -175,7 +185,7 @@ module Certificates
     cert = OpenSSL::X509::Certificate.new
     cert.version = 2
     cert.serial = SecureRandom.random_number(2**159 - 1) + 1
-    cn = ca ? 'NginxRubyGate local CA' : (names.first.bytesize <= 64 ? names.first : 'NginxRubyGate')
+    cn = ca ? 'Local CA' : (names.first.bytesize <= 64 ? names.first : 'Service')
     cert.subject = OpenSSL::X509::Name.new([['CN', cn]])
     cert.issuer = root ? root.subject : cert.subject
     cert.public_key = key

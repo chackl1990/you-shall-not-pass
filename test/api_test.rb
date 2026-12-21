@@ -92,7 +92,7 @@ class ApiTest < GateTest
     end
   end
 
-  def test_native_list_and_group_permissions
+  def test_native_lists_and_redacted_user_directories
     @token = login.fetch('token')
     list = api('POST','v1/lists', {'name'=>'private','type'=>'ip','entries'=>['192.0.2.1']}, expect:201)
     id = list['id']
@@ -101,28 +101,30 @@ class ApiTest < GateTest
     api('PUT', "v1/lists/#{id}", {'entries'=>['192.0.2.2']})
     api('DELETE', "v1/lists/#{id}")
     assert_empty api('GET','v1/lists')
-    group = api('POST', 'v1/groups', {'name'=>'users','user_ids'=>[@user['id']]}, expect:201)
-    assert_equal [@user['id']], group['user_ids']
+    directory = Store.save('user_lists','name'=>'Directory','enabled'=>true,'type'=>'ldap','bind_password'=>'secret')
+    assert_equal [directory.except('bind_password')], api('GET','v1/user_lists')
+    assert_equal directory.except('bind_password'), api('GET',"v1/user_lists/#{directory['id']}")
+    api('GET','v1/groups',expect:404)
     refute_includes api('GET','users').to_s, 'password'
-    assert_equal 'Created', api('GET','audit-log').first['action']
+    assert_equal 'Deleted', api('GET','audit-log').first['action']
     assert_equal 'alice', api('GET','v1/audit').first['actor']
   end
 
   def test_manager_isolation_and_secret_redaction
     Store.save('users', @user.merge('admin'=>false))
     host = Store.save('hosts','type'=>'proxy','manager_ids'=>[@user['id']], 'name'=>'assigned', 'domains'=>['assigned.test'],
-                      'basic_credentials'=>[{'password_hash'=>'private'}],'advanced'=>'secret',
+                      'totp_keys'=>[{'secret'=>'private'}],'advanced'=>'secret',
                       'locations'=>[{'path'=>'/', 'advanced'=>'secret'}])
     hidden = Store.save('hosts','name'=>'hidden')
     @token = login.fetch('token')
     result = api('GET','v1/hosts')
     assert_equal [host['id']], result.map { |r| r['id'] }
-    refute_match(/advanced|secret|basic_credentials|private/, result.to_s)
+    refute_match(/advanced|secret|totp_keys|private/, result.to_s)
     api('GET',"v1/hosts/#{hidden['id']}",expect:404)
     api('GET','v1/users',expect:403)
     api('GET','audit-log',expect:403)
     api('GET','nginx/certificates',expect:403)
-    api('POST','v1/groups',{'name'=>'new'},expect:403)
+    api('GET','v1/user_lists',expect:403)
     api('GET','v1/lists',expect:403)
     api('DELETE','v1/lists/1',expect:403)
     api('PUT',"v1/hosts/#{host['id']}",{'manager_ids'=>[]},expect:403)

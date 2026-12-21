@@ -25,7 +25,7 @@ module AuthRoutes
   def manager?(user) = Identity.manager?(user)
 
   def auth_cookie
-    "__Host-nrg_#{@scope.tr(':', '_')}"
+    "__Host-s_#{Identity.digest(@scope)[0,12]}"
   end
 
   def auth_token = @req.cookies[auth_cookie]
@@ -43,6 +43,10 @@ module AuthRoutes
     @scope.start_with?('hosts:') && @resource['login'] == 'basic'
   end
 
+  def local_password?(user)
+    @scope == 'admin' || Identity.member_list(user)&.dig('type') == 'local'
+  end
+
   def authorized?
     return false unless @req.ssl?
     return !!(ticket && ticket[:step] == 'active') unless basic_host?
@@ -56,7 +60,7 @@ module AuthRoutes
     user = unless %i[hard soft].include?(Access.lock(@scope, @ip))
              Identity.password_user(@scope, @resource, name, password)
            end
-    if user && user['force_change']
+    if user && user['force_change'] && local_password?(user)
       @force_change = true
       return false
     end
@@ -135,7 +139,7 @@ module AuthRoutes
   def invalid_login(step, setup: false, logged: false)
     Access.attempt(@scope, @ip, false, setup: setup) unless logged
     login_delay
-    auth_page(step, 'Check your credentials', 'Access denied. Check your credentials or contact an administrator.')
+    auth_page(step, 'Check your credentials', 'Access denied. Check your credentials.')
   end
 
   def issue_login(user, step: 'active', pending: nil, remember: false)
@@ -159,7 +163,7 @@ module AuthRoutes
 
   def setup_route
     return json({error: 'HTTPS required'}, 403) unless @req.ssl?
-    return auth_page(:setup, 'Set up NginxRubyGate') unless @req.post?
+    return auth_page(:setup, 'Initial setup') unless @req.post?
     secrets = sealed_fields
     return invalid_login(:setup, setup: true) unless Identity.same?(Identity.setup_token, secrets['token'])
     name = @params['username'].to_s.strip
@@ -213,7 +217,7 @@ module AuthRoutes
   end
 
   def complete_login(user, remember)
-    if user && user['force_change']
+    if user && user['force_change'] && local_password?(user)
       return issue_login(user, step: 'change')
     end
     return invalid_login(:login, logged: true) unless Access.attempt(@scope, @ip, true)
@@ -226,7 +230,7 @@ module AuthRoutes
     enroll = ticket[:step] == 'enroll'
     secret = Store.decrypt(enroll ? ticket.fetch(:pending) : user.fetch('totp_secret'))
     if enroll
-      uri = ROTP::TOTP.new(secret, issuer: 'NginxRubyGate').provisioning_uri(user.fetch('username'))
+      uri = ROTP::TOTP.new(secret, issuer: 'Authenticator').provisioning_uri(user.fetch('username'))
       @qr = RQRCode::QRCode.new(uri).as_svg(module_size: 4, use_path: true)
       @secret = secret
     end
@@ -242,8 +246,8 @@ module AuthRoutes
       @recovery = Identity.generate_recovery(user)
     end
     login = complete_login(user, ticket[:boot].nil?)
-    return login unless login[0] == 303
-    @continue_path = login[1]['location']
+    return login unless login[1]['set-cookie']
+    @continue_path = login[1]['location'] || '/'
     response = auth_page(:recovery, 'Save your recovery codes')
     response[1]['set-cookie'] = login[1].fetch('set-cookie')
     response
@@ -251,10 +255,14 @@ module AuthRoutes
 
   def update_credential(user, changes)
     Store.db.transaction(mode: :immediate) do
-      fresh = Store.get('users', user['id'])
+      kind = @scope == 'admin' ? 'users' : 'members'
+      fresh = Store.get(kind, user['id'])
+      if changes.key?('password_hash') && !local_password?(fresh)
+        raise ArgumentError, 'Directory passwords must be changed through the directory.'
+      end
       raise ArgumentError, 'Account has changed. Sign in again.' unless fresh == user
       Identity.revoke(user['id'])
-      Store.save('users', user.merge(changes))
+      Store.save(kind, user.merge(changes))
     end
   end
 
@@ -274,6 +282,7 @@ module AuthRoutes
   def change_route
     forced = ticket && ticket[:step] == 'change'
     return redirect('/_gate/login') unless basic_host? || forced || current_user
+    return redirect('/_gate/account') if !basic_host? && !local_password?(ticket[:user])
     return auth_page(:change, 'Change password') if @req.get?
     fields = sealed_fields
     user = if basic_host?
@@ -281,8 +290,7 @@ module AuthRoutes
            else
              ticket[:user]
            end
-    # A legacy, per-host password must never authorize a global account change.
-    allowed = user && Identity.matches?(user['password_hash'], fields['password'])
+    allowed = user && local_password?(user) && Identity.matches?(user['password_hash'], fields['password'])
     allowed &&= user['force_change'] if basic_host?
     return invalid_login(:change) unless allowed && !%i[hard soft].include?(Access.lock(@scope, @ip))
     unless fields['new_password'] == fields['confirm'] && !Identity.same?(fields['new_password'], fields['password'])

@@ -16,3 +16,4 @@ gem 'net-http'
 gem 'ipaddr'
 gem 'minitest', '~> 5.25'
 gem 'rack-test', require: false
+gem 'net-ldap', '~> 0.20'

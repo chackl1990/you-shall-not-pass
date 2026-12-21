@@ -3,12 +3,19 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <% if @standalone %>
+  <title>Access</title>
+  <link rel="stylesheet" href="/_gate/form.css">
+  <script src="/_gate/auth.js" defer></script>
+  <script src="/_gate/form.js" defer></script>
+  <% else %>
   <title><%= h @title %> · NginxRubyGate</title>
   <link rel="stylesheet" href="/_gate/tabler.min.css">
   <link rel="stylesheet" href="/_gate/gate.css">
   <script src="/_gate/tabler.min.js" defer></script>
   <script src="/_gate/auth.js" defer></script>
   <script src="/_gate/gate.js" defer></script>
+  <% end %>
 </head>
 <body>
 <% if @standalone %>

@@ -207,12 +207,36 @@ module Access
     end
   end
 
+  # Evaluate every assigned list before granting an OTP exemption. A stale
+  # reference or a changed list type must never relax authentication.
+  def skip_otp?(resource, ip)
+    return false unless resource.is_a?(Hash)
+    ids = resource['otp_bypass_ids']
+    return false unless ids.is_a?(Array) && ids.any?
+
+    visitor = address(ip)
+    matched = false
+    ids.each do |id|
+      return false unless id.is_a?(Integer) && id.positive?
+      list = Store.get('lists', id)
+      return false unless list.is_a?(Hash) && %w[ip network].include?(list['type'])
+      next if list['enabled'] == false
+      return false unless list.fetch('enabled', true) == true && list['entries'].is_a?(Array)
+      validate!(list)
+      matched ||= Ranges.new(list['entries']).include?(visitor)
+    end
+    matched
+  rescue ArgumentError, TypeError, RangeError, Sequel::Error, JSON::ParserError
+    false
+  end
+
   # :allow = no login needed, :login = validate session or credentials, :deny = refuse.
   def check(host, ip, scope:, peer: ip)
     matcher = Matcher.new(address(ip))
     return :deny if matcher.any?(Store.settings['global_ids'])
     return :deny if host && host['cloudflare_only'] && !Feeds.cloudflare?(address(peer))
-    return :deny if lock(scope, ip) == :hard
+    state = lock(scope, ip)
+    return :deny if state == :hard
     return :allow unless host
 
     positive, negative = matcher.any?(host['allow_ids']), matcher.any?(host['deny_ids'])
@@ -227,7 +251,10 @@ module Access
     return permitted ? :allow : :login if host['logic'] == 'or'
     return :deny unless permitted
 
-    matcher.any?(host['bypass_ids']) ? :allow : :login
+    return :allow if matcher.any?(host['bypass_ids'])
+    return :allow if host['login'] == 'totp' && state != :soft && skip_otp?(host, ip)
+
+    :login
   rescue Unavailable, ArgumentError
     :deny
   end

@@ -205,4 +205,47 @@ class AccessTest < GateTest
     assert_equal [scope], Access.recent_log('access', manager).map { |r| r['scope'] }
     assert_equal 3, Access.recent_log('access', { 'admin' => true }).size
   end
+
+  def test_otp_exemption_preserves_gui_password_and_assignment_checks
+    host = { 'login' => 'gui_totp', 'otp_bypass_ids' => [list('ip', IP)['id'], list('network', '2001:db8::/64')['id']] }
+    assert Access.skip_otp?(host, IP)
+    assert Access.skip_otp?(host, '2001:db8::1')
+    refute Access.skip_otp?(host, '2001:db8:0:1::1')
+    assert_equal :login, decide(host)
+    assert_equal :login, decide(host.merge('login' => 'gui'))
+    assert_equal :login, decide(host.merge('login' => 'basic'))
+  end
+
+  def test_totp_only_exemption_respects_policy_and_locks
+    id = list('ip', IP)['id']
+    host = { 'login' => 'totp', 'otp_bypass_ids' => [id] }
+    assert_equal :allow, decide(host)
+    assert_equal :login, decide(host, '203.0.113.13')
+    assert_equal :deny, decide(host.merge('default_rule' => 'deny'))
+    assert_equal :login, decide(host.merge('default_rule' => 'deny', 'logic' => 'or'))
+    assert_equal :deny, decide(host.merge('cloudflare_only' => true))
+    assert_equal :deny, decide(host.merge('deny_ids' => [id]))
+    lock('soft')
+    assert_equal :login, decide(host)
+    lock('hard')
+    assert_equal :deny, decide(host)
+    lock('white')
+    assert_equal :allow, decide(host)
+    settings(global_ids: [id])
+    assert_equal :deny, decide(host)
+  end
+
+  def test_otp_exemption_requires_valid_static_lists
+    valid = list('ip', IP)['id']
+    off = list('ip', IP, enabled: false)['id']
+    combined = list('combined', list_ids: [valid])['id']
+    broken = Store.save('lists', 'name' => 'broken', 'type' => 'ip', 'entries' => ['0.0.0.0/0'])['id']
+    [nil, [], valid, [off], [combined], [valid, 9999], [valid, broken], [valid, combined], ['1']].each do |ids|
+      host = { 'login' => 'totp', 'otp_bypass_ids' => ids, 'skip_otp' => true }
+      refute Access.skip_otp?(host, IP)
+      assert_equal :login, decide(host)
+    end
+    refute Access.skip_otp?({ 'otp_bypass_ids' => [valid] }, 'bad-address')
+    refute Access.skip_otp?(nil, IP)
+  end
 end

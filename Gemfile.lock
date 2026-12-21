@@ -42,9 +42,13 @@ GEM
     net-http (0.11.1)
       net-protocol (>= 0.3.0)
       uri (>= 0.11.1)
+    net-ldap (0.22.0)
+      base64
+      ostruct
     net-protocol (0.4.0)
       timeout
     nio4r (2.7.5)
+    ostruct (0.6.3)
     puma (7.2.4)
       nio4r (~> 2.0)
     rack (3.2.9)
@@ -95,6 +99,7 @@ DEPENDENCIES
   maxmind-db
   minitest (~> 5.25)
   net-http
+  net-ldap (~> 0.20)
   puma (~> 7.0)
   rack (~> 3.2)
   rack-test

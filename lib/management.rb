@@ -4,17 +4,18 @@ require_relative 'store'
 require_relative 'access'
 require_relative 'identity'
 require_relative 'proxy'
+require_relative 'directory'
 require_relative 'certificates'
 
 module Management
   extend self
   Forbidden = Class.new(StandardError)
   RESOURCES = %w[hosts streams].freeze
-  KINDS = %w[hosts streams users groups lists locks settings certificates].freeze
+  KINDS = %w[hosts streams users user_lists members lists locks settings certificates].freeze
   REFERENCES = {
-    'lists'=>%w[allow_ids deny_ids bypass_ids list_ids global_ids],
-    'users'=>%w[user_ids totp_user_ids manager_ids],
-    'groups'=>%w[group_ids],
+    'lists'=>%w[allow_ids deny_ids bypass_ids otp_bypass_ids list_ids global_ids],
+    'users'=>%w[manager_ids],
+    'user_lists'=>%w[user_list_ids list_id],
     'certificates'=>%w[certificate_id management_certificate_id]
   }.freeze
 
@@ -63,6 +64,12 @@ module Management
     if row['enabled'] && row['login'] == 'totp' && Array(row['totp_keys']).empty?
       raise ArgumentError, 'Add a named TOTP key first.'
     end
+    Array(row['otp_bypass_ids']).each do |id|
+      raise ArgumentError, 'OTP exemptions require a static IP or network list' unless %w[ip network].include?(Store.get('lists',id)['type'])
+    end
+    if row.keys.intersect?(%w[user_ids group_ids totp_user_ids basic_credentials])
+      raise ArgumentError, 'Select application user lists before enabling this legacy assignment.'
+    end
     if kind == 'hosts'
       raise ArgumentError, 'Enter at least one domain' if Array(row['domains']).empty?
       raise ArgumentError, 'Invalid host type' unless %w[proxy redirect dead].include?(row['type'])
@@ -92,10 +99,26 @@ module Management
           Store.save('revisions','scope'=>"#{kind}:#{old['id']}",'at'=>Time.now.to_i,
                                  'snapshot'=>Store.encrypt(JSON.generate(old)))
         end
-      when 'users'
-        raise ArgumentError, 'Password required' if row['password_hash'].to_s.empty?
+      when 'user_lists'
+        raise ArgumentError, 'A list name is required' if row['name'].to_s.strip.empty?
+        raise ArgumentError, 'Invalid source' unless %w[local ldap].include?(row['type'])
+        raise ArgumentError, 'Create a new list to change the source' if old && old['type'] != row['type']
+        Directory.validate!(row) if row['type']=='ldap'
+        if old && old != row
+          Store.all('members').each { |m| Identity.revoke(m['id']) if m['list_id'] == old['id'] }
+        end
+      when 'users','members'
+        if kind == 'members'
+          list = Store.get('user_lists',row['list_id']) or raise ArgumentError, 'Choose a user list'
+          raise Forbidden if row['admin'] || (old && old['list_id'] != row['list_id'])
+          if list['type']=='ldap'
+            row.delete('password_hash')
+            row['force_change'] = false
+          end
+        end
+        raise ArgumentError, 'Password required' if row['password_hash'].to_s.empty? && list&.dig('type') != 'ldap'
         raise ArgumentError, 'Invalid username' unless row['username'].to_s.match?(/\A[^:\s\x00-\x1f]{1,128}\z/)
-        if Store.all('users').any? { |u| u['id'] != row['id'] && u['username'].casecmp?(row['username']) }
+        if Store.all(kind).any? { |u| u['list_id']==row['list_id'] && u['id'] != row['id'] && u['username'].casecmp?(row['username']) }
           raise ArgumentError, 'Username already in use'
         end
         raise ArgumentError, 'Usernames cannot be changed' if old && old['username'] != row['username']
@@ -130,8 +153,8 @@ module Management
         end
       end
       Store.delete(kind,id)
-      if kind == 'users'
-        admin_left!
+      if %w[users members].include?(kind)
+        admin_left! if kind == 'users'
         Identity.revoke(id)
       end
       Gate.clear_leases(id) if kind == 'streams'

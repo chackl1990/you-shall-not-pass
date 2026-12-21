@@ -1,23 +1,24 @@
 # frozen_string_literal: true
 
 module Admin
-  NAMES = {'hosts'=>'Hosts','streams'=>'Streams','users'=>'Users','groups'=>'Groups',
+  NAMES = {'hosts'=>'Hosts','streams'=>'Streams','users'=>'Management users','user_lists'=>'User lists','members'=>'List members',
            'lists'=>'Access lists','locks'=>'Security','settings'=>'Settings','certificates'=>'Certificates'}.freeze
   COMMON = %w[name enabled target port certificate_id default_rule conflict allow_ids deny_ids bypass_ids
-              logic login user_ids group_ids totp_user_ids manager_ids].freeze
+              logic login user_list_ids otp_bypass_ids manager_ids].freeze
   FIELDS = {
     'hosts'=>COMMON + %w[type domains scheme websockets cache block_exploits forward_auth advanced locations
                          redirect_url redirect_code preserve_path force_ssl http2 hsts hsts_subdomains cloudflare_only],
     'streams'=>COMMON + %w[incoming_port tcp udp stream_tls auth_domain timeout],
     'users'=>%w[username name enabled admin totp_required email force_change],
-    'groups'=>%w[name user_ids],
+    'user_lists'=>%w[name enabled type ldap_host ldap_port ldap_dn],
+    'members'=>%w[list_id username name enabled email totp_required force_change],
     'lists'=>%w[name type entries list_ids enabled url format column interval description],
     'settings'=>%w[timezone management_domain management_certificate_id global_ids trusted_proxies dns_grace geoip_url retention advanced_http default_site default_redirect_url default_html],
     'locks'=>%w[rule type scope expires_at]
   }.freeze
   BOOLEAN = %w[enabled websockets cache block_exploits forward_auth preserve_path force_ssl http2 hsts
                hsts_subdomains cloudflare_only tcp udp stream_tls admin totp_required force_change].freeze
-  NUMBERS = %w[port incoming_port timeout redirect_code certificate_id management_certificate_id
+  NUMBERS = %w[port ldap_port list_id incoming_port timeout redirect_code certificate_id management_certificate_id
                dns_grace retention expires_at interval].freeze
 
   def navigation
@@ -25,8 +26,8 @@ module Admin
       'Workspace'=>[['/','Overview','M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z'],
                     ['/hosts','Hosts','M3 4h18v6H3z M3 14h18v6H3z M6 7h1 M6 17h1'],
                     ['/streams','Streams','M3 7h18l-4 -4 M21 17H3l4 4']],
-      'Access'=>[['/users','Users','M8 7a4 4 0 1 0 8 0a4 4 0 1 0 -8 0 M4 21v-2a6 5 0 0 1 6 -5h4a6 5 0 0 1 6 5v2'],
-                 ['/groups','Groups','M3 7h7v5H3z M14 7h7v5h-7z M6 12v5h12v-5'],
+      'Access'=>[['/users','Management users','M8 7a4 4 0 1 0 8 0a4 4 0 1 0 -8 0 M4 21v-2a6 5 0 0 1 6 -5h4a6 5 0 0 1 6 5v2'],
+                 ['/user_lists','User lists','M3 7h7v5H3z M14 7h7v5h-7z M6 12v5h12v-5'],
                  ['/lists','Access lists','M9 5h12 M9 12h12 M9 19h12 M3 5h1 M3 12h1 M3 19h1'],
                  ['/locks','Security','M12 3 3 6v5q1 7 9 10 8-3 9-10V6z M8 12l3 3 5-6'],
                  ['/certificates','Certificates','M6 9a6 6 0 1 0 12 0a6 6 0 1 0 -12 0 M8 14l-2 7 6-3 6 3-2-7']],
@@ -56,7 +57,7 @@ module Admin
       raise Management::Forbidden unless @user['admin']
       return operations
     end
-    match = %r{\A/(hosts|streams|users|groups|lists|settings|locks|certificates)(?:/(new|\d+)(?:/(delete|renew|refresh|rollback|revoke))?)?\z}.match(@path)
+    match = %r{\A/(hosts|streams|users|user_lists|members|lists|settings|locks|certificates)(?:/(new|\d+)(?:/(delete|renew|refresh|rollback|revoke))?)?\z}.match(@path)
     return json({error:'Not found'},404) unless match
     @kind, id, action = match.captures
     id = '1' if @kind == 'settings'
@@ -68,6 +69,10 @@ module Admin
     if @record
       raise Management::Forbidden unless Management.permitted?(@user,@kind,@record)
       @scope_filter = "#{@kind}:#{id}"
+    end
+    if @kind == 'members'
+      @parent = Store.get('user_lists', @record&.dig('list_id') || @params['list_id'])
+      raise ArgumentError, 'Choose a user list' unless @parent
     end
     return mutate(action) if @req.post?
     return json({error:'Method not allowed'},405) if action
@@ -123,14 +128,14 @@ module Admin
                       value.to_s.strip
                     end
     end
-    if @kind == 'users'
+    if @kind == 'users' || (@kind == 'members' && @parent['type']=='local')
       fields = sealed_fields
       if !fields['password'].to_s.empty?
         raise ArgumentError, 'Passwords do not match' if fields['password'] != fields['confirm']
         result['password_hash'] = Identity.password_hash(fields['password'])
       end
-      result['totp_secret'] = nil if @params['reset_totp']=='1'
     end
+    result['totp_secret'] = nil if %w[users members].include?(@kind) && @params['reset_totp']=='1'
     if Management::RESOURCES.include?(@kind)
       keys = Array(@record&.dig('totp_keys')).dup
       Array(@params['remove_keys']).map { |i| Integer(i) }.uniq.sort.reverse_each { |i| keys.delete_at(i) }
@@ -175,6 +180,8 @@ module Admin
       @record = Management.save(@kind,form_data,@user)
       return render('key','Save this authenticator key') if @secret
     end
+    return redirect("/user_lists/#{@parent['id']}?saved=1") if @parent
+    return redirect("/user_lists/#{@record['id']}?saved=1") if @kind=='user_lists' && !action
     redirect("/#{@kind}?saved=1")
   end
 end

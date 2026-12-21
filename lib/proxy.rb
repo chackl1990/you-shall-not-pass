@@ -149,8 +149,8 @@ module Proxy
     result
   end
 
-  def tls(id)
-    chain, key = Certificates.paths(id)
+  def tls(id, admin: false)
+    chain, key = id.nil? && !admin ? Certificates.fallback_paths : Certificates.paths(id)
     <<~NGINX
       ssl_certificate #{safe_file(chain)};
       ssl_certificate_key #{safe_file(key)};
@@ -191,13 +191,35 @@ module Proxy
     NGINX
   end
 
+  # Defining any error_page in a location cancels nginx inheritance.
+  # Include explicit fallbacks beside per-host authorization overrides.
+  def errors(except: [])
+    statuses = [400, 401, 402, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413,
+                414, 415, 416, 417, 421, 422, 423, 424, 425, 426, 428, 429, 431, 451,
+                500, 501, 502, 503, 504, 505, 506, 507, 508]
+    <<~NGINX
+      error_page 301 302 303 307 308 @generic_redirect;
+      error_page #{(statuses - except).join(' ')} @generic_error;
+      error_page 494 495 496 497 =400 @generic_error;
+    NGINX
+  end
+
+  def privacy
+    <<~NGINX
+      #{errors}
+      location @generic_redirect { default_type text/plain; return 200 'Redirect'; }
+      location @generic_error { default_type text/plain; return 200 'Request failed'; }
+    NGINX
+  end
+
   def management(settings)
     domain = settings['management_domain'].to_s
     <<~NGINX
       server {
+        #{privacy}
         set $gate_log_scope admin;
         #{listen(admin_port, 'ssl default_server')}
-        #{tls(settings['management_certificate_id'])}
+        #{tls(settings['management_certificate_id'], admin: true)}
         #{domain.empty? ? '' : "if ($host != #{host(domain)}) { return 421; }"}
         client_max_body_size 100m;
         location / {
@@ -227,7 +249,7 @@ module Proxy
                  try_files /#{default_page(settings)} =404;
                NGINX
              when 'welcome'
-               'default_type text/html; return 200 "<!doctype html><title>NginxRubyGate</title><h1>NginxRubyGate</h1><p>No application is configured for this hostname.</p>";'
+               'default_type text/html; return 200 "<!doctype html><title>Welcome</title><h1>Welcome</h1>";'
              else
                raise ConfigError, 'Invalid default site'
              end
@@ -265,6 +287,8 @@ module Proxy
     gui = login?(item) && item['login'] != 'basic'
     <<~NGINX
       auth_request /_nrg/check;
+      recursive_error_pages on;
+      #{errors(except: gui ? [401, 403] : [403])}
       auth_request_set $backend_cookie $upstream_http_x_gate_cookie;
       auth_request_set $gate_redirect $upstream_http_x_gate_redirect;
       #{gui ? 'error_page 401 = @login;' : ''}
@@ -339,6 +363,7 @@ module Proxy
         #{listen(http_port)}
         set $gate_log_scope #{scope};
         server_name #{names};
+        #{privacy}
         #{challenge}
         #{guarded_response("return 308 https://$host#{secure_port}$request_uri;")}
       }
@@ -348,6 +373,7 @@ module Proxy
         #{listen(http_port) unless force}
         set $gate_log_scope #{scope};
         server_name #{names};
+        #{privacy}
         #{challenge}
         #{listen(https_port, 'ssl') if secure}
         #{tls(item['certificate_id']) if secure}
@@ -401,6 +427,7 @@ module Proxy
     raise ConfigError, 'Duplicate domain' unless domains.uniq.size == domains.size
     dir = directory
     <<~NGINX
+      load_module #{safe_file(ENV.fetch('NGINX_HEADERS_MODULE', '/usr/lib/nginx/modules/ngx_http_headers_more_filter_module.so'))};
       #{stream_config(streams)}
       worker_processes 2;
       pid #{dir}/nginx.pid;
@@ -408,6 +435,10 @@ module Proxy
       events { worker_connections 2048; }
       http {
         server_tokens off;
+        more_clear_headers 'Server' 'X-Powered-By' 'X-AspNet-Version' 'X-AspNetMvc-Version' 'X-Runtime'
+                           'X-Generator' 'X-Backend-Server' 'X-Server' 'X-Server-Version' 'X-Drupal-Cache'
+                           'X-Drupal-Dynamic-Cache' 'X-Varnish' 'Via' 'X-Puma-Worker' 'X-Application-Version'
+                           'X-Framework' 'X-Version' 'X-Backend' 'X-Served-By' 'X-Cache-Hits' 'Server-Timing';
         client_body_temp_path #{dir}/body;
         proxy_temp_path #{dir}/proxy;
         fastcgi_temp_path #{dir}/fastcgi;
@@ -423,11 +454,13 @@ module Proxy
         server { listen #{listener('NRG_STATUS_PORT', "#{dir}/status.sock")}; access_log off; location / { return 200 "#{version}"; } }
         server {
           #{listen(http_port, 'default_server')}
+          #{privacy}
           #{challenge}
           #{default_site(settings)}
         }
         server {
           #{listen(https_port, 'ssl default_server')}
+          #{privacy}
           ssl_reject_handshake on;
           return 404;
         }

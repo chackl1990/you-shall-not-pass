@@ -26,6 +26,12 @@ class ProxyTest < GateTest
     super
   end
 
+  def private_response(response)
+    %w[Server X-Powered-By X-AspNet-Version Via].each { |header| assert_nil response[header] }
+    refute_match(/nginx|puma|ruby|tabler/i, response.body.to_s)
+    response
+  end
+
   def proxy_record
     { 'domains' => ['app.example.test'], 'type' => 'proxy', 'target' => '127.0.0.1', 'port' => 9999,
       'enabled' => true, 'login' => 'basic', 'http2' => true, 'websockets' => true, 'block_exploits' => true }
@@ -39,6 +45,7 @@ class ProxyTest < GateTest
     assert_raises(ArgumentError) { Proxy.upstream(proxy_record.merge('target'=>"host/;\nfoo")) }
     assert_raises(ArgumentError) { Proxy.redirect('redirect_url'=>'https://target;$request_uri') }
     assert_raises(ArgumentError) { Proxy.path('/";}') }
+    refute_equal Proxy.tls(nil, admin: true), Proxy.tls(nil)
     assert_equal 'http://[::1]:9999', Proxy.upstream(proxy_record.merge('target'=>'::1'))
     assert_equal '*.example.test', Proxy.host('*.example.test', wildcard: true)
     assert_equal 'return 301 $scheme://target$request_uri;', Proxy.redirect('redirect_url'=>'$scheme://target','preserve_path'=>true)
@@ -80,7 +87,7 @@ class ProxyTest < GateTest
           headers
         end
         http = Net::HTTP.new('127.0.0.1', Proxy.http_port, nil)
-        response = http.get('/original', 'Host'=>'redirect.example.test')
+        response = private_response(http.get('/original', 'Host'=>'redirect.example.test'))
         assert_includes answer.value, "X-Gate-Scope: hosts:#{redirect['id']}"
         assert_equal(status == 403 ? '403' : '301', response.code)
       end
@@ -107,10 +114,11 @@ class ProxyTest < GateTest
     puma.run
     target = TCPServer.new('127.0.0.1', 0)
     password = SecureRandom.hex(16)
-    user = Store.save('users', 'enabled'=>true, 'username'=>'sample', 'password_hash'=>Identity.password_hash(password))
+    list = Store.save('user_lists', 'name'=>'Visitors', 'type'=>'local', 'enabled'=>true)
+    Store.save('members', 'list_id'=>list['id'], 'enabled'=>true, 'username'=>'sample', 'password_hash'=>Identity.password_hash(password))
     %w[basic gui].each do |login|
       Store.save('hosts', proxy_record.merge('domains'=>["#{login}.example.test"], 'login'=>login,
-                                             'port'=>target.local_address.ip_port, 'user_ids'=>[user['id']]))
+                                             'port'=>target.local_address.ip_port, 'user_list_ids'=>[list['id']]))
     end
     Proxy.apply(bootstrap: true)
     pid = spawn('nginx', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf', '-g', 'daemon off;')
@@ -121,7 +129,7 @@ class ProxyTest < GateTest
         client = target.accept
         headers = +''
         headers << client.readpartial(4096) until headers.include?("\r\n\r\n")
-        client.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK")
+        client.write("HTTP/1.1 200 OK\r\nServer: Private\r\nX-Powered-By: Private\r\nX-AspNet-Version: 0\r\nVia: Private\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK")
         client.close
         headers
       end
@@ -131,25 +139,27 @@ class ProxyTest < GateTest
         http.use_ssl = true
         http.verify_mode = OpenSSL::SSL::VERIFY_NONE # ephemeral self-signed fixture
         req = Net::HTTP::Get.new('/')
-        req['Cookie'] = '__Host-nrg_admin=test; safe=yes'
+        req['Cookie'] = "__Host-s_#{Identity.digest('admin')[0,12]}=test; safe=yes"
         req.basic_auth('sample', password) if i == 2
-        response = http.request(req)
+        response = private_response(http.request(req))
         assert_equal %w[303 401 200][i], response.code
         assert_match(%r{/_gate/login$}, response['Location']) if i.zero?
-        assert_match(/Basic realm/, response['WWW-Authenticate']) if i == 1
+        assert_match(/Basic realm="Restricted"/, response['WWW-Authenticate']) if i == 1
       end
-      refute_match(/Authorization|__Host-nrg_/, app.value)
+      refute_match(/Authorization|__Host-s_/, app.value)
       assert_includes app.value, 'Cookie: safe=yes'
 
+      wrong_scheme = Net::HTTP.new('127.0.0.1', Proxy.admin_port, nil)
+      assert_equal '400', private_response(wrong_scheme.get('/')).code
       http = Net::HTTP.new('127.0.0.1', Proxy.http_port, nil)
-      assert_equal '404', http.get('/').code
+      assert_equal '404', private_response(http.get('/')).code
       challenge = '/.well-known/acme-challenge/test-token'
       File.write("#{Store.data}/acme#{challenge}", 'test-response')
       assert_equal 'test-response', http.get(challenge).body
-      assert_equal '308', http.get('/', 'Host'=>'gui.example.test').code
+      assert_equal '308', private_response(http.get('/', 'Host'=>'gui.example.test')).code
       Store.save('settings', Store.settings.merge('default_site'=>'welcome'))
       Proxy.apply
-      assert_includes http.get('/').body, 'NginxRubyGate'
+      assert_includes private_response(http.get('/')).body, 'Welcome'
       Store.save('settings', Store.settings.merge('default_site'=>'html','default_html'=>'<b>$uri</b>'))
       Proxy.apply
       assert_equal '<b>$uri</b>', http.get('/unknown').body
@@ -158,7 +168,7 @@ class ProxyTest < GateTest
       assert_equal 'https://target.test/', http.get('/').fetch('location')
       blocked = Store.save('lists', 'name'=>'deny', 'type'=>'ip', 'entries'=>['127.0.0.1'], 'enabled'=>true)
       Store.save('settings', Store.settings.merge('global_ids'=>[blocked['id']]))
-      assert_equal '403', http.get('/').code
+      assert_equal '403', private_response(http.get('/')).code
       assert_equal '403', http.get(challenge).code
       assert_equal '403', http.get('/', 'Host'=>'gui.example.test').code
     end

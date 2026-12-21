@@ -1,3 +1,5 @@
+<% if @kind == 'users' %><p>These accounts control the management console. For applications, create a <a href="/user_lists">user list</a>.</p><% end %>
+<% if @kind == 'user_lists' %><p>Keep local and LDAP accounts in separate lists. Assign one or more lists under the Login tab of a host or stream.</p><% end %>
 <% if @kind == 'lists' %><p>Build reusable address, network, DNS, country, feed or combined lists. Apply them to services or the <a href="/settings">global blocklist</a>.</p><% end %>
 <% if @kind == 'streams' %>
   <% leases = Store.db[:leases].where(stream:@items.map { |s| s['id'] }).where { expires > Time.now.to_i }.all %>
@@ -19,8 +21,8 @@
          info = case @kind
           when 'hosts' then "#{r['domains'].join(', ')} · #{r['type']} · #{r['login']}"
           when 'streams' then "#{%w[tcp udp].select { |p| r[p] }.join(' / ').upcase} #{r['incoming_port']} → #{r['target']}:#{r['port']}"
-          when 'users' then "#{r['username']} · #{r['admin'] ? 'Administrator' : Identity.manager?(r) ? 'Manager' : 'Access user'}"
-          when 'groups' then "#{Array(r['user_ids']).size} members"
+          when 'users' then "#{r['username']} · #{r['admin'] ? 'Administrator' : Identity.manager?(r) ? 'Manager' : 'No assignments'}"
+          when 'user_lists' then "#{r['type']} · #{Store.all('members').count { |m| m['list_id']==r['id'] }} members" 
           when 'lists' then "#{r['type']} · #{r['type']=='feed' ? Feeds.status(r).values_at('status','count').join(' · ') : Array(r[r['type']=='combined' ? 'list_ids' : 'entries']).size}"
           when 'certificates' then "#{r['type']} · #{r['domains'].join(', ')}"
          end %>
@@ -33,7 +35,7 @@
         </td>
         <td><span class="badge bg-<%= r['enabled']==false || r['status']=='error' ? 'secondary' : 'green' %>-lt"><%= h(r['status'] || (r['enabled']==false ? 'Disabled' : 'Active')) %></span></td>
         <td><div class="d-flex justify-content-end gap-2">
-        <% unless @kind=='certificates' %><a class="btn btn-sm" href="<%= url %>">Edit</a><% end %>
+        <% unless @kind=='certificates' %><a class="btn btn-sm" href="<%= url %>"><%= @kind=='user_lists' ? 'Manage members' : 'Edit' %></a><% end %>
         <% if @user['admin'] %>
           <% action = if @kind == 'certificates' && r['type'] != 'import'
                         'renew'

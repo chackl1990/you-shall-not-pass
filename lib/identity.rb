@@ -78,35 +78,61 @@ module Identity
   end
 
   def manager?(user)
-    user && user['enabled'] && (user['admin'] || %w[hosts streams].any? do |kind|
+    user && !user.key?('list_id') && user['enabled'] && (user['admin'] || %w[hosts streams].any? do |kind|
       Store.all(kind).any? { |record| Array(record['manager_ids']).include?(user['id']) }
     end)
+  end
+
+  def member_list(user)
+    id = user&.dig('list_id')
+    Store.get('user_lists', id) if id.is_a?(Integer)
   end
 
   def permitted?(scope, resource, user)
     return manager?(user) if scope == 'admin'
     return false unless user && user['enabled'] && resource['enabled']
-    Array(resource['user_ids']).include?(user['id']) ||
-      Array(resource['group_ids']).any? do |id|
-        Array(Store.get('groups', id)&.dig('user_ids')).include?(user['id'])
-      end
+    return false unless Array(resource['user_list_ids']).include?(user['list_id'])
+    list = member_list(user)
+    list && list['enabled'] && %w[local ldap].include?(list['type'])
   end
 
   def password_user(scope, resource, username, password)
-    user = Store.all('users').find { |u| u['username'] == username }
-    return unless permitted?(scope, resource, user)
-    specific = if scope != 'admin' && resource['login'] == 'basic'
-                 Array(resource['basic_credentials']).find do |entry|
-                   entry['username'] == username && (!entry.key?('user_id') || entry['user_id'] == user['id'])
-                 end
-               end
-    user if matches?((specific || user)['password_hash'], password)
+    return unless username.is_a?(String) && !username.empty?
+    return unless password.is_a?(String) && password.bytesize.between?(1, 512)
+    if scope == 'admin'
+      user = Store.all('users').find { |u| u['username'] == username }
+      return user if manager?(user) && matches?(user['password_hash'], password)
+      return
+    end
+
+    # Every candidate belongs to exactly one list. A directory entry must bind
+    # successfully even if a stale local verifier is present after a conversion.
+    candidates = Store.all('members').select do |member|
+      next false unless member['username'] == username && permitted?(scope, resource, member)
+      list = member_list(member)
+      case list&.dig('type')
+      when 'local' then matches?(member['password_hash'], password)
+      when 'ldap'
+        require_relative 'directory' unless defined?(Directory)
+        Directory.valid?(list, username, password)
+      else false
+      end
+    end
+    # Prefer the stronger requirement for equally valid credentials. Two
+    # conflicting mandatory actions without a common account fail closed.
+    if candidates.length > 1
+      otp = candidates.select { |member| totp_required?(scope, resource, member) }
+      change = candidates.select { |member| member['force_change'] && member_list(member)['type'] == 'local' }
+      candidates &= otp unless otp.empty?
+      candidates &= change unless change.empty?
+    end
+    candidates.max_by { |member| member['totp_secret'].to_s.empty? ? 0 : 1 }
   end
 
   def totp_required?(scope, resource, user)
     return user['totp_required'] || !user['totp_secret'].to_s.empty? if scope == 'admin'
-    resource['login'] == 'gui_totp' ||
-      (resource['login'] == 'gui' && Array(resource['totp_user_ids']).include?(user['id']))
+    return false if resource['skip_otp'] == true
+    resource['login'] == 'gui_totp' || (resource['login'] == 'gui' && user['totp_required'] == true)
   end
 
   # ROTP returns the timestamp at the start of the matched time step.
@@ -162,7 +188,12 @@ module Identity
   # explicitly revoked, e.g. after changing assignments through the API.
   def fingerprint(scope, resource, user)
     user_fields = user&.values_at('username', 'password_hash', 'totp_secret', 'totp_required', 'force_change', 'admin')
-    policy = resource.values_at('login', 'totp_user_ids', 'totp_keys', 'domains', 'auth_domain', 'basic_credentials')
+    if scope != 'admin'
+      # An exemption is evaluated on every request. A session issued without a
+      # factor cannot be transferred to a client subject to that factor.
+      policy = [resource['skip_otp'] == true, resource.values_at('login', 'totp_keys', 'domains',
+                'auth_domain', 'user_list_ids'), member_list(user)]
+    end
     digest(JSON.generate([scope, policy, user_fields]))
   end
 
@@ -182,7 +213,7 @@ module Identity
     now = Time.now.to_i
     return unless row && row[:expires] > now && [nil, BOOT].include?(row[:boot])
     if row[:uid]
-      user = Store.get('users', row[:uid])
+      user = Store.get(scope == 'admin' ? 'users' : 'members', row[:uid])
       return unless permitted?(scope, resource, user)
     else
       return unless scope != 'admin' && resource['enabled'] && resource['login'] == 'totp'

@@ -18,7 +18,7 @@ class CertificatesTest < GateTest
     path = 'https://gate.test/certificates/ca.pem'
     headers = { 'HTTP_X_GATE_SCOPE' => 'admin', 'HTTP_X_GATE_IP' => '192.0.2.1' }
     assert_equal 303, app.get(path, headers).status
-    response = app.get(path, headers.merge('HTTP_COOKIE' => "__Host-nrg_admin=#{token}"))
+    response = app.get(path, headers.merge('HTTP_COOKIE' => "__Host-s_#{Identity.digest('admin')[0,12]}=#{token}"))
     assert_equal 200, response.status
     assert_equal Certificates.ca_pem, response.body
     refute_includes response.body, 'PRIVATE KEY'

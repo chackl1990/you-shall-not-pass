@@ -40,7 +40,12 @@ class MigrationTest < GateTest
     assert_match(/credential conflict/, report['warnings'].join)
     assert_empty Store.all('users')
     assert_equal 3, report['counts']['hosts']
-    assert_equal 1, Migration.import['counts']['users']
+    counts = Migration.import['counts']
+    assert_equal 2, counts['user_lists']
+    assert_equal 2, counts['members']
+    assert_empty Store.all('users')
+    assert_equal %w[Alpha Beta], Store.all('user_lists').map { |l| l['name'] }
+    assert_equal Store.all('user_lists').map { |l| l['id'] }, Store.all('members').map { |m| m['list_id'] }
     assert_equal original, File.binread(@path)
     a, b, d = Store.all('hosts')
     refute a['enabled']
@@ -48,7 +53,8 @@ class MigrationTest < GateTest
     assert_equal '$scheme://e.example', d['redirect_url']
     stream = Store.all('streams').first
     assert_equal [false, true, true], stream.values_at('enabled', 'tcp', 'udp')
-    assert_equal a['user_ids'], b['user_ids']
+    refute_equal a['user_list_ids'], b['user_list_ids']
+    assert_equal [], stream['user_list_ids']
     a['enabled'] = b['enabled'] = true
     assert Identity.password_user("hosts:#{a['id']}", a, 'same', 'legacyA')
     refute Identity.password_user("hosts:#{a['id']}", a, 'same', 'legacyB')
@@ -116,13 +122,27 @@ class MigrationTest < GateTest
     refute host['forward_auth']
   end
 
-  def test_collision_with_existing_user_never_grants_rights
+  def test_management_names_are_independent_from_list_members
     @source.execute("INSERT INTO access_list_auth VALUES (1,1,'alice','secret')")
-    Store.save('users', 'username'=>'alice', 'admin'=>true, 'enabled'=>true)
+    user = Store.save('users', 'username'=>'alice', 'admin'=>true, 'enabled'=>true,
+                     'password_hash'=>Identity.password_hash('separate-admin-secret'))
+    Migration.import
+    host = Store.all('hosts').first.merge('enabled'=>true)
+    member = Store.all('members').first
+    assert_equal [member.fetch('list_id')], host['user_list_ids']
+    refute_equal user['id'], member['id']
+    refute Identity.password_user("hosts:#{host['id']}", host, 'alice', 'separate-admin-secret')
+    refute Identity.password_user('admin', {}, 'alice', 'secret')
+    assert Identity.password_user("hosts:#{host['id']}", host, 'alice', 'secret')
+  end
+
+  def test_duplicate_within_a_single_list_is_blocked
+    @source.execute("INSERT INTO access_list_auth VALUES (1,1,'alice','secret'),(2,1,'alice','second')")
     report = Migration.import
-    assert_match(/conflict with an existing user/, report['warnings'].join)
+    assert_match(/Duplicate Basic/, report['warnings'].join)
+    refute Store.all('user_lists').first['enabled']
     host = Store.all('hosts').first
-    assert_empty host['user_ids']
+    assert_empty host['user_list_ids']
     assert_equal :deny, Access.check(host,'192.0.2.5',scope:'hosts:1')
   end
 

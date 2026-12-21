@@ -16,10 +16,18 @@ An initial startup performs the first two checks and writes the configuration be
 - Port 81 serves the HTTPS management application. A configured management hostname restricts acceptable Host names. Use a distinct domain for administration. Install an appropriate certificate before exposing the service remotely.
 - The HTTP and HTTPS defaults are 80 and 443. Unknown HTTPS names fail during TLS negotiation. For unknown HTTP names choose 404, 444, a welcome page, a 302 redirect or sandboxed custom HTML. Custom pages have a 256 KiB limit. Static snapshots are stored by content digest.
 - Application requests use Nginx `auth_request` before the content phase, including custom locations, redirects and 404 hosts. Reserved paths begin with `/_gate/`, `/_nrg/` and `/.well-known/acme-challenge/`. Avoid overlapping custom locations. HTTP challenges and HTTP-to-HTTPS redirects use the global management IP checks, including hard locks. If certificate validation is blocked by these policies, use DNS validation.
-- Login-enabled hosts force HTTPS. Without an assigned certificate, Nginx uses the management certificate as an initial fallback. Replace it with a matching certificate before signing in. The application session cookies are stripped from requests to the backend. Set Forward Authorization only when required by the backend.
+- Login-enabled hosts force HTTPS. Without an assigned certificate, Nginx uses a separate self-signed fallback that does not contain the management hostname. Replace it with a matching certificate before signing in. The application session cookies are stripped from requests to the backend. Set Forward Authorization only when required by the backend.
 - Static asset caching sets a 30-minute browser expiration. It does not create a shared response cache. The common-exploit option is a small rule set, not a WAF. HTTPS upstream connections use SNI. Configure upstream verification with the relevant trust bundle using trusted advanced directives if required.
 - The access log under `$DATA/nginx/access.log` records the selected configuration scope, direct peer, method, path without query, host and status. Configure external rotation for this file, then signal Nginx with USR1 to reopen it. The application retention setting applies separately to its SQLite logs.
 - In production keep Puma and the status endpoint on their default private Unix sockets. The loopback TCP substitutes `NRG_PUMA_PORT` and `NRG_STATUS_PORT` are for isolated integration tests only. Calling Puma directly bypasses trusted Nginx header generation.
+
+## Public response privacy
+
+The generated configuration requires the Debian `libnginx-mod-http-headers-more-filter` module, included in the Docker image. Set `NGINX_HEADERS_MODULE` for installations where the module lives outside the default Debian path. Missing modules fail validation.
+
+The HTTP filter removes common server, proxy and framework identifiers on all response statuses, including upstream responses. Native redirects and errors use short generic text while preserving the original status, destination and Basic challenge. The default welcome page contains no product name. The reload probe exposes only a random configuration identifier over a private Unix socket.
+
+Application HTML, application error bodies, cookies and custom assets can independently reveal versions. Configure each upstream to suppress that information. The filter leaves application content intact. Audit custom directives and operator-supplied pages separately.
 
 ## TCP and UDP
 

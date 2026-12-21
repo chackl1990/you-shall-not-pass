@@ -219,7 +219,7 @@ class Migration
   end
 
   def import_lists(rows)
-    @lists, @basic_users, @seen = {}, {}, {}
+    @lists, @seen = {}, {}
     accounts = rows['access_list_auth'].group_by { |row| row['access_list_id'] }
     clients = rows['access_list_client'].group_by { |row| row['access_list_id'] }
     rows['access_list'].each do |row|
@@ -227,9 +227,9 @@ class Migration
       auth = accounts.fetch(id, [])
       rules = clients.fetch(id, [])
       list = {'login' => auth.empty? ? 'none' : 'basic', 'forward_auth' => auth.empty? || yes?(row['pass_auth']),
-              'basic_credentials' => [], 'user_ids' => [], 'default_rule' => rules.empty? ? 'allow' : 'deny',
+              'user_list_ids' => [], 'default_rule' => rules.empty? ? 'allow' : 'deny',
               'logic' => (!auth.empty? && !rules.empty? && yes?(row['satisfy_any'])) ? 'or' : 'and'}
-      credentials(list, auth, id)
+      credentials(list, auth, id, name) unless auth.empty?
       unless rules.empty?
         converted_rules(rules).each do |mode, entries|
           next if entries.empty?
@@ -242,38 +242,40 @@ class Migration
     end
   end
 
-  def credentials(list, accounts, list_id)
+  # Application credentials never become management users. A shared NPM list
+  # stays shared between hosts, but each distinct list owns its own accounts.
+  def credentials(list, accounts, list_id, label)
+    seen_here = {}
+    members = []
     accounts.each do |row|
       name, password = row.values_at('username', 'password')
-      if name.to_s.empty? || name.match?(/[:\x00-\x1f]/) || !password.is_a?(String) || !password.bytesize.between?(1, 512)
+      if !name.is_a?(String) || !name.match?(/\A[^:\s\x00-\x1f]{1,128}\z/) ||
+         !password.is_a?(String) || !password.bytesize.between?(1, 512)
         @warnings << "Invalid Basic account in list ##{list_id}. List blocked until reviewed."
         list['invalid'] = true
         next
       end
-      unless @basic_users.key?(name)
-        if @names.include?(name.downcase)
-          @warnings << "Username conflict with an existing user for #{name}. List ##{list_id} blocked pending review."
-          list['invalid'] = true
-          next
-        end
-        @names << name.downcase
-        @basic_users[name] = save('users', 'username' => name, 'name' => name, 'email' => '',
-          'admin' => false, 'enabled' => true, 'force_change' => false, 'totp_required' => false,
-          'password_hash' => (@write ? Identity.password_hash(SecureRandom.hex(32)) : ''))
+      if seen_here.key?(name.downcase)
+        @warnings << "Duplicate Basic user in list ##{list_id}. List blocked pending review."
+        list['invalid'] = true
+        next
       end
+      seen_here[name.downcase] = true
       if @seen.key?(name) && @seen[name] != password
         @warnings << "Basic credential conflict for #{name}. Different passwords retained per access list."
       end
       @warnings << "Basic password for #{name} is below the 12-character minimum. Rotate after migration." if password.length < 12
       @seen[name] = password
-      user_id = @basic_users.fetch(name)
-      if list['user_ids'].include?(user_id)
-        @warnings << "Duplicate Basic user in list ##{list_id}. List blocked pending review."
-        list['invalid'] = true
-        next
-      end
-      list['user_ids'] << user_id
-      list['basic_credentials'] << {'username' => name, 'user_id' => user_id, 'password_hash' => (@write ? Argon2::Password.create(password, t_cost: 3, m_cost: 15, p_cost: 1) : '')}
+      members << [name, password]
+    end
+    id = save('user_lists', 'name' => label, 'type' => 'local', 'enabled' => !list['invalid'],
+                             'npm_access_list_id' => list_id)
+    list['user_list_ids'] = [id]
+    members.each do |name, password|
+      hash = @write ? Argon2::Password.create(password, t_cost: 3, m_cost: 15, p_cost: 1) : ''
+      save('members', 'list_id' => id, 'username' => name, 'name' => name, 'email' => '',
+                      'enabled' => true, 'force_change' => false, 'totp_required' => false,
+                      'password_hash' => hash)
     end
   end
 
@@ -314,7 +316,7 @@ class Migration
   def import_host(table, row)
     stream = table == 'stream'
     origin = "#{table} ##{row['id']}"
-    data = {'enabled' => false, 'login' => 'none', 'manager_ids' => [], 'user_ids' => [],
+    data = {'enabled' => false, 'login' => 'none', 'manager_ids' => [], 'user_list_ids' => [], 'otp_bypass_ids' => [],
             'allow_ids' => [], 'deny_ids' => [], 'default_rule' => 'allow', 'conflict' => 'deny',
             'logic' => 'and', 'npm_origin' => origin, 'npm_enabled' => yes?(row['enabled']),
             'npm_owner_user_id' => row['owner_user_id']}

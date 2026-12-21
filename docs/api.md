@@ -7,7 +7,7 @@ The API listens on the management interface. Use the certificate's hostname and 
 Send `POST /api/v1/tokens` with `Content-Type: application/json` and an object containing `identity` (Gate username) and `secret` (password). The optional `scope` must be `user`. A successful response contains an opaque `token` and an ISO 8601 `expires` timestamp. Send the token as `Authorization: Bearer <token>` for subsequent requests.
 
 * When `requires_2fa` is true, send the `challenge_token` and a six-digit string `code` to `POST /api/v1/tokens/2fa` within 120 seconds from the same IP. A challenge is consumed once. Finish TOTP enrollment and required password changes in the management GUI beforehand.
-* Management IP policy, locks, attempt logging and user assignments apply to API clients. Access users without management rights cannot sign in.
+* Management IP policy, locks, attempt logging and user assignments apply to API clients. Only management users can sign in. Local user list members and LDAP identities cannot authenticate to the management API.
 * Access tokens last one hour. Revoke the current token with `DELETE /api/v1/tokens`. Renew by signing in again. Account revocation and credential changes invalidate tokens.
 * API responses omit raw Nginx directives, TOTP keys, passwords and hashes. Rejected requests return JSON errors with a status of 401, 403, 404, 405 or 422.
 
@@ -17,9 +17,9 @@ Send `POST /api/v1/tokens` with `Content-Type: application/json` and an object c
 | --- | --- | --- |
 | GET | `/api/v1/users/me` | Read current user |
 | GET | `/api/v1/reports/hosts` | Count accessible proxy, redirect, dead host and stream resources |
-| GET | `/api/v1/{users,certificates,audit}` | Administrator summaries and latest 100 audit records. Append an ID to read a single record |
-| GET, POST | `/api/v1/{groups,lists}` | List or create groups and access lists as administrator |
-| GET, PUT, DELETE | `/api/v1/{groups,lists}/{id}` | Read, update or delete a group or access list. Feed URLs are write-only |
+| GET | `/api/v1/{users,user_lists,certificates,audit}` | Administrator summaries and latest 100 audit records. Append an ID to read a single record |
+| GET, POST | `/api/v1/lists` | List or create network access lists as administrator |
+| GET, PUT, DELETE | `/api/v1/lists/{id}` | Read, update or delete an access list. Feed URLs are write-only |
 | GET, POST | `/api/v1/{hosts,streams}` | List visible resources or create a resource |
 | GET, PUT, DELETE | `/api/v1/{hosts,streams}/{id}` | Read, update supplied fields or delete a resource |
 | POST | `/api/v1/{hosts,streams}/{id}/{enable,disable}` | Change activation state |
@@ -41,7 +41,7 @@ All writes that send a body use a JSON object up to 1 MiB. Use numeric IDs, JSON
 }
 ```
 
-Assign the intended `allow_ids`, `user_ids`, `group_ids` and `certificate_id` before activation. Configure HTTPS for authenticated services. A partial PUT preserves unspecified values. Do not send the record ID as a body field. Configure advanced Nginx fragments, secrets and enrollment via the management UI.
+Assign the intended `allow_ids`, `user_list_ids` and `certificate_id` before activation. Use `otp_bypass_ids` for network lists exempt from the second factor and `bypass_ids` for full login exemptions. User list summaries expose only ID, name, type and enabled status. Configure HTTPS for authenticated services. A partial PUT preserves unspecified values. Do not send the record ID as a body field. Configure advanced Nginx fragments, secrets and enrollment via the management UI.
 
 ## NPM-style compatibility routes
 

@@ -64,7 +64,7 @@ module ApiRoutes
   NUMBERS = %w[port incoming_port timeout redirect_code certificate_id].freeze
   FLAGS = %w[enabled tcp udp stream_tls websockets cache block_exploits forward_auth force_ssl http2 hsts
              hsts_subdomains preserve_path cloudflare_only].freeze
-  IDS = %w[allow_ids deny_ids bypass_ids user_ids group_ids totp_user_ids manager_ids].freeze
+  IDS = %w[allow_ids deny_ids bypass_ids otp_bypass_ids user_list_ids manager_ids].freeze
   PUBLIC_FIELDS = (TEXT + NUMBERS + FLAGS + IDS + %w[domains locations]).freeze
 
   def api_routes
@@ -89,11 +89,11 @@ module ApiRoutes
       when '/api/users/me', '/api/v1/users/me'
         return json(@actor.slice('id', 'name', 'username', 'email', 'admin'))
       end
-      if (ref = %r{\A/api/(nginx/certificates|users|audit-log|v1/certificates|v1/users|v1/audit)(?:/([1-9]\d{0,16}))?\z}.match(path))
+      if (ref = %r{\A/api/(nginx/certificates|users|audit-log|v1/certificates|v1/users|v1/user_lists|v1/audit)(?:/([1-9]\d{0,16}))?\z}.match(path))
         return api_index(ref[1], ref[2]&.to_i)
       end
     end
-    if (ref = %r{\A/api/v1/(lists|groups)(?:/([1-9]\d{0,16}))?\z}.match(path))
+    if (ref = %r{\A/api/v1/(lists)(?:/([1-9]\d{0,16}))?\z}.match(path))
       return api_collection(ref[1], ref[2]&.to_i)
     end
     match = %r{\A/api/(nginx|v1)/([a-z-]+)(?:/([1-9]\d{0,16})(?:/(enable|disable))?)?\z}.match(path)
@@ -175,6 +175,7 @@ module ApiRoutes
       when 'v1/certificates' then r.slice('id','name','domains','type','status','expires_at')
       when 'users'
         r.slice('id','name','email').merge('is_disabled'=>!r['enabled'], 'roles'=>r['admin'] ? ['admin'] : [])
+      when 'v1/user_lists' then r.slice('id','name','enabled','type')
       when 'v1/users' then r.slice('id','name','enabled','username','admin')
       when 'audit-log'
         r.slice('id','action').merge('object_type'=>r['scope'].to_s.split(':').first,
@@ -190,7 +191,7 @@ module ApiRoutes
     return api_error(403) unless @actor['admin']
     current = Store.get(kind,id) if id
     return api_error(404) if id && !current
-    keys = kind == 'groups' ? %w[name user_ids] : %w[name type enabled entries list_ids format interval column]
+    keys = %w[name type enabled entries list_ids format interval column]
     view = ->(row) { row.slice('id', *keys) }
     return json(id ? view.call(current) : Store.all(kind).map(&view)) if @req.get?
     if @req.delete? && id
@@ -199,10 +200,10 @@ module ApiRoutes
     end
     return api_error(405) unless id ? @req.put? : @req.post?
     input = api_payload
-    raise ArgumentError unless (input.keys - (keys + (kind == 'lists' ? ['url'] : []))).empty?
+    raise ArgumentError unless (input.keys - (keys + ['url'])).empty?
     input.each do |key, val|
       ok = case key
-           when 'list_ids', 'user_ids' then val.is_a?(Array) && val.all? { |i| i.is_a?(Integer) && i.positive? }
+           when 'list_ids' then val.is_a?(Array) && val.all? { |i| i.is_a?(Integer) && i.positive? }
            when 'entries' then val.is_a?(Array) && val.all? { |item| item.is_a?(String) }
            when 'interval', 'column' then val.is_a?(Integer) && val >= 0
            when 'enabled' then val == true || val == false

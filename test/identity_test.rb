@@ -2,6 +2,7 @@
 
 require_relative 'helper'
 require_relative '../lib/auth_routes'
+require_relative '../lib/directory'
 
 class IdentityTest < GateTest
   PASSWORD = 'correct-horse-123!'
@@ -9,9 +10,10 @@ class IdentityTest < GateTest
 
   def setup
     super
-    @user = Store.save('users', 'username'=>'operator', 'enabled'=>true, 'password_hash'=>HASH)
+    @list = Store.save('user_lists', 'name'=>'Operators', 'type'=>'local', 'enabled'=>true)
+    @user = Store.save('members', 'username'=>'operator', 'enabled'=>true, 'password_hash'=>HASH, 'list_id'=>@list['id'])
     @owner = Store.save('users', 'username'=>'owner', 'enabled'=>true, 'admin'=>true, 'password_hash'=>HASH)
-    @host = Store.save('hosts', 'enabled'=>true, 'user_ids'=>[@user['id']], 'login'=>'gui')
+    @host = Store.save('hosts', 'enabled'=>true, 'user_list_ids'=>[@list['id']], 'login'=>'gui')
     @scope = "hosts:#{@host['id']}"
   end
 
@@ -20,19 +22,63 @@ class IdentityTest < GateTest
     refute Identity.permitted?(@scope, @host, @owner)
     refute Identity.manager?(@user)
     assert Identity.permitted?(@scope, @host, @user)
-    Store.save('hosts', @host.merge('manager_ids'=>[@user['id']]))
-    assert Identity.manager?(@user)
-    refute Identity.manager?(@user.merge('enabled'=>false))
+    manager = Store.save('users', 'username'=>'operator', 'enabled'=>true, 'password_hash'=>HASH)
+    Store.save('hosts', @host.merge('manager_ids'=>[manager['id']]))
+    assert Identity.manager?(manager)
+    refute Identity.manager?(manager.merge('enabled'=>false))
+    refute Identity.manager?(@user.merge('admin'=>true))
+    assert_equal manager, Identity.password_user('admin', {}, 'operator', PASSWORD)
+    assert_equal @user, Identity.password_user(@scope, @host, 'operator', PASSWORD)
+    refute Identity.password_user(@scope, @host, 'owner', PASSWORD)
   end
 
-  def test_basic_import_override_remains_local
-    host = @host.merge('login'=>'basic', 'basic_credentials'=>[
-      {'username'=>'operator', 'password_hash'=>Identity.password_hash('migrated secret A')}
-    ])
-    assert_equal @user, Identity.password_user(@scope, host, 'operator', 'migrated secret A')
+  def test_basic_passwords_are_local_to_each_assigned_list
+    second = Store.save('user_lists', @list.merge('id'=>nil,'name'=>'Other'))
+    other = Store.save('members', @user.merge('id'=>nil,'list_id'=>second['id'],
+                       'password_hash'=>Identity.password_hash('migrated secret A')))
+    host = @host.merge('login'=>'basic', 'user_list_ids'=>[second['id']])
+    assert_equal other, Identity.password_user(@scope, host, 'operator', 'migrated secret A')
     refute Identity.password_user(@scope, host, 'operator', PASSWORD)
     refute Identity.password_user(@scope, @host, 'operator', 'migrated secret A')
-    assert_equal @user, Identity.password_user(@scope, @host, 'operator', PASSWORD)
+    host['user_list_ids'] << @list['id']
+    assert_equal @user, Identity.password_user(@scope, host, 'operator', PASSWORD)
+    assert_equal other, Identity.password_user(@scope, host, 'operator', 'migrated secret A')
+    Store.save('user_lists', second.merge('enabled'=>false))
+    refute Identity.password_user(@scope, host, 'operator', 'migrated secret A')
+  end
+
+  def test_directory_checks_only_explicit_members_without_local_fallback
+    list = Store.save('user_lists', @list.merge('type'=>'ldap'))
+    calls = []
+    verifier = ->(*args) { calls << args; false }
+    Directory.stub(:valid?, verifier) do
+      refute Identity.password_user(@scope, @host, 'someone', PASSWORD)
+      assert_empty calls
+      refute Identity.password_user(@scope, @host, 'operator', PASSWORD)
+      assert_equal [[list, 'operator', PASSWORD]], calls
+    end
+    Directory.stub(:valid?, true) do
+      assert_equal @user, Identity.password_user(@scope, @host, 'operator', 'directory credential')
+    end
+  end
+
+  def test_duplicate_passwords_do_not_downgrade_totp
+    second = Store.save('user_lists', @list.merge('id'=>nil,'name'=>'Other'))
+    other = Store.save('members', @user.merge('id'=>nil,'list_id'=>second['id'],'totp_required'=>true))
+    @host['user_list_ids'] << second['id']
+    assert_equal other, Identity.password_user(@scope, @host, 'operator', PASSWORD)
+  end
+
+  def test_exempt_sessions_cannot_satisfy_higher_requirements
+    host = @host.merge('login'=>'gui_totp','skip_otp'=>true)
+    refute Identity.totp_required?(@scope, host, @user)
+    assert Identity.totp_required?('admin', host, @owner.merge('totp_required'=>true))
+    token = Identity.issue(@scope, host, @user)
+    assert Identity.session(@scope, host, token)
+    refute Identity.session(@scope, host.merge('skip_otp'=>false), token)
+    host['login'] = 'totp'
+    token = Identity.issue(@scope, host, nil)
+    refute Identity.session(@scope, host.merge('skip_otp'=>false), token)
   end
 
   def test_totp_required_when_configured
@@ -40,7 +86,7 @@ class IdentityTest < GateTest
     assert Identity.totp_required?('admin', {}, @owner.merge('totp_required'=>true))
     assert Identity.totp_required?('admin', {}, @owner.merge('totp_secret'=>'set'))
     assert Identity.totp_required?(@scope, @host.merge('login'=>'gui_totp'), @user)
-    assert Identity.totp_required?(@scope, @host.merge('totp_user_ids'=>[@user['id']]), @user)
+    assert Identity.totp_required?(@scope, @host, @user.merge('totp_required'=>true))
   end
 
   def test_recovery_requires_enrollment_and_codes_are_single_use
@@ -66,12 +112,14 @@ class IdentityTest < GateTest
   end
 
   def test_membership_revocation_ends_remembered_session
-    group = Store.save('groups', 'user_ids'=>[@user['id']])
-    @host.merge!('group_ids'=>[group['id']], 'user_ids'=>[])
     token = Identity.issue(@scope, @host, @user, remember: true)
     assert_equal @user, Identity.session(@scope, @host, token)[:user]
     refute Identity.session('admin', Store.settings, token)
-    Store.delete('groups', group['id'])
+    refute Identity.session(@scope, @host.merge('user_list_ids'=>[]), token)
+    Store.save('user_lists', @list.merge('enabled'=>false))
+    refute Identity.session(@scope, @host, token)
+    Store.save('user_lists', @list)
+    Store.delete('members', @user['id'])
     refute Identity.session(@scope, @host, token)
   end
 
@@ -124,7 +172,7 @@ class IdentityTest < GateTest
     refute app.new(env, host, @scope).authorized?
     env['HTTP_AUTHORIZATION'] = "Basic #{Base64.strict_encode64("operator:#{PASSWORD}")}"
     assert app.new(env, host, @scope).authorized?
-    Store.save('users', @user.merge('force_change'=>true))
+    Store.save('members', @user.merge('force_change'=>true))
     login = app.new(env, host, @scope)
     refute login.authorized?
     assert login.force_change

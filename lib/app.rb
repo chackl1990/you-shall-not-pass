@@ -15,6 +15,7 @@ class App
   include ApiRoutes
 
   ROOT = File.expand_path('..',__dir__)
+  PUBLIC_ASSETS = %w[form.css form.js auth.js].freeze
   ASSETS = %w[tabler.min.css tabler.min.js gate.css gate.js auth.js certificates.js access.js].freeze
   HEADERS = {
     'cache-control'=>'no-store', 'referrer-policy'=>'same-origin',
@@ -47,19 +48,25 @@ class App
           end
     @decision = Access.check(@scope == 'admin' ? nil : @resource,@ip,scope:@scope,peer:peer)
     return denied if @decision == :deny
+    if @scope != 'admin'
+      @resource['skip_otp'] = Access.skip_otp?(@resource,@ip)
+    end
     return [204,{},[]] if @scope == 'admin' && env['HTTP_X_GATE_CHECK'] == '1' && @path == '/_gate/check'
     return check if env['HTTP_X_GATE_CHECK'] == '1' && @path == '/_gate/check' && @scope.start_with?('hosts:')
     return denied unless @req.ssl?
     file = @path.delete_prefix('/_gate/')
-    if @path.start_with?('/_gate/') && ASSETS.include?(file)
+    if @path.start_with?('/_gate/') && (PUBLIC_ASSETS.include?(file) || (@scope == 'admin' && ASSETS.include?(file) && manager?(current_user)))
       return [200,{'content-type'=>file.end_with?('.css') ? 'text/css' : 'text/javascript',
                    'x-content-type-options'=>'nosniff'},[File.binread(File.join(ROOT,'public',file))]]
     end
 
-    return api_routes if @scope == 'admin' && @path.start_with?('/api/')
+    if @scope == 'admin' && @path.start_with?('/api/')
+      return limited_auth(json({error:'Retry later'},429)) { api_routes } if @req.post? && @path.match?(%r{/tokens(?:/2fa)?/?\z})
+      return api_routes
+    end
     return json({error:'Unsupported method'},405) unless @req.get? || @req.post?
     @params = @req.params
-    csrf_key = '__Host-nrg_csrf'
+    csrf_key = '__Host-csrf'
     @csrf = @req.cookies[csrf_key]
     create = !@csrf.to_s.match?(/\A[0-9a-f]{64}\z/)
     if @req.post?
@@ -75,10 +82,16 @@ class App
     denied
   rescue ArgumentError, JSON::ParserError, Rack::BadRequest => e
     message = e.is_a?(JSON::ParserError) ? 'Invalid JSON document' : e.message
-    error_page(message)
+    @user && @user['admin'] ? error_page(message) : json({error:'Invalid request'},422)
+  rescue Sequel::DatabaseError => e
+    cause = e.wrapped_exception
+    return denied if cause.is_a?(Management::Forbidden)
+    return error_page(cause.message) if @user && @user['admin'] && cause.is_a?(ArgumentError)
+    warn "Request failed: #{cause.class}"
+    json({error:'Request failed'},500)
   rescue StandardError => e
     warn "Request failed: #{e.class} at #{e.backtrace.first(3).join(' ')}"
-    json({error:'Request failed. See the server log.'},500)
+    json({error:'Request failed'},500)
   end
 
   def dispatch
@@ -95,11 +108,11 @@ class App
   def check
     if @decision == :login && !authorized?
       return [403,{'x-gate-redirect'=>'change'},[]] if @force_change
-      return [401,{'www-authenticate'=>'Basic realm="NginxRubyGate", charset="UTF-8"'},[]] if basic_host?
+      return [401,{'www-authenticate'=>'Basic realm="Restricted", charset="UTF-8"'},[]] if basic_host?
       return [401,{},[]]
     end
     cookies = @req.get_header('HTTP_COOKIE').to_s.split(/[;,]/).map(&:strip)
-    cookies.reject! { |part| part.match?(/\A(?:__Host-)?nrg_/i) }
+    cookies.reject! { |part| part.match?(/\A(?:__Host-(?:csrf=|s_[a-f0-9]{12}=|nrg_)|nrg_)/i) }
     [200,{'x-gate-cookie'=>cookies.join('; ')},[]]
   end
 

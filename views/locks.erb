@@ -1,0 +1,81 @@
+<% focus = @scope_filter.to_s
+   scopes = Access.scope_labels(@user)
+   raise Management::Forbidden unless focus.empty? || scopes.key?(focus)
+   visible = Store.all('locks').reverse.select do |item|
+     target = item['scope']
+     (target == 'global' || scopes.key?(target)) && (focus.empty? || ['global',focus].include?(target))
+   end
+   types = { 'soft'=>'Soft lock', 'hard'=>'Hard lock', 'white'=>'Whitelist' } %>
+<section class="card mt-3">
+  <div class="card-header">
+    <h2 class="card-title">Sign-in protection<%= " · #{h scopes[focus]}" unless focus.empty? %></h2>
+    <div class="ms-auto text-secondary">Your IP · <code><%= h @ip %></code></div>
+  </div>
+  <div class="card-body">
+    <p>Soft locks stop new sign-ins. Hard locks deny access. Whitelisting only exempts addresses from these locks. The global blocklist always applies.</p>
+    <% if @user['admin'] %>
+      <form method="post" class="row g-2 align-items-end" action="/locks" data-confirm-lock>
+        <%= csrf_field %>
+        <label class="col-md-4">
+          <span class="form-label">IP, network, range or DNS name</span>
+          <input required class="form-control" name="rule" placeholder="192.0.2.1" spellcheck="false">
+        </label>
+        <label class="col-md-2">
+          <span class="form-label">Action</span>
+          <select class="form-select" name="type">
+            <% types.each do |value,label| %><option value="<%= value %>"><%= label %></option><% end %>
+          </select>
+        </label>
+        <label class="col-md-2">
+          <span class="form-label">Scope</span>
+          <select class="form-select" name="scope">
+            <% scopes.each do |scope, label|
+               next unless focus.empty? || focus == scope %>
+              <option value="<%= h scope %>"><%= h label %></option>
+            <% end %>
+          </select>
+        </label>
+        <label class="col-md-2">
+          <span class="form-label">Expires</span>
+          <select class="form-select" data-duration>
+            <option value="0">Never</option><option value="3600">1 hour</option>
+            <option value="86400">1 day</option><option value="604800">7 days</option>
+          </select>
+        </label>
+        <input type="hidden" name="expires_at" value="0">
+        <div class="col-md-2"><button class="btn btn-primary w-100" type="submit">Add rule</button></div>
+      </form>
+    <% end %>
+  </div>
+  <div class="table-responsive">
+    <table class="table table-vcenter card-table">
+      <thead><tr><th>Rule</th><th>Action</th><th>Scope</th><th>Expires</th><th></th></tr></thead>
+      <tbody>
+        <% visible.each do |item|
+             expiry = item['expires_at'].to_i %>
+          <tr>
+            <td><code><%= h item['rule'] %></code></td>
+            <td><%= h types[item['type']] %> <%= ' · Auto' if item['automatic'] %></td>
+            <td><%= h(scopes[item['scope']] || 'Global') %></td>
+            <td>
+              <% if expiry.positive? %>
+                <time data-time="<%= expiry %>"><%= Time.at(expiry).utc %></time>
+                <%= ' · Expired' if expiry <= Time.now.to_i %>
+              <% else %>Never<% end %>
+            </td>
+            <td class="text-end">
+              <% if @user['admin'] || (item['type']=='soft' && Management.permitted?(@user,'locks',item)) %>
+                <form method="post" action="/locks/<%= item['id'] %>/delete" data-remove-lock="<%= h item['rule'] %>">
+                  <%= csrf_field %>
+                  <button class="btn btn-outline-danger btn-sm" type="submit"><%= item['type']=='white' ? 'Remove' : 'Unlock' %></button>
+                </form>
+              <% end %>
+            </td>
+          </tr>
+        <% end %>
+        <% if visible.empty? %><tr><td class="text-secondary p-4" colspan="5">No locks or exceptions in this scope.</td></tr><% end %>
+      </tbody>
+    </table>
+  </div>
+</section>
+<script defer src="/_gate/access.js"></script>

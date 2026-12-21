@@ -33,6 +33,11 @@ module Identity
       String :boot
       Integer :expires, index: true
     end
+    Store.db.create_table?(:recovery_codes) do
+      String :verifier, primary_key: true
+      Integer :uid, null: false, index: true
+      String :enrollment, null: false
+    end
     Store.db.create_table?(:used_codes) do
       String :key, primary_key: true
       Integer :at, null: false
@@ -91,7 +96,9 @@ module Identity
     user = Store.all('users').find { |u| u['username'] == username }
     return unless permitted?(scope, resource, user)
     specific = if scope != 'admin' && resource['login'] == 'basic'
-                 Array(resource['basic_credentials']).find { |c| c['username'] == username }
+                 Array(resource['basic_credentials']).find do |entry|
+                   entry['username'] == username && (!entry.key?('user_id') || entry['user_id'] == user['id'])
+                 end
                end
     user if matches?((specific || user)['password_hash'], password)
   end
@@ -116,6 +123,28 @@ module Identity
       ds.insert_conflict(target: :key, update: { at: stamp }).insert(key: key, at: stamp)
       true
     end
+  end
+
+  # Recovery is only available after a successful enrollment. Random 128-bit
+  # codes are shown once and scoped to this exact encrypted TOTP enrollment.
+  def generate_recovery(user)
+    raise ArgumentError, 'Enroll first' if user['totp_secret'].to_s.empty?
+    scope = { uid: user.fetch('id'), enrollment: digest(user.fetch('totp_secret')) }
+    codes = Array.new(8) { SecureRandom.hex(16).scan(/.{8}/).join('-') }
+    Store.db.transaction(mode: :immediate) do
+      table = Store.db[:recovery_codes]
+      table.where(uid: scope[:uid]).delete
+      codes.each { |code| table.insert(scope.merge(verifier: digest(code.delete('-')))) }
+    end
+    codes
+  end
+
+  def accept_recovery(user, code)
+    return false if user['totp_secret'].to_s.empty?
+    value = code.to_s.delete('-').downcase
+    return false unless value.match?(/\A[a-f0-9]{32}\z/)
+    Store.db[:recovery_codes].where(uid: user.fetch('id'), enrollment: digest(user.fetch('totp_secret')),
+                                    verifier: digest(value)).delete == 1
   end
 
   def identities = Store.db[:identities]
@@ -184,8 +213,10 @@ module Identity
     end
     raise ArgumentError unless row && row[:expires] > Time.now.to_i
     decode = ->(name) { Base64.strict_decode64(payload.fetch(name)) }
-    peer = OpenSSL::PKey.read(decode.call('key'))
-    raise ArgumentError unless peer.oid == 'X25519'
+    spki = decode.call('key')
+    raise ArgumentError unless spki.bytesize == 44
+    peer = OpenSSL::PKey.read(spki)
+    raise ArgumentError unless peer.respond_to?(:oid) && peer.oid == 'X25519'
     sk = OpenSSL::PKey.read(Base64.strict_decode64(Store.decrypt(row[:private_key])))
     aes = OpenSSL::Cipher.new('aes-256-gcm').decrypt
     aes.key = OpenSSL::KDF.hkdf(sk.derive(peer), salt: row[:id], info: 'nrg/form/v1', length: 32, hash: 'SHA256')

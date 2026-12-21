@@ -10,7 +10,13 @@
         <h1 class="h2 mb-3"><%= h(@auth_title) %></h1>
         <% if @auth_error %><div class="alert alert-danger" role="alert"><%= h(@auth_error) %></div><% end %>
 
-        <% if @stage == :basic %>
+        <% if @stage == :recovery %>
+          <p>Save these one-time codes in your password manager. You can use one instead of an authenticator code after entering your password. This list will only appear once.</p>
+          <ul class="list-unstyled font-monospace mb-4" id="recovery-codes">
+            <% @recovery.each do |code| %><li class="text-break"><%= h(code) %></li><% end %>
+          </ul>
+          <a class="btn btn-primary w-100" href="<%= h @continue_path %>">Continue</a>
+        <% elsif @stage == :basic %>
           <p>Use your browser’s sign-in prompt. If an administrator requires a password change, open the secure form and then sign in again.</p>
           <a class="btn btn-primary w-100" href="/_gate/change" target="_blank" rel="noopener">Change password in a new tab ↗</a>
           <a class="btn w-100 mt-2" href="/">Return to application</a>
@@ -56,9 +62,11 @@
               <input class="form-control mb-3" name="username" id="username" required autocomplete="username" autocapitalize="none">
             <% end %>
             <% if @stage == :verify || code_only %>
-              <label class="form-label" for="code">Authenticator code</label>
+              <% allow_backup = @stage == :verify && !@qr %>
+              <label class="form-label" for="code"><%= allow_backup ? 'Authenticator or recovery code' : 'Authenticator code' %></label>
               <input class="form-control form-control-lg text-center mb-3" id="code" name="code" type="text"
-                     autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="000000" required data-secret disabled>
+                     autocomplete="one-time-code" spellcheck="false" maxlength="<%= allow_backup ? 35 : 6 %>"
+                     <%= 'inputmode="numeric" pattern="[0-9]{6}"' unless allow_backup %> placeholder="000000" required data-secret disabled>
             <% else %>
               <label class="form-label" for="password"><%= @stage == :change ? 'Current password' : 'Password' %></label>
               <input class="form-control mb-3" id="password" name="password" type="password" required data-secret disabled

@@ -1,0 +1,54 @@
+# Network access and sign-in protection
+
+## Lists
+
+NginxRubyGate creates no access lists on first startup. Administrators define lists and assign them to hosts, streams or the global blocklist. Managers can release a soft lock for an assigned resource. Only administrators can create or change lists, add locks, lift hard locks or exempt an address.
+
+Use these entry formats.
+
+| Type | Accepted values |
+| --- | --- |
+| IP | Single IPv4 or IPv6 addresses. IPv4-mapped clients use the equivalent IPv4 address. |
+| Network | A CIDR prefix, a single IP or an inclusive range such as `10.2.0.4-10.2.0.17`. |
+| DNS | Fully qualified names such as `office.example.org`. Use names controlled by a trusted operator. |
+| Country | Two-letter country codes such as AT, CH and DE. |
+| Feed | Public HTTPS URL or a source from the optional catalog. |
+| Combined | Union of the enabled child lists, including other combined lists. Cycles are rejected. |
+
+A disabled list matches nothing. Changes apply to all assignments. Review the global blocklist and incoming associations before disabling or editing a list.
+
+## Evaluation order
+
+1. A global blocklist match denies access, even to administrators and whitelisted addresses. Test a new list before assigning it here. Keep a local recovery path outside the web interface.
+2. Cloudflare-only hosts require a verified connection address in Cloudflare's published proxy networks. This check alone does not establish which Cloudflare account forwarded a request. Consider additional origin authentication.
+3. A matching whitelist exempts a client from hard and soft locks. A hard lock denies a request, including requests carrying an existing session. Soft locks apply to new sign-ins.
+4. Calculate the host's network decision using the table below.
+5. Apply authentication. In AND mode the network check must pass first. A matching login bypass list skips the login only after a successful network check. In OR mode a successful network decision suffices and other clients must authenticate. With no login configured, only the network decision applies.
+
+| Allow match | Deny match | Result |
+| --- | --- | --- |
+| No | No | Default rule, initially Allow |
+| Yes | No | Allow |
+| No | Yes | Deny |
+| Yes | Yes | Conflict rule, initially Deny wins |
+
+**OR with Default Allow may admit everyone without login.** For a private LAN bypass, choose Default Deny, add the LAN under Allow and use OR, or keep AND and explicitly assign a bypass list. Never depend on OR to enforce both requirements.
+
+Only trusted peers may supply the client IP. The forwarded chain is traversed from right to left until the first untrusted hop. Configure the edge proxy to overwrite public forwarding headers. A directly connected untrusted sender cannot change its address by supplying these headers.
+
+## Locks and logs
+
+Five consecutive failures for one client IP on the same host, stream or management scope produce a permanent soft lock. Successful authentication before the fifth failure clears that counter. Removing an automatic lock starts a fresh count. A whitelist preserves overlapping locks, so removing that exemption can reactivate an earlier block.
+
+Use **Security** to manage rules or view them inside an assigned host or stream. **Logs** shows recent sign-ins, HTTP access and configuration changes. The sign-in view shows up to 500 matches in pages of ten and supports IP and outcome filters. Log timestamps use the browser timezone. The HTTP view reads the latest 2 MiB of the Nginx file and shows the socket peer, which may be a proxy. It uses a server-generated scope to restrict manager visibility. Login log retention defaults to 30 days. Arrange separate rotation of the Nginx access file and protect the data volume.
+
+## Dynamic data
+
+A background worker refreshes sources. Requests use local snapshots.
+
+- DNS records use the shortest returned TTL with a minimum of 60 seconds. Successful A and AAAA results are retained for the configured grace period after expiry, 300 seconds by default. Failed lookups retry after 60 seconds. An expired DNS entry matches nothing, which can also remove a deny match. Use Default Deny for private services. Set a short grace period for frequently reassigned addresses.
+- The optional catalog in [feeds.json](../catalog/feeds.json) contains URLs only. Review upstream usage and redistribution terms before you enable a source. The [Spamhaus DROP](https://www.spamhaus.org/blocklists/do-not-route-or-peer/) entries use newline-delimited JSON. The [Cloudflare](https://www.cloudflare.com/ips/) entries use plain text.
+- Feed formats are plain text with `#` or `;` comments, headerless CSV using a zero-based column, JSON arrays of strings or objects, and newline-delimited JSON with an address key. JSON object roots may instead specify a key containing an array of addresses. Plain and gzip files are accepted. Input and expanded size are capped at 8 MiB each and 250,000 entries. The default update interval is six hours.
+- Source URLs must use HTTPS on port 443. Redirects, embedded credentials and private destinations are rejected. Keep secrets out of URLs. Enforce egress isolation separately for sensitive networks.
+- A failed feed update retains the most recent valid snapshot for the same URL and parser. A required feed with no valid snapshot denies access. Check its status before assigning it to the global blocklist. The separate Cloudflare-only check refreshes both official lists every six hours and allows one additional day of grace after expiry.
+- Install a compatible MaxMind-format country or city database at `/data/country.mmdb`. An optional direct HTTPS download URL for a raw or gzip-compressed MMDB enables daily checks. On a successful update the validated file replaces the old file atomically. An unreadable database denies access when a country list is evaluated. An address with no country record matches no country.

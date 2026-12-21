@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'helper'
-require_relative '../lib/identity'
+require_relative '../lib/auth_routes'
 
 class IdentityTest < GateTest
   PASSWORD = 'correct-horse-123!'
@@ -41,6 +41,20 @@ class IdentityTest < GateTest
     assert Identity.totp_required?('admin', {}, @owner.merge('totp_secret'=>'set'))
     assert Identity.totp_required?(@scope, @host.merge('login'=>'gui_totp'), @user)
     assert Identity.totp_required?(@scope, @host.merge('totp_user_ids'=>[@user['id']]), @user)
+  end
+
+  def test_recovery_requires_enrollment_and_codes_are_single_use
+    assert_raises(ArgumentError) { Identity.generate_recovery(@user) }
+    user = @user.merge('totp_secret'=>Store.encrypt(ROTP::Base32.random))
+    codes = Identity.generate_recovery(user)
+    assert_equal 8, codes.uniq.length
+    refute Identity.accept_recovery(@owner, codes.first)
+    refute Identity.accept_recovery(user.merge('id'=>@owner['id']), codes.first)
+    refute Identity.accept_recovery(user.merge('totp_secret'=>'changed'), codes.first)
+    assert Identity.accept_recovery(user, codes.first)
+    refute Identity.accept_recovery(user, codes.first)
+    Identity.generate_recovery(user)
+    refute Identity.accept_recovery(user, codes.last)
   end
 
   def test_totp_step_is_single_use
@@ -93,6 +107,31 @@ class IdentityTest < GateTest
     old = sealed(binding)
     Store.db[:form_keys].update(expires: Time.now.to_i - 1)
     assert_raises(ArgumentError) { Identity.unseal(binding, old) }
+  end
+
+  def test_native_basic_auth_and_forced_change
+    app = Class.new do
+      include AuthRoutes
+      attr_reader :force_change
+      def initialize(env, host, scope)
+        @resource, @scope, @ip = host, scope, '192.0.2.1'
+        @req = Rack::Request.new(env)
+      end
+      def login_delay = nil
+    end
+    env = Rack::MockRequest.env_for("https://example.test/")
+    host = @host.merge('login'=>'basic')
+    refute app.new(env, host, @scope).authorized?
+    env['HTTP_AUTHORIZATION'] = "Basic #{Base64.strict_encode64("operator:#{PASSWORD}")}"
+    assert app.new(env, host, @scope).authorized?
+    Store.save('users', @user.merge('force_change'=>true))
+    login = app.new(env, host, @scope)
+    refute login.authorized?
+    assert login.force_change
+    Store.save('locks', 'type'=>'soft', 'scope'=>@scope, 'rule'=>'192.0.2.1')
+    locked = app.new(env, host, @scope)
+    refute locked.authorized?
+    refute locked.force_change
   end
 
   private

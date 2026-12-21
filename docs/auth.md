@@ -1,0 +1,23 @@
+# Authentication
+
+Connect to the HTTPS management port (81 by default). Verify the bootstrap certificate fingerprint against the container log before entering the one-time setup token. A restart regenerates the token while no users exist. Setup creates the administrator, stores the time zone and optional management hostname, and can begin authenticator enrollment. A hostname change takes effect when the proxy reloads its configuration. Configure DNS and a trusted certificate for it first.
+
+The management portal accepts enabled administrators and users assigned as managers of at least one host or stream. Management rights alone do not grant application access. Applications require explicit user or group membership when configured for a user-based login. The form endpoint is `/_gate/login`. Sign out by posting the CSRF-protected form at `/_gate/logout`. Use `/_gate/account` to change your password or sign out all sessions.
+
+## Enrollment and recovery
+
+A management user with a configured authenticator must enter a code. Requiring TOTP for an unenrolled user forces setup before access. GUI hosts may enforce TOTP for specified members or all users. Pending tickets expire after five minutes and do not authorize any application requests. Confirm the QR code using a six-digit code. Save the eight one-time recovery codes immediately. Each code substitutes for an authenticator code in an interactive login after a successful password check. A new enrollment invalidates the previous codes. Store only their verifiers in the database. Codes cannot complete enrollment or authenticate a TOTP-only host. API clients use actual TOTP codes.
+
+Basic authentication is the standard browser protocol over HTTPS. On forced change, use the separate password-change tab and then reload the application. Migrated host-specific credentials are distinct from the user’s primary password and cannot authorize a global password change. Review those assignments before enforcing rotation. Stream authorization uses the browser login page.
+
+## Implementation and limits
+
+- Login forms require Web Crypto with X25519 support. A one-use, 90-second challenge binds the encrypted fields to the browser’s CSRF cookie, portal session, scope, operation and client IP. The JavaScript and Ruby implementations use HKDF-SHA256 and AES-256-GCM. This additional protection applies to the HTML forms. TLS remains essential for scripts, cookies, Basic authentication and API clients.
+- New passwords have a 12-character minimum and use Argon2id. Imported bcrypt verifiers remain usable. TOTP enrollment secrets and ephemeral private keys are encrypted with the installation key. Protect the database, backups and key separately.
+- Ordinary sessions last up to 12 hours and end on restart. Remembered sessions use a 90-day browser cookie and an idle timeout renewed server-side at most hourly. The browser cookie itself expires 90 days after issuance. Stream enrollment never offers a remembered login. A stream grant is a separate, shorter browser lease.
+- The interactive and Basic handlers reserve up to six concurrent sign-in slots per process. Failed credentials incur a five-second pause within those slots. Saturation returns a retry response for forms or denies Basic authentication. A browser can repeat Basic credentials on every request, so high-volume deployments should prefer the GUI portal. Apply upstream request limits and verify real client IP resolution before deployment.
+- Keep the management interface on a separate hostname. Only trusted administrators should operate the proxy and its application origins.
+
+## Verification
+
+Run `bundle exec ruby test/identity_test.rb`. The Chromium smoke test uses a disposable data folder, local admin port 18444, the normal container startup command and bundled Tabler assets. Run `python test/browser.py` from the project root in an isolated test environment containing the Ruby bundle, Nginx, Chromium and Python Playwright. It ignores TLS validation only for the temporary locally generated certificate.

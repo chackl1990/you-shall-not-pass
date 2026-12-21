@@ -1,0 +1,122 @@
+<% labels = { 'login_logs'=>'Sign-ins', 'access'=>'HTTP access', 'audit'=>'Changes' }
+   kind = labels.key?(@params['log']) ? @params['log'] : 'login_logs'
+   scope = (@scope_filter || @params['scope']).to_s
+   ip = @params['ip'].to_s.strip
+   result = @params['result'].to_s
+   scopes = Access.scope_labels(@user)
+   records = Access.recent_log(kind, @user, scope: scope, ip: ip, result: result)
+   pages = [(records.size + 9) / 10, 1].max
+   page = @params['page'].to_i.clamp(1, pages)
+   link = -> (delta) { '/logs?' + Rack::Utils.build_query('log'=>kind,'scope'=>scope,'ip'=>ip,'result'=>result,'page'=>page+delta) } %>
+<section class="card">
+  <div class="card-header">
+    <ul class="nav nav-tabs card-header-tabs">
+      <% labels.each do |value, label| %>
+        <li class="nav-item">
+          <a class="nav-link <%= 'active' if kind == value %>" href="/logs?log=<%= value %>&amp;scope=<%= h Rack::Utils.escape(scope) %>"><%= label %></a>
+        </li>
+      <% end %>
+    </ul>
+  </div>
+  <div class="card-body">
+    <form method="get" action="/logs" class="row g-2 align-items-end" id="log-filters">
+      <input type="hidden" name="log" value="<%= kind %>">
+      <label class="col-md-4">
+        <span class="form-label">Scope</span>
+        <select name="scope" class="form-select">
+          <option value="">All available scopes</option>
+          <% scopes.each do |value, label| %>
+            <option value="<%= h value %>" <%= 'selected' if scope == value %>><%= h label %></option>
+          <% end %>
+        </select>
+      </label>
+      <% unless kind == 'audit' %>
+        <label class="col-md-3">
+          <span class="form-label"><%= kind=='access' ? 'Peer' : 'Client' %> IP</span>
+          <input class="form-control" name="ip" value="<%= h ip %>" placeholder="Filter by address">
+        </label>
+      <% end %>
+      <% if kind == 'login_logs' %>
+        <label class="col-md-2">
+          <span class="form-label">Result</span>
+          <select class="form-select" name="result">
+            <option value="">All results</option>
+            <option value="success" <%= 'selected' if result=='success' %>>Successful</option>
+            <option value="failed" <%= 'selected' if result=='failed' %>>Failed</option>
+          </select>
+        </label>
+      <% end %>
+      <div class="col-auto">
+        <button type="submit" class="btn btn-primary">Filter</button>
+        <a class="btn" href="<%= h link.call(0) %>">Refresh</a>
+      </div>
+    </form>
+    <% if kind == 'login_logs' %>
+      <div class="mt-3 d-flex align-items-center gap-3">
+        <span class="text-secondary">Your IP · <code><%= h @ip %></code></span>
+        <label class="form-check form-switch mb-0 ms-auto">
+          <input class="form-check-input" id="auto-refresh" type="checkbox" <%= 'checked' if page == 1 %>>
+          <span class="form-check-label">Refresh every 10 seconds</span>
+        </label>
+      </div>
+    <% elsif kind == 'access' %>
+      <div class="form-hint">The peer address can be a reverse proxy. Results cover the most recent 2 MiB of the Nginx log.</div>
+    <% end %>
+  </div>
+  <div class="table-responsive">
+    <table class="table table-vcenter card-table">
+      <thead><tr>
+        <th>Time</th><th>Scope</th>
+        <% case kind
+           when 'login_logs' %><th>Client IP</th><th>Result</th><th>Current rule</th><th></th>
+        <% when 'access' %><th>Peer IP</th><th>Method</th><th>Path</th><th>Status</th>
+        <% when 'audit' %><th>Actor</th><th>Action</th>
+        <% end %>
+      </tr></thead>
+      <tbody>
+        <% records.slice((page-1)*10,10).each do |row| %>
+          <tr>
+            <td><time data-time="<%= row['at'].to_i %>"><%= Time.at(row['at'].to_i).utc %></time></td>
+            <td><%= h(scopes[row['scope']] || row['scope']) %></td>
+            <% case kind
+               when 'login_logs' %>
+              <td><code><%= h row['ip'] %></code> <%= '· You' if row['ip'] == @ip %></td>
+              <td><span class="badge <%= row['success'] ? 'bg-green-lt' : 'bg-red-lt' %>"><%= row['success'] ? 'Successful' : 'Failed' %></span> <%= ' · Setup' if row['setup'] %></td>
+              <td><%= { white: 'Whitelisted', soft: 'Soft lock', hard: 'Hard lock' }.fetch(Access.lock(row['scope'], row['ip']), '—') %></td>
+              <td>
+                <% if @user['admin'] %>
+                  <form action="/locks" method="post" class="d-flex gap-1" data-confirm-lock>
+                    <%= csrf_field %>
+                    <input type="hidden" name="rule" value="<%= h row['ip'] %>">
+                    <select class="form-select form-select-sm" aria-label="Rule" name="type">
+                      <option value="soft">Soft lock</option><option value="hard">Hard lock</option><option value="white">Whitelist</option>
+                    </select>
+                    <select name="scope" class="form-select form-select-sm" aria-label="Scope">
+                      <option value="<%= h row['scope'] %>">This scope</option><option value="global">Global</option>
+                    </select>
+                    <button class="btn btn-sm" type="submit">Apply</button>
+                  </form>
+                <% else %><a href="/locks">Manage locks</a><% end %>
+              </td>
+            <% when 'access' %>
+              <td><code><%= h row['ip'] %></code></td>
+              <td><%= h row['method'] %></td>
+              <td class="text-break"><%= h row['host'] %><%= h row['uri'] %></td>
+              <td><%= h row['status'] %></td>
+            <% when 'audit' %>
+              <td><%= h row['actor'] %></td><td><%= h row['action'] %></td>
+            <% end %>
+          </tr>
+        <% end %>
+        <% if records.empty? %><tr><td class="text-secondary p-4" colspan="6">No matching records.</td></tr><% end %>
+      </tbody>
+    </table>
+  </div>
+  <div class="card-footer d-flex gap-2 align-items-center">
+    <span class="text-secondary"><%= records.size %><%= '+' if records.size == 500 %> records · Page <%= page %> of <%= pages %></span>
+    <div class="ms-auto"></div>
+    <% if page > 1 %><a class="btn btn-sm" href="<%= h link.call(-1) %>">Previous</a><% end %>
+    <% if page < pages %><a class="btn btn-sm" href="<%= h link.call(1) %>">Next</a><% end %>
+  </div>
+</section>
+<script defer src="/_gate/access.js"></script>

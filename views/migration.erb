@@ -1,0 +1,12 @@
+<section class="card card-body mb-4"><h2>Import from SQLite</h2>
+<p>Mount a consistent copy of NPM's data directory at <code>/migration/data</code> and certificates at <code>/migration/letsencrypt</code>, both read-only. Source files are never changed. Imported services start disabled.</p>
+<form method="post"><%= csrf_field %><button class="btn btn-primary">Check source and preview</button></form></section>
+<% if @report %>
+<section class="card card-body mb-4"><h2><%= @report['id'] ? 'Import complete' : 'Review import' %></h2>
+<p>Schema <%= h @report['schema'] %></p><% @report.fetch('counts',{}).each do |key,count| %><p><%= h key %> · <%= h count %></p><% end %>
+<% Array(@report['warnings']).each do |msg| %><div class="alert alert-warning"><%= h msg %></div><% end %>
+<details class="mb-3"><summary>Source records</summary><% Array(@report['items']).each do |msg| %><p><%= h msg %></p><% end %></details>
+<% unless @report['id'] %><form method="post"><%= csrf_field %><input type="hidden" name="snapshot" value="<%= h @report['snapshot'] %>"><button name="action"  value="import" class="btn btn-primary" data-confirm="Import this snapshot for review?">Import disabled services</button></form><% end %></section>
+<% end %>
+<h2>Previous imports</h2>
+<% Store.recent('imports',20).each do |r| %><details class="card card-body"><summary>Import #<%= r['id'] %> · <%= h r['counts'] %></summary><%= h r['warnings'] %></details><% end %>

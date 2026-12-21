@@ -6,6 +6,22 @@ require_relative 'identity'
 require_relative 'access'
 
 module AuthRoutes
+  # Reserve capacity for policy checks and normal requests while throttling.
+  SIGN_IN_SLOTS = SizedQueue.new(6)
+
+  def limited_auth(overload)
+    begin
+      SIGN_IN_SLOTS.push(true, true)
+    rescue ThreadError
+      return overload
+    end
+    begin
+      yield
+    ensure
+      SIGN_IN_SLOTS.pop
+    end
+  end
+
   def manager?(user) = Identity.manager?(user)
 
   def auth_cookie
@@ -33,8 +49,13 @@ module AuthRoutes
 
     auth = Rack::Auth::Basic::Request.new(@req.env)
     return false unless auth.provided? && auth.basic?
-    name, password = auth.credentials
-    user = Identity.password_user(@scope, @resource, name, password)
+    limited_auth(false) { basic_sign_in(*auth.credentials) }
+  end
+
+  def basic_sign_in(name = nil, password = nil)
+    user = unless %i[hard soft].include?(Access.lock(@scope, @ip))
+             Identity.password_user(@scope, @resource, name, password)
+           end
     if user && user['force_change']
       @force_change = true
       return false
@@ -59,6 +80,16 @@ module AuthRoutes
   end
 
   def auth_routes
+    if @req.post? && @req.path_info.match?(%r{\A/_gate/(?:login|setup|verify|change|account)\z})
+      busy = json({error: 'Sign-in busy. Try again shortly.'}, 429)
+      busy[1]['retry-after'] = '5'
+      limited_auth(busy) { dispatch_auth }
+    else
+      dispatch_auth
+    end
+  end
+
+  def dispatch_auth
     path = @req.path_info
     if path == '/_gate/challenge' && @req.post?
       return json({error: 'HTTPS required'}, 403) unless @req.ssl?
@@ -151,11 +182,13 @@ module AuthRoutes
 
   def login_route
     return redirect('/') if ticket && ticket[:step] == 'active'
+    return redirect('/_gate/verify') if @req.get? && ticket && %w[enroll verify].include?(ticket[:step])
+    return redirect('/_gate/change') if @req.get? && ticket && ticket[:step] == 'change'
     return auth_page(:basic, 'Basic authentication') if basic_host?
     return auth_page(:login, 'Sign in') unless @req.post?
     return invalid_login(:login) if %i[hard soft].include?(Access.lock(@scope, @ip))
     fields = sealed_fields
-    remember = @params['remember'] == '1'
+    remember = !@scope.start_with?('streams:') && @params['remember'] == '1'
     if @resource['login'] == 'totp' && @scope != 'admin'
       valid = Array(@resource['totp_keys']).any? do |item|
         item.fetch('enabled', true) && Identity.accept_code(Store.decrypt(item.fetch('secret')), fields['code'])
@@ -194,12 +227,22 @@ module AuthRoutes
       @secret = secret
     end
     return auth_page(:verify, enroll ? 'Set up your authenticator' : 'Two-step verification') unless @req.post?
-    valid = !%i[soft hard].include?(Access.lock(@scope, @ip)) && Identity.accept_code(secret, sealed_fields['code'])
+    code = sealed_fields['code']
+    return invalid_login(:verify) if %i[soft hard].include?(Access.lock(@scope, @ip))
+    valid = Identity.accept_code(secret, code) || (!enroll && Identity.accept_recovery(user, code))
     return invalid_login(:verify) unless valid
-    if enroll
+    return complete_login(user, ticket[:boot].nil?) unless enroll
+
+    Store.db.transaction(mode: :immediate) do
       user = update_credential(user, 'totp_secret'=>Store.encrypt(secret))
+      @recovery = Identity.generate_recovery(user)
     end
-    complete_login(user, ticket[:boot].nil?)
+    login = complete_login(user, ticket[:boot].nil?)
+    return login unless login[0] == 303
+    @continue_path = login[1]['location']
+    response = auth_page(:recovery, 'Save your recovery codes')
+    response[1]['set-cookie'] = login[1].fetch('set-cookie')
+    response
   end
 
   def update_credential(user, changes)

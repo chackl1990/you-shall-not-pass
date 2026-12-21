@@ -3,6 +3,7 @@
 require 'csv'
 require 'digest'
 require 'json'
+require 'ipaddr'
 require 'maxmind/db'
 require 'net/http'
 require 'openssl'
@@ -176,10 +177,14 @@ module Feeds
     row = source(key).select(:version, :expires_at).first
     raise Access::Unavailable unless row && row[:version]
     raise Access::Unavailable if key == 'cloudflare' && row[:expires_at] < Time.now.to_i
+    cached = @guard.synchronize { @cache[key] }
+    return cached.last if cached && cached.first == row[:version]
+    # Do not acquire a connection while holding the cache mutex. The snapshot
+    # can change between the metadata check and reading its (large) contents.
+    row = source(key).select(:version, :entries).first
+    raise Access::Unavailable unless row && row[:version]
+    ranges = Access::Ranges.new(JSON.parse(row[:entries]))
     @guard.synchronize do
-      cached = @cache[key]
-      return cached.last if cached && cached.first == row[:version]
-      ranges = Access::Ranges.new(JSON.parse(source(key).get(:entries) || '[]'))
       @cache.delete(@cache.keys.first) if @cache.size >= 128
       @cache[key] = [row[:version], ranges]
       ranges
@@ -241,7 +246,7 @@ module Feeds
       file.flush
       reader = MaxMind::DB.new(file.path)
       begin
-        raise ArgumentError, 'Country database required' unless reader.get('1.1.1.1')&.dig('country', 'iso_code')
+        raise ArgumentError, 'Country database required' unless reader.metadata.database_type.match?(/country|city/i)
       ensure
         reader.close
       end

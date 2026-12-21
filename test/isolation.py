@@ -16,11 +16,16 @@ def smoke(token):
         def encrypted_login(tab, password, denied=False):
             tab.fill("#username", "operator")
             tab.fill("#password", password)
-            tab.click("button[type=submit]")
-            if denied:
-                tab.get_by_role("alert").wait_for()
-                assert "Access denied" in tab.get_by_role("alert").inner_text()
-                assert not re.search(r"nginx|ruby|puma|tabler|Department|operator", tab.content(), re.I)
+            if not denied:
+                tab.click("button[type=submit]")
+                return
+            # A second failure replaces the document at the same URL. Wait for
+            # the submitted form, so an earlier alert cannot satisfy this check.
+            with tab.expect_navigation(wait_until="domcontentloaded"):
+                tab.click("button[type=submit]")
+            tab.get_by_role("alert").wait_for()
+            assert "Access denied" in tab.get_by_role("alert").inner_text()
+            assert not re.search(r"YouShallNotPass|nginx|ruby|puma|tabler|Department|operator", tab.content(), re.I)
 
         page.goto(BASE + "/")
         page.fill("#token", token)

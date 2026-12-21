@@ -27,7 +27,7 @@ cleanup() {
 trap cleanup EXIT
 # The anonymous /data volume holds the installation key. Never print container logs.
 cid=$(docker run --pull=never --platform "$platform" -d --init --cap-drop ALL \
-  --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777 --cap-add NET_BIND_SERVICE -e YSNP_METRICS_TOKEN_FILE=/tmp/metrics-test -p 127.0.0.1::81/tcp "$image")
+  -v "$PWD/lib/proxy.rb:/app/lib/proxy.rb:ro" --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777 --cap-add NET_BIND_SERVICE -e YSNP_METRICS_TOKEN_FILE=/tmp/metrics-test -p 127.0.0.1::81/tcp "$image")
 address=$(docker port "$cid" 81/tcp)
 [[ "$address" =~ ^127\.0\.0\.1:[0-9]+$ ]] || {
   echo "Expected one loopback-only port binding" >&2
@@ -39,7 +39,7 @@ for attempt in {1..60}; do
     docker inspect --format 'exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' "$cid"
     # Allowlist exception types and source positions only, never raw logs.
     docker logs "$cid" 2>&1 | grep -Eo '(/app/|^)(bin/start|lib/[a-z_]+[.]rb):[0-9]+|Errno::[A-Z]+|[A-Za-z]+Error|Mount /tmp as tmpfs|Nginx exited|Data directory busy|One-time setup token|Segmentation fault|[a-z_]+[.]rb:[0-9]+' | head -30 || true
-    docker logs "$cid" 2>&1 | grep -Eo 'nginx: \[(emerg|alert|warn|crit|error)\][^[:cntrl:]]{0,180}' | sed -E 's/[A-Za-z0-9_-]{26,}/[redacted]/g' | head -3 || true
+    docker logs "$cid" 2>&1 | grep -Eo '(/app/lib/proxy.rb:546|\[(emerg|alert|warn|crit|error)\])[^[:cntrl:]]{0,180}' | sed -E 's/[A-Za-z0-9_-]{26,}/[redacted]/g' | head -3 || true
     echo "$platform stopped before the management page was ready" >&2
     exit 1
   fi

@@ -498,6 +498,7 @@ module Proxy
         map $scheme $x_forwarded_scheme { default $scheme; }
         map $scheme $x_forwarded_proto { default $scheme; }
         map $request $gate_log_scope { default default; }
+        map_hash_bucket_size 128;
         map "$gate_log_scope:$uri" $event_needed {
           default 1;
           "admin:/metrics" 0;

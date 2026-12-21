@@ -9,8 +9,10 @@ require_relative 'migration'
 require_relative 'admin'
 require_relative 'api'
 require_relative 'monitoring'
+require_relative 'portal_process'
 
 class App
+  include PortalResponse
   include AuthRoutes
   include Admin
   include ApiRoutes
@@ -24,8 +26,12 @@ class App
     'content-security-policy'=>"default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'; object-src 'none'"
   }.freeze
 
+  def initialize(portal: nil)
+    @portal = portal
+  end
+
   def call(env)
-    self.class.new.handle(env)
+    self.class.new(portal: @portal).handle(env)
   end
 
   def handle(env)
@@ -162,6 +168,9 @@ class App
   end
 
   def render(name,title)
+    if @scope && @scope != 'admin'
+      return [200, HEADERS.merge('content-type'=>'text/html; charset=utf-8'),[portal_html(name)]]
+    end
     @title = title
     @content = partial(name)
     [200, HEADERS.merge('content-type'=>'text/html; charset=utf-8'),[partial('layout')]]

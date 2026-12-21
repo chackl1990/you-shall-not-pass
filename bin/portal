@@ -1,0 +1,49 @@
+# frozen_string_literal: true
+
+abort unless (ENV.keys - %w[LANG RUBYLIB LD_LIBRARY_PATH]).empty?
+require_relative '../lib/portal'
+require 'fiddle/import'
+
+# Preload templates and encoding support before sealing the process.
+Portal.new('auth', 'login', '').html
+module Sandbox
+  extend Fiddle::Importer
+  dlload 'libseccomp.so.2'
+  extern 'void *seccomp_init(unsigned int)'
+  extern 'int seccomp_syscall_resolve_name(char *)'
+  extern 'int seccomp_rule_add_array(void *, unsigned int, int, unsigned int, void *)'
+  extern 'int seccomp_attr_set(void *, int, unsigned int)'
+  extern 'int seccomp_load(void *)'
+
+  def self.install
+    filter = seccomp_init(0x00050000 | Errno::EPERM::Errno)
+    abort if filter.null?
+    # SCMP_FLTATR_CTL_TSYNC includes Ruby runtime helper threads.
+    abort unless seccomp_attr_set(filter, 4, 1).zero?
+    %w[read write readv writev close fstat lseek poll ppoll select pselect6
+       brk mmap mprotect madvise mremap munmap futex sched_yield
+       rt_sigaction rt_sigprocmask rt_sigreturn sigaltstack clock_gettime
+       gettimeofday getpid gettid getrandom exit exit_group].each do |name|
+      id = seccomp_syscall_resolve_name(name)
+      next if id.negative?
+      abort unless seccomp_rule_add_array(filter, 0x7fff0000, id, 0, nil).zero?
+    end
+    abort unless seccomp_load(filter).zero?
+    begin
+      File.open('/dev/null', 'r', &:close)
+      abort
+    rescue Errno::EPERM
+      # Check the effective policy before accepting a request.
+    end
+  end
+end
+
+Sandbox.install unless ARGV == ['--emulated-smoke']
+STDOUT.sync = true
+puts 'ready'
+while (line = STDIN.gets(96))
+  abort unless line.match?(/\A[a-z_]+ [a-z-]+ [sbltoecuq]*\n\z/)
+  page, stage, flags = line.split
+  html = Portal.new(page, stage, flags.to_s).html
+  STDOUT.write([html.bytesize].pack('N'), html)
+end

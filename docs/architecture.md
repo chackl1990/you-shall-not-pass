@@ -2,7 +2,15 @@
 
 ## Runtime
 
-The service entry point is [bin/start](../bin/start). It acquires an exclusive storage lock and prepares the schema, default certificate and runtime sockets. An Nginx master and threaded Puma server share the container. A Ruby event loop owns stream ports. Separate threads schedule certificate work, feed refresh, backups and log retention. The supervisor exits if a critical server stops. Use one replica per data directory. Form challenges, login concurrency controls and boot-bound sessions assume a single Ruby process.
+The service entry point is [bin/start](../bin/start). It acquires an exclusive storage lock and prepares the schema, default certificate and runtime sockets. An Nginx master and threaded Puma server share the container. A Ruby event loop owns stream ports. Separate threads schedule certificate work, feed refresh, backups and log retention. The supervisor exits if a critical server stops. Use one replica per data directory. Two long-lived Ruby processes divide management and portal rendering. The Puma process alone owns form challenges, login concurrency controls and boot-bound sessions.
+
+### Host and stream portal
+
+The supervisor starts [bin/portal](../bin/portal) with a fresh Ruby interpreter before opening SQLite. The child precompiles four templates and talks only over two inherited pipes. It receives a page type, a stage and fixed display flags. It has no Rack server, published port, configuration, record IDs or request data. The parent escapes and inserts dynamic values once after rendering, including CSRF fields, enrollment details, recovery codes and stream information. Login decisions, redirects, Basic checks, HTTP parsing, cookies and all credential operations remain in Puma. Static assets and heartbeat requests need no rendering round trip.
+
+Both processes run as UID 10001 in the same container. After trusted initialization the portal installs a Linux seccomp allowlist across its threads and checks that opening a file fails before becoming ready. File opens, network sockets and spawning other processes are excluded. This does not isolate a compromised parent or protect against modified startup code. The returned HTML is trusted presentation code. The only exception for foreign-architecture CI is the explicit ARM64 QEMU smoke command in test/docker_smoke.sh, which skips the guest filter. Never use that test command for a deployment. Native deployments require the filter.
+
+The parent bounds and serializes frames. A broken or stalled channel cannot fall back to management rendering. Loss of the child stops the service so the container restart policy can recover it. No additional Compose settings are required.
 
 | Path | Purpose |
 | --- | --- |

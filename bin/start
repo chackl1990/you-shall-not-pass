@@ -11,6 +11,8 @@ FileUtils.mkdir_p(data)
 lock = File.open(File.join(data,'.offline.lock'), File::RDWR | File::CREAT | File::NOFOLLOW, 0o600)
 abort 'Data directory busy' unless lock.flock(File::LOCK_EX | File::LOCK_NB)
 at_exit { lock.close }
+portal = PortalProcess.new
+at_exit { portal.stop }
 Store.setup(data)
 RamEvents.start
 ENV['TZ'] = Store.settings.fetch('timezone','Europe/Vienna')
@@ -23,7 +25,7 @@ Proxy.apply(bootstrap:true)
 puts "One-time setup token: #{Identity.setup_token}" if Store.all('users').empty?
 puts "Management certificate SHA256: #{OpenSSL::Digest::SHA256.hexdigest(OpenSSL::X509::Certificate.new(File.read(Certificates.paths(nil).first)).to_der)}"
 
-server = Puma::Server.new(App.new, nil, min_threads: 2, max_threads: 16)
+server = Puma::Server.new(App.new(portal: portal), nil, min_threads: 2, max_threads: 16)
 if ENV['NRG_PUMA_PORT']
   server.add_tcp_listener('127.0.0.1', Integer(ENV.fetch('NRG_PUMA_PORT')))
 else
@@ -77,6 +79,7 @@ begin
       nginx = nil
       abort 'Nginx exited'
     end
+    abort 'Portal exited' unless portal.alive?
     abort 'Application or relay exited' unless http.alive? && relay.alive?
     sleep 0.3
   end

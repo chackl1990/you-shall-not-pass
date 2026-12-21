@@ -26,8 +26,14 @@ cleanup() {
 }
 trap cleanup EXIT
 # The anonymous /data volume holds the installation key. Never print container logs.
+# QEMU user-mode does not implement guest seccomp. Native boots always
+# require the filter. Use this flag only for the disposable foreign image.
+command=()
+if [[ "$platform" == linux/arm64 && "$(uname -m)" == x86_64 ]]; then
+  command=(bundle exec ruby bin/start --emulated-smoke)
+fi
 cid=$(docker run --pull=never --platform "$platform" -d --init --cap-drop ALL \
-  --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777 --cap-add NET_BIND_SERVICE -e YSNP_METRICS_TOKEN_FILE=/tmp/metrics-test -p 127.0.0.1::81/tcp "$image")
+  --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777 --cap-add NET_BIND_SERVICE -e YSNP_METRICS_TOKEN_FILE=/tmp/metrics-test -p 127.0.0.1::81/tcp "$image" "${command[@]}")
 address=$(docker port "$cid" 81/tcp)
 [[ "$address" =~ ^127\.0\.0\.1:[0-9]+$ ]] || {
   echo "Expected one loopback-only port binding" >&2

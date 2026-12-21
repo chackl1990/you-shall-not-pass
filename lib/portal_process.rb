@@ -1,0 +1,95 @@
+# frozen_string_literal: true
+
+require 'rbconfig'
+
+# A single bounded exchange per HTML page. Checks, API calls, static assets
+# and stream heartbeats never queue behind rendering.
+class PortalProcess
+  attr_reader :pid
+
+  # Embedded Rack callers use the same process boundary as bin/start.
+  START = Mutex.new
+  def self.default
+    START.synchronize do
+      @default ||= new.tap { |worker| at_exit { worker.stop } }
+    end
+  end
+
+  def initialize
+    @mutex = Mutex.new
+    input, @send = IO.pipe
+    @receive, output = IO.pipe
+    @send.timeout = @receive.timeout = 15
+    env = {'LANG'=>'C.UTF-8'}
+    # Local source builds may use a relocatable Ruby installation.
+    env.merge!(ENV.to_h.slice('RUBYLIB', 'LD_LIBRARY_PATH')) unless ENV['YSNP_CONTAINER']
+    args = [RbConfig.ruby, '--disable-gems', File.expand_path('../bin/portal', __dir__)]
+    args << '--emulated-smoke' if ARGV == ['--emulated-smoke'] && RUBY_PLATFORM.start_with?('aarch64')
+    @pid = Process.spawn(env, *args, unsetenv_others: true, close_others: true,
+                        in: input, out: output, err: File::NULL, chdir: '/')
+    input.close
+    output.close
+    @wait = Process.detach(@pid)
+    raise 'Portal startup failed' unless @receive.gets(12) == "ready\n"
+    @send.timeout = @receive.timeout = 3
+  rescue StandardError
+    input&.close
+    output&.close
+    stop
+    raise
+  end
+
+  def alive? = @wait&.alive? && !@receive.closed?
+
+  def stop
+    @send&.close
+    @receive&.close
+    return unless @wait && !@wait.join(1)
+    Process.kill('KILL', @pid)
+    @wait.join
+  rescue Errno::ESRCH
+    nil
+  end
+
+  def page(name, stage, flags)
+    @mutex.synchronize do
+      raise IOError unless alive?
+      begin
+        @send.write("#{name} #{stage} #{flags}\n")
+        size = @receive.read(4)&.unpack1('N')
+        raise IOError unless size && size.between?(1, 32_768)
+        html = @receive.read(size)
+        raise IOError unless html && html.bytesize == size
+        html.force_encoding('UTF-8')
+      rescue StandardError
+        @receive.close # Never reuse a desynchronized response stream.
+        raise
+      end
+    end
+  end
+end
+
+module PortalResponse
+  def portal_html(name)
+    stage = name == 'auth' ? @stage.to_s : '-'
+    account = current_user if stage == 'account'
+    flags = {
+      s: stage == 'login' && @scope.start_with?('streams:'), b: stage == 'change' && basic_host?,
+      l: account && local_password?(account),
+      t: account && !account['totp_secret'].to_s.empty?, o: stage == 'login' && @resource['login'] == 'totp',
+      e: @auth_error, c: name == 'stream' && @resource['tcp'], u: name == 'stream' && @resource['udp'], q: @qr
+    }.select { |_, enabled| enabled }.keys.join
+    html = (@portal || PortalProcess.default).page(name, stage, flags)
+    # Substitute once, after IPC. Never interpret returned HTML as Ruby.
+    values = {'csrf'=>@csrf, 'title'=>@auth_title, 'error'=>@auth_error, 'username'=>account&.fetch('username'),
+              'secret'=>@secret, 'continue'=>@continue_path, 'ip'=>@ip, 'name'=>@resource['name'],
+              'port'=>@resource['incoming_port'], 'timeout'=>@resource.fetch('timeout',30)}
+    html.gsub(/@@([a-z]+)@@/) do
+      case (key = Regexp.last_match(1))
+      when 'qr' then @qr.to_s
+      when 'codes' then Array(@recovery).map { |code| h(code) }.join('</li><li class="text-break">')
+      else h(values.fetch(key))
+      end
+    end
+  end
+end

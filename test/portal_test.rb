@@ -1,0 +1,52 @@
+# frozen_string_literal: true
+
+require_relative 'helper'
+require_relative '../lib/app'
+require 'rack/mock'
+
+class PortalTest < GateTest
+  def test_fresh_process_and_private_channel
+    worker = PortalProcess.new
+    refute_equal Process.pid, worker.pid
+    assert worker.alive?
+    assert_match(/^Seccomp:\s+2$/, File.read("/proc/#{worker.pid}/status"))
+    Dir["/proc/#{worker.pid}/task/*/status"].each do |file|
+      assert_match(/^Seccomp:\s+2$/, File.read(file))
+    end
+    pages = 12.times.map do |index|
+      Thread.new { worker.page('auth','login',index.even? ? 'o' : '') }
+    end
+    pages.each_with_index do |task, index|
+      assert_equal index.even?, task.value.include?('id="code"')
+      assert_equal index.odd?, task.value.include?('id="password"')
+    end
+    assert_includes worker.page('auth','verify','q'), '@@secret@@'
+    assert_includes worker.page('auth','recovery',''), '@@codes@@'
+    assert_raises(IOError) { worker.page('auth','setup','') }
+    refute worker.alive?
+    assert_raises(IOError) { worker.page('auth','login','') }
+  ensure
+    worker&.stop
+  end
+
+  def test_management_and_credentials_stay_out_of_portal
+    Gate.setup
+    host = Store.save('hosts','enabled'=>true,'login'=>'gui','name'=>'Private internal name')
+    worker = PortalProcess.new
+    frames = []
+    spy = Object.new
+    spy.define_singleton_method(:page) { |*args| frames << args; worker.page(*args) }
+    app = Rack::MockRequest.new(App.new(portal: spy))
+    env = {'HTTP_X_GATE_SCOPE'=>'admin','HTTP_X_GATE_IP'=>'192.0.2.1','HTTP_COOKIE'=>"__Host-csrf=#{'a'*64}"}
+    assert_equal 200, app.get('https://example.org/_gate/setup',env).status
+    assert_empty frames
+    env['HTTP_X_GATE_SCOPE'] = "hosts:#{host['id']}"
+    page = app.get('https://example.org/_gate/login',env)
+    assert_equal 200, page.status
+    assert_includes page.body, 'a'*64
+    refute_includes page.body, '@@'
+    assert_equal [['auth','login','']], frames
+  ensure
+    worker&.stop
+  end
+end

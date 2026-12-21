@@ -25,7 +25,7 @@ ENV GATE_REVISION=$GATE_REVISION
 ENV YSNP_CONTAINER=1 DATA=/data TZ=Europe/Vienna \
     NGINX_STREAM_MODULE=/usr/lib/nginx/modules/ngx_stream_module.so
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    ca-certificates nginx libnginx-mod-http-headers-more-filter libnginx-mod-stream libcap2-bin openssl tzdata \
+    ca-certificates nginx libnginx-mod-http-headers-more-filter libnginx-mod-stream libcap2-bin libseccomp2 openssl tzdata \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 gate && useradd --uid 10001 --gid gate --no-create-home --home-dir /data gate \
     && install -d -o gate -g gate -m 0700 /data \

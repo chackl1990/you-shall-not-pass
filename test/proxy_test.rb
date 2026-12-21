@@ -370,6 +370,13 @@ class ProxyTest < GateTest
       assert_equal 'udp', data
       datagrams.send('ok', 0, address[3], address[1])
       assert_equal 'ok', udp.recv(1024)
+      # A reader can wake before the relay accounts for its successful write.
+      # Use the enclosing timeout and still check the exact totals below.
+      loop do
+        totals = relay.stats.sample
+        break if totals.values.all? { |row| row[:downstream_bytes_total] >= 2 }
+        sleep 0.005
+      end
       %w[tcp udp].each do |protocol|
         values = relay.stats.sample.fetch(protocol)
         assert_equal [1,1,3,2], values.values_at(:active,:opened_total,:upstream_bytes_total,:downstream_bytes_total)

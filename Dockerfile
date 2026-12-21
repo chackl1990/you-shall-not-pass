@@ -22,7 +22,7 @@ LABEL org.opencontainers.image.title="YouShallNotPass" \
       org.opencontainers.image.description="Self-hosted NGINX reverse proxy with a Ruby dashboard, automatic HTTPS, LDAP, TOTP, and TCP/UDP forwarding. Runs in Docker."
 ARG GATE_REVISION=development
 ENV GATE_REVISION=$GATE_REVISION
-ENV DATA=/data TZ=Europe/Vienna \
+ENV YSNP_CONTAINER=1 DATA=/data TZ=Europe/Vienna \
     NGINX_STREAM_MODULE=/usr/lib/nginx/modules/ngx_stream_module.so
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     ca-certificates nginx libnginx-mod-http-headers-more-filter libnginx-mod-stream libcap2-bin openssl tzdata \

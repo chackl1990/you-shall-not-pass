@@ -78,6 +78,14 @@
     </dl>
   </div>
   <% if @user['admin'] %>
+    <div class="monitor-resources">
+      <% %w[Container Nginx TCP UDP].each do |label| %>
+        <div>
+          <strong><%= label %></strong>
+          <span data-resource="<%= label.downcase %>">—</span>
+        </div>
+      <% end %>
+    </div>
     <div class="monitor-engine">
       <span id="monitor-nginx" data-up="unknown" role="status" aria-atomic="true">Nginx · Checking</span>
       <dl class="monitor-connections" aria-label="Nginx connections">

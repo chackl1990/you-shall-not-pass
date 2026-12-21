@@ -194,13 +194,8 @@ class AccessTest < GateTest
     assert_empty Access.recent_log('login_logs', manager, scope: 'admin')
     assert_equal ['::1'], Access.recent_log('login_logs', manager, result: 'failed').map { |r| r['ip'] }
     assert_equal [IP], Access.recent_log('login_logs', manager, ip: '203.0').map { |r| r['ip'] }
-    dir = File.join(Store.data, 'nginx')
-    FileUtils.mkdir_p(dir)
-    File.open(File.join(dir, 'access.log'), 'w') do |out|
-      [scope, 'admin', 'streams:1'].each do |target|
-        out.puts JSON.generate(scope: target, time: Time.now.iso8601, ip: IP, host: 'forged.example')
-      end
-      out.puts 'unfinished log record'
+    [scope, 'admin', 'streams:1'].each do |target|
+      RamEvents.record({'scope'=>target,'ip'=>IP,'status'=>200,'bytes'=>0},Time.now.to_i)
     end
     assert_equal [scope], Access.recent_log('access', manager).map { |r| r['scope'] }
     assert_equal 3, Access.recent_log('access', { 'admin' => true }).size

@@ -12,7 +12,26 @@
 | Active, reading, writing, waiting | Server-wide [NGINX status](https://nginx.org/en/docs/http/ngx_http_stub_status_module.html) from the private status socket. Shown only for administrators. Idle keep-alive connections count as active. |
 | Engine and log health | A missing or stale measurement is displayed separately from zero traffic. The browser retries automatically. Dashboard access ends on session loss. |
 
-Managers see HTTP data only for currently assigned hosts and stream authorization pages. The live endpoint checks assignments on each request. The traffic figures omit management requests, default virtual hosts, raw TCP/UDP relay bytes and services with access logging disabled. The NGINX process counters include all listeners, including internal probes and management activity. A quiet server can therefore still report active connections.
+Managers see HTTP data only for currently assigned hosts and stream authorization pages. The live endpoint checks assignments on each request. The traffic figures omit management requests, default virtual hosts, and raw TCP/UDP relay bytes. The NGINX process counters include all listeners, including internal probes and management activity. A quiet server can therefore still report active connections.
+
+## RAM collector and resource usage
+
+The runtime batches NGINX events into a private directory on the container's `/tmp` tmpfs. Startup refuses a disk-backed /tmp. Each worker buffers 32 KiB for up to 500 ms. The sampler reopens the input after 2 MiB or 60 seconds and unlinks the previous name. Short-lived open descriptors catch late writes. Temporary proxy and request body buffers share the 64 MiB limit. Increase the mount size for large buffered requests. A full mount can cause missing measurements and failed requests. No disk fallback is used.
+
+Under **Settings → Nginx** and **Hosts / Streams → General**, turn off access logs to omit peer IP and method. Both switches default on. The transient HTTP event still carries a numeric scope, timestamp, duration, status and byte count. Paths, hostnames, query strings and headers are excluded. Imported `access_log off;` disables the switch for the whole service, including when specified on one location. Use the switches for new configurations. Only hourly summaries enter SQLite. The last 2,048 detail events stay in a shared RAM ring. TCP/UDP admission records enter that ring directly. Login security, audit and categorized diagnostics are separate.
+
+Only administrators see global resources. CPU is measured in units of one logical CPU (100% per core). NGINX RSS sums the master and worker resident sizes and can count shared pages more than once. Container figures use Linux cgroup v2 including page cache. Missing sources display a dash. The stream relay measures successful socket writes, not wire overhead. Upstream is toward the target and downstream is toward the client. A UDP association is active until closed or idle for 60 seconds.
+
+Additional series use the `youshallnotpass_` prefix.
+
+| Suffix | Reading |
+| --- | --- |
+| `nginx_cpu_percent`, `nginx_rss_bytes` | NGINX process group |
+| `container_cpu_percent`, `container_cpu_seconds_total` | CPU consumption and cumulative seconds |
+| `container_memory_bytes`, `container_memory_limit_bytes` | Memory usage and finite limit |
+| `tcp_active`, `udp_active` | Current connections and associations |
+| `tcp_opened_total`, `tcp_rejected_total`, `udp_opened_total`, `udp_rejected_total` | Opened flows and rejected admissions |
+| `tcp_upstream_bytes_total`, `tcp_downstream_bytes_total`, `udp_upstream_bytes_total`, `udp_downstream_bytes_total` | Cumulative forwarded bytes. Use rate over a range for throughput. |
 
 ## Enable the Prometheus endpoint
 
@@ -81,4 +100,4 @@ Use `rate(youshallnotpass_http_requests_total[5m])` for traffic and `increase(yo
 
 For availability alerts, monitor `up{job="youshallnotpass"} == 0` as well as both health gauges. When NGINX itself stops, the HTTPS endpoint also becomes unreachable.
 
-The single background sampler runs once a second. Exported service counters start at process startup and reset on restart. The collector skips old records, keeps up to two retired log descriptors for ten seconds across rotation and limits work per descriptor to 1 MiB or 8,192 lines per tick. The live window holds at most 4,096 service IDs per second. During a backlog, stale input or overflow the health gauge falls to zero and affected series are omitted. Sustained overload or rapid repeated rotations can lose live samples. The separate historical log processor keeps its own persistent offsets.
+The single background sampler runs once a second. Exported service counters start at process startup and reset on restart. The collector skips old records, keeps up to two retired log descriptors for ten seconds across rotation and limits work per descriptor to 1 MiB or 8,192 lines per tick. The live window holds at most 4,096 service IDs per second. During a backlog, stale input or overflow the health gauge falls to zero and affected series are omitted. Sustained overload or rapid repeated rotations can lose live samples. Hourly history uses the same parsed events.

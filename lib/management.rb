@@ -126,6 +126,7 @@ module Management
         fields = LocationPolicy::DEFAULTS.keys + ['type']
         row['api_acl_id'] = nil if fields.any? { |key| old[key] != row[key] }
       end
+      RamEvents.normalize(row) if %w[settings hosts].include?(kind)
       validate_refs!(row)
       case kind
       when 'hosts', 'streams'

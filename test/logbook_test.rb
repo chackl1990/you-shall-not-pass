@@ -2,6 +2,7 @@
 
 require_relative 'helper'
 require_relative '../lib/access'
+require_relative '../lib/live_traffic'
 require 'stringio'
 require 'socket'
 require 'net/http'
@@ -18,6 +19,12 @@ class LogbookTest < GateTest
     @other = "hosts:#{other['id']}"
     @now = Time.now.to_i
     FileUtils.mkdir_p(Logbook.directory)
+    @meter = LiveTraffic.new(events:true)
+  end
+
+  def teardown
+    @meter.close
+    super
   end
 
   def line(code = 200, scope: @scope, at: @now)
@@ -28,7 +35,7 @@ class LogbookTest < GateTest
   def test_summary_restarts_rotation_late_writes_and_manager_scope
     rows = [line, line(502), line(401), line(301, scope: @other), line(404, scope: 'admin')]
     File.write(Logbook.active, rows.join + '{"partial":')
-    2.times { Logbook.tick }
+    2.times { @meter.tick(now:@now); Logbook.tick }
     summary = Logbook.history(@manager, now: @now)
     assert_equal 24, summary.size
     assert_equal [3, 1, 1, 126], summary.last.values_at(*Logbook::STATS)
@@ -39,7 +46,7 @@ class LogbookTest < GateTest
     File.rename(Logbook.active, archive)
     File.write(Logbook.active, line(403))
     File.open(archive, 'a') { |io| io.write("true}\n" + line(404)) }
-    Logbook.setup
+    @meter.tick(now:@now)
     Logbook.tick
     assert_equal [5, 3, 1, 210], Logbook.history(@manager, now: @now).last.values_at(*Logbook::STATS)
     assert_equal 5, Access.recent_log('access', @manager).size
@@ -51,6 +58,7 @@ class LogbookTest < GateTest
 
   def test_projection_suppresses_legacy_fields_untrusted_methods_and_other_names
     File.write(Logbook.active, line.sub('GET', 'private') + line(200, scope: 'secret'))
+    @meter.tick(now:@now)
     records = Access.recent_log('access', @admin)
     assert_equal 1, records.size
     refute_match(/private|token|secret/, records.to_s)
@@ -73,25 +81,23 @@ class LogbookTest < GateTest
     assert_includes diagnostics.map { |r| r['category'] }, 'Upstream timeout'
     refute_match(/private|secret|token/, Store.db[:nginx_errors].all.to_s)
     Logbook.consume(StringIO.new(sensitive))
-    2.times { Logbook.tick }
+    2.times { @meter.tick(now:@now); Logbook.tick }
     assert_equal 4, Logbook.errors(@admin).sum { |event| event['occurrences'] }
   end
 
   def test_retention_and_unmanaged_files
     Store.save('settings', Store.settings.merge('retention' => 1))
-    archive = "#{Logbook.directory}/access-20261221T010203-c0ffee000000.log"
-    keep = "#{Logbook.directory}/access-private.log"
-    File.write(archive, line)
-    File.write(keep, 'unrelated')
-    File.symlink(keep, "#{Logbook.directory}/access-20261221T010204-c0ffee000000.log")
+    File.write(Logbook.active,line)
+    @meter.tick(now:@now)
     Logbook.consume(StringIO.new('nginx: [warn] failed'))
     Logbook.tick
     assert_equal 1, Store.db[:http_hours].count
     Logbook.tick(now: @now + 90_000)
     assert_empty Store.db[:http_hours].all
     assert_empty Store.db[:nginx_errors].all
-    refute File.exist?(archive)
-    assert File.exist?(keep)
+    assert_equal 1, RamEvents.recent.size
+    RamEvents.reset
+    assert_empty RamEvents.recent
   end
 
   def test_real_nginx_reopens_after_rotation
@@ -129,11 +135,13 @@ class LogbookTest < GateTest
         end
       end
       sleep(0.01) until File.size?(Logbook.active)
-      Logbook.tick(pid, now: @now + 86_400)
+      @meter.tick(now:Time.now.to_i)
+      RamEvents.rotate(pid, @now + 86_400)
       sleep(0.01) until File.exist?(Logbook.active)
-      assert_equal 1, Logbook.archives.size
+      refute File.exist?(Logbook.active+'.old')
       assert_equal '200', http.get('/').code
       sleep(0.01) until File.size?(Logbook.active)
+      @meter.tick(now:Time.now.to_i)
       Logbook.tick
       assert_equal 2, Logbook.history(@manager).sum { |row| row[:requests] }
     end

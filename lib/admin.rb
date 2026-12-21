@@ -6,7 +6,7 @@ require_relative 'import_review'
 module Admin
   NAMES = {'hosts'=>'Hosts','streams'=>'Streams','users'=>'Management users','user_lists'=>'User lists','members'=>'List members',
            'lists'=>'Access lists','locks'=>'Security','settings'=>'Settings','certificates'=>'Certificates'}.freeze
-  COMMON = %w[name enabled target port certificate_id default_rule conflict allow_ids deny_ids bypass_ids
+  COMMON = %w[name enabled access_log target port certificate_id default_rule conflict allow_ids deny_ids bypass_ids
               logic login user_list_ids otp_bypass_ids manager_ids].freeze
   FIELDS = {
     'hosts'=>COMMON + %w[type domains scheme websockets cache block_exploits forward_auth advanced locations
@@ -16,10 +16,10 @@ module Admin
     'user_lists'=>%w[name enabled type ldap_host ldap_port ldap_dn],
     'members'=>%w[list_id username name enabled email totp_required force_change],
     'lists'=>%w[name type entries list_ids enabled url format column interval description],
-    'settings'=>%w[timezone management_domain management_certificate_id global_ids trusted_proxies dns_grace geoip_url retention advanced_http default_site default_redirect_url default_html],
+    'settings'=>%w[access_log timezone management_domain management_certificate_id global_ids trusted_proxies dns_grace geoip_url retention advanced_http default_site default_redirect_url default_html],
     'locks'=>%w[rule type scope expires_at]
   }.freeze
-  BOOLEAN = %w[enabled websockets cache block_exploits forward_auth preserve_path force_ssl http2 hsts
+  BOOLEAN = %w[access_log enabled websockets cache block_exploits forward_auth preserve_path force_ssl http2 hsts
                hsts_subdomains cloudflare_only tcp udp stream_tls admin totp_required force_change].freeze
   NUMBERS = %w[port ldap_port list_id incoming_port timeout redirect_code certificate_id management_certificate_id
                dns_grace retention expires_at interval].freeze

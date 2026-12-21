@@ -51,7 +51,7 @@ Five consecutive failures for one client IP on the same host, stream or manageme
 Use **Security** to manage rules or view them inside an assigned host or stream. Under **Logs**, select a tab and narrow results by scope. Results are limited to 500 matches in pages of ten. The browser shows timestamps in its own timezone.
 
 - **Sign-ins** supports IP and outcome filters. A rapidly changing view can be paused with the refresh switch.
-- **HTTP access** displays the socket peer, method, response body size and status from the latest 2 MiB of current and rotated files. A peer can be a proxy. The management view omits paths, headers, host text and custom method names. It uses a server-generated scope to restrict manager visibility.
+- **HTTP access** shows the newest permitted entries from a shared 2,048-event memory ring.
 - **Changes** shows configuration actions on assigned services. Managers see whether they performed an action, without the names of other operators.
 - **Nginx errors** is administrator-only. The supervisor reads Nginx diagnostics through a local pipe. Only the minute, severity, predefined category and event count are retained. The original messages may contain sensitive details and are discarded. Abrupt termination can lose the current batch.
 
@@ -59,9 +59,9 @@ Use **Security** to manage rules or view them inside an assigned host or stream.
 
 **Overview → HTTP activity** shows requests by response class and the total response body size across the viewer's currently assigned hosts and stream authorization pages. The chart excludes the management console, default site, health probes and raw TCP or UDP connections. Select a bar for its interval details. The hourly view includes the current hour and 23 preceding hours. The weekly view uses seven UTC calendar days, including today. Missing history and periods outside the configured retention window have zero counts.
 
-The worker updates totals approximately once a minute. It commits per-service hourly counters and the input offset together. Only the counters, timestamps and service identifiers are needed for charting. The raw HTTP access file contains peer IPs and host names. Restrict access to the data volume and backups.
+The worker saves nonempty hourly aggregates roughly once a minute. Only time, scope ID, counts and bytes enter traffic history. A crash can lose the current unflushed interval. Diagnostics and history expire by their aggregation timestamps.
 
-The application rotates a nonempty access log after the UTC day changes or the file reaches 16 MiB, whichever the worker detects first. The check interval allows larger files under load. It asks the supervised Nginx process to reopen its files. Avoid running an additional external rotator. Archived files are removed once their last modification time is older than the retention setting, which defaults to 30 days. Diagnostics and traffic summaries expire by their aggregation timestamps. Backups and any external copies require separate retention policies.
+The switch in **Settings → Nginx** controls access logging globally. A service can further restrict it under **General**. Disabling logging stops new detail collection after the configuration reload. Previously recorded events age out of the memory ring or disappear on restart. Sign-in protection and administrative audit events have separate retention. See [monitoring](monitoring.md).
 
 ## Dynamic data
 

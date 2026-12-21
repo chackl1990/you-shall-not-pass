@@ -55,6 +55,10 @@ The [build workflow](.github/workflows/ci.yml) tests the non-root container and 
 
 **Streams** support TCP and UDP independently or together. An authenticated stream needs a distinct authorization hostname and matching TLS certificate. Open its authorization link and keep the tab connected. A grant covers everyone sharing the source IP. Closing the tab requests immediate revocation. Lost heartbeats expire after 30 seconds by default. See [routing and streams](docs/proxy.md).
 
+## Volatile request data
+
+Use the supplied Compose file on upgrade and recreate the container. A writable tmpfs mounted at `/tmp` is required. Compose allocates up to 64 MiB for temporary files and sets equal memory and memory-plus-swap limits (512 MiB by default, configurable via `YSNP_MEMORY_LIMIT`). On hosts without swap accounting, disable host swap to keep memory off disk. For direct Docker runs include `--tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777 --memory=512m --memory-swap=512m`. Older log files on existing volumes are left untouched. Review those separately.
+
 ## Monitor NGINX
 
 Open **Overview** for live HTTP rates, latency and errors. The panel updates every two seconds. Administrators also see NGINX connection states. Configure a separate read-only bearer secret for Prometheus under [Monitoring](docs/monitoring.md). The optional exporter uses HTTPS on the existing management port and opens no extra listener.

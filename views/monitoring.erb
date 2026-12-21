@@ -37,7 +37,7 @@
       <div class="card-header"><h2 class="card-title">What counts as traffic?</h2></div>
       <div class="card-body">
         <p><code>nginx_*</code> measures the entire server, including management requests and status probes.</p>
-        <p><code>youshallnotpass_http_*</code> measures logged host requests and stream authorization pages. It excludes the console, unmatched requests and TCP/UDP payloads. Services with HTTP logging switched off are missing from these metrics.</p>
+        <p><code>youshallnotpass_http_*</code> measures logged host requests and stream authorization pages. It excludes the console, unmatched requests and TCP/UDP payloads. The access log switch controls client details independently of counters. TCP and UDP relay counters use separate series.</p>
         <p class="mb-0">No hostnames, IP addresses, account names, request paths or certificate details are exported.</p>
       </div>
     </section>

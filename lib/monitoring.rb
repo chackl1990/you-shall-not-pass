@@ -4,6 +4,7 @@ require_relative 'identity'
 require_relative 'access'
 require_relative 'nginx_status'
 require_relative 'live_traffic'
+require_relative 'resource_stats'
 
 # One process samples Nginx independently of dashboard visitors and scrapers.
 # Only the fixed allowlist below is exposed, without per-resource labels.
@@ -62,7 +63,8 @@ class Monitoring
     @sampled_at = 0
   end
 
-  def start
+  def start(nginx, streams)
+    @pid, @streams, @resources = nginx, streams, ResourceStats.new
     Thread.new do
       loop do
         started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
@@ -81,6 +83,11 @@ class Monitoring
     status = @status.read
     @guard.synchronize { @sampled_at, @nginx = now, status }
     @traffic.tick(now: now)
+    if @pid
+      @system = @resources.sample(@pid)
+      @protocols = @streams.sample
+      RamEvents.rotate(@pid, now)
+    end
   end
 
   def latest(now)
@@ -96,6 +103,8 @@ class Monitoring
     at, status = latest(now)
     data = {at: at, traffic: @traffic.snapshot(scopes: scopes, now: now)}
     if user['admin'] == true
+      data[:system] = @system if @system && status
+      data[:protocols] = @protocols if @protocols && status
       data[:nginx] = status ? status.slice(:active, :reading, :writing, :waiting).merge(up: true) : {up: false}
     end
     data
@@ -119,6 +128,19 @@ class Monitoring
       totals = @traffic.totals
       TRAFFIC.each do |field, (suffix, help)|
         write.call("youshallnotpass_#{suffix}", :counter, help, totals.fetch(field))
+      end
+    end
+    if status
+      (@system || {}).each do |field,value|
+        kind = field.to_s.end_with?('_total') ? :counter : :gauge
+        write.call("youshallnotpass_#{field}", kind, field.to_s.tr('_',' '), value)
+      end
+      (@protocols || {}).each do |protocol,row|
+        row.each do |field,value|
+          next if field.to_s.end_with?('_bps')
+          kind = field == :active ? :gauge : :counter
+          write.call("youshallnotpass_#{protocol}_#{field}",kind,"Relay #{protocol} #{field.to_s.tr('_',' ')}",value)
+        end
       end
     end
     output

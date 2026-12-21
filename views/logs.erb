@@ -63,7 +63,7 @@
         </label>
       </div>
     <% elsif kind == 'access' %>
-      <div class="form-hint">Peer IP may identify a reverse proxy. Results cover the most recent 2 MiB across current and rotated logs. Paths and request headers are omitted.</div>
+      <div class="form-hint">Peer IP may identify a reverse proxy. Up to 2,048 access events are held in memory across services. Restarting clears them. Paths and request headers are omitted.</div>
     <% elsif kind == 'errors' %>
       <div class="form-hint">Server-wide diagnostics grouped by minute. Only severity, category and occurrence count are retained. Updated about once a minute.</div>
     <% end %>

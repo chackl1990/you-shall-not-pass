@@ -1,5 +1,6 @@
 """Live Nginx monitoring smoke test. Run python test/monitoring_smoke.py as for browser.py."""
 import os
+import json
 import re
 import secrets
 import shutil
@@ -61,6 +62,7 @@ def smoke(token):
         page.fill("#f-name", HOST)
         page.fill("#f-domains", DOMAIN)
         page.select_option("#f-type", "dead")
+        page.locator("input[name=access_log]").uncheck()
         page.get_by_role("button", name="Save changes").click()
         page.wait_for_url(BASE + "/hosts?saved=1")
 
@@ -136,9 +138,24 @@ def smoke(token):
         assert time.monotonic() - start < 7
         assert current["server_errors"] == 0
         assert current["average_ms"] is not None
+        info = context.request.get(BASE+"/monitoring/live").json()
+        assert info["system"]["nginx_rss_bytes"] > 0
+        assert info["protocols"]["udp"]["active"] == 0
+        assert info["protocols"]["tcp"]["active"] == 0
+        page.goto(BASE + "/hosts")
+        page.get_by_text("Edit",exact=True).first.click()
+        assert not page.locator("input[name=access_log]").is_checked()
         assert current["requests_per_second"] == count / current["window_seconds"]
         assert live()["client_errors"] == count
         assert scrape(rotated)[1] == count, "Management probes were counted as service requests"
+        folder = Path(os.environ["TMPDIR"])
+        raw = list(folder.glob("ysnp-*/access.log"))
+        assert len(raw) == 1
+        records = [json.loads(line) for line in raw[0].read_text().splitlines()]
+        service_events = [r for r in records if r["scope"].startswith("hosts:")]
+        assert len(service_events) == count
+        assert all(not r["ip"] and not r["method"] and "host" not in r and "uri" not in r for r in service_events)
+        assert not list(folder.glob("*/nginx/access.log"))
         browser.close()
         print("PASS exporter authentication, rotation, privacy, Nginx status and live service counters")
 
@@ -148,5 +165,6 @@ if __name__ == "__main__":
         path = Path(directory).resolve() / "metrics-token"
         path.write_text(secrets.token_hex(32) + "\n")
         os.environ["YSNP_METRICS_TOKEN_FILE"] = str(path)
+        os.environ["TMPDIR"] = str(path.parent)
         harness.smoke = smoke
         harness.run()

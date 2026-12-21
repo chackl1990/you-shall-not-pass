@@ -10,7 +10,7 @@
    local_password = @kind=='users' || (@kind=='members' && @parent['type']=='local')
    sections = {}
    if service
-     sections['General'] = [['name','Service name'],['enabled','Enabled',:check]]
+     sections['General'] = [['name','Service name'],['enabled','Enabled',:check],['access_log','Access log · RAM only',:check,true]]
      if web
        sections['General'] += [['type','Host type',{'proxy'=>'Proxy host','redirect'=>'Redirection','dead'=>'404 host'}],
          ['domains','Domains · one per line',:area],['scheme','Upstream protocol',%w[http https]],['target','Forward hostname or IP'],
@@ -52,7 +52,7 @@
        ['timezone','Server time zone',:text,'Europe/Vienna'],['retention','Login and audit log retention in days',:number,30]]
      sections['Network'] = [['global_ids','Global blocklist · overrides every exemption',lists],
        ['trusted_proxies','Trusted reverse proxies · IP, CIDR or DNS per line',:area],['dns_grace','DNS failure grace in seconds',:number,300],['geoip_url','Country MMDB update URL']]
-     sections['Nginx'] = [['default_site','Unmatched requests',%w[404 444 welcome redirect html]],['default_redirect_url','Default redirect URL'],['default_html','Default site HTML',:area],['advanced_http','HTTP directives',:area]]
+     sections['Nginx'] = [['access_log','Enable access logs · RAM only',:check,true],['default_site','Unmatched requests',%w[404 444 welcome redirect html]],['default_redirect_url','Default redirect URL'],['default_html','Default site HTML',:area],['advanced_http','HTTP directives',:area]]
    end %>
 <% if r['npm_reset_required'] %><div class="alert alert-warning">The source password was missing or looked like a placeholder. Set a new password before enabling this account.</div><% end %>
 <% if r['npm_origin'] %><div class="alert alert-warning">Imported from <%= h r['npm_origin'] %>. Review all access rules and directives before enabling.</div><% end %>

@@ -94,7 +94,7 @@ class ProxyTest < GateTest
         assert_includes answer.value, "X-Gate-Scope: hosts:#{redirect['id']}"
         assert_equal(status == 403 ? '403' : '301', response.code)
       end
-      entry = File.foreach("#{Proxy.directory}/access.log").map { |line| JSON.parse(line) }.find { |r| r['host'] == 'redirect.example.test' }
+      entry = File.foreach("#{Proxy.directory}/access.log").map { |line| JSON.parse(line) }.find { |r| r['scope'] == "hosts:#{redirect['id']}" }
       assert_equal "hosts:#{redirect['id']}", entry.fetch('scope')
       assert_kind_of Integer, entry.fetch('bytes')
       refute entry.key?('uri')
@@ -370,6 +370,10 @@ class ProxyTest < GateTest
       assert_equal 'udp', data
       datagrams.send('ok', 0, address[3], address[1])
       assert_equal 'ok', udp.recv(1024)
+      %w[tcp udp].each do |protocol|
+        values = relay.stats.sample.fetch(protocol)
+        assert_equal [1,1,3,2], values.values_at(:active,:opened_total,:upstream_bytes_total,:downstream_bytes_total)
+      end
       permitted = false
       assert_nil client.read(1)
       udp.send('not allowed', 0)

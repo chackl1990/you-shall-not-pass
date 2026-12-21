@@ -38,7 +38,13 @@
     return Number.isFinite(value) && value >= 0;
   }
 
-  function updateEngine(nginx) {
+  const resources = [...panel.querySelectorAll('[data-resource]')];
+  function volume(bytes) {
+    if (!valid(bytes)) return '—';
+    const i = Math.min(4, Math.floor(Math.log(Math.max(1,bytes))/Math.log(1024)));
+    return number.format(bytes / 1024**i) + ' ' + ['B','KiB','MiB','GiB','TiB'][i];
+  }
+  function updateEngine(nginx, system = {}, protocols = {}) {
     if (!engine) return;
     const available = nginx?.up === true && connectionNames.every(key => valid(nginx[key]));
     const flag = available ? 'true' : nginx?.up === false ? 'false' : 'unknown';
@@ -46,6 +52,21 @@
       engine.dataset.up = flag;
       const label = available ? 'Nginx online' : flag === 'false' ? 'Nginx unavailable' : 'Nginx status unknown';
       if (engine.textContent !== label) engine.textContent = label;
+    }
+    for (const node of resources) {
+      const key = node.dataset.resource;
+      const stats = protocols[key];
+      if (!available) node.textContent = '—';
+      else if (stats) {
+        node.textContent = stats.active + ' active · ↑ ' + volume(stats.upstream_bps) + '/s · ↓ ' + volume(stats.downstream_bps) + '/s';
+        node.title = 'Opened ' + stats.opened_total + ' · Rejected ' + stats.rejected_total;
+      } else {
+        const cpu = system[key + '_cpu_percent'];
+        const ram = key === 'nginx' ? system.nginx_rss_bytes : system.container_memory_bytes;
+        node.textContent = valid(ram) || valid(cpu) ?
+          (valid(cpu) ? number.format(cpu) + '% CPU' : '— CPU') + ' · ' + volume(ram) + (key === 'nginx' ? ' RSS' : ' RAM') : '—';
+      }
+      if (!available) node.removeAttribute('title');
     }
     for (const key of connectionNames) metric(key, available ? nginx[key] : null);
   }
@@ -103,7 +124,7 @@
     }
     if (lastAt !== at) lastFresh = performance.now();
     lastAt = at;
-    updateEngine(nginx);
+    updateEngine(nginx, data.system, data.protocols);
     time.hidden = false;
     time.dateTime = new Date(stamp).toISOString();
     time.textContent = clock.format(stamp);

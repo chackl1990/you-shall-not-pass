@@ -7,6 +7,7 @@ require 'digest'
 require 'securerandom'
 require 'time'
 require_relative 'store'
+require_relative 'ram_events'
 require_relative 'identity'
 require_relative 'certificates'
 
@@ -482,6 +483,7 @@ class Migration
         end
       end
     end
+    RamEvents.normalize(data)
     acl = row['access_list_id'].to_i
     if acl.positive?
       list = @lists[acl]

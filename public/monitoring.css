@@ -96,3 +96,7 @@
   .monitor-context time{padding-left:.35rem}
   .monitor-overview{gap:.65rem}
 }
+.monitor-resources{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.65rem 1.4rem;padding:.85rem var(--space);border-top:1px solid var(--tblr-border-color);font-size:.8rem}
+.monitor-resources>div{display:flex;align-items:center;justify-content:space-between;gap:.45rem;flex-wrap:wrap}
+.monitor-resources span{color:var(--quiet);font-variant-numeric:tabular-nums}
+@container(max-width:720px){.monitor-resources{grid-template-columns:1fr}}

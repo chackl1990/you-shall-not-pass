@@ -12,6 +12,7 @@ lock = File.open(File.join(data,'.offline.lock'), File::RDWR | File::CREAT | Fil
 abort 'Data directory busy' unless lock.flock(File::LOCK_EX | File::LOCK_NB)
 at_exit { lock.close }
 Store.setup(data)
+RamEvents.start
 ENV['TZ'] = Store.settings.fetch('timezone','Europe/Vienna')
 Access.setup
 Gate.setup
@@ -35,11 +36,12 @@ http = server.run
 error_reader, error_writer = IO.pipe
 nginx = spawn('nginx', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf', '-g', 'daemon off;', err: error_writer)
 error_writer.close
-monitor.start
+relay_engine = Relay.new { |id, ip| Gate.stream_allowed?(id, ip) }
+monitor.start(nginx, relay_engine.stats)
 error_thread = Thread.new { Logbook.consume(error_reader) }
 stopping = false
 %w[INT TERM].each { |signal| Signal.trap(signal) { stopping = true } }
-relay = Thread.new { Relay.new { |id, ip| Gate.stream_allowed?(id, ip) }.run }
+relay = Thread.new { relay_engine.run }
 
 def worker(name, &task)
   Thread.new do

@@ -75,7 +75,8 @@ class LiveTraffic
     end
   end
 
-  def initialize
+  def initialize(events: RamEvents.active?)
+    @events = events
     @path = Logbook.active
     @guard = Mutex.new
     @totals = EMPTY.dup
@@ -164,13 +165,15 @@ class LiveTraffic
     return unless line.start_with?('{')
     row = JSON.parse(line, max_nesting: 8)
     scope, time, status, bytes, duration = row.values_at('scope', 'time', 'status', 'bytes', 'duration')
-    return unless scope.is_a?(String) && SCOPE.match?(scope)
+    return unless scope.is_a?(String)
     return unless status.is_a?(Integer) && status.between?(100, 599)
     return unless bytes.is_a?(Integer) && bytes.between?(0, 2**53)
     return unless time.is_a?(String) && time.bytesize <= 40
-    at = Time.iso8601(time).to_i
+    at = time.match?(/\A[0-9]{10}\.[0-9]{3}\z/) ? time.to_i : Time.iso8601(time).to_i
     # Reading the private status socket and log can cross a second boundary.
     return if at > now + 1
+    RamEvents.record(row, at) if @events
+    return unless SCOPE.match?(scope)
     duration = nil unless duration.is_a?(Numeric) && duration.finite? && duration.between?(0, 2**53)
     add(@totals, status, bytes, duration)
     return if at < now - WINDOW

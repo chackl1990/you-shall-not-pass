@@ -125,7 +125,9 @@ class ImportReviewTest < GateTest
     refute b['cloudflare_only']
     assert_includes a['npm_review_reasons'],'HTTP logging disabled by source'
     refute_includes b['npm_review_reasons'],'HTTP logging disabled by source'
-    assert_equal text,a['advanced']
+    assert_equal false,a['access_log']
+    refute_includes a['advanced'],'access_log'
+    assert_includes a['advanced'],'http_cf_connecting_ip'
   end
 
   def test_cloudflare_zone_lookup_and_exact_cleanup

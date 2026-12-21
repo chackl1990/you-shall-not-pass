@@ -2,6 +2,7 @@
 
 require 'socket'
 require_relative '../lib/proxy'
+require_relative '../lib/stream_stats'
 
 # A dedicated event loop owns stream sockets so browser revocation can tear down
 # one IP's live TCP sessions and UDP associations without reloading Nginx or
@@ -19,7 +20,10 @@ class Relay
     relay.run
   end
 
+  attr_reader :stats
+
   def initialize(&decision)
+    @stats = StreamStats.new
     @decision = decision
     @listeners = {}
     @flows = {}
@@ -90,19 +94,16 @@ class Relay
 
     result = @flows.size < CAPACITY && permitted?(listener, peer)
     @denied[key] = true if !result && @denied.size < CAPACITY
+    @stats.change(listener.protocol, :rejected_total) unless result
     log(listener, peer, result ? 200 : 403)
     result
   end
 
   def log(listener, peer, status)
     record = listener.record
-    event = { scope: "streams:#{record['id']}", ip: peer.ip_address,
-              time: Time.now.utc.iso8601, host: record['name'], method: listener.protocol.upcase,
-              uri: ":#{record['incoming_port']}", status: status }
-    File.open("#{Proxy.directory}/access.log", 'a') { |file| file.write("#{JSON.generate(event)}\n") }
-  rescue SystemCallError
-    # Logging errors do not change a policy decision.
-    nil
+    return unless RamEvents.active? && RamEvents.global? && record['access_log'] != false
+    RamEvents.push('scope'=>"streams:#{record['id']}", 'ip'=>peer.ip_address, 'at'=>Time.now.to_i,
+                   'method'=>listener.protocol.upcase, 'status'=>status, 'bytes'=>0)
   end
 
   def review
@@ -176,6 +177,8 @@ class Relay
     backend = Socket.new(dest.afamily, :STREAM)
     pending = backend.connect_nonblock(dest, exception: false) == :wait_writable
     buffers = { client => +''.b, backend => +''.b }
+    @stats.change("tcp",:active)
+    @stats.change("tcp",:opened_total)
     @flows[backend] = Flow.new(listener, client, peer, backend, now + (pending ? 5 : 3600), pending, buffers, {})
   rescue SystemCallError, IOError
     client&.close
@@ -194,10 +197,13 @@ class Relay
       backend = Socket.new(dest.afamily, :DGRAM)
       backend.connect(dest)
       flow = Flow.new(listener, nil, peer, backend)
+      @stats.change("udp",:active)
+      @stats.change("udp",:opened_total)
       @flows[backend] = @associations[key] = flow
     end
     flow.deadline = now + 60
-    flow.backend.write_nonblock(data, exception: false)
+    sent = flow.backend.write_nonblock(data, exception: false)
+    @stats.change("udp",:upstream_bytes_total,sent) if sent.is_a?(Integer)
   rescue SystemCallError, IOError
     flow ? drop(flow) : backend&.close
   end
@@ -206,7 +212,8 @@ class Relay
     unless flow.client
       packet = source.recv_nonblock(65_535, exception: false)
       return if packet == :wait_readable
-      flow.listener.socket.send(packet, Socket::MSG_DONTWAIT, flow.peer)
+      sent = flow.listener.socket.send(packet, Socket::MSG_DONTWAIT, flow.peer)
+      @stats.change("udp",:downstream_bytes_total,sent)
       return
     end
 
@@ -238,13 +245,16 @@ class Relay
     end
     bytes = flow.buffers[destination]
     sent = destination.write_nonblock(bytes, exception: false)
-    bytes.slice!(0, sent) unless sent == :wait_writable
+    return if sent == :wait_writable
+    @stats.change("tcp", destination == flow.client ? :downstream_bytes_total : :upstream_bytes_total, sent)
+    bytes.slice!(0,sent)
   rescue SystemCallError, IOError
     drop(flow)
   end
 
   def drop(flow)
-    @flows.delete(flow.backend)
+    return unless @flows.delete(flow.backend)
+    @stats.change(flow.listener.protocol,:active,-1)
     @associations.delete([flow.listener.socket, flow.peer.to_sockaddr]) unless flow.client
     flow.backend.close
     flow.client&.close

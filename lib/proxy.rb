@@ -9,6 +9,7 @@ require 'securerandom'
 require 'socket'
 require 'time'
 require_relative 'store'
+require_relative 'logbook'
 require_relative 'location_policy'
 
 # Only administrator-authored advanced sections are allowed to contain raw
@@ -335,7 +336,7 @@ module Proxy
         proxy_ssl_server_name on;
         proxy_read_timeout #{upgrade ? '3600s' : '60s'};
         #{item['cache'] ? 'expires $asset_age;' : ''}
-        #{route['advanced']}
+        #{RamEvents.directives(route['advanced'])}
       }
     NGINX
   end
@@ -433,7 +434,7 @@ module Proxy
           return 403;
         }
         #{compatibility_variables(item)}
-        #{item['advanced']}
+        #{RamEvents.directives(item['advanced'])}
         #{locations(item)}
       NGINX
     end
@@ -446,6 +447,14 @@ module Proxy
 
   def preview(version: 'preview')
     settings = Store.settings
+    disabled = []
+    %w[hosts streams].each do |kind|
+      Store.all(kind).each do |item|
+        disabled << "#{kind}:#{item['id']}" if RamEvents.normalize(item)['access_log'] == false
+      end
+    end
+    log_all = RamEvents.normalize(settings)['access_log'] != false
+    events_dir = safe_file(Logbook.directory)
     domains = [settings['management_domain'].to_s.downcase]
     servers = []
     streams = Store.all('streams').select { |s| s.fetch('enabled', true) }
@@ -477,11 +486,11 @@ module Proxy
                            'X-Generator' 'X-Backend-Server' 'X-Server' 'X-Server-Version' 'X-Drupal-Cache'
                            'X-Drupal-Dynamic-Cache' 'X-Varnish' 'Via' 'X-Puma-Worker' 'X-Application-Version'
                            'X-Framework' 'X-Version' 'X-Backend' 'X-Served-By' 'X-Cache-Hits' 'Server-Timing';
-        client_body_temp_path #{dir}/body;
-        proxy_temp_path #{dir}/proxy;
-        fastcgi_temp_path #{dir}/fastcgi;
-        uwsgi_temp_path #{dir}/uwsgi;
-        scgi_temp_path #{dir}/scgi;
+        client_body_temp_path #{events_dir}/body;
+        proxy_temp_path #{events_dir}/proxy;
+        fastcgi_temp_path #{events_dir}/fastcgi;
+        uwsgi_temp_path #{events_dir}/uwsgi;
+        scgi_temp_path #{events_dir}/scgi;
         map "$host|$http_host" $forward_host {
           "~*^(?<gate_name>[^|]+)\\|\\k<gate_name>(?<gate_port>:[0-9]+)$" "$host$gate_port";
           default $host;
@@ -489,8 +498,19 @@ module Proxy
         map $scheme $x_forwarded_scheme { default $scheme; }
         map $scheme $x_forwarded_proto { default $scheme; }
         map $request $gate_log_scope { default default; }
-        log_format safe escape=json '{"scope":"$gate_log_scope","ip":"$realip_remote_addr","time":"$time_iso8601","host":"$host","method":"$request_method","bytes":$body_bytes_sent,"duration":$request_time,"status":$status}';
-        access_log #{dir}/access.log safe;
+        map "$gate_log_scope:$uri" $event_needed {
+          default 1;
+          "admin:/metrics" 0;
+          "admin:/monitoring/live" 0;
+        }
+        map $gate_log_scope $event_details {
+          default #{log_all ? 1 : 0};
+          #{disabled.map { |scope| "#{scope} 0;" }.join(" ")}
+        }
+        map $event_details $event_ip { default ""; 1 $realip_remote_addr; }
+        map $event_details $event_method { default ""; 1 $request_method; }
+        log_format safe escape=json '{"scope":"$gate_log_scope","ip":"$event_ip","time":"$msec","method":"$event_method","bytes":$body_bytes_sent,"duration":$request_time,"status":$status}';
+        access_log #{events_dir}/access.log safe#{RamEvents.active? ? ' buffer=32k flush=500ms' : ''} if=$event_needed;
         ssl_protocols TLSv1.2 TLSv1.3;
         map $http_upgrade $connection_upgrade { default upgrade; '' close; }
         map $uri $asset_age { default off; ~*\\.(css|js|gif|png|jpg|jpeg|webp|svg|ico|woff2?)$ 30m; }
@@ -513,7 +533,7 @@ module Proxy
           ssl_reject_handshake on;
           return 404;
         }
-        #{settings['advanced_http']}
+        #{RamEvents.directives(settings['advanced_http'])}
         #{management(settings)}
         #{servers.join("\n")}
       }
@@ -547,7 +567,7 @@ module Proxy
       # Changes can originate in the certificate worker and management process.
       File.open("#{dir}/apply.lock", File::RDWR | File::CREAT, 0o600) do |lock|
         lock.flock(File::LOCK_EX)
-        install(dir, bootstrap)
+        install(dir, bootstrap).tap { RamEvents.logging = Store.settings.fetch('access_log',true) }
       end
     end
   rescue SystemCallError => e

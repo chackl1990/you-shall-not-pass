@@ -8,7 +8,8 @@ The service entry point is [bin/start](../bin/start). It acquires an exclusive s
 | --- | --- |
 | /data/gate.sqlite | Sequel storage with SQLite WAL and indexed record kinds |
 | /data/master.key | Installation encryption key. Loss prevents recovery of encrypted values |
-| /data/nginx | Generated configuration, PID, temporary paths and access log |
+| /data/nginx | Generated configuration, PID and private sockets |
+| /tmp | Bounded tmpfs for request buffers and transient event data |
 | /data/backups | Owner-only [online snapshots](backup.md) with a copy of the installation key. Protect the volume as a secret. |
 | /data/run | Private Puma socket |
 | /data/certificates | Versioned key pairs, local authority and ACME state |

@@ -491,6 +491,7 @@ module Proxy
         fastcgi_temp_path #{events_dir}/fastcgi;
         uwsgi_temp_path #{events_dir}/uwsgi;
         scgi_temp_path #{events_dir}/scgi;
+        map_hash_bucket_size 128;
         map "$host|$http_host" $forward_host {
           "~*^(?<gate_name>[^|]+)\\|\\k<gate_name>(?<gate_port>:[0-9]+)$" "$host$gate_port";
           default $host;
@@ -498,7 +499,6 @@ module Proxy
         map $scheme $x_forwarded_scheme { default $scheme; }
         map $scheme $x_forwarded_proto { default $scheme; }
         map $request $gate_log_scope { default default; }
-        map_hash_bucket_size 128;
         map "$gate_log_scope:$uri" $event_needed {
           default 1;
           "admin:/metrics" 0;

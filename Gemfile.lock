@@ -34,6 +34,7 @@ GEM
     ffi-compiler (1.4.3)
       ffi (>= 1.15.5)
       rake
+    fiddle (1.1.8)
     ipaddr (1.3.2)
     json (3.3.1)
     logger (1.7.0)
@@ -96,6 +97,7 @@ DEPENDENCIES
   argon2 (~> 2.3)
   bcrypt
   csv
+  fiddle (= 1.1.8)
   ipaddr
   maxmind-db
   minitest (~> 5.25)
@@ -113,4 +115,4 @@ DEPENDENCIES
   sqlite3 (~> 2.5)
 
 BUNDLED WITH
-   2.5.22
+   4.0.24

@@ -90,7 +90,7 @@ docker compose build gate
 docker run --rm you-shall-not-pass:local bundle exec ruby -Itest -e 'Dir["test/*_test.rb"].sort.each { |f| require_relative f }'
 ```
 
-For local development use Linux with libseccomp2, Ruby 3.3, Bundler, Nginx with auth_request, stub_status, headers-more and stream support. Install the exact Tabler assets as shown in the Dockerfile. With Chromium and Python Playwright available, run the browser checks **sequentially** in an isolated environment. They share test ports and temporarily ignore self-signed TLS for the disposable installation.
+For local development use Linux with libseccomp2, Ruby 4.0.10, Bundler 4, Nginx with auth_request, stub_status, headers-more and stream support. Install the exact Tabler assets as shown in the Dockerfile. With Chromium and Python Playwright available, run the browser checks **sequentially** in an isolated environment. They share test ports and temporarily ignore self-signed TLS for the disposable installation.
 
 ```sh
 python test/browser.py

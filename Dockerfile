@@ -1,11 +1,12 @@
 # syntax=docker/dockerfile:1
-FROM ruby:3.3-slim-trixie@sha256:89e2d7168046c53f3bab819f80c5a5cfa6d93443f1b3fb0c745c39fe01ae7bdf AS ruby
+FROM ruby:4.0.10-slim-trixie AS ruby
 WORKDIR /app
-ENV BUNDLE_FROZEN=true
+ENV BUNDLE_FROZEN=true BUNDLE_PATH=/usr/local/bundle
+RUN ruby --disable=all -e 'abort unless RUBY_VERSION == "4.0.10"; puts RUBY_DESCRIPTION'
 
 FROM ruby AS build
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential curl libssl-dev libyaml-dev pkg-config \
+    build-essential curl libssl-dev libyaml-dev libffi-dev pkg-config \
     && rm -rf /var/lib/apt/lists/*
 # Local assets only. Integrity checked against the npm package manifest.
 RUN curl -fsSL --retry 3 https://registry.npmjs.org/@tabler/core/-/core-1.8.5.tgz -o tabler.tgz \
@@ -13,9 +14,9 @@ RUN curl -fsSL --retry 3 https://registry.npmjs.org/@tabler/core/-/core-1.8.5.tg
     && mkdir public && tar -xzf tabler.tgz --strip-components=3 -C public \
         package/dist/css/tabler.min.css package/dist/js/tabler.min.js
 COPY Gemfile Gemfile.lock ./
-RUN gem install --conservative --no-document bundler -v 2.5.22 \
-    && bundle _2.5.22_ install --jobs 3 --retry 3 \
-    && rm -rf /usr/local/bundle/cache
+RUN gem install --conservative --no-document bundler -v 4.0.24 \
+    && bundle _4.0.24_ install --jobs 3 --retry 3 \
+    && rm -rf /usr/local/bundle/ruby/*/cache
 
 FROM ruby AS runtime
 LABEL org.opencontainers.image.title="YouShallNotPass" \

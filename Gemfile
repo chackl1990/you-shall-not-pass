@@ -11,6 +11,7 @@ gem 'rqrcode'
 gem 'acme-client'
 gem 'maxmind-db'
 gem 'csv'
+gem 'fiddle', '1.1.8', require: false
 gem 'resolv'
 gem 'net-http'
 gem 'ipaddr'

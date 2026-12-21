@@ -489,13 +489,18 @@ module Proxy
         map $scheme $x_forwarded_scheme { default $scheme; }
         map $scheme $x_forwarded_proto { default $scheme; }
         map $request $gate_log_scope { default default; }
-        log_format safe escape=json '{"scope":"$gate_log_scope","ip":"$realip_remote_addr","time":"$time_iso8601","host":"$host","method":"$request_method","bytes":$body_bytes_sent,"status":$status}';
+        log_format safe escape=json '{"scope":"$gate_log_scope","ip":"$realip_remote_addr","time":"$time_iso8601","host":"$host","method":"$request_method","bytes":$body_bytes_sent,"duration":$request_time,"status":$status}';
         access_log #{dir}/access.log safe;
         ssl_protocols TLSv1.2 TLSv1.3;
         map $http_upgrade $connection_upgrade { default upgrade; '' close; }
         map $uri $asset_age { default off; ~*\\.(css|js|gif|png|jpg|jpeg|webp|svg|ico|woff2?)$ 30m; }
         upstream gate { server #{listener('NRG_PUMA_PORT', "#{Store.data}/run/app.sock")}; }
-        server { listen #{listener('NRG_STATUS_PORT', "#{dir}/status.sock")}; access_log off; location / { return 200 "#{version}"; } }
+        server {
+          listen #{listener('NRG_STATUS_PORT', "#{dir}/status.sock")};
+          access_log off;
+          location = /stub_status { stub_status; }
+          location / { return 200 "#{version}"; }
+        }
         server {
           #{listen(http_port, 'default_server')}
           #{privacy}
@@ -520,18 +525,18 @@ module Proxy
     raise ConfigError, log.lines.first(5).join unless result.success? && !log.include?('conflicting server name')
   end
 
+  def status_address
+    return Addrinfo.tcp('127.0.0.1', port(ENV['NRG_STATUS_PORT'])) if ENV['NRG_STATUS_PORT']
+    Addrinfo.unix("#{directory}/status.sock")
+  end
+
   def serving?(version)
-    check = proc do |io|
+    status_address.connect(timeout: 0.25) do |io|
       io.write("GET / HTTP/1.0\r\n\r\n")
       return false unless io.wait_readable(0.25)
       io.read_nonblock(4096, exception: false).to_s.end_with?(version)
     end
-    if ENV['NRG_STATUS_PORT']
-      TCPSocket.open('127.0.0.1', port(ENV['NRG_STATUS_PORT']), &check)
-    else
-      UNIXSocket.open("#{directory}/status.sock", &check)
-    end
-  rescue SystemCallError, IOError
+  rescue SystemCallError, SocketError, IOError
     false
   end
 

@@ -27,7 +27,7 @@ cleanup() {
 trap cleanup EXIT
 # The anonymous /data volume holds the installation key. Never print container logs.
 cid=$(docker run --pull=never --platform "$platform" -d --init --cap-drop ALL \
-  --cap-add NET_BIND_SERVICE -p 127.0.0.1::81/tcp "$image")
+  --cap-add NET_BIND_SERVICE -e YSNP_METRICS_TOKEN_FILE=/tmp/metrics-test -p 127.0.0.1::81/tcp "$image")
 address=$(docker port "$cid" 81/tcp)
 [[ "$address" =~ ^127\.0\.0\.1:[0-9]+$ ]] || {
   echo "Expected one loopback-only port binding" >&2
@@ -42,6 +42,7 @@ for attempt in {1..60}; do
   if status=$(curl --noproxy '*' -ks --connect-timeout 2 --max-time 8 -o "$page" \
       -w '%{http_code}' "https://$address/_gate/setup") &&
       [[ "$status" == 200 ]] && grep -Fq 'action="/_gate/setup"' "$page" && grep -Fq 'id="token"' "$page"; then
+    docker exec "$cid" ruby test/docker_metrics.rb
     docker stop --time 30 "$cid" >/dev/null
     [[ "$(docker inspect --format '{{.State.ExitCode}}' "$cid")" == 0 ]] || {
       echo "$platform did not shut down cleanly" >&2

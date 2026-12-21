@@ -1,0 +1,140 @@
+# frozen_string_literal: true
+
+require_relative 'helper'
+require_relative '../lib/app'
+require 'rack/mock'
+
+class MonitoringTest < GateTest
+  def setup
+    super
+    @old_path = ENV['YSNP_METRICS_TOKEN_FILE']
+    @path = ENV['YSNP_METRICS_TOKEN_FILE'] = File.join(@tmp, 'secret')
+    @password = SecureRandom.hex(32)
+    @admin = Store.save('users', 'username'=>'operator', 'admin'=>true, 'enabled'=>true)
+    @manager = Store.save('users', 'username'=>'owner', 'enabled'=>true)
+    @owned = Store.save('hosts', 'name'=>'private.site', 'manager_ids'=>[@manager['id']], 'enabled'=>true)
+    @other = Store.save('streams', 'name'=>'other.site', 'enabled'=>true)
+    @app = Rack::MockRequest.new(App.new)
+    @now = Time.now.to_i
+    FileUtils.mkdir_p(Logbook.directory)
+    File.write(Logbook.active,'')
+    @traffic = LiveTraffic.new
+    @engine = {active:8, reading:2, writing:1, waiting:5, requests:42, accepted:35, handled:34}
+    @probe = Struct.new(:read).new(@engine)
+    @monitor = Monitoring.new(traffic:@traffic,status:@probe)
+    add("hosts:#{@owned['id']}",404)
+    add("streams:#{@other['id']}",502)
+    add('admin',403)
+    @monitor.sample(now:@now)
+  end
+
+  def teardown
+    ENV['YSNP_METRICS_TOKEN_FILE'] = @old_path
+    @traffic.close
+    super
+  end
+
+  def add(scope,status)
+    File.open(Logbook.active,'a') do |log|
+      log.puts JSON.generate(scope:scope, time:Time.at(@now-1).utc.iso8601, ip:'192.0.2.9',
+                             status:status, bytes:10, duration:0.25, host:'private.site')
+    end
+  end
+
+  def request(url, bearer:nil, user:nil, step:'active', protocol:'https', scope:'admin', method:'GET')
+    token = Identity.issue('admin',Store.settings,user,step:step) if user
+    headers = {'HTTP_X_GATE_SCOPE'=>scope,'HTTP_X_GATE_IP'=>'192.0.2.1',
+      'HTTP_COOKIE'=>"__Host-s_#{Identity.digest('admin')[0,12]}=#{token}"}
+    headers['HTTP_AUTHORIZATION'] = "Bearer #{bearer}" if bearer
+    Monitoring.stub(:current, @monitor) do
+      @app.request(method,"#{protocol}://example.test#{url}", headers)
+    end
+  end
+
+  def test_separate_scrape_credentials_rotation_and_no_secret_echo
+    assert_equal 403,request('/metrics',bearer:@password).status
+    File.write(@path, @password+"\n")
+    assert_equal 403,request('/metrics',user:@admin).status
+    assert_equal 403,request('/metrics',bearer:'z'*64).status
+    assert_equal 403,request('/metrics',bearer:@password,method:'POST').status
+    assert_equal 403,request('/metrics',bearer:@password,protocol:'http').status
+    assert_equal 403,request('/metrics?token=redacted',bearer:@password).status
+    refute_equal 200,request('/metrics',bearer:@password,scope:"hosts:#{@owned['id']}").status
+    result = request('/metrics',bearer:@password)
+    assert_equal 200,result.status
+    assert_equal Monitoring::TYPE,result['content-type']
+    assert_equal 'no-store',result['cache-control']
+    assert_nil result['set-cookie']
+    refute_match(/192\.0|private\.site|other\.site|operator|owner|\{/,result.body)
+    refute_includes result.body,@password
+    assert_includes result.body,"nginx_http_requests_total 42\n"
+    assert_includes result.body,"youshallnotpass_http_requests_total 2\n"
+    assert_includes result.body,"youshallnotpass_http_request_duration_seconds_total 0.5\n"
+    assert_equal 403,request('/monitoring/live',bearer:@password).status
+    page = request('/monitoring',user:@admin)
+    assert_includes page.body,'Token configured'
+    refute_includes page.body,@password
+    replacement = SecureRandom.hex(32)
+    File.write(@path,replacement)
+    assert_equal 403,request('/metrics',bearer:@password).status
+    assert_equal 200,request('/metrics',bearer:replacement).status
+    File.unlink(@path)
+    assert_equal 403,request('/metrics',bearer:replacement).status
+  end
+
+  def test_global_network_block_precedes_scrape_and_dashboard_access
+    File.write(@path,@password)
+    list = Store.save('lists', 'type'=>'ip', 'name'=>'Blocked', 'entries'=>['192.0.2.1'])
+    Store.save('settings',Store.settings.merge('global_ids'=>[list['id']]))
+    assert_equal 403,request('/metrics',bearer:@password).status
+    assert_equal 403,request('/monitoring/live',user:@admin).status
+  end
+
+  def test_invalid_token_sources_and_unauthenticated_assets
+    ['', 'x'*31, 'x'*129, "#{@password}\nextra", "a"*40+"\xFF".b].each do |bad|
+      File.binwrite(@path,bad)
+      assert_nil Monitoring.token
+    end
+    File.rename(@path,@path+'.actual')
+    File.write(@path+'.actual',@password)
+    File.symlink(@path+'.actual',@path)
+    assert_nil Monitoring.token
+    %w[monitoring.js monitoring.css].each do |name|
+      refute_equal 200,request("/_gate/#{name}").status
+      assert_equal 200,request("/_gate/#{name}",user:@manager).status
+    end
+    assert_equal 403,request('/monitoring/live',user:@admin,step:'verify').status
+    assert_equal 403,request('/monitoring/live',user:@admin,method:'POST').status
+    assert_equal 403,request('/monitoring',user:@manager).status
+  end
+
+  def test_manager_traffic_is_filtered_on_each_request
+    response = request('/monitoring/live',user:@manager)
+    assert_equal 200, response.status
+    assert_equal 'no-store', response['cache-control']
+    info = JSON.parse(response.body)
+    refute info.key?('nginx')
+    assert_equal 1,info.dig('traffic','client_errors')
+    assert_equal 0,info.dig('traffic','server_errors')
+    assert_equal 0.1,info.dig('traffic','requests_per_second')
+    rest = JSON.parse(request('/monitoring/live',user:@admin).body)
+    assert_equal 8,rest.dig('nginx','active')
+    assert_equal 1,rest.dig('traffic','server_errors')
+    assert_equal 2,rest.dig('traffic','bytes_per_second')
+    Store.save('hosts',@owned.merge('manager_ids'=>[]))
+    assert_equal 403,request('/monitoring/live',user:@manager).status
+  end
+
+  def test_missing_and_stale_probes_never_fabricate_zero_traffic
+    stale = @monitor.prometheus(now:@now+10)
+    assert_includes stale,"nginx_up 0\n"
+    assert_includes stale,"youshallnotpass_access_log_up 0\n"
+    refute_includes stale,'nginx_connections_active'
+    refute_includes stale,'youshallnotpass_http_requests_total'
+    @probe.read = nil
+    @monitor.sample(now:@now)
+    info = @monitor.dashboard(@admin,now:@now)
+    assert_equal({up:false},info[:nginx])
+    assert_equal 250,info[:traffic][:average_ms]
+  end
+end

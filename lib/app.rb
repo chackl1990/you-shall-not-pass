@@ -8,6 +8,7 @@ require_relative 'auth_routes'
 require_relative 'migration'
 require_relative 'admin'
 require_relative 'api'
+require_relative 'monitoring'
 
 class App
   include AuthRoutes
@@ -16,7 +17,7 @@ class App
 
   ROOT = File.expand_path('..',__dir__)
   PUBLIC_ASSETS = %w[form.css form.js auth.js].freeze
-  ASSETS = %w[mark.svg icon.svg tabler.min.css tabler.min.js gate.css gate.js certificates.js access.js locations.js locations.css].freeze
+  ASSETS = %w[monitoring.css monitoring.js mark.svg icon.svg tabler.min.css tabler.min.js gate.css gate.js certificates.js access.js locations.js locations.css].freeze
   HEADERS = {
     'cache-control'=>'no-store', 'referrer-policy'=>'same-origin',
     'x-content-type-options'=>'nosniff', 'x-frame-options'=>'DENY',
@@ -60,6 +61,14 @@ class App
     return [204,{},[]] if @scope == 'admin' && env['HTTP_X_GATE_CHECK'] == '1' && @path == '/_gate/check'
     return check if env['HTTP_X_GATE_CHECK'] == '1' && @path == '/_gate/check' && @scope.start_with?('hosts:')
     return denied unless @req.ssl?
+    if @scope == 'admin' && @path == '/metrics'
+      return denied unless @req.get? && @req.query_string.empty? && Monitoring.authorized?(env['HTTP_AUTHORIZATION'])
+      return [200, HEADERS.merge('content-type'=>Monitoring::TYPE), [Monitoring.current.prometheus]]
+    end
+    if @scope == 'admin' && @path == '/monitoring/live'
+      return denied unless @req.get? && manager?(current_user)
+      return json(Monitoring.current.dashboard(current_user))
+    end
     file = @path.delete_prefix('/_gate/')
     if @path.start_with?('/_gate/') && asset_allowed?(file)
       type = Rack::Mime.mime_type(File.extname(file))

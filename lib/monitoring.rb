@@ -1,0 +1,126 @@
+# frozen_string_literal: true
+
+require_relative 'identity'
+require_relative 'access'
+require_relative 'nginx_status'
+require_relative 'live_traffic'
+
+# One process samples Nginx independently of dashboard visitors and scrapers.
+# Only the fixed allowlist below is exposed, without per-resource labels.
+class Monitoring
+  SECRET_FILE = '/run/secrets/metrics_token'
+  TOKEN = /\A[A-Za-z0-9_-]{32,128}\z/
+  TYPE = 'text/plain; version=0.0.4; charset=utf-8'
+  NGINX = {
+    active:   ['nginx_connections_active', :gauge, 'Active client connections, including idle connections.'],
+    reading:  ['nginx_connections_reading', :gauge, 'Connections reading request headers.'],
+    writing:  ['nginx_connections_writing', :gauge, 'Connections writing responses.'],
+    waiting:  ['nginx_connections_waiting', :gauge, 'Idle client connections.'],
+    accepted: ['nginx_connections_accepted_total', :counter, 'Connections accepted by Nginx.'],
+    handled:  ['nginx_connections_handled_total', :counter, 'Connections handled by Nginx.'],
+    requests: ['nginx_http_requests_total', :counter, 'HTTP requests on all Nginx listeners, including monitoring.']
+  }.freeze
+  TRAFFIC = {
+    requests: ['http_requests_total', 'Logged HTTP responses for hosts and stream portals.'],
+    bytes: ['http_response_bytes_total', 'Logged response body bytes for hosts and stream portals.'],
+    client_errors: ['http_client_errors_total', 'Logged HTTP 4xx responses for hosts and stream portals.'],
+    server_errors: ['http_server_errors_total', 'Logged HTTP 5xx responses for hosts and stream portals.'],
+    timed_requests: ['http_timed_requests_total', 'Logged service requests with a measured duration.'],
+    duration_seconds: ['http_request_duration_seconds_total', 'Total duration of measured service requests in seconds.']
+  }.freeze
+
+  class << self
+    def current
+      @current ||= new
+    end
+
+    # Re-read a small regular file for each scrape. A removed or invalid token
+    # immediately disables access, including for previously authorized scrapers.
+    def token
+      path = ENV.fetch('YSNP_METRICS_TOKEN_FILE', SECRET_FILE)
+      return unless path.start_with?('/')
+      File.open(path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |file|
+        next unless file.stat.file?
+        value = file.binmode.read(132).to_s.chomp
+        value if TOKEN.match?(value)
+      end
+    rescue SystemCallError, IOError, ArgumentError
+      nil
+    end
+
+    def authorized?(authorization)
+      candidate = authorization.to_s[/\ABearer ([a-z0-9_-]{32,128})\z/i, 1]
+      return false unless candidate
+      expected = token
+      !!(expected && Identity.same?(candidate, expected))
+    end
+  end
+
+  def initialize(traffic: LiveTraffic.new, status: NginxStatus)
+    @traffic, @status = traffic, status
+    @guard = Mutex.new
+    @sampled_at = 0
+  end
+
+  def start
+    Thread.new do
+      loop do
+        started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        begin
+          sample
+        rescue StandardError => e
+          warn "Monitoring sample failed (#{e.class})"
+        end
+        elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+        sleep [1 - elapsed, 0.1].max
+      end
+    end
+  end
+
+  def sample(now: Time.now.to_i)
+    status = @status.read
+    @guard.synchronize { @sampled_at, @nginx = now, status }
+    @traffic.tick(now: now)
+  end
+
+  def latest(now)
+    @guard.synchronize do
+      fresh = (now - @sampled_at).between?(0, 4)
+      [@sampled_at, fresh ? @nginx : nil]
+    end
+  end
+
+  def dashboard(user, now: Time.now.to_i)
+    # Re-evaluate the user's assignments at request time, not at page load.
+    scopes = Access.scope_labels(user).keys.grep(/\A(?:hosts|streams):/)
+    at, status = latest(now)
+    data = {at: at, traffic: @traffic.snapshot(scopes: scopes, now: now)}
+    if user['admin'] == true
+      data[:nginx] = status ? status.slice(:active, :reading, :writing, :waiting).merge(up: true) : {up: false}
+    end
+    data
+  end
+
+  def prometheus(now: Time.now.to_i)
+    at, status = latest(now)
+    output = +''
+    write = lambda do |name, type, help, value|
+      output << "# HELP #{name} #{help}\n# TYPE #{name} #{type}\n#{name} #{value}\n"
+    end
+    write.call('nginx_up', :gauge, 'Whether the latest private Nginx status probe succeeded.', status ? 1 : 0)
+    if status
+      NGINX.each { |field, metadata| write.call(*metadata, status.fetch(field)) }
+    end
+    write.call('youshallnotpass_last_sample_timestamp_seconds', :gauge,
+               'Unix timestamp of the most recent probe attempt.', at)
+    ready = @traffic.snapshot(scopes: [], now: now)
+    write.call('youshallnotpass_access_log_up', :gauge, 'Whether service log samples are current.', ready ? 1 : 0)
+    if ready
+      totals = @traffic.totals
+      TRAFFIC.each do |field, (suffix, help)|
+        write.call("youshallnotpass_#{suffix}", :counter, help, totals.fetch(field))
+      end
+    end
+    output
+  end
+end

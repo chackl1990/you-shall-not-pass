@@ -1,0 +1,46 @@
+# frozen_string_literal: true
+
+require_relative 'proxy'
+
+# The only endpoint is the same private listener used for reload checks.
+# Return nil when unavailable so monitoring can distinguish gaps from zeros.
+module NginxStatus
+  extend self
+  FIELDS = %i[active accepted handled requests reading writing waiting].freeze
+  LIMIT = 4096
+  TIMEOUT = 0.25
+  REQUEST = "GET /stub_status HTTP/1.0\r\nConnection: close\r\n\r\n"
+  STATUS = /\AActive\ connections:\s+(\d{1,20})\s+
+            server\ accepts\ handled\ requests\s+
+            (\d{1,20})\s+(\d{1,20})\s+(\d{1,20})\s+
+            Reading:\s+(\d{1,20})\s+Writing:\s+(\d{1,20})\s+Waiting:\s+(\d{1,20})\s*\z/x
+
+  def read
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + TIMEOUT
+    Proxy.status_address.connect(timeout: TIMEOUT) do |io|
+      return unless io.write_nonblock(REQUEST, exception: false) == REQUEST.bytesize
+      buffer = +''.b
+      while buffer.bytesize < LIMIT
+        remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        return unless remaining.positive? && io.wait_readable(remaining)
+        chunk = io.read_nonblock(LIMIT - buffer.bytesize, exception: false)
+        return parse(buffer) if chunk.nil?
+        buffer << chunk unless chunk == :wait_readable
+      end
+      nil
+    end
+  rescue StandardError
+    nil
+  end
+
+  private
+
+  def parse(raw)
+    headers, body = raw.split("\r\n\r\n", 2)
+    return unless body && headers.match?(/\AHTTP\/1\.[01] 200 /)
+    length = headers[/^Content-Length:\s*(\d+)\r?$/i, 1]
+    return if length && length.to_i != body.bytesize
+    match = STATUS.match(body)
+    FIELDS.zip(match.captures.map(&:to_i)).to_h if match
+  end
+end

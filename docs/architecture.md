@@ -51,7 +51,8 @@ checks that the Buildx builder reports both platforms and first uploads
 a private commit candidate tagged `sha-<commit>`. It reads the index
 digest emitted by BuildKit and selects one Linux image digest per target
 architecture. Each image must match the commit label, boot with an empty
-volume, return the management setup form over HTTPS and exit cleanly on
+volume, serve the setup form over HTTPS, deny anonymous scrapes, pass a
+[monitoring](monitoring.md) check with a disposable token and exit cleanly on
 SIGTERM. QEMU provides ARM64 execution on the AMD64 runner.
 
 Only after both images pass does the workflow promote that same index to

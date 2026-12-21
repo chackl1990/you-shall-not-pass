@@ -30,10 +30,12 @@ else
   FileUtils.rm_f(socket)
   server.add_unix_listener(socket)
 end
+monitor = Monitoring.current
 http = server.run
 error_reader, error_writer = IO.pipe
 nginx = spawn('nginx', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf', '-g', 'daemon off;', err: error_writer)
 error_writer.close
+monitor.start
 error_thread = Thread.new { Logbook.consume(error_reader) }
 stopping = false
 %w[INT TERM].each { |signal| Signal.trap(signal) { stopping = true } }

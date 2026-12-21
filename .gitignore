@@ -15,3 +15,6 @@ __pycache__/
 **/database.sqlite*
 **/letsencrypt/
 **/custom_ssl/
+
+**/metrics_token
+**/metrics_token.*

@@ -14,6 +14,82 @@
   </div></a></div>
   <% end %>
 </div>
+<link rel="stylesheet" href="/_gate/monitoring.css">
+<section class="card mb-4 monitor" id="monitoring" aria-labelledby="monitor-title" data-state="starting">
+  <header class="monitor-top">
+    <h2 class="card-title" id="monitor-title">
+      <svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.85">
+        <path d="M2 12h5l3-9 4 18 3-9h5"/>
+      </svg>
+      Live traffic
+    </h2>
+    <span class="monitor-badge" id="monitor-state" role="status" aria-atomic="true">Connecting</span>
+    <div class="monitor-context">
+      <span><%= @user['admin'] ? 'All services' : 'Assigned services' %> · <span data-metric="window">10</span>s window</span>
+      <time id="monitor-time" hidden></time>
+      <% if @user['admin'] %>
+        <a href="/monitoring" class="monitor-setup">Prometheus
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg>
+        </a>
+      <% end %>
+    </div>
+  </header>
+  <div class="monitor-data">
+    <div class="monitor-overview">
+      <div>
+        <div class="subheader">Requests / s</div>
+        <strong class="monitor-rate" data-metric="rate">—</strong>
+      </div>
+      <figure class="monitor-history">
+        <svg id="monitor-plot" viewBox="0 0 300 48" preserveAspectRatio="none" role="img"
+             aria-label="Request rate over the last 60 seconds. Waiting for data.">
+          <defs>
+            <linearGradient id="monitor-fade" x1="0%" y1="0%" x2="0%" y2="100%">
+              <stop offset="0%" stop-color="currentColor" stop-opacity=".25"/>
+              <stop offset="100%" stop-color="currentColor" stop-opacity=".015"/>
+            </linearGradient>
+          </defs>
+          <path d="M0 5H300 M0 25H300 M0 45H300" stroke="currentColor" stroke-opacity=".22" stroke-dasharray="3 4" vector-effect="non-scaling-stroke"/>
+          <path id="monitor-fill" fill="url(#monitor-fade)"/>
+          <path id="monitor-trend" stroke="currentColor" stroke-width="2" fill="none"
+                stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
+          <circle id="monitor-end" fill="currentColor" cx="297" cy="45" r="3" visibility="hidden"/>
+        </svg>
+        <figcaption class="monitor-scale"><span>60s ago</span><span>Now</span></figcaption>
+      </figure>
+    </div>
+    <dl class="monitor-metrics">
+      <div>
+        <dt class="subheader">Outbound</dt>
+        <dd><span data-metric="bytes">—</span> <small data-metric="unit">B/s</small></dd>
+      </div>
+      <div>
+        <dt class="subheader">Avg latency</dt>
+        <dd><span data-metric="latency">—</span> <small>ms</small></dd>
+      </div>
+      <div>
+        <dt class="subheader">4xx</dt>
+        <dd data-metric="client">—</dd>
+      </div>
+      <div>
+        <dt class="subheader">5xx</dt>
+        <dd data-metric="server">—</dd>
+      </div>
+    </dl>
+  </div>
+  <% if @user['admin'] %>
+    <div class="monitor-engine">
+      <span id="monitor-nginx" data-up="unknown" role="status" aria-atomic="true">Nginx · Checking</span>
+      <dl class="monitor-connections" aria-label="Nginx connections">
+        <% %w[active reading writing waiting].each do |field| %>
+          <div><dt><%= field.capitalize %></dt><dd data-metric="<%= field %>">—</dd></div>
+        <% end %>
+      </dl>
+    </div>
+  <% end %>
+  <noscript><p class="px-3">Enable JavaScript to see live traffic.</p></noscript>
+</section>
+<script defer src="/_gate/monitoring.js"></script>
 <section class="card mb-4" aria-labelledby="usage-heading">
   <div class="card-header d-flex flex-wrap gap-2">
     <h2 class="card-title" id="usage-heading">HTTP activity</h2>

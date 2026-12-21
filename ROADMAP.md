@@ -10,7 +10,7 @@ The first stable release depends on the [NPM v2.17.1 acceptance matrix](docs/npm
 - **Streams** support TCP, UDP or both, optional TCP TLS termination and browser-maintained IP grants. Revocation affects active flows. All devices sharing the authorized source IP can use the grant.
 - **[Certificates](docs/certificates.md)** support self-signed and internal issuance, PEM inspection and replacement, ZIP export, HTTP-01, [25 of 90 DNS integrations](docs/npm-feature-matrix.md#dns-integrations-90), renewal and ACME revocation.
 - **[SQLite migration](docs/migration.md)** includes preview, staged imports, saved review reports, disabled services, warnings for conflicts and masked credentials, linked access lists, explicit default-site adoption and certificate replacement plans.
-- **Operations** include scoped sign-in, audit and access logs, categorized Nginx errors, log rotation, HTTP activity over 24 hours or seven days, manual and scheduled [backups](docs/backup.md), checksum verification and offline restore.
+- **Operations** include scoped sign-in, audit and access logs, categorized Nginx errors, log rotation, [live NGINX monitoring and Prometheus](docs/monitoring.md), HTTP activity over 24 hours or seven days, manual and scheduled [backups](docs/backup.md), checksum verification and offline restore.
 - **[Management API](docs/api.md)** includes native endpoints and handlers for all 70 method and path pairs in the reference inventory. Isolated tests cover selected workflows and security boundaries. Full client compatibility remains open.
 
 ## Work before production

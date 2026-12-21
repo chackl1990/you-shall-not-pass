@@ -52,6 +52,10 @@ module Admin
   def admin_routes
     case @path
     when '/' then return render('dashboard','Overview')
+    when '/monitoring'
+      raise Management::Forbidden unless @req.get? && @user['admin']
+      @metrics_enabled = !Monitoring.token.nil?
+      return render('monitoring','Prometheus')
     when '/logs'
       @scope_filter = @params['scope']
       raise Management::Forbidden unless @scope_filter.to_s.empty? || Management.scoped?(@user,@scope_filter)

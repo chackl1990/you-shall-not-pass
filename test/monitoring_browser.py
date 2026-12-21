@@ -1,0 +1,150 @@
+"""Authenticated live monitor smoke test. Run python test/monitoring_browser.py
+from the project root using the same isolated environment as test/browser.py.
+"""
+import shutil
+import time
+
+from playwright.sync_api import sync_playwright
+
+import browser as harness
+from browser import BASE, PASSWORD
+
+
+def smoke(token):
+    with sync_playwright() as runtime:
+        browser = runtime.chromium.launch(executable_path=shutil.which("chromium"))
+        context = browser.new_context(ignore_https_errors=True, timezone_id="Europe/Vienna", locale="en-GB")
+        page = context.new_page()
+        page.set_default_timeout(7000)
+        errors = []
+        page.on("pageerror", lambda exc: errors.append(type(exc).__name__))
+        live = BASE + "/monitoring/live"
+        assert context.request.get(live, max_redirects=0).status == 403
+        page.goto(BASE + "/")
+        page.fill("#token", token)
+        page.fill("#username", "dashboard-test")
+        page.fill("#password", PASSWORD)
+        page.fill("#confirm", PASSWORD)
+        page.click("button[type=submit]")
+        page.wait_for_url(BASE + "/")
+
+        panel = page.locator("#monitoring")
+        page.locator('#monitoring[data-state=live]').wait_for()
+        assert panel.locator("a[href='/monitoring']").count() == 1
+        assert panel.locator("#monitor-nginx").get_attribute("data-up") == "true"
+        assert panel.locator('[data-metric="latency"]').text_content() == "—"
+        assert page.locator('#usage-heading').is_visible()
+
+        # Exercise the manager's actual dashboard and JSON authorization.
+        page.goto(BASE + "/users/new")
+        page.fill("#f-username", "limited")
+        page.fill("#f-password", PASSWORD)
+        page.fill("#f-confirm", PASSWORD)
+        page.get_by_role("button", name="Save changes").click()
+        page.wait_for_url(BASE + "/users?saved=1")
+        page.goto(BASE + "/hosts/new")
+        page.fill("#f-name", "Local service")
+        page.fill("#f-domains", "monitor.example.test")
+        page.fill("#f-target", "127.0.0.1")
+        page.fill("#f-port", "8080")
+        page.get_by_role("tab", name="Managers").click()
+        page.select_option("#f-manager_ids", label="limited")
+        page.get_by_role("button", name="Save changes").click()
+        page.wait_for_url(BASE + "/hosts?saved=1")
+        limited = browser.new_context(ignore_https_errors=True)
+        other = limited.new_page()
+        other.set_default_timeout(7000)
+        other.goto(BASE + "/")
+        other.fill("#username", "limited")
+        other.fill("#password", PASSWORD)
+        other.click("button[type=submit]")
+        other.locator('#monitoring[data-state=live]').wait_for()
+        assert not other.locator("#monitor-nginx, .monitor-setup").count()
+        assert "nginx" not in limited.request.get(live).json()
+        limited.close()
+
+        # Only the following browser requests are simulated, to cover idle,
+        # stale and unavailable samples without stopping the actual Nginx.
+        samples = []
+        pending = []
+        mode = "live"
+
+        def reply(route):
+            samples.append(time.monotonic())
+            assert route.request.method == "GET"
+            if mode == "slow":
+                pending.append(route)
+                return
+            if mode == "error":
+                route.fulfill(status=503, body="Unavailable")
+                return
+            event = {
+                "at": int(time.time()) - (120 if mode == "old" else 0),
+                "nginx": {"up": True, "active": 15, "reading": 2, "writing": 4, "waiting": 9},
+                "traffic": {
+                    "window_seconds": 10, "requests_per_second": 2.5 * len(samples),
+                    "bytes_per_second": 4096, "client_errors": 1, "server_errors": 2, "average_ms": 24.5
+                },
+                "extra": "should-not-appear"
+            }
+            if mode == "down":
+                event.update(traffic=None, nginx={"up": False})
+            route.fulfill(json=event)
+
+        page.route(live, reply)
+        page.goto(BASE + "/")
+        page.locator('#monitoring[data-state=live]').wait_for()
+        page.locator('#monitor-trend[d*="L"]').wait_for(state="attached")
+        assert len(samples) >= 2 and samples[1] - samples[0] > 1.6
+        expected = {"unit": "KiB/s", "latency": "24.5", "server": "2", "active": "15"}
+        for field, text in expected.items():
+            assert panel.locator(f'[data-metric="{field}"]').text_content() == text
+        assert "should-not-appear" not in panel.inner_text()
+        for width in [360, 768, 1024, 1280]:
+            page.set_viewport_size({"width":width, "height":920})
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        page.click("#theme")
+        assert page.locator("html").get_attribute("data-bs-theme") == "dark"
+        mode = "down"
+        page.locator('#monitoring[data-state=stale] #monitor-nginx[data-up=false]').wait_for()
+        assert panel.locator('[data-metric=active]').text_content() == "—"
+        mode = "error"
+        page.locator('#monitoring[data-state=unavailable]').wait_for()
+        mode = "old"
+        page.locator('#monitoring[data-state=stale]').wait_for()
+        assert panel.locator('[data-metric=rate]').text_content() == "—"
+        mode = "live"
+        page.locator('#monitoring[data-state=live]').wait_for()
+
+        page.evaluate("""Object.defineProperty(document,'hidden',{value:true, configurable:true});
+                         document.dispatchEvent(new Event('visibilitychange'));""")
+        paused = len(samples)
+        page.wait_for_timeout(2250)
+        assert len(samples) == paused
+        page.evaluate("delete document.hidden; document.dispatchEvent(new Event('visibilitychange'));")
+        page.locator('#monitoring[data-state=live]').wait_for()
+        assert len(samples) > paused
+
+        # A pending response must not start a parallel poll.
+        mode = "slow"
+        with page.expect_request(live):
+            pass
+        page.wait_for_timeout(2250)
+        assert len(pending) == 1
+        mode = "error"
+        pending.pop().fulfill(status=503, body="Unavailable")
+
+        # Real session loss must clear the private dashboard, including history.
+        page.unroute(live, reply)
+        context.clear_cookies()
+        page.locator('a[href="/_gate/login"]').wait_for()
+        assert not page.locator('#monitoring, #usage-heading').count()
+        assert "dashboard-test" not in page.locator("body").inner_text()
+        assert not errors, errors
+        print("PASS live Nginx status, manager isolation, rate chart, stale samples, retry, pause and session expiry")
+        browser.close()
+
+
+if __name__ == "__main__":
+    harness.smoke = smoke
+    harness.run()

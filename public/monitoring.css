@@ -1,0 +1,98 @@
+.monitor {
+  --signal: #007566;
+  --mist: #e4f6ef;
+  --quiet: #5c6e7c;
+  --warn: #8e5307;
+  --risk: #b42d41;
+  --wash: #f7fafb;
+  --space: 1.25rem;
+  container-type: inline-size;
+}
+[data-bs-theme="dark"] .monitor {
+  --signal: #66edc5;
+  --mist: #143f3c;
+  --quiet: #a6b8c8;
+  --warn: #ffcb75;
+  --risk: #ff929c;
+  --wash: #ffffff04;
+}
+.monitor-top,.monitor-top h2,.monitor-context,.monitor-badge,.monitor-engine,.monitor-connections,.monitor-connections div,#monitor-nginx {
+  display:flex;
+  align-items:center;
+}
+.monitor-top,.monitor-engine {flex-wrap:wrap;gap:.7rem;padding-inline:var(--space)}
+.monitor-top {padding-top:1rem}
+.monitor-top h2 {margin:0;gap:.55rem}
+.monitor-top svg,.monitor-rate,.monitor-history {color:var(--signal)}
+.monitor-context,.monitor-scale,.monitor-connections,.monitor-metrics small {color:var(--quiet);font-size:.77rem}
+.monitor-context {gap:.75rem;margin-left:auto}
+.monitor-context time {border-left:1px solid var(--tblr-border-color);padding-left:.75rem}
+.monitor-badge,#monitor-nginx {font-size:.76rem;gap:.45rem;font-weight:600;line-height:1.55}
+.monitor-badge {border-radius:1rem;padding:.1rem .6rem;color:var(--quiet);background:var(--wash)}
+.monitor-badge::before,#monitor-nginx::before {
+  content:"";
+  height:.43rem;
+  width:.43rem;
+  border-radius:50%;
+  background:currentColor;
+}
+.monitor[data-state="live"] .monitor-badge {color:var(--signal);background:var(--mist)}
+.monitor[data-state="stale"] .monitor-badge,.monitor[data-state="unavailable"] .monitor-badge,.monitor [data-metric="client"].has-count {color:var(--warn)}
+.monitor [data-metric="server"].has-count,#monitor-nginx[data-up="false"] {color:var(--risk)}
+.monitor-data {
+  display:grid;
+  grid-template-columns: minmax(0, .95fr) minmax(0,1.3fr);
+  gap:1.4rem;
+  padding:1.05rem var(--space) 1rem;
+}
+.monitor-overview {
+  min-width:0;
+  display:grid;
+  grid-template-columns: minmax(5.5rem,auto) minmax(0,1fr);
+  gap:1.25rem;
+  align-items:center;
+}
+.monitor-rate {display:block;font-weight:640;font-size:1.85rem;line-height:1.25;letter-spacing:-.04em}
+.monitor-history,.monitor dl,.monitor dd {margin:0}
+.monitor-history svg {display:block;width:100%;height:3rem;overflow:visible}
+.monitor-scale {display:flex;justify-content:space-between;font-size:.69rem}
+.monitor-metrics {display:grid;grid-template-columns:1.3fr 1.2fr 1fr 1fr;align-items:center}
+.monitor-metrics div {padding-left:clamp(.65rem,2cqw,2rem);border-left:1px solid var(--tblr-border-color)}
+.monitor-metrics dd {margin-top:.25rem;font-size:1.25rem;font-weight:600;line-height:1.4;white-space:nowrap;letter-spacing:-.025em}
+.monitor-metrics small {font-weight:500;letter-spacing:normal}
+.monitor-engine {
+  padding-block:.7rem;
+  gap:1.4rem;
+  border-top:1px solid var(--tblr-border-color);
+  background:var(--wash);
+  border-radius:0 0 .7rem .7rem;
+}
+#monitor-nginx {color:var(--quiet)}
+#monitor-nginx[data-up="true"] {color:var(--signal)}
+.monitor-connections {gap:1.5rem;flex-wrap:wrap;margin-left:auto!important}
+.monitor-connections div {gap:.45rem}
+.monitor-connections dt {font-weight:400}
+.monitor-connections dd {color:var(--tblr-body-color);font-weight:620;font-size:.85rem}
+@container (max-width:820px) {
+  .monitor-data {grid-template-columns:1fr;gap:1rem}
+  .monitor-metrics div:first-child {padding-left:0;border-left:0}
+  .monitor-metrics {grid-template-columns:repeat(4,1fr)}
+}
+@container (max-width:570px) {
+  .monitor-top,.monitor-engine {padding-inline:1rem;gap:.6rem}
+  .monitor-context {width:100%;margin-left:0;justify-content:space-between;gap:.25rem}
+  .monitor-data {padding:1rem}
+  .monitor-engine {gap:.4rem}
+  .monitor-connections {margin-left:0!important;justify-content:space-between;gap:.5rem;width:100%}
+  .monitor-connections div {flex-direction:column;align-items:start;gap:.15rem}
+  .monitor-metrics {grid-template-columns:repeat(2,1fr);gap:.9rem}
+  .monitor-metrics div:nth-child(odd) {border:0;padding:0}
+  .monitor-metrics div:nth-child(even) {padding-left:1rem}
+  .monitor-metrics dd {font-size:1.1rem}
+}
+.monitor-setup{display:inline-flex;align-items:center;font-weight:600;gap:.2rem}
+@container (max-width:440px) {
+  .monitor-context{flex-wrap:wrap;font-size:.73rem}
+  .monitor-context time{padding-left:.35rem}
+  .monitor-overview{gap:.65rem}
+}

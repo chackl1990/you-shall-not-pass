@@ -1,0 +1,118 @@
+# frozen_string_literal: true
+
+require_relative 'helper'
+require_relative '../lib/certificates'
+require_relative '../lib/nginx_status'
+require 'net/http'
+require 'timeout'
+
+class NginxStatusTest < GateTest
+  PORTS = %w[NRG_PUMA_PORT NRG_STATUS_PORT NRG_HTTP_PORT NRG_HTTPS_PORT NRG_ADMIN_PORT].freeze
+  STUB = "Active connections: 5 \nserver accepts handled requests\n 98 97 120 \nReading: 1 Writing: 1 Waiting: 3 \n"
+
+  def setup
+    @old_env = ENV.to_h.slice(*PORTS, 'NRG_IPV6')
+    super
+    sockets = PORTS.map { TCPServer.new('127.0.0.1', 0) }
+    PORTS.zip(sockets).each { |key, socket| ENV[key] = socket.local_address.ip_port.to_s }
+    sockets.each(&:close)
+    ENV['NRG_IPV6'] = '0'
+  end
+
+  def teardown
+    (PORTS + ['NRG_IPV6']).each { |key| ENV[key] = @old_env[key] }
+    super
+  end
+
+  def sample(*fragments, stall: false)
+    server = TCPServer.new('127.0.0.1', Integer(ENV.fetch('NRG_STATUS_PORT')))
+    responder = Thread.new do
+      client = server.accept
+      request = client.gets
+      client.gets("\r\n\r\n")
+      fragments.each { |data| client.write(data) }
+      sleep 5 if stall
+      request
+    ensure
+      client&.close
+    end
+    reading = Timeout.timeout(2) { NginxStatus.read }
+    assert_equal "GET /stub_status HTTP/1.0\r\n", responder.value unless stall
+    reading
+  ensure
+    responder&.kill&.join
+    server&.close
+  end
+
+  def test_valid_and_invalid_status
+    ok = "HTTP/1.1 200 OK\r\nContent-Length: #{STUB.bytesize}\r\n\r\n"
+    assert_equal({active:5, accepted:98, handled:97, requests:120, reading:1, writing:1, waiting:3},
+                 sample(ok, STUB[0, 20], STUB[20..]))
+    assert_nil sample(ok.sub('200', '503'), STUB)
+    assert_nil sample(ok, STUB.sub('98', '-1'))
+    assert_nil sample(ok, STUB.chop)
+    assert_nil sample("HTTP/1.0 200 OK\r\n\r\n", "unexpected body\n")
+    assert_nil sample("HTTP/1.0 200 OK\r\n\r\n", STUB, ' ' * NginxStatus::LIMIT)
+  end
+
+  def test_unavailable_and_stalled_status
+    assert_nil sample("HTTP/1.1 200 OK\r\n", stall: true)
+    assert_nil NginxStatus.read
+    ENV['NRG_STATUS_PORT'] = 'not-a-port'
+    assert_nil NginxStatus.read
+    ENV.delete('NRG_STATUS_PORT')
+    assert_equal "#{Proxy.directory}/status.sock", Proxy.status_address.unix_path
+    assert_nil NginxStatus.read
+  end
+
+  def test_real_private_listener_and_public_duration
+    skip 'nginx required' unless system('nginx', '-v', out: File::NULL, err: File::NULL)
+    # Keep every fixture listener on loopback. Simulate an authorized public
+    # request with a minimal application that grants the default-site subrequest.
+    backend = TCPServer.new('127.0.0.1', Integer(ENV.fetch('NRG_PUMA_PORT')))
+    app = Thread.new do
+      client = backend.accept
+      request = client.gets("\r\n\r\n")
+      client.write("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+      request
+    ensure
+      client&.close
+    end
+    version = SecureRandom.hex(12)
+    text = Proxy.preview(version: version).gsub(/listen (\d+)(?= |;)/, 'listen 127.0.0.1:\1')
+    assert_equal 1, text.scan('location = /stub_status').size
+    FileUtils.mkdir_p("#{Proxy.directory}/empty")
+    conf = "#{Proxy.directory}/test.conf"
+    File.write(conf, text)
+    Proxy.validate(conf)
+    pid = spawn('nginx', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', conf, '-g', 'daemon off;')
+    Timeout.timeout(8) do
+      sleep(0.01) until Proxy.serving?(version)
+      first = NginxStatus.read
+      assert_equal NginxStatus::FIELDS, first.keys
+      assert first.values.all? { |n| n.is_a?(Integer) && n >= 0 }
+      assert_operator first[:active], :>=, 1
+      assert_operator first[:requests], :>=, 1
+
+      response = Net::HTTP.new('127.0.0.1', Proxy.http_port, nil).get('/stub_status')
+      assert_equal '404', response.code
+      refute_includes response.body, 'Active connections'
+      assert_includes app.value, 'GET /_gate/check'
+      assert_operator NginxStatus.read[:requests], :>, first[:requests]
+      assert Proxy.serving?(version)
+
+      entries = File.readlines("#{Proxy.directory}/access.log")
+      assert_equal 1, entries.size
+      duration = JSON.parse(entries.first).fetch('duration')
+      assert_kind_of Numeric, duration
+      assert_operator duration, :>=, 0
+    end
+  ensure
+    app&.kill&.join
+    backend&.close
+    if pid
+      Process.kill('TERM', pid)
+      Process.wait(pid)
+    end
+  end
+end

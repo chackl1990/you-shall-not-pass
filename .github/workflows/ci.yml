@@ -24,6 +24,7 @@ jobs:
       - run: |
           docker compose config --quiet
           docker compose -f compose.yaml -f compose.host.yaml config --quiet
+          YSNP_METRICS_TOKEN_PATH="$RUNNER_TEMP/metrics_token" docker compose -f compose.yaml -f compose.monitoring.yaml config --quiet
           docker build --tag gate:test .
       - name: Run Ruby tests in the non-root runtime
         run: |

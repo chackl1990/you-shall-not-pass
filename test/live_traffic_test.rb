@@ -1,0 +1,165 @@
+# frozen_string_literal: true
+
+require 'minitest/autorun'
+require 'tmpdir'
+require_relative '../lib/live_traffic'
+
+class LiveTrafficTest < Minitest::Test
+  def setup
+    @tmp = Dir.mktmpdir('live-traffic')
+    @path = File.join(@tmp, 'access.log')
+    @now = Time.utc(2026, 12, 21, 14, 30).to_i
+    @host = 'hosts:2'
+    @stream = 'streams:6'
+  end
+
+  def teardown
+    @meter&.close
+    FileUtils.remove_entry(@tmp)
+  end
+
+  def start
+    @meter = Logbook.stub(:active, @path) { LiveTraffic.new }
+  end
+
+  def line(scope: @host, at: @now - 1, bytes: 42, status: 200, duration: 0.125)
+    JSON.generate(scope: scope, status: status, bytes: bytes, time: Time.at(at).utc.iso8601,
+                  duration: duration, ip: '192.0.2.1', host: 'private.example') + "\n"
+  end
+
+  def append(lines, file = @path)
+    File.open(file, 'ab') { |io| io.write(lines) }
+  end
+
+  def sample(*scopes, now: @now)
+    @meter.snapshot(scopes: scopes, now: now)
+  end
+
+  def test_cold_start_ignores_complete_and_partial_existing_records
+    half = line.bytesize / 2
+    append(line + line[0...half])
+    start
+    append(line[half..] + line(status: 401))
+    3.times { @meter.tick(now: @now) }
+    assert_equal({ requests: 1, bytes: 42, client_errors: 1, server_errors: 0,
+                   timed_requests: 1, duration_seconds: 0.125 }, @meter.totals)
+    assert_equal 0.1, sample(@host)[:requests_per_second]
+    assert_equal 1, Dir.children(@tmp).size
+  end
+
+  def test_completed_seconds_are_filtered_to_current_assignments
+    start
+    append(line(at: @now - 10, duration: 0.250, status: 429) + line(status: 503, duration: nil) +
+           line(scope: @stream, bytes: 100, duration: 0.125) + line(scope: 'hosts:12', bytes: 999) +
+           line(at: @now, status: 500))
+    @meter.tick(now: @now)
+    assert_equal({ requests_per_second: 0.3, bytes_per_second: 18.4, client_errors: 1,
+                   server_errors: 1, average_ms: 187.5, window_seconds: 10 },
+                 sample(@host, @stream, @host))
+    assert_equal 0.2, sample(@host)[:requests_per_second]
+    assert_equal 0.0, sample[:requests_per_second]
+    assert_nil sample[:average_ms]
+    @meter.tick(now: @now + 1)
+    assert_equal 2, sample(@host, now: @now + 1)[:server_errors]
+    assert_equal 0, sample(@host, now: @now + 1)[:client_errors]
+    @meter.tick(now: @now + 11)
+    assert_equal 0.0, sample(@host, now: @now + 11)[:requests_per_second]
+    assert_equal 5, @meter.totals[:requests]
+    refute_match(/private|192\.0|hosts:|streams:/, [sample(@host), @meter.totals].inspect)
+  end
+
+  def test_sampling_boundary_does_not_drop_the_first_request_of_the_new_second
+    start
+    append(line(at: @now + 1))
+    @meter.tick(now: @now)
+    assert_equal 1, @meter.totals[:requests]
+    assert_equal 0.0, sample(@host, now: @now + 1)[:requests_per_second]
+    @meter.tick(now: @now + 2)
+    assert_equal 0.1, sample(@host, now: @now + 2)[:requests_per_second]
+  end
+
+  def test_rotation_retains_old_partial_line_and_late_writes
+    start
+    append(line + line[0...10])
+    @meter.tick(now: @now)
+    old = File.join(@tmp, 'rotated.log')
+    File.rename(@path, old)
+    append(line(status: 503))
+    @meter.tick(now: @now + 1)
+    append(line[10..] + line(status: 400), old)
+    append(line, @path)
+    @meter.tick(now: @now + 2)
+    assert_equal 5, @meter.totals[:requests]
+    assert_equal 0.5, sample(@host, now: @now + 2)[:requests_per_second]
+    assert_equal 1, @meter.totals[:server_errors]
+    assert_equal 1, @meter.totals[:client_errors]
+    @meter.tick(now: @now + 12)
+    assert_equal 5, @meter.totals[:requests]
+  end
+
+  def test_missing_stale_or_unsafe_log_has_no_live_reading
+    start
+    @meter.tick(now: @now)
+    assert_nil sample(@host)
+    append(line)
+    @meter.tick(now: @now)
+    assert_nil sample(@host, now: @now + 5)
+    assert_nil sample(@host, now: @now - 1)
+    File.unlink(@path)
+    File.write(File.join(@tmp, 'foreign'), line)
+    File.symlink('foreign', @path)
+    @meter.tick(now: @now + 1)
+    assert_nil sample(@host, now: @now + 1)
+    assert_equal 1, @meter.totals[:requests]
+  end
+
+  def test_truncate_discards_partial_state_even_if_file_regrew
+    start
+    append(line + line[0...15])
+    @meter.tick(now: @now)
+    File.write(@path, line(status: 404) + line(status: 404))
+    @meter.tick(now: @now)
+    assert_equal 3, @meter.totals[:requests]
+    assert_equal 2, @meter.totals[:client_errors]
+    File.truncate(@path, 0)
+    @meter.tick(now: @now)
+    append(line)
+    @meter.tick(now: @now)
+    assert_equal 4, @meter.totals[:requests]
+  end
+
+  def test_projection_and_oversized_input
+    start
+    %w[admin default health hosts:0 hosts:x hosts:01 streams:-1 streams:1:2].each { |scope| append(line(scope: scope)) }
+    append("invalid JSON\n{bad}\n" + line(status: 700) + line(bytes: -1))
+    append('x' * LiveTraffic::Tail::MAX_LINE)
+    @meter.tick(now: @now)
+    append(line + line(duration: 'private'))
+    @meter.tick(now: @now)
+    assert_equal 1, @meter.totals[:requests]
+    assert_equal 0, @meter.totals[:timed_requests]
+    assert_nil sample(@host)[:average_ms]
+  end
+
+  def test_bounded_catchup_and_concurrent_readers
+    start
+    count = LiveTraffic::Tail::MAX_LINES + 20
+    append(line * count)
+    @meter.tick(now: @now)
+    assert_operator @meter.totals[:requests], :<, count
+    assert_nil sample(@host)
+    readers = 3.times.map do
+      Thread.new do
+        10.times do
+          @meter.tick(now: @now)
+          @meter.totals[:bytes] = -1
+          sample(@host)
+        end
+      end
+    end
+    readers.each(&:value)
+    assert_equal count, @meter.totals[:requests]
+    assert_equal count * 42, @meter.totals[:bytes]
+    assert_equal count.fdiv(10), sample(@host)[:requests_per_second]
+  end
+end

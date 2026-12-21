@@ -55,6 +55,10 @@ The [build workflow](.github/workflows/ci.yml) tests the non-root container and 
 
 **Streams** support TCP and UDP independently or together. An authenticated stream needs a distinct authorization hostname and matching TLS certificate. Open its authorization link and keep the tab connected. A grant covers everyone sharing the source IP. Closing the tab requests immediate revocation. Lost heartbeats expire after 30 seconds by default. See [routing and streams](docs/proxy.md).
 
+## Monitor NGINX
+
+Open **Overview** for live HTTP rates, latency and errors. The panel updates every two seconds. Administrators also see NGINX connection states. Configure a separate read-only bearer secret for Prometheus under [Monitoring](docs/monitoring.md). The optional exporter uses HTTPS on the existing management port and opens no extra listener.
+
 ## Operator guides
 
 | Task | Guide |
@@ -67,6 +71,7 @@ The [build workflow](.github/workflows/ci.yml) tests the non-root container and 
 | Configure additional DNS adapters | [DNS providers](docs/dns-providers.md) |
 | Route subpaths to other upstreams | [Custom locations](docs/locations.md) |
 | Preview a SQLite migration | [Import procedure](docs/migration.md) |
+| Scrape metrics and interpret the dashboard | [Monitoring](docs/monitoring.md) |
 | Automate changes | [Native and NPM-style APIs](docs/api.md) |
 | Back up or restore an installation | [Scheduled snapshots and offline restore](docs/backup.md) |
 | Resolve lockout from the Docker host | [Local recovery](docs/recovery.md) |
@@ -81,7 +86,7 @@ docker compose build gate
 docker run --rm you-shall-not-pass:local bundle exec ruby -Itest -e 'Dir["test/*_test.rb"].sort.each { |f| require_relative f }'
 ```
 
-For local development use Ruby 3.3, Bundler, Nginx with auth_request, headers-more and stream support. Install the exact Tabler assets as shown in the Dockerfile. With Chromium and Python Playwright available, run the browser checks **sequentially** in an isolated environment. They share test ports and temporarily ignore self-signed TLS for the disposable installation.
+For local development use Ruby 3.3, Bundler, Nginx with auth_request, stub_status, headers-more and stream support. Install the exact Tabler assets as shown in the Dockerfile. With Chromium and Python Playwright available, run the browser checks **sequentially** in an isolated environment. They share test ports and temporarily ignore self-signed TLS for the disposable installation.
 
 ```sh
 python test/browser.py
@@ -90,6 +95,8 @@ python test/isolation.py
 python test/stream_browser.py
 python test/locations.py
 python test/import_browser.py
+python test/monitoring_smoke.py
+python test/monitoring_browser.py
 ```
 
 This private repository has no public license grant. The [Tabler license](docs/Tabler-LICENSE) applies to its bundled assets.

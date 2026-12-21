@@ -1,0 +1,152 @@
+"""Live Nginx monitoring smoke test. Run python test/monitoring_smoke.py as for browser.py."""
+import os
+import re
+import secrets
+import shutil
+import tempfile
+import time
+from http.client import HTTPConnection
+from pathlib import Path
+
+import browser as harness
+from browser import BASE, PASSWORD, sync_playwright
+
+try:
+    from prometheus_client.parser import text_string_to_metric_families
+except ImportError:
+    text_string_to_metric_families = None
+
+ADMIN = "metrics-smoke-admin"
+DOMAIN = "smoke-monitor.example.test"
+HOST = "Synthetic monitoring target"
+SERVICE_COUNTER = "youshallnotpass_http_requests_total"
+NGINX_COUNTER = "nginx_http_requests_total"
+
+
+def local_get(port, path, host="127.0.0.1"):
+    connection = HTTPConnection("127.0.0.1", port, timeout=2)
+    try:
+        connection.request("GET", path, headers={"Host": host})
+        response = connection.getresponse()
+        return response.status, response.read()
+    finally:
+        connection.close()
+
+
+def metric(text, name):
+    # A counter split by status class still represents one service total.
+    values = re.findall(r"^" + re.escape(name) + r"(?:\{[^\n]*\})?[ \t]+(\S+)", text, re.M)
+    assert values, f"Missing {name}"
+    return sum(map(float, values))
+
+
+def smoke(token):
+    token_file = Path(os.environ["YSNP_METRICS_TOKEN_FILE"])
+    initial = token_file.read_text().strip()
+    rotated = secrets.token_hex(32)
+    private = (token, initial, rotated, ADMIN, PASSWORD, DOMAIN, HOST)
+    with sync_playwright() as runtime:
+        browser = runtime.chromium.launch(executable_path=shutil.which("chromium"))
+        context = browser.new_context(ignore_https_errors=True)
+        page = context.new_page()
+        page.set_default_timeout(12000)
+        page.goto(BASE + "/")
+        page.fill("#token", token)
+        page.fill("#username", ADMIN)
+        page.fill("#password", PASSWORD)
+        page.fill("#confirm", PASSWORD)
+        page.click("button[type=submit]")
+        page.wait_for_url(BASE + "/")
+        page.goto(BASE + "/hosts/new")
+        page.fill("#f-name", HOST)
+        page.fill("#f-domains", DOMAIN)
+        page.select_option("#f-type", "dead")
+        page.get_by_role("button", name="Save changes").click()
+        page.wait_for_url(BASE + "/hosts?saved=1")
+
+        status, body = local_get(18889, "/stub_status")
+        assert status == 200 and b"Active connections:" in body
+        guidance = context.request.get(BASE + "/monitoring", max_redirects=0)
+        assert guidance.status == 200
+        assert "/metrics" in guidance.text() and "prometheus" in guidance.text().lower()
+        assert initial not in guidance.text()
+        assert context.request.get(BASE + "/metrics", max_redirects=0).status == 403
+
+        # The exporter has no administrator session, even during rotation.
+        anonymous = browser.new_context(ignore_https_errors=True).request
+
+        def scrape(secret=None, denied=False):
+            headers = {"Authorization": f"Bearer {secret}"} if secret else {}
+            response = anonymous.get(BASE + "/metrics", headers=headers, max_redirects=0, timeout=2500)
+            if denied:
+                assert response.status in (401, 403, 404), response.status
+                assert SERVICE_COUNTER not in response.text()
+                return
+            assert response.status == 200, response.status
+            assert response.headers["content-type"].startswith("text/plain")
+            text = response.text()
+            assert all(value not in text for value in private), "Exporter leaked private information"
+            if text_string_to_metric_families:
+                assert list(text_string_to_metric_families(text))
+            assert metric(text, "nginx_up") == 1
+            assert metric(text, "nginx_connections_active") >= 1
+            return metric(text, NGINX_COUNTER), metric(text, SERVICE_COUNTER)
+
+        def live():
+            response = context.request.get(BASE + "/monitoring/live", max_redirects=0, timeout=2500)
+            assert response.status == 200, response.status
+            data = response.json()
+            assert data["at"] and data["nginx"]["up"] is True and data["nginx"]["active"] >= 1
+            traffic = data["traffic"]
+            assert traffic["window_seconds"] == 10
+            for key in ("requests_per_second", "bytes_per_second", "client_errors", "server_errors"):
+                assert traffic[key] >= 0, key
+            assert traffic["average_ms"] is None or traffic["average_ms"] >= 0
+            return traffic
+
+        scrape(denied=True)
+        scrape(rotated, denied=True)
+        first_nginx, first_service = scrape(initial)
+        token_file.write_text(rotated)
+        scrape(initial, denied=True)
+        for endpoint in ("/monitoring", "/monitoring/live"):
+            response = anonymous.get(BASE + endpoint, max_redirects=0,
+                                     headers={"Authorization": f"Bearer {rotated}"})
+            assert response.status in (302, 303, 401, 403, 404), (endpoint, response.status)
+        baseline = live()
+        assert baseline["requests_per_second"] == baseline["client_errors"] == 0
+        nginx, service = scrape(rotated)
+        assert nginx >= first_nginx and service == first_service == 0
+
+        start = time.monotonic()
+        count = 4
+        for index in range(count):
+            assert local_get(18090, f"/missing-{index}", DOMAIN)[0] == 404
+        while time.monotonic() - start < 7:
+            current = live()
+            new_nginx, new_service = scrape(rotated)
+            assert new_nginx >= nginx and new_service >= service
+            nginx, service = new_nginx, new_service
+            if (current["client_errors"] == count and new_service == count
+                    and current["requests_per_second"] > 0 and new_nginx > first_nginx):
+                break
+            time.sleep(0.2)
+        else:
+            raise AssertionError(f"Monitoring lagged: {current}, service requests={service}")
+        assert time.monotonic() - start < 7
+        assert current["server_errors"] == 0
+        assert current["average_ms"] is not None
+        assert current["requests_per_second"] == count / current["window_seconds"]
+        assert live()["client_errors"] == count
+        assert scrape(rotated)[1] == count, "Management probes were counted as service requests"
+        browser.close()
+        print("PASS exporter authentication, rotation, privacy, Nginx status and live service counters")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory).resolve() / "metrics-token"
+        path.write_text(secrets.token_hex(32) + "\n")
+        os.environ["YSNP_METRICS_TOKEN_FILE"] = str(path)
+        harness.smoke = smoke
+        harness.run()

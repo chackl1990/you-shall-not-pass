@@ -1,0 +1,196 @@
+# frozen_string_literal: true
+
+require 'digest'
+require 'json'
+require 'time'
+require_relative 'logbook'
+
+# Process-lifetime traffic totals and a separate, scope-filtered live window.
+# No history queries, per-client dimensions or database writes.
+class LiveTraffic
+  WINDOW = 10
+  STALE_AFTER = 2
+  MAX_TAILS = 3
+  MAX_SCOPES_PER_SECOND = 4096
+  SCOPE = /\A(?:hosts|streams):[1-9][0-9]{0,18}\z/
+  EMPTY = { requests: 0, bytes: 0, client_errors: 0, server_errors: 0,
+            timed_requests: 0, duration_seconds: 0.0 }.freeze
+
+  # Retain an open descriptor across a rename to collect writes from old
+  # workers without listing archives. Only the unfinished line is buffered.
+  class Tail
+    MAX_BYTES = 1_048_576
+    MAX_LINE = 8192
+    MAX_LINES = 8192
+    attr_reader :id
+    attr_accessor :retired_at
+
+    def initialize(path, cold:)
+      @io = File.open(path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK)
+      stat = @io.stat
+      raise IOError unless stat.file?
+      @id = [stat.dev, stat.ino]
+      reset(cold ? stat.size : 0)
+    rescue IOError, SystemCallError
+      @io&.close
+      raise
+    end
+
+    def close = @io.close
+
+    def consume
+      size = @io.size
+      # Detect copy-truncate even if a replacement grew beyond the old EOF.
+      reset(0) if size < @position || anchor != @anchor
+      return true if size == @position
+
+      chunk = @io.pread([MAX_BYTES, size - @position].min, @position)
+      chunk.each_line.with_index do |part, index|
+        break if index >= MAX_LINES
+        @position += part.bytesize
+        @discard ||= @fragment.bytesize + part.bytesize > MAX_LINE
+        @fragment << part unless @discard
+        next unless part.end_with?("\n")
+        yield @fragment unless @discard
+        @discard = false
+        @fragment = +''.b
+      end
+      @anchor = anchor
+      @position == size
+    end
+
+    private
+
+    def reset(offset)
+      @position = offset
+      @fragment = +''.b
+      @discard = offset.positive? && @io.pread(1, offset - 1) != "\n"
+      @anchor = anchor
+    end
+
+    def anchor
+      return if @position.zero?
+      count = [@position, 192].min
+      Digest::SHA256.digest(@io.pread(count, @position - count))
+    end
+  end
+
+  def initialize
+    @path = Logbook.active
+    @guard = Mutex.new
+    @totals = EMPTY.dup
+    @buckets = {}
+    @tails = []
+    active_tail(cold: true)
+  end
+
+  def close
+    @guard.synchronize do
+      @tails.each(&:close)
+      @tails.clear
+      @buckets.clear
+      @last_tick = nil
+      @closed = true
+    end
+  end
+
+  def tick(now:)
+    @guard.synchronize do
+      return if @closed
+      active = active_tail(cold: false)
+      @buckets.delete_if { |at, _| !at.between?(now - WINDOW, now) }
+      caught_up = !active.nil?
+      @tails.delete_if do |tail|
+        tail.retired_at ||= now unless tail == active
+        if tail.retired_at && now - tail.retired_at >= WINDOW
+          tail.close
+          next true
+        end
+        caught_up = false unless tail.consume { |line| record(line, now) }
+        false
+      rescue IOError, SystemCallError
+        tail.close
+        caught_up = false
+        true
+      end
+      @last_tick = caught_up ? now : nil
+    end
+  end
+
+  def totals = @guard.synchronize { @totals.dup }
+
+  def snapshot(scopes:, now:)
+    @guard.synchronize do
+      return unless @last_tick && now.between?(@last_tick, @last_tick + STALE_AFTER)
+      now = @last_tick # Never include seconds that were incomplete at sampling.
+      return if @overflow_at && @overflow_at >= now - WINDOW
+      result = EMPTY.dup
+      allowed = scopes.uniq
+      @buckets.each do |at, bucket|
+        next unless at >= now - WINDOW && at < now
+        allowed.each do |scope|
+          sample = bucket[scope]
+          sample&.each { |key, value| result[key] += value }
+        end
+      end
+      n = result[:timed_requests]
+      {
+        requests_per_second: result[:requests].fdiv(WINDOW),
+        bytes_per_second: result[:bytes].fdiv(WINDOW),
+        client_errors: result[:client_errors], server_errors: result[:server_errors],
+        average_ms: n.positive? ? (result[:duration_seconds] * 1000 / n).round(3) : nil,
+        window_seconds: WINDOW
+      }
+    end
+  end
+
+  private
+
+  def active_tail(cold:)
+    stat = File.lstat(@path)
+    return unless stat.file?
+    current = @tails.find { |tail| tail.id == [stat.dev, stat.ino] }
+    current ||= Tail.new(@path, cold: cold)
+    current.retired_at = nil
+    @tails.delete(current)
+    @tails.unshift(current)
+    @tails.pop.close while @tails.size > MAX_TAILS
+    current
+  rescue IOError, SystemCallError
+    nil
+  end
+
+  def record(line, now)
+    return unless line.start_with?('{')
+    row = JSON.parse(line, max_nesting: 8)
+    scope, time, status, bytes, duration = row.values_at('scope', 'time', 'status', 'bytes', 'duration')
+    return unless scope.is_a?(String) && SCOPE.match?(scope)
+    return unless status.is_a?(Integer) && status.between?(100, 599)
+    return unless bytes.is_a?(Integer) && bytes.between?(0, 2**53)
+    return unless time.is_a?(String) && time.bytesize <= 40
+    at = Time.iso8601(time).to_i
+    # Reading the private status socket and log can cross a second boundary.
+    return if at > now + 1
+    duration = nil unless duration.is_a?(Numeric) && duration.finite? && duration.between?(0, 2**53)
+    add(@totals, status, bytes, duration)
+    return if at < now - WINDOW
+    bucket = @buckets[at] ||= {}
+    if bucket.length >= MAX_SCOPES_PER_SECOND && !bucket.key?(scope)
+      @overflow_at = [at, @overflow_at || at].max
+      return
+    end
+    add(bucket[scope] ||= EMPTY.dup, status, bytes, duration)
+  rescue JSON::ParserError, ArgumentError, RangeError
+    nil
+  end
+
+  def add(sample, status, bytes, duration)
+    sample[:requests] += 1
+    sample[:bytes] += bytes
+    sample[:client_errors] += 1 if status.between?(400, 499)
+    sample[:server_errors] += 1 if status >= 500
+    return unless duration
+    sample[:timed_requests] += 1
+    sample[:duration_seconds] += duration
+  end
+end

@@ -1,0 +1,10 @@
+# NginxRubyGate
+
+This private project targets Nginx Proxy Manager v2.17.1 feature parity before a stable release. Keep a testable gap list under docs. No public licensing decision has been made.
+
+- Use Ruby, Puma, Rack, ERB, Sequel, SQLite, Nginx and local Tabler assets in one Docker container. Support AMD64 and ARM64, bridge and host networks. Keep the UI in English, with a left sidebar. Show local browser times and persist UTC.
+- No tenants. Enforce role, resource and operation authorization server-side. Admin and manager roles never grant application access. Managers can edit assigned resources, assign existing users, see scoped logs and lift scoped soft locks. Only admins manage lists, accounts, hard locks, exceptions, custom directives and system settings.
+- No precreated lists. Global block beats all exceptions. Never log credentials, codes, cookies or challenge contents. Fail closed if policy, identity or certificate configuration is invalid. Authenticated streams require live browser authorization. Display the shared-IP warning.
+- Preserve distinct legacy Basic credentials when importing SQLite. Report ambiguity, keep imports inactive for review and never write to the source. Never execute imported scripts.
+- DNS providers are trusted Ruby code installed by the operator. Validate generated config with nginx -t before reload. Keep secrets and runtime data outside source control.
+- Run the full tests described in README and add policy, authorization, import and negative-path coverage for changes. Verify container startup and both architectures before release. Document remaining gaps honestly.

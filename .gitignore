@@ -1,0 +1,9 @@
+/data/
+/.bundle/
+/vendor/
+/public/tabler.min.*
+.env
+*.sqlite*
+*.pem
+*.key
+/log/

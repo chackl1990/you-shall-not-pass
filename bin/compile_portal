@@ -1,0 +1,12 @@
+# frozen_string_literal: true
+
+# Run during the image build only. Emit portable Ruby source, not VM bytecode.
+require 'erb'
+require_relative '../lib/portal_pages'
+puts "class Portal"
+PortalPages::PAGES.each do |name|
+  puts "  def render_#{name}"
+  puts PortalPages.template(name).src
+  puts "  end"
+end
+puts "end"

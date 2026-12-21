@@ -6,11 +6,17 @@ The service entry point is [bin/start](../bin/start). It acquires an exclusive s
 
 ### Host and stream portal
 
-The supervisor starts [bin/portal](../bin/portal) with a fresh Ruby interpreter before opening SQLite. The child precompiles four templates and talks only over two inherited pipes. It receives a page type, a stage and fixed display flags. It has no Rack server, published port, configuration, record IDs or request data. The parent escapes and inserts dynamic values once after rendering, including CSRF fields, enrollment details, recovery codes and stream information. Login decisions, redirects, Basic checks, HTTP parsing, cookies and all credential operations remain in Puma. Static assets and heartbeat requests need no rendering round trip.
+The supervisor starts [bin/portal](../bin/portal) with a fresh Ruby interpreter before opening SQLite. The image build compiles the four ERB templates into Ruby source. A source checkout compiles them on startup instead. The child runs with `--disable=all`, explicitly loads Fiddle for seccomp, uses a 1 MiB native stack limit and talks only over two inherited pipes. It receives a page type, a stage and fixed display flags. It has no Rack server, published port, configuration, record IDs or request data. The parent escapes and inserts dynamic values once after rendering, including CSRF fields, enrollment details, recovery codes and stream information. Login decisions, redirects, Basic checks, HTTP parsing, cookies and all credential operations remain in Puma. Static assets and heartbeat requests need no rendering round trip.
 
 Both processes run as UID 10001 in the same container. After trusted initialization the portal installs a Linux seccomp allowlist across its threads and checks that opening a file fails before becoming ready. File opens, network sockets and spawning other processes are excluded. This does not isolate a compromised parent or protect against modified startup code. The returned HTML is trusted presentation code. The only exception for foreign-architecture CI is the explicit ARM64 QEMU smoke command in test/docker_smoke.sh, which skips the guest filter. Never use that test command for a deployment. Native deployments require the filter.
 
 The parent bounds and serializes frames. A broken or stalled channel cannot fall back to management rendering. Loss of the child stops the service so the container restart policy can recover it. No additional Compose settings are required.
+
+### Container health
+
+Docker runs [bin/healthcheck](../bin/healthcheck) every 30 seconds with a five-second timeout, a 45-second startup grace period and three retries. The short-lived probe loads only the Ruby socket extension. It requests `/health` on the existing private Nginx status socket. Nginx sets a dedicated internal scope. Puma requests a fresh sign-in form from the portal, verifies the password and CSRF placeholders and returns 204 without a body. This creates no session, access event or database write. No health endpoint is added to the public virtual hosts. Inspect the result with `docker compose ps`. The probe does not test external services or individual upstreams.
+
+### Storage
 
 | Path | Purpose |
 | --- | --- |

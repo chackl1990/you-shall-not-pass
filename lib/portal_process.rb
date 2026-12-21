@@ -23,9 +23,10 @@ class PortalProcess
     env = {'LANG'=>'C.UTF-8'}
     # Local source builds may use a relocatable Ruby installation.
     env.merge!(ENV.to_h.slice('RUBYLIB', 'LD_LIBRARY_PATH')) unless ENV['YSNP_CONTAINER']
-    args = [RbConfig.ruby, '--disable-gems', File.expand_path('../bin/portal', __dir__)]
+    args = [RbConfig.ruby, '--disable=all', File.expand_path('../bin/portal', __dir__)]
     args << '--emulated-smoke' if ARGV == ['--emulated-smoke'] && RUBY_PLATFORM.start_with?('aarch64')
     @pid = Process.spawn(env, *args, unsetenv_others: true, close_others: true,
+                        rlimit_stack: [1_048_576, 1_048_576],
                         in: input, out: output, err: File::NULL, chdir: '/')
     input.close
     output.close

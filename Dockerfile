@@ -34,8 +34,10 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
 COPY --from=build /usr/local/bundle /usr/local/bundle
 COPY . .
 COPY --from=build /app/public/ public/
+RUN ruby --disable=all bin/compile_portal > lib/portal_templates.rb
 USER 10001:10001
 VOLUME ["/data"]
 EXPOSE 80 81 443
 STOPSIGNAL SIGTERM
+HEALTHCHECK --interval=30s --timeout=5s --start-period=45s --retries=3 CMD ["ruby", "--disable=all", "/app/bin/healthcheck"]
 CMD ["bundle", "exec", "ruby", "bin/start"]

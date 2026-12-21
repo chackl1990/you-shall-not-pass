@@ -32,7 +32,7 @@ command=()
 if [[ "$platform" == linux/arm64 && "$(uname -m)" == x86_64 ]]; then
   command=(bundle exec ruby bin/start --emulated-smoke)
 fi
-cid=$(docker run --pull=never --platform "$platform" -d --init --cap-drop ALL \
+cid=$(docker run --health-interval=5s --pull=never --platform "$platform" -d --init --cap-drop ALL \
   --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777 --cap-add NET_BIND_SERVICE -e YSNP_METRICS_TOKEN_FILE=/tmp/metrics-test -p 127.0.0.1::81/tcp "$image" "${command[@]}")
 address=$(docker port "$cid" 81/tcp)
 [[ "$address" =~ ^127\.0\.0\.1:[0-9]+$ ]] || {
@@ -52,6 +52,15 @@ for attempt in {1..60}; do
       -w '%{http_code}' "https://$address/_gate/setup") &&
       [[ "$status" == 200 ]] && grep -Fq 'action="/_gate/setup"' "$page" && grep -Fq 'id="token"' "$page"; then
     docker exec "$cid" ruby test/docker_metrics.rb
+    for check in {1..20}; do
+      [[ "$(docker inspect --format '{{.State.Health.Status}}' "$cid")" == healthy ]] && break
+      sleep 1
+    done
+    [[ "$(docker inspect --format '{{.State.Health.Status}}' "$cid")" == healthy ]] || {
+      echo 'Private Nginx, Puma and portal health check failed' >&2
+      exit 1
+    }
+    echo 'Docker health check passed'
     docker stop --time 30 "$cid" >/dev/null
     [[ "$(docker inspect --format '{{.State.ExitCode}}' "$cid")" == 0 ]] || {
       echo "$platform did not shut down cleanly" >&2

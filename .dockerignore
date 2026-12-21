@@ -26,3 +26,5 @@ public/tabler.min.*
 
 **/metrics_token
 **/metrics_token.*
+
+lib/portal_templates.rb

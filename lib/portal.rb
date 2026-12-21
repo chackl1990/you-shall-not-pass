@@ -1,15 +1,18 @@
 # frozen_string_literal: true
 
-require 'erb'
+require_relative 'portal_pages'
 
 # This file and the four form templates are the only application code compiled
 # by the child. No Rack request, database, config, cookies or actual values.
 class Portal
-  PAGES = %w[auth continue confirm_stream stream].freeze
+  include PortalPages
   STAGES = %w[login verify change changed account basic recovery].freeze
-  PAGES.each do |name|
-    template = ERB.new(File.read(File.join(__dir__, '..', 'views', "#{name}.erb")), trim_mode: '-')
-    template.def_method(self, "render_#{name}")
+  if File.file?(File.join(__dir__, 'portal_templates.rb'))
+    require_relative 'portal_templates'
+  else
+    # Unbuilt source checkout.
+    require 'erb'
+    PAGES.each { |name| PortalPages.template(name).def_method(self, "render_#{name}") }
   end
 
   def initialize(page, stage, flags)
@@ -36,7 +39,8 @@ class Portal
   def current_user = @user
   def local_password?(_) = @local
   def basic_host? = @basic
-  def h(value) = ERB::Util.html_escape(value.to_s)
+  # Templates receive fixed placeholders only. The parent escapes values.
+  def h(value) = value.to_s
   def csrf_field = '<input type="hidden" name="_csrf" value="@@csrf@@">'
 
   def html

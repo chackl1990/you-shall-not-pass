@@ -520,6 +520,14 @@ module Proxy
           listen #{listener('NRG_STATUS_PORT', "#{dir}/status.sock")};
           access_log off;
           location = /stub_status { stub_status; }
+          location = /health {
+            proxy_pass_request_headers off;
+            proxy_pass_request_body off;
+            proxy_set_header Content-Length "";
+            proxy_set_header X-Gate-Scope health;
+            proxy_read_timeout 3s;
+            proxy_pass http://gate/health;
+          }
           location / { return 200 "#{version}"; }
         }
         server {

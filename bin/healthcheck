@@ -1,0 +1,15 @@
+# frozen_string_literal: true
+
+# No Bundler, TLS, credentials, public listener or log output.
+require 'socket.so'
+
+begin
+  path = File.join(ENV.fetch('DATA', '/data'), 'nginx', 'status.sock')
+  UNIXSocket.open(path) do |socket|
+    socket.timeout = 3
+    socket.write("GET /health HTTP/1.0\r\nConnection: close\r\n\r\n")
+    exit(socket.gets(128).to_s.match?(/\AHTTP\/1\.[01] 204 /) ? 0 : 1)
+  end
+rescue StandardError
+  exit 1
+end

@@ -39,6 +39,12 @@ class App
     @path = @req.path_info
     @scope = env.fetch('HTTP_X_GATE_SCOPE','')
     @standalone = true
+    if @scope == 'health'
+      return denied unless @path == '/health' && @req.get? && @portal
+      html = @portal.page('auth', 'login', '')
+      return [503, HEADERS.dup, []] unless html.include?('id="password"') && html.include?('@@csrf@@')
+      return [204, HEADERS.dup, []]
+    end
     if @scope == 'admin'
       @resource = Store.settings
     elsif /\A(hosts|streams):(\d+)\z/ =~ @scope

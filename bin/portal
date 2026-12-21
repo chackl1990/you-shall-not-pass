@@ -2,18 +2,24 @@
 
 abort unless (ENV.keys - %w[LANG RUBYLIB LD_LIBRARY_PATH]).empty?
 require_relative '../lib/portal'
-require 'fiddle/import'
+require 'fiddle'
 
 # Preload templates and encoding support before sealing the process.
 Portal.new('auth', 'login', '').html
 module Sandbox
-  extend Fiddle::Importer
-  dlload 'libseccomp.so.2'
-  extern 'void *seccomp_init(unsigned int)'
-  extern 'int seccomp_syscall_resolve_name(char *)'
-  extern 'int seccomp_rule_add_array(void *, unsigned int, int, unsigned int, void *)'
-  extern 'int seccomp_attr_set(void *, int, unsigned int)'
-  extern 'int seccomp_load(void *)'
+  include Fiddle::Types
+  LIB = Fiddle::Handle.new('libseccomp.so.2')
+
+  def self.bind(name, result, *args)
+    fn = Fiddle::Function.new(LIB[name], args, result)
+    define_singleton_method(name) { |*values| fn.call(*values) }
+  end
+
+  bind 'seccomp_init', VOIDP, UINT
+  bind 'seccomp_syscall_resolve_name', INT, CONST_STRING
+  bind 'seccomp_rule_add_array', INT, VOIDP, UINT, INT, UINT, VOIDP
+  bind 'seccomp_attr_set', INT, VOIDP, INT, UINT
+  bind 'seccomp_load', INT, VOIDP
 
   def self.install
     filter = seccomp_init(0x00050000 | Errno::EPERM::Errno)

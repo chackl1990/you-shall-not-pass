@@ -29,6 +29,22 @@ class PortalTest < GateTest
     worker&.stop
   end
 
+  def test_health_requires_real_render_and_private_scope
+    worker = PortalProcess.new
+    app = Rack::MockRequest.new(App.new(portal: worker))
+    url = 'http://localhost/health'
+    assert_equal 403, app.get(url).status
+    env = {'HTTP_X_GATE_SCOPE'=>'health'}
+    assert_equal 403, app.post(url, env).status
+    assert_equal 403, app.get('http://localhost/_gate/login', env).status
+    assert_equal 204, app.get(url, env).status
+    broken = Object.new
+    def broken.page(*) = ''
+    assert_equal 503, Rack::MockRequest.new(App.new(portal: broken)).get(url, env).status
+  ensure
+    worker&.stop
+  end
+
   def test_management_and_credentials_stay_out_of_portal
     Gate.setup
     host = Store.save('hosts','enabled'=>true,'login'=>'gui','name'=>'Private internal name')

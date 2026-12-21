@@ -18,3 +18,5 @@ __pycache__/
 
 **/metrics_token
 **/metrics_token.*
+
+/lib/portal_templates.rb

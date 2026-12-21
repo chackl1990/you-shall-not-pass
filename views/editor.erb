@@ -1,0 +1,112 @@
+<% r = @record
+   admin = @user['admin']
+   service = %w[hosts streams].include?(@kind)
+   web = @kind == 'hosts'
+   users = Store.all('users')
+   opts = ->(items) { items.to_h { |o| [o['id'], o['username'] || o['name']] } }
+   users_opt = opts.call(users)
+   lists = opts.call(Store.all('lists'))
+   certs = {''=>'Default management certificate'}.merge(opts.call(Store.all('certificates').select { |c| c['status']=='ready' }))
+   sections = {}
+   if service
+     sections['General'] = [['name','Service name'],['enabled','Enabled',:check]]
+     if web
+       sections['General'] += [['type','Host type',{'proxy'=>'Proxy host','redirect'=>'Redirection','dead'=>'404 host'}],
+         ['domains','Domains · one per line',:area],['scheme','Upstream protocol',%w[http https]],['target','Forward hostname or IP'],
+         ['port','Forward port',:number,80],['websockets','WebSocket upgrade',:check],['cache','Cache assets',:check],
+         ['block_exploits','Block common exploits',:check],['redirect_url','Redirect destination'],['redirect_code','HTTP status',%w[301 302 303 307 308]],
+         ['preserve_path','Preserve path and query',:check]]
+       sections['TLS'] = [['certificate_id','Certificate',certs],['force_ssl','Force HTTPS',:check],['http2','HTTP/2',:check],['hsts','HSTS',:check],['hsts_subdomains','HSTS subdomains',:check]]
+     else
+       sections['General'] += [['incoming_port','Incoming port',:number],['target','Destination hostname or IP'],['port','Destination port',:number],
+         ['tcp','TCP',:check,true],['udp','UDP',:check],['stream_tls','Terminate TLS on TCP port',:check],
+         ['auth_domain','Authorization hostname · e.g. play.example.org'],['certificate_id','TLS certificate',certs],['timeout','Browser timeout in seconds',:number,30]]
+     end
+     sections['Access'] = [['default_rule','Default rule',{'allow'=>'Default allow','deny'=>'Default deny'}],
+       ['conflict','If conflict',{'deny'=>'Deny wins','allow'=>'Allow wins'}],['deny_ids','Deny lists',lists],['allow_ids','Allow lists',lists],
+       ['logic','Combine network and login',{'and'=>'AND · satisfy both','or'=>'OR · satisfy either'}],['bypass_ids','Skip login for permitted clients on these lists',lists]]
+     sections['Access'] << ['cloudflare_only','Require Cloudflare connection',:check] if web
+     sections['Login'] = [['login','Authentication',{'none'=>'No authentication','basic'=>'Basic authentication','gui'=>'GUI login','gui_totp'=>'GUI login + TOTP','totp'=>'TOTP only'}],
+       ['user_ids','Access users',users_opt],['group_ids','Access groups',opts.call(Store.all('groups'))],
+       ['totp_user_ids','Require TOTP in GUI login for',users_opt],['new_key','Create a named TOTP-only key']]
+     sections['Login'] << ['forward_auth','Pass Authorization to upstream',:check] if web
+     sections['Managers'] = [['manager_ids','Assigned managers',users_opt]] if admin
+     sections['Advanced'] = [['locations','Custom locations · JSON array',:area,[]],['advanced','Server directives',:area]] if admin && web
+   elsif @kind == 'users'
+     sections['Account'] = [['username','Username'],['name','Display name'],['email','Email'],['enabled','Active',:check],['admin','Administrator',:check],
+       ['password','Password · minimum 12 characters',:secret],['confirm','Repeat password',:secret],['force_change','Change password at next sign-in',:check],
+       ['totp_required','Require authenticator for management',:check]]
+     sections['Account'] << ['reset_totp','Clear authenticator enrollment',:check] if r['totp_secret']
+   elsif @kind == 'groups'
+     sections['Group'] = [['name','Group name'],['user_ids','Members',users_opt]]
+   elsif @kind == 'settings'
+     sections['Management'] = [['management_domain','Management hostname'],['management_certificate_id','Certificate',certs],
+       ['timezone','Server time zone',:text,'Europe/Vienna'],['retention','Login and audit log retention in days',:number,30]]
+     sections['Network'] = [['global_ids','Global blocklist · overrides every exemption',lists],
+       ['trusted_proxies','Trusted reverse proxies · IP, CIDR or DNS per line',:area],['dns_grace','DNS failure grace in seconds',:number,300],['geoip_url','Country MMDB update URL']]
+     sections['Nginx'] = [['default_site','Unmatched requests',%w[404 444 welcome redirect html]],['default_redirect_url','Default redirect URL'],['default_html','Default site HTML',:area],['advanced_http','HTTP directives',:area]]
+   end %>
+<% if r['npm_origin'] %><div class="alert alert-warning">Imported from <%= h r['npm_origin'] %>. Review all access rules and directives before enabling. <%= Array(r['basic_credentials']).size %> local Basic credentials preserved.</div><% end %>
+<form method="post" class="card" action="/<%= @kind %><%= "/#{r['id']}" if r['id'] %>" <%= 'data-sealed' if @kind=='users' %>>
+  <%= csrf_field %>
+  <div class="card-header flex-wrap"><ul class="nav nav-tabs card-header-tabs">
+    <% sections.keys.each_with_index do |section,i| %><li class="nav-item"><button type="button" class="nav-link <%= 'active' if i.zero? %>" data-bs-toggle="tab" data-bs-target="#panel-<%= i %>"><%= section %></button></li><% end %>
+  </ul></div>
+  <div class="card-body tab-content">
+    <% sections.each_with_index do |(section,fields),i| %>
+      <section id="panel-<%= i %>" class="tab-pane <%= 'active show' if i.zero? %>">
+      <% case section
+         when 'Access' %><p class="text-secondary">A default allow rule with OR can make the service public. Global blocks and hard locks always apply. Select multiple entries with Ctrl or ⌘.</p>
+      <% when 'Login' %><p class="text-secondary">Leave authentication off for public access. A TOTP-only key identifies the key, not the person. The setup code appears once after saving.</p>
+        <% Array(r['totp_keys']).each_with_index do |key,n| %><label class="form-check"><input class="form-check-input" name="remove_keys[]" value="<%= n %>" type="checkbox">Remove <%= h key['name'] %></label><% end %>
+      <% when 'Advanced' %><p>Example location <code>[{"path":"/api/","scheme":"http","target":"api","port":8080}]</code>. Raw directives are trusted configuration and can override access controls.</p>
+      <% when 'Network' %><div class="alert alert-warning">A global block can lock you out of this console. Recovery requires local command-line access.</div>
+      <% when 'Management' %><p>Changing the hostname restricts access on port 81. Prepare DNS before applying.</p>
+      <% when 'General' %><% unless web %><p>The authorization page grants access to the entire client IP. Keep the tab open. Publish the stream ports in Docker before use.</p><% end %>
+      <% end %>
+      <div class="row g-3">
+        <% fields.each do |key,label,mode,default|
+             value = r.fetch(key,default)
+             multiple = key.end_with?('_ids') %>
+          <div class="<%= mode==:area ? 'col-12' : 'col-md-6' %>">
+          <% if mode == :check %>
+            <label class="form-check form-switch mt-2"><input class="form-check-input" type="checkbox" name="<%= key %>" value="1" <%= 'checked' if value %>><span class="form-check-label"><%= label %></span></label>
+          <% else %>
+            <label class="form-label" for="f-<%= key %>"><%= label %></label>
+            <% if mode.is_a?(Hash) || mode.is_a?(Array) %>
+              <select id="f-<%= key %>" class="form-select" name="<%= key %><%= '[]' if multiple %>" <%= 'multiple size="5"' if multiple %>>
+                <% mode.each do |v,text| %><option value="<%= h v %>" <%= 'selected' if Array(value).map(&:to_s).include?(v.to_s) %>><%= h(text || v) %></option><% end %>
+              </select>
+            <% elsif mode==:area %>
+              <textarea class="form-control font-monospace" id="f-<%= key %>" name="<%= key %>" spellcheck="false" rows="<%= %w[advanced advanced_http locations].include?(key) ? 8 : 3 %>"><%= h(key=='locations' ? JSON.pretty_generate(value || []) : Array(value).join("\n")) %></textarea>
+            <% elsif mode==:secret %>
+              <input id="f-<%= key %>" type="password" class="form-control" autocomplete="new-password" name="<%= key %>" data-secret disabled <%= 'required' unless r['id'] %>>
+            <% else %>
+              <input id="f-<%= key %>" type="<%= mode==:number ? 'number' : 'text' %>" class="form-control" name="<%= key %>" value="<%= h value %>" <%= 'readonly' if key=='username' && r['id'] %>>
+            <% end %>
+          <% end %>
+          </div>
+        <% end %>
+      </div></section>
+    <% end %>
+  </div>
+  <div class="card-footer d-flex gap-2 justify-content-end">
+    <% if @scope_filter && service %><a class="btn me-auto" href="/logs?scope=<%= @scope_filter %>">View logs</a><% end %>
+    <a class="btn" href="/<%= @kind=='settings' ? '' : @kind %>">Cancel</a>
+    <button class="btn btn-primary" type="submit">Save changes</button>
+  </div>
+</form>
+<% if service && r['id'] %>
+  <%= partial('locks') %>
+  <% if admin %>
+    <% Store.recent('revisions',200).select { |rev| rev['scope']==@scope_filter }.first(10).each do |rev| %>
+    <details class="card card-body mt-3"><summary>Previous version · <time data-time="<%= rev['at'] %>"></time></summary>
+      <% prior = JSON.parse(Store.decrypt(rev['snapshot'])) %>
+      <table class="table"><thead><tr><th>Setting</th><th>Previous</th><th>Current</th></tr></thead><tbody>
+      <% (Admin::FIELDS[@kind]).each do |k|; next if prior[k]==r[k] %><tr><td><%= h k %></td><td><pre><%= h prior[k] %></pre></td><td><pre><%= h r[k] %></pre></td></tr><% end %>
+      </tbody></table>
+      <form method="post" action="/<%= @kind %>/<%= r['id'] %>/rollback"><%= csrf_field %><input type="hidden" name="revision" value="<%= rev['id'] %>"><button class="btn" data-confirm="Restore this version, including access assignments and keys?">Restore version</button></form>
+    </details>
+    <% end %>
+  <% end %>
+<% end %>

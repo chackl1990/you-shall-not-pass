@@ -1,0 +1,37 @@
+# syntax=docker/dockerfile:1
+FROM ruby:3.3-slim-trixie@sha256:89e2d7168046c53f3bab819f80c5a5cfa6d93443f1b3fb0c745c39fe01ae7bdf AS ruby
+WORKDIR /app
+ENV BUNDLE_FROZEN=true
+
+FROM ruby AS build
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential curl libssl-dev libyaml-dev pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+# Local assets only. Integrity checked against the npm package manifest.
+RUN curl -fsSL --retry 3 https://registry.npmjs.org/@tabler/core/-/core-1.8.5.tgz -o tabler.tgz \
+    && echo 'b5d0306089610c81735302674e62f13566412a4d75e3c361d160ab371b819f6c2f493c9a84c656d2e81a328e0205f1f55316bb0811f514d76b7266430f0c37c9  tabler.tgz' | sha512sum -c - \
+    && mkdir public && tar -xzf tabler.tgz --strip-components=3 -C public \
+        package/dist/css/tabler.min.css package/dist/js/tabler.min.js
+COPY Gemfile Gemfile.lock ./
+RUN gem install --conservative --no-document bundler -v 2.5.22 \
+    && bundle _2.5.22_ install --jobs 3 --retry 3 \
+    && rm -rf /usr/local/bundle/cache
+
+FROM ruby AS runtime
+ENV DATA=/data TZ=Europe/Vienna \
+    NGINX_STREAM_MODULE=/usr/lib/nginx/modules/ngx_stream_module.so
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    ca-certificates nginx libnginx-mod-stream libcap2-bin openssl tzdata \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 10001 gate && useradd --uid 10001 --gid gate --no-create-home --home-dir /data gate \
+    && install -d -o gate -g gate -m 0700 /data \
+    && setcap cap_net_bind_service=ep /usr/sbin/nginx \
+    && setcap cap_net_bind_service=ep "$(readlink -f "$(command -v ruby)")"
+COPY --from=build /usr/local/bundle /usr/local/bundle
+COPY . .
+COPY --from=build /app/public/ public/
+USER 10001:10001
+VOLUME ["/data"]
+EXPOSE 80 81 443
+STOPSIGNAL SIGTERM
+CMD ["bundle", "exec", "ruby", "bin/start"]

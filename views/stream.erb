@@ -1,0 +1,7 @@
+<main class="container container-tight py-5"><div class="card card-body" id="grant" data-timeout="<%= @resource.fetch('timeout',30) %>">
+<h1><%= h @resource['name'] %></h1>
+<p id="status" role="status">Requesting access…</p>
+<p>Authorized IP <strong><%= h @ip %></strong> · <%= h @resource['incoming_port'] %> <%= %w[tcp udp].select { |p| @resource[p] }.join(' / ').upcase %></p>
+<div class="alert alert-warning d-block"><strong>Keep this tab open.</strong> Closing it revokes your authorization. A lost connection expires after <%= @resource.fetch('timeout',30) %> seconds.<br><br>Access applies to your public IP. Other people and devices sharing this address can use the stream while any authorization is active.</div>
+<form action="/_gate/logout" method="post"><%= csrf_field %><button class="btn btn-danger w-100">Revoke access and sign out</button></form>
+</div></main>

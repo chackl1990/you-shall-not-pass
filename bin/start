@@ -1,0 +1,79 @@
+# frozen_string_literal: true
+
+require_relative '../lib/app'
+require 'puma'
+require_relative '../nginx/relay'
+
+$stdout.sync = true
+File.umask(0o077)
+data = ENV.fetch('DATA','/data')
+FileUtils.mkdir_p(data)
+lock = File.open(File.join(data,'.offline.lock'), File::RDWR | File::CREAT | File::NOFOLLOW, 0o600)
+abort 'Data directory busy' unless lock.flock(File::LOCK_EX | File::LOCK_NB)
+at_exit { lock.close }
+Store.setup(data)
+Access.setup
+Gate.setup
+Identity.setup
+Certificates.setup
+Store.db[:leases].delete
+Proxy.apply(bootstrap:true)
+puts "One-time setup token: #{Identity.setup_token}" if Store.all('users').empty?
+puts "Management certificate SHA256: #{OpenSSL::Digest::SHA256.hexdigest(OpenSSL::X509::Certificate.new(File.read(Certificates.paths(nil).first)).to_der)}"
+
+server = Puma::Server.new(App.new, nil, min_threads: 2, max_threads: 16)
+if ENV['NRG_PUMA_PORT']
+  server.add_tcp_listener('127.0.0.1', Integer(ENV.fetch('NRG_PUMA_PORT')))
+else
+  socket = "#{Store.data}/run/app.sock"
+  FileUtils.rm_f(socket)
+  server.add_unix_listener(socket)
+end
+http = server.run
+nginx = spawn('nginx', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf', '-g', 'daemon off;')
+stopping = false
+%w[INT TERM].each { |signal| Signal.trap(signal) { stopping = true } }
+relay = Thread.new { Relay.new { |id, ip| Gate.stream_allowed?(id, ip) }.run }
+
+def worker(name, &task)
+  Thread.new do
+    loop do
+      begin
+        task.call
+      rescue StandardError => e
+        warn "#{name} failed (#{e.class})"
+      end
+      sleep 60
+    end
+  end
+end
+
+worker('Feeds') { Feeds.tick }
+worker('Certificates') do
+  if Certificates.tick
+    Store.db.transaction(mode: :immediate) { Proxy.apply }
+  end
+end
+worker('Retention') do
+  Identity.cleanup
+  now = Time.now.to_i
+  Store.db[:leases].where { expires <= now }.delete
+  cutoff = now - Store.settings.fetch('retention',30).to_i * 86_400
+  Store.db[:records].where(kind:%w[login_logs audit]).where { updated < cutoff }.delete
+end
+begin
+  until stopping
+    if Process.waitpid(nginx, Process::WNOHANG)
+      nginx = nil
+      abort 'Nginx exited'
+    end
+    abort 'Application or relay exited' unless http.alive? && relay.alive?
+    sleep 0.3
+  end
+ensure
+  if nginx
+    Process.kill('TERM',nginx) rescue nil
+    Process.waitpid(nginx)
+  end
+  server.stop(true)
+end

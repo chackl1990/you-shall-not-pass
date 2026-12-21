@@ -1,0 +1,3 @@
+<section class="card card-body"><p>Scan once and keep the key private. You cannot display it again.</p>
+<div class="bg-white p-3 align-self-start"><%= @qr %></div><code class="my-3"><%= h @secret %></code>
+<a href="/<%= @kind %>/<%= @record['id'] %>" class="btn btn-primary">Back to service</a></section>

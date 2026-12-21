@@ -1,0 +1,20 @@
+:root{--tblr-primary:#206bc4}
+body{font-variant-numeric:tabular-nums}
+.navbar-vertical[data-bs-theme=dark]{background:#102039}
+.navbar-vertical .navbar-brand{color:white;letter-spacing:-.4px;font-size:1.04rem;gap:.55rem}
+.navbar-vertical .nav-link{color:#c3d2e7;border-radius:.45rem;margin:.075rem .35rem;padding:.65rem .85rem}
+.navbar-vertical .nav-link.selected,.navbar-vertical .nav-link:hover{background:#234875;color:white}
+.nav-label{list-style:none;padding:1.25rem 1.15rem .4rem;color:#91aacb;font-size:.67rem;font-weight:650;letter-spacing:.11em;text-transform:uppercase}
+.card{border-radius:.7rem;box-shadow:0 2px 4px #142b5005}
+.card-header{gap:.65rem}
+.page-title{font-size:1.6rem;letter-spacing:-.04rem}
+.card-header-tabs{flex-wrap:wrap}
+.page-center{background:radial-gradient(ellipse at top,rgba(42,112,206,.13),transparent 65%)}
+.page-center .card{box-shadow:0 16px 70px #112c5510}
+.page-center svg{max-width:100%;height:auto}
+.container-xl{max-width:1440px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere}
+textarea{resize:vertical}
+details>summary{cursor:pointer}
+@media(min-width:992px){.navbar-vertical .navbar-brand{justify-content:flex-start;padding-inline-start:1.25rem}.navbar-vertical nav{overflow-y:auto}}
+@media(max-width:600px){.card-header{display:flex;flex-wrap:wrap}.card-header input[type=search]{max-width:55%}.card-header-tabs{margin-bottom:0}.page-wrapper header .small{display:none}}

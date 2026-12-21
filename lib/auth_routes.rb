@@ -146,7 +146,11 @@ module AuthRoutes
            when 'change' then '/_gate/change'
            else '/_gate/verify'
            end
-    result = redirect(path)
+    result = if path == '/' && @scope.start_with?('hosts:')
+               render('continue', 'Signed in')
+             else
+               redirect(path)
+             end
     options = { value: token, secure: true, httponly: true, same_site: :strict, path: '/' }
     options[:max_age] = Identity::REMEMBER if remember && step == 'active'
     Rack::Utils.set_cookie_header!(result[1], auth_cookie, options)

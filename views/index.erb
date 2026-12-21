@@ -1,0 +1,54 @@
+<% if @kind == 'lists' %><p>Build reusable address, network, DNS, country, feed or combined lists. Apply them to services or the <a href="/settings">global blocklist</a>.</p><% end %>
+<% if @kind == 'streams' %>
+  <% leases = Store.db[:leases].where(stream:@items.map { |s| s['id'] }).where { expires > Time.now.to_i }.all %>
+  <% unless leases.empty? %><div class="card card-body mb-3"><h2>Active authorizations</h2>
+    <% leases.each do |l| %><div><%= h @items.find { |s| s['id']==l[:stream] }['name'] %> · <%= h l[:ip] %> · expires <time data-time="<%= l[:expires] %>"></time></div><% end %>
+  </div><% end %>
+<% end %>
+<div class="card">
+  <div class="card-header">
+    <h2 class="card-title"><%= @items.size %> records</h2>
+    <input class="form-control ms-auto w-auto" data-filter placeholder="Filter records" type="search" aria-label="Filter records">
+  </div>
+  <div class="table-responsive">
+    <table class="table table-vcenter card-table"><thead><tr><th>Name</th><th>Details</th><th>Status</th><th></th></tr></thead>
+    <tbody>
+    <% @items.each do |r|
+         url = "/#{@kind}/#{r['id']}"
+         label = r['name'].to_s.empty? ? r['username'] : r['name']
+         info = case @kind
+          when 'hosts' then "#{r['domains'].join(', ')} · #{r['type']} · #{r['login']}"
+          when 'streams' then "#{%w[tcp udp].select { |p| r[p] }.join(' / ').upcase} #{r['incoming_port']} → #{r['target']}:#{r['port']}"
+          when 'users' then "#{r['username']} · #{r['admin'] ? 'Administrator' : Identity.manager?(r) ? 'Manager' : 'Access user'}"
+          when 'groups' then "#{Array(r['user_ids']).size} members"
+          when 'lists' then "#{r['type']} · #{r['type']=='feed' ? Feeds.status(r).values_at('status','count').join(' · ') : Array(r[r['type']=='combined' ? 'list_ids' : 'entries']).size}"
+          when 'certificates' then "#{r['type']} · #{r['domains'].join(', ')}"
+         end %>
+      <tr data-row>
+        <td><strong><%= h label %></strong><% if r['npm_origin'] %><div class="text-secondary small">Imported · <%= h r['npm_origin'] %></div><% end %></td>
+        <td class="text-secondary text-wrap"><%= h info %>
+          <% if r['auth_domain'] && r['auth_domain']!='' %><br><a href="https://<%= h r['auth_domain'] %>/_gate/stream" target="_blank" rel="noopener">Authorize stream ↗</a><% end %>
+          <% if r['expires_at'] %><br>Expires <time data-time="<%= r['expires_at'] %>"></time><% end %>
+          <% if r['error'] %><br><span class="text-danger"><%= h r['error'] %></span><% end %>
+        </td>
+        <td><span class="badge bg-<%= r['enabled']==false || r['status']=='error' ? 'secondary' : 'green' %>-lt"><%= h(r['status'] || (r['enabled']==false ? 'Disabled' : 'Active')) %></span></td>
+        <td><div class="d-flex justify-content-end gap-2">
+        <% unless @kind=='certificates' %><a class="btn btn-sm" href="<%= url %>">Edit</a><% end %>
+        <% if @user['admin'] %>
+          <% action = if @kind == 'certificates' && r['type'] != 'import'
+                        'renew'
+                      elsif @kind == 'lists' && r['type']=='feed'
+                        'refresh'
+                      elsif @kind == 'streams' && r['login']!='none'
+                        'revoke'
+                      end %>
+          <% if action %><form method="post" action="<%= url %>/<%= action %>"><%= csrf_field %><button class="btn btn-sm"><%= action.capitalize %></button></form><% end %>
+          <form method="post" action="<%= url %>/delete"><%= csrf_field %><button class="btn btn-sm btn-outline-danger" data-confirm="Delete this record?">Delete</button></form>
+        <% end %>
+        </div></td>
+      </tr>
+    <% end %>
+    </tbody></table>
+  </div>
+  <% if @items.empty? %><div class="empty py-5"><h3>No records yet</h3><span class="text-secondary">Your <%= h @title.downcase %> will appear here.</span></div><% end %>
+</div>

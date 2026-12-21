@@ -1,0 +1,137 @@
+# frozen_string_literal: true
+
+require 'rack'
+require 'erb'
+require 'time'
+require_relative 'gate'
+require_relative 'auth_routes'
+require_relative 'migration'
+require_relative 'admin'
+require_relative 'api'
+
+class App
+  include AuthRoutes
+  include Admin
+  include ApiRoutes
+
+  ROOT = File.expand_path('..',__dir__)
+  ASSETS = %w[tabler.min.css tabler.min.js gate.css gate.js auth.js certificates.js access.js].freeze
+  HEADERS = {
+    'cache-control'=>'no-store', 'referrer-policy'=>'same-origin',
+    'x-content-type-options'=>'nosniff', 'x-frame-options'=>'DENY',
+    'content-security-policy'=>"default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'; object-src 'none'"
+  }.freeze
+
+  def call(env)
+    self.class.new.handle(env)
+  end
+
+  def handle(env)
+    @req = Rack::Request.new(env)
+    @path = @req.path_info
+    @scope = env.fetch('HTTP_X_GATE_SCOPE','')
+    @standalone = true
+    if @scope == 'admin'
+      @resource = Store.settings
+    elsif /\A(hosts|streams):(\d+)\z/ =~ @scope
+      @resource = Store.get($1,$2)
+      return denied unless @resource && @resource['enabled']
+    else
+      return denied
+    end
+    peer = env.fetch('HTTP_X_GATE_IP')
+    @ip = if @resource['cloudflare_only']
+            Access.client_ip(peer,nil,env['HTTP_CF_CONNECTING_IP'],cloudflare:true)
+          else
+            Access.client_ip(peer,env['HTTP_X_FORWARDED_FOR'],env['HTTP_X_REAL_IP'])
+          end
+    @decision = Access.check(@scope == 'admin' ? nil : @resource,@ip,scope:@scope,peer:peer)
+    return denied if @decision == :deny
+    return [204,{},[]] if @scope == 'admin' && env['HTTP_X_GATE_CHECK'] == '1' && @path == '/_gate/check'
+    return check if env['HTTP_X_GATE_CHECK'] == '1' && @path == '/_gate/check' && @scope.start_with?('hosts:')
+    return denied unless @req.ssl?
+    file = @path.delete_prefix('/_gate/')
+    if @path.start_with?('/_gate/') && ASSETS.include?(file)
+      return [200,{'content-type'=>file.end_with?('.css') ? 'text/css' : 'text/javascript',
+                   'x-content-type-options'=>'nosniff'},[File.binread(File.join(ROOT,'public',file))]]
+    end
+
+    return api_routes if @scope == 'admin' && @path.start_with?('/api/')
+    return json({error:'Unsupported method'},405) unless @req.get? || @req.post?
+    @params = @req.params
+    csrf_key = '__Host-nrg_csrf'
+    @csrf = @req.cookies[csrf_key]
+    create = !@csrf.to_s.match?(/\A[0-9a-f]{64}\z/)
+    if @req.post?
+      supplied = env['HTTP_X_CSRF_TOKEN'] || @params['_csrf']
+      return denied if create || !Identity.same?(@csrf,supplied)
+      return denied if env['HTTP_ORIGIN'] && env['HTTP_ORIGIN'] != @req.base_url
+    end
+    @csrf = SecureRandom.hex(32) if create
+    response = dispatch
+    Rack::Utils.set_cookie_header!(response[1],csrf_key,value:@csrf,secure:true,httponly:true,same_site: :strict,path:'/') if create
+    response
+  rescue Management::Forbidden
+    denied
+  rescue ArgumentError, JSON::ParserError, Rack::BadRequest => e
+    message = e.is_a?(JSON::ParserError) ? 'Invalid JSON document' : e.message
+    error_page(message)
+  rescue StandardError => e
+    warn "Request failed: #{e.class} at #{e.backtrace.first(3).join(' ')}"
+    json({error:'Request failed. See the server log.'},500)
+  end
+
+  def dispatch
+    result = auth_routes
+    return result if result
+    return stream_page if @scope.start_with?('streams:') && @path == '/_gate/stream'
+    return denied unless @scope == 'admin'
+    return redirect('/_gate/login') unless manager?(current_user)
+    @user = current_user
+    @standalone = false
+    admin_routes
+  end
+
+  def check
+    if @decision == :login && !authorized?
+      return [403,{'x-gate-redirect'=>'change'},[]] if @force_change
+      return [401,{'www-authenticate'=>'Basic realm="NginxRubyGate", charset="UTF-8"'},[]] if basic_host?
+      return [401,{},[]]
+    end
+    cookies = @req.get_header('HTTP_COOKIE').to_s.split(/[;,]/).map(&:strip)
+    cookies.reject! { |part| part.match?(/\A(?:__Host-)?nrg_/i) }
+    [200,{'x-gate-cookie'=>cookies.join('; ')},[]]
+  end
+
+  def stream_page
+    return redirect('/_gate/login') unless authorized?
+    if @req.post?
+      Gate.touch(@resource,@ip,@params['token'],@params['action'])
+      return json({active:@params['action']!='stop'})
+    end
+    render('stream','Stream access')
+  end
+
+  def h(value) = Rack::Utils.escape_html(value.to_s)
+  def csrf_field = %(<input type="hidden" name="_csrf" value="#{h @csrf}">)
+  def redirect(path) = [303,HEADERS.merge('location'=>path),[]]
+  def json(data,status=200) = [status,HEADERS.merge('content-type'=>'application/json'),[JSON.generate(data)]]
+  def denied = json({error:'Access denied'},403)
+
+  def partial(name)
+    ERB.new(File.read(File.join(ROOT,'views',"#{name}.erb")),trim_mode:'-').result(binding)
+  end
+
+  def render(name,title)
+    @title = title
+    @content = partial(name)
+    [200, HEADERS.merge('content-type'=>'text/html; charset=utf-8'),[partial('layout')]]
+  end
+
+  def error_page(message)
+    @message = message
+    page = render('error','Could not save your request')
+    page[0] = 422
+    page
+  end
+end

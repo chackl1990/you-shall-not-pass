@@ -1,0 +1,23 @@
+services:
+  gate:
+    build: .
+    image: nginx-ruby-gate:local
+    restart: unless-stopped
+    init: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    ports:
+      - "80:80"
+      - "443:443"
+      - "${ADMIN_BIND:-127.0.0.1}:81:81"
+      # Publish each additional stream port explicitly, for example
+      # - "25565:25565/tcp"
+      # - "25565:25565/udp"
+    volumes:
+      - data:/data
+    environment:
+      TZ: ${TZ:-Europe/Vienna}
+    stop_grace_period: 30s
+
+volumes:
+  data:

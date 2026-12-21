@@ -1,0 +1,44 @@
+<% hosts = visible('hosts')
+   streams = visible('streams')
+   services = hosts + streams
+   attempts = Access.recent_log('login_logs',@user,scope:'',ip:'',result:'') %>
+<div class="row row-cards mb-4">
+  <% [['Hosts', hosts.size, '/hosts', 'blue'],['Streams',streams.size,'/streams','azure'],['Active services',services.count { |s| s['enabled'] },'/hosts','teal'],['Sign-in locks',visible('locks').count { |l| l['type']!='white' },'/locks','orange']].each do |label,count,url,color| %>
+  <div class="col-6 col-xl-3"><a class="card card-link" href="<%= url %>"><div class="card-body">
+    <div class="d-flex align-items-center gap-2"><span class="status-dot bg-<%= color %>"></span><span class="subheader"><%= label %></span></div>
+    <div class="h1 mt-2 mb-0"><%= count %></div>
+  </div></a></div>
+  <% end %>
+</div>
+<div class="row row-cards">
+  <div class="col-xl-8">
+    <div class="card">
+      <div class="card-header"><h2 class="card-title">Services</h2>
+      <% if @user['admin'] %><a class="ms-auto btn btn-primary btn-sm" href="/hosts/new">+ Add host</a><% end %></div>
+      <% if services.empty? %>
+        <div class="empty py-5"><svg width="64" height="64" viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="2.5" class="text-blue mb-3"><rect x="7" y="6" width="50" height="19" rx="4"/><rect x="7" y="31" width="50" height="19" rx="4"/><path d="M32 50v8M17 58h30M15 15h7m-7 25h7"/><circle cx="48" cy="15" r="2"/><circle cx="48" cy="40" r="2"/></svg>
+        <h3>No services yet</h3>
+        <% if @user['admin'] %><p class="text-secondary">Route a domain to a service or review an existing NPM installation.</p>
+        <a class="btn" href="/migration">Preview NPM import</a><% end %></div>
+      <% else %>
+        <div class="list-group list-group-flush">
+        <% services.last(10).reverse.each do |s| %>
+          <a class="list-group-item list-group-item-action d-flex align-items-center gap-3" href="/<%= s['incoming_port'] ? 'streams' : 'hosts' %>/<%= s['id'] %>">
+            <span class="status-dot bg-<%= s['enabled'] ? 'green' : 'secondary' %>"></span>
+            <div class="flex-fill"><strong><%= h s['name'] %></strong><div class="text-secondary small"><%= h(s['incoming_port'] || Array(s['domains']).join(', ')) %></div></div>
+            <span class="badge bg-blue-lt"><%= h s['login'] %></span>
+          </a>
+        <% end %></div>
+      <% end %>
+    </div>
+  </div>
+  <div class="col-xl-4">
+    <div class="card"><div class="card-header"><h2 class="card-title">Recent sign-ins</h2><a href="/logs" class="ms-auto">View log</a></div>
+    <% if attempts.empty? %><div class="card-body text-secondary">No sign-in attempts recorded.</div><% end %>
+    <% attempts.first(6).each do |e| %>
+    <div class="card-body py-3 d-flex align-items-center justify-content-between">
+      <div><%= h e['ip'] %><br><time class="small text-secondary" data-time="<%= e['at'] %>"></time></div>
+      <span class="badge bg-<%= e['success'] ? 'green' : 'red' %>-lt"><%= e['success'] ? 'Success' : 'Failed' %></span>
+    </div><% end %></div>
+  </div>
+</div>

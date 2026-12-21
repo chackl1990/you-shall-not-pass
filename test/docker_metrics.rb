@@ -5,6 +5,18 @@ require 'net/http'
 require 'openssl'
 require 'securerandom'
 
+abort 'Unexpected Ruby version' unless RUBY_VERSION == '4.0.10'
+# Report only the memory figure from the disposable container.
+Dir.glob('/proc/[0-9]*/cmdline').each do |cmd|
+  begin
+    next unless File.binread(cmd).split("\0").include?('/app/bin/portal')
+    rss = File.read(File.join(File.dirname(cmd), 'status'))[/^VmRSS:\s+(\d+)/, 1]
+    puts "Portal RSS (KiB) #{rss}" if rss
+  rescue Errno::ENOENT, Errno::EACCES, Errno::ESRCH
+    next
+  end
+end
+
 path = ENV.fetch('YSNP_METRICS_TOKEN_FILE')
 token = SecureRandom.hex(32)
 http = Net::HTTP.new('127.0.0.1', Integer(ENV.fetch('NRG_ADMIN_PORT', 81)), nil)

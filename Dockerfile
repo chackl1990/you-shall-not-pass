@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM ruby:4.0.10-slim-trixie AS ruby
+FROM ruby:4.0.10-slim-trixie@sha256:eaecebca63205af55a09292294e4d2421c20b07ae5ee7192ae6a9c3f7aff07f5 AS ruby
 WORKDIR /app
 ENV BUNDLE_FROZEN=true BUNDLE_PATH=/usr/local/bundle
 RUN ruby --disable=all -e 'abort unless RUBY_VERSION == "4.0.10"; puts RUBY_DESCRIPTION'

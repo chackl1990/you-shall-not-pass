@@ -2,9 +2,11 @@
 # Use signed source indexes, without installing Debian's different Nginx binary.
 set -eu
 cd /tmp
+# Enable source indexes on the image's existing Debian entries so deb and
+# deb-src always share the same mirror, suite and Signed-By keyring.
+sed -i -E 's/^Types:[[:blank:]]+deb[[:blank:]]*$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.sources
 cat >/etc/apt/sources.list.d/ysnp-sources.list <<'SOURCES'
 deb-src [signed-by=/etc/apt/keyrings/nginx-archive-keyring.gpg] https://nginx.org/packages/debian/ trixie nginx
-deb-src [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://deb.debian.org/debian trixie main
 SOURCES
 apt-get update
 apt-get install -y --no-install-recommends build-essential dpkg-dev libpcre2-dev libssl-dev zlib1g-dev

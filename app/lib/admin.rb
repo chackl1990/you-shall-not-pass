@@ -18,7 +18,7 @@ module Admin
     'user_lists'=>%w[name enabled type ldap_host ldap_port ldap_dn],
     'members'=>%w[list_id username name enabled email totp_required force_change],
     'lists'=>%w[name type entries list_ids enabled url format column interval description],
-    'settings'=>%w[access_log timezone management_domain management_certificate_id global_ids trusted_proxies log_interval dns_grace geoip_url retention advanced_http default_site default_redirect_url default_html],
+    'settings'=>%w[access_log timezone management_domain management_certificate_id global_ids trusted_proxies log_interval stream_check_interval dns_grace geoip_url retention advanced_http default_site default_redirect_url default_html],
     'locks'=>%w[rule type scope expires_at]
   }.freeze
   BOOLEAN = %w[access_log enabled websockets cache block_exploits forward_auth preserve_path force_ssl http2 hsts
@@ -33,6 +33,8 @@ module Admin
       File.file?("/usr/share/zoneinfo/#{name}")
   end.sort.freeze
 
+  HOST_TYPES = {'proxy'=>'Proxy host','redirect'=>'Redirection','dead'=>'404 host'}.freeze
+  LOGIN_METHODS = {'none'=>'No authentication','basic'=>'Basic authentication','gui'=>'GUI login','gui_totp'=>'GUI login + TOTP','totp'=>'TOTP only'}.freeze
   LIST_TYPES = {'addresses'=>'IP / Networks & Ranges / DNS', 'country'=>'Countries', 'feed'=>'IP feeds'}.freeze
   def list_type_label(type)
     type == 'combined' ? 'Combined list (legacy)' : LIST_TYPES.fetch(type, LIST_TYPES['addresses'])

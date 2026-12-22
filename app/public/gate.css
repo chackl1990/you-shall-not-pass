@@ -100,4 +100,5 @@ body:has(#record-editor[open]){overflow:hidden}
 
 #log-text{height:clamp(15rem,55vh,40rem);overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55;background:#10232b;color:#e2f2ef;padding:1rem;margin: .75rem 0 0}
 
+.table .record-name{min-width:7rem}
 .table .record-id{width:1%;white-space:nowrap;text-align:left;font-variant-numeric:tabular-nums;color:var(--tblr-secondary)}

@@ -78,7 +78,7 @@ def smoke(token):
         print("PASS IP-specific OTP exemption, password required, browser grant, TCP transfer, tab close and active disconnect")
         # Even if the only factor is waived, a protected port needs an open tab.
         page.goto(BASE + "/streams")
-        page.get_by_text("Edit", exact=True).first.click()
+        page.locator("tr[data-edit] .record-id").first.click()
         page.get_by_role("tab", name="Login").click()
         page.select_option("#f-login", "totp")
         page.fill("#f-new_key", "Test key")

@@ -2,6 +2,7 @@
 
 require 'socket'
 require_relative '../lib/proxy'
+require_relative '../lib/access'
 require_relative '../lib/stream_stats'
 
 # A dedicated event loop owns stream sockets so browser revocation can tear down
@@ -12,7 +13,7 @@ class Relay
   Flow = Struct.new(:listener, :client, :peer, :backend, :deadline, :pending, :buffers, :eof)
   CAPACITY = 384
   CHUNK = 32_768
-  ACL_INTERVAL = 0.5
+  HOUSEKEEPING_INTERVAL = 0.5
 
   def self.run
     relay = new { |id, ip| Gate.stream_allowed?(id, ip) }
@@ -52,7 +53,7 @@ class Relay
 
   def tick
     review if now >= @next_review
-    return sleep(ACL_INTERVAL) if @listeners.empty?
+    return sleep(HOUSEKEEPING_INTERVAL) if @listeners.empty?
 
     readable = @listeners.values.to_h { |l| [l.socket, l] }
     writable = {}
@@ -111,17 +112,34 @@ class Relay
 
   def review
     @denied.clear
-    @next_review = now + ACL_INTERVAL
+    stamp = now
+    @next_review = stamp + HOUSEKEEPING_INTERVAL
     revision = Store.stream_revision
-    refresh_listeners(revision) unless revision.equal?(@revision)
+    unless revision.equal?(@revision)
+      @check_interval = Access.stream_check_interval(Store.settings)
+      refresh_listeners(revision)
+      @next_check = stamp
+    end
+
+    # Listener changes, denied peers and socket deadlines must stay responsive
+    # even when the administrator chooses a long permission check interval.
+    check = stamp >= @next_check
+    @next_check = stamp + @check_interval if check
+    @next_review = @next_check if @next_check < @next_review
     return if @flows.empty?
 
-    allowed = {}
-    @flows.values.each do |flow|
+    allowed = {} if check
+    @flows.each_value do |flow|
+      if stamp >= flow.deadline
+        drop(flow)
+        next
+      end
+      next unless check
       key = [flow.listener.record['id'], flow.peer.ip_address]
       allowed[key] = permitted?(flow.listener, flow.peer) unless allowed.key?(key)
-      log(flow.listener, flow.peer, 403) unless allowed[key]
-      drop(flow) if now > flow.deadline || !allowed[key]
+      next if allowed[key]
+      log(flow.listener, flow.peer, 403)
+      drop(flow)
     end
   rescue StandardError => e
     close

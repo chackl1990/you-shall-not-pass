@@ -10,7 +10,20 @@ require_relative 'logbook'
 class LiveTraffic
   WINDOW = 10
   STALE_AFTER = 2
-  LOW_CLASSES = %i[info success redirect].freeze
+  CLASSES = %i[info success redirect client_errors server_errors].freeze
+  # The exact scalar format emitted by Proxy.preview. Accept only canonical
+  # JSON tokens here. Older configs, escaped fields and other layouts go
+  # through the regular JSON parser below.
+  NGINX_LINE = /
+    \A\{"scope":"(admin|default|(?:hosts|streams):[1-9]\d{0,18})",
+    "ip":"([0-9a-fA-F.:]{2,45})?",
+    "time":"(\d{10})\.\d{3}",
+    "method":"([A-Z]{1,16})?",
+    "bytes":(0|[1-9]\d{0,15}),
+    "duration":((?:0|[1-9]\d{0,11})\.\d{3}),
+    "status":([1-5]\d{2})\}\n\z
+  /x
+  MAX_NUMBER = 2**53
   MAX_TAILS = 3
   MAX_SCOPES_PER_SECOND = 4096
   SCOPE = /\A(?:hosts|streams):[1-9][0-9]{0,18}\z/
@@ -46,15 +59,20 @@ class LiveTraffic
       return true if size == @position
 
       chunk = @io.pread([MAX_BYTES, size - @position].min, @position)
-      chunk.each_line.with_index do |part, index|
-        break if index >= MAX_LINES
+      remaining = MAX_LINES
+      chunk.each_line do |part|
+        break if remaining.zero?
+        remaining -= 1
         @position += part.bytesize
-        @discard ||= @fragment.bytesize + part.bytesize > MAX_LINE
-        @fragment << part unless @discard
-        next unless part.end_with?("\n")
-        yield @fragment unless @discard
-        @discard = false
-        @fragment = +''.b
+        if @discard || part.bytesize > MAX_LINE || (@fragment && @fragment.bytesize + part.bytesize > MAX_LINE)
+          @discard = !part.end_with?("\n")
+          @fragment = nil
+        elsif part.end_with?("\n")
+          yield(@fragment ? @fragment << part : part)
+          @fragment = nil
+        else
+          (@fragment ||= +''.b) << part
+        end
       end
       @anchor = anchor
       @position == size
@@ -64,7 +82,7 @@ class LiveTraffic
 
     def reset(offset)
       @position = offset
-      @fragment = +''.b
+      @fragment = nil
       @discard = offset.positive? && @io.pread(1, offset - 1) != "\n"
       @anchor = anchor
     end
@@ -81,6 +99,7 @@ class LiveTraffic
     @path = Logbook.active
     @guard = Mutex.new
     @host_counts = {}
+    @counts_by_scope = {}
     @window = WINDOW
     @interval = 1
     @totals = EMPTY.dup
@@ -110,6 +129,7 @@ class LiveTraffic
       @window = [WINDOW, interval].max
       if hosts
         @host_counts = hosts.to_h { |id| [id, @host_counts[id] || Array.new(5, 0)] }
+        @counts_by_scope = @host_counts.transform_keys { |id| "hosts:#{id}" }
       end
       active = active_tail(cold: false)
       @buckets.delete_if { |at, _| !at.between?(now - @window, now) }
@@ -187,22 +207,42 @@ class LiveTraffic
 
   def record(line, now)
     return unless line.start_with?('{')
+    if NGINX_LINE =~ line
+      bytes = $5.to_i
+      at = $3.to_i
+      return if bytes > MAX_NUMBER || at > now + 1
+      # Long captured strings can share the entire input chunk. Detach
+      # unusually long scopes before using them as window or history keys.
+      scope = $1
+      scope = +''.b << scope if scope.bytesize > 20
+      status = $7.to_i
+      RamEvents.http(scope, at, status, bytes, $2, $4) if @events
+      tally(scope, at, status, bytes, $6.to_f, now) unless scope == 'admin' || scope == 'default'
+      return
+    end
+
     row = JSON.parse(line, max_nesting: 8)
     scope, time, status, bytes, duration = row.values_at('scope', 'time', 'status', 'bytes', 'duration')
     return unless scope.is_a?(String)
     return unless status.is_a?(Integer) && status.between?(100, 599)
-    return unless bytes.is_a?(Integer) && bytes.between?(0, 2**53)
+    return unless bytes.is_a?(Integer) && bytes.between?(0, MAX_NUMBER)
     return unless time.is_a?(String) && time.bytesize <= 40
     at = time.match?(/\A[0-9]{10}\.[0-9]{3}\z/) ? time.to_i : Time.iso8601(time).to_i
     # Reading the private status socket and log can cross a second boundary.
     return if at > now + 1
     RamEvents.record(row, at) if @events
     return unless SCOPE.match?(scope)
-    duration = nil unless duration.is_a?(Numeric) && duration.finite? && duration.between?(0, 2**53)
-    if scope.start_with?('hosts:') && (counts = @host_counts[scope[6..].to_i])
-      counts[status / 100 - 1] += 1
-    end
-    add(@totals, status, bytes, duration)
+    duration = nil unless duration.is_a?(Numeric) && duration.finite? && duration.between?(0, MAX_NUMBER)
+    tally(scope, at, status, bytes, duration, now)
+  rescue JSON::ParserError, ArgumentError, RangeError
+    nil
+  end
+
+  def tally(scope, at, status, bytes, duration, now)
+    index = status / 100 - 1
+    counts = @counts_by_scope[scope]
+    counts[index] += 1 if counts
+    add(@totals, index, bytes, duration)
     return if at < now - @window
     bucket = @buckets[at] ||= {}
     if bucket.length >= MAX_SCOPES_PER_SECOND && !bucket.key?(scope)
@@ -210,20 +250,17 @@ class LiveTraffic
       return
     end
     sample = bucket[scope] ||= EMPTY.dup
-    add(sample, status, bytes, duration)
-    if status < 400
-      field = LOW_CLASSES[status / 100 - 1]
+    add(sample, index, bytes, duration)
+    if index < 3
+      field = CLASSES[index]
       sample[field] = sample.fetch(field, 0) + 1
     end
-  rescue JSON::ParserError, ArgumentError, RangeError
-    nil
   end
 
-  def add(sample, status, bytes, duration)
+  def add(sample, index, bytes, duration)
     sample[:requests] += 1
     sample[:bytes] += bytes
-    sample[:client_errors] += 1 if status.between?(400, 499)
-    sample[:server_errors] += 1 if status >= 500
+    sample[CLASSES[index]] += 1 if index >= 3
     return unless duration
     sample[:timed_requests] += 1
     sample[:duration_seconds] += duration

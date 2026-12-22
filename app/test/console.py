@@ -131,9 +131,12 @@ def smoke(token):
         check("/settings")
         assert page.input_value("#f-log_interval") == "15"
         page.get_by_role("tab", name="Nginx").click()
+        assert page.input_value("#f-stream_check_interval") == "3"
+        page.fill("#f-stream_check_interval", "0,75")
         page.fill("#f-log_interval", "2")
         save("/settings")
         assert page.input_value("#f-log_interval") == "2"
+        assert page.input_value("#f-stream_check_interval") == "0.75"
         assert context.request.get(BASE + "/metrics").status == 200
         page.select_option("#f-timezone", "Europe/Berlin")
         save("/settings")
@@ -216,9 +219,17 @@ def smoke(token):
         row = page.locator("tr[data-edit]").filter(has_text="Private service")
         assert row.locator("td").first.inner_text() == row.get_attribute("data-edit").split("/")[-1]
         assert row.locator("td").nth(1).inner_text() == "Private service"
+        assert page.locator("table thead th").all_text_contents() == [
+            "ID", "Name", "Status", "Domains / Sources", "Host type", "Authentication", "Delete"
+        ]
+        assert row.locator("button").all_inner_texts() == ["Delete"]
+        assert row.get_by_role("link", name="Private service").count() == 1
+        assert row.locator("td").all_inner_texts()[3:6] == ["localhost\nsecond.example.org", "Redirection", "GUI login"]
+        page.locator("[data-filter]").fill("second.example.org")
+        assert row.is_visible()
         row.locator("td").first.click()
         page.locator("#f-name").wait_for()
-        assert page.get_by_text("Domains / Sources", exact=True).is_visible()
+        assert page.locator("#record-editor").get_by_text("Domains / Sources", exact=True).is_visible()
         editor_top = page.locator("#record-editor").bounding_box()["y"]
         assert page.locator("[data-domains] input").nth(1).input_value() == "second.example.org"
         page.get_by_role("tab", name="Sign-in protection").click()
@@ -233,7 +244,7 @@ def smoke(token):
         page.get_by_role("tab", name="General").click()
         page.fill("#f-name","Renamed")
         save("/hosts")
-        page.get_by_text("Edit", exact=True).first.click()
+        page.get_by_role("link", name="Renamed", exact=True).press("Enter")
         page.get_by_text("Previous version",exact=False).first.wait_for()
         check("/")
         if os.getenv("SCREENSHOTS"):
@@ -263,7 +274,7 @@ def smoke(token):
         page.locator("#list-editor button[type=submit]").click()
         page.wait_for_url(BASE + "/lists?saved=1")
         check("/hosts")
-        page.get_by_text("Edit",exact=True).first.click()
+        page.locator("tr[data-edit] .record-id").first.click()
         page.get_by_role("tab", name="Access").click()
         page.locator("#f-deny_ids + .choices").get_by_role("checkbox", name="Local IP", exact=True).check()
         save("/hosts")

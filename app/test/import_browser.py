@@ -49,7 +49,7 @@ def smoke(token):
         page.select_option("#certificate-type", "self_signed")
         page.get_by_role("button", name="Add certificate").click()
         page.wait_for_url(BASE + "/certificates?saved=1")
-        page.get_by_text("Manage", exact=True).click()
+        page.locator("tr[data-edit] .record-id").first.click()
         # Inspect the actual HTTPS attachment in memory, without writing a
         # test private key to the browser's download directory.
         archives = []

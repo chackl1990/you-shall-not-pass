@@ -127,23 +127,46 @@ module Logbook
   end
 
   # Keep the existing SQLite grouping key compatible with historical data.
-  # Only fixed vocabulary and a known scope can enter the key.
+  DIAGNOSTIC_HEADER = /\A(?:\d{4}\/\d\d\/\d\d \d\d:\d\d:\d\d |nginx: )\[(warn|error|crit|alert|emerg)\](?: \d+#\d+: (?:\*\d+ )?)?/
+  DIAGNOSTIC_FIELDS = /, (?:client|request|host|upstream|server): /
+  DIAGNOSTIC_CACHE = 128
+
+  def diagnostic_label(patterns, message)
+    patterns.each_pair { |pattern, label| return label if pattern.match?(message) }
+    nil
+  end
+
+  def classify(message)
+    category = diagnostic_label(ERROR_CLASSES, message) || 'Other Nginx diagnostic'
+    detail = diagnostic_label(DETAILS, message)
+    if category == 'Open-file configuration' && (limits = message.match(/(\d{1,10}) worker_connections exceed open file resource limit: (\d{1,10})/i))
+      detail = "worker_connections #{limits[1]} exceeds nofile #{limits[2]}"
+    end
+    [category, detail, diagnostic_label(PHASES, message)]
+  end
+
   def consume(io)
+    # Cache only fingerprints and fixed labels, never raw messages, paths or
+    # request fields. Resolve the service on each line across config reloads.
+    cache = {}
+    io.binmode
     while (line = io.gets(8192))
-      line = line.b
-      severity = line[/\A(?:\d{4}\/\d\d\/\d\d \d\d:\d\d:\d\d |nginx: )\[(warn|error|crit|alert|emerg)\]/, 1]
-      next unless severity
-      prefix = line.split(/, (?:client|request|host|upstream|server): /, 2).first
+      header = DIAGNOSTIC_HEADER.match(line)
+      next unless header
+      start = header.end(0)
+      stop = line.index(DIAGNOSTIC_FIELDS, start) || line.bytesize
+      message = line.byteslice(start, stop - start)
+      fingerprint = Digest::SHA256.digest(message)
+      labels = cache[fingerprint]
+      unless labels
+        cache.shift if cache.size >= DIAGNOSTIC_CACHE
+        cache[fingerprint] = labels = classify(message)
+      end
+      category, detail, phase = labels
       server = line[/, server: ([a-z0-9_.*-]{1,253})(?:,|\s|$)/i, 1]
       scope = server && @servers[server.downcase]
-      category = ERROR_CLASSES.find { |pattern, _| pattern.match?(prefix) }&.last || 'Other Nginx diagnostic'
-      detail = DETAILS.find { |pattern, _| pattern.match?(prefix) }&.last
-      if category == 'Open-file configuration' && (limits = prefix.match(/(\d{1,10}) worker_connections exceed open file resource limit: (\d{1,10})/i))
-        detail = "worker_connections #{limits[1]} exceeds nofile #{limits[2]}"
-      end
-      phase = PHASES.find { |pattern, _| pattern.match?(prefix) }&.last
       group = [category, scope, detail, phase].join('|')
-      key = [Time.now.to_i / 60 * 60, severity, group]
+      key = [Time.now.to_i / 60 * 60, header[1], group]
       @guard.synchronize { @pending[key] += 1 }
     end
   ensure

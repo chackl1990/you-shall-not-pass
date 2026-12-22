@@ -65,7 +65,7 @@ module Store
         record = hash.merge('id'=>id)
         count = table.where(kind: kind, id: id).update(payload: JSON.generate(record), updated: Time.now.to_i)
         raise ArgumentError, "Missing #{kind} record" unless count == 1
-        streams_changed if kind == 'streams'
+        streams_changed if kind == 'streams' || kind == 'settings'
         record
       end
     end

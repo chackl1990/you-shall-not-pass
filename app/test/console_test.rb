@@ -75,6 +75,18 @@ class ConsoleTest < GateTest
     assert_includes body, '<td>NPM user</td><td>NPM update proxy-host</td>'
   end
 
+  def test_host_table_explains_type_and_authentication_in_separate_columns
+    admin = Store.save('users', 'username'=>'admin', 'admin'=>true, 'enabled'=>true)
+    Store.save('hosts', 'name'=>'Example', 'domains'=>['test.example/app', 'other.example'],
+                        'type'=>'proxy', 'login'=>'none', 'enabled'=>true)
+    token = Identity.issue('admin', Store.settings, admin)
+    body = request('GET','/hosts',token:token).body
+    assert_includes body, '<div>test.example/app</div><div>other.example</div>'
+    assert_match(%r{<td>Proxy host</td>\s*<td>No authentication</td>}, body)
+    refute_includes body, '>Details</th>'
+    assert_includes request('GET','/streams',token:token).body, '>Details</th>'
+  end
+
   def test_import_notice_disappears_on_enabled_service
     admin = Store.save('users', 'username'=>'admin', 'admin'=>true, 'enabled'=>true)
     token = Identity.issue('admin', Store.settings, admin)

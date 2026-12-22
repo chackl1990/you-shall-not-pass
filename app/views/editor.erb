@@ -12,7 +12,7 @@
    if service
      sections['General'] = [['name','Service name'],['enabled','Enabled',:check],['access_log','Access log · RAM only',:check,true]]
      if web
-       sections['General'] += [['type','Host type',{'proxy'=>'Proxy host','redirect'=>'Redirection','dead'=>'404 host'}],
+       sections['General'] += [['type','Host type',Admin::HOST_TYPES],
          ['domains','Domains / Sources',:area],['scheme','Upstream protocol',%w[http https]],['target','Destination'],
          ['port','Forward port',:number,80],['websockets','WebSocket upgrade',:check],['cache','Cache assets',:check],
          ['block_exploits','Block common exploits',:check],['redirect_url','Redirect destination'],['redirect_code','HTTP status',%w[301 302 303 307 308]],
@@ -27,7 +27,7 @@
        ['conflict','If conflict',{'deny'=>'Deny wins','allow'=>'Allow wins'}],['deny_ids','Deny lists',lists],['allow_ids','Allow lists',lists],
        ['logic','Combine network and login',{'and'=>'AND · satisfy both','or'=>'OR · satisfy either'}],['bypass_ids','Skip login for permitted clients on these lists',lists]]
      sections['Access'] << ['cloudflare_only','Require Cloudflare connection',:check] if web
-     sections['Login'] = [['login','Authentication',{'none'=>'No authentication','basic'=>'Basic authentication','gui'=>'GUI login','gui_totp'=>'GUI login + TOTP','totp'=>'TOTP only'}],
+     sections['Login'] = [['login','Authentication',Admin::LOGIN_METHODS],
        ['user_list_ids','Application user lists',opts.call(Store.all('user_lists'))],
        ['otp_bypass_ids','Skip OTP only · IP and network lists',opts.call(Store.all('lists').select { |l| %w[ip network].include?(l['type']) })],['new_key','Create a named TOTP-only key']]
      sections['Login'] << ['forward_auth','Pass Authorization to upstream',:check] if web
@@ -52,7 +52,9 @@
        ['timezone','Server time zone',Admin::SERVER_ZONES,'Europe/Vienna'],['retention','Login and audit log retention in days',:number,30]]
      sections['Network'] = [['global_ids','Global blocklist · overrides every exemption',lists],
        ['trusted_proxies','Trusted reverse proxies',:area],['dns_grace','DNS failure grace in seconds',:number,300],['geoip_url','Country MMDB update URL']]
-     sections['Nginx'] = [['access_log','Enable access logs · RAM only',:check,true],['log_interval','Read Nginx access logs every (seconds, 1–60)',:number,15],['default_site','Unmatched requests',%w[404 444 welcome redirect html]],['default_redirect_url','Default redirect URL'],['default_html','Default site HTML',:area],['advanced_http','HTTP directives',:area]]
+     sections['Nginx'] = [['access_log','Enable access logs · RAM only',:check,true],['log_interval','Read Nginx access logs every (seconds, 1–60)',:number,15],
+       ['stream_check_interval','TCP/UDP permission check interval (seconds)',:decimal,Access::DEFAULT_STREAM_CHECK_INTERVAL],
+       ['default_site','Unmatched requests',%w[404 444 welcome redirect html]],['default_redirect_url','Default redirect URL'],['default_html','Default site HTML',:area],['advanced_http','HTTP directives',:area]]
    end %>
 <% if r['npm_reset_required'] %><div class="alert alert-warning">The source password was missing or looked like a placeholder. Set a new password before enabling this account.</div><% end %>
 <% if r['npm_origin'] && !r['enabled'] %><div class="alert alert-warning">Imported from <%= h r['npm_origin'].sub(' #', ' ID ') %>. Review all access rules and directives before enabling.</div><% end %>
@@ -149,6 +151,9 @@
               <% end %>
             <% elsif mode==:area %>
               <textarea class="form-control font-monospace" id="f-<%= key %>" name="<%= key %>" spellcheck="false" rows="<%= %w[advanced advanced_http locations].include?(key) ? 8 : 3 %>"><%= h(key=='locations' ? JSON.pretty_generate(value || []) : Array(value).join("\n")) %></textarea>
+            <% elsif mode==:decimal %>
+              <input id="f-<%= key %>" type="text" inputmode="decimal" class="form-control" name="<%= key %>" value="<%= h value.to_s.delete_suffix('.0') %>" required aria-describedby="stream-check-hint">
+              <div id="stream-check-hint" class="form-hint">0.1–60 seconds. Use a comma or a point, e.g. 0,5 or 0.5. New connections are checked immediately. A longer interval can delay disconnection after access is revoked.</div>
             <% elsif mode==:secret %>
               <input id="f-<%= key %>" type="password" class="form-control" autocomplete="new-password" minlength="10" name="<%= key %>" data-secret disabled <%= 'required' unless r['id'] %>>
             <% else %>

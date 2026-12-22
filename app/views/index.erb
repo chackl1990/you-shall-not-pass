@@ -76,13 +76,23 @@
     <input class="form-control ms-auto w-auto" data-filter placeholder="Filter records" type="search" aria-label="Filter records">
   </div>
   <div class="table-responsive">
-    <table class="table table-vcenter card-table"><thead><tr><th class="record-id">ID</th><th>Name</th><th>Details</th><th>Status</th><th></th></tr></thead>
+    <% hosts = @kind == 'hosts' %>
+    <table class="table table-vcenter card-table">
+    <thead><tr>
+      <th scope="col" class="record-id">ID</th><th scope="col" class="record-name">Name</th>
+      <% if hosts %>
+        <th scope="col">Status</th><th scope="col">Domains / Sources</th>
+        <th scope="col">Host type</th><th scope="col">Authentication</th>
+      <% else %>
+        <th scope="col">Details</th><th scope="col">Status</th>
+      <% end %>
+      <% if @user['admin'] %><th scope="col" class="text-end"><%= hosts ? 'Delete' : 'Actions' %></th><% end %>
+    </tr></thead>
     <tbody>
     <% @items.each do |r|
          url = "/#{@kind}/#{r['id']}"
          label = r['name'].to_s.empty? ? r['username'] : r['name']
          info = case @kind
-          when 'hosts' then "#{r['domains'].join(', ')} · #{r['type']} · #{r['login']}"
           when 'streams' then "#{%w[tcp udp].select { |p| r[p] }.join(' / ').upcase} #{r['incoming_port']} → #{r['target']}:#{r['port']}"
           when 'users' then "#{r['username']} · #{r['admin'] ? 'Administrator' : Identity.manager?(r) ? 'Manager' : 'No assignments'}"
           when 'user_lists' then "#{r['type']} · #{Store.all('members').count { |m| m['list_id']==r['id'] }} members" 
@@ -91,16 +101,31 @@
          end %>
       <tr data-row data-edit="<%= url %>">
         <td class="record-id"><%= h r['id'] %></td>
-        <td><strong><%= h label %></strong><% if r['npm_origin'] && !r['enabled'] %><div class="text-secondary small">Imported · <%= h r['npm_origin'].split(' #').first %></div><% if r['migration_blocked'] %><span class="badge bg-orange-lt">Review required</span><% end %><% end %></td>
-        <td class="text-secondary text-wrap"><%= h info %>
-          <% if r['auth_domain'] && r['auth_domain']!='' %><br><a href="https://<%= h r['auth_domain'] %>/_gate/stream" target="_blank" rel="noopener">Authorize stream ↗</a><% end %>
-          <% if r['expires_at'] %><br>Expires <time data-time="<%= r['expires_at'] %>"></time><% end %>
-          <% if r['error'] %><br><span class="text-danger"><%= h r['error'] %></span><% end %>
+        <td class="text-break">
+          <strong><a href="<%= url %>"><%= h label %></a></strong>
+          <% if r['npm_origin'] && !r['enabled'] %>
+            <div class="text-secondary small">Imported · <%= h r['npm_origin'].split(' #').first %></div>
+            <% if r['migration_blocked'] %><span class="badge bg-orange-lt">Review required</span><% end %>
+          <% end %>
         </td>
-        <td><span <% if @kind == 'certificates' %>data-cert-status="<%= r['id'] %>"<% end %> class="badge bg-<%= r['enabled']==false || r['status']=='error' ? 'secondary' : 'green' %>-lt"><%= h(@kind == 'certificates' ? Certificates.display_status(r) : r['status'] || (r['enabled']==false ? 'Disabled' : 'Active')) %></span></td>
-        <td><div class="d-flex justify-content-end gap-2">
-        <% if @kind=='certificates' %><a class="btn btn-sm" href="<%= url %>">Manage</a><% else %><a class="btn btn-sm" href="<%= url %>"><%= @kind=='user_lists' ? 'Manage members' : 'Edit' %></a><% end %>
+        <% if hosts %>
+          <td><span class="badge bg-<%= r['enabled']==false ? 'secondary' : 'green' %>-lt"><%= r['enabled']==false ? 'Disabled' : 'Active' %></span></td>
+          <td class="text-secondary text-wrap text-break">
+            <% Array(r['domains']).each do |source| %><div><%= h source %></div><% end %>
+          </td>
+          <td><%= h Admin::HOST_TYPES.fetch(r['type'], 'Unknown') %></td>
+          <td><%= h Admin::LOGIN_METHODS.fetch(Proxy.login?(r) ? r['login'] : 'none', 'Unknown') %></td>
+        <% else %>
+          <td class="text-secondary text-wrap text-break">
+            <%= h info %>
+            <% if r['auth_domain'] && r['auth_domain']!='' %><br><a href="https://<%= h r['auth_domain'] %>/_gate/stream" target="_blank" rel="noopener">Authorize stream ↗</a><% end %>
+            <% if r['expires_at'] %><br>Expires <time data-time="<%= r['expires_at'] %>"></time><% end %>
+            <% if r['error'] %><br><span class="text-danger"><%= h r['error'] %></span><% end %>
+          </td>
+          <td><span <% if @kind == 'certificates' %>data-cert-status="<%= r['id'] %>"<% end %> class="badge bg-<%= r['enabled']==false || r['status']=='error' ? 'secondary' : 'green' %>-lt"><%= h(@kind == 'certificates' ? Certificates.display_status(r) : r['status'] || (r['enabled']==false ? 'Disabled' : 'Active')) %></span></td>
+        <% end %>
         <% if @user['admin'] %>
+        <td><div class="d-flex justify-content-end gap-2">
           <% action = if @kind == 'certificates' && r['type'] != 'import' && !Certificates::INACTIVE.include?(r['status'])
                         'renew'
                       elsif @kind == 'lists' && r['type']=='feed'
@@ -110,8 +135,8 @@
                       end %>
           <% if action %><form method="post" action="<%= url %>/<%= action %>"><%= csrf_field %><button class="btn btn-sm"><%= action.capitalize %></button></form><% end %>
           <form method="post" action="<%= url %>/delete"><%= csrf_field %><button class="btn btn-sm btn-outline-danger" data-confirm="Delete “<%= h label %>”? This cannot be undone.">Delete</button></form>
-        <% end %>
         </div></td>
+        <% end %>
       </tr>
     <% end %>
     </tbody></table>

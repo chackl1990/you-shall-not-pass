@@ -4,13 +4,15 @@
 
 Record tables show the local ID in the first column. Use the host ID to match Grafana series. Migration tables label source identifiers separately from local IDs.
 
-The record editor stays 3% of the viewport height from the top as you switch tabs. The main area is at most 1,000 pixels wide. Select a record row or its edit link to open a 660-pixel editor with one setting per row. The editor fits smaller screens. Close it with Escape or the close button. Links and action buttons inside a row retain their own actions. Under **Hosts → General → Domains**, use **Add domain** and **Remove** to maintain the list. Use the label or the switch to change a setting. Save the form to apply changes unless the control explicitly saves immediately, such as **Certificates → Let's Encrypt requests**.
+The record editor stays 3% of the viewport height from the top as you switch tabs. The main area is at most 1,000 pixels wide. Select a record row or focus its name and press Enter to open a 660-pixel editor with one setting per row. The editor fits smaller screens. Close it with Escape or the close button. Links and action buttons inside a row retain their own actions. Under **Hosts → General → Domains / Sources**, use **Add domain** and **Remove** to maintain the list. Use the label or the switch to change a setting. Save the form to apply changes unless the control explicitly saves immediately, such as **Certificates → Let's Encrypt requests**.
 
 Every multi-selection has a search field above the options and a checkbox on the left. Type part of a name to filter the list. Clearing the search restores all rows. Filtering never clears a selection. Check the selected count before saving. This applies to managers, access lists, user lists, login exceptions, OTP exceptions, the global blocklist and custom locations.
 
 Actions such as deletion, removing a location, changing a lock, restoring a version or exporting a private key open a confirmation dialog. Check the action and target before continuing. Choose **Cancel** or press Escape to leave the record unchanged.
 
 ## Hosts and streams
+
+The **Hosts** table shows ID, name and status first, followed by domains or source paths, host type and authentication. Each source has its own line. Administrators can delete the host from the last column. **Host type** shows whether NGINX forwards the request, redirects it or returns a 404. **Authentication** shows the configured login method. **No authentication** means the host does not prompt for credentials. Network restrictions and global blocks still apply.
 
 For a proxy host, enter a hostname or a hostname with a path in **Domains / Sources**. Enter the backend hostname or IP and optional folder in **Destination**. Select the scheme and port separately.
 

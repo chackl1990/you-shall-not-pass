@@ -154,7 +154,7 @@ def smoke(token):
         page.locator('[data-host-scope] [data-field="client_errors"]').filter(has_text="4").wait_for()
         assert "Nginx · Responses by host" in page.locator("#monitoring").inner_text()
         page.goto(BASE + "/hosts")
-        page.get_by_text("Edit",exact=True).first.click()
+        page.locator("tr[data-edit] .record-id").first.click()
         assert not page.locator("input[name=access_log]").is_checked()
         assert current["requests_per_second"] == count / current["window_seconds"]
         assert live()["client_errors"] == count

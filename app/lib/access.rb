@@ -114,9 +114,21 @@ module Access
     record
   end
 
+  DEFAULT_STREAM_CHECK_INTERVAL = 3
+
+  def stream_check_interval(settings)
+    raw = settings.fetch('stream_check_interval', DEFAULT_STREAM_CHECK_INTERVAL).to_s.strip.tr(',', '.')
+    if raw.match?(/\A[0-9]{1,2}(?:\.[0-9]+)?\z/)
+      seconds = Float(raw)
+      return seconds if seconds.between?(0.1, 60)
+    end
+    raise ArgumentError, 'TCP/UDP permission check interval must be 0.1–60 seconds'
+  end
+
   def validate_settings!(settings)
     Array(settings['trusted_proxies']).each { |value| range(value) unless dns?(value) }
     Feeds.url(settings['geoip_url']) unless settings['geoip_url'].to_s.empty?
+    settings['stream_check_interval'] = stream_check_interval(settings)
     raise ArgumentError, 'Log interval must be 1–60 seconds' unless Integer(settings.fetch('log_interval', 15)).between?(1, 60)
     raise ArgumentError, 'DNS grace outside 0–86400s' unless Integer(settings.fetch('dns_grace', 300)).between?(0, 86_400)
     raise ArgumentError, 'Retention outside 1–365 days' unless Integer(settings.fetch('retention', 30)).between?(1, 365)

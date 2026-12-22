@@ -48,6 +48,7 @@ module RamEvents
     @history = Mutex.new
     @index = 0
     @hourly = {}
+    @buckets = 0
     @opened = Time.now.to_i
     @logging = true
   end
@@ -73,26 +74,40 @@ module RamEvents
 
   def record(row, at)
     scope = row['scope']
-    if scope == 'admin' && row['status'] == 421 && (!@last_misdirected || at >= @last_misdirected + 60)
+    return unless Logbook::SCOPE.match?(scope.to_s)
+    ip = row['ip']
+    ip = nil unless ip.is_a?(String) && ip.match?(/\A[0-9a-fA-F.:]{2,45}\z/)
+    http(scope, at, row['status'], row['bytes'], ip, row['method'])
+  end
+
+  # Call only with validated scalar fields. Nginx also emits anonymous
+  # counter-only rows when access details have been disabled.
+  def http(scope, at, status, bytes, ip, method)
+    if scope == 'admin' && status == 421 && (!@last_misdirected || at >= @last_misdirected + 60)
       @last_misdirected = at
       warn 'NGINX: management HTTP 421. Use the configured management hostname or check bin/recover status offline.'
     end
-    return unless Logbook::SCOPE.match?(scope.to_s)
-    if row['ip'].to_s.match?(/\A[0-9a-fA-F.:]{2,45}\z/)
-      method = row['method']
-      push('at'=>at, 'scope'=>scope, 'status'=>row['status'], 'bytes'=>row['bytes'],
-           'ip'=>row['ip'], 'method'=>Logbook::METHODS.include?(method) ? method : 'OTHER')
+    if ip && global?
+      # Do not keep an entire access-log chunk alive for a long IPv6 value.
+      ip = +''.b << ip if ip.bytesize > 20
+      push('at'=>at, 'scope'=>scope, 'status'=>status, 'bytes'=>bytes,
+           'ip'=>ip, 'method'=>Logbook::METHODS.include?(method) ? method : 'OTHER')
     end
-    return unless scope.start_with?('hosts:', 'streams:')
+    return if scope == 'admin' || scope == 'default'
     hour = at / 3600 * 3600
     @history.synchronize do
-      key = [hour, scope]
-      next if @hourly.size >= 8192 && !@hourly.key?(key)
-      totals = @hourly[key] ||= Logbook.bucket(hour,scope)
+      group = @hourly[hour]
+      totals = group && group[scope]
+      unless totals
+        next if @buckets >= 8192
+        group ||= @hourly[hour] = {}
+        totals = group[scope] = Logbook.bucket(hour,scope)
+        @buckets += 1
+      end
       totals[:requests] += 1
-      totals[:bytes] += row['bytes']
-      totals[:client_errors] += 1 if row['status'].between?(400,499)
-      totals[:server_errors] += 1 if row['status'] >= 500
+      totals[:bytes] += bytes
+      totals[:client_errors] += 1 if status.between?(400,499)
+      totals[:server_errors] += 1 if status >= 500
     end
   end
 
@@ -100,12 +115,14 @@ module RamEvents
     @history.synchronize do
       return if @hourly.empty?
       Store.db.transaction(mode: :immediate) do
-        @hourly.each_value do |totals|
-          update = Logbook::STATS.to_h { |key| [key, Sequel[key] + totals[key]] }
-          Store.db[:http_hours].insert_conflict(target: %i[at scope], update: update).insert(totals)
+        update = Logbook::STATS.to_h { |key| [key, Sequel[key] + Sequel[:excluded][key]] }
+        hours = Store.db[:http_hours].insert_conflict(target: %i[at scope], update: update)
+        @hourly.each_value do |group|
+          group.each_value.each_slice(128) { |rows| hours.multi_insert(rows) }
         end
       end
       @hourly.clear
+      @buckets = 0
     end
   end
 

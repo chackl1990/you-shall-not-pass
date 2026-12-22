@@ -71,6 +71,46 @@ class LogbookTest < GateTest
     assert_equal 'Updated', events.first['action']
   end
 
+  def test_nginx_method_whitelist_anonymous_traffic_and_hour_rollover
+    ip = '2001:db8:0:1:1234:5678:ab12:cd34'
+    hour = @now / 3600 * 3600
+    line = %Q({"scope":"#{@scope}","ip":"#{ip}","time":"#{hour}.123","method":"GET","bytes":25,"duration":0.001,"status":404}\n)
+    File.write(Logbook.active, line.sub('GET','HIDDEN') + line.gsub(ip,'').sub('GET','') +
+                               line.sub(hour.to_s, (hour-1).to_s) + line.sub(ip, 'invalid private data'))
+    @meter.tick(now:@now)
+    assert_equal %w[GET OTHER], RamEvents.recent.map { |row| row['method'] }
+    assert_equal ip, RamEvents.recent.first['ip']
+    refute_match(/HIDDEN|private/, RamEvents.recent.inspect)
+    Logbook.tick
+    assert_equal [1, 3], Logbook.history(@admin, now:@now).last(2).map { |r| r[:requests] }
+    RamEvents.logging = false
+    File.open(Logbook.active, 'a') { |io| io.write(line) }
+    @meter.tick(now:@now)
+    Logbook.tick
+    assert_equal 2, RamEvents.recent.size
+    assert_equal 5, @meter.totals[:requests]
+    assert_equal 125, Store.db[:http_hours].sum(:bytes)
+    refute_includes Store.db[:http_hours].all.inspect, ip
+  end
+
+  def test_hourly_upserts_across_batch_boundary
+    RamEvents.logging = false
+    [404, 502].each do |status|
+      129.times do |i|
+        RamEvents.record({'scope'=>"hosts:#{i+1}", 'status'=>status, 'bytes'=>i, 'ip'=>'192.0.2.1'}, @now)
+      end
+      RamEvents.flush
+    end
+    rows = Store.db[:http_hours].all
+    assert_equal 129, rows.size
+    rows.each do |row|
+      index = row[:scope].delete_prefix('hosts:').to_i - 1
+      assert_equal [2,1,1,2*index], row.values_at(*Logbook::STATS)
+    end
+    assert_empty RamEvents.recent
+    refute_includes rows.inspect, '192.0.2.1'
+  end
+
   def test_stderr_uses_fixed_labels_and_no_raw_messages
     sensitive = '2026/12/21 01:02:03 [error] 24#24: *4 upstream timed out, request: "GET /private?token=secret"'
     Logbook.consume(StringIO.new(([sensitive] * 2 + ['nginx: [crit] /private/secret.pem', 'secret']).join("\n")))
@@ -97,6 +137,27 @@ class LogbookTest < GateTest
     assert_equal 'Connecting to upstream', row['phase']
     assert_includes row['hint'], 'port'
     refute_match(/secret|192\.0|backend\.test|unknown\.test/, Store.db[:nginx_errors].all.to_s)
+  end
+
+  def test_diagnostic_cache_never_shares_service_or_severity_between_lines
+    Store.save('hosts', @host.merge('domains'=>['backend.test']))
+    Logbook.refresh_servers
+    messages = <<~LOG
+      2026/12/22 11:10:01 [warn] 12#12: *17 upstream timed out, server: backend.test, request: "GET /private"
+      2026/12/22 11:10:02 [error] 23#23: *19 upstream timed out, server: other.test, request: "GET /token"
+    LOG
+    calls = 0
+    classifier = Logbook.method(:classify)
+    Logbook.stub(:classify, ->(text) { calls += 1; classifier.call(text) }) do
+      Logbook.consume(StringIO.new(messages))
+    end
+    assert_equal 1, calls
+    Logbook.tick
+    rows = Logbook.errors(@admin).to_h { |row| [row['severity'], row] }
+    assert_equal @scope, rows.fetch('warn')['scope']
+    refute_equal @scope, rows.fetch('error')['scope']
+    assert_equal ['Upstream timeout'], rows.values.map { |row| row['category'] }.uniq
+    refute_match(/private|token|backend\.test|other\.test/, rows.to_s)
   end
 
   def test_buffering_and_worker_warning_are_not_backend_or_capacity_failures

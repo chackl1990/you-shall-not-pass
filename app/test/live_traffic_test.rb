@@ -141,6 +141,68 @@ class LiveTrafficTest < Minitest::Test
     assert_nil sample(@host)[:average_ms]
   end
 
+  def nginx_line(scope: @host, at: @now - 1, code: 200, bytes: 42, duration: '0.125', ip: '192.0.2.1', method: 'GET')
+    %Q({"scope":"#{scope}","ip":"#{ip}","time":"#{at}.123","method":"#{method}","bytes":#{bytes},"duration":#{duration},"status":#{code}}\n)
+  end
+
+  def test_nginx_fast_path_matches_json_across_hosts_and_partial_reads
+    start
+    codes = [101, 200, 307, 404, 503]
+    rows = codes.map { |code| nginx_line(code:code) }
+    rows << nginx_line(ip:'', method:'', scope:'hosts:9')
+    rows << nginx_line(scope:@stream, duration:'123.456', ip:'2001:db8:0:1:1234:5678:ab12:cd34')
+    rows << nginx_line(scope:'admin') << nginx_line(scope:'default')
+    assert rows.all? { |row| LiveTraffic::NGINX_LINE.match?(row) }
+    append(rows.join.delete_suffix("\n"))
+    @meter.tick(now:@now, hosts:[2,9])
+    append("\n")
+    @meter.tick(now:@now, hosts:[2,9])
+    assert_equal({2=>[1,1,1,1,1],9=>[0,1,0,0,0]}, @meter.host_counts)
+    assert_equal 7, @meter.totals[:requests]
+    assert_in_delta 124.206, @meter.totals[:duration_seconds], 1e-8
+    hosts = {}
+    @meter.snapshot(scopes:[@host], now:@now, hosts:hosts)
+    assert_equal [1,1,1,1,1], hosts[@host].values_at(*LiveTraffic::CLASSES)
+    append(nginx_line(scope:'hosts:9') + nginx_line(scope:'hosts:3') + nginx_line(scope:@host))
+    @meter.tick(now:@now, hosts:[2,3])
+    assert_equal({2=>[1,2,1,1,1],3=>[0,1,0,0,0]}, @meter.host_counts)
+    @meter.tick(now:@now, hosts:[9])
+    assert_equal({9=>[0,0,0,0,0]}, @meter.host_counts)
+  end
+
+  def test_strict_nginx_fields_and_legacy_parser
+    start
+    invalid = [nginx_line(scope:'hosts:02'), nginx_line(scope:'streams:0'),
+               nginx_line(bytes:2**53 + 1), nginx_line(bytes:-1), nginx_line(bytes:'043'),
+               nginx_line(code:600), nginx_line(at:@now + 2), nginx_line(duration:'00.333'),
+               nginx_line.sub('}', '}junk'), nginx_line.sub('GET','broken"field')]
+    append(invalid.join)
+    @meter.tick(now:@now, hosts:[2])
+    assert_equal 0, @meter.totals[:requests]
+    valid = [nginx_line(bytes:2**53), nginx_line(method:'custom'), line(status:403)]
+    append(valid.join)
+    @meter.tick(now:@now, hosts:[2])
+    assert_equal 3, @meter.totals[:requests]
+    assert_equal 2**53+84, @meter.totals[:bytes]
+    assert_equal [0,2,0,1,0], @meter.host_counts[2]
+  end
+
+  def test_oversize_split_and_chunk_boundary_preserve_next_record
+    start
+    text = nginx_line
+    n = LiveTraffic::Tail::MAX_BYTES / text.bytesize
+    append(text * (n + 2))
+    @meter.tick(now:@now, interval:3, hosts:[2])
+    assert_equal n + 2, @meter.totals[:requests]
+    append('z' * (LiveTraffic::Tail::MAX_LINE - 1))
+    @meter.tick(now:@now)
+    append(text + text[0..8])
+    @meter.tick(now:@now)
+    append(text[9..])
+    @meter.tick(now:@now)
+    assert_equal n + 3, @meter.totals[:requests]
+  end
+
   def test_bounded_catchup_and_concurrent_readers
     start
     count = LiveTraffic::Tail::MAX_LINES + 20

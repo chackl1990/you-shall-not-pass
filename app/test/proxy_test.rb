@@ -436,6 +436,47 @@ class ProxyTest < GateTest
     relay&.close
   end
 
+  def test_stream_check_interval_accepts_fractional_seconds_with_either_separator
+    assert_equal 3, Access.stream_check_interval({})
+    {'0,1'=>0.1, '0.75'=>0.75, '3'=>3.0, '60,0'=>60.0}.each do |raw, seconds|
+      settings = Access.validate_settings!('stream_check_interval'=>raw)
+      assert_equal seconds, settings['stream_check_interval']
+    end
+    ['', '0', '-1', '0.01', '60,1', '0,5.1', '1e1', 'NaN', 'Infinity'].each do |raw|
+      assert_raises(ArgumentError) { Access.validate_settings!('stream_check_interval'=>raw) }
+    end
+  end
+
+  def test_relay_uses_committed_interval_and_rechecks_once_per_ip
+    stamp = 100.0
+    checks = []
+    relay = Relay.new { |id, ip| checks << [id, ip]; true }
+    relay.stub(:now, -> { stamp }) do
+      relay.send(:review)
+      flows = relay.instance_variable_get(:@flows)
+      2.times do |index|
+        listener = Relay::Listener.new(nil, {'id'=>42}, index.zero? ? 'tcp' : 'udp')
+        flows[index] = Relay::Flow.new(listener, nil, Addrinfo.tcp('127.0.0.1', 42), index, 200)
+      end
+      stamp = 102.99
+      relay.send(:review)
+      assert_empty checks
+      stamp = 103.0
+      relay.send(:review)
+      assert_equal [[42, '127.0.0.1']], checks
+
+      Store.save('settings', Store.settings.merge('stream_check_interval'=>0.25))
+      relay.send(:review)
+      assert_equal 2, checks.size
+      stamp = 103.24
+      relay.send(:review)
+      assert_equal 2, checks.size
+      stamp = 103.25
+      relay.send(:review)
+      assert_equal 3, checks.size
+    end
+  end
+
   def test_stream_revocation_disconnects_tcp_and_udp
     target = TCPServer.new('127.0.0.1', 0)
     port = target.local_address.ip_port

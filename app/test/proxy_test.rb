@@ -380,6 +380,62 @@ class ProxyTest < GateTest
     end
   end
 
+  def test_idle_relay_reads_streams_only_after_committed_changes
+    relay = Relay.new
+    reads = 0
+    original = Store.method(:all)
+    counter = lambda do |kind|
+      reads += 1 if kind == 'streams'
+      original.call(kind)
+    end
+    Store.stub(:all, counter) do
+      10.times { relay.send(:review) }
+      assert_equal 1, reads
+      Store.save('audit', 'action'=>'unrelated')
+      Store.db.transaction(rollback: :always) { Store.save('streams', 'enabled'=>false) }
+      relay.send(:review)
+      assert_equal 1, reads
+
+      row = Store.db.transaction do
+        saved = Store.save('streams', 'enabled'=>false)
+        relay.send(:review)
+        assert_equal 1, reads
+        saved
+      end
+      3.times { relay.send(:review) }
+      assert_equal 2, reads
+      Store.save('streams', row.merge('name'=>'Edited'))
+      relay.send(:review)
+      assert_equal 3, reads
+      Store.db.transaction(rollback: :always) { Store.delete('streams', row['id']) }
+      relay.send(:review)
+      assert_equal 3, reads
+      Store.delete('streams', row['id'])
+      relay.send(:review)
+      assert_equal 4, reads
+    end
+  ensure
+    relay&.close
+  end
+
+  def test_relay_retries_unavailable_ports_and_closes_deleted_listener
+    blocker = TCPServer.new('127.0.0.1', 0)
+    port = blocker.local_address.ip_port
+    relay = Relay.new
+    relay.send(:review)
+    row = Store.save('streams', 'tcp'=>true, 'port'=>8080, 'target'=>'127.0.0.1', 'incoming_port'=>port)
+    assert_match(/unavailable/, capture_io { relay.send(:review) }.last)
+    blocker.close
+    relay.send(:review)
+    assert_raises(Errno::EADDRINUSE) { TCPServer.open('127.0.0.1', port) {} }
+    Store.delete('streams', row['id'])
+    relay.send(:review)
+    TCPServer.open('127.0.0.1', port) { |s| assert_equal port, s.local_address.ip_port }
+  ensure
+    blocker&.close
+    relay&.close
+  end
+
   def test_stream_revocation_disconnects_tcp_and_udp
     target = TCPServer.new('127.0.0.1', 0)
     port = target.local_address.ip_port

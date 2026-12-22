@@ -10,10 +10,11 @@ require 'sqlite3'
 
 module Store
   class << self
-    attr_reader :db, :data
+    attr_reader :db, :data, :stream_revision
 
     def setup(dir = ENV.fetch('DATA', '/data'))
       @db&.disconnect
+      @stream_revision = Object.new
       @data = File.expand_path(dir)
       FileUtils.mkdir_p([data, "#{data}/run"], mode: 0o700)
       key_path = "#{data}/master.key"
@@ -64,13 +65,23 @@ module Store
         record = hash.merge('id'=>id)
         count = table.where(kind: kind, id: id).update(payload: JSON.generate(record), updated: Time.now.to_i)
         raise ArgumentError, "Missing #{kind} record" unless count == 1
+        streams_changed if kind == 'streams'
         record
       end
     end
 
     def delete(kind, id)
-      db[:records].where(kind: kind, id: Integer(id)).delete
+      count = db[:records].where(kind: kind, id: Integer(id)).delete
+      streams_changed if kind == 'streams' && count.positive?
+      count
     end
+
+    # The running management process owns the database. Publish only after
+    # the outer transaction commits so a rollback never signals a change.
+    def streams_changed
+      db.after_commit { @stream_revision = Object.new }
+    end
+    private :streams_changed
 
     def encrypt(text)
       cipher = OpenSSL::Cipher.new('aes-256-gcm').encrypt

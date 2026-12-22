@@ -44,6 +44,7 @@ class Relay
   end
 
   def close
+    @revision = nil
     @flows.values.each { |f| drop(f) }
     @listeners.each_value { |listener| listener.socket.close }
     @listeners.clear
@@ -51,6 +52,8 @@ class Relay
 
   def tick
     review if now >= @next_review
+    return sleep(ACL_INTERVAL) if @listeners.empty?
+
     readable = @listeners.values.to_h { |l| [l.socket, l] }
     writable = {}
     @flows.each_value do |flow|
@@ -65,7 +68,7 @@ class Relay
         end
       end
     end
-    ready = IO.select(readable.keys, writable.keys, [], 0.2)
+    ready = IO.select(readable.keys, writable.keys, [], [@next_review - now, 0].max)
     return unless ready
     ready[0].each do |io|
       next if io.closed?
@@ -109,6 +112,23 @@ class Relay
   def review
     @denied.clear
     @next_review = now + ACL_INTERVAL
+    revision = Store.stream_revision
+    refresh_listeners(revision) unless revision.equal?(@revision)
+    return if @flows.empty?
+
+    allowed = {}
+    @flows.values.each do |flow|
+      key = [flow.listener.record['id'], flow.peer.ip_address]
+      allowed[key] = permitted?(flow.listener, flow.peer) unless allowed.key?(key)
+      log(flow.listener, flow.peer, 403) unless allowed[key]
+      drop(flow) if now > flow.deadline || !allowed[key]
+    end
+  rescue StandardError => e
+    close
+    warn "Stream refresh failed, closing listeners (#{e.class})"
+  end
+
+  def refresh_listeners(revision)
     desired = {}
     records = Store.all('streams').select { |s| s.fetch('enabled', true) }
     Proxy.validate_streams(records)
@@ -126,22 +146,14 @@ class Relay
         true
       end
     end
-    allowed = {}
-    @flows.values.each do |flow|
-      key = [flow.listener.record['id'], flow.peer.ip_address]
-      allowed[key] = permitted?(flow.listener, flow.peer) unless allowed.key?(key)
-      log(flow.listener, flow.peer, 403) unless allowed[key]
-      drop(flow) if now > flow.deadline || !allowed[key]
-    end
     desired.each do |key, record|
       next if @listeners.key?(key)
       @listeners[key] = bind(*key, record)
     rescue SocketError, SystemCallError => e
       warn "Stream #{record['id']} unavailable (#{e.class})"
     end
-  rescue StandardError => e
-    close
-    warn "Stream refresh failed, closing listeners (#{e.class})"
+    # Retry a failed bind even if no further configuration change occurs.
+    @revision = revision if @listeners.size == desired.size
   end
 
   def bind(protocol, address, number, record)

@@ -194,6 +194,25 @@ class MonitoringTest < GateTest
     [0,61].each { |i| assert_raises(ArgumentError) { Access.validate_settings!('log_interval'=>i) } }
   end
 
+  def test_healthy_probes_are_spaced_out_but_logs_and_recovery_stay_responsive
+    Store.save('settings', Store.settings.merge('log_interval'=>1))
+    Logbook.refresh_servers
+    add("hosts:#{@owned['id']}", 200)
+    @probe.read = nil
+    [1, 2].each do |offset|
+      @monitor.sample(now: @now + offset)
+      assert_equal [@now, @engine], @monitor.latest(@now + offset)
+    end
+    assert_equal 3, @traffic.totals[:requests]
+    @monitor.sample(now: @now + 3)
+    assert_equal [@now + 3, nil], @monitor.latest(@now + 3)
+    @probe.read = @engine
+    @monitor.sample(now: @now + 4)
+    assert_equal [@now + 4, @engine], @monitor.latest(@now + 4)
+    @monitor.sample(now: @now - 1)
+    assert_equal [@now - 1, @engine], @monitor.latest(@now - 1)
+  end
+
   def test_private_process_logs
     %w[ruby_management ruby_public].each do |kind|
       Logbook.event(kind, 'Test event')
@@ -224,8 +243,8 @@ class MonitoringTest < GateTest
     refute_includes stale,'nginx_connections_active'
     refute_includes stale,'youshallnotpass_http_requests_total'
     @probe.read = nil
-    @monitor.sample(now:@now)
-    info = @monitor.dashboard(@admin,now:@now)
+    @monitor.sample(now:@now+3)
+    info = @monitor.dashboard(@admin,now:@now+3)
     assert_equal({up:false},info[:nginx])
     assert_equal 250,info[:traffic][:average_ms]
   end

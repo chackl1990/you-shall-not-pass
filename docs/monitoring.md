@@ -131,7 +131,11 @@ Use `rate(youshallnotpass_http_requests_total[5m])` for traffic and `increase(yo
 
 For availability alerts, monitor `up{job="youshallnotpass"} == 0` as well as both health gauges. When NGINX itself stops, the HTTPS endpoint also becomes unreachable.
 
-The single background sampler runs once a second. Exported service counters start at process startup and reset on restart. The collector skips old records, keeps up to two retired log descriptors across rotation and drains up to one chunk per configured interval second (maximum 32 chunks) per descriptor per read. Each chunk holds up to 1 MiB or 8,192 lines. The live window holds at most 4,096 service IDs per second. During a backlog, stale input or overflow the health gauge falls to zero and affected series are omitted. Sustained overload or rapid repeated rotations can lose live samples. Hourly history uses the same parsed events.
+The management process samples NGINX status, CPU, RSS and TCP/UDP counters every three seconds. A failed status check is retried the next second. Samples older than four seconds expire. The dashboard refreshes every ten seconds. The access log reader follows the separate interval in Settings (15 seconds by default) and can retry a backlog every second.
+
+The stream relay loads its listeners at startup and after committed stream changes. While idle it checks an in-memory revision every half second, without querying SQLite. Active TCP and UDP sessions still undergo permission and expiration checks every half second. Failed listener binds are retried even if the configuration stays unchanged.
+
+Exported service counters start at process startup and reset on restart. The collector skips old records, keeps up to two retired log descriptors across rotation and drains up to one chunk per configured interval second (maximum 32 chunks) per descriptor per read. Each chunk holds up to 1 MiB or 8,192 lines. The live window holds at most 4,096 service IDs per second. During a backlog, stale input or overflow the health gauge falls to zero and affected series are omitted. Sustained overload or rapid repeated rotations can lose live samples. Hourly history uses the same parsed events.
 
 ## Interpreting Nginx warnings
 

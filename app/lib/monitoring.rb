@@ -11,6 +11,8 @@ require_relative 'maintenance'
 # One process samples Nginx independently of dashboard visitors and scrapers.
 # Only the fixed allowlist below is exposed, including configured host names and numeric IDs.
 class Monitoring
+  # Stay within the four-second freshness limit, with time for a slow probe.
+  PROBE_INTERVAL = 3
   SECRET_FILE = '/run/secrets/metrics_token'
   TOKEN = /\A[A-Za-z0-9_-]{32,128}\z/
   TYPE = 'text/plain; version=0.0.4; charset=utf-8'
@@ -97,9 +99,10 @@ class Monitoring
   end
 
   def sample(now: Time.now.to_i)
-    status = @status.read
-    RuntimePatch.confirm if @pid && status
-    @guard.synchronize { @sampled_at, @nginx = now, status }
+    # Keep one-second log settings and backlog retries independent of probes.
+    if !@nginx || @sampled_pid != @pid || !(now - @sampled_at).between?(0, PROBE_INTERVAL - 1)
+      sample_system(now, @pid)
+    end
     interval = Logbook.log_interval
     if !@read_at || now < @read_at || now - @read_at >= interval || @interval != interval
       @interval = interval
@@ -109,12 +112,18 @@ class Monitoring
       @read_at = nil unless caught_up
       RamEvents.rotate(@pid, now) if @pid && caught_up
     end
-    if @pid
-      @system = @resources.sample(@pid, public_pid: @portal_pid)
-      @system_at = now
-      @protocols = @streams.sample
-    end
   end
+
+  def sample_system(now, pid)
+    status = @status.read
+    RuntimePatch.confirm if pid && status
+    @guard.synchronize { @sampled_at, @sampled_pid, @nginx = now, pid, status }
+    return unless pid
+    @system = @resources.sample(pid, public_pid: @portal_pid)
+    @system_at = now
+    @protocols = @streams.sample
+  end
+  private :sample_system
 
   def finish_logs
     @traffic.tick(now: Time.now.to_i, interval: Logbook.log_interval, hosts: Logbook.host_ids)

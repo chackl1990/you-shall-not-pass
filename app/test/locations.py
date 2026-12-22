@@ -1,5 +1,5 @@
 """Render the real host editor with synthetic records, then test in Chromium.
-Run python test/locations.py from the project root after installing the assets.
+Run python test/locations.py from the app directory after installing the assets.
 All browser requests are served in memory. No listeners or live data required.
 """
 import json

@@ -135,7 +135,7 @@ module Proxy
     end
     module_path = ENV.fetch('NGINX_STREAM_MODULE', '/usr/lib/nginx/modules/ngx_stream_module.so')
     <<~NGINX
-      load_module #{safe_file(module_path)};
+      #{"load_module #{safe_file(module_path)};" unless module_path == 'builtin'}
       stream {
         #{servers.join("\n")}
       }

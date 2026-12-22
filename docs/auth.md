@@ -20,4 +20,4 @@ Basic authentication is the standard browser protocol over HTTPS. On forced chan
 
 ## Verification
 
-Run `bundle exec ruby test/identity_test.rb`. The Chromium smoke test uses a disposable data folder, local admin port 18444, the normal container startup command and bundled Tabler assets. Run `python test/browser.py` from the project root in an isolated test environment containing the Ruby bundle, Nginx, Chromium and Python Playwright. It ignores TLS validation only for the temporary locally generated certificate.
+From `app/`, run `bundle exec ruby test/identity_test.rb`. The Chromium smoke test uses a disposable data folder, local admin port 18444, the normal container startup command and bundled Tabler assets. Run `python test/browser.py` from `app/` in an isolated test environment containing the Ruby bundle, Nginx, Chromium and Python Playwright. It ignores TLS validation only for the temporary locally generated certificate.

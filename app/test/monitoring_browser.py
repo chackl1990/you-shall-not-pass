@@ -1,5 +1,5 @@
 """Authenticated live monitor smoke test. Run python test/monitoring_browser.py
-from the project root using the same isolated environment as test/browser.py.
+from the app directory using the same isolated environment as test/browser.py.
 """
 import shutil
 import time

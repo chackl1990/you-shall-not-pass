@@ -79,6 +79,7 @@ docker compose start gate
 Use synthetic fixtures to check conversion and the administrator workflow. The browser test requires the local application dependencies, Chromium and Python Playwright.
 
 ```sh
+cd app
 bundle exec ruby test/migration_test.rb
 bundle exec ruby test/import_review_test.rb
 python3 test/import_browser.py

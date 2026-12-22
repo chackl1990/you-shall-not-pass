@@ -1,4 +1,4 @@
-# <img src="public/mark.svg" width="48" height="48" align="center" alt=""> YouShallNotPass
+# <img src="app/public/mark.svg" width="48" height="48" align="center" alt=""> YouShallNotPass
 
 Self-hosted NGINX reverse proxy with a Ruby dashboard, automatic HTTPS, LDAP, TOTP, and TCP/UDP forwarding. Runs in Docker.
 
@@ -8,7 +8,15 @@ Self-hosted NGINX reverse proxy with a Ruby dashboard, automatic HTTPS, LDAP, TO
 
 ## Develop without rebuilding
 
-[Run the published image with local Ruby files](docs/development.md) on separate ports with separate data. Restart the development service after Ruby changes.
+[Run the published image with local Ruby files](docs/development.md) on separate ports with separate data. The override mounts the complete application with `./app:/app`. Ruby installs missing dependencies under `app/gems/` when the container starts. Keep persistent storage separate. Recreate an existing development container once to replace its old mounts. Restart the service after Ruby changes.
+
+## Repository layout
+
+- [app/](app/) contains the Ruby application, dependencies manifest, templates, local Tabler assets and tests.
+- [dockerbuild/](dockerbuild/) contains the Dockerfile, Compose configurations, module builder and container tests. The Compose links at the repository root keep existing commands and relative data paths working. Run Compose from the repository root.
+- [docs/](docs/) contains operator and developer guides.
+
+The first start needs access to RubyGems and time to compile native extensions. The production configuration persists only the gem directory under `./app/gems` alongside the existing `./data` mount. Use a separate trusted checkout for development. Keep the executable gem cache private and separate between CPU architectures.
 
 ## Updating an existing installation
 
@@ -47,9 +55,9 @@ docker compose -f compose.yaml -f compose.host.yaml up -d --build
 
 ## Images and releases
 
-The [release workflow](.github/workflows/ci.yml) runs only on manual dispatch. For private publication select **Publish verified release images to private GHCR**. Leaving it unchecked runs tests only. Package visibility is checked separately from repository visibility. Before building, the workflow checks both existing GHCR packages by name. Both must report private visibility. A public package, missing metadata or an API error stops publication before any upload. The first release builds the AMD64 and ARM64 base `ghcr.io/chackl1990/ysnp-base:4.0.10-<hash>`. The hash covers the Dockerfile stages preceding the application, Gemfile and Gemfile.lock. The base includes Ruby, Nginx, system packages, installed gems and Tabler. Keep all dependency inputs in that hash if adding new files to the base.
+The [release workflow](.github/workflows/ci.yml) runs only on manual dispatch. For private publication select **Publish verified release images to private GHCR**. Leaving it unchecked runs tests only. Package visibility is checked separately from repository visibility. Before building, the workflow checks both existing GHCR packages by name. Both must report private visibility. A public package, missing metadata or an API error stops publication before any upload. The first release builds the AMD64 and ARM64 base `ghcr.io/chackl1990/ysnp-base:4.0.10-<hash>`. The hash covers the Dockerfile stages preceding the application and the Nginx module build script. The base combines the Ruby runtime with Nginx and the dependencies needed to install native gems. The application layer includes the lockfile and Tabler. Keep all dependency inputs in that hash if adding new files to the base.
 
-Subsequent releases resolve the matching base by digest. Select **Force rebuild base image** with publication enabled to refresh Debian packages. Update the pinned Ruby digest separately for upstream image fixes. Local builds and test-only dispatches build from source without private registry credentials. The workflow tests initialization, Ruby and HTTPS before pushing an application candidate. It starts both architectures by digest before promoting the main image to `latest`.
+Subsequent releases resolve the matching base by digest. Select **Force rebuild base image** with publication enabled to refresh Debian packages. Force a base rebuild to pick up upstream image updates to the Ruby or Nginx tags. Local builds and test-only dispatches build from source without private registry credentials. The workflow tests initialization, Ruby and HTTPS before pushing an application candidate. It starts both architectures by digest before promoting the main image to `latest`.
 
 To use the published image after a successful release, authenticate Docker to private GHCR and run these commands from the matching checkout. Keep the same `YSNP_IMAGE` setting in your deployment environment.
 
@@ -107,9 +115,10 @@ docker compose build gate
 docker run --rm you-shall-not-pass:local bundle exec ruby -Itest -e 'Dir["test/*_test.rb"].sort.each { |f| require_relative f }'
 ```
 
-For local development use Linux with libseccomp2, Ruby 4.0.10, Bundler 4, Nginx with auth_request, stub_status, headers-more and stream support. Install the exact Tabler assets as shown in the Dockerfile. With Chromium and Python Playwright available, run the browser checks **sequentially** in an isolated environment. They share test ports and temporarily ignore self-signed TLS for the disposable installation.
+For local development use Linux with libseccomp2, Ruby 4.0.10, Bundler 4, Nginx with auth_request, stub_status, headers-more and stream support. The checkout includes Tabler 1.8.5 in `app/public/`. With Chromium and Python Playwright available, run the browser checks **sequentially** in an isolated environment. They share test ports and temporarily ignore self-signed TLS for the disposable installation.
 
 ```sh
+cd app
 python test/browser.py
 python test/console.py
 python test/isolation.py
@@ -120,4 +129,4 @@ python test/monitoring_smoke.py
 python test/monitoring_browser.py
 ```
 
-This private repository has no public license grant. The [Tabler license](docs/Tabler-LICENSE) applies to its bundled assets.
+This private repository has no public license grant. The [Tabler license](app/Tabler-LICENSE) applies to its bundled assets.

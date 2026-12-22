@@ -20,3 +20,13 @@ sudo chown 10001:10001 "$dir/data" "$dir/data/test"
 run
 [[ $(sudo stat -c '%u' "$dir/data/test") == 10001 ]]
 [[ $(sudo stat -c '%u' "$dir/data/backups") == 0 ]]
+
+# A read-only checkout must work without the image's compiled portal templates.
+mkdir -p app/gems
+docker run --rm --network none --mount "type=bind,src=$dir/app/gems,dst=/app/gems" --mount "type=bind,src=$PWD/app,dst=/app,readonly" "$YSNP_IMAGE" sh -ec '
+  test -s public/tabler.min.css && test -s public/tabler.min.js || exit 1
+  test ! -e lib/portal_templates.rb
+  ruby -rfiddle -e '\''puts $LOADED_FEATURES.grep(%r{/fiddle[.]so$}).fetch(0)'\'' >/tmp/fiddle-path
+  bundle exec ruby -rfiddle -e '\''abort unless $LOADED_FEATURES.grep(%r{/fiddle[.]so$}).fetch(0) == File.read("/tmp/fiddle-path").strip'\''
+  bundle exec ruby test/portal_test.rb
+'

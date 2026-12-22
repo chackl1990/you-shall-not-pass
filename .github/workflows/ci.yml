@@ -32,14 +32,15 @@ jobs:
           docker compose config --quiet
           docker compose -f compose.yaml -f compose.volume.yaml config --quiet
           docker compose -f compose.yaml -f compose.host.yaml config --quiet
+          docker compose -f compose.yaml -f compose.dev.yaml config --quiet
           YSNP_METRICS_TOKEN_PATH="$RUNNER_TEMP/metrics_token" docker compose -f compose.yaml -f compose.monitoring.yaml config --quiet
-          docker build --tag gate:test .
-      - run: bash test/docker_init.sh gate:test
+          docker build -f dockerbuild/Dockerfile --tag gate:test .
+      - run: bash dockerbuild/test/docker_init.sh gate:test
       - name: Run Ruby tests in the container runtime
         run: |
           docker run --rm gate:test bundle exec ruby -Itest -e 'Dir["test/*_test.rb"].sort.each { |f| require_relative f }'
       - name: Verify AMD64 startup over HTTPS
-        run: bash test/docker_smoke.sh gate:test linux/amd64
+        run: bash dockerbuild/test/docker_smoke.sh gate:test linux/amd64
 
   arm64:
     # Manually exercise the foreign architecture without publishing to GHCR.
@@ -59,10 +60,10 @@ jobs:
         env:
           PLATFORMS: ${{ steps.builder.outputs.platforms }}
         run: |
-          bash test/docker_platforms.sh "$PLATFORMS"
-          docker buildx build --platform linux/arm64 --load -t gate:test-arm64 \
+          bash dockerbuild/test/docker_platforms.sh "$PLATFORMS"
+          docker buildx build -f dockerbuild/Dockerfile --platform linux/arm64 --load -t gate:test-arm64 \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" .
-          bash test/docker_smoke.sh gate:test-arm64 linux/arm64 "$GITHUB_SHA"
+          bash dockerbuild/test/docker_smoke.sh gate:test-arm64 linux/arm64 "$GITHUB_SHA"
 
   publish:
     if: inputs.publish
@@ -87,7 +88,7 @@ jobs:
       - name: Check both builder platforms
         env:
           PLATFORMS: ${{ steps.builder.outputs.platforms }}
-        run: bash test/docker_platforms.sh "$PLATFORMS"
+        run: bash dockerbuild/test/docker_platforms.sh "$PLATFORMS"
       - name: Prepare base and test before publishing
         id: candidate
         env:
@@ -108,16 +109,17 @@ jobs:
           docker compose config --quiet
           docker compose -f compose.yaml -f compose.volume.yaml config --quiet
           docker compose -f compose.yaml -f compose.host.yaml config --quiet
+          docker compose -f compose.yaml -f compose.dev.yaml config --quiet
           YSNP_METRICS_TOKEN_PATH="$RUNNER_TEMP/metrics_token" docker compose -f compose.yaml -f compose.monitoring.yaml config --quiet
-          base=$(bash .github/base-image.sh)
+          base=$(bash dockerbuild/base-image.sh)
           echo "Building from $base"
-          docker buildx build --platform linux/amd64 --load -t gate:test \
+          docker buildx build -f dockerbuild/Dockerfile --platform linux/amd64 --load -t gate:test \
             --build-arg "BASE_IMAGE=$base" --build-arg "GATE_REVISION=$GITHUB_SHA" .
-          bash test/docker_init.sh gate:test
+          bash dockerbuild/test/docker_init.sh gate:test
           docker run --rm gate:test bundle exec ruby -Itest -e 'Dir["test/*_test.rb"].sort.each { |f| require_relative f }'
-          bash test/docker_smoke.sh gate:test linux/amd64
+          bash dockerbuild/test/docker_smoke.sh gate:test linux/amd64
           result="$RUNNER_TEMP/gate-build.json"
-          docker buildx build --platform linux/amd64,linux/arm64 --push --build-arg "BASE_IMAGE=$base" --build-arg "GATE_REVISION=$GITHUB_SHA" --metadata-file "$result" \
+          docker buildx build -f dockerbuild/Dockerfile --platform linux/amd64,linux/arm64 --push --build-arg "BASE_IMAGE=$base" --build-arg "GATE_REVISION=$GITHUB_SHA" --metadata-file "$result" \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             -t "$image:sha-$GITHUB_SHA" .
@@ -136,7 +138,7 @@ jobs:
               | select(length == 1) | .[0].digest | select(test("^sha256:[a-f0-9]{64}$"))
             ' "$index")
             docker pull --platform "linux/$arch" "$IMAGE@$child"
-            bash test/docker_smoke.sh "$IMAGE@$child" "linux/$arch" "$GITHUB_SHA"
+            bash dockerbuild/test/docker_smoke.sh "$IMAGE@$child" "linux/$arch" "$GITHUB_SHA"
           done
       - name: Promote the verified index
         env:

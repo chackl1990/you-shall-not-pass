@@ -2,7 +2,7 @@
 
 Use a **single authoritative zone per order**. Enter the zone as a lower-case ASCII DNS name such as `example.org`. Supply zone or domain identifiers exactly as shown in the provider control panel. For a wildcard certificate the provider receives a TXT owner such as `_acme-challenge.example.org`. The scripts handle the provider’s required relative or fully qualified name.
 
-See [TLS certificates](certificates.md) for the UI, storage and custom provider contract. This guide covers the additional adapters in [providers/dns](../providers/dns/). Each link points to a vendor reference.
+See [TLS certificates](certificates.md) for the UI, storage and custom provider contract. This guide covers the additional adapters in [providers/dns](../app/providers/dns/). Each link points to a vendor reference.
 
 | Adapter | Required fields | DNS operation |
 | --- | --- | --- |
@@ -32,6 +32,6 @@ Use a server with [EXTEND and PRUNE support](https://doc.powerdns.com/authoritat
 
 ## Verification and operational limits
 
-Run `bundle exec ruby test/dns_adapters_test.rb` from the repository root. Tests intercept HTTP locally, check request methods, paths, authentication headers and JSON bodies, and exercise targeted cleanup including a rejected OVHcloud refresh. They do not prove successful publication at a live provider.
+Run `bundle exec ruby test/dns_adapters_test.rb` from `app/`. Tests intercept HTTP locally, check request methods, paths, authentication headers and JSON bodies, and exercise targeted cleanup including a rejected OVHcloud refresh. They do not prove successful publication at a live provider.
 
 Before production, use a test zone and ACME staging. Confirm the new value appears on every authoritative nameserver, the certificate validates, and cleanup retains other TXT values. Increase the propagation wait when required. An ambiguous timeout may leave a TXT record at the provider. Compare the exact value and name to your challenge before manual removal. Keep API credentials scoped to the intended zone and protect backups containing them.

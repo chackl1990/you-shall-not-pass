@@ -8,6 +8,7 @@ This is an acceptance checklist. Check a box only after a corresponding NPM fixt
 The following checks use disposable databases and loopback Nginx processes. Run them with the same dependencies as the Ruby suite, an unprivileged user and a trusted source checkout. The HTTP comparison uses source templates as executable Nginx configuration. Do not point it at an untrusted repository.
 
 ```sh
+cd app
 bundle exec ruby test/compare/access.rb
 NPM_SOURCE=/path/to/nginx-proxy-manager-2.17.1 bundle exec ruby test/compare/http.rb
 ```
@@ -70,7 +71,7 @@ Anonymous responses omit gateway revision details. Operators must also review up
 
 The [OpenAPI document](https://github.com/NginxProxyManager/nginx-proxy-manager/blob/v2.17.1/backend/schema/swagger.json) declares 70 operations under `/api`. The authenticated route index covers all 70 method and path pairs. It also lists `DELETE /tokens` and `POST /nginx/certificates/{certID}/revoke`. The checklist below tracks behavior for each reference route. Its boxes remain open until all listed methods have passed a comparison against the reference installation.
 
-Run `bundle exec ruby test/api_test.rb` for isolated tests of token rotation and revocation, TOTP, manager isolation and preview, scoped logs, default settings, host and stream operations, shared access lists and location links, PEM validation and export, HTTP challenge routing and private revision reporting. These tests use synthetic data. They cover selected requests and rejection cases. The schema endpoint supplies an operation index without complete models.
+From `app/`, run `bundle exec ruby test/api_test.rb` for isolated tests of token rotation and revocation, TOTP, manager isolation and preview, scoped logs, default settings, host and stream operations, shared access lists and location links, PEM validation and export, HTTP challenge routing and private revision reporting. These tests use synthetic data. They cover selected requests and rejection cases. The schema endpoint supplies an operation index without complete models.
 
 Review the [API guide](api.md) before connecting automation. Opaque bearer tokens, exact resource assignments, restricted fields, filtered logs, default-site settings, opt-in preview and password confirmation for key export differ from NPM. HTTP validation checks the local listener only. Compare payloads, response fields, status codes, filters, expansions and error handling with the client in use.
 
@@ -125,7 +126,7 @@ Review the [API guide](api.md) before connecting automation. Opaque bearer token
 
 ## DNS integrations (90)
 
-The [upstream plugin registry](https://github.com/NginxProxyManager/nginx-proxy-manager/blob/v2.17.1/backend/certbot/dns-plugins.json) lists 90 integrations. **25 of 90** have a bundled Ruby adapter. The remaining 65 need implementation. The word “bundled” below identifies files in [providers/dns](../providers/dns/). Each checkbox tracks live acceptance for that provider.
+The [upstream plugin registry](https://github.com/NginxProxyManager/nginx-proxy-manager/blob/v2.17.1/backend/certbot/dns-plugins.json) lists 90 integrations. **25 of 90** have a bundled Ruby adapter. The remaining 65 need implementation. The word “bundled” below identifies files in [providers/dns](../app/providers/dns/). Each checkbox tracks live acceptance for that provider.
 
 See [certificate setup](certificates.md) and [DNS adapter configuration](dns-providers.md). Local request tests in `test/dns_adapters_test.rb` intercept HTTP. For each provider verify scoped credentials, creation, concurrent challenges, public TXT propagation, cleanup after failure and renewal against an operator-controlled zone.
 

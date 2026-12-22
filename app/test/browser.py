@@ -1,4 +1,4 @@
-"""Disposable Chromium smoke test. Run python test/browser.py in the project root.
+"""Disposable Chromium smoke test. Run python test/browser.py in the app directory.
 
 Requires a Ruby bundle, Nginx, Chromium, Python Playwright, and local Tabler assets.
 Starts listeners on test ports. Run only on a development machine or in isolated CI.

@@ -117,4 +117,4 @@ Manager preview defaults to disabled. Set `GATE_MANAGER_PREVIEW=1` to enable `PO
 
 ### Coverage
 
-The route index covers all 70 method/path pairs in the [NPM v2.17.1 inventory](npm-feature-matrix.md), plus certificate revocation and token deletion. This is path coverage only. Token formats, security restrictions, required fields, metadata, filters, expansions, log sources, certificate processing and some error codes differ. The authenticated schema is an operation index without complete request and response models. Run `bundle exec ruby test/api_test.rb` for isolated tests.
+The route index covers all 70 method/path pairs in the [NPM v2.17.1 inventory](npm-feature-matrix.md), plus certificate revocation and token deletion. This is path coverage only. Token formats, security restrictions, required fields, metadata, filters, expansions, log sources, certificate processing and some error codes differ. The authenticated schema is an operation index without complete request and response models. From `app/`, run `bundle exec ruby test/api_test.rb` for isolated tests.

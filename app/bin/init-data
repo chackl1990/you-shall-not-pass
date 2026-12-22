@@ -11,4 +11,6 @@ fi
 if [ -d /data/backups ] && [ ! -L /data/backups ] && [ "$(stat -c %u /data/backups)" = 10001 ]; then
   chown -h 0:0 /data/backups
 fi
+# Older published images already provide a complete system bundle.
+if [ "${GEM_HOME:-}" = /app/gems ]; then ruby /app/bin/prepare-gems; fi
 exec "$@"

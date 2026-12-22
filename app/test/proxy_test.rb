@@ -290,9 +290,22 @@ class ProxyTest < GateTest
     assert_raises(Proxy::ConfigError) { Proxy.validate_streams([row.merge('tcp'=>false, 'udp'=>true)]) }
   end
 
+  def test_builtin_stream_does_not_load_a_second_module
+    original = ENV['NGINX_STREAM_MODULE']
+    ENV['NGINX_STREAM_MODULE'] = 'builtin'
+    row = { 'id'=>7, 'stream_tls'=>true, 'target'=>'127.0.0.1', 'port'=>8080,
+            'certificate_id'=>Certificates.issue('type'=>'self_signed','domains'=>['tcp.example.test'])['id'] }
+    config = Proxy.stream_config([row])
+    assert_includes config, 'stream {'
+    refute_includes config, 'load_module'
+  ensure
+    ENV['NGINX_STREAM_MODULE'] = original
+  end
+
   def test_live_nginx_stream_tls_termination
     skip 'nginx required' unless system('nginx', '-v', out: File::NULL, err: File::NULL)
-    skip 'nginx stream module required' unless File.file?(ENV.fetch('NGINX_STREAM_MODULE','/usr/lib/nginx/modules/ngx_stream_module.so'))
+    stream_module = ENV.fetch('NGINX_STREAM_MODULE','/usr/lib/nginx/modules/ngx_stream_module.so')
+    skip 'nginx stream module required' unless stream_module == 'builtin' || File.file?(stream_module)
     target = TCPServer.new('127.0.0.1', 0)
     cert = Certificates.issue('type'=>'self_signed', 'domains'=>['tcp.example.test'])
     stream = Store.save('streams', 'name'=>'TLS fixture', 'enabled'=>true, 'stream_tls'=>true, 'tcp'=>true,

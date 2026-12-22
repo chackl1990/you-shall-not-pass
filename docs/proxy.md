@@ -54,7 +54,7 @@ Omit `access` to inherit all host authentication and network rules. To require a
 
 ## Public response privacy
 
-The generated configuration requires the Debian `libnginx-mod-http-headers-more-filter` module, included in the Docker image. Set `NGINX_HEADERS_MODULE` for installations where the module lives outside the default Debian path. Missing modules fail validation.
+The generated configuration requires the headers-more filter, built against the Nginx package in the Docker image. Set `NGINX_HEADERS_MODULE` for installations where the module lives outside the default Debian path. Missing modules fail validation.
 
 The HTTP filter removes common server, proxy and framework identifiers on all response statuses, including upstream responses. Native redirects and errors use short generic text while preserving the original status, destination and Basic challenge. The default welcome page contains no product name. The reload probe exposes only a random configuration identifier over a private Unix socket.
 
@@ -72,4 +72,4 @@ The event loop in `nginx/relay.rb` owns the incoming TCP and UDP sockets, forwar
 
 ## Smoke tests
 
-Run `bundle exec ruby test/proxy_test.rb` with Ruby dependencies, Nginx and the stream module installed. The tests exercise live HTTP and HTTPS forwarding, Basic Auth, the GUI redirect, custom defaults, global blocking, HTTP challenges, cookie filtering, reload failure, TCP and UDP delivery and active revocation. A TLS client verifies the selected stream certificate and exchanges data with a plaintext test backend. The test runner substitutes loopback for Unix sockets on restricted hosts.
+From `app/`, run `bundle exec ruby test/proxy_test.rb` with Ruby dependencies, Nginx and the stream module installed. The tests exercise live HTTP and HTTPS forwarding, Basic Auth, the GUI redirect, custom defaults, global blocking, HTTP challenges, cookie filtering, reload failure, TCP and UDP delivery and active revocation. A TLS client verifies the selected stream certificate and exchanges data with a plaintext test backend. The test runner substitutes loopback for Unix sockets on restricted hosts.

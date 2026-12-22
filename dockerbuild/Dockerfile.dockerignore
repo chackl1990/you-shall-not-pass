@@ -1,8 +1,8 @@
 .git
 .github
-.bundle
-vendor/bundle
-.env*
+**/.bundle
+**/vendor/bundle
+**/.env*
 **/node_modules
 data
 snapshot
@@ -17,7 +17,6 @@ log
 **/*.log
 **/*.bak
 compose*.yaml
-public/tabler.min.*
 
 **/keys.json
 **/database.sqlite*
@@ -27,7 +26,14 @@ public/tabler.min.*
 **/metrics_token
 **/metrics_token.*
 
-lib/portal_templates.rb
+app/lib/portal_templates.rb
 data-recovered/
 
 data-dev/
+app/data/
+app/tmp/
+app/log/
+app/backups/
+app/snapshot/
+app/gems/
+app/vendor/

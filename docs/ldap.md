@@ -29,5 +29,5 @@ Failed verification, unavailable servers, empty passwords and failed binds
 all reject authentication for that member. The TCP connection timeout is
 three seconds and the full bind budget is five seconds. Basic Auth performs
 a bind on each authenticated request. Prefer a form login for busy sites.
-The local test in `test/directory_test.rb` starts a disposable TLS listener
+The local test in `app/test/directory_test.rb` starts a disposable TLS listener
 and exercises a real LDAPv3 bind with synthetic credentials.

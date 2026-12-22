@@ -1,0 +1,30 @@
+# frozen_string_literal: true
+
+require 'fileutils'
+require 'rbconfig'
+require 'rubygems'
+
+Dir.chdir(File.expand_path('..', __dir__))
+home = File.expand_path('gems')
+abort 'Expected GEM_HOME in the application directory' unless File.expand_path(Gem.dir) == home
+FileUtils.mkdir_p(home, mode: 0o700)
+version = File.read('Gemfile.lock')[/^BUNDLED WITH\s+([0-9.]+)\s*\z/, 1]
+abort 'Expected a locked Bundler version' unless version
+
+# Serialize the initial installation and subsequent updates for this checkout.
+File.open(File.join(home, '.install.lock'), File::RDWR | File::CREAT | File::NOFOLLOW, 0o600) do |lock|
+  lock.flock(File::LOCK_EX)
+  # Native gem configure probes must run outside the noexec /tmp mount.
+  ENV['TMPDIR'] = File.join(home, '.tmp')
+  FileUtils.mkdir_p(ENV['TMPDIR'], mode: 0o700)
+  ENV['BUNDLE_FROZEN'] = ENV['BUNDLE_PATH__SYSTEM'] = 'true'
+  if Gem::Specification.find_all_by_name('bundler', version).empty?
+    system(RbConfig.ruby, '-S', 'gem', 'install', 'bundler', '-v', version, '--no-document', exception: true)
+  end
+  bundle = [RbConfig.ruby, '-S', 'bundle', "_#{version}_"]
+  unless system(*bundle, 'check', out: File::NULL)
+    puts 'Installing locked Ruby dependencies in /app/gems'
+    system(*bundle, 'install', '--jobs', '1', '--retry', '3', exception: true)
+    system(*bundle, 'check', exception: true)
+  end
+end

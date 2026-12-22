@@ -1,6 +1,1 @@
-# Linux host networking. Port mappings no longer apply.
-# Protect port 81 with the host firewall before starting.
-services:
-  gate:
-    network_mode: host
-    ports: !reset []
+dockerbuild/compose.host.yaml

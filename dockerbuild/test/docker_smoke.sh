@@ -2,7 +2,7 @@
 # Run only a local image, without mounting an existing data volume.
 set -euo pipefail
 
-image=${1:?Usage: bash test/docker_smoke.sh IMAGE [linux/arm64|linux/amd64] [REVISION]}
+image=${1:?Usage: bash dockerbuild/test/docker_smoke.sh IMAGE [linux/arm64|linux/amd64] [REVISION]}
 platform=${2:-linux/arm64}
 case "$platform" in
   linux/amd64|linux/arm64) ;;
@@ -40,7 +40,7 @@ address=$(docker port "$cid" 81/tcp)
   exit 1
 }
 # The first boot generates a self-signed certificate. Allow for QEMU startup.
-for attempt in {1..60}; do
+for attempt in {1..900}; do
   if [[ "$(docker inspect --format '{{.State.Running}}' "$cid")" != true ]]; then
     docker inspect --format 'exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' "$cid"
     # Allowlist exception types and source positions only, never raw logs.
@@ -53,7 +53,7 @@ for attempt in {1..60}; do
       [[ "$status" == 200 ]] && grep -Fq 'action="/_gate/setup"' "$page" && grep -Fq 'id="token"' "$page"; then
     docker exec "$cid" sh -ec 'test "$(id -u):$(id -g)" = 0:0'
     docker top "$cid" -eo pid,uid,gid | awk 'NR > 1 && ($2 != 0 || $3 != 0) { bad=1 } END { exit (NR < 2 || bad) }'
-    docker exec "$cid" ruby test/docker_metrics.rb
+    docker exec -i "$cid" ruby - < dockerbuild/test/docker_metrics.rb
     for check in {1..20}; do
       [[ "$(docker inspect --format '{{.State.Health.Status}}' "$cid")" == healthy ]] && break
       sleep 1

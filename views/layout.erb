@@ -22,6 +22,18 @@
 <% if @standalone %>
   <%= @content %>
 <% else %>
+<dialog id="action-dialog" aria-labelledby="action-title" aria-describedby="action-message">
+  <form method="dialog">
+    <div class="card-body">
+      <h2 class="card-title mb-2" id="action-title"></h2>
+      <p class="mb-0 text-secondary text-break" id="action-message"></p>
+    </div>
+    <div class="card-footer d-flex gap-2 justify-content-end">
+      <button class="btn" value="cancel" autofocus>Cancel</button>
+      <button class="btn btn-primary" value="accept">Continue</button>
+    </div>
+  </form>
+</dialog>
 <div class="page">
   <aside class="navbar navbar-vertical navbar-expand-lg" data-bs-theme="dark">
     <div class="container-fluid">
@@ -59,8 +71,8 @@
         </div>
       </div>
     </header>
-    <main class="container-xl py-4">
-      <div class="page-header mb-4 mt-2"><div class="row align-items-center">
+    <main class="container-xl py-3">
+      <div class="page-header mb-3 mt-0"><div class="row align-items-center">
         <div class="col"><div class="page-pretitle"><%= @user['admin'] ? 'Administration' : 'Host management' %></div><h1 class="page-title"><%= h @title %></h1></div>
         <% if @new_url %><div class="col-auto"><a class="btn btn-primary" href="<%= h @new_url %>">+ <%= h @new_label %></a></div><% end %>
       </div></div>

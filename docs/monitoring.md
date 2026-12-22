@@ -53,7 +53,7 @@ sudo chown 0:0 "$YSNP_METRICS_TOKEN_PATH"
 docker compose -f compose.yaml -f compose.monitoring.yaml up -d --build
 ```
 
-4. Under **Overview → Prometheus**, check for **Token configured**. The gateway reads a regular file at `/run/secrets/metrics_token` on each authorized attempt. An alternate absolute in-container path can be set with `YSNP_METRICS_TOKEN_FILE`. The token accepts 32–128 ASCII letters, digits, hyphens or underscores with an optional trailing newline. File symlinks are rejected. Avoid URLs, command-line tokens, access logs and source control.
+4. Under **Operations → Prometheus** or **Overview → Prometheus**, check for **Token configured**. The gateway reads a regular file at `/run/secrets/metrics_token` on each authorized attempt. An alternate absolute in-container path can be set with `YSNP_METRICS_TOKEN_FILE`. The token accepts 32–128 ASCII letters, digits, hyphens or underscores with an optional trailing newline. File symlinks are rejected. Avoid URLs, command-line tokens, access logs and source control.
 5. Mount the matching token at the path accessible from Prometheus. Add this job to your existing [scrape configuration](https://prometheus.io/docs/prometheus/latest/configuration/configuration/), replacing the sample name. Omit the `tls_config` block if the server chain is already trusted. Do not disable certificate verification.
 
 ```yaml

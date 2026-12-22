@@ -48,7 +48,7 @@ def smoke(token):
         page.fill("#f-target", "127.0.0.1")
         page.fill("#f-port", "8080")
         page.get_by_role("tab", name="Managers").click()
-        page.select_option("#f-manager_ids", label="limited")
+        page.locator("#f-manager_ids + .choices").get_by_role("checkbox", name="limited", exact=True).check()
         page.get_by_role("button", name="Save changes").click()
         page.wait_for_url(BASE + "/hosts?saved=1")
         limited = browser.new_context(ignore_https_errors=True)

@@ -24,6 +24,18 @@ module Admin
   NUMBERS = %w[port ldap_port list_id incoming_port timeout redirect_code certificate_id management_certificate_id
                dns_grace retention expires_at interval].freeze
 
+  # Include aliases from the installed tzdata so saved and browser zones survive edits.
+  SERVER_ZONES = Dir.glob('**/*', base: '/usr/share/zoneinfo').select do |name|
+    name.match?(%r{\A(?:[A-Za-z0-9_+-]+/)*[A-Za-z0-9_+-]+\z}) &&
+      !name.match?(%r{\A(?:right/|posix/|localtime$|posixrules$|leapseconds$|Factory$)}) &&
+      File.file?("/usr/share/zoneinfo/#{name}")
+  end.sort.freeze
+
+  LIST_TYPES = {'addresses'=>'IP / Networks & Ranges / DNS', 'country'=>'Countries', 'feed'=>'IP feeds'}.freeze
+  def list_type_label(type)
+    type == 'combined' ? 'Combined list (legacy)' : LIST_TYPES.fetch(type, LIST_TYPES['addresses'])
+  end
+
   def navigation
     links = {
       'Workspace'=>[['/','Overview','M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z'],
@@ -35,6 +47,7 @@ module Admin
                  ['/locks','Security','M12 3 3 6v5q1 7 9 10 8-3 9-10V6z M8 12l3 3 5-6'],
                  ['/certificates','Certificates','M6 9a6 6 0 1 0 12 0a6 6 0 1 0 -12 0 M8 14l-2 7 6-3 6 3-2-7']],
       'Operations'=>[['/logs','Logs','M4 3h16v18H4z M8 8h8 M8 12h8 M8 16h4'],
+                     ['/monitoring','Prometheus','M3 19h18 M5 15l4-6 4 4 6-9 M15 4h4v4'],
                      ['/backups','Backups','M3 5h18v6H3z M3 13h18v6H3z M6 8h1 M6 16h1'],
                      ['/migration','NPM import','M12 3v12 M7 10l5 5 5-5 M4 16v5h16v-5'],
                      ['/config','Nginx','M8 6l-6 6 6 6 M16 6l6 6-6 6 M14 3l-4 18'],
@@ -50,6 +63,7 @@ module Admin
   end
 
   def admin_routes
+    @path = @path.delete_suffix('/') if @req.get? && @path != '/'
     case @path
     when '/' then return render('dashboard','Overview')
     when '/certificates/requests'
@@ -169,6 +183,17 @@ module Admin
                       next if value.nil?
                       value.to_s.strip
                     end
+    end
+    if @kind == 'lists' && result['type'] == 'addresses'
+      entries = Array(result['entries'])
+      names = entries.count { |entry| Access.dns?(entry) }
+      result['type'] = if names.zero?
+                         entries.any? { |entry| entry.match?(%r{[-/]}) } ? 'network' : 'ip'
+                       elsif names == entries.length
+                         'dns'
+                       else
+                         'mixed'
+                       end
     end
     if @kind == 'settings' && result.key?('management_domain')
       target = result['management_domain'].downcase

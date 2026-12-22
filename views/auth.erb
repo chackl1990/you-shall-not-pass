@@ -80,7 +80,9 @@
               <% end %>
               <% if @stage == :setup %>
                 <label class="form-label" for="timezone">Time zone</label>
-                <input class="form-control mb-3" id="timezone" name="timezone" required value="">
+                <select class="form-control mb-3" id="timezone" name="timezone" required>
+                  <% Admin::SERVER_ZONES.each do |name| %><option <%= 'selected' if name == 'UTC' %>><%= h name %></option><% end %>
+                </select>
                 <label class="form-check">
                   <input class="form-check-input" name="totp" type="checkbox" value="1">
                   <span class="form-check-label">Set up an authenticator now</span>

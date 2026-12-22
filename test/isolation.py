@@ -51,7 +51,7 @@ def smoke(token):
         page.fill("#f-redirect_url", BASE + "/")
         page.get_by_role("tab", name="Login").click()
         page.select_option("#f-login", "gui")
-        page.select_option("#f-user_list_ids", label="Department B")
+        page.locator("#f-user_list_ids + .choices").get_by_role("checkbox", name="Department B", exact=True).check()
         page.get_by_role("button", name="Save changes").click()
         page.wait_for_url(BASE + "/hosts?saved=1")
         anonymous = browser.new_context(ignore_https_errors=True)

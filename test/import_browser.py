@@ -15,7 +15,6 @@ def smoke(token):
         browser = runtime.chromium.launch(executable_path=shutil.which("chromium"))
         context = browser.new_context(ignore_https_errors=True)
         page = context.new_page()
-        page.on("dialog", lambda dialog: dialog.accept())
         page.set_default_timeout(10000)
         page.goto(BASE + "/")
         page.fill("#token", token)
@@ -29,6 +28,7 @@ def smoke(token):
         page.get_by_text("Name mismatch", exact=True).wait_for()
         assert "test-hidden-token" not in page.content()
         page.get_by_text("Import disabled services").click()
+        page.click("#action-dialog [value=accept]")
         page.get_by_text("Import review", exact=True).wait_for()
         page.get_by_text("Prepare certificate").click()
         assert page.input_value("#certificate-type") == "acme"
@@ -70,14 +70,17 @@ def smoke(token):
         page.fill('input[data-key=password]', PASSWORD)
         with page.expect_response("**/download"):
             page.get_by_role("button", name="Export certificate and key").click()
+            page.click("#action-dialog [value=accept]")
         assert "privkey.pem" in archives[1]
         page.goto(BASE + "/migration")
         page.locator('a[href^="/migration?report="]').first.click()
         page.select_option("select[name=certificate]", index=1)
         page.get_by_role("button", name="Assign", exact=True).click()
+        page.click("#action-dialog [value=accept]")
         page.get_by_text("Assigned a matching certificate to 1 disabled services", exact=False).wait_for()
         assert page.locator("tr[data-row]").filter(has_text="Needs review").count() == 1
         page.get_by_text("Apply source default site").click()
+        page.click("#action-dialog [value=accept]")
         page.wait_for_url(BASE + "/migration?saved=1")
         page.goto(BASE + "/settings")
         assert page.input_value("#f-default_site") == "444"

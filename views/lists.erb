@@ -1,8 +1,9 @@
 <% r = @record
-   types = { 'ip'=>'IP addresses', 'network'=>'Networks & ranges', 'dns'=>'DNS names',
-             'country'=>'Countries', 'feed'=>'IP feed', 'combined'=>'Combined list' }
+   types = Admin::LIST_TYPES.dup
+   types['combined'] = list_type_label('combined') if r['type'] == 'combined'
+   current = %w[ip network dns mixed].include?(r['type']) ? 'addresses' : r['type']
    used = %w[hosts streams].flat_map do |kind|
-     Store.all(kind).select { |row| %w[allow_ids deny_ids bypass_ids].any? { |key| Array(row[key]).include?(r['id']) } }
+     Store.all(kind).select { |row| %w[allow_ids deny_ids bypass_ids otp_bypass_ids].any? { |key| Array(row[key]).include?(r['id']) } }
    end %>
 <form method="post" class="card" id="list-editor" action="/lists<%= "/#{h r['id']}" if r['id'] %>">
   <%= csrf_field %>
@@ -23,7 +24,7 @@
         <span class="form-label">List type</span>
         <select name="type" class="form-select">
           <% types.each do |value, label| %>
-            <option value="<%= value %>" <%= 'selected' if r['type'] == value %>><%= h label %></option>
+            <option value="<%= value %>" <%= 'selected' if current == value %>><%= h label %></option>
           <% end %>
         </select>
       </label>
@@ -31,24 +32,24 @@
         <span class="form-label">Description</span>
         <input class="form-control" name="description" maxlength="512" value="<%= h r['description'] %>">
       </label>
-      <div class="col-12" data-types="ip network dns country">
+      <div class="col-12" data-types="addresses country">
         <label class="form-label" for="entries">One entry per line</label>
         <textarea class="form-control font-monospace" id="entries" name="entries" rows="8" spellcheck="false"><%= h Array(r['entries']).join("\n") %></textarea>
-        <div class="form-hint" data-types="ip">Enter individual IPv4 or IPv6 addresses.</div>
-        <div class="form-hint" data-types="network">Enter CIDR prefixes or inclusive intervals, e.g. 10.1.0.0/16 or 192.0.2.1-192.0.2.12.</div>
+        <div class="form-hint" data-types="addresses">Mix IPv4, IPv6, CIDR networks, inclusive ranges and DNS names. Examples include 10.1.0.0/16, 192.0.2.1-192.0.2.12 and office.example.org. Lists containing DNS names cannot skip OTP.</div>
         <div class="form-hint" data-types="country">Enter two-letter country codes such as AT or DE. Install a country database before assigning this list.</div>
-        <div class="form-hint" data-types="dns">Use fully qualified, trusted DNS names. A and AAAA records refresh automatically.</div>
       </div>
+      <% if current == 'combined' %>
       <div class="col-12" data-types="combined">
         <label class="form-label" for="members">Include entries from any of these lists</label>
         <select class="form-select" id="members" name="list_ids[]" multiple size="7">
           <% Store.all('lists').each do |item|
                next if item['id'] == r['id'] %>
-            <option value="<%= item['id'] %>" <%= 'selected' if Array(r['list_ids']).include?(item['id']) %>><%= h item['name'] %> · <%= h types[item['type']] %></option>
+            <option value="<%= item['id'] %>" <%= 'selected' if Array(r['list_ids']).include?(item['id']) %>><%= h item['name'] %></option>
           <% end %>
         </select>
-        <div class="form-hint">Only enabled lists contribute entries. Use Ctrl or Command to select multiple lists.</div>
+        <div class="form-hint">Only enabled lists contribute entries.</div>
       </div>
+      <% end %>
       <section data-types="feed" class="col-12">
         <div class="row g-3">
           <label class="col-12">
@@ -91,9 +92,9 @@
         <% if state['updated_at'] %> · <time data-time="<%= state['updated_at'] %>" datetime="<%= Time.at(state['updated_at']).utc.iso8601 %>"><%= Time.at(state['updated_at']).utc %></time><% end %>
       </div>
     <% end %>
-    <% if r['type'] == 'dns' %>
+    <% if %w[dns mixed].include?(r['type']) %>
       <div class="mt-3">
-        <% Array(r['entries']).each do |name| %>
+        <% Array(r['entries']).select { |name| Access.dns?(name) }.each do |name| %>
           <p class="mb-1"><strong><%= h name %></strong> · <%= h(Feeds.dns(name).join(', ').then { |s| s.empty? ? 'No current answer' : s }) %></p>
         <% end %>
       </div>

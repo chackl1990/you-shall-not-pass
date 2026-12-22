@@ -264,7 +264,7 @@ module Feeds
   def tick
     lists = Store.all('lists').select { |list| list['enabled'] != false }
     settings = Store.settings
-    names = lists.select { |l| l['type'] == 'dns' }.flat_map { |l| Array(l['entries']) }
+    names = lists.select { |l| %w[dns mixed].include?(l['type']) }.flat_map { |l| Array(l['entries']) }
     names.concat(Store.all('locks').map { |l| l['rule'] }).concat(Array(settings['trusted_proxies']))
     names.select { |s| Access.dns?(s) }.map(&:downcase).uniq.each do |name|
       resolve(name) if due?("dns:#{name}")

@@ -4,16 +4,15 @@
 
 YouShallNotPass creates no access lists on first startup. Administrators define lists and assign them to hosts, streams or the global blocklist. Managers can release a soft lock for an assigned resource. Only administrators can create or change lists, add locks, lift hard locks or exempt an address.
 
-Use these entry formats.
+Choose one of three types when creating a list.
 
 | Type | Accepted values |
 | --- | --- |
-| IP | Single IPv4 or IPv6 addresses. IPv4-mapped clients use the equivalent IPv4 address. |
-| Network | A CIDR prefix, a single IP or an inclusive range such as `10.2.0.4-10.2.0.17`. |
-| DNS | Fully qualified names such as `office.example.org`. Use names controlled by a trusted operator. |
-| Country | Two-letter country codes such as AT, CH and DE. |
-| Feed | Public HTTPS URL or a source from the optional catalog. |
-| Combined | Union of the enabled child lists, including other combined lists. Cycles are rejected. |
+| IP / Networks & Ranges / DNS | Mix IPv4, IPv6, CIDR prefixes, inclusive ranges such as `10.2.0.4-10.2.0.17` and trusted DNS names such as `office.example.org`. Enter one per line. |
+| Countries | Two-letter country codes such as AT, CH and DE. |
+| IP feeds | A public HTTPS URL or a source from the optional catalog. |
+
+Existing combined lists remain editable. They match any enabled child list and cannot contain cycles. New lists use the three types above. An address list containing even one DNS entry is ineligible for OTP exemptions. IPv4-mapped clients use the equivalent IPv4 address.
 
 A disabled list matches nothing. Changes apply to all assignments. Review the global blocklist and incoming associations before disabling or editing a list.
 

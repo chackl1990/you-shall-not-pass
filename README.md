@@ -79,6 +79,7 @@ Open **Overview** for live HTTP rates, latency and errors. The panel updates eve
 
 | Task | Guide |
 | --- | --- |
+| Use the console, search assignments and confirm changes | [Management console](docs/console.md) |
 | Understand process boundaries and stored data | [Architecture](docs/architecture.md) |
 | Sign in, enroll TOTP or change passwords | [Authentication](docs/auth.md) |
 | Configure access rules, GeoIP, IP feeds and locks | [Network policies](docs/access.md) |

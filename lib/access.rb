@@ -78,6 +78,7 @@ module Access
     raise ArgumentError, 'Invalid list entries' unless entries.all? { |e| e.is_a?(String) && !e.empty? }
     case list['type']
     when 'ip' then entries.each { |e| address(e) }
+    when 'mixed' then entries.each { |entry| range(entry) unless dns?(entry) }
     when 'network' then entries.each { |e| range(e) }
     when 'country'
       raise ArgumentError, 'Expected two-letter country code' unless entries.all? { |e| e.match?(/\A[a-z]{2}\z/i) }
@@ -200,6 +201,9 @@ module Access
       entries = Array(list['entries'])
       case list['type']
       when 'ip', 'network' then Ranges.new(entries).include?(@ip)
+      when 'mixed'
+        names, static = entries.partition { |entry| Access.dns?(entry) }
+        Ranges.new(static).include?(@ip) || names.any? { |name| Feeds.dns(name).include?(@ip.to_s) }
       when 'dns' then entries.any? { |name| Feeds.dns(name).include?(@ip.to_s) }
       when 'country' then entries.map(&:upcase).include?(Feeds.country(@ip))
       when 'feed' then Feeds.ranges(list).include?(@ip)

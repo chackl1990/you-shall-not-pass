@@ -43,20 +43,20 @@
      sections['Account'] << ['totp_required', @kind=='users' ? 'Require authenticator for management' : 'Require TOTP on GUI login',:check]
      sections['Account'] << ['reset_totp','Clear authenticator enrollment',:check] if r['totp_secret']
    elsif @kind == 'user_lists'
-     sections['Directory'] = [['name','User list name'],['enabled','Enabled',:check]]
-     sections['Directory'] << ['type','Authentication source',{'local'=>'Local passwords','ldap'=>'LDAP over TLS'}] unless r['id']
-     sections['Directory'] += [['ldap_host','Directory hostname'],['ldap_port','LDAPS port',:number,636],
+     sections['Authentication source'] = [['name','User list name'],['enabled','Enabled',:check]]
+     sections['Authentication source'] << ['type','Authentication source',{'local'=>'Local passwords','ldap'=>'LDAP over TLS'}] unless r['id']
+     sections['Authentication source'] += [['ldap_host','Directory hostname'],['ldap_port','LDAPS port',:number,636],
        ['ldap_dn','Bind DN · e.g. uid={username},ou=People,dc=example,dc=org']] unless r['type']=='local'
    elsif @kind == 'settings'
      sections['Management'] = [['management_domain','Restrict console to this hostname (optional)'],['management_certificate_id','Certificate',certs],
-       ['timezone','Server time zone',:text,'Europe/Vienna'],['retention','Login and audit log retention in days',:number,30]]
+       ['timezone','Server time zone',Admin::SERVER_ZONES,'Europe/Vienna'],['retention','Login and audit log retention in days',:number,30]]
      sections['Network'] = [['global_ids','Global blocklist · overrides every exemption',lists],
        ['trusted_proxies','Trusted reverse proxies · IP, CIDR or DNS per line',:area],['dns_grace','DNS failure grace in seconds',:number,300],['geoip_url','Country MMDB update URL']]
      sections['Nginx'] = [['access_log','Enable access logs · RAM only',:check,true],['default_site','Unmatched requests',%w[404 444 welcome redirect html]],['default_redirect_url','Default redirect URL'],['default_html','Default site HTML',:area],['advanced_http','HTTP directives',:area]]
    end %>
 <% if r['npm_reset_required'] %><div class="alert alert-warning">The source password was missing or looked like a placeholder. Set a new password before enabling this account.</div><% end %>
 <% if r['npm_origin'] %><div class="alert alert-warning">Imported from <%= h r['npm_origin'] %>. Review all access rules and directives before enabling.</div><% end %>
-<form method="post" class="card" action="/<%= @kind %><%= "/#{r['id']}" if r['id'] %>" <%= 'data-sealed' if local_password %>>
+<form method="post" class="card resource-editor" action="/<%= @kind %><%= "/#{r['id']}" if r['id'] %>" <%= 'data-sealed' if local_password %>>
   <%= csrf_field %>
   <% if service && r['migration_blocked'] %>
   <div class="alert alert-warning m-3 d-block">
@@ -73,15 +73,18 @@
   </div>
   <% end %>
   <% if @parent %><input type="hidden" name="list_id" value="<%= @parent['id'] %>"><p class="p-3 mb-0">Application member of <strong><%= h @parent['name'] %></strong> · <%= h @parent['type'] %></p><% end %>
+  <% if sections.size > 1 %>
   <div class="card-header flex-wrap"><ul class="nav nav-tabs card-header-tabs">
     <% sections.keys.each_with_index do |section,i| %><li class="nav-item"><button type="button" class="nav-link <%= 'active' if i.zero? %>" data-bs-toggle="tab" data-bs-target="#panel-<%= i %>"><%= section %></button></li><% end %>
+    <% if service %><li class="nav-item"><button type="button" class="nav-link" data-bs-toggle="tab" data-bs-target="#panel-protection">Sign-in protection</button></li><% end %>
   </ul></div>
+  <% end %>
   <div class="card-body tab-content">
     <% sections.each_with_index do |(section,fields),i| %>
       <section id="panel-<%= i %>" class="tab-pane <%= 'active show' if i.zero? %>">
       <% case section
-         when 'Access' %><p class="text-secondary">A default allow rule with OR can make the service public. Global blocks and hard locks always apply. Select multiple entries with Ctrl or ⌘.</p>
-      <% when 'Directory' %><p>Only members listed below can access assigned services. Management accounts are separate. The directory source cannot be changed after creation.</p>
+         when 'Access' %><p class="text-secondary">Global blocks, Cloudflare restrictions and hard locks always apply. Without authentication, only network rules decide access.</p>
+      <% when 'Authentication source' %><p><strong>Authentication source</strong> · <%= r['id'] ? (r['type']=='ldap' ? 'LDAP over TLS' : 'Local passwords') : 'Choose once when creating this list' %></p><p class="text-secondary">Local passwords are stored here. LDAP checks passwords against your directory over TLS. Only listed members can sign in to assigned services. Management accounts are separate.</p>
       <% when 'Login' %><p class="alert alert-warning">An OTP exception retains the password on GUI logins. In TOTP-only mode it skips the only sign-in check for matching addresses.</p><p class="text-secondary">Leave authentication off for public access. A TOTP-only key identifies the key, not the person. The setup code appears once after saving.</p>
         <% Array(r['totp_keys']).each_with_index do |key,n| %><label class="form-check"><input class="form-check-input" name="remove_keys[]" value="<%= n %>" type="checkbox">Remove <%= h key['name'] %></label><% end %>
       <% when 'Advanced' %><p>Raw directives are trusted configuration and can override access controls.</p>
@@ -93,17 +96,21 @@
         <% fields.each do |key,label,mode,default|
              value = r.fetch(key,default)
              multiple = key.end_with?('_ids') %>
-          <div class="<%= mode==:area ? 'col-12' : 'col-md-6' %>">
+          <div class="<%= mode==:area ? 'col-12' : 'col-md-6' %><%= ' switch-field' if mode==:check %>">
           <% if key=='locations' %>
             <%= partial('locations') %>
           <% elsif mode == :check %>
-            <label class="form-check form-switch mt-2"><input class="form-check-input" type="checkbox" name="<%= key %>" value="1" <%= 'checked' if value %>><span class="form-check-label"><%= label %></span></label>
+            <label class="form-check form-switch mb-0"><input class="form-check-input" type="checkbox" name="<%= key %>" value="1" <%= 'checked' if value %>><span class="form-check-label"><%= label %></span></label>
           <% else %>
             <label class="form-label" for="f-<%= key %>"><%= label %></label>
             <% if mode.is_a?(Hash) || mode.is_a?(Array) %>
               <select id="f-<%= key %>" class="form-select" name="<%= key %><%= '[]' if multiple %>" <%= 'multiple size="5"' if multiple %>>
                 <% mode.each do |v,text| %><option value="<%= h v %>" <%= 'selected' if Array(value).map(&:to_s).include?(v.to_s) %>><%= h(text || v) %></option><% end %>
               </select>
+              <% if key == 'logic' %>
+                <div class="form-hint"><strong>AND</strong> requires network permission and a valid login unless an exemption applies. <strong>OR</strong> lets permitted addresses in directly. Other addresses can still sign in, even on a deny list.</div>
+                <div class="text-danger small" id="or-warning" hidden>Default allow with OR can make this service public.</div>
+              <% end %>
             <% elsif mode==:area %>
               <textarea class="form-control font-monospace" id="f-<%= key %>" name="<%= key %>" spellcheck="false" rows="<%= %w[advanced advanced_http locations].include?(key) ? 8 : 3 %>"><%= h(key=='locations' ? JSON.pretty_generate(value || []) : Array(value).join("\n")) %></textarea>
             <% elsif mode==:secret %>
@@ -116,6 +123,11 @@
         <% end %>
       </div></section>
     <% end %>
+    <% if service && !r['id'] %>
+      <section id="panel-protection" class="tab-pane">
+        <p class="mb-0">Save this service first. Then open it to manage sign-in locks and whitelist entries.</p>
+      </section>
+    <% end %>
   </div>
   <div class="card-footer d-flex gap-2 justify-content-end">
     <% if @scope_filter && service %><a class="btn me-auto" href="/logs?scope=<%= @scope_filter %>">View logs</a><% end %>
@@ -124,7 +136,7 @@
   </div>
 </form>
 <% if service && r['id'] %>
-  <%= partial('locks') %>
+  <div class="tab-content"><section id="panel-protection" class="tab-pane"><%= partial('locks') %></section></div>
   <% if admin %>
     <% Store.recent('revisions',200).select { |rev| rev['scope']==@scope_filter }.first(10).each do |rev| %>
     <details class="card card-body mt-3"><summary>Previous version · <time data-time="<%= rev['at'] %>"></time></summary>

@@ -92,7 +92,7 @@ module LocationPolicy
     raise ArgumentError, 'Invalid nested list' unless id.is_a?(Integer) && id.positive? &&
       !parents.include?(id) && parents.size <= 32
     list = Store.get(kind, id)
-    valid = kind == 'lists' ? %w[ip network dns feed combined country] : %w[local ldap]
+    valid = kind == 'lists' ? %w[ip network dns mixed feed combined country] : %w[local ldap]
     unless list && list['enabled'] == true && valid.include?(list['type'])
       raise ArgumentError, "Unresolved or disabled location #{kind} reference"
     end

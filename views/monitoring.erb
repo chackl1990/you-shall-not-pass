@@ -7,6 +7,7 @@
         <span class="ms-auto badge bg-<%= @metrics_enabled ? 'green' : 'secondary' %>-lt"><%= @metrics_enabled ? 'Token configured' : 'Disabled' %></span>
       </div>
       <div class="card-body">
+        <p><a class="text-break" href="/metrics" data-metrics-url>/metrics</a></p>
         <p>Prometheus can read <code>GET /metrics</code> over the management HTTPS listener using a dedicated bearer token. A browser session and API tokens cannot authorize a scrape.</p>
         <ol class="ps-3 mb-0">
           <li class="mb-2">Generate a random token outside the repository. For example, run <code>umask 077</code> and then <code>openssl rand -hex 32 &gt; metrics_token</code> in a private directory.</li>

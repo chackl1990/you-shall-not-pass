@@ -75,21 +75,21 @@
               <select data-policy="logic" class="form-select"><option value="and">AND · both</option><option value="or">OR · either</option></select>
             </label>
             <% [['deny_ids', 'Deny lists', lists], ['allow_ids', 'Allow lists', lists], ['user_list_ids', 'Application user lists', accounts]].each do |key, label, rows| %>
-              <label class="col-md-4 <%= 'loc-basic' if key == 'user_list_ids' %>">
+              <div class="col-md-4 <%= 'loc-basic' if key == 'user_list_ids' %>">
                 <span class="form-label <%= 'required' if key == 'user_list_ids' %>"><%= label %></span>
-                <select multiple size="4" class="form-select" data-policy="<%= key %>">
+                <select aria-label="<%= label %>" multiple size="4" class="form-select" data-policy="<%= key %>">
                   <% rows.each do |list| %>
                     <option value="<%= h list['id'] %>" <%= 'disabled' unless list['enabled'] == true %>><%= h list['name'] %><%= ' · Disabled' unless list['enabled'] == true %></option>
                   <% end %>
                 </select>
-              </label>
+              </div>
             <% end %>
             <div class="col-12">
               <label class="form-check">
                 <input type="checkbox" class="form-check-input" data-policy="forward_auth">
                 <span class="form-check-label">Pass the Authorization header to this upstream</span>
               </label>
-              <div class="form-hint">Use Ctrl or Command to select multiple lists. Enable header forwarding only for a trusted upstream.</div>
+              <div class="form-hint">Enable header forwarding only for a trusted upstream.</div>
             </div>
           </div>
           <div class="alert alert-warning mt-3 mb-0 loc-public" hidden>Default allow with OR can let visitors access this path without signing in.</div>

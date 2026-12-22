@@ -1,0 +1,38 @@
+# Management console
+
+## Forms and selections
+
+The console uses compact cards and a responsive two-column grid. Switches align with the controls beside them and stack on narrow screens. Use the label or the switch to change a setting. Save the form to apply changes unless the control explicitly saves immediately, such as **Certificates → Let's Encrypt requests**.
+
+Every multi-selection has a search field above the options and a checkbox on the left. Type part of a name to filter the list. Clearing the search restores all rows. Filtering never clears a selection. Check the selected count before saving. This applies to managers, access lists, user lists, login exceptions, OTP exceptions, the global blocklist and custom locations.
+
+Actions such as deletion, removing a location, changing a lock, restoring a version or exporting a private key open a confirmation dialog. Check the action and target before continuing. Choose **Cancel** or press Escape to leave the record unchanged.
+
+## Hosts and streams
+
+**Managers** assigns management accounts to a service. Management permission does not grant application access.
+
+**Access** controls the network decision. **Login** selects authentication and eligible application user lists. **Combine network and login** applies when a login method is active.
+
+| Network decision | AND | OR |
+| --- | --- | --- |
+| Allow | Require login unless an exemption applies | Allow without login |
+| Deny | Reject the request | Allow a successful login |
+
+With login disabled, only network rules apply. Global blocks, hard locks and required Cloudflare connections still take precedence. With **OR**, even a client on a service deny list can authenticate. **Default allow** with **OR** can expose the service without a password.
+
+For example, to allow an office network without a password and require everyone else to sign in, set **Default deny**, select the office list under **Allow lists**, choose **OR** and enable a login method. To restrict access to signed-in office users, keep the same network settings and choose **AND** without exemptions.
+
+**Sign-in protection** shows locks and whitelist entries for a saved host or stream. Save a new service first so it has its own scope. Administrators manage the rules. Assigned managers can release soft locks for that service. Rules are submitted separately from the service editor. Save other edits before changing a lock.
+
+## User lists and access lists
+
+In **User lists**, choose the authentication source when creating a list. Local accounts use passwords stored by the gateway. LDAP over TLS checks credentials at the configured directory. Both require explicit membership. To change the source, create a new list and reassign the service. See [LDAP setup](ldap.md).
+
+**Access lists** define network criteria. Choose **IP / Networks & Ranges / DNS**, **Countries** or **IP feeds**. Address lists accept mixed entries, one per line. Only lists containing exclusively static IP addresses, CIDR networks or ranges are eligible for OTP exceptions. See [network policies](access.md).
+
+## Time and monitoring
+
+Setup suggests the browser's time zone. Under **Settings → Management → Server time zone**, select an installed IANA zone and save. The console displays event times in the browser's zone. Stored timestamps remain UTC.
+
+Administrators can open **Operations → Prometheus** or follow **Prometheus** on the overview. The setup page at `/monitoring` shows the full scrape URL for the current address. Use a management address reachable by the scraper. The `/metrics` endpoint requires a dedicated bearer token. A browser session alone receives HTTP 403. See [monitoring setup](monitoring.md).

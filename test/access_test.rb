@@ -24,6 +24,19 @@ class AccessTest < GateTest
     Access.check(host, ip, peer: peer, scope: SCOPE)
   end
 
+  def test_mixed_lists_match_static_entries_and_cached_dns_but_never_exempt_otp
+    mixed = list('mixed', '10.0.0.0/8', '192.0.2.1-192.0.2.8', '2001:db8::1', 'home-office.example.org')
+    host = {'allow_ids'=>[mixed['id']], 'default_rule'=>'deny', 'otp_bypass_ids'=>[mixed['id']]}
+    Feeds.stub(:dns, ->(name) { name == 'home-office.example.org' ? [IP] : [] }) do
+      %w[10.0.0.1 192.0.2.8 2001:db8::1 203.0.113.12].each do |ip|
+        assert_equal :allow, decide(host, ip)
+        refute Access.skip_otp?(host, ip)
+      end
+      assert_equal :deny, decide(host, '192.0.2.9')
+    end
+    assert_raises(ArgumentError) { list('mixed', 'example.org', '10.0.0.0/55') }
+  end
+
   def test_no_lists_preinstalled
     assert_empty Store.all('lists')
     Feeds.tick

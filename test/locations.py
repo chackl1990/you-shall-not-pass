@@ -77,7 +77,7 @@ def exercise():
         other.locator("[data-loc=mode]").select_option("basic")
         page.get_by_role("button", name="Save changes").click()
         assert "user list" in page.locator("#location-issue").inner_text()
-        other.locator("[data-policy=user_list_ids]").select_option(label="Staff")
+        other.locator("[data-policy=user_list_ids] + .choices").get_by_role("checkbox", name="Staff").check()
         other.locator("[data-policy=forward_auth]").check()
         stored = json.loads(raw.input_value())
         assert stored[1]["access"]["forward_auth"]
@@ -97,13 +97,15 @@ def exercise():
         raw.fill(json.dumps(stored))
         page.locator('[data-mode=visual]').click()
         page.locator(".loc-item summary").first.click()
-        page.once("dialog", lambda dialog: dialog.accept())
         page.locator("[data-loc=mode]").first.select_option("inherit")
+        page.click("#action-dialog [value=accept]")
+        page.wait_for_function("!('access' in JSON.parse(document.querySelector('#f-locations').value)[0])")
         hydrated = json.loads(raw.input_value())[0]
         assert "access" not in hydrated and "npm_access_list_id" not in hydrated
         assert hydrated["extra"] == expected["extra"]
-        page.once("dialog", lambda dialog: dialog.accept())
         page.locator("[data-location-remove]").first.click()
+        page.click("#action-dialog [value=accept]")
+        page.locator(".loc-item").nth(1).wait_for(state="detached")
         assert json.loads(raw.input_value()) == [stored[1]]
         page.locator(".loc-item summary").first.click()
         for width in [390, 1280]:

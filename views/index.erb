@@ -60,7 +60,7 @@
           when 'streams' then "#{%w[tcp udp].select { |p| r[p] }.join(' / ').upcase} #{r['incoming_port']} → #{r['target']}:#{r['port']}"
           when 'users' then "#{r['username']} · #{r['admin'] ? 'Administrator' : Identity.manager?(r) ? 'Manager' : 'No assignments'}"
           when 'user_lists' then "#{r['type']} · #{Store.all('members').count { |m| m['list_id']==r['id'] }} members" 
-          when 'lists' then "#{r['type']} · #{r['type']=='feed' ? Feeds.status(r).values_at('status','count').join(' · ') : Array(r[r['type']=='combined' ? 'list_ids' : 'entries']).size}"
+          when 'lists' then "#{list_type_label(r['type'])} · #{r['type']=='feed' ? Feeds.status(r).values_at('status','count').join(' · ') : Array(r[r['type']=='combined' ? 'list_ids' : 'entries']).size}"
           when 'certificates' then "#{r['type']} · #{r['domains'].join(', ')}"
          end %>
       <tr data-row>
@@ -82,7 +82,7 @@
                         'revoke'
                       end %>
           <% if action %><form method="post" action="<%= url %>/<%= action %>"><%= csrf_field %><button class="btn btn-sm"><%= action.capitalize %></button></form><% end %>
-          <form method="post" action="<%= url %>/delete"><%= csrf_field %><button class="btn btn-sm btn-outline-danger" data-confirm="Delete this record?">Delete</button></form>
+          <form method="post" action="<%= url %>/delete"><%= csrf_field %><button class="btn btn-sm btn-outline-danger" data-confirm="Delete “<%= h label %>”? This cannot be undone.">Delete</button></form>
         <% end %>
         </div></td>
       </tr>

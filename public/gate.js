@@ -1,8 +1,121 @@
+// The select stays the form's source of truth, including for location JSON.
+function choiceList(select) {
+  const panel = document.createElement('div');
+  panel.className = 'choices';
+  const label = select.labels?.[0];
+  const title = select.getAttribute('aria-label') || label?.textContent.trim() || 'Options';
+  panel.setAttribute('role', 'group');
+  panel.setAttribute('aria-label', title);
+  const search = document.createElement('input');
+  search.type = 'search';
+  search.className = 'form-control';
+  search.placeholder = 'Search…';
+  search.setAttribute('aria-label', 'Search ' + title);
+  if (label && select.id) {
+    search.id = select.id + '-search';
+    label.htmlFor = search.id;
+  }
+  search.addEventListener('keydown', e => { if (e.key === 'Enter') e.preventDefault(); });
+  const rows = document.createElement('div');
+  rows.className = 'choice-rows';
+  const status = document.createElement('div');
+  status.className = 'choice-status';
+  status.setAttribute('aria-live', 'polite');
+  const update = () => {
+    const query = search.value.trim().toLowerCase();
+    let matches = 0;
+    for (const row of rows.children) {
+      row.hidden = !row.textContent.toLowerCase().includes(query);
+      if (!row.hidden) matches++;
+    }
+    const count = select.selectedOptions.length;
+    status.textContent = !rows.childElementCount ? 'No entries available' :
+      (matches ? matches + ' shown' : 'No matches') + ' · ' + count + ' selected';
+  };
+  for (const option of select.options) {
+    const row = document.createElement('label');
+    const box = document.createElement('input');
+    box.className = 'form-check-input';
+    box.type = 'checkbox';
+    box.checked = option.selected;
+    box.disabled = option.disabled;
+    box.addEventListener('change', () => {
+      option.selected = box.checked;
+      select.dispatchEvent(new Event('input', {bubbles:true}));
+      select.dispatchEvent(new Event('change', {bubbles:true}));
+      update();
+    });
+    row.append(box, document.createTextNode(option.text));
+    rows.append(row);
+  }
+  search.addEventListener('input', update);
+  panel.append(search, rows, status);
+  if (select.nextElementSibling?.classList.contains('choices')) select.nextElementSibling.remove();
+  select.hidden = true;
+  select.after(panel);
+  update();
+}
+
+function askAction(message, action = 'Continue', danger = false) {
+  const dialog = document.querySelector('#action-dialog');
+  if (dialog.open) return Promise.resolve(false);
+  dialog.querySelector('h2').textContent = action;
+  dialog.querySelector('p').textContent = message;
+  const accept = dialog.querySelector('[value=accept]');
+  accept.textContent = action;
+  accept.className = danger ? 'btn btn-danger' : 'btn btn-primary';
+  dialog.returnValue = '';
+  return new Promise(resolve => {
+    dialog.addEventListener('close', () => resolve(dialog.returnValue === 'accept'), {once:true});
+    dialog.showModal();
+  });
+}
+
+(() => {
+  document.querySelectorAll('select[multiple]').forEach(choiceList);
+  const logic = document.getElementById('f-logic');
+  const rule = document.getElementById('f-default_rule');
+  if (logic && rule) {
+    const update = () => {
+      document.getElementById('or-warning').hidden = logic.value !== 'or' || rule.value !== 'allow';
+    };
+    [logic, rule].forEach(field => field.addEventListener('change', update));
+    update();
+  }
+  // Intercept before the sealed form handler. Replay with the original submitter
+  // so actions with a name/value and validation behave exactly like a normal click.
+  const approved = new WeakSet();
+  document.addEventListener('submit', async event => {
+    const form = event.target;
+    const button = event.submitter;
+    if (approved.delete(form)) return;
+    let message = button?.dataset.confirm;
+    let danger = button?.classList.contains('btn-danger') || button?.classList.contains('btn-outline-danger');
+    if (form.hasAttribute('data-confirm-lock')) {
+      const fields = form.elements;
+      const duration = form.querySelector('[data-duration]');
+      danger = fields.type.value === 'hard';
+      message = fields.type.selectedOptions[0].text + ' for ' + fields.rule.value + ' (' + fields.scope.value + ')?' +
+        (danger ? ' This may immediately block your own access.' : '');
+      if (duration) fields.expires_at.value = +duration.value ? Math.floor(Date.now()/1000) + Number(duration.value) : 0;
+    } else if (form.hasAttribute('data-remove-lock')) {
+      message = 'Remove this rule for ' + form.dataset.removeLock + '?';
+    }
+    if (!message) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (!await askAction(message, button?.textContent.trim() || 'Continue', danger)) return;
+    approved.add(form);
+    try { form.requestSubmit(button || undefined); } finally { approved.delete(form); }
+  }, true);
+})();
 (() => {
 
   document.querySelector('#acme-enabled')?.addEventListener('change', event => {
     event.target.form.requestSubmit();
   });
+  const metrics = document.querySelector('[data-metrics-url]');
+  if (metrics) metrics.textContent = metrics.href;
   const root = document.documentElement;
   const theme = document.querySelector('#theme');
   const pref = localStorage.getItem('nrg-mode');
@@ -14,8 +127,6 @@
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const display = document.querySelector('#timezone');
   if (display && display.tagName !== 'INPUT') display.textContent = zone;
-  const setup = document.querySelector('form[action="/_gate/setup"] input[name="timezone"]');
-  if (setup && zone) setup.value = zone;
   for (const elem of document.querySelectorAll('time[data-time]')) {
     const date = new Date(Number(elem.dataset.time)*1000);
     if (!isNaN(date)) {
@@ -25,10 +136,6 @@
     }
   }
   document.querySelector('[data-back]')?.addEventListener('click', () => history.back());
-  document.addEventListener('click', event => {
-    const button = event.target.closest('[data-confirm]');
-    if (button && !confirm(button.dataset.confirm)) event.preventDefault();
-  });
   document.querySelector('[data-filter]')?.addEventListener('input', event => {
     const value = event.target.value.trim().toLowerCase();
     for (const row of document.querySelectorAll('[data-row]')) row.hidden = !row.textContent.toLowerCase().includes(value);

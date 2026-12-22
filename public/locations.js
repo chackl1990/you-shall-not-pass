@@ -79,10 +79,10 @@
     displayIssue();
   }
 
-  function selectPolicy(route, mode) {
+  async function selectPolicy(route, mode) {
     const current = modeOf(route);
     if (current === mode) return true;
-    if (current !== 'inherit' && !confirm('Replace the current access policy for this location? Review the new rules before saving.')) return false;
+    if (current !== 'inherit' && !await askAction('Replace the current access policy for this location? Review the new rules before saving.')) return false;
     if (mode === 'inherit') {
       delete route.access;
       delete route.access_list_id;
@@ -117,6 +117,7 @@
           }
         }
         for (const option of input.options) option.selected = value.includes(Number(option.value));
+        choiceList(input);
       } else if (input.type === 'checkbox') {
         input.checked = value;
       } else {
@@ -146,9 +147,9 @@
     for (const input of row.querySelectorAll('[data-loc]')) {
       const key = input.dataset.loc;
       if (key !== 'mode') input.value = route[key] ?? (key === 'scheme' ? 'http' : '');
-      input.addEventListener('input', () => {
+      input.addEventListener('input', async () => {
         if (key === 'mode') {
-          if (!selectPolicy(route, input.value)) {
+          if (!await selectPolicy(route, input.value)) {
             input.value = modeOf(route);
             return;
           }
@@ -170,8 +171,8 @@
         sync();
       });
     }
-    row.querySelector('[data-location-remove]').addEventListener('click', () => {
-      if (!confirm('Remove this location and its access rules? The next matching prefix will handle these requests.')) return;
+    row.querySelector('[data-location-remove]').addEventListener('click', async () => {
+      if (!await askAction('Remove this location and its access rules? The next matching prefix will handle these requests.', 'Remove location', true)) return;
       locations.splice(locations.indexOf(route), 1);
       row.remove();
       sync();

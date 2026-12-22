@@ -5,7 +5,7 @@
   --warn: #8e5307;
   --risk: #b42d41;
   --wash: #f7fafb;
-  --space: 1.25rem;
+  --space: .875rem;
   container-type: inline-size;
 }
 [data-bs-theme="dark"] .monitor {

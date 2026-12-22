@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative 'gem_paths'
 require_relative 'updates'
 require_relative 'runtime_patch'
 
@@ -86,7 +87,7 @@ module Maintenance
     @building = true
     @progress = mode == '--check' ? 'Checking compatible gem versions.' : 'Preparing compatible gems in the background.'
     # Do not let bundle exec inject the running Gemfile into the installer.
-    env = Bundler.unbundled_env.merge('GEM_HOME'=>GEM_DIR)
+    env = GemPaths.subprocess_env.merge('GEM_HOME'=>GEM_DIR)
     env['RUBYLIB'] = ENV['RUBYLIB'] unless ENV['YSNP_CONTAINER']
     ok = system(env, RbConfig.ruby, File.expand_path('../bin/prepare-gems', __dir__), mode,
                 unsetenv_others: true, close_others: true)

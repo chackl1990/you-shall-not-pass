@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative 'gem_paths'
 require 'fileutils'
 require 'io/nonblock'
 require 'rbconfig'
@@ -211,7 +212,7 @@ class NginxService
   end
 
   def restart_ruby
-    env = Bundler.unbundled_env
+    env = GemPaths.subprocess_env
     # Keep the active NGINX patch and the local development runtime.
     env.merge!(ENV.to_h.slice('NGINX_HEADERS_MODULE', 'BUNDLE_GEMFILE', 'GEM_HOME'))
     env.merge!(ENV.to_h.slice('RUBYLIB')) unless ENV['YSNP_CONTAINER']

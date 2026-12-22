@@ -1,5 +1,10 @@
 # frozen_string_literal: true
 
+if !defined?(Bundler) && ENV['GEM_HOME'] == File.expand_path('../gems', __dir__)
+  require_relative '../lib/gem_paths'
+  GemPaths.activate(File.expand_path('../gems/.runtime/load-paths', __dir__))
+end
+
 require_relative '../lib/nginx_service'
 require_relative '../lib/app'
 require 'puma'

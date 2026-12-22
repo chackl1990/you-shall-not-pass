@@ -296,7 +296,9 @@ class MaintenanceTest < GateTest
       kept = []
       attempted = []
       task.define_singleton_method(:usable?) do |path|
-        File.read("#{path}.lock") == 'runtime' ? runtime : (checkout if installed)
+        lock = File.read("#{path}.lock")
+        names = lock == 'runtime' ? runtime : (checkout if installed)
+        GemMaintenance::Bundle.new(names, lock) if names
       end
       task.define_singleton_method(:command) do |path, verb, *args, **opts|
         next false unless verb == 'install'
@@ -307,6 +309,7 @@ class MaintenanceTest < GateTest
       capture_io { task.run }
       assert_equal [File.expand_path('Gemfile')], attempted
       assert_equal [runtime | checkout], kept
+      assert_equal 'runtime', File.read("#{dir}/load-paths")
       assert_equal 'checkout', File.read('Gemfile.lock')
       assert_equal 'runtime', File.read("#{dir}/Gemfile.lock")
       installed = online = false

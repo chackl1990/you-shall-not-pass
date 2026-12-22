@@ -20,7 +20,7 @@ The first start needs access to RubyGems and time to compile native extensions. 
 
 ## Application updates
 
-Open **Operations → Updates** as an administrator. GitHub checks run at startup and every 24 hours. Select a release or a tested main commit and confirm the download. A red dot beside **Updates** indicates a pending restart. Use **Restart Ruby** for prepared application files, gems or an emergency Ruby patch from the official Docker image. Use **Restart NGINX** for a staged APT patch. [Replace the container image](docs/updates.md#replace-the-container-image) as soon as possible after either emergency patch. The native health probe requires a new image. A mounted checkout alone retains the probe defined by the old image. See [application updates](docs/updates.md) for persistence, source rules and recovery.
+Open **Operations → Updates** as an administrator. GitHub checks run at startup and every 24 hours. Select a release or a tested main commit and confirm the download. A red dot beside **Updates** indicates a pending restart. Use **Restart Ruby** for prepared application files, gems or an emergency Ruby patch from the official Docker image. Use **Restart NGINX** for a staged APT patch. [Replace the container image](docs/updates.md#replace-the-container-image) as soon as possible after either emergency patch. The supplied Compose file disables periodic Docker health checks, including on older images. Apply this change with `docker compose up -d --no-build --force-recreate gate` after updating the Compose file. See [application updates](docs/updates.md) for persistence, source rules and recovery.
 
 ## Updating an existing installation
 
@@ -47,7 +47,7 @@ docker compose logs gate
 4. Assign a trusted certificate in **Settings → Management**. The initial server timezone is Europe/Vienna unless overridden by TZ. The browser suggests its own time zone during setup and renders log times locally.
 5. For a first private application, follow the example below. To stage existing services, use [NPM import](docs/migration.md).
 
-The container runs as UID and GID 0 throughout its lifetime, including Ruby, Nginx and the health check. Only mount trusted data and DNS provider scripts. They can execute as root inside the container. The entrypoint protects a new empty data directory with mode 0700. On upgrade it transfers ownership of the old UID 10001 backup directory itself to root. It never recursively changes stored files. Back up before upgrading as new root-owned files may require a permissions review before a downgrade.
+The container runs as UID and GID 0 throughout its lifetime, including Ruby and Nginx. Only mount trusted data and DNS provider scripts. They can execute as root inside the container. The entrypoint protects a new empty data directory with mode 0700. On upgrade it transfers ownership of the old UID 10001 backup directory itself to root. It never recursively changes stored files. Back up before upgrading as new root-owned files may require a permissions review before a downgrade.
 
 For a fresh install from a root shell, Docker can manage a named volume instead. Use `docker compose -f compose.yaml -f compose.volume.yaml up -d --build` and keep those same two files for subsequent operations. Do not switch storage modes on an existing installation without migrating the data first.
 

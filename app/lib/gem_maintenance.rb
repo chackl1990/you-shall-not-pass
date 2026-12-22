@@ -7,6 +7,8 @@ require 'rubygems/uninstaller'
 
 # bin/prepare-gems holds the exclusive installation lock.
 class GemMaintenance
+  Bundle = Struct.new(:names, :paths)
+
   def initialize(home, bundle, version)
     @home, @bundle, @version = home, bundle, version
     @dir = File.join(home, '.runtime')
@@ -76,7 +78,7 @@ class GemMaintenance
     end
     FileUtils.rm_f(@available)
     # Bundler may rewrite metadata without changing this platform's gem set.
-    if FileUtils.compare_file("#{@candidate}.lock", "#{@active}.lock") || specs.sort == usable?(@active)&.sort
+    if FileUtils.compare_file("#{@candidate}.lock", "#{@active}.lock") || specs.names.sort == usable?(@active)&.names&.sort
       FileUtils.rm_f(@pending)
       File.write(@status, 'Compatible gems are up to date.')
     else
@@ -114,14 +116,23 @@ class GemMaintenance
     end
     abort 'No working application bundle. Check network access and the gem cache.' unless runtime
 
+    publish_paths(runtime)
     if checkout
-      removed = clean(runtime | checkout)
+      removed = clean(runtime.names | checkout.names)
       result += ". Removed #{removed} unused gem versions."
     else
       warn 'Checkout dependencies unavailable. Keeping the working runtime and skipping cleanup.'
       result += '. Checkout repair pending. Cleanup skipped.'
     end
     File.write(@status, result)
+  end
+
+  def publish_paths(runtime)
+    path = File.join(@dir, 'load-paths')
+    content = runtime.paths
+    return if File.file?(path) && File.binread(path) == content
+    File.binwrite("#{path}.new", content)
+    File.rename("#{path}.new", path)
   end
 
   def replace(source, target)
@@ -148,13 +159,31 @@ class GemMaintenance
     manifest = File.join(@dir, 'keep.json')
     FileUtils.rm_f(manifest)
     ok = command(file, 'exec', 'ruby', '-e', <<~'RUBY', manifest)
+      require 'json'
+      require './lib/gem_paths'
+      File.write(ARGV.fetch(0), JSON.generate([Bundler.load.specs.map(&:full_name), GemPaths.capture]))
+    RUBY
+    return unless ok
+    specs, paths = JSON.parse(File.read(manifest))
+    probe = File.join(@dir, 'probe.paths')
+    File.binwrite(probe, paths)
+    # Exercise the same interpreter flags and load paths before promoting a lock.
+    code = <<~'RUBY'
+      require './lib/gem_paths'
+      GemPaths.activate(ARGV.fetch(0))
       require './lib/app'
+      require './lib/relay_process'
       require './nginx/relay'
       require 'puma'
+      require 'nio'
       require 'fiddle'
-      File.write(ARGV.fetch(0), JSON.generate(Bundler.load.specs.map(&:full_name)))
+      abort 'Unexpected Bundler activation' if defined?(Bundler)
     RUBY
-    JSON.parse(File.read(manifest)) if ok
+    return unless system(RbConfig.ruby, '--disable=all', '-e', code, probe)
+    Bundle.new(specs, paths)
+  ensure
+    FileUtils.rm_f(manifest) if manifest
+    FileUtils.rm_f(probe) if probe
   end
 
   # bundle clean --force with system gems enabled could delete image gems.

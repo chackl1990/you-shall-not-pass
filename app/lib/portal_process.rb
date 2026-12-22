@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative 'gem_paths'
 require 'rbconfig'
 require_relative 'logbook'
 
@@ -56,7 +57,7 @@ class PortalProcess
     # Ruby 4 ships Fiddle as a bundled gem. Pass just its Ruby and native
     # library directories, leaving RubyGems and Bundler disabled in the child.
     args = [RbConfig.ruby, '--disable=all']
-    Gem.loaded_specs.fetch('fiddle').full_require_paths.each { |dir| args.push('-I', dir) }
+    GemPaths.child('fiddle').each { |dir| args.push('-I', dir) }
     args << File.expand_path('../bin/portal', __dir__)
     args << '--emulated-smoke' if ARGV == ['--emulated-smoke'] && RUBY_PLATFORM.start_with?('aarch64')
     @pid = Process.spawn(env, *args, unsetenv_others: true, close_others: true,

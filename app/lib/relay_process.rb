@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative 'gem_paths'
 require 'socket'
 require 'rbconfig'
 require 'json'
@@ -72,7 +73,7 @@ class RelayProcess
       env['LD_LIBRARY_PATH'] = File.expand_path('../lib', File.dirname(RbConfig.ruby))
     end
     args = [RbConfig.ruby, '--disable=all']
-    Gem.loaded_specs.fetch('json').full_require_paths.each { |dir| args.push('-I', dir) }
+    GemPaths.child('json').each { |dir| args.push('-I', dir) }
     args << File.expand_path('../bin/relay', __dir__)
     Process.spawn(env, *args, unsetenv_others: true, close_others: true,
                   in: wake, 3 => child, out: File::NULL, chdir: '/')

@@ -2,6 +2,8 @@
 
 require 'minitest/autorun'
 require 'tmpdir'
+require 'open3'
+require_relative '../lib/gem_paths'
 require_relative '../lib/gem_maintenance'
 
 class GemMaintenanceTest < Minitest::Test
@@ -19,7 +21,8 @@ class GemMaintenanceTest < Minitest::Test
         @task.define_singleton_method(:clean) { |specs| kept << specs; 0 }
         @task.define_singleton_method(:usable?) do |path|
           lock = File.read("#{path}.lock")
-          [lock] unless lock == 'invalid'
+          next if lock == 'invalid'
+          GemMaintenance::Bundle.new([lock], "paths for #{lock}")
         end
         @task.define_singleton_method(:command) do |path, verb, *args, **opts|
           raise "Unexpected command: #{verb}" unless verb == 'update'
@@ -29,6 +32,31 @@ class GemMaintenanceTest < Minitest::Test
         assert_equal [['locked']], @kept
         capture_io { yield }
       end
+    end
+  end
+
+  def test_management_starts_without_bundler_and_children_have_their_own_paths
+    Dir.mktmpdir do |dir|
+      file = File.join(dir, 'paths')
+      File.binwrite(file, GemPaths.capture)
+      source = <<~'RUBY'
+        require './lib/gem_paths'
+        GemPaths.activate(ARGV.fetch(0))
+        require './lib/app'
+        require './lib/relay_process'
+        require 'puma'
+        require 'nio'
+        abort 'Bundler loaded' if defined?(Bundler)
+        %w[fiddle json].each do |name|
+          flags = GemPaths.child(name).flat_map { |path| ['-I', path] }
+          system(RbConfig.ruby, '--disable=all', *flags, "-r#{name}", '-e', 'exit', exception: true)
+        end
+      RUBY
+      env = GemPaths.subprocess_env
+      env['RUBYLIB'] = ENV['RUBYLIB'] unless ENV['YSNP_CONTAINER']
+      output, status = Open3.capture2e(env, RbConfig.ruby, '--disable=all', '-e', source, file,
+                                      chdir: File.expand_path('..', __dir__), unsetenv_others: true)
+      assert status.success?, output
     end
   end
 
@@ -50,6 +78,7 @@ class GemMaintenanceTest < Minitest::Test
       assert_equal [['example','1','2']], JSON.parse(File.read('gems/.runtime/available.json'))
       refute File.exist?(@pending)
       assert_equal 'locked', File.read(@active)
+      assert_equal 'paths for locked', File.read('gems/.runtime/load-paths')
       assert_equal 1, @kept.size
     end
   end
@@ -60,7 +89,9 @@ class GemMaintenanceTest < Minitest::Test
       assert_equal 'locked', File.read(@active)
       assert_equal 'updated', File.read(@pending)
       assert_equal 1, @kept.size
+      assert_equal 'paths for locked', File.read('gems/.runtime/load-paths')
       @task.run
+      assert_equal 'paths for updated', File.read('gems/.runtime/load-paths')
       refute File.exist?(@pending)
       assert_equal 'updated', File.read(@active)
       assert_equal %w[updated locked], @kept.last
@@ -80,6 +111,7 @@ class GemMaintenanceTest < Minitest::Test
       @task.run
       refute File.exist?(@pending)
       assert_equal 'locked', File.read(@active)
+      assert_equal 'paths for locked', File.read('gems/.runtime/load-paths')
     end
   end
 

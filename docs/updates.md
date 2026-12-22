@@ -36,7 +36,7 @@ A red dot next to **Updates** means a restart is required. The panel at the top 
 | **Restart NGINX** | An NGINX patch | Validates the configuration before replacing the master and workers. HTTP connections and NGINX TLS streams can close. Ruby, its sessions and its relay keep running. |
 | **Restart Docker** | All prepared changes | Stops the entire gateway and relies on Docker to restart the same container. All connections close and sessions end. |
 
-The supplied Compose file uses `restart: unless-stopped`. The GUI cannot inspect that policy. With automatic restarts disabled, **Restart Docker** leaves the container stopped. Keep host access available. No Docker socket mount is needed. For a new health probe or system packages, [replace the container image](#replace-the-container-image).
+The supplied Compose file uses `restart: unless-stopped`. The GUI cannot inspect that policy. With automatic restarts disabled, **Restart Docker** leaves the container stopped. Keep host access available. No Docker socket mount is needed. For new system packages, [replace the container image](#replace-the-container-image).
 
 ## Persistence and recovery
 
@@ -52,6 +52,8 @@ The supplied Compose file uses `restart: unless-stopped`. The GUI cannot inspect
 - **To disable automatic updates**, set `YSNP_DISABLE_GEM_UPDATE=1`. Manual updates remain available. Automatic updates may install versions outside the set tested in CI. Missing dependencies still require network access.
 
 The installer keeps the running versions available while it checks the new set. It records pending versions in `/app/gems/.runtime/pending.lock` and validates them again before activation. Changes to the application's dependency files reset the baseline to `/app/Gemfile.lock`.
+
+At startup the existing Bundler verification step records the exact library search order and native extension directories. A fresh interpreter checks the result with `--disable=all` before activation. Only the active set supplies `/app/gems/.runtime/load-paths`. A staged update leaves the live paths unchanged. Ruby-Management loads RubyGems APIs for its dependencies and runs without Bundler. Ruby-Public and Ruby-Relay receive only their respective Fiddle and JSON paths. Development setups outside the managed gem directory retain Bundler startup.
 
 Startup also restores missing versions required by `/app/Gemfile.lock` for commands run outside the entrypoint. Cleanup removes only unused versions in `/app/gems` and preserves those needed by either lockfile. If the running set works but restoring the checkout dependencies fails, startup can continue and cleanup waits for a successful repair. Keep each installation's gem cache private.
 
@@ -120,4 +122,4 @@ docker compose up -d --no-build --pull never --force-recreate gate
 docker compose ps gate
 ```
 
-Wait for the health check. Sign in again, confirm both runtime versions and verify hosts, authentication and streams. Save the selected `YSNP_IMAGE` value in the project's `.env` file for future Compose commands. With no override, `compose.yaml` selects `you-shall-not-pass:local`.
+Wait for the management login page to respond. Sign in again, confirm both runtime versions and verify hosts, authentication and streams. Save the selected `YSNP_IMAGE` value in the project's `.env` file for future Compose commands. With no override, `compose.yaml` selects `you-shall-not-pass:local`.

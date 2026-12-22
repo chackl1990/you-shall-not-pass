@@ -7,15 +7,22 @@ require 'securerandom'
 
 puts RUBY_DESCRIPTION
 # Report only the memory figure from the disposable container.
+management = false
 Dir.glob('/proc/[0-9]*/cmdline').each do |cmd|
   begin
-    next unless File.binread(cmd).split("\0").include?('/app/bin/portal')
+    args = File.binread(cmd).split("\0")
+    if args.include?('bin/start') && args.include?('--disable=all')
+      management = true
+    end
+    next unless args.include?('/app/bin/portal')
     rss = File.read(File.join(File.dirname(cmd), 'status'))[/^VmRSS:\s+(\d+)/, 1]
     puts "Portal RSS (KiB) #{rss}" if rss
   rescue Errno::ENOENT, Errno::EACCES, Errno::ESRCH
     next
   end
 end
+
+abort 'Management did not use --disable=all' unless management
 
 path = ENV.fetch('YSNP_METRICS_TOKEN_FILE')
 token = SecureRandom.hex(32)

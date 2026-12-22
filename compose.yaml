@@ -5,6 +5,8 @@ services:
       dockerfile: dockerbuild/Dockerfile
     image: ${YSNP_IMAGE:-you-shall-not-pass:local}
     restart: unless-stopped
+    healthcheck:
+      disable: true
     init: true
     user: "0:0"
     cap_drop: [ALL]

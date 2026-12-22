@@ -10,5 +10,6 @@ service.warm_start unless service.pid
 if ENV['GEM_HOME'] == File.expand_path('../gems', __dir__)
   system(RbConfig.ruby, 'bin/prepare-gems', '--boot', exception: true)
   ENV['BUNDLE_GEMFILE'] = File.expand_path('../gems/.runtime/Gemfile', __dir__)
+  service.handoff(ENV.to_h, RbConfig.ruby, '--disable=all', 'bin/start', *ARGV)
 end
 service.handoff(ENV.to_h, RbConfig.ruby, '-rbundler/setup', 'bin/start', *ARGV)

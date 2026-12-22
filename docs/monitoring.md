@@ -2,7 +2,7 @@
 
 Administrators can switch off **Operations → Monitoring → Enable monitoring**. It is on by default. Switching it off stops the samplers, access log processing, archive writer and NGINX error reader. The dashboard hides measurements and stops polling. Both `/metrics` and `/monitoring/live` return 404, even with a valid key. The key and log preferences are retained. The existing history still follows the log retention policy.
 
-Authentication, security records, stream authorization checks, startup checks and Docker health checks keep working. Re-enabling monitoring starts a new measurement window. Requests during the pause are never replayed. NGINX's own server-wide counters can still include traffic during the pause.
+Authentication, security records, stream authorization checks and startup checks keep working. Re-enabling monitoring starts a new measurement window. Requests during the pause are never replayed. NGINX's own server-wide counters can still include traffic during the pause.
 
 **Overview → Live traffic** is available after sign-in. The panel refreshes every ten seconds while the overview is visible. The 60-second chart builds up in the browser. The independent hourly history below it updates every minute. Neither view needs a running Prometheus server.
 

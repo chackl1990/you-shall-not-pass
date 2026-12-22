@@ -39,7 +39,7 @@ These checkboxes track implementation. The [compatibility matrix](docs/npm-featu
 
 - [ ] Activate a staged application update with **Restart Ruby** on AMD64 and ARM64. Verify that NGINX stays up, sessions end and the mounted gem cache is reused. Check recovery after network loss and the Docker restart policy separately.
 - [ ] Test signed NGINX package updates and reinstalls, and prepare a newer Ruby patch from Docker Hub in disposable containers on both architectures. Verify rollback after failed startup and measure resource usage.
-- [ ] [Replace temporary patches](docs/updates.md#replace-the-container-image) with a published GHCR image and a local build. Verify both runtimes, the mounted application revision and the health check after recreation.
+- [ ] [Replace temporary patches](docs/updates.md#replace-the-container-image) with a published GHCR image and a local build. Verify both runtimes, the mounted application revision and management login after recreation.
 - [ ] Verify Grafana queries after the status-label change and validate access restrictions on host display names in the deployment.
 
 ## Work before production

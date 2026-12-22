@@ -10,11 +10,7 @@
   </div></a></div>
   <% end %>
 </div>
-<% if Store.monitoring?
-     days = @params['period'] == 'week' ? 7 : 1
-     history = Logbook.history(@user, days: days)
-     total = Logbook::STATS.to_h { |key| [key, history.sum { |row| row[key] }] }
-     top = history.map { |row| row[:requests] }.max %>
+<% if Store.monitoring? %>
 <link rel="stylesheet" href="/_gate/monitoring.css">
 <section class="card mb-4 monitor" id="monitoring" aria-labelledby="monitor-title" data-state="starting">
   <header class="monitor-top">
@@ -80,6 +76,26 @@
   </div>
   <% if @user['admin'] %>
     <p class="small text-secondary px-3 mb-2">Nginx access events for hosts and stream sign-in pages. Management requests are excluded.</p>
+    <% graph = lambda do |key, label, kind, field, series, unit, transfer = false| %>
+      <figure class="resource-chart" data-series="<%= field %>" <%= %(data-protocol="#{key}") if transfer %> data-kind="<%= kind %>" data-unit="<%= unit %>" data-label="<%= label %> <%= unit %>">
+        <figcaption>
+          <strong <%= "data-resource=\"#{key}\"" if kind == 'cpu' %>>— <%= unit %></strong>
+          <small>Peak —</small>
+        </figcaption>
+        <svg viewBox="0 0 300 48" preserveAspectRatio="none" role="img" aria-label="<%= label %> <%= unit %> · Waiting for data">
+          <defs>
+            <linearGradient id="fade-<%= series %>" x1="0%" y1="0%" x2="0%" y2="100%">
+              <stop offset="0%" stop-color="currentColor" stop-opacity=".25"/>
+              <stop offset="100%" stop-color="currentColor" stop-opacity=".015"/>
+            </linearGradient>
+          </defs>
+          <path d="M0 5H300 M0 25H300 M0 45H300" stroke="currentColor" stroke-opacity=".22" stroke-dasharray="3 4" vector-effect="non-scaling-stroke"/>
+          <path class="area" fill="url(#fade-<%= series %>)"/>
+          <path class="trend" stroke="currentColor" stroke-width="2" fill="none" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
+          <circle fill="currentColor" cx="297" cy="45" r="3" visibility="hidden"/>
+        </svg>
+      </figure>
+    <% end %>
     <div class="resource-heading">
       <h3 class="card-title mb-0">CPU and memory</h3>
       <span>Last 60 seconds · Each graph scales to its peak</span>
@@ -94,34 +110,25 @@
                unit = cpu ? 'CPU' : (key == 'container' ? 'RAM' : 'RSS')
                field = cpu ? "#{key}_cpu_percent" : (key == 'container' ? 'container_memory_bytes' : "#{key}_rss_bytes")
                series = "#{key}-#{kind}" %>
-            <figure class="resource-chart" data-series="<%= field %>" data-kind="<%= kind %>" data-unit="<%= unit %>" data-label="<%= label %> <%= unit %>">
-              <figcaption>
-                <strong <%= "data-resource=\"#{key}\"" if cpu %>>— <%= unit %></strong>
-                <small>Peak —</small>
-              </figcaption>
-              <svg viewBox="0 0 300 48" preserveAspectRatio="none" role="img" aria-label="<%= label %> <%= unit %> · Waiting for data">
-                <defs>
-                  <linearGradient id="fade-<%= series %>" x1="0%" y1="0%" x2="0%" y2="100%">
-                    <stop offset="0%" stop-color="currentColor" stop-opacity=".25"/>
-                    <stop offset="100%" stop-color="currentColor" stop-opacity=".015"/>
-                  </linearGradient>
-                </defs>
-                <path d="M0 5H300 M0 25H300 M0 45H300" stroke="currentColor" stroke-opacity=".22" stroke-dasharray="3 4" vector-effect="non-scaling-stroke"/>
-                <path class="area" fill="url(#fade-<%= series %>)"/>
-                <path class="trend" stroke="currentColor" stroke-width="2" fill="none" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
-                <circle fill="currentColor" cx="297" cy="45" r="3" visibility="hidden"/>
-              </svg>
-            </figure>
+            <% graph.call(key, label, kind, field, series, unit) %>
           <% end %>
         </section>
       <% end %>
     </div>
+    <div class="resource-heading">
+      <h3 class="card-title mb-0">Ruby-Relay · TCP and UDP traffic</h3>
+      <span>Last 60 seconds · Bytes per second and total transferred</span>
+    </div>
     <div class="monitor-resources">
-      <% %w[TCP UDP].each do |label| %>
-        <div>
-          <strong><%= label %></strong>
-          <span data-resource="<%= label.downcase.tr('-', '_') %>">—</span>
-        </div>
+      <% %w[TCP UDP].each do |label|
+           key = label.downcase %>
+        <section class="resource-series" aria-label="<%= label %> transfer">
+          <h4><%= label %> <span data-resource="<%= key %>">—</span></h4>
+          <% %w[upstream downstream].each do |direction|
+               unit = direction == 'upstream' ? '↑ To backend' : '↓ To client'
+               graph.call(key, label, direction, "#{direction}_bytes_total", "#{key}-#{direction}", unit, true)
+             end %>
+        </section>
       <% end %>
     </div>
     <p class="small text-secondary px-3 mb-2">Ruby-Management runs the console and access checks. Ruby-Relay forwards TCP and UDP only when streams are enabled. Ruby-Public renders public sign-in pages. Nginx connections below include all listeners.</p>
@@ -171,7 +178,7 @@
   <% if @user['admin'] %>
     <details class="border-top" id="country-events">
       <summary class="px-3 py-2 fw-semibold">Nginx · Requests and TLS rejections by country</summary>
-      <p class="small text-secondary px-3 mb-2">Totals since Ruby-Management started, by direct peer IP. Proxies may appear as the source. ZZ means unknown or private. Unassigned requests are separate from host errors.</p>
+      <p class="small text-secondary px-3 mb-2">Totals since Ruby-Management started, by direct peer IP. Proxies may appear as the source. ZZ means unknown or private. Unassigned requests are separate from host errors. <% if Store.settings['geoip_url'].to_s.start_with?('https://download.db-ip.com/') || Feeds.source('geoip').get(:version) == 'db-ip' %><a href="https://db-ip.com/" target="_blank" rel="noreferrer">IP Geolocation by DB-IP</a><% end %></p>
       <div class="table-responsive" style="max-height:18rem">
         <table class="table table-vcenter card-table text-end">
           <thead class="sticky-top"><tr><th class="text-start">Country</th><th>TLS rejected</th><th>Unassigned HTTP</th><th>Host 4xx</th><th>Host 5xx</th></tr></thead>
@@ -183,62 +190,8 @@
   <noscript><p class="px-3">Enable JavaScript to see live traffic.</p></noscript>
 </section>
 <script defer src="/_gate/monitoring.js"></script>
-<section class="card mb-4" aria-labelledby="usage-heading">
-  <div class="card-header d-flex flex-wrap gap-2">
-    <h2 class="card-title" id="usage-heading">Nginx · HTTP history</h2>
-    <div class="ms-auto btn-group" aria-label="Time range">
-      <a href="/?period=day" class="btn btn-sm <%= 'active' if days == 1 %>" <%= 'aria-current="page"' if days == 1 %>>24 hours</a>
-      <a href="/?period=week" class="btn btn-sm <%= 'active' if days == 7 %>" <%= 'aria-current="page"' if days == 7 %>>7 days</a>
-    </div>
-  </div>
-  <div class="card-body">
-    <div class="row g-2">
-      <% [['Requests',total[:requests]], ['Sent',Logbook.bytes(total[:bytes])], ['4xx responses',total[:client_errors]], ['5xx responses',total[:server_errors]]].each do |label,value| %>
-        <div class="col-6 col-md-3">
-          <div class="subheader"><%= label %></div>
-          <div class="h2 mb-0 mt-1"><%= h value %></div>
-        </div>
-      <% end %>
-    </div>
-    <% if top.zero? %>
-      <div class="text-secondary mt-4 border-top pt-3">No HTTP traffic recorded for these services in this period.</div>
-    <% else %>
-      <div class="mt-4 d-flex flex-wrap gap-3 small" aria-hidden="true">
-        <span><span class="status-dot bg-blue me-1"></span>1xx–3xx</span>
-        <span><span class="status-dot bg-yellow me-1"></span>4xx</span>
-        <span><span class="status-dot bg-red me-1"></span>5xx</span>
-      </div>
-      <div class="d-flex align-items-stretch gap-2 mt-3" style="height:145px">
-        <div class="small text-end text-secondary d-flex flex-column justify-content-between">
-          <span><%= top %></span><span>0</span>
-        </div>
-        <div class="d-flex align-items-stretch flex-fill position-relative border-bottom border-top" style="min-width:0">
-          <% history.each do |row|
-               ordinary = row[:requests] - row[:client_errors] - row[:server_errors]
-               message = "#{row[:requests]} requests · #{row[:client_errors]} × 4xx · #{row[:server_errors]} × 5xx · #{Logbook.bytes(row[:bytes])}"
-               start = Time.at(row[:at]).utc.strftime('%Y-%m-%d %H:%M UTC') %>
-            <button type="button" class="d-flex flex-column-reverse align-items-center border-0 p-0 bg-transparent" style="flex:1;min-width:0"
-                    data-traffic="<%= row[:at] %>" data-report="<%= h message %>"
-                    aria-label="<%= h start %> · <%= h message %>" title="<%= h start %> · <%= h message %>">
-              <% [[ordinary,'blue'],[row[:client_errors],'yellow'],[row[:server_errors],'red']].each do |count, color| %>
-                <span class="bg-<%= color %>" style="width:72%;max-width:70px;height:<%= (100.0 * count / top).round(4) %>%"></span>
-              <% end %>
-            </button>
-          <% end %>
-        </div>
-      </div>
-      <div class="d-flex justify-content-between text-secondary small mt-1 ps-4" aria-hidden="true">
-        <% (days == 1 ? [0,6,12,18,23] : [0,2,4,6]).each do |idx| %>
-          <span data-axis="<%= history[idx][:at] %>" data-unit="<%= days %>"><%= Time.at(history[idx][:at]).utc.strftime(days == 1 ? '%H:%M' : '%d %b') %></span>
-        <% end %>
-      </div>
-      <output class="d-block mt-3 small" id="traffic-report">Select a bar for interval details.</output>
-    <% end %>
-    <div class="mt-3 d-flex align-items-center gap-2 justify-content-between flex-wrap">
-      <span class="text-secondary small">Assigned services · <%= days == 1 ? 'Hourly totals' : 'UTC calendar days' %> · Includes current interval · Updated every minute</span>
-      <a class="small" href="/logs?log=access">View HTTP log</a>
-    </div>
-  </div>
+<section class="card mb-4" id="http-history" aria-labelledby="usage-heading">
+  <%= partial('http_history') %>
 </section>
 <script defer src="/_gate/access.js"></script>
 <% else %>

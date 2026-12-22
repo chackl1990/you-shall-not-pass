@@ -100,7 +100,7 @@
       <% end %>
       <div class="row g-3">
         <% fields.each do |key,label,mode,default|
-             value = r.fetch(key,default)
+             value = key == 'geoip_url' ? Feeds.suggested_country_url(r) : r.fetch(key,default)
              multiple = key.end_with?('_ids')
              effect = %w[allow_ids deny_ids].include?(key) ? key.delete_suffix('_ids') : nil %>
           <div class="<%= mode==:area || hints.key?(key) ? 'col-12' : 'col-md-6' %><%= ' switch-field' if mode==:check %><%= " rule-#{effect}" if effect %>">
@@ -219,7 +219,9 @@
               <input id="f-<%= key %>" type="password" class="form-control" autocomplete="new-password" minlength="10" name="<%= key %>" data-secret disabled <%= 'required' unless r['id'] %>>
             <% else %>
               <input id="f-<%= key %>" <%= 'min="1" max="60" required' if key=='log_interval' %> type="<%= mode==:number ? 'number' : 'text' %>" class="form-control" name="<%= key %>" value="<%= h value %>" <%= 'readonly' if key=='username' && r['id'] %>>
-              <% if key == 'acme_port' %>
+              <% if key == 'geoip_url' %>
+                <div class="form-hint">Save to use the suggested monthly <a href="https://db-ip.com/db/download/ip-to-country-lite" rel="noreferrer" target="_blank">DB-IP Country Lite</a> download. <code>{YYYY-MM}</code> follows the UTC month. A fixed HTTPS URL is checked daily. Clear and save to keep the current file without updates.</div>
+              <% elsif key == 'acme_port' %>
                 <div class="form-hint" id="acme-routing" aria-live="polite">Default 80. The application uses the Forward port on the General tab.</div>
               <% elsif key == 'target' && @kind == 'hosts' %>
                 <div class="form-hint">Hostname or IP with an optional folder, e.g. backend.local/app. With the source example.org/sub1/sub2, a request for /sub1/sub2/file goes to /app/file. Set protocol and port separately.</div>

@@ -125,9 +125,41 @@ module Access
     raise ArgumentError, 'TCP/UDP permission check interval must be 0.1–60 seconds'
   end
 
+  def metrics_list?(list)
+    list.is_a?(Hash) && %w[ip network].include?(list['type'])
+  end
+
+  # Resolve the selected static lists once per revision, never per address.
+  # An empty selection is unrestricted. A selected empty list grants nothing.
+  def metrics_ranges(ids)
+    raise ArgumentError, 'Invalid metrics IP list selection' unless ids.is_a?(Array)
+    entries = ids.flat_map do |id|
+      list = id.is_a?(Integer) && id.positive? && Store.get('lists', id)
+      raise ArgumentError, 'Choose an existing static IP or network list.' unless metrics_list?(list)
+      next [] if list['enabled'] == false
+      raise ArgumentError, 'Invalid metrics IP list' unless list.fetch('enabled', true) == true && list['entries'].is_a?(Array)
+      validate!(list)
+      list['entries']
+    end
+    Ranges.new(entries)
+  end
+
+  def metrics_allowed?(ids, ip)
+    return true if ids == []
+    revision = Store.list_revision
+    cached = @metrics_ranges
+    unless cached && cached[0].equal?(revision) && cached[1] == ids
+      cached = [revision, ids, metrics_ranges(ids)]
+      @metrics_ranges = cached
+    end
+    cached[2].include?(ip)
+  rescue ArgumentError, TypeError, RangeError, Sequel::Error, JSON::ParserError
+    false
+  end
+
   def validate_settings!(settings)
     Array(settings['trusted_proxies']).each { |value| range(value) unless dns?(value) }
-    Feeds.url(settings['geoip_url']) unless settings['geoip_url'].to_s.empty?
+    Feeds.url(Feeds.country_url(settings['geoip_url'])) unless settings['geoip_url'].to_s.empty?
     settings['stream_check_interval'] = stream_check_interval(settings)
     raise ArgumentError, 'Log interval must be 1–60 seconds' unless Integer(settings.fetch('log_interval', 15)).between?(1, 60)
     raise ArgumentError, 'DNS grace outside 0–86400s' unless Integer(settings.fetch('dns_grace', 300)).between?(0, 86_400)
@@ -250,10 +282,13 @@ module Access
   end
 
   # :allow = no login needed, :login = validate session or credentials, :deny = refuse.
-  def check(host, ip, scope:, peer: ip)
+  def check(host, ip, scope:, peer: ip, metrics: false)
     return :deny if host && host['migration_blocked']
-    matcher = Matcher.new(address(ip))
-    return :deny if matcher.any?(Store.settings['global_ids'])
+    visitor = address(ip)
+    matcher = Matcher.new(visitor)
+    settings = Store.settings
+    return :deny if matcher.any?(settings['global_ids'])
+    return :deny if metrics && !metrics_allowed?(settings.fetch('metrics_allow_ids', []), visitor)
     return :deny if host && host['cloudflare_only'] && !Feeds.cloudflare?(address(peer))
     state = lock(scope, ip)
     return :deny if state == :hard

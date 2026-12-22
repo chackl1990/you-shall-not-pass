@@ -18,12 +18,12 @@
   <section class="col-lg-5">
     <div class="card h-100">
       <div class="card-body">
-        <h2 class="card-title">Local snapshots</h2>
+        <h2 class="card-title">Local backups</h2>
         <p>Save the current configuration, database, certificates and provider scripts while the proxy runs. Restoring a snapshot signs everyone out.</p>
-        <p class="text-secondary">Snapshots in <code>/data/backups</code> contain private keys. Keep an encrypted copy off this server. <% if Maintenance.enabled? %>Restore replaces the active configuration and restarts the container.<% else %>For offline recovery, use <code>bin/backup</code> with an empty volume.<% end %></p>
+        <p class="text-secondary">Unencrypted ZIP backups in <code>/data/backups</code> contain private keys. Keep an encrypted copy off this server. <% if Maintenance.enabled? %>Restore replaces the active configuration and restarts the container.<% else %>For offline recovery, use <code>bin/backup</code> with an empty volume.<% end %></p>
         <form method="post" action="/backups">
           <%= csrf_field %>
-          <button type="submit" class="btn btn-primary" name="action" value="create">Create snapshot</button>
+          <button type="submit" class="btn btn-primary" name="action" value="create">Create backup</button>
         </form>
       </div>
     </div>
@@ -64,12 +64,12 @@
   <section class="col-12">
     <div class="card">
       <div class="card-header">
-        <h2 class="card-title">Saved snapshots</h2>
+        <h2 class="card-title">Saved backups</h2>
         <span class="ms-auto text-secondary">Verify compares files with their saved checksums.</span>
       </div>
       <div class="table-responsive">
         <table class="table table-vcenter card-table">
-          <thead><tr><th>Created</th><th>Snapshot directory</th><th>Type</th><th></th></tr></thead>
+          <thead><tr><th>Created</th><th>Backup file or directory</th><th>Type</th><th></th></tr></thead>
           <tbody>
           <% snapshots.each do |item| %>
             <tr>
@@ -93,7 +93,7 @@
               </td>
             </tr>
           <% end %>
-          <% if snapshots.empty? %><tr><td class="text-secondary p-4" colspan="4">No local snapshots yet.</td></tr><% end %>
+          <% if snapshots.empty? %><tr><td class="text-secondary p-4" colspan="4">No local backups yet.</td></tr><% end %>
           </tbody>
         </table>
       </div>

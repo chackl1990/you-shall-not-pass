@@ -362,6 +362,29 @@ class LogbookTest < GateTest
   end
 
   # Synthetic 24-level IPv4 MMDB with the same test country in all leaves.
+  def test_monthly_country_download_and_last_good_file
+    template = Feeds::COUNTRY_URL
+    assert_equal template, Feeds.suggested_country_url(Store.settings)
+    country_fixture('AT')
+    bytes = File.binread(Feeds.mmdb)
+    assert_equal '', Feeds.suggested_country_url(Store.settings)
+    File.unlink(Feeds.mmdb)
+    Store.save('settings', Store.settings.merge('geoip_url' => template))
+    now = Time.utc(2026, 12, 22)
+    Time.stub(:now, now) do
+      fetch = lambda do |url, limit:|
+        assert_equal 'https://download.db-ip.com/free/dbip-country-lite-2026-12.mmdb.gz', url
+        bytes
+      end
+      Feeds.stub(:download, fetch) { assert Feeds.refresh_geoip(template) }
+      assert_equal Time.utc(2027, 1, 1).to_i, Feeds.source('geoip').get(:refresh_at)
+      assert_equal 'AT', Feeds.country('8.8.8.8')
+      Feeds.stub(:download, 'invalid') { refute Feeds.refresh_geoip(template) }
+      assert_equal bytes, File.binread(Feeds.mmdb)
+      assert_equal now.to_i + 21_600, Feeds.source('geoip').get(:refresh_at)
+    end
+  end
+
   def country_fixture(code)
     nodes = (1..24).map do |step|
       pointer = [step == 24 ? 40 : step].pack('N').byteslice(1,3)

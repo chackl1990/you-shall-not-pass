@@ -71,6 +71,48 @@ docker compose pull gate
 docker compose up -d --no-build --pull never
 ```
 
+## Recover console access
+
+Run these commands on the Docker host in the original Compose directory. Restrict incoming traffic at the firewall first. Removing a global block affects the whole proxy. Keep the original `/data` mount and `master.key`. Stop the service and take a private [offline backup](docs/backup.md). The backup contains unencrypted keys.
+
+```sh
+docker compose stop gate
+sudo install -d -m 0700 -o 0 -g 0 "$PWD/backups"
+docker compose run --rm --no-deps -v "$PWD/backups:/backups" gate bundle exec ruby bin/backup create "/backups/pre-recovery-$(date -u +%Y%m%dT%H%M%SZ).zip"
+docker compose run --rm --no-deps gate bundle exec ruby bin/recover status
+```
+
+Choose only the operation you need. Use the IDs and usernames from `status`.
+
+### Reset the global blocklist
+
+Replace `17` with one list ID from `settings.global_ids`. To clear the entire global blocklist, repeat for each ID until `global_ids` is empty. The lists and their host assignments stay intact.
+
+```sh
+docker compose run --rm --no-deps gate bundle exec ruby bin/recover unblock 17 --confirm
+```
+
+If a separate management or global lock blocks your IP, use its ID from `locks` with [the unlock command](docs/recovery.md).
+
+### Reset the administrator password
+
+Replace `alice` with an enabled username from `administrators`. Enter the new password twice at the hidden prompts (at least 10 characters). The reset revokes that administrator’s sessions and API tokens. TOTP remains enabled if configured.
+
+```sh
+docker compose run --rm --no-deps gate bundle exec ruby bin/recover reset-password alice --confirm
+```
+
+Only if the TOTP device is also lost, add `--reset-totp` before `--confirm` to require fresh enrollment at the next login.
+
+### Verify and restart
+
+```sh
+docker compose run --rm --no-deps gate bundle exec ruby bin/recover status
+docker compose start gate
+```
+
+Sign in and restore the intended restrictions before reopening traffic.
+
 ## Protect a host
 
 1. Under **User lists**, create a local list. Select **Add member** and set a password. For [LDAP](docs/ldap.md), choose LDAP over TLS and add only permitted usernames. Management users are separate and have no implicit application access.

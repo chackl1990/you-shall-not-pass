@@ -30,6 +30,8 @@ With monitoring enabled, NGINX keeps producing events in RAM even when **Persist
 
 Only administrators see global resources. CPU is measured in units of one logical CPU (100% per core). NGINX RSS sums the master and worker resident sizes and can count shared pages more than once. Container figures use Linux cgroup v2 including page cache. Missing sources display a dash. The stream relay measures successful socket writes, not wire overhead. Upstream is toward the target and downstream is toward the client. A UDP association is active until closed or idle for 60 seconds.
 
+The administrator dashboard shows TCP and UDP traffic in each direction with cumulative bytes and 60-second rate graphs. The browser computes average bytes per second from successive relay samples, starting with the reported rate. Switching between 24 hours and 7 days updates only the HTTP history panel and keeps the live charts and scroll position.
+
 The admin dashboard plots CPU and memory separately for the container, NGINX, Ruby-Management, Ruby-Public and the optional Ruby-Relay. The relay panel appears when its process is sampled. Each graph scales to its own peak over the last 60 seconds. The browser reuses the ten-second dashboard samples and leaves gaps for missed intervals. Reloading the page clears this history. No extra sampling, requests or disk storage are required.
 
 Process CPU readings use Linux per-process CPU clocks across all threads, with `/proc` ticks as a fallback. The dashboard displays two decimal places. One fully used core equals 100%. NGINX runs one master and two workers (`worker_processes 2`). The master manages configuration and workers handle connections. During a reload, older workers can stay alive to finish active requests. The process counters include the master and workers. Summed resident memory (RSS) can count shared pages more than once. Process metrics are sampled independently of access logs and remain available during a failed NGINX status probe while kernel samples are fresh.
@@ -88,6 +90,16 @@ On the first start after upgrading, the gateway exports the previous SQLite acce
 ## Scrape the dedicated HTTP endpoint
 
 Use `http://SERVER-IP:82/metrics`. The HTTPS console on port 81 returns 404 for this path. Port 82 serves only the metrics endpoint. Requests use the direct peer address for global blocks and management hard locks. The management hostname restriction applies only on port 81.
+
+### Restrict the source IP
+
+1. Open **Access → Access lists** and create a list containing only static IPv4 or IPv6 addresses, CIDR networks or ranges. For example, enter `192.0.2.15` on its own line for a single scraper. Entries with DNS names, feeds and countries are excluded from this selector.
+2. Open **Operations → Monitoring → Prometheus access**. Search for the list under **Allow lists · Metrics source IP**, select it and click **Save IP access**.
+3. Check that the scraper can still reach `/metrics`. If a proxy or source NAT sits in front, use the address NGINX actually sees. Forwarded client IP headers are ignored. Other clients sharing that peer address also pass this check.
+
+No selection permits all source IPs. With a selection, the peer must match at least one enabled list. A selected empty or disabled list grants no access. Global blocks, management hard locks and the independent bearer key setting still apply. The filter only affects `/metrics`. It works with a mounted key and with keyless scraping. Changes take effect on the next request without a restart.
+
+### Configure the scraper
 
 **Network protection.** The HTTP connection carries the bearer key and metric values in clear text. Restrict access to your scraper over a private network or VPN. Remove the port mapping if only containers on the same Compose network need to scrape `http://gate:82/metrics`.
 

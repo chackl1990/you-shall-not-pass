@@ -77,6 +77,9 @@ module Admin
     @path = @path.delete_suffix('/') if @req.get? && @path != '/'
     case @path
     when '/' then return render('dashboard','Overview')
+    when '/monitoring/history'
+      return [404, App::HEADERS.dup, []] unless Store.monitoring? && @req.get?
+      return [200, App::HEADERS.merge('content-type'=>'text/html; charset=utf-8'), [partial('http_history')]]
     when '/hosts/certificate'
       raise Management::Forbidden unless @user['admin']
       return json({error:'Method not allowed'},405) unless @req.post?
@@ -103,6 +106,20 @@ module Admin
       Certificates.set_requests(value == '1')
       Management.audit(@user, value == '1' ? 'Enabled ACME requests' : 'Paused ACME requests', 'admin')
       return redirect('/certificates?saved=1')
+    when '/monitoring/allow'
+      raise Management::Forbidden unless @user['admin']
+      return json({error:'Method not allowed'},405) unless @req.post?
+      values = @req.POST['metrics_allow_ids']
+      unless values.is_a?(Array) && values.first == '' && values.drop(1).all? { |id| id.is_a?(String) && id.match?(/\A[1-9]\d{0,18}\z/) }
+        raise ArgumentError, 'Invalid metrics IP list selection.'
+      end
+      ids = values.drop(1).map(&:to_i).uniq
+      Store.db.transaction(mode: :immediate) do
+        Access.metrics_ranges(ids)
+        Store.save('settings', Store.settings.merge('metrics_allow_ids'=>ids))
+        Management.audit(@user, ids.empty? ? 'Removed metrics IP restriction' : 'Updated metrics IP allow lists', 'admin')
+      end
+      return redirect('/monitoring?saved=1')
     when '/monitoring/collection'
       raise Management::Forbidden unless @user['admin']
       return json({error:'Method not allowed'},405) unless @req.post?
@@ -123,6 +140,8 @@ module Admin
         end
         return redirect('/monitoring?saved=1')
       end
+      @metrics_allow_ids = Array(Store.settings['metrics_allow_ids'])
+      @metrics_lists = Store.all('lists').select { |list| Access.metrics_list?(list) }
       @protected_scrape = Monitoring.protected_scrape?(@external_token)
       if @external_token
         @file_valid = !Monitoring.token.nil?

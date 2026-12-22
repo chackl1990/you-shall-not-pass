@@ -277,6 +277,53 @@ class MonitoringTest < GateTest
     assert_equal 403,request('/metrics',bearer:replacement).status
   end
 
+  def test_metrics_allow_lists_are_admin_only_and_apply_to_the_peer
+    path = '/monitoring/allow'
+    local = Store.save('lists', 'type'=>'network', 'name'=>'Local', 'entries'=>['192.0.2.0/28','2001:db8::1-2001:db8::5'])
+    other = Store.save('lists', 'type'=>'ip', 'name'=>'Other', 'entries'=>['198.51.100.4'])
+    names = Store.save('lists', 'type'=>'dns', 'name'=>'Names', 'entries'=>['host.example.org'])
+    empty = 'metrics_allow_ids[]='
+    restricted = "#{empty}&metrics_allow_ids[]=#{other['id']}"
+    both = "#{restricted}&metrics_allow_ids[]=#{local['id']}"
+    File.write(@path, @password)
+    assert_equal 200, request('/metrics', bearer:@password).status
+    assert_equal 403, request(path, user:@manager, form:restricted).status
+    assert_equal 403, request(path, user:@admin, form:restricted, csrf:false).status
+    assert_equal 303, request(path, user:@admin, form:restricted).status
+    assert_equal 403, request('/metrics', bearer:@password).status
+    assert_equal 200, request('/monitoring/live', user:@admin).status
+    ['invalid=1', "#{empty}&metrics_allow_ids[]=99999", "#{empty}&metrics_allow_ids[]=#{names['id']}", 'metrics_allow_ids=0'].each do |bad|
+      assert_equal 422, request(path, user:@admin, form:bad).status
+      assert_equal [other['id']], Store.settings['metrics_allow_ids']
+    end
+    assert_equal 303, request(path, user:@admin, form:both).status
+    assert_equal 403, request('/metrics').status
+    assert_equal 200, request('/metrics', bearer:@password).status
+    Access.stub(:metrics_ranges, ->(*) { flunk 'Repeated scrapes must reuse the compiled ranges' }) do
+      assert_equal :allow, Access.check(nil,'2001:db8::3',scope:'admin',metrics:true)
+      assert_equal :deny, Access.check(nil,'2001:db8::6',scope:'admin',metrics:true)
+    end
+    assert_raises(ArgumentError, Sequel::DatabaseError) { Management.delete('lists', local['id'], @admin) }
+    assert_raises(ArgumentError, Sequel::DatabaseError) { Management.save('lists', local.merge('type'=>'dns','entries'=>['example.org']), @admin) }
+    Store.save('settings', Store.settings.merge('global_ids'=>[local['id']]))
+    assert_equal 403, request('/metrics', bearer:@password).status
+    Store.save('settings', Store.settings.merge('global_ids'=>[]))
+    Store.save('lists', local.merge('enabled'=>false))
+    assert_equal 403, request('/metrics', bearer:@password).status
+    Store.save('lists', local.merge('entries'=>[]))
+    assert_equal 403, request('/metrics', bearer:@password).status
+    Store.save('lists', local)
+    assert_equal 200, request('/metrics', bearer:@password).status
+    Store.setup(@tmp)
+    assert_equal [other['id'], local['id']], Store.settings['metrics_allow_ids']
+    assert_equal 200, request('/metrics', bearer:@password).status
+    Store.delete('lists', other['id'])
+    assert_equal 403, request('/metrics', bearer:@password).status
+    assert_equal 303, request(path, user:@admin, form:empty).status
+    assert_equal 200, request('/metrics', bearer:@password).status
+    assert_equal 403, request('/metrics').status
+  end
+
   def test_global_network_block_precedes_scrape_and_dashboard_access
     File.write(@path,@password)
     list = Store.save('lists', 'type'=>'ip', 'name'=>'Blocked', 'entries'=>['192.0.2.1'])

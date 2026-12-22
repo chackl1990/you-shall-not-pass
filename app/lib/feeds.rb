@@ -18,6 +18,7 @@ require 'zlib'
 module Feeds
   extend self
   MAX = 8 * 1024 * 1024
+  COUNTRY_URL = 'https://download.db-ip.com/free/dbip-country-lite-{YYYY-MM}.mmdb.gz'
   CF = %w[https://www.cloudflare.com/ips-v4 https://www.cloudflare.com/ips-v6].freeze
   PRIVATE = %w[
     0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12
@@ -154,9 +155,9 @@ module Feeds
     true
   end
 
-  def failed(key, error)
+  def failed(key, error, retry_in: 60)
     # Never include URIs with secrets, credentials or response bodies in status.
-    fields = { status: "Failed (#{error.class})", refresh_at: Time.now.to_i + 60 }
+    fields = { status: "Failed (#{error.class})", refresh_at: Time.now.to_i + retry_in }
     Store.db[:access_sources].insert_conflict(target: :key, update: fields).insert(fields.merge(key: key))
     false
   end
@@ -238,8 +239,21 @@ module Feeds
     reader&.close
   end
 
-  def refresh_geoip(url)
-    bytes = download(url, limit: 64 * 1024 * 1024)
+  def country_url(template, now = Time.now.utc)
+    template.gsub('{YYYY-MM}', now.strftime('%Y-%m'))
+  end
+
+  def suggested_country_url(settings)
+    current = settings['geoip_url'].to_s
+    return current unless current.empty?
+    return '' if settings['geoip_disabled'] || File.exist?(mmdb)
+    COUNTRY_URL
+  end
+
+  def refresh_geoip(template)
+    now = Time.now.utc
+    monthly = template.include?('{YYYY-MM}')
+    bytes = download(country_url(template, now), limit: 64 * 1024 * 1024)
     Tempfile.create('geoip', Store.data) do |file|
       file.binmode
       file.write(bytes)
@@ -250,11 +264,22 @@ module Feeds
       ensure
         reader.close
       end
-      File.rename(file.path, mmdb)
+      Store.db.transaction(mode: :immediate) do
+        next false unless Store.settings['geoip_url'] == template
+        File.rename(file.path, mmdb)
+        ttl = 86_400
+        if monthly
+          following = Time.utc(now.year, now.month, 1) + 32 * 86_400
+          ttl = [Time.utc(following.year, following.month, 1).to_i - Time.now.to_i, 60].max
+        end
+        update('geoip', [], ttl)
+        source('geoip').update(version: 'db-ip') if template.start_with?('https://download.db-ip.com/')
+        true
+      end
     end
-    update('geoip', [], 86_400)
   rescue StandardError => e
-    failed('geoip', e)
+    failed('geoip', e, retry_in: monthly ? 21_600 : 3600) if Store.settings['geoip_url'] == template
+    false
   end
 
   def due?(key)

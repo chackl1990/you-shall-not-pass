@@ -33,6 +33,21 @@
           <p class="mb-2"><strong>Metrics endpoint</strong> · <a class="text-break" data-metrics-url="<%= scrape_port %>" rel="noreferrer">http://SERVER:<%= scrape_port %>/metrics</a></p>
           <p class="text-warning-emphasis">HTTP sends metrics and the bearer key in clear text. Restrict this port to the monitoring system on a trusted network.</p>
         <% end %>
+        <form method="post" action="/monitoring/allow" id="metrics-allow-form" class="rule-allow border-bottom pb-3 mb-3">
+          <%= csrf_field %>
+          <label class="form-label" for="metrics-allow"><%= rule_caption('allow', ' lists') %> · Metrics source IP</label>
+          <input type="hidden" name="metrics_allow_ids[]" value="">
+          <select class="form-select" id="metrics-allow" name="metrics_allow_ids[]" multiple size="4" aria-label="Metrics IP allow lists">
+            <% @metrics_lists.each do |list| %>
+              <option value="<%= h list['id'] %>" <%= 'selected' if @metrics_allow_ids.include?(list['id']) %>><%= h list['name'] %><%= ' (disabled)' if list['enabled'] == false %></option>
+            <% end %>
+          </select>
+          <div class="form-hint">Only static IP, network and range lists are shown. Leave all unchecked to allow any source IP. Otherwise the IP seen by NGINX must match at least one enabled list. Global blocks and the API key setting still apply.</div>
+          <div class="d-flex align-items-center gap-2 flex-wrap mt-2">
+            <a href="/lists" class="small">Manage IP, network and range lists</a>
+            <button type="submit" class="btn btn-primary btn-sm ms-auto">Save IP access</button>
+          </div>
+        </form>
         <% if @external_token %>
           <p class="mb-0">A mounted secret controls access. Use its value as the bearer token in Prometheus. A missing or invalid file blocks scraping.</p>
         <% else %>

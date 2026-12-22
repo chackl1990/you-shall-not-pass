@@ -34,27 +34,59 @@
 })();
 
 (() => {
-  const report = document.getElementById('traffic-report')
-  if (!report) return
-  const days = document.querySelector('[data-axis]')?.dataset.unit === '7'
-  const axisFormat = new Intl.DateTimeFormat(undefined, days
-    ? { day: 'numeric', month: 'short', timeZone: 'UTC' }
-    : { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
-  const detailFormat = new Intl.DateTimeFormat(undefined, days
-    ? { dateStyle: 'medium', timeZone: 'UTC' }
-    : { dateStyle: 'medium', timeStyle: 'short' })
-  document.querySelectorAll('[data-axis]').forEach(label => {
-    label.textContent = axisFormat.format(Number(label.dataset.axis) * 1000)
-  })
-  document.querySelectorAll('[data-traffic]').forEach(bar => {
-    const at = detailFormat.format(Number(bar.dataset.traffic) * 1000)
-    const description = at + (days ? ' UTC' : '') + ' · ' + bar.dataset.report
-    bar.setAttribute('aria-label', description)
-    bar.title = description
-    const show = () => { report.textContent = description }
-    bar.addEventListener('mouseenter', show)
-    bar.addEventListener('focus', show)
-    bar.addEventListener('click', show)
+  const card = document.getElementById('http-history')
+  if (!card) return
+  function formatHistory() {
+    const report = document.getElementById('traffic-report')
+    if (!report) return
+    const days = card.querySelector('[data-axis]')?.dataset.unit === '7'
+    const axisFormat = new Intl.DateTimeFormat(undefined, days
+      ? { day: 'numeric', month: 'short', timeZone: 'UTC' }
+      : { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+    const detailFormat = new Intl.DateTimeFormat(undefined, days
+      ? { dateStyle: 'medium', timeZone: 'UTC' }
+      : { dateStyle: 'medium', timeStyle: 'short' })
+    card.querySelectorAll('[data-axis]').forEach(label => {
+      label.textContent = axisFormat.format(Number(label.dataset.axis) * 1000)
+    })
+    card.querySelectorAll('[data-traffic]').forEach(bar => {
+      const at = detailFormat.format(Number(bar.dataset.traffic) * 1000)
+      const description = at + (days ? ' UTC' : '') + ' · ' + bar.dataset.report
+      bar.setAttribute('aria-label', description)
+      bar.title = description
+      const show = () => { report.textContent = description }
+      bar.addEventListener('mouseenter', show)
+      bar.addEventListener('focus', show)
+      bar.addEventListener('click', show)
+    })
+  }
+  formatHistory()
+  let pending
+  card.addEventListener('click', async event => {
+    const link = event.target.closest('a[data-period]')
+    if (!link || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+    event.preventDefault()
+    pending?.abort()
+    const controller = pending = new AbortController()
+    card.setAttribute('aria-busy', 'true')
+    try {
+      const result = await fetch('/monitoring/history' + link.search, {
+        signal: controller.signal, redirect: 'error', cache: 'no-store'
+      })
+      if (!result.ok) throw new Error()
+      const html = await result.text()
+      if (controller.signal.aborted || !card.isConnected) return
+      const top = window.scrollY
+      card.innerHTML = html
+      formatHistory()
+      history.replaceState(history.state, '', link.href)
+      card.querySelector('[aria-current]')?.focus({preventScroll:true})
+      window.scrollTo({top, behavior:'instant'})
+    } catch {
+      if (!controller.signal.aborted && card.isConnected) location.assign(link.href)
+    } finally {
+      if (pending === controller) card.removeAttribute('aria-busy')
+    }
   })
 })();
 

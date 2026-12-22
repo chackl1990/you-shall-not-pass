@@ -15,9 +15,7 @@ Older snapshots can contain individual access events and peer IP addresses.
 
 ## Management console
 
-An administrator can open **Operations → Backups** and choose **Create
-snapshot** while the service is running. This writes a private directory
-under `/data/backups`. The console can verify checksums or delete a named
+An administrator can open **Operations → Backups** and choose **Create backup** while the service is running. Manual backups, scheduled backups and safety copies made before a restore are individual ZIP files in `/data/backups` (mode 0600). Existing backup directories remain usable. Use the complete filename including `.zip` to restore directly. Keep each archive intact. The manifest records empty directories and supported legacy certificate links. ZIP compression provides no encryption. Allow space for temporary uncompressed files during creation, verification and restore. The ZIP format supports up to 16 GiB of file contents and a 16 MiB manifest. The console can verify checksums or delete a named
 snapshot. Keys, file contents and downloads are never served through this
 page. Keep separate encrypted backups outside the data volume. A local
 snapshot cannot recover a lost volume.
@@ -38,14 +36,14 @@ changes. It holds a write reservation while capturing local files and
 coordinates with the certificate worker. Reading the proxy configuration
 remains possible, but writes may wait. It then copies SQLite pages through
 the database backup API, removes temporary authentication state in the
-copy, verifies integrity and publishes the completed directory by rename.
+copy, verifies integrity and publishes the completed ZIP file by rename.
 The snapshots do not contain snapshots of earlier snapshots. Avoid external
 changes to provider files or keys during capture.
 
 ### Restore in the management console
 
 1. Keep host access available and take an independent encrypted backup. Check that the selected snapshot came from a trusted source. Prepare the management address, administrator credentials and second factor that worked on that date. Check free space for both a staged copy and a new safety snapshot.
-2. Open **Operations → Backups**, choose **Restore** on the exact row and review the timestamp and snapshot directory. Confirm the warning and enter the current signed-in administrator’s password. The secure form sends the password and snapshot identifier together. Only administrators in the supervised container can start a restore. Finish pending updates and certificate work first.
+2. Open **Operations → Backups**, choose **Restore** on the exact row and review the timestamp and backup name. Confirm the warning and enter the current signed-in administrator’s password. The secure form sends the password and snapshot identifier together. Only administrators in the supervised container can start a restore. Finish pending updates and certificate work first.
 3. Choose **Restore and restart Docker**. Stop making changes. The service verifies checksums, checks the database, master key and administrator availability and saves a manual safety snapshot. It then exits. The Compose restart policy starts the container again. If automatic restarts are disabled, start the container from the Docker host.
 4. Sign in again with credentials from the selected snapshot. Check **Logs → Changes** for the result and safety snapshot name. Verify policies, certificates, management hostname, DNS providers, backup schedule and application access. Reissue API tokens as required.
 
@@ -55,13 +53,13 @@ Restoring replaces the database, master key, certificates, local providers and c
 
 ### Recover from a console snapshot offline
 
-Use the identifier shown under **Snapshot directory**. With the default bind mount, a new project name still points to the same directory. Stop the service and keep the original directory intact. The example assumes a separate, empty destination next to the original. Replace SNAPSHOT_DIRECTORY before running the restore.
+Use the identifier shown under **Backup file or directory**. With the default bind mount, a new project name still points to the same directory. Stop the service and keep the original directory intact. The example assumes a separate, empty destination next to the original. Replace BACKUP_NAME before running the restore.
 
 ```sh
 docker compose stop gate
 sudo install -d -m 0700 -o 0 -g 0 ./data-recovered
 docker compose run --rm --no-deps -v "$PWD/data:/previous:ro" -v "$PWD/data-recovered:/data" gate \
-  bundle exec ruby bin/backup restore /previous/backups/SNAPSHOT_DIRECTORY
+  bundle exec ruby bin/backup restore /previous/backups/BACKUP_NAME
 ```
 
 After successful verification, change the Compose mount to `./data-recovered:/data`, review the providers and access policy and start the service with `docker compose up -d`.
@@ -77,14 +75,14 @@ refuses to proceed while it is running. Use a private, trusted filesystem on
 which only the operator can alter the snapshot or data.
 
 Run in the project directory with the local image already built. Choose a
-fresh directory name for each snapshot. On standard Linux Docker the image
+fresh filename ending in `.zip` for each backup. A destination without this suffix uses the legacy directory format. On standard Linux Docker the image
 runs as UID and GID 0. Adjust host ownership if using user namespaces.
 
 ```sh
 sudo install -d -m 0700 -o 0 -g 0 "$PWD/backups"
 docker compose stop gate
 docker compose run --rm --no-deps -v "$PWD/backups:/backups" gate \
-  bundle exec ruby bin/backup create /backups/before-change
+  bundle exec ruby bin/backup create /backups/before-change.zip
 docker compose start gate
 ```
 
@@ -105,7 +103,7 @@ docker compose stop gate
 sudo install -d -m 0700 -o 0 -g 0 ./data-recovered
 docker compose run --rm --no-deps -v "$PWD/data-recovered:/data" \
   -v "$PWD/backups:/backups:ro" gate \
-  bundle exec ruby bin/backup restore /backups/before-change
+  bundle exec ruby bin/backup restore /backups/before-change.zip
 ```
 
 After successful verification, update the Compose mount to `./data-recovered:/data` and start the service. When migrating from a named volume, an empty `./data` can instead be used for both the restore and deployment. Check HTTPS, sign in again and verify access policies, stream port mappings and certificates before switching production traffic. To roll back, stop the recovered service before restoring the original mount.

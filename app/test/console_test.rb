@@ -76,7 +76,7 @@ class ConsoleTest < GateTest
     response = request('GET','/backups',token:token)
     assert_equal 200, response.status
     assert_includes response.body, 'Backup storage unavailable'
-    refute_includes response.body, 'Create snapshot'
+    refute_includes response.body, 'Create backup'
   ensure
     ENV['NPM_DIR'] = original
   end

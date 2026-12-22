@@ -96,8 +96,8 @@
   .monitor-context time{padding-left:.35rem}
   .monitor-overview{gap:.65rem}
 }
-.monitor-resources{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.65rem 1.4rem;padding:.85rem var(--space);border-top:1px solid var(--tblr-border-color);font-size:.8rem}
-.monitor-resources>div{display:flex;align-items:center;justify-content:space-between;gap:.45rem;flex-wrap:wrap}
+.monitor-resources{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.65rem 1.4rem;padding:0 var(--space) .8rem;font-size:.8rem}
+.monitor-resources h4{display:flex;align-items:center;justify-content:space-between;gap:.45rem;flex-wrap:wrap}
 .monitor-resources span{color:var(--quiet);font-variant-numeric:tabular-nums}
 @container(max-width:720px){.monitor-resources{grid-template-columns:1fr}}
 
@@ -108,8 +108,8 @@
 .resource-series {min-width:0}
 .resource-series h4 {font-size:.84rem;margin:0}
 .resource-chart {color:var(--signal);font-variant-numeric:tabular-nums;margin:.38rem 0 0}
-.resource-chart[data-kind=memory] {color:#3565b1}
-[data-bs-theme="dark"] .resource-chart[data-kind=memory] {color:#8fbbff}
+.resource-chart:is([data-kind=memory],[data-kind=downstream]) {color:#3565b1}
+[data-bs-theme="dark"] .resource-chart:is([data-kind=memory],[data-kind=downstream]) {color:#8fbbff}
 .resource-chart strong {font-weight:600;font-size:.81rem}
 .resource-chart svg {display:block;width:100%;height:2.25rem;margin-top:.12rem}
 .resource-history:has([data-relay]:not([hidden])) {grid-template-columns:repeat(5,minmax(0,1fr))}

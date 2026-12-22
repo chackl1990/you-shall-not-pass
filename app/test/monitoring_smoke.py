@@ -235,6 +235,7 @@ def smoke(token):
         page.get_by_role("tab", name="Nginx").click()
         monitoring = page.locator("#monitoring-enabled")
         assert not page.locator("input[name=monitoring_enabled]").count() and not switch.count()
+        page.locator("#f-geoip_url").evaluate("el => el.value = ''")
         page.fill("#f-log_interval", "1")
         page.get_by_role("button", name="Save changes").click()
         page.wait_for_url(BASE + "/settings?saved=1")

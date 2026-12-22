@@ -33,7 +33,7 @@ def sign_in(page):
 
 
 def request_restore(page, service):
-    page.get_by_role('button', name='Create snapshot').click()
+    page.get_by_role('button', name='Create backup').click()
     page.locator('tbody a[href^="/backups?restore="]').wait_for()
     page.select_option('select[name=interval]', 'hourly')
     with page.expect_navigation():
@@ -151,6 +151,7 @@ def exercise(folder):
                         # The original snapshot and the automatic safety copy both survive.
                         rows = page.locator('tbody tr')
                         assert rows.count() == 2 and rows.filter(has_text='Manual').count() == 2
+                        assert rows.filter(has_text='.zip').count() == 2
                     browser.close()
                     continue
                 token = re.search(r'One-time setup token: (\S+)', path.read_text())[1]

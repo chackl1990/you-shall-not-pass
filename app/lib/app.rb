@@ -64,7 +64,7 @@ class App
     if @scope == 'metrics'
       return [404, HEADERS.dup, []] unless @path == '/metrics' && Store.monitoring?
       return denied unless @req.scheme == 'http' && @req.get? && @req.query_string.empty?
-      return denied if Access.check(nil, env.fetch('HTTP_X_GATE_IP'), scope: 'admin') == :deny
+      return denied if Access.check(nil, env.fetch('HTTP_X_GATE_IP'), scope: 'admin', metrics: true) == :deny
       return denied unless Monitoring.authorized?(env['HTTP_AUTHORIZATION'])
       monitor = Monitoring.current
       return [503, HEADERS.dup, []] unless monitor

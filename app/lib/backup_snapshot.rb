@@ -2,6 +2,7 @@
 
 require 'digest'
 require 'tmpdir'
+require 'zip'
 require_relative 'store'
 
 # Shared snapshot format for stopped installations and the live worker.
@@ -154,6 +155,94 @@ module BackupSnapshot
     end
   end
 
+  # Only regular files are ZIP entries. Directories and approved certificate
+  # links come from the manifest, with links created last, never traversed.
+  MAX_MANIFEST = 16 * 1024 * 1024
+  MAX_BYTES = 16 * 1024 * 1024 * 1024
+
+  def pack(staging, archive, index)
+    raise Invalid if File.size(File.join(staging, 'manifest.json')) > MAX_MANIFEST
+    remaining = MAX_BYTES
+    Zip::OutputStream.open(archive) do |zip|
+      zip.put_next_entry('manifest.json')
+      zip.write(File.binread(File.join(staging, 'manifest.json')))
+      index.fetch('entries').each do |path, (type, _)|
+        validate_path(path)
+        next unless type == 'file'
+        name = "files/#{path}"
+        File.open(File.join(staging, name), 'rb') do |src|
+          remaining -= src.size
+          raise Invalid if remaining.negative?
+          zip.put_next_entry(Zip::Entry.new('', name, compression_level: Zlib::BEST_SPEED))
+          IO.copy_stream(src, zip)
+        end
+      end
+    end
+    File.chmod(0o600, archive)
+  rescue Zip::Error, Zlib::Error
+    raise Invalid, 'Could not create ZIP backup'
+  end
+
+  def validate_path(path)
+    raise Invalid if path.empty? || path.include?("\\") || path.include?("\0") ||
+                     path.split('/', -1).any? { |part| ['', '.', '..'].include?(part) }
+  end
+
+  def unpack(location, dest)
+    stat = File.lstat(location)
+    raise Invalid unless stat.file? && stat.nlink == 1
+    Zip::File.open(location) do |zip|
+      meta = zip.find_entry('manifest.json')
+      raise Invalid unless meta&.file? && meta.size <= MAX_MANIFEST
+      raw = meta.get_input_stream { |stream| stream.read(MAX_MANIFEST + 1) }
+      raise Invalid unless raw && raw.bytesize == meta.size
+      index = JSON.parse(raw)
+      raise Invalid unless index.is_a?(Hash) && index['version'] == 1 && index['entries'].is_a?(Hash)
+      entries = index['entries']
+      remaining = MAX_BYTES
+      count = 1
+      links = {}
+      entries.keys.sort.each do |path|
+        validate_path(path)
+        target = File.join(dest, path)
+        case entries[path]
+        in ['dir', nil] then Dir.mkdir(target, 0o700)
+        in ['link', String => link]
+          label = path[%r{\Acertificates/(management|[0-9]+)\z}, 1]
+          raise Invalid unless label && link.match?(%r{\A\.versions/#{label}/[0-9a-f]{32}\z})
+          links[target] = link
+        in ['file', String]
+          entry = zip.find_entry("files/#{path}")
+          raise Invalid unless entry&.file? && entry.size <= remaining
+          remaining -= entry.size
+          count += 1
+          entry.get_input_stream do |input|
+            File.open(target, 'wx', 0o600) do |out|
+              raise Invalid unless IO.copy_stream(input, out, entry.size + 1) == entry.size
+            end
+          end
+        else raise Invalid
+        end
+      end
+      raise Invalid unless zip.size == count
+      links.each { |target, link| File.symlink(link, target) }
+      raise Invalid, 'Backup checksum mismatch' unless index == manifest(dest)
+    end
+  rescue Zip::Error, Zlib::Error, JSON::ParserError, EOFError, ArgumentError
+    raise Invalid, 'Invalid ZIP backup'
+  end
+
+  def materialize(location, dest)
+    return unpack(location, dest) if location.end_with?('.zip')
+    copy(verify(location), dest)
+    verify_copy(location, dest)
+  end
+
+  def check(location)
+    return verify(location) unless location.end_with?('.zip')
+    Dir.mktmpdir('.verify-', File.dirname(location)) { |tmp| unpack(location, tmp) }
+  end
+
   def create(data, location, online: false)
     raise Invalid, 'Snapshot directory already exists' if File.exist?(location) || File.symlink?(location)
     Dir.mktmpdir('.snapshot-', File.dirname(location)) do |tmp|
@@ -162,17 +251,22 @@ module BackupSnapshot
       FileUtils.mkdir_p(files, mode: 0o700)
       online ? copy_live(data, files) : copy(data, files, skip: SKIP)
       prepare(files)
-      File.write(File.join(staging, 'manifest.json'), JSON.generate(manifest(files)), perm: 0o600)
-      File.rename(staging, location)
+      index = manifest(files)
+      File.write(File.join(staging, 'manifest.json'), JSON.generate(index), perm: 0o600)
+      if location.end_with?('.zip')
+        archive = File.join(tmp, 'backup.zip')
+        pack(staging, archive, index)
+        File.rename(archive, location)
+      else
+        File.rename(staging, location)
+      end
     end
   end
 
   def restore(data, location)
     raise Invalid, 'Restore into an empty data volume only' unless Dir.children(data) == ['.offline.lock']
-    files = verify(location)
     Dir.mktmpdir('.restore-', data) do |tmp|
-      copy(files, tmp)
-      verify_copy(location, tmp)
+      materialize(location, tmp)
       prepare(tmp)
       # Publish the database last. Never overwrite an existing installation.
       Dir.children(tmp).sort_by { |name| name == 'gate.sqlite' ? 1 : 0 }.each do |name|

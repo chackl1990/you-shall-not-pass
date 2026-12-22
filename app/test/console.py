@@ -62,6 +62,11 @@ def smoke(token):
             page.wait_for_url(BASE + "/" + path)
         check("/updates")
         assert page.locator("#update-source option").count() == 4
+        assert page.locator("main h2.card-title").all_inner_texts() == [
+            "Update Ruby Apps and Scripts", "Update Ruby Gems / Dependencies", "Emergency Patch"]
+        buttons = page.locator('main button[value^="restart"]')
+        assert buttons.count() == 3
+        assert len({buttons.nth(i).bounding_box()["y"] for i in range(3)}) == 1
         assert page.locator("#restart-dot").is_hidden()
         assert page.locator('button[value="check_gems"]').inner_text() == "Check gems"
         for action, label in [("restart_ruby", "Restart Ruby"), ("restart_nginx", "Restart NGINX"),
@@ -141,15 +146,22 @@ def smoke(token):
         assert page.input_value("#f-log_interval") == "15"
         page.get_by_role("tab", name="Nginx").click()
         assert page.input_value("#f-stream_check_interval") == "3"
+        assert page.input_value("#f-geoip_url") == "https://download.db-ip.com/free/dbip-country-lite-{YYYY-MM}.mmdb.gz"
+        page.get_by_role("tab", name="Network").click()
+        page.fill("#f-geoip_url", "")
+        page.get_by_role("tab", name="Nginx").click()
         page.fill("#f-stream_check_interval", "0,75")
         page.fill("#f-log_interval", "2")
         save("/settings")
         assert page.input_value("#f-log_interval") == "2"
+        assert page.input_value("#f-geoip_url") == ""
         assert page.input_value("#f-stream_check_interval") == "0.75"
         assert context.request.get("http://127.0.0.1:18092/metrics").status == 403
         page.select_option("#f-timezone", "Europe/Berlin")
         save("/settings")
         assert page.input_value("#f-timezone") == "Europe/Berlin"
+        assert page.locator("footer #timezone").inner_text() == "Europe/Berlin"
+        assert "Private preview" not in page.locator("footer").inner_text()
         assert page.locator("#navigation a[href='/monitoring']").inner_text().strip() == "Monitoring"
         assert not page.locator("a[href='/migration']").count()
         page.locator("button.nav-link").filter(has_text="Network").click()
@@ -189,6 +201,31 @@ def smoke(token):
         page.wait_for_url(BASE + "/monitoring?saved=1")
         assert context.request.get("http://127.0.0.1:18092/metrics").status == 200
         assert key not in page.content()
+        check("/lists/new")
+        page.fill("#list-editor [name=name]", "Monitoring clients")
+        page.fill("#entries", "192.0.2.0/24")
+        page.locator("#list-editor button[type=submit]").click()
+        page.wait_for_url(BASE + "/lists?saved=1")
+        check("/monitoring")
+        allow = page.locator("#metrics-allow-form")
+        allow.locator("input[type=search]").fill("Monitoring")
+        box = allow.get_by_role("checkbox", name="Monitoring clients")
+        box.check()
+        allow.get_by_role("button").click()
+        page.wait_for_url(BASE + "/monitoring?saved=1")
+        assert box.is_checked()
+        spoof = {"X-Forwarded-For": "192.0.2.1", "X-Real-IP": "192.0.2.1", "X-Gate-IP": "192.0.2.1"}
+        assert context.request.get("http://127.0.0.1:18092/metrics", headers=spoof).status == 403
+        box.uncheck()
+        with page.expect_navigation():
+            allow.get_by_role("button").click()
+        assert not box.is_checked()
+        assert context.request.get("http://127.0.0.1:18092/metrics").status == 200
+        check("/lists")
+        page.locator("tr[data-row] [data-confirm]").click()
+        page.locator("#action-dialog [value=accept]").click()
+        page.get_by_text("No records yet").wait_for()
+        check("/monitoring")
         page.check("#metrics-key-required")
         page.click("#metrics-key-form button")
         page.locator("#metrics-key").wait_for()

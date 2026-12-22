@@ -231,8 +231,6 @@ function askAction(message, action = 'Continue', danger = false) {
     localStorage.setItem('nrg-mode', root.dataset.bsTheme);
   });
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const display = document.querySelector('#timezone');
-  if (display && display.tagName !== 'INPUT') display.textContent = zone;
   for (const elem of document.querySelectorAll('time[data-time]')) {
     const date = new Date(Number(elem.dataset.time)*1000);
     if (!isNaN(date)) {

@@ -8,7 +8,7 @@ module Backups
   extend self
   class WrongPassword < StandardError; end
   INTERVALS = { 'off' => 0, 'hourly' => 3600, 'daily' => 86_400, 'weekly' => 604_800 }.freeze
-  NAME = /\A(\d{8}T\d{6}Z)-(manual|scheduled)-[0-9a-f]{12}\z/
+  NAME = /\A(\d{8}T\d{6}Z)-(manual|scheduled)-[0-9a-f]{12}(?:\.zip)?\z/
 
   def policy
     Store.all('backup_policy').first || { 'interval' => 'off', 'keep' => 7 }
@@ -37,7 +37,9 @@ module Backups
     dir = root
     Dir.children(dir).sort.reverse.filter_map do |name|
       match = NAME.match(name)
-      next unless match && File.lstat(File.join(dir, name)).directory?
+      next unless match
+      stat = File.lstat(File.join(dir, name))
+      next unless name.end_with?('.zip') ? stat.file? && stat.nlink == 1 : stat.directory?
       { name: name, created: Time.strptime(match[1], '%Y%m%dT%H%M%S%Z').to_i, type: match[2] }
     rescue Errno::ENOENT, ArgumentError
       nil
@@ -81,7 +83,7 @@ module Backups
             end
           end
         elsif params['action'] == 'verify'
-          BackupSnapshot.verify(File.join(root, name))
+          BackupSnapshot.check(File.join(root, name))
           Store.save('backup_policy', policy.merge('verified' => name, 'verified_at' => Time.now.to_i))
           audit(actor, "Verified backup #{name}")
         else
@@ -142,7 +144,7 @@ module Backups
   end
 
   def create(type, at)
-    name = "#{Time.at(at).utc.strftime('%Y%m%dT%H%M%SZ')}-#{type}-#{SecureRandom.hex(6)}"
+    name = "#{Time.at(at).utc.strftime('%Y%m%dT%H%M%SZ')}-#{type}-#{SecureRandom.hex(6)}.zip"
     BackupSnapshot.create(Store.data, File.join(root, name), online: true)
     name
   end
@@ -150,6 +152,10 @@ module Backups
   def remove(name)
     raise BackupSnapshot::Invalid unless NAME.match?(name)
     dir = File.join(root, name)
+    if name.end_with?('.zip')
+      raise BackupSnapshot::Invalid unless File.lstat(dir).file?
+      return File.unlink(dir)
+    end
     raise BackupSnapshot::Invalid unless File.lstat(dir).directory? &&
       File.lstat(File.join(dir, 'manifest.json')).file? && File.lstat(File.join(dir, 'files')).directory?
     FileUtils.remove_entry_secure(dir)

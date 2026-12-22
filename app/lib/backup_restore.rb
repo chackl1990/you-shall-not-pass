@@ -14,13 +14,11 @@ module BackupRestore
 
   def stage(data, snapshot, actor)
     raise BackupSnapshot::Busy if pending?(data)
-    source = BackupSnapshot.verify(snapshot)
     Dir.mktmpdir('.prepare-', File.dirname(snapshot)) do |work|
       staging = File.join(work, 'restore')
       files = File.join(staging, 'files')
       FileUtils.mkdir_p(files, mode: 0o700)
-      BackupSnapshot.copy(source, files)
-      BackupSnapshot.verify_copy(snapshot, files)
+      BackupSnapshot.materialize(snapshot, files)
       BackupSnapshot.prepare(files)
       SQLite3::Database.open(File.join(files, 'gate.sqlite'), readonly: true) do |db|
         admin = db.execute("SELECT payload FROM records WHERE kind='users'").any? do |row|

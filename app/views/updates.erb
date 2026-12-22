@@ -6,7 +6,7 @@
    restarting = Maintenance.restart_target
    services = {
      'ruby' => ['Ruby', 'restart_ruby', pending ? 'Activate the prepared application update and any staged gems.' : (RuntimePatch.prepared?('ruby') ? 'Activate the prepared Ruby interpreter.' : 'Activate prepared gems.'),
-                'Both Ruby processes restart. Sessions end, streams disconnect and new HTTP authorizations pause briefly. NGINX keeps running.'],
+                'Management, public sign-in and any active relay restart. Sessions end, streams disconnect and new HTTP authorizations pause briefly. NGINX keeps running.'],
      'nginx' => ['NGINX', 'restart_nginx', 'Activate the prepared NGINX patch.',
                  'Active HTTP and HTTPS connections close. Ruby keeps running and signed-in sessions remain valid.'],
      'docker' => ['Docker', 'restart', 'Restart all services.',
@@ -18,21 +18,31 @@
     <strong>Restarting <%= services.fetch(restarting).first %>…</strong>
     <div>The console will reconnect automatically. You may need to sign in again.</div>
   </div>
-<% elsif required.any? %>
-  <section class="alert alert-danger d-block mb-3" data-restart-required aria-label="Restart required">
-    <h2 class="h3 mb-2">Restart required</h2>
-    <% required.each do |target|
-         name, action, reason, warning = services.fetch(target) %>
-      <form method="post" action="/updates" class="d-flex align-items-center flex-wrap gap-2 mt-2">
+<% end %>
+<section class="mb-3" aria-label="Service controls">
+  <% if required.any? && !restarting %>
+    <div class="alert alert-danger d-block mb-2">
+      <h2 class="h3 mb-1">Restart required</h2>
+      <% required.each do |target| %>
+        <div><strong><%= services.fetch(target).first %></strong> · <%= services.fetch(target)[2] %></div>
+      <% end %>
+    </div>
+  <% end %>
+  <div class="row row-cols-3 g-2">
+    <% services.each do |target, (name, action, _, warning)|
+         needed = required.include?(target) && !restarting %>
+      <form class="col" method="post" action="/updates" <%= 'data-restart-required' if needed %>>
         <%= csrf_field %>
-        <div class="flex-fill"><strong><%= name %></strong> · <%= reason %></div>
-        <button class="btn btn-danger btn-sm" type="submit" name="action" value="<%= action %>"
-          <%= 'disabled' if locked %> data-confirm="<%= h warning %>">Restart <%= name %></button>
+        <button class="btn btn-sm w-100 h-100 text-wrap <%= needed ? 'btn-danger' : 'btn-outline-secondary' %>" type="submit" name="action" value="<%= action %>"
+          <%= 'disabled' if locked || restarting %> data-confirm="<%= h warning %>">Restart <%= name %></button>
       </form>
     <% end %>
-    <% if !Maintenance.enabled? %><div class="mt-2">Service controls require the managed Docker container.</div><% end %>
-  </section>
-<% end %>
+  </div>
+  <% unless Maintenance.enabled? %><div class="mt-2">Service controls require the managed Docker container.</div><% end %>
+  <details class="mt-2"><summary>Restart from Docker host</summary>
+    <pre class="mt-2"><code>docker compose restart gate</code></pre>
+  </details>
+</section>
 <% if busy && !restarting %>
   <div class="alert alert-info d-flex align-items-center gap-2" data-update-busy role="status">
     <span class="spinner-border spinner-border-sm"></span><%= h(Maintenance.building? ? Maintenance.progress : 'Checking updates…') %>
@@ -40,99 +50,83 @@
 <% elsif Maintenance.progress && !restarting %>
   <p role="status"><%= h Maintenance.progress %></p>
 <% end %>
-<div class="row g-3">
-  <div class="col-lg-7">
-    <section class="card">
-      <div class="card-header">
-        <h2 class="card-title">Update check</h2>
-        <% status, tone = if pending then ['Restart required','orange']
-                          elsif busy then ['Working…','blue']
-                          elsif state['error'] then ['Check failed','red']
-                          elsif state['available'] then ['Changes available','blue']
-                          elsif state['sha'] then ['Up to date','green']
-                          else ['Not checked yet','secondary'] end %>
-        <span class="ms-auto badge bg-<%= tone %>-lt"><%= status %></span>
-      </div>
-      <div class="card-body">
-        <p>Checks GitHub, Ruby on Docker Hub and NGINX via APT at startup and every 24 hours. Ruby and NGINX installation is always manual. Every source requires a successful rubytest run on main for the exact commit. An administrator confirms the download.</p>
-        <dl class="row mb-2">
-          <dt class="col-4">Installed</dt><dd class="col-8 text-break"><code><%= h Updates.running %></code></dd>
-          <dt class="col-4">Last check</dt><dd class="col-8"><% if state['checked'] %><time data-time="<%= state['checked'] %>"><%= Time.at(state['checked']).utc %></time><% else %>—<% end %></dd>
-          <% if state['sha'] %>
-            <dt class="col-4">Target</dt><dd class="col-8 text-break"><%= h state['label'] %> · <code><%= h state['sha'][0,12] %></code></dd>
-          <% end %>
-        </dl>
-        <% if pending %>
-          <div>Ready to install with Restart Ruby · <code><%= h pending['sha'][0,12] %></code></div>
-        <% elsif !busy %>
-          <% if state['error'] %><div class="alert alert-warning" role="alert"><%= h state['error'] %></div><% end %>
-          <form method="post" action="/updates">
-            <%= csrf_field %>
-            <label for="update-source" class="form-label">Update source</label>
-            <select class="form-select" name="source" id="update-source">
-              <% Updates::SOURCES.each do |key, label| %>
-                <option value="<%= key %>" <%= 'selected' if source == key %>><%= label %></option>
-              <% end %>
-            </select>
-            <div class="mt-2" id="release-tag" <%= 'hidden' unless source == 'custom' %>>
-              <label for="update-tag" class="form-label">Published release tag</label>
-              <input name="tag" id="update-tag" value="<%= h state['tag'] %>" placeholder="v1.2.3" class="form-control" maxlength="128">
-            </div>
-            <button type="submit" class="btn btn-primary mt-3" name="action" value="check">Save and check now</button>
-          </form>
-          <% if state['available'] && !RuntimePatch.pending? %>
-            <form method="post" action="/updates" class="border-top pt-3 mt-3">
-              <%= csrf_field %>
-              <input type="hidden" name="sha" value="<%= h state['sha'] %>">
-              <p>Local edits to managed application files will be overwritten. Back up your changes before continuing.</p>
-              <button type="submit" name="action" value="stage" class="btn btn-warning" data-confirm="Prepare commit <%= h state['sha'][0,12] %>? Select Restart Ruby afterwards to activate the application files. NGINX stays running.">Prepare update</button>
-            </form>
-          <% end %>
-        <% end %>
-      </div>
-    </section>
+<section class="card">
+  <div class="card-header flex-wrap gap-2">
+    <h2 class="card-title">Update Ruby Apps and Scripts</h2>
+    <% status, tone = if pending then ['Restart required','orange']
+                      elsif busy then ['Working…','blue']
+                      elsif state['error'] then ['Check failed','red']
+                      elsif state['available'] then ['Changes available','blue']
+                      elsif state['sha'] then ['Up to date','green']
+                      else ['Not checked yet','secondary'] end %>
+    <span class="ms-auto badge bg-<%= tone %>-lt"><%= status %></span>
   </div>
-  <div class="col-lg-5">
-    <section class="card"><div class="card-body">
-      <h2 class="card-title">Service controls</h2>
-      <p>Ruby includes management, sign-in and the stream relay. Docker restarts the entire container, including NGINX and Ruby.</p>
-      <form class="d-flex gap-2 flex-wrap" method="post" action="/updates">
-        <%= csrf_field %>
-        <% services.each do |target, (name, action, _, warning)|
-             next if required.include?(target) %>
-          <button class="btn btn-sm" type="submit" name="action" value="<%= action %>"
-            <%= 'disabled' if locked || restarting %> data-confirm="<%= h warning %>">Restart <%= name %></button>
-        <% end %>
-      </form>
-      <details class="mt-2"><summary>Restart from Docker host</summary>
-        <pre class="mt-2"><code>docker compose restart gate</code></pre>
-      </details>
-      <hr class="my-3">
-      <h3 class="card-title">Ruby gems</h3>
-      <p>At Docker startup, new gems install automatically. If versions change, Ruby restarts once and sessions and streams end. Later checks run daily and only list changes. Use Update gems to install them, then Restart Ruby to activate them.</p>
-      <% if (result = Maintenance.gem_status) %><p class="text-secondary"><%= h result %></p><% end %>
-      <% changes = Maintenance.gem_changes %>
-      <% unless changes.empty? %>
-        <div class="table-responsive mb-2">
-          <table class="table table-sm">
-            <thead><tr><th>Gem</th><th>Running</th><th>Available</th></tr></thead>
-            <tbody><% changes.each do |name, current, available| %>
-              <tr><td><%= h name %></td><td><%= h(current || 'New') %></td><td><%= h(available || 'Removed') %></td></tr>
-            <% end %></tbody>
-          </table>
-        </div>
+  <div class="card-body">
+    <p>Checks GitHub, Ruby on Docker Hub and NGINX via APT at startup and every 24 hours. Ruby and NGINX installation is always manual. Every source requires a successful rubytest run on main for the exact commit. An administrator confirms the download.</p>
+    <dl class="row mb-2">
+      <dt class="col-4">Installed</dt><dd class="col-8 text-break"><code><%= h Updates.running %></code></dd>
+      <dt class="col-4">Last check</dt><dd class="col-8"><% if state['checked'] %><time data-time="<%= state['checked'] %>"><%= Time.at(state['checked']).utc %></time><% else %>—<% end %></dd>
+      <% if state['sha'] %>
+        <dt class="col-4">Target</dt><dd class="col-8 text-break"><%= h state['label'] %> · <code><%= h state['sha'][0,12] %></code></dd>
       <% end %>
-      <form method="post" action="/updates" class="d-flex gap-2 flex-wrap">
+    </dl>
+    <% if pending %>
+      <div>Ready to install with Restart Ruby · <code><%= h pending['sha'][0,12] %></code></div>
+    <% elsif !busy %>
+      <% if state['error'] %><div class="alert alert-warning" role="alert"><%= h state['error'] %></div><% end %>
+      <form method="post" action="/updates">
         <%= csrf_field %>
-        <button class="btn btn-sm" type="submit" name="action" value="check_gems" <%= 'disabled' if locked || pending || required.include?('ruby') %>>Check gems</button>
-        <button class="btn btn-sm" type="submit" name="action" value="gems" <%= 'disabled' if locked || pending || required.include?('ruby') %>
-          data-confirm="Install the latest compatible versions in the background? Downloads and compilation may take several minutes. Ruby keeps running until you restart it.">Update gems</button>
+        <label for="update-source" class="form-label">Update source</label>
+        <select class="form-select" name="source" id="update-source">
+          <% Updates::SOURCES.each do |key, label| %>
+            <option value="<%= key %>" <%= 'selected' if source == key %>><%= label %></option>
+          <% end %>
+        </select>
+        <div class="mt-2" id="release-tag" <%= 'hidden' unless source == 'custom' %>>
+          <label for="update-tag" class="form-label">Published release tag</label>
+          <input name="tag" id="update-tag" value="<%= h state['tag'] %>" placeholder="v1.2.3" class="form-control" maxlength="128">
+        </div>
+        <button type="submit" class="btn btn-primary mt-3" name="action" value="check">Save and check now</button>
       </form>
-    </div></section>
+      <% if state['available'] && !RuntimePatch.pending? %>
+        <form method="post" action="/updates" class="border-top pt-3 mt-3">
+          <%= csrf_field %>
+          <input type="hidden" name="sha" value="<%= h state['sha'] %>">
+          <p>Local edits to managed application files will be overwritten. Back up your changes before continuing.</p>
+          <button type="submit" name="action" value="stage" class="btn btn-warning" data-confirm="Prepare commit <%= h state['sha'][0,12] %>? Select Restart Ruby afterwards to activate the application files. NGINX stays running.">Prepare update</button>
+        </form>
+      <% end %>
+    <% end %>
   </div>
-</div>
-<section class="card mt-3"><div class="card-body">
-  <h2 class="card-title">Emergency security patch</h2>
+</section>
+<section class="card mt-3">
+  <div class="card-header"><h2 class="card-title">Update Ruby Gems / Dependencies</h2></div>
+  <div class="card-body">
+    <p>At Docker startup, new gems install automatically. If versions change, Ruby restarts once and sessions and streams end. Later checks run daily and only list changes. Use Update gems to install them, then Restart Ruby to activate them.</p>
+    <% if (result = Maintenance.gem_status) %><p class="text-secondary"><%= h result %></p><% end %>
+    <% changes = Maintenance.gem_changes %>
+    <% unless changes.empty? %>
+      <div class="table-responsive mb-2">
+        <table class="table table-sm">
+          <thead><tr><th>Gem</th><th>Running</th><th>Available</th></tr></thead>
+          <tbody><% changes.each do |name, current, available| %>
+            <tr><td><%= h name %></td><td><%= h(current || 'New') %></td><td><%= h(available || 'Removed') %></td></tr>
+          <% end %></tbody>
+        </table>
+      </div>
+    <% end %>
+    <form method="post" action="/updates" class="d-flex gap-2 flex-wrap">
+      <%= csrf_field %>
+      <button class="btn btn-sm" type="submit" name="action" value="check_gems" <%= 'disabled' if locked || pending || required.include?('ruby') %>>Check gems</button>
+      <button class="btn btn-sm" type="submit" name="action" value="gems" <%= 'disabled' if locked || pending || required.include?('ruby') %>
+        data-confirm="Install the latest compatible versions in the background? Downloads and compilation may take several minutes. Ruby keeps running until you restart it.">Update gems</button>
+    </form>
+  </div>
+</section>
+<section class="card mt-3">
+<div class="card-header"><h2 class="card-title">Emergency Patch</h2></div>
+<div class="card-body">
+  <p>Use this only when a security vulnerability affects your installed version and a fixed Ruby or NGINX version is already available.</p>
   <div class="alert alert-warning d-block">
     <strong>Back up your data and keep access to the Docker host.</strong>
     Check the vendor advisory for the fixed version. Replace the container with a patched production image as soon as possible.

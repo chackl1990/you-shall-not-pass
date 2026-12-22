@@ -43,10 +43,12 @@ class BackupsTest < GateTest
     assert_equal 'after', Store.get('hosts', @host['id']).fetch('name')
     action('verify', 'backup_id' => first)
     assert_equal first, Backups.policy['verified']
-    assert_equal 0o700, File.stat(snapshot).mode & 0o777
-    assert_equal 0o600, File.stat(File.join(snapshot, 'files/gate.sqlite')).mode & 0o777
-    refute File.exist?(File.join(snapshot, 'files/backups'))
-    refute File.exist?(File.join(snapshot, 'files/logs'))
+    assert first.end_with?('.zip')
+    assert_equal 0o600, File.stat(snapshot).mode & 0o777
+    Zip::File.open(snapshot) do |zip|
+      assert zip.find_entry('files/gate.sqlite')
+      refute zip.any? { |entry| entry.name.start_with?('files/logs/', 'files/backups/') }
+    end
     Dir.mktmpdir do |dest|
       out, status = Open3.capture2e({ 'DATA' => dest }, RbConfig.ruby, File.expand_path('../bin/backup', __dir__),
                                     'restore', snapshot)
@@ -70,7 +72,10 @@ class BackupsTest < GateTest
     end
     SQLite3::Backup.stub(:new, copy_with_writer) { action('create') }
     assert_equal 'during', Store.get('hosts', @host['id']).fetch('name')
-    db_path = File.join(Backups.root, Backups.entries.first[:name], 'files/gate.sqlite')
+    db_path = File.join(@tmp, 'test-copy.sqlite')
+    Zip::File.open(File.join(Backups.root, Backups.entries.first[:name])) do |zip|
+      File.binwrite(db_path, zip.read('files/gate.sqlite'))
+    end
     SQLite3::Database.open(db_path, readonly: true) do |db|
       row = db.get_first_value("SELECT payload FROM records WHERE kind='hosts'")
       assert_equal 'before', JSON.parse(row).fetch('name')
@@ -95,7 +100,8 @@ class BackupsTest < GateTest
     assert_equal [due + 7200, due + 3600], Backups.entries.select { |i| i[:type] == 'scheduled' }.map { |i| i[:created] }
     assert_includes Backups.entries, manual
     Backups.entries.each do |e|
-      refute File.exist?(File.join(Backups.root, e[:name], 'files/backups'))
+      assert e[:name].end_with?('.zip')
+      action('verify', 'backup_id' => e[:name])
     end
     action('schedule', 'interval' => 'off', 'keep' => '1')
     Backups.tick(due + 86_400)
@@ -134,6 +140,27 @@ class BackupsTest < GateTest
     assert_equal Backups.entries.map { |e| e[:name] }, Dir.children(Backups.root)
   end
 
+  def corrupt_key(name)
+    Zip::File.open(File.join(Backups.root, name)) do |zip|
+      zip.get_output_stream('files/master.key') { |io| io.write('x' * 32) }
+    end
+  end
+
+  def test_legacy_folder_and_invalid_zip_paths
+    legacy = '20261222T123456Z-manual-012345abcdef'
+    BackupSnapshot.create(@tmp, File.join(Backups.root, legacy), online: true)
+    action('verify', 'backup_id' => legacy)
+    action('delete', 'backup_id' => legacy)
+    assert_empty Backups.entries
+    name = legacy + '.zip'
+    Zip::OutputStream.open(File.join(Backups.root, name)) do |zip|
+      zip.put_next_entry('manifest.json')
+      zip.write(JSON.generate('version'=>1, 'entries'=>{'../escaped'=>['dir', nil]}))
+    end
+    assert_raises(ArgumentError) { action('verify', 'backup_id'=>name) }
+    refute File.exist?(File.join(Backups.root, 'escaped'))
+  end
+
   def test_rejects_tampering_and_path_injection
     action('create')
     first = Backups.entries.first[:name]
@@ -141,7 +168,7 @@ class BackupsTest < GateTest
     assert_raises(ArgumentError) { action('verify', 'backup_id' => '../gate.sqlite') }
     assert_raises(ArgumentError) { action('schedule', 'interval' => 'daily', 'keep' => '0') }
     assert_raises(ArgumentError) { action('schedule', 'interval' => 'invalid', 'keep' => '9') }
-    File.write(File.join(Backups.root, first, 'files/master.key'), 'x' * 32)
+    corrupt_key(first)
     assert_raises(ArgumentError) { action('verify', 'backup_id' => first) }
     assert_nil Backups.policy['verified']
     assert_raises(Management::Forbidden) { Backups.perform({ 'action' => 'create' }, @manager) }
@@ -168,7 +195,7 @@ class BackupsTest < GateTest
       assert_raises(Backups::WrongPassword) { submit_restore(params, password: 'wrong') }
       assert_equal false, Store.recent('login_logs').first['success']
       Maintenance.stub(:required, ['docker']) { assert_raises(ArgumentError) { submit_restore(params) } }
-      File.write(File.join(Backups.root, params['backup_id'], 'files/master.key'), 'x' * 32)
+      corrupt_key(params['backup_id'])
       assert_raises(ArgumentError) { submit_restore(params) }
       refute BackupRestore.pending?(@tmp)
       refute Updates.busy?

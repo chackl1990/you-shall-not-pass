@@ -11,12 +11,13 @@ require_relative 'log_files'
 
 module Store
   class << self
-    attr_reader :db, :data, :stream_revision, :certificate_revision
+    attr_reader :db, :data, :stream_revision, :certificate_revision, :list_revision
 
     def setup(dir = ENV.fetch('DATA', '/data'))
       @db&.disconnect
       @stream_revision = Object.new
       @certificate_revision = Object.new
+      @list_revision = Object.new
       @stream_wake = Queue.new
       @data = File.expand_path(dir)
       @monitoring_enabled = true
@@ -112,6 +113,7 @@ module Store
           db.after_commit { @monitoring_enabled = enabled }
         end
         db.after_commit { @certificate_revision = Object.new } if kind == 'certificates'
+        db.after_commit { @list_revision = Object.new } if kind == 'lists'
         streams_changed if kind == 'streams' || kind == 'settings'
         record
       end
@@ -120,6 +122,7 @@ module Store
     def delete(kind, id)
       count = db[:records].where(kind: kind, id: Integer(id)).delete
       db.after_commit { @certificate_revision = Object.new } if kind == 'certificates' && count.positive?
+      db.after_commit { @list_revision = Object.new } if kind == 'lists' && count.positive?
       streams_changed if kind == 'streams' && count.positive?
       count
     end

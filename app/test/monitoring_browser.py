@@ -88,6 +88,9 @@ def smoke(token):
             event = {
                 "at": int(time.time()) - (120 if mode == "old" else 0),
                 "nginx": {"up": True, "active": 15, "reading": 2, "writing": 4, "waiting": 9},
+                "protocols": {name: {"active": 2, "opened_total": 3, "rejected_total": 1,
+                                     "upstream_bytes_total": 10240 * len(samples),
+                                     "downstream_bytes_total": 20480 * len(samples)} for name in ("tcp","udp")},
                 "system": {"nginx_cpu_percent": 0.07, "ruby_management_cpu_percent": 1.2, "ruby_public_cpu_percent": 0,
                            "ruby_relay_cpu_percent": 0.01, "ruby_relay_rss_bytes": 10 * 1024**2,
                            "container_cpu_percent": 0.55, "container_memory_bytes": 200 * 1024**2,
@@ -107,7 +110,19 @@ def smoke(token):
         page.goto(BASE + "/")
         page.locator('#monitoring[data-state=live]').wait_for()
         page.locator('#monitor-trend[d*="L"]').wait_for(state="attached")
-        assert panel.locator('.resource-chart .trend[d*="L"]').count() == 10
+        assert panel.locator('.resource-history .trend[d*="L"]').count() == 10
+        assert panel.locator('.monitor-resources .trend[d*="L"]').count() == 4
+        for protocol in ('tcp', 'udp'):
+            assert 'Total 20 KiB' in panel.locator(f'[data-protocol="{protocol}"][data-kind=upstream]').inner_text()
+            assert 'Total 40 KiB' in panel.locator(f'[data-protocol="{protocol}"][data-kind=downstream]').inner_text()
+        page.locator('#usage-heading').evaluate("node => node.scrollIntoView({block:'center', behavior:'instant'})")
+        top = page.evaluate('window.scrollY')
+        assert top > 0
+        for period in ('week', 'day'):
+            page.locator(f'#http-history a[href="/?period={period}"]').click()
+            page.wait_for_url(BASE + '/?period=' + period)
+            assert abs(page.evaluate('window.scrollY') - top) <= 1
+            assert panel.locator('.monitor-resources .trend[d*="L"]').count() == 4
         assert panel.locator("[data-relay]").is_visible()
         assert "22 MiB RSS" in panel.locator('[data-series="nginx_rss_bytes"]').inner_text()
         assert len(samples) >= 2 and samples[1] - samples[0] > 9.5

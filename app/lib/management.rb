@@ -13,7 +13,7 @@ module Management
   RESOURCES = %w[hosts streams].freeze
   KINDS = %w[hosts streams users user_lists members lists locks settings certificates].freeze
   REFERENCES = {
-    'lists'=>%w[allow_ids deny_ids bypass_ids otp_bypass_ids list_ids global_ids],
+    'lists'=>%w[allow_ids deny_ids bypass_ids otp_bypass_ids list_ids global_ids metrics_allow_ids],
     'users'=>%w[manager_ids],
     'user_lists'=>%w[user_list_ids list_id],
     'certificates'=>%w[certificate_id management_certificate_id]
@@ -168,11 +168,19 @@ module Management
         end
         raise ArgumentError, 'Usernames cannot be changed' if old && old['username'] != row['username']
         Identity.revoke(old['id']) if old
-      when 'lists' then Access.validate!(row)
+      when 'lists'
+        Access.validate!(row)
+        if old && !Access.metrics_list?(row) && Array(Store.settings['metrics_allow_ids']).include?(old['id'])
+          raise ArgumentError, 'Remove this list from Monitoring before changing it to a non-IP list.'
+        end
       when 'locks' then Access.validate_lock!(row)
       when 'settings'
         raise Forbidden unless old && old['id'] == 1
         Access.validate_settings!(row)
+        if input.key?('geoip_url')
+          row['geoip_disabled'] = row['geoip_url'].to_s.empty?
+          Feeds.source('geoip').update(refresh_at: 0) if row['geoip_url'] != old['geoip_url']
+        end
         zone = row['timezone'].to_s
         unless zone.match?(%r{\A[a-zA-Z0-9_+-]+(?:/[a-zA-Z0-9_+-]+)*\z}) && File.file?("/usr/share/zoneinfo/#{zone}")
           raise ArgumentError, 'Choose an IANA time zone'

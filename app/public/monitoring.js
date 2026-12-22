@@ -46,12 +46,25 @@
     fill: node.querySelector('.area'), end: node.querySelector('circle')
   }));
   const relay = panel.querySelector('[data-relay]');
-  function updateResources(at, system) {
+  function updateResources(at, system, protocols) {
     if (relay) relay.hidden = !valid(system?.ruby_relay_rss_bytes);
     for (const chart of histories) {
-      const value = system?.[chart.series];
+      const stats = protocols?.[chart.protocol];
+      const total = stats?.[chart.series];
+      let value = system?.[chart.series];
+      if (chart.protocol && valid(total)) {
+        // Use the entire interval between visible samples, including short bursts.
+        if (at === chart.at) continue;
+        const elapsed = at - chart.at;
+        if (total < chart.total) chart.points.length = 0;
+        value = elapsed > 0 && elapsed <= 15 && total >= chart.total
+          ? (total - chart.total) / elapsed : stats[chart.kind + '_bps'] ?? 0;
+        chart.at = at;
+        chart.total = total;
+      }
       if (!valid(value)) {
         chart.points.length = 0;
+        chart.at = chart.total = undefined;
         chart.current.textContent = '— ' + chart.unit;
         chart.peak.textContent = 'Peak —';
         chart.plot.setAttribute('aria-label', chart.label + ' unavailable');
@@ -60,10 +73,11 @@
         chart.end.setAttribute('visibility', 'hidden');
         continue;
       }
-      const format = chart.kind === 'cpu' ? n => cpuNumber.format(n) + '%' : volume;
+      const format = chart.kind === 'cpu' ? n => cpuNumber.format(n) + '%' :
+        chart.protocol ? n => volume(n) + '/s' : volume;
       const peak = drawHistory(chart, at, value);
       chart.current.textContent = format(value) + ' ' + chart.unit;
-      chart.peak.textContent = 'Peak ' + format(peak);
+      chart.peak.textContent = chart.protocol ? 'Total ' + volume(total) : 'Peak ' + format(peak);
       chart.plot.setAttribute('aria-label', chart.label + ' over the last minute. Current ' +
         format(value) + ', peak ' + format(peak) + '.');
     }
@@ -113,12 +127,12 @@
       const label = available ? 'Nginx online' : flag === 'false' ? 'Nginx unavailable' : 'Nginx status unknown';
       if (engine.textContent !== label) engine.textContent = label;
     }
-    updateResources(at, available ? system : null);
+    updateResources(at, available ? system : null, available ? protocols : null);
     for (const node of resources) {
       const key = node.dataset.resource;
       const stats = protocols[key];
       if (available && stats) {
-        node.textContent = stats.active + ' active · ↑ ' + volume(stats.upstream_bps) + '/s · ↓ ' + volume(stats.downstream_bps) + '/s';
+        node.textContent = stats.active + ' active';
         node.title = 'Opened ' + stats.opened_total + ' · Rejected ' + stats.rejected_total;
       } else {
         node.textContent = '—';

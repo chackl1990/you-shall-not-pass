@@ -26,6 +26,8 @@ docker compose restart gate
 docker compose logs --tail 50 gate
 ```
 
+The three restart buttons share the top row. A required restart is highlighted in red. Below them, **Update Ruby Apps and Scripts** controls application updates and **Update Ruby Gems / Dependencies** manages gems.
+
 ## Service controls
 
 A red dot next to **Updates** means a restart is required. The panel at the top lists the affected services and provides a confirmation button for each. The same operations are also available without a pending update. Only management administrators can start them. Wait for running installations and certificate orders to finish.
@@ -59,7 +61,7 @@ Startup also restores missing versions required by `/app/Gemfile.lock` for comma
 
 ## Emergency security patches
 
-Use **Operations → Updates → Emergency security patch** when a vendor has published a fix before the next YouShallNotPass release. Check the advisory against the versions in the signed-in sidebar. Make a [backup](backup.md), keep access to the Docker host and activate any pending changes first.
+Use **Operations → Updates → Emergency Patch** when a vendor has published a fix before the next YouShallNotPass release. Check the advisory against the versions in the signed-in sidebar. Make a [backup](backup.md), keep access to the Docker host and activate any pending changes first.
 
 Select **Check for updates** beside NGINX or Ruby to check that component without preparing a patch. NGINX checks the signed APT index. Ruby checks Docker Hub metadata without downloading image layers. The status appears next to the installed version and resets when management restarts. A failed check never confirms that a component is current.
 

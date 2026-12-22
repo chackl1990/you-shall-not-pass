@@ -4,7 +4,7 @@ require_relative '../lib/backup_snapshot'
 
 File.umask(0o077)
 command, path = ARGV
-abort 'Usage: ruby bin/backup create|restore DIRECTORY' unless ARGV.length == 2 && %w[create restore].include?(command)
+abort 'Usage: ruby bin/backup create|restore ARCHIVE.zip|DIRECTORY' unless ARGV.length == 2 && %w[create restore].include?(command)
 data = File.expand_path(ENV.fetch('DATA', '/data'))
 path = File.expand_path(path)
 abort 'Use real paths, not symlinks' if File.realpath(data) != data || File.realpath(File.dirname(path)) != File.dirname(path) || File.symlink?(path)

@@ -52,7 +52,7 @@ Use **Security** to manage rules or view them inside an assigned host or stream.
 - **Sign-ins** supports IP and outcome filters. A rapidly changing view can be paused with the refresh switch.
 - **HTTP access** shows the newest permitted entries from a shared 2,048-event memory ring.
 - **Changes** shows configuration actions on assigned services. Managers see whether they performed an action, without the names of other operators.
-- **Nginx errors** is administrator-only. The supervisor reads Nginx diagnostics through a local pipe. Only the minute, severity, predefined category and event count are retained. The original messages may contain sensitive details and are discarded. Abrupt termination can lose the current batch.
+- **Nginx errors** is administrator-only. The supervisor reads Nginx diagnostics through a local pipe. The console groups errors by minute, severity, matching internal service ID, category, cause and request phase. Service matching uses known Nginx server names. Older rows and errors without a match show Unassigned. Troubleshooting hints depend on the category. The original messages may contain sensitive details and are discarded. Abrupt termination can lose the current batch.
 
 ## Traffic history and retention
 

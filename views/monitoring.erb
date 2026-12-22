@@ -4,16 +4,15 @@
     <section class="card">
       <div class="card-header">
         <h2 class="card-title">Metrics endpoint</h2>
-        <span class="ms-auto badge bg-<%= @metrics_enabled ? 'green' : 'secondary' %>-lt"><%= @metrics_enabled ? 'Token configured' : 'Disabled' %></span>
+        <span class="ms-auto badge bg-<%= @metrics_enabled ? 'green' : 'secondary' %>-lt"><%= !@protected_scrape ? 'No key required' : (@metrics_enabled ? 'Token configured' : 'Check token file') %></span>
       </div>
       <div class="card-body">
         <p><a class="text-break" href="/metrics" data-metrics-url>/metrics</a></p>
-        <p>Prometheus can read <code>GET /metrics</code> over the management HTTPS listener using a dedicated bearer token. A browser session and API tokens cannot authorize a scrape.</p>
-        <ol class="ps-3 mb-0">
-          <li class="mb-2">Generate a random token outside the repository. For example, run <code>umask 077</code> and then <code>openssl rand -hex 32 &gt; metrics_token</code> in a private directory.</li>
-          <li class="mb-2">Mount the same regular file read-only at <code>/run/secrets/metrics_token</code> in both containers. Give each service read access. The gateway runs as UID 0. Override its path with <code>YSNP_METRICS_TOKEN_FILE</code> if needed.</li>
-          <li>Use an internal management address with a trusted certificate. Keep the listener private. Configure the scrape job and verify the target is up.</li>
-        </ol>
+        <% if @protected_scrape %>
+          <p>Use the configured bearer token. A missing or invalid token file blocks scraping.</p>
+        <% else %>
+          <p>Anyone who can reach this management address can read aggregate metrics without a login. Restrict access to your monitoring network.</p>
+        <% end %>
       </div>
     </section>
     <section class="card mt-3">
@@ -25,10 +24,10 @@
     scheme: https
     metrics_path: /metrics
     scrape_interval: 15s
-    authorization:
+<% if @protected_scrape %>    authorization:
       type: Bearer
       credentials_file: /run/secrets/metrics_token
-    static_configs:
+<% end %>    static_configs:
       - targets: ["proxy.example.test:81"]</code></pre>
       </div>
     </section>

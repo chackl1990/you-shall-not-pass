@@ -15,7 +15,54 @@ module Logbook
   SCOPE = /\A(?:admin|default|(?:hosts|streams):[1-9]\d{0,18})\z/
   METHODS = %w[GET HEAD POST PUT DELETE OPTIONS CONNECT TRACE PATCH COPY LOCK MKCOL MOVE PROPFIND PROPPATCH UNLOCK].freeze
   STATS = %i[requests client_errors server_errors bytes].freeze
+  # Match only Nginx's diagnostic prefix, never user-controlled request text.
+  DETAILS = {
+    /connection refused/i => 'Connection refused',
+    /connection reset by peer/i => 'Connection reset by peer',
+    /no route to host/i => 'No route to host',
+    /network is unreachable/i => 'Network unreachable',
+    /no live upstreams/i => 'No healthy upstream',
+    /upstream sent too big header/i => 'Response headers too large',
+    /upstream prematurely closed/i => 'Upstream closed the connection early',
+    /certificate verify failed/i => 'Certificate verification failed',
+    /client intended to send too large/i => 'Body larger than client_max_body_size',
+    /too many open files/i => 'File descriptor limit reached',
+    /worker_connections/i => 'Worker connection limit reached',
+    /no space left/i => 'Storage full',
+    /address already in use/i => 'Port already in use',
+    /permission denied/i => 'Permission denied',
+    /no such file or directory/i => 'Missing file or socket',
+    /conflicting server name/i => 'Duplicate server name',
+    /temporarily buffered to a temporary file/i => 'Buffer spilled to a temporary file'
+  }.freeze
+  PHASES = {
+    /while connecting to upstream/i => 'Connecting to upstream',
+    /while reading response header from upstream/i => 'Waiting for response headers',
+    /while reading upstream/i => 'Reading response body',
+    /while sending request to upstream/i => 'Sending request',
+    /while SSL handshaking/i => 'TLS handshake',
+    /while reading client request/i => 'Reading client request'
+  }.freeze
+  HINTS = {
+    'Upstream timeout' => 'Check backend latency, reachability and proxy timeouts.',
+    'Upstream unavailable' => 'Check the destination address, port and backend listener from the container.',
+    'Upstream response error' => 'Check backend logs, response headers and the upstream protocol.',
+    'TLS error' => 'Check the certificate chain, hostname, SNI and TLS settings.',
+    'DNS resolution failed' => 'Check the configured hostname and container resolver.',
+    'Access denied by rule' => 'Review the matching network and location rules.',
+    'Request exceeds size limit' => 'Compare the upload size with client_max_body_size.',
+    'Resource limit' => 'Check storage, open files and worker_connections.',
+    'Listener unavailable' => 'Check for conflicting listener addresses and ports.',
+    'Configuration error' => 'Review hostnames and custom Nginx directives.',
+    'File or socket permission error' => 'Check directory ownership, mount permissions and socket access.',
+    'File or socket missing' => 'Check mounted files and running upstream processes.',
+    'Buffering' => 'Check request and response buffer sizes for large transfers.'
+  }.freeze
   ERROR_CLASSES = {
+    /could not be resolved|host not found|no resolver defined/i => 'DNS resolution failed',
+    /conflicting server name/i => 'Configuration error',
+    /temporarily buffered to a temporary file/i => 'Buffering',
+    /no such file or directory/i => 'File or socket missing',
     /upstream timed out/i => 'Upstream timeout',
     /connect\(\) failed.*connecting to upstream|no live upstreams/i => 'Upstream unavailable',
     /upstream (?:prematurely closed|sent|response)|reading response header from upstream/i => 'Upstream response error',
@@ -33,6 +80,7 @@ module Logbook
     @worker = Mutex.new
     @guard = Mutex.new
     @pending = Hash.new(0)
+    @servers = {}
     Store.db.create_table?(:nginx_errors) do
       Integer :at, null: false
       String :severity, null: false
@@ -49,15 +97,34 @@ module Logbook
     RamEvents.reset
   end
 
-  # Drain the master's stderr without blocking on the database. Only a fixed
-  # category, severity and minute reach the pending buffer and SQLite.
+  # Only map known server names to internal IDs. Never persist header values.
+  def refresh_servers
+    servers = {}
+    %w[hosts streams].each do |kind|
+      Store.all(kind).each do |item|
+        next unless item.fetch('enabled', true)
+        names = kind == 'hosts' ? Array(item['domains']) : [item['auth_domain']]
+        names.each { |name| servers[name.downcase] = "#{kind}:#{item['id']}" unless name.to_s.empty? }
+      end
+    end
+    @servers = servers.freeze
+  end
+
+  # Keep the existing SQLite grouping key compatible with historical data.
+  # Only fixed vocabulary and a known scope can enter the key.
   def consume(io)
     while (line = io.gets(8192))
       line = line.b
       severity = line[/\A(?:\d{4}\/\d\d\/\d\d \d\d:\d\d:\d\d |nginx: )\[(warn|error|crit|alert|emerg)\]/, 1]
       next unless severity
-      category = ERROR_CLASSES.find { |pattern, _| pattern.match?(line) }&.last || 'Other Nginx diagnostic'
-      key = [Time.now.to_i / 60 * 60, severity, category]
+      prefix = line.split(/, (?:client|request|host|upstream|server): /, 2).first
+      server = line[/, server: ([a-z0-9_.*-]{1,253})(?:,|\s|$)/i, 1]
+      scope = server && @servers[server.downcase]
+      category = ERROR_CLASSES.find { |pattern, _| pattern.match?(prefix) }&.last || 'Other Nginx diagnostic'
+      detail = DETAILS.find { |pattern, _| pattern.match?(prefix) }&.last
+      phase = PHASES.find { |pattern, _| pattern.match?(prefix) }&.last
+      group = [category, scope, detail, phase].join('|')
+      key = [Time.now.to_i / 60 * 60, severity, group]
       @guard.synchronize { @pending[key] += 1 }
     end
   ensure
@@ -82,7 +149,11 @@ module Logbook
 
   def errors(user)
     return [] unless user['admin'] == true
-    Store.db[:nginx_errors].reverse_order(:at).limit(500).all.map { |r| r.transform_keys(&:to_s) }
+    Store.db[:nginx_errors].reverse_order(:at).limit(500).all.map do |r|
+      category, scope, detail, phase = r[:category].split('|')
+      r.transform_keys(&:to_s).merge('category'=>category, 'scope'=>scope, 'detail'=>detail,
+                                    'phase'=>phase, 'hint'=>HINTS[category])
+    end
   end
 
   def directory = RamEvents.root || File.join(Store.data, 'nginx')

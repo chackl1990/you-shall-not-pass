@@ -49,7 +49,18 @@ class Monitoring
       nil
     end
 
+    def protected_scrape?
+      return true if ENV.key?('YSNP_METRICS_TOKEN_FILE')
+      File.lstat(SECRET_FILE)
+      true
+    rescue Errno::ENOENT
+      false
+    rescue SystemCallError
+      true
+    end
+
     def authorized?(authorization)
+      return true unless protected_scrape?
       candidate = authorization.to_s[/\ABearer ([a-z0-9_-]{32,128})\z/i, 1]
       return false unless candidate
       expected = token

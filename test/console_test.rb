@@ -24,6 +24,34 @@ class ConsoleTest < GateTest
                  'HTTP_X_GATE_IP'=>ip,'HTTP_COOKIE'=>cookie,params:params)
   end
 
+  def test_import_visibility_and_backup_fallback
+    admin = Store.save('users', 'username'=>'admin', 'admin'=>true, 'enabled'=>true)
+    token = Identity.issue('admin', Store.settings, admin)
+    original = ENV['NPM_DIR']
+    ENV['NPM_DIR'] = File.join(@tmp, 'missing')
+    refute_includes request('GET','/',token:token).body, 'href="/migration"'
+    assert_equal 404, request('GET','/migration',token:token).status
+    Dir.mkdir(ENV['NPM_DIR'])
+    assert_includes request('GET','/',token:token).body, 'href="/migration"'
+    File.symlink(@tmp, File.join(@tmp,'backups'))
+    response = request('GET','/backups',token:token)
+    assert_equal 200, response.status
+    assert_includes response.body, 'Backup storage unavailable'
+    refute_includes response.body, 'Create snapshot'
+  ensure
+    ENV['NPM_DIR'] = original
+  end
+
+  def test_import_notice_disappears_on_enabled_service
+    admin = Store.save('users', 'username'=>'admin', 'admin'=>true, 'enabled'=>true)
+    token = Identity.issue('admin', Store.settings, admin)
+    item = Store.save('hosts', 'domains'=>['test.example'], 'type'=>'dead', 'enabled'=>false, 'npm_origin'=>'proxy_host #3')
+    path = "/hosts/#{item['id']}"
+    assert_includes request('GET',path,token:token).body, 'Imported from proxy_host #3'
+    Store.save('hosts', item.merge('enabled'=>true))
+    refute_includes request('GET',path,token:token).body, 'Imported from proxy_host #3'
+  end
+
   def test_only_admin_with_csrf_can_toggle_acme
     path = '/certificates/requests'
     token = Identity.issue('admin', Store.settings, @owner)

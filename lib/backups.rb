@@ -14,9 +14,20 @@ module Backups
 
   def root
     path = File.join(Store.data, 'backups')
-    Dir.mkdir(path, 0o700) unless File.exist?(path)
-    stat = File.lstat(path)
-    raise BackupSnapshot::Invalid unless stat.directory? && stat.uid == Process.euid && stat.mode & 0o077 == 0
+    begin
+      Dir.mkdir(path, 0o700)
+    rescue Errno::EEXIST
+      # Existing bind mounts can have inherited permissions.
+    end
+    raise BackupSnapshot::Invalid unless File.lstat(path).directory?
+    File.open(path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |dir|
+      stat = dir.stat
+      raise BackupSnapshot::Invalid unless stat.directory? && stat.uid == Process.euid
+      dir.chmod(0o700) unless stat.mode & 0o7777 == 0o700
+      current = File.lstat(path)
+      raise BackupSnapshot::Invalid unless current.directory? && current.dev == stat.dev && current.ino == stat.ino &&
+                                          current.uid == Process.euid && current.mode & 0o7777 == 0o700
+    end
     path
   end
 

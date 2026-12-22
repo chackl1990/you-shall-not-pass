@@ -65,13 +65,27 @@ def smoke(token):
         page.locator("details summary").filter(has_text="DNS request log").click()
         log = page.locator("#certificate-events").inner_text()
         assert "DNS-01" in log and "Request skipped" in log and "test-only-private" not in page.content()
-        for path in ["config","logs","locks","migration","settings","logs?log=access"]:
+        for path in ["config","logs","locks","backups","settings","logs?log=access"]:
             check("/" + path)
         check("/settings")
+        assert context.request.get(BASE + "/metrics").status == 200
         page.select_option("#f-timezone", "Europe/Berlin")
         save("/settings")
         assert page.input_value("#f-timezone") == "Europe/Berlin"
-        page.locator("#navigation a[href='/monitoring']").click()
+        assert not page.locator("#navigation a[href='/monitoring'], a[href='/migration']").count()
+        page.locator("button.nav-link").filter(has_text="Network").click()
+        proxies = page.locator("[data-proxies] input")
+        proxies.first.fill("192.0.2.10")
+        page.locator("[data-add-proxy]").click()
+        proxies.last.fill("edge.example.org")
+        save("/settings")
+        assert proxies.nth(1).input_value() == "edge.example.org"
+        page.locator("button.nav-link").filter(has_text="Network").click()
+        page.locator("[data-remove-proxy]").first.click()
+        save("/settings")
+        assert proxies.first.input_value() == "edge.example.org"
+        check("/")
+        page.locator("a[href='/monitoring']").click()
         assert page.locator("[data-metrics-url]").inner_text() == BASE + "/metrics"
         check("/lists/new")
         assert page.locator("#list-editor [name=type] option").count() == 3

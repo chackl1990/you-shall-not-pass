@@ -64,7 +64,7 @@
           when 'certificates' then "#{r['type']} · #{r['domains'].join(', ')}"
          end %>
       <tr data-row>
-        <td><strong><%= h label %></strong><% if r['npm_origin'] %><div class="text-secondary small">Imported · <%= h r['npm_origin'] %></div><% if r['migration_blocked'] %><span class="badge bg-orange-lt">Review required</span><% end %><% end %></td>
+        <td><strong><%= h label %></strong><% if r['npm_origin'] && !r['enabled'] %><div class="text-secondary small">Imported · <%= h r['npm_origin'] %></div><% if r['migration_blocked'] %><span class="badge bg-orange-lt">Review required</span><% end %><% end %></td>
         <td class="text-secondary text-wrap"><%= h info %>
           <% if r['auth_domain'] && r['auth_domain']!='' %><br><a href="https://<%= h r['auth_domain'] %>/_gate/stream" target="_blank" rel="noopener">Authorize stream ↗</a><% end %>
           <% if r['expires_at'] %><br>Expires <time data-time="<%= r['expires_at'] %>"></time><% end %>

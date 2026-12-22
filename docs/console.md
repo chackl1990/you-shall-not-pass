@@ -35,4 +35,10 @@ In **User lists**, choose the authentication source when creating a list. Local 
 
 Setup suggests the browser's time zone. Under **Settings → Management → Server time zone**, select an installed IANA zone and save. The console displays event times in the browser's zone. Stored timestamps remain UTC.
 
-Administrators can open **Operations → Prometheus** or follow **Prometheus** on the overview. The setup page at `/monitoring` shows the full scrape URL for the current address. Use a management address reachable by the scraper. The `/metrics` endpoint requires a dedicated bearer token. A browser session alone receives HTTP 403. See [monitoring setup](monitoring.md).
+Administrators can follow **Prometheus** on the overview. The setup page at `/monitoring` shows the full scrape URL for the current address. Use a management address reachable by the scraper. The `/metrics` endpoint allows keyless reads by default. A configured scrape secret requires a dedicated bearer token. See [monitoring setup](monitoring.md).
+
+## Trusted reverse proxies
+
+Open **Settings → Network**. The built-in Nginx passes the actual TCP peer to Ruby automatically. Leave the list empty when clients connect directly. Each row accepts one external proxy IP, CIDR or DNS name. Remove unwanted rows and save the settings. Compare the connected peer and effective client after saving.
+
+Only trust proxies that sanitize forwarding headers. Ruby walks X-Forwarded-For from right to left while the current hop is trusted, falling back to X-Real-IP when the chain is empty. This affects client network rules, locks and OTP exemptions. Cloudflare-only hosts use a separate check of the peer and CF-Connecting-IP.

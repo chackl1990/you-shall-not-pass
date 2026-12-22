@@ -85,6 +85,20 @@ class LogbookTest < GateTest
     assert_equal 4, Logbook.errors(@admin).sum { |event| event['occurrences'] }
   end
 
+  def test_diagnostics_only_keep_known_service_and_fixed_terms
+    Store.save('hosts', @host.merge('domains'=>['backend.test']))
+    Logbook.refresh_servers
+    prefix = 'nginx: [error] connect() failed (111: Connection refused) while connecting to upstream'
+    Logbook.consume(StringIO.new(prefix + ', client: 192.0.2.1, server: backend.test, request: "GET /?secret=yes"' + "\nnginx: [warn] failed, server: unknown.test, request: secret"))
+    Logbook.tick
+    row = Logbook.errors(@admin).find { |e| e['severity'] == 'error' }
+    assert_equal @scope, row['scope']
+    assert_equal 'Connection refused', row['detail']
+    assert_equal 'Connecting to upstream', row['phase']
+    assert_includes row['hint'], 'port'
+    refute_match(/secret|192\.0|backend\.test|unknown\.test/, Store.db[:nginx_errors].all.to_s)
+  end
+
   def test_retention_and_unmanaged_files
     Store.save('settings', Store.settings.merge('retention' => 1))
     File.write(Logbook.active,line)

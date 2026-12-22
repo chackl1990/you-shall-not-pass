@@ -1,6 +1,13 @@
 <% raise Management::Forbidden unless @user['admin']
    policy = Backups.policy
-   snapshots = Backups.entries %>
+   snapshots = @snapshots %>
+<% unless snapshots %>
+  <div class="alert alert-danger d-block" role="alert">
+    <strong>Backup storage unavailable</strong>
+    <p class="mb-1">Check that <code>/data/backups</code> is a writable directory owned by the container user (UID <%= Process.euid %>). It must support mode 0700 and cannot be a symbolic link.</p>
+    <a class="btn btn-sm" href="/backups">Check again</a>
+  </div>
+<% else %>
 <div class="row g-3">
   <section class="col-lg-5">
     <div class="card h-100">
@@ -84,3 +91,4 @@
     </div>
   </section>
 </div>
+<% end %>

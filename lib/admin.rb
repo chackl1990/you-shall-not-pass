@@ -47,7 +47,6 @@ module Admin
                  ['/locks','Security','M12 3 3 6v5q1 7 9 10 8-3 9-10V6z M8 12l3 3 5-6'],
                  ['/certificates','Certificates','M6 9a6 6 0 1 0 12 0a6 6 0 1 0 -12 0 M8 14l-2 7 6-3 6 3-2-7']],
       'Operations'=>[['/logs','Logs','M4 3h16v18H4z M8 8h8 M8 12h8 M8 16h4'],
-                     ['/monitoring','Prometheus','M3 19h18 M5 15l4-6 4 4 6-9 M15 4h4v4'],
                      ['/backups','Backups','M3 5h18v6H3z M3 13h18v6H3z M6 8h1 M6 16h1'],
                      ['/migration','NPM import','M12 3v12 M7 10l5 5 5-5 M4 16v5h16v-5'],
                      ['/config','Nginx','M8 6l-6 6 6 6 M16 6l6 6-6 6 M14 3l-4 18'],
@@ -55,6 +54,7 @@ module Admin
     }
     links['Access'].select! { |url,*| url == '/locks' } unless @user['admin']
     links['Operations'].select! { |url,*| url == '/logs' } unless @user['admin']
+    links['Operations'].reject! { |url,*| url == '/migration' } unless @user['admin'] && Migration.available?
     links
   end
 
@@ -76,7 +76,8 @@ module Admin
       return redirect('/certificates?saved=1')
     when '/monitoring'
       raise Management::Forbidden unless @req.get? && @user['admin']
-      @metrics_enabled = !Monitoring.token.nil?
+      @protected_scrape = Monitoring.protected_scrape?
+      @metrics_enabled = !@protected_scrape || !Monitoring.token.nil?
       return render('monitoring','Prometheus')
     when '/logs'
       @scope_filter = @params['scope']
@@ -88,6 +89,11 @@ module Admin
       if @req.post?
         Backups.perform(@params, @user)
         return redirect('/backups?saved=1')
+      end
+      begin
+        @snapshots = Backups.entries
+      rescue BackupSnapshot::Invalid, SystemCallError, IOError
+        @snapshots = nil
       end
       return render('backups','Backups')
     when '/migration','/config','/certificates/ca.pem'
@@ -137,6 +143,7 @@ module Admin
   def operations
     case @path
     when '/migration'
+      return json({error:'Not found'},404) unless Migration.available?
       if @req.post?
         case @params['action']
         when 'import'
@@ -175,7 +182,9 @@ module Admin
                     elsif NUMBERS.include?(key)
                       next if value.to_s.empty? && !key.end_with?('certificate_id')
                       value.to_s.empty? ? nil : Integer(value,10)
-                    elsif %w[domains entries trusted_proxies].include?(key)
+                    elsif key == 'trusted_proxies'
+                      Array(value).flat_map { |entry| entry.to_s.split(/[\s,]+/) }.reject(&:empty?).uniq
+                    elsif %w[domains entries].include?(key)
                       value.to_s.split(/[\s,]+/).reject(&:empty?).uniq
                     elsif key == 'locations'
                       JSON.parse(value.to_s.empty? ? '[]' : value)

@@ -77,7 +77,7 @@ Use the supplied Compose file on upgrade and recreate the container. A writable 
 
 ## Monitor NGINX
 
-Open **Overview** for live HTTP rates, latency and errors. The panel updates every two seconds. Administrators also see NGINX connection states. Configure a separate read-only bearer secret for Prometheus under [Monitoring](docs/monitoring.md). The optional exporter uses HTTPS on the existing management port and opens no extra listener.
+Open **Overview** for live HTTP rates, latency and errors. The panel updates every two seconds. Administrators also see NGINX connection states. Prometheus can read aggregate [metrics](docs/monitoring.md) at HTTPS `/metrics` on the management port without a key by default. Restrict network access to this port. A dedicated bearer token is optional.
 
 ## Operator guides
 

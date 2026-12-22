@@ -33,9 +33,25 @@ Additional series use the `youshallnotpass_` prefix.
 | `tcp_opened_total`, `tcp_rejected_total`, `udp_opened_total`, `udp_rejected_total` | Opened flows and rejected admissions |
 | `tcp_upstream_bytes_total`, `tcp_downstream_bytes_total`, `udp_upstream_bytes_total`, `udp_downstream_bytes_total` | Cumulative forwarded bytes. Use rate over a range for throughput. |
 
-## Enable the Prometheus endpoint
+## Scrape the management endpoint
 
-The optional endpoint is **HTTPS GET /metrics on the management listener**, normally port 81. No additional port is opened. Existing network policy still applies. The dedicated bearer secret grants only aggregate read access. An application login, administrator session or management API token cannot replace it. The endpoint returns HTTP 403 until a valid secret is mounted. The dashboard continues to work independently.
+**HTTPS GET /metrics** is available without a key by default on the management listener (normally port 81). Anyone who can reach that address and passes the network policy can read aggregate metrics. Keep port 81 restricted. The live dashboard still requires a management session.
+
+Open **Overview → Prometheus** for the URL and configuration. Use the job below for direct access. Supply a trusted CA file when needed.
+
+```yaml
+scrape_configs:
+  - job_name: youshallnotpass
+    scheme: https
+    metrics_path: /metrics
+    scrape_interval: 15s
+    static_configs:
+      - targets: ["proxy.example.test:81"]
+```
+
+## Optional bearer protection
+
+The monitoring override explicitly requires a token, including when its file is missing or invalid. A file at the standard secret path also enables protection. For manual mounts, set `YSNP_METRICS_TOKEN_FILE` explicitly to keep protection active if the file disappears. To use direct access, omit the override, the token path variable and the secret mount.
 
 1. Choose a private management address reachable by Prometheus. Compose publishes port 81 on all interfaces by default. Restrict access to trusted clients. For containers, prefer an isolated management network and a DNS name matching the management certificate. Keep public ingress closed. Use a trusted certificate or configure the private signing CA for Prometheus.
 2. Create a random secret **outside the checkout and data volume**. In a private directory on the Docker host, use a fresh filename and limit read permission to the required service identities. On Linux the following example assumes the gateway's default UID. Give Prometheus a separate, equally protected copy or a secret mount readable by its service identity.
@@ -53,7 +69,7 @@ sudo chown 0:0 "$YSNP_METRICS_TOKEN_PATH"
 docker compose -f compose.yaml -f compose.monitoring.yaml up -d --build
 ```
 
-4. Under **Operations → Prometheus** or **Overview → Prometheus**, check for **Token configured**. The gateway reads a regular file at `/run/secrets/metrics_token` on each authorized attempt. An alternate absolute in-container path can be set with `YSNP_METRICS_TOKEN_FILE`. The token accepts 32–128 ASCII letters, digits, hyphens or underscores with an optional trailing newline. File symlinks are rejected. Avoid URLs, command-line tokens, access logs and source control.
+4. Under **Overview → Prometheus**, check for **Token configured**. The gateway reads a regular file at `/run/secrets/metrics_token` on each authorized attempt. An alternate absolute in-container path can be set with `YSNP_METRICS_TOKEN_FILE`. The token accepts 32–128 ASCII letters, digits, hyphens or underscores with an optional trailing newline. File symlinks are rejected. Avoid URLs, command-line tokens, access logs and source control.
 5. Mount the matching token at the path accessible from Prometheus. Add this job to your existing [scrape configuration](https://prometheus.io/docs/prometheus/latest/configuration/configuration/), replacing the sample name. Omit the `tls_config` block if the server chain is already trusted. Do not disable certificate verification.
 
 ```yaml
@@ -72,7 +88,7 @@ scrape_configs:
       - targets: ["proxy.example.test:81"]
 ```
 
-6. Validate with `promtool check config /etc/prometheus/prometheus.yml` and reload Prometheus. The target should report `up == 1`, `nginx_up == 1` and `youshallnotpass_access_log_up == 1`. A missing target or failed HTTPS scrape is a different failure from a successfully scraped unhealthy probe. Rotate both files together. Recreate any container whose bind mount still points to an old inode after atomic replacement. Removing the mounted secret disables scrapes.
+6. Validate with `promtool check config /etc/prometheus/prometheus.yml` and reload Prometheus. The target should report `up == 1`, `nginx_up == 1` and `youshallnotpass_access_log_up == 1`. A missing target or failed HTTPS scrape is a different failure from a successfully scraped unhealthy probe. Rotate both files together. Recreate any container whose bind mount still points to an old inode after atomic replacement. With the explicit token path set, removing the mounted secret disables scrapes.
 
 ## Exported metrics
 

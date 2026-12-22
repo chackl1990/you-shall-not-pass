@@ -29,6 +29,10 @@ class Migration
     end
   end
 
+  def self.available?
+    File.directory?(ENV.fetch('NPM_DIR', '/migration'))
+  end
+
   def self.preview
     new(false).run
   end

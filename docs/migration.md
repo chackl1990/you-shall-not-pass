@@ -20,6 +20,8 @@ The importer reads regular files resolving inside the snapshot root. It opens SQ
 
 ## Preview and stage
 
+The import link and page are available only while the snapshot directory exists. Enabling a reviewed service hides the import notice and preserves its origin in the database.
+
 As an administrator open **Operations → NPM import** and select **Check source and preview**. Review the counts, last source migration filename, certificate inventory, source service states, warnings and records. The migration filename identifies a schema revision. Confirm the application release separately. Preview validates the available PEM pairs and checks recorded certificate names against hostnames. Treat reports as private because they contain service names, addresses and account identifiers.
 
 Choose **Import disabled services** only after reviewing the snapshot. The console binds the reviewed SQLite and certificate file set to SHA-256 digests. If either changes, preview again. The same SQLite bytes cannot be imported twice, even if PEMs arrive later. Use the certificate workflow below for late files. Staging writes the target records in one transaction and removes newly created certificate files on failure.

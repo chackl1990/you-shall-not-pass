@@ -164,7 +164,7 @@
       <% if services.empty? %>
         <div class="empty py-5"><svg width="64" height="64" viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="2.5" class="text-blue mb-3"><rect x="7" y="6" width="50" height="19" rx="4"/><rect x="7" y="31" width="50" height="19" rx="4"/><path d="M32 50v8M17 58h30M15 15h7m-7 25h7"/><circle cx="48" cy="15" r="2"/><circle cx="48" cy="40" r="2"/></svg>
         <h3>No services yet</h3>
-        <% if @user['admin'] %><p class="text-secondary">Route a domain to a service or review an existing NPM installation.</p>
+        <% if @user['admin'] && Migration.available? %><p class="text-secondary">Route a domain to a service or review an existing NPM installation.</p>
         <a class="btn" href="/migration">Preview NPM import</a><% end %></div>
       <% else %>
         <div class="list-group list-group-flush">

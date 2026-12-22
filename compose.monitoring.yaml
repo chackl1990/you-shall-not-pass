@@ -1,6 +1,8 @@
 # Mount the scraper credential without publishing any additional ports.
 services:
   gate:
+    environment:
+      YSNP_METRICS_TOKEN_FILE: /run/secrets/metrics_token
     secrets:
       - metrics_token
 secrets:

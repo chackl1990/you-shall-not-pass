@@ -18,6 +18,19 @@ class BackupsTest < GateTest
     Backups.perform({ 'action' => name }.merge(fields), @admin)
   end
 
+  def test_repairs_owner_permissions_without_following_links
+    path = File.join(Store.data, 'backups')
+    Dir.mkdir(path)
+    File.chmod(0o755, path)
+    assert_empty Backups.entries
+    assert_equal 0o700, File.stat(path).mode & 0o777
+    File.rename(path, path + '.old')
+    File.chmod(0o755, path + '.old')
+    File.symlink(path + '.old', path)
+    assert_raises(BackupSnapshot::Invalid) { Backups.root }
+    assert_equal 0o755, File.stat(path + '.old').mode & 0o777
+  end
+
   def test_online_snapshot_preserves_data_and_revokes_only_copied_sessions
     token = Identity.issue('admin', Store.settings, @admin, remember: true)
     before = File.read(Certificates.paths(nil).first)

@@ -577,7 +577,10 @@ module Proxy
       # Changes can originate in the certificate worker and management process.
       File.open("#{dir}/apply.lock", File::RDWR | File::CREAT, 0o600) do |lock|
         lock.flock(File::LOCK_EX)
-        install(dir, bootstrap).tap { RamEvents.logging = Store.settings.fetch('access_log',true) }
+        install(dir, bootstrap).tap do
+          RamEvents.logging = Store.settings.fetch('access_log',true)
+          Logbook.refresh_servers
+        end
       end
     end
   rescue SystemCallError => e

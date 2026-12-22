@@ -17,6 +17,8 @@ snapshot. Keys, file contents and downloads are never served through this
 page. Keep separate encrypted backups outside the data volume. A local
 snapshot cannot recover a lost volume.
 
+The application normalizes the mode of its own backup directory to 0700. It refuses symbolic links and foreign owners. If storage is unavailable, inspect the mount, UID mapping and filesystem permissions. The default container uses UID 0. Keep existing snapshots private and avoid recursive permission changes.
+
 The scheduler starts disabled. Select **Hourly**, **Daily** or **Weekly** and
 keep between 1 and 100 scheduled snapshots. Saving starts a fresh interval
 of 1, 24 or 168 hours. The console displays the next run in browser time.

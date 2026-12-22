@@ -73,6 +73,21 @@ function askAction(message, action = 'Continue', danger = false) {
 
 (() => {
   document.querySelectorAll('select[multiple]').forEach(choiceList);
+  const proxies = document.querySelector('[data-proxies]');
+  if (proxies) {
+    const blank = proxies.lastElementChild.cloneNode(true);
+    document.querySelector('[data-add-proxy]').addEventListener('click', () => {
+      const row = blank.cloneNode(true);
+      proxies.append(row);
+      row.querySelector('input').focus();
+    });
+    proxies.addEventListener('click', event => {
+      if (!event.target.closest('[data-remove-proxy]')) return;
+      const row = event.target.closest('.input-group');
+      if (proxies.childElementCount > 1) row.remove();
+      else row.querySelector('input').value = '';
+    });
+  }
   const logic = document.getElementById('f-logic');
   const rule = document.getElementById('f-default_rule');
   if (logic && rule) {

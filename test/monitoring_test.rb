@@ -51,6 +51,21 @@ class MonitoringTest < GateTest
     end
   end
 
+  def test_direct_scrape_by_default
+    ENV.delete('YSNP_METRICS_TOKEN_FILE')
+    Monitoring.stub(:protected_scrape?, false) do
+      assert_equal 200, request('/metrics').status
+      assert_equal 403, request('/metrics',method:'POST').status
+      assert_equal 403, request('/metrics',protocol:'http').status
+      assert_equal 403, request('/metrics?token=no').status
+      assert_equal 403, request('/monitoring/live').status
+      assert_includes request('/monitoring',user:@admin).body,'No key required'
+      list = Store.save('lists', 'type'=>'ip','name'=>'Blocked','entries'=>['192.0.2.1'])
+      Store.save('settings',Store.settings.merge('global_ids'=>[list['id']]))
+      assert_equal 403, request('/metrics').status
+    end
+  end
+
   def test_separate_scrape_credentials_rotation_and_no_secret_echo
     assert_equal 403,request('/metrics',bearer:@password).status
     File.write(@path, @password+"\n")

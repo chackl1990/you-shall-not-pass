@@ -72,6 +72,7 @@ class App
       return denied unless @resource
     end
     peer = env.fetch('HTTP_X_GATE_IP')
+    @peer = peer if @scope == 'admin'
     @ip = if @resource['cloudflare_only']
             Access.client_ip(peer,nil,env['HTTP_CF_CONNECTING_IP'],cloudflare:true)
           else

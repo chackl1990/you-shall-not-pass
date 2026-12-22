@@ -65,7 +65,7 @@
     <% elsif kind == 'access' %>
       <div class="form-hint">Peer IP may identify a reverse proxy. Up to 2,048 access events are held in memory across services. Restarting clears them. Paths and request headers are omitted.</div>
     <% elsif kind == 'errors' %>
-      <div class="form-hint">Server-wide diagnostics grouped by minute. Only severity, category and occurrence count are retained. Updated about once a minute.</div>
+      <div class="form-hint">Grouped by minute and service when identified. Raw request data is discarded. Updated about once a minute.</div>
     <% end %>
   </div>
   <div class="table-responsive">
@@ -75,7 +75,7 @@
         <% case kind
            when 'login_logs' %><th>Client IP</th><th>Result</th><th>Current rule</th><th></th>
         <% when 'access' %><th>Peer IP</th><th>Method</th><th>Body sent</th><th>Status</th>
-        <% when 'errors' %><th>Severity</th><th>Category</th><th>Occurrences</th>
+        <% when 'errors' %><th>Severity</th><th>Service</th><th>Diagnostic</th><th>Occurrences</th>
         <% when 'audit' %><th>Actor</th><th>Action</th>
         <% end %>
       </tr></thead>
@@ -111,7 +111,12 @@
               <td><%= h row['status'] %></td>
             <% when 'errors' %>
               <td><span class="badge <%= row['severity'] == 'warn' ? 'bg-yellow-lt' : 'bg-red-lt' %>"><%= h row['severity'] %></span></td>
-              <td><%= h row['category'] %></td>
+              <td class="text-wrap"><%= h(scopes[row['scope']] || (row['scope'].to_s.empty? ? 'Unassigned' : row['scope'])) %></td>
+              <td class="text-wrap">
+                <strong><%= h row['category'] %></strong>
+                <div><%= h [row['phase'], row['detail']].compact.reject(&:empty?).join(' · ') %></div>
+                <% if row['hint'] %><div class="text-secondary small"><%= h row['hint'] %></div><% end %>
+              </td>
               <td><%= h row['occurrences'] %></td>
             <% when 'audit' %>
               <td><%= h row['actor'] %></td><td><%= h row['action'] %></td>

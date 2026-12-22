@@ -51,11 +51,11 @@
      sections['Management'] = [['management_domain','Restrict console to this hostname (optional)'],['management_certificate_id','Certificate',certs],
        ['timezone','Server time zone',Admin::SERVER_ZONES,'Europe/Vienna'],['retention','Login and audit log retention in days',:number,30]]
      sections['Network'] = [['global_ids','Global blocklist · overrides every exemption',lists],
-       ['trusted_proxies','Trusted reverse proxies · IP, CIDR or DNS per line',:area],['dns_grace','DNS failure grace in seconds',:number,300],['geoip_url','Country MMDB update URL']]
+       ['trusted_proxies','Trusted reverse proxies',:area],['dns_grace','DNS failure grace in seconds',:number,300],['geoip_url','Country MMDB update URL']]
      sections['Nginx'] = [['access_log','Enable access logs · RAM only',:check,true],['default_site','Unmatched requests',%w[404 444 welcome redirect html]],['default_redirect_url','Default redirect URL'],['default_html','Default site HTML',:area],['advanced_http','HTTP directives',:area]]
    end %>
 <% if r['npm_reset_required'] %><div class="alert alert-warning">The source password was missing or looked like a placeholder. Set a new password before enabling this account.</div><% end %>
-<% if r['npm_origin'] %><div class="alert alert-warning">Imported from <%= h r['npm_origin'] %>. Review all access rules and directives before enabling.</div><% end %>
+<% if r['npm_origin'] && !r['enabled'] %><div class="alert alert-warning">Imported from <%= h r['npm_origin'] %>. Review all access rules and directives before enabling.</div><% end %>
 <form method="post" class="card resource-editor" action="/<%= @kind %><%= "/#{r['id']}" if r['id'] %>" <%= 'data-sealed' if local_password %>>
   <%= csrf_field %>
   <% if service && r['migration_blocked'] %>
@@ -97,7 +97,29 @@
              value = r.fetch(key,default)
              multiple = key.end_with?('_ids') %>
           <div class="<%= mode==:area ? 'col-12' : 'col-md-6' %><%= ' switch-field' if mode==:check %>">
-          <% if key=='locations' %>
+          <% if key == 'trusted_proxies' %>
+            <fieldset class="border rounded p-3" id="trusted-proxies">
+              <legend class="float-none w-auto px-1 fs-4 mb-0">Trusted reverse proxies</legend>
+              <div class="d-flex flex-wrap gap-3 mb-2 align-items-center">
+                <span class="badge bg-green-lt">Built-in Nginx · automatic</span>
+                <span>Connected peer <code><%= h @peer %></code></span>
+                <span>Effective client <code><%= h @ip %></code></span>
+              </div>
+              <p class="text-secondary mb-2">Leave this empty for direct connections. Add only external proxies that set or sanitize forwarding headers. A trusted peer can change the client IP used for access rules and sign-in protection.</p>
+              <div data-proxies>
+                <% (Array(value) + ['']).each do |entry| %>
+                  <div class="input-group mb-2">
+                    <input class="form-control font-monospace" name="trusted_proxies[]" value="<%= h entry %>" aria-label="Proxy IP, CIDR or DNS name" placeholder="IP, CIDR or DNS name" autocomplete="off" spellcheck="false">
+                    <button class="btn btn-outline-secondary" type="button" data-remove-proxy>Remove</button>
+                  </div>
+                <% end %>
+              </div>
+              <div class="d-flex flex-wrap align-items-center gap-2">
+                <button class="btn btn-sm" type="button" data-add-proxy>+ Add proxy</button>
+                <span class="text-secondary small">Examples · 192.0.2.10 · 192.0.2.0/28 · edge.example.org</span>
+              </div>
+            </fieldset>
+          <% elsif key=='locations' %>
             <%= partial('locations') %>
           <% elsif mode == :check %>
             <label class="form-check form-switch mb-0"><input class="form-check-input" type="checkbox" name="<%= key %>" value="1" <%= 'checked' if value %>><span class="form-check-label"><%= label %></span></label>

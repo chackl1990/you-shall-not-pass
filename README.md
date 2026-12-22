@@ -7,7 +7,9 @@ A self-hosted NGINX reverse proxy with a Ruby web console for HTTP hosts, TCP an
 >
 > **For personal use, homelabs and small businesses, I recommend [NGINX Proxy Manager](https://nginxproxymanager.com/).** YouShallNotPass makes the same basic job more complex. A mistake in an IP, network or DNS rule can expose a private service or lock you out of the console.
 
-[Installation](#installation) · [Screenshots](#screenshots) · [Protect a host](#protect-a-host) · [Migrate from NPM](#migrate-from-nginx-proxy-manager) · [Recovery](#recover-console-access) · [Uninstall](#uninstall) · [Guides](#operator-guides)
+[Installation](#installation) · [Screenshots](#screenshots) · [Protect a host](#protect-a-host) · [Migrate from NPM](#migrate-from-nginx-proxy-manager) · [Recovery](#recover-console-access) · [Uninstall](#uninstall) · [Guides](#operator-guides) · [License](#license)
+
+**License** · [MIT-based license with additional mandatory use restrictions](LICENSE). Read the [prohibited uses](#license) before installation or redistribution.
 
 > [!IMPORTANT]
 > **Port 81 requires HTTPS.** Open `https://SERVER-IP:81`. Plain HTTP on this port will fail.
@@ -368,4 +370,12 @@ python test/monitoring_browser.py
 
 </details>
 
-This project has no public license grant. The [Tabler license](app/Tabler-LICENSE) applies to its bundled assets.
+## License
+
+YouShallNotPass is source available under the [MIT License with Additional Use Restrictions](LICENSE). All three sections form one license. The unmodified MIT License is unavailable as a separate option for this project.
+
+**Commercial use, modification, resale, redistribution and paid hosting are permitted** subject to the full license. Preserve its terms in forks, sublicenses, binaries and container images. Providers of hosted or managed proxy services must pass the restrictions on to customers. You may keep your changes private.
+
+**Prohibited uses** include illegal activities, terrorism, human trafficking, dark web services, deployments that put human or animal safety at risk, and the operation or protection of critical infrastructure. The license also prohibits use by or for healthcare facilities, medical and veterinary practices, pharmacies, medicine manufacturers, governments and state institutions, including outsourced operations.
+
+Read [Sections 2 and 3](LICENSE) for the full scope and conditions. The [application copy](app/lib/LICENSE.txt) ships with the container and application updates. NGINX, Ruby, [Tabler](app/Tabler-LICENSE) and other third-party components retain their own licenses.

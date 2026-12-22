@@ -1,0 +1,136 @@
+MIT License with Additional Use Restrictions
+YouShallNotPass · Version 1.0
+
+This software is licensed under the MIT License, subject to the additional
+mandatory use restrictions set out below.
+
+These restrictions form an integral and inseparable part of this license
+and shall take precedence over any conflicting provisions of the MIT
+License. Sections 1, 2 and 3 form a single license. Section 1 is not
+offered as a separate licensing option.
+
+This license applies to the YouShallNotPass software and documentation
+released under it. NGINX, Ruby, Tabler and other independently licensed
+components remain subject to their own licenses. This license does not
+restrict rights granted independently under those licenses or extend to
+independent works merely distributed alongside the Software.
+
+All provisions apply only to the extent permitted by applicable law.
+Nothing in this license limits rights or excludes liability where
+applicable law prohibits such a limitation or exclusion.
+
+1. MIT License
+==============
+
+Copyright (c) 2026 YouShallNotPass contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+2. Additional Use Restrictions
+==============================
+
+No permission is granted for any of the following uses, whether directly or
+through a contractor, service provider or other intermediary. These
+prohibitions apply equally to modified versions. You may not knowingly
+supply the Software or its functionality for any prohibited use.
+
+2.1 Illegal activity, terrorism and human trafficking
+
+Any use that violates applicable law or helps plan, carry out, recruit for,
+promote, finance, facilitate or conceal unlawful activity, terrorism or
+human trafficking.
+
+2.2 Dark web
+
+Operating, hosting, publishing, proxying or providing access to hidden
+services on anonymity networks, including Tor onion services and I2P sites.
+This prohibition applies even to lawful content. A visitor’s use of a Tor
+exit node to reach a public website does not by itself violate this clause.
+
+2.3 Human and animal safety
+
+Any use on which the life, health or physical safety of a person or animal
+depends. This includes deployments where a failure, outage, delay,
+misconfiguration or security breach could reasonably be expected to endanger
+a person or animal.
+
+2.4 Healthcare and medicines
+
+Any use by, within or on behalf of hospitals, clinics, physicians’ offices,
+dental practices, veterinary practices, other healthcare facilities,
+pharmacies or manufacturers of medicines for humans or animals.
+
+2.5 Critical infrastructure
+
+Operating, controlling, monitoring, securing, administering or providing
+access to infrastructure designated as critical by applicable law or
+necessary for an essential service whose disruption could seriously harm
+public health, safety, the economy or society. Examples include essential
+energy, water, sanitation, food supply, transport, communications, digital
+infrastructure, payment and emergency services. Ordinary business IT is
+covered by this clause only when it serves such a critical function.
+
+2.6 Government and state institutions
+
+Any use by or on behalf of governments at any level, public authorities,
+municipalities, ministries, courts, armed forces, law enforcement agencies
+or other state institutions.
+
+The exclusions for healthcare, medicines and government cover all activities
+of the listed organizations, including public websites, internal
+administration, development, testing and outsourced operations.
+
+Safety warning
+
+YouShallNotPass is a hobby project in early alpha testing. The maintainer
+considers any prohibited use to be grossly negligent. This is the
+maintainer’s safety assessment. Applicable law and the facts of each case
+determine legal responsibility.
+
+3. Mandatory Preservation of Restrictions
+=========================================
+
+Commercial use, paid hosting and distribution of modified versions in source
+or binary form are permitted. You may charge for copies and services. You
+need not publish your modifications or disclose your source code.
+
+3.1 Keep the license with the Software
+
+Include the copyright notice and this complete, unchanged license, including
+the safety warning and disclaimer, with every copy or substantial portion of
+the Software, including forks, modified versions, binaries and container
+images. For packaged distributions, include the text in the package or
+accompanying materials.
+
+3.2 Preserve the restrictions
+
+Draw recipients’ attention to the prohibited uses before distribution. Every
+sublicense and onward distribution must preserve these conditions and
+prohibitions in full. You may license your additions separately only if
+doing so leaves these conditions and prohibitions intact for the Software as
+modified. You may not waive them for anyone else.
+
+3.3 Apply the restrictions to hosted services
+
+If you offer the Software’s functionality as a hosted or managed service,
+require customers to accept these conditions and prohibitions before
+activation and to impose them on any customers to whom they resell the
+service. If you become aware of a prohibited use, you must stop providing
+the service for that use. Merely visiting a website behind the proxy does
+not make a visitor a hosting customer.

@@ -68,8 +68,8 @@ Do not initialize these packages using the public repository's Actions token. Du
 
 ## Container verification
 
-Use local tests during development. Pushes, pull requests and tags do not
-start GitHub Actions. At release time, open **Test and publish → Run workflow**
+Every push to main runs **rubytest**. It checks the application without building an image.
+At release time, open **dockerbuild → Run workflow**
 and select the release ref. The default checks AMD64 and emulated ARM64
 without publishing. Select **Publish verified release images to private GHCR**
 to publish from `main`, `develop` or a `vX.Y.Z` tag. The private release job

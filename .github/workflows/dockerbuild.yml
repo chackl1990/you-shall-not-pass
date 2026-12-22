@@ -1,4 +1,4 @@
-name: Test and publish
+name: dockerbuild
 run-name: ${{ inputs.publish && 'Test and publish private images' || 'Test only' }} · ${{ github.ref_name }}
 on:
   workflow_dispatch:
@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: gate-${{ github.ref }}-${{ inputs.publish }}
+  group: dockerbuild-${{ github.ref }}-${{ inputs.publish }}
   cancel-in-progress: true
 
 jobs:

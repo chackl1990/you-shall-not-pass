@@ -7,9 +7,9 @@ Open **Operations → Updates** as a management administrator. The application c
 | Latest Release | GitHub's latest published stable release (default) |
 | Latest Pre-Release | Most recently published non-draft pre-release among the 100 most recent releases |
 | Custom Release | Published release tag such as `v1.2.3`. Branches, repository URLs and arbitrary commit IDs are not accepted. |
-| Current main commit with passing Ruby tests | The exact current main commit must have a successful Ruby test step in this repository's manually dispatched ci.yml workflow. Both the test job and the combined publish test step qualify. A different commit, a skipped step or a missing run cannot qualify. |
+| Current main commit with passing Ruby tests | The current tip of main. The updater never falls back to an older commit. |
 
-The main check inspects the latest attempts of up to ten matching runs. It neither requests a build nor falls back to an older commit. Checks can report that no matching release or successful test exists. Checks use HTTPS to api.github.com without credentials. A rate limit or unavailable API leaves installation disabled until a successful check. Set `YSNP_DISABLE_UPDATE_CHECK=1` to suppress automatic checks on isolated systems.
+Every source requires the latest matching rubytest workflow run for the exact target commit to have completed successfully on a push to main. The job and its Ruby test step must also have succeeded. The updater checks again before downloading. Missing or deleted runs, skipped steps and manual Docker builds cannot authorize updates. Checks can report that no matching release or successful test exists. Checks use HTTPS to api.github.com without credentials. A rate limit or unavailable API leaves installation disabled until a successful check. Set `YSNP_DISABLE_UPDATE_CHECK=1` to suppress automatic checks on isolated systems.
 
 ## Prepare and restart
 

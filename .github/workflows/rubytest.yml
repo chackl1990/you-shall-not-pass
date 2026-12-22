@@ -1,0 +1,41 @@
+name: rubytest
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  rubytest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container:
+      image: ruby:4.0.10-slim-trixie
+      options: --tmpfs /tmp:rw,nosuid,nodev,size=256m,mode=1777
+    env:
+      YSNP_CONTAINER: '1'
+      BUNDLE_FROZEN: 'true'
+      BUNDLE_PATH__SYSTEM: 'true'
+      BUNDLE_SILENCE_ROOT_WARNING: 'true'
+    steps:
+      - name: Install test dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            git ca-certificates build-essential libssl-dev libyaml-dev pkg-config \
+            libseccomp2 openssl tzdata nginx libnginx-mod-http-headers-more-filter libnginx-mod-stream
+          nginx -v
+          test -s /usr/lib/nginx/modules/ngx_stream_module.so
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install locked gems
+        working-directory: app
+        run: |
+          gem install --conservative --no-document bundler -v 4.0.24
+          bundle _4.0.24_ install --jobs 3 --retry 3
+      - name: Run Ruby tests
+        working-directory: app
+        run: |
+          bundle exec ruby -Itest -e 'tests = Dir["test/*_test.rb"].sort; abort "No tests found" if tests.empty?; tests.each { |f| require_relative f }'

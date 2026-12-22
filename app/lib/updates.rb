@@ -9,9 +9,6 @@ class GithubUpdates
   class Unavailable < StandardError; end
   REPO = 'chackl1990/you-shall-not-pass'
   TAG = /\A[A-Za-z0-9][A-Za-z0-9._+-]{0,127}\z/
-  STEPS = { 'test'=>'Run Ruby tests in the container runtime',
-            'publish'=>'Prepare base and test before publishing' }.freeze
-
   def request(http, path, limit)
     req = Net::HTTP::Get.new(path)
     req['User-Agent'] = 'YouShallNotPass-Update'
@@ -47,16 +44,16 @@ class GithubUpdates
   end
 
   def tested?(sha)
-    runs = api("actions/workflows/ci.yml/runs?branch=main&event=workflow_dispatch&head_sha=#{sha}&per_page=10")
-    runs.fetch('workflow_runs').any? do |run|
-      next unless run['head_sha'] == sha && run['head_branch'] == 'main' &&
-                  run.dig('head_repository','full_name') == REPO && run['id'].is_a?(Integer)
-      api("actions/runs/#{run['id']}/jobs?filter=latest").fetch('jobs').any? do |job|
-        name = STEPS[job['name']]
-        name && job['head_sha'] == sha && job.fetch('steps', []).any? do |step|
-          step['name'] == name && step['conclusion'] == 'success'
-        end
-      end
+    runs = api("actions/workflows/rubytest.yml/runs?branch=main&event=push&head_sha=#{sha}&per_page=1")
+    run = runs.fetch('workflow_runs').first
+    return false unless run && run['head_sha'] == sha && run['head_branch'] == 'main' &&
+                        run['event'] == 'push' && run['path'] == '.github/workflows/rubytest.yml' &&
+                        run['status'] == 'completed' && run['conclusion'] == 'success' &&
+                        run.dig('head_repository','full_name') == REPO && run['id'].is_a?(Integer)
+
+    api("actions/runs/#{run['id']}/jobs?filter=latest").fetch('jobs').any? do |job|
+      job['name'] == 'rubytest' && job['head_sha'] == sha && job['conclusion'] == 'success' &&
+        job.fetch('steps', []).any? { |step| step['name'] == 'Run Ruby tests' && step['conclusion'] == 'success' }
     end
   end
 
@@ -85,8 +82,8 @@ class GithubUpdates
     end
     sha = object['sha']
     raise UpdateFiles::Invalid unless object['type'] == 'commit' && UpdateFiles::SHA.match?(sha.to_s)
-    if main && !tested?(sha)
-      raise Unavailable, "No successful Ruby test step for current main (#{sha[0,12]})."
+    unless tested?(sha)
+      raise Unavailable, "A successful rubytest run on main is required for #{sha[0,12]}."
     end
     tree = api("git/commits/#{sha}").dig('tree','sha')
     raise UpdateFiles::Invalid unless UpdateFiles::SHA.match?(tree.to_s)

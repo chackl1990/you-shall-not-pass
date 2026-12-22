@@ -16,7 +16,7 @@
         <span class="ms-auto badge bg-<%= tone %>-lt"><%= status %></span>
       </div>
       <div class="card-body">
-        <p>Checks GitHub at startup and every 24 hours. Downloading an update requires administrator confirmation.</p>
+        <p>Checks GitHub at startup and every 24 hours. Every source requires a successful rubytest run on main for the exact commit. An administrator confirms the download.</p>
         <dl class="row mb-2">
           <dt class="col-4">Installed</dt><dd class="col-8 text-break"><code><%= h Updates.running %></code></dd>
           <dt class="col-4">Last check</dt><dd class="col-8"><% if state['checked'] %><time data-time="<%= state['checked'] %>"><%= Time.at(state['checked']).utc %></time><% else %>—<% end %></dd>

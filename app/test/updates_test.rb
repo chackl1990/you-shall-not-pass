@@ -33,6 +33,13 @@ class UpdatesTest < GateTest
     %w[tags/v1 tags/v2 tags/v3 heads/main].each do |ref|
       @api["git/ref/#{ref}"] = {'object'=>{'type'=>'commit','sha'=>SHA}}
     end
+    @step = {'name'=>'Run Ruby tests', 'conclusion'=>'success'}
+    @job = {'name'=>'rubytest','head_sha'=>SHA,'steps'=>[@step],'conclusion'=>'success'}
+    @run = {'id'=>7, 'head_branch'=>'main','head_sha'=>SHA,'head_repository'=>{'full_name'=>GithubUpdates::REPO},
+            'event'=>'push', 'path'=>'.github/workflows/rubytest.yml','status'=>'completed','conclusion'=>'success'}
+    @runs = [@run]
+    @api["actions/workflows/rubytest.yml/runs?branch=main&event=push&head_sha=#{SHA}&per_page=1"] = {'workflow_runs'=>@runs}
+    @api['actions/runs/7/jobs?filter=latest'] = {'jobs'=>[@job]}
     @fixture = ->(path) { @api.fetch(path) }
   end
 
@@ -48,25 +55,25 @@ class UpdatesTest < GateTest
     end
   end
 
-  def test_main_requires_successful_ruby_step_on_exact_head
-    step = {'name'=>GithubUpdates::STEPS['test'], 'conclusion'=>'failure'}
-    job = {'name'=>'test','head_sha'=>SHA,'steps'=>[step]}
-    run = {'id'=>7, 'head_branch'=>'main','head_sha'=>SHA,'head_repository'=>{'full_name'=>GithubUpdates::REPO}}
-    @api["actions/workflows/ci.yml/runs?branch=main&event=workflow_dispatch&head_sha=#{SHA}&per_page=10"] = {'workflow_runs'=>[run]}
-    @api['actions/runs/7/jobs?filter=latest'] = {'jobs'=>[job]}
+  def test_every_source_requires_successful_rubytest_for_exact_commit
     @github.stub(:api,@fixture) do
-      assert_raises(GithubUpdates::Unavailable) { @github.resolve('main',nil) }
-      step['conclusion'] = 'success'
-      job['head_sha'] = TREE
-      refute @github.tested?(SHA)
-      job['head_sha'] = SHA
       assert_equal ['main',SHA,@tree], @github.resolve('main',nil)
-      step['name'] = 'Unrelated tests'
-      refute @github.tested?(SHA)
-      job['name'] = 'publish'
-      step['name'] = GithubUpdates::STEPS['publish']
-      assert @github.tested?(SHA)
-      run['head_repository']['full_name'] = 'fork/untrusted'
+      @run['conclusion'] = 'failure'
+      %w[main latest custom preview].each do |source|
+        assert_raises(GithubUpdates::Unavailable) { @github.resolve(source,'v2') }
+      end
+      @run['conclusion'] = 'success'
+      [[@run,'head_sha',TREE],[@run,'event','workflow_dispatch'],[@run,'status','in_progress'],
+       [@run,'path','.github/workflows/dockerbuild.yml'],[@run,'head_branch','develop'],
+       [@job,'name','publish'],[@job,'head_sha',TREE],[@job,'conclusion','skipped'],
+       [@step,'name','Other tests'],[@step,'conclusion','skipped'],
+       [@run['head_repository'],'full_name','fork/untrusted']].each do |row,key,value|
+        original = row[key]
+        row[key] = value
+        refute @github.tested?(SHA), key
+        row[key] = original
+      end
+      @runs.clear
       refute @github.tested?(SHA)
     end
   end

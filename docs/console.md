@@ -56,7 +56,7 @@ Setup suggests the browser's time zone. Under **Settings → Management → Serv
 
 Administrators can open **Operations → Monitoring** to copy the generated key and see the scrape URL for the current address. **Require API key** is on by default. Turning it off lets anyone who can reach the endpoint read metrics and host names. An externally mounted token file takes precedence. See [monitoring setup](monitoring.md).
 
-**Settings → Nginx → Enable monitoring** controls collection independently. Switching it off stops the collectors and live log refresh, hides dashboard measurements and disables `/metrics`. Login and authorization records remain available.
+**Operations → Monitoring → Enable monitoring** controls collection independently. Switching it off stops the collectors and live log refresh, hides dashboard measurements and disables `/metrics`. Login and authorization records remain available.
 
 ## Text logs
 
@@ -66,7 +66,7 @@ The newest entries appear at the bottom. Turn off **Auto-scroll** to keep your r
 
 ## Trusted reverse proxies
 
-Open **Settings → Network**. The built-in Nginx passes the actual TCP peer to Ruby automatically. Leave the list empty when clients connect directly. Each row accepts one external proxy IP, CIDR or DNS name. Remove unwanted rows and save the settings. Compare the connected peer and effective client after saving.
+Open **Settings → Network**. This list applies to management, HTTP hosts and stream sign-in pages. TCP and UDP traffic uses the direct peer. For example, if a load balancer at `10.0.0.5` forwards requests and sanitizes their IP headers, enter `10.0.0.5`. The built-in Nginx passes the actual TCP peer to Ruby automatically. Leave the list empty when clients connect directly. Each row accepts one external proxy IP, CIDR or DNS name. Remove unwanted rows and save the settings. Compare the connected peer and effective client after saving.
 
 Only trust proxies that sanitize forwarding headers. Ruby walks X-Forwarded-For from right to left while the current hop is trusted, falling back to X-Real-IP when the chain is empty. This affects client network rules, locks and OTP exemptions. Cloudflare-only hosts use a separate check of the peer and CF-Connecting-IP.
 
@@ -76,8 +76,6 @@ The signed-in sidebar shows the application tag or short revision, Ruby version 
 
 Text log windows have a dedicated vertical scrollbar. **Logs → Sign-ins** shows management and service sign-ins in a table with result filters and lock controls. All other log tabs, including **Changes**, display up to 500 matching entries as text, oldest first. Turn off **Auto-scroll** to read earlier entries while updates continue. The scope filter also applies to configuration changes.
 
-**Nginx access** shows recent events from RAM. **Saved access** shows events saved in SQLite. Switching between these two views keeps the scope and peer IP filters. Both refresh at the interval configured under **Settings → Nginx**.
-
-Enable **Persist access logs** globally and on the individual host or stream to save events in batches. Busy services can generate heavy disk writes and larger backups. Turning either switch off stops new writes for that service. Saved events remain until their retention period expires. See [saving access events](monitoring.md#saving-access-events).
+**Logs → Access** reads daily text files in `/data/access-logs`. Use **General → Persist access logs** on each host or stream that needs a history. Monitoring must be active. Turning persistence off leaves earlier lines available until expiry. See [saving access events](monitoring.md#saving-access-events) for filtering, retention and disk usage.
 
 On **Certificates**, expand **Certificate checks · ACME & DNS request log** to see the last 100 events in your browser’s time zone, oldest first. Use **Refresh log** to load new events. The window shares the **Auto-scroll** setting with **Logs**. Turn it off to keep your scroll position when refreshing.

@@ -111,6 +111,13 @@ class RubyRegistryTest < Minitest::Test
     end
   end
 
+  def test_check_only_reads_metadata_and_skips_layer_download
+    image
+    assert_equal @newer, @registry.fetch(nil, check_only: true)
+    assert_empty @calls.map(&:first) & @blobs
+    assert_empty Dir.children(@work)
+  end
+
   def test_current_older_and_incompatible_images_never_download_layers
     image(version: RUBY_VERSION)
     assert_raises(RubyRegistry::Current) { @registry.fetch(@work) }

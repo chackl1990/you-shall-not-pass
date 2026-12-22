@@ -1,12 +1,13 @@
-<% labels = { 'login_logs'=>'Sign-ins', 'access'=>'Nginx access', 'saved_access'=>'Saved access', 'audit'=>'Changes' }
+<% labels = { 'login_logs'=>'Sign-ins', 'access'=>'Access', 'audit'=>'Changes' }
    labels.merge!('errors'=>'Nginx errors', 'ruby_management'=>'Ruby-Management', 'ruby_public'=>'Ruby-Public') if @user['admin']
-   kind = labels.key?(@params['log']) ? @params['log'] : 'login_logs'
+   requested = @params['log'] == 'saved_access' ? 'access' : @params['log']
+   kind = labels.key?(requested) ? requested : 'login_logs'
    scope = (@scope_filter || @params['scope']).to_s
    ip = @params['ip'].to_s.strip
    result = @params['result'].to_s
    scopes = Access.scope_labels(@user)
    text_view = kind != 'login_logs'
-   access_view = %w[access saved_access].include?(kind)
+   access_view = kind == 'access'
    if text_view
      lines = Logbook.text(kind, @user, scope: scope, ip: ip)
      if kind == 'audit' || Store.monitoring?
@@ -24,7 +25,7 @@
     <ul class="nav nav-tabs card-header-tabs">
       <% labels.each do |value, label|
            tab = {'log'=>value, 'scope'=>scope}
-           tab['ip'] = ip if access_view && %w[access saved_access].include?(value) && !ip.empty? %>
+           tab['ip'] = ip if access_view && value == 'access' && !ip.empty? %>
         <li class="nav-item">
           <a class="nav-link <%= 'active' if kind == value %>" href="/logs?<%= h Rack::Utils.build_query(tab) %>"><%= label %></a>
         </li>
@@ -74,19 +75,15 @@
           <span class="form-check-label">Refresh every 10 seconds</span>
         </label>
       </div>
+    <% elsif access_view %>
+      <div class="form-hint">
+        Showing text from daily <code>/data/access-logs/*.log</code> files.
+        <% unless Store.monitoring? %><strong>Monitoring is off. New writes and live refresh are paused.</strong><% end %>
+        To save events, enable <strong>Persist access logs</strong> in the host or stream's General tab.
+        Reads search the latest 4 MiB. Older files remain available on the Docker host until expiry.
+      </div>
     <% elsif !interval %>
-      <div class="form-hint">
-        Monitoring is off. Refresh manually to see available entries.
-        <% if kind == 'saved_access' %>Saving new access events is paused. Existing records remain until their retention period expires.<% end %>
-      </div>
-    <% elsif kind == 'access' %>
-      <div class="form-hint">This shared RAM buffer holds up to 2,048 events and clears on restart. The peer IP may belong to a reverse proxy. See Saved access for retained events.</div>
-    <% elsif kind == 'saved_access' %>
-      <div class="form-hint">
-        While monitoring is on, events are saved in SQLite in batches when <strong>Persist access logs</strong> is enabled both globally and for the service.
-        Turning either switch off stops new writes. Existing records remain until their retention period expires.
-      </div>
-      <div class="text-warning small mt-1">Busy services can generate heavy disk writes and larger backups. Saved events include peer IP addresses.</div>
+      <div class="form-hint">Monitoring is off. Refresh manually to see available entries.</div>
     <% elsif kind == 'errors' %>
       <div class="form-hint">Grouped by minute and service when identified. Raw request data is discarded. Updated about once a minute.</div>
     <% end %>

@@ -1,10 +1,21 @@
 <% enabled = Store.monitoring? %>
-<% unless enabled %>
-  <div class="alert alert-warning d-block">
-    <strong>Monitoring is off.</strong> The <code>/metrics</code> endpoint returns HTTP 404 until you enable monitoring under <a href="/settings">Settings</a> → Nginx.
-    You can configure access in advance.
+<section class="card mb-3">
+  <div class="card-body">
+    <form method="post" action="/monitoring/collection" id="monitoring-collection" class="d-flex align-items-center gap-2 flex-wrap">
+      <%= csrf_field %>
+      <input type="hidden" name="monitoring_enabled" value="0">
+      <label class="form-check form-switch mb-0">
+        <input id="monitoring-enabled" class="form-check-input" type="checkbox" name="monitoring_enabled" value="1" <%= 'checked' if enabled %>>
+        <span class="form-check-label fw-bold">Enable monitoring</span>
+      </label>
+      <button type="submit" class="btn btn-primary btn-sm ms-auto">Save changes</button>
+    </form>
+    <div class="form-hint">Controls dashboard metrics, Prometheus and log collection. Switching it off pauses access log writes and keeps your key and storage preferences. Sign-ins are still recorded.</div>
+    <% unless enabled %>
+      <p class="text-warning-emphasis mb-0 mt-2"><strong>Monitoring is off.</strong> The <code>/metrics</code> endpoint returns HTTP 404.</p>
+    <% end %>
   </div>
-<% end %>
+</section>
 <div class="row row-cards">
   <div class="<%= enabled ? 'col-lg-7' : 'col-12' %>">
     <section class="card">
@@ -72,7 +83,7 @@
       <div class="card-body">
         <p><code>nginx_*</code> measures the entire server, including management requests and status probes.</p>
         <p><code>youshallnotpass_http_*</code> measures host requests and stream authorization pages. It excludes the console, unmatched requests and TCP/UDP payloads. TCP and UDP relay counters use separate series.</p>
-        <p>Monitoring processes access events in RAM and saves hourly totals. <strong>Persist access logs</strong> also saves individual events when enabled globally and on the service. This does not change the counters.</p>
+        <p>Monitoring processes access events in RAM and saves hourly totals. <strong>Persist access logs</strong> saves individual lines in daily <code>.log</code> files for the hosts and streams where you enable it. This does not change the counters.</p>
         <p><code>youshallnotpass_host_http_responses_total</code> groups responses by <code>host_id</code>, <code>host_name</code> and <code>status_class</code> (<%= h Monitoring::STATUS_CLASSES.join(", ") %>). Nginx records the final status of each logged request.</p>
         <p><code>youshallnotpass_update_available</code> is 1 when the stored check reports an available update and 0 otherwise. See <a href="/updates">Updates</a> for check errors.</p>
         <p class="mb-0">Anyone with access to this endpoint can see host display names. Avoid sensitive names or enable the scrape token.</p>

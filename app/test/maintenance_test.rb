@@ -4,6 +4,7 @@ require_relative 'helper'
 require_relative '../lib/app'
 require_relative '../lib/gem_maintenance'
 require 'rack/mock'
+require 'timeout'
 
 class MaintenanceTest < GateTest
   def setup
@@ -140,6 +141,49 @@ class MaintenanceTest < GateTest
     end
   end
 
+  def test_independent_runtime_checks_do_not_prepare_or_restart
+    Maintenance.stub(:enabled?, true) do
+      patch = RuntimePatch.new('ruby')
+      RuntimePatch.stub(:new, patch) do
+        params = {'action'=>'check_patch'}
+        %w[nginx ruby].each do |component|
+          patch.stub(:check, -> { raise RuntimePatch::Current }) do
+            response = post(@admin, 'check_patch', component:component)
+            assert_equal 303, response.status
+            assert_equal "/updates?runtime=#{component}#runtime-#{component}", response['location']
+            Timeout.timeout(3) { sleep 0.01 while Updates.busy? }
+          end
+          assert_equal :current, Maintenance.patch_status(component)
+        end
+        token = Identity.issue('admin', Store.settings, @admin)
+        page = Rack::MockRequest.new(App.new).get('https://gate.test/updates',
+          'HTTP_X_GATE_SCOPE'=>'admin','HTTP_X_GATE_IP'=>'192.0.2.1',
+          'HTTP_COOKIE'=>"__Host-s_#{Identity.digest('admin')[0,12]}=#{token}").body
+        assert_match(/NGINX [^<]*<span [^>]+>✅ Up to date/, page)
+        assert_match(/Ruby #{Regexp.escape(RUBY_VERSION)} <span [^>]+>✅ Up to date/, page)
+        assert_equal 2, page.scan('✅ Up to date').size
+        refute_includes page, 'Ruby · ✅ Up to date'
+        assert_includes page, 'Force-Update'
+        assert_equal 2, page.scan('value="check_patch"').size
+        patch.stub(:check, -> { raise IOError }) do
+          capture_io { Maintenance.submit(params.merge('component'=>'ruby'), @admin).value }
+        end
+        assert_equal :failed, Maintenance.patch_status('ruby')
+        assert Maintenance.nginx_current?
+        patch.stub(:check, true) do
+          Maintenance.submit(params.merge('component'=>'nginx'), @admin).value
+        end
+        assert_equal :available, Maintenance.patch_status('nginx')
+        refute Maintenance.nginx_current?
+        refute Maintenance.restarting?
+        refute Updates.busy?
+      end
+    end
+  ensure
+    Maintenance.instance_variable_set(:@progress, nil)
+    Maintenance.instance_variable_get(:@patch_status).clear
+  end
+
   def test_manual_runtime_patches_require_confirmation_and_use_fixed_sources
     params = {'action'=>'patch', 'ack'=>'1', 'component'=>'nginx'}
     RuntimePatch.stub(:nginx_version, '1.30.0') do
@@ -158,7 +202,11 @@ class MaintenanceTest < GateTest
               capture_io { Maintenance.submit(request, @admin).value }
             end
             assert_equal(error == RuntimePatch::Current, Maintenance.nginx_current?)
-            assert_includes Maintenance.progress, text
+            if error == RuntimePatch::Current
+              assert_nil Maintenance.progress
+            else
+              assert_includes Maintenance.progress, text
+            end
             refute Updates.busy?
             refute Maintenance.restarting?
           end
@@ -205,7 +253,8 @@ class MaintenanceTest < GateTest
     SH
     # POSIX sh does not support '-' in function names.
     multiple = ['1.28.7-1~trixie', '1.30.2-1~trixie', '1.32.0-1~trixie', '1.30.3-1~trixie']
-    [[multiple, 'update', '1.30.3-1~trixie'], [['1.30.1-2~trixie'], 'update', '1.30.1-2~trixie'],
+    [[multiple, 'check', nil], [['1.30.1-1~trixie'], 'check', nil], [['1.32.0-1~trixie'], 'check', nil],
+     [multiple, 'update', '1.30.3-1~trixie'], [['1.30.1-2~trixie'], 'update', '1.30.1-2~trixie'],
      [['1.30.1-1~trixie','1.32.0-1~trixie'], 'update', nil],
      [['1.30.1-1~trixie','1.30.0-1~trixie'], 'force', '1.30.1-1~trixie'],
      [['1.30.0-1~trixie'], 'force', nil]].each do |versions, mode, expected|
@@ -213,8 +262,13 @@ class MaintenanceTest < GateTest
         index = versions.map { |v| "Version: #{v}" }.join("\n")
         code = (stubs + script).gsub('apt-get', 'apt_get').gsub('apt-cache', 'apt_cache').gsub('dpkg-query', 'dpkg_query')
         status = system({'INDEX'=>index}, '/bin/sh', '-c', code, 'test', 'target', '1.30.1', mode, chdir: work)
-        refute status
-        assert_equal(expected || mode == 'force' ? 1 : 10, $?.exitstatus)
+        if mode == 'check'
+          assert_equal versions == multiple, status
+          assert_equal(versions == multiple ? 0 : (versions.first.start_with?('1.32.') ? 1 : 10), $?.exitstatus)
+        else
+          refute status
+          assert_equal(expected || mode == 'force' ? 1 : 10, $?.exitstatus)
+        end
         if expected
           assert_equal expected, File.read(File.join(work, 'selected')).strip.split('=').last
         else

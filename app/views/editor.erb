@@ -8,7 +8,7 @@
    lists = opts.call(Store.all('lists'))
    certs = {''=>'Default self-signed certificate'}.merge(opts.call(Store.all('certificates').select { |c| c['status']=='ready' }))
    local_password = @kind=='users' || (@kind=='members' && @parent['type']=='local')
-   hints = {'cloudflare_only'=>'cloudflare-rule-hint', 'monitoring_enabled'=>'monitoring-hint',
+   hints = {'cloudflare_only'=>'cloudflare-rule-hint',
             'persist_access_log'=>'persist-hint persist-warning'}
    sections = {}
    if service
@@ -54,8 +54,7 @@
        ['timezone','Server time zone',Admin::SERVER_ZONES,'Europe/Vienna'],['retention','Log retention in days, including saved access',:number,30]]
      sections['Network'] = [['global_ids','Global blocklist · overrides every exemption',lists],
        ['trusted_proxies','Trusted reverse proxies',:area],['dns_grace','DNS failure grace in seconds',:number,300],['geoip_url','Country MMDB update URL']]
-     sections['Nginx'] = [['monitoring_enabled','Enable monitoring',:check,true],['persist_access_log','Persist access logs',:check,false],
-       ['log_interval','Read Nginx access logs every (seconds, 1–60)',:number,15],
+     sections['Nginx'] = [['log_interval','Read Nginx access logs every (seconds, 1–60)',:number,15],
        ['stream_check_interval','TCP/UDP permission check interval (seconds)',:decimal,Access::DEFAULT_STREAM_CHECK_INTERVAL],
        ['default_site','Unmatched requests',%w[404 444 welcome redirect html]],['default_redirect_url','Default redirect URL'],['default_html','Default site HTML',:area],['advanced_http','HTTP directives',:area]]
    end %>
@@ -125,7 +124,10 @@
                 <span>Connected peer <code><%= h @peer %></code></span>
                 <span>Effective client <code><%= h @ip %></code></span>
               </div>
-              <p class="text-secondary mb-2">Leave this empty for direct connections. Add only external proxies that set or sanitize forwarding headers. A trusted peer can change the client IP used for access rules and sign-in protection.</p>
+              <p class="mb-1"><strong>Leave this list empty for direct connections.</strong> The built-in NGINX is already handled automatically.</p>
+              <p class="mb-1">If another proxy sits in front of this gateway, add its address only if it replaces or sanitizes client IP headers. For example, if a load balancer at <code>10.0.0.5</code> forwards requests here, add <code>10.0.0.5</code>.</p>
+              <p class="text-secondary mb-1"><strong>Connected peer</strong> is the address NGINX sees. <strong>Effective client</strong> is the address used for network rules, sign-in locks and OTP exemptions after checking forwarded headers.</p>
+              <p class="text-secondary mb-2">This applies to management, HTTP hosts and stream sign-in pages. TCP and UDP connections always use the direct peer. Cloudflare-only services use a separate check.</p>
               <div data-proxies>
                 <% (Array(value) + ['']).each do |entry| %>
                   <div class="input-group mb-2">
@@ -153,26 +155,14 @@
             </fieldset>
           <% elsif mode == :check %>
             <label class="form-check form-switch mb-0"><input class="form-check-input" type="checkbox" name="<%= key %>" value="1" <%= 'checked' if value %> <%= %(aria-describedby="#{hints[key]}") if hints.key?(key) %>><span class="form-check-label"><%= label %></span></label>
-            <% if key == 'monitoring_enabled' %>
-              <div id="monitoring-hint" class="form-hint">
-                Collect traffic, CPU and memory metrics for the dashboard and Prometheus. Nginx access events are processed in RAM and hourly totals are saved.
-                Turning monitoring off stops collection, disables the metrics endpoint and pauses access log storage without changing your settings.
-                Sign-ins and configuration changes are still logged.
-              </div>
-            <% elsif key == 'persist_access_log' %>
+            <% if key == 'persist_access_log' %>
               <div id="persist-hint" class="form-hint">
-                Save individual access events in SQLite under <strong>Logs → Saved access</strong> while monitoring is on.
-                <% if service %>
-                  Also enable <strong>Settings → Nginx → Persist access logs</strong>.
-                  Global setting <strong><%= Store.settings['persist_access_log'] == true ? 'on' : 'off' %></strong>.
-                  Monitoring <strong><%= Store.monitoring? ? 'on' : 'off' %></strong>.
-                <% else %>
-                  Only hosts and streams with their own switch on save events.
-                <% end %>
-                Turning this off leaves monitoring unchanged. Saved events expire after the configured retention period.
+                Save this service's access events to daily <code>.log</code> files. View them under <strong>Logs → Access</strong>.
+                When off, monitoring still counts traffic. Existing lines remain until they expire.
+                <% unless Store.monitoring? %><strong>Monitoring is off. Saving is paused.</strong><% end %>
               </div>
               <div class="form-hint text-warning-emphasis" id="persist-warning">
-                <strong>High disk write load.</strong> Busy services can generate many database writes and large backups. Saved events include peer IP addresses.
+                <strong>High disk write load.</strong> Busy services can generate large files. Saved lines include peer IP addresses.
               </div>
             <% elsif key == 'cloudflare_only' %>
               <div id="cloudflare-rule-hint" class="form-hint">

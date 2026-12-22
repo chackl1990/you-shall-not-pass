@@ -89,7 +89,7 @@ Use the supplied Compose file on upgrade and recreate the container. A writable 
 
 ## Monitor NGINX
 
-Use **Settings → Nginx → Enable monitoring** to start or stop collection, dashboard polling and `/metrics`. Monitoring is on by default. Open **Overview** for live HTTP rates, latency and errors. The panel updates every ten seconds. Administrators also see NGINX connection states and separate Ruby process statistics. Prometheus can read aggregate and per-host [metrics](docs/monitoring.md) at HTTPS `/metrics` on the management port. **A bearer API key is required by default, including after upgrading.** Administrators can copy the generated key or change this requirement under **Operations → Monitoring**. A mounted token takes precedence. Restrict network access because metrics include host display names.
+Use **Operations → Monitoring → Enable monitoring** to start or stop collection, dashboard polling and `/metrics`. Monitoring is on by default. Open **Overview** for live HTTP rates, latency and errors. The panel updates every ten seconds. Administrators also see NGINX connection states and separate Ruby process statistics. Prometheus can read aggregate and per-host [metrics](docs/monitoring.md) at HTTPS `/metrics` on the management port. **A bearer API key is required by default, including after upgrading.** Administrators can copy the generated key or change this requirement under **Operations → Monitoring**. A mounted token takes precedence. Restrict network access because metrics include host display names.
 
 ## Operator guides
 

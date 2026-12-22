@@ -18,10 +18,10 @@ module Admin
     'user_lists'=>%w[name enabled type ldap_host ldap_port ldap_dn],
     'members'=>%w[list_id username name enabled email totp_required force_change],
     'lists'=>%w[name type entries list_ids enabled url format column interval description],
-    'settings'=>%w[monitoring_enabled persist_access_log timezone management_domain management_certificate_id global_ids trusted_proxies log_interval stream_check_interval dns_grace geoip_url retention advanced_http default_site default_redirect_url default_html],
+    'settings'=>%w[timezone management_domain management_certificate_id global_ids trusted_proxies log_interval stream_check_interval dns_grace geoip_url retention advanced_http default_site default_redirect_url default_html],
     'locks'=>%w[rule type scope expires_at]
   }.freeze
-  BOOLEAN = %w[monitoring_enabled persist_access_log enabled websockets cache block_exploits forward_auth preserve_path force_ssl http2 hsts
+  BOOLEAN = %w[persist_access_log enabled websockets cache block_exploits forward_auth preserve_path force_ssl http2 hsts
                hsts_subdomains cloudflare_only tcp udp stream_tls admin totp_required force_change].freeze
   NUMBERS = %w[port ldap_port list_id incoming_port timeout redirect_code certificate_id management_certificate_id
                dns_grace log_interval retention expires_at interval].freeze
@@ -99,6 +99,13 @@ module Admin
       Certificates.set_requests(value == '1')
       Management.audit(@user, value == '1' ? 'Enabled ACME requests' : 'Paused ACME requests', 'admin')
       return redirect('/certificates?saved=1')
+    when '/monitoring/collection'
+      raise Management::Forbidden unless @user['admin']
+      return json({error:'Method not allowed'},405) unless @req.post?
+      value = @req.POST['monitoring_enabled']
+      raise ArgumentError, 'Choose whether to enable monitoring.' unless %w[0 1].include?(value)
+      Management.save('settings', {'id'=>1, 'monitoring_enabled'=>value == '1'}, @user)
+      return redirect('/monitoring?saved=1')
     when '/monitoring'
       raise Management::Forbidden unless @user['admin']
       @external_token = Monitoring.external_token?
@@ -139,6 +146,10 @@ module Admin
       if @req.post?
         if Maintenance::ACTIONS.include?(@params['action'])
           Maintenance.submit(@params, @user)
+          if %w[patch check_patch].include?(@params['action'])
+            component = @params.fetch('component')
+            return redirect("/updates?runtime=#{component}#runtime-#{component}")
+          end
         else
           Updates.submit(@params, @user)
         end

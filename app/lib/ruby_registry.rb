@@ -27,7 +27,7 @@ class RubyRegistry
   METADATA_LIMIT = 2 * 1024 * 1024
   DOWNLOAD_LIMIT = 128 * 1024 * 1024
 
-  def fetch(work)
+  def fetch(work, check_only: false)
     Timeout.timeout(180) do
       arch = architecture
       grant = document(AUTH, limit: 64 * 1024)
@@ -40,7 +40,9 @@ class RubyRegistry
       config = validate(manifest['config'], CONFIG, METADATA_LIMIT)
       image = document("#{REPOSITORY}/blobs/#{config['digest']}", descriptor: config, blob: true)
       version = ruby_version(image, arch)
-      ruby_layers(image, manifest['layers']).each_with_index do |layer, i|
+      layers = ruby_layers(image, manifest['layers'])
+      next version if check_only
+      layers.each_with_index do |layer, i|
         archive = File.join(work, "ruby-layer-#{i}.tar.gz")
         File.open(archive, 'wbx', 0o600) do |out|
           transfer("#{REPOSITORY}/blobs/#{layer['digest']}", out, limit: layer['size'], descriptor: layer, blob: true)

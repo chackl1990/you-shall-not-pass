@@ -6,7 +6,7 @@ trap 'exit 1' 0  # Reserve exit 10 for a successful check without a newer patch.
 dest=$1
 current=$2
 mode=${3:-update}
-case "$mode" in update|force) ;; *) exit 1 ;; esac
+case "$mode" in update|force|check) ;; *) exit 1 ;; esac
 work=$PWD
 export LC_ALL=C
 printf '%s\n' "$current" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'
@@ -14,9 +14,6 @@ arch=$(dpkg --print-architecture)
 case "$arch" in amd64|arm64) ;; *) exit 1 ;; esac
 keyring=/etc/apt/keyrings/nginx-archive-keyring.gpg
 test -s "$keyring"
-test -f /opt/headers-more/config
-command -v dpkg-source >/dev/null
-command -v xz >/dev/null
 
 # Include packaging-only fixes when the upstream version did not change.
 installed=$current
@@ -56,9 +53,11 @@ apt-cache --all-versions show "nginx:$arch" >packages
 versions=$(awk '/^Version: [0-9]+\.[0-9]+\.[0-9]+-[a-zA-Z0-9.+~]+$/ { print $2 }' packages)
 test -n "$versions"
 best=
+matched=no
 for version in $versions; do
   upstream=${version%%-*}
   [ "${upstream%.*}" = "${current%.*}" ] || continue
+  matched=yes
   if [ "$installed" = "$current" ]; then
     dpkg --compare-versions "$upstream" gt "$current" || continue
   else
@@ -67,11 +66,20 @@ for version in $versions; do
   fi
   if [ -z "$best" ] || dpkg --compare-versions "$version" gt "$best"; then best=$version; fi
 done
+[ "$matched" = yes ] || exit 1
 if [ -z "$best" ]; then
   [ "$mode" != force ] || { echo "No matching or newer NGINX package for reinstall" >&2; exit 1; }
   trap - 0
   exit 10
 fi
+
+if [ "$mode" = check ]; then
+  trap - 0
+  exit 0
+fi
+test -f /opt/headers-more/config
+command -v dpkg-source >/dev/null
+command -v xz >/dev/null
 
 # APT checks both downloads against the signed indexes. Extract only, never
 # install the package or execute its maintainer scripts.

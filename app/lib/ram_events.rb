@@ -40,6 +40,7 @@ module RamEvents
     %w[settings hosts].each do |kind|
       Store.all(kind).each do |row|
         before = JSON.generate(row)
+        row.delete('persist_access_log') if kind == 'settings'
         normalize(row)
         Store.save(kind,row) if before != JSON.generate(row)
       end

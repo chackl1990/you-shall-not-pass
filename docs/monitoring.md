@@ -1,6 +1,6 @@
 # NGINX monitoring
 
-Administrators can switch off **Settings → Nginx → Enable monitoring**. It is on by default. Switching it off stops the samplers, access log processing, archive writer and NGINX error reader. The dashboard hides measurements and stops polling. Both `/metrics` and `/monitoring/live` return 404, even with a valid key. The key and log preferences are retained. The existing history still follows the log retention policy.
+Administrators can switch off **Operations → Monitoring → Enable monitoring**. It is on by default. Switching it off stops the samplers, access log processing, archive writer and NGINX error reader. The dashboard hides measurements and stops polling. Both `/metrics` and `/monitoring/live` return 404, even with a valid key. The key and log preferences are retained. The existing history still follows the log retention policy.
 
 Authentication, security records, stream authorization checks, startup checks and Docker health checks keep working. Re-enabling monitoring starts a new measurement window. Requests during the pause are never replayed. NGINX's own server-wide counters can still include traffic during the pause.
 
@@ -47,18 +47,21 @@ Additional series use the `youshallnotpass_` prefix.
 
 ## Saving access events
 
-**Logs → Nginx access** shows recent events from a shared buffer of up to 2,048 entries in RAM. Restarting Ruby clears this buffer. **Logs → Saved access** shows individual events retained in `/data/gate.sqlite` across restarts.
+Under **Hosts** or **Streams**, open the service and enable **General → Persist access logs**. This defaults to off. The service setting alone controls storage while monitoring runs. On upgrade, existing per-service choices take effect even if the former global storage switch was off. Disabling monitoring pauses all collection and preserves those choices.
 
-**Write load and disk space.** Saving individual events increases disk writes and database size in proportion to traffic. Busy services can generate substantial write load even with batching. Enable persistence only where you need history. [Backups](backup.md) include saved peer IP addresses.
+**Logs → Access** and **View logs** read the same daily UTC files under `/data/access-logs/YYYY-MM-DD.log`. With the default mount, use `./data/access-logs/` on the Docker host. Each plain text line contains UTC time, service type and ID, peer IP, HTTP method or relay protocol, status and byte count. The peer may be a reverse proxy. Request paths, bodies, query strings and headers are excluded. For example,
 
-Both **Persist access logs** switches default to off. An existing `access_log=true` setting leaves persistence off on upgrade. To save events for a service, enable and save both settings.
+```text
+2026-12-22T13:45:36Z hosts:7 192.0.2.14 GET 200 1024
+```
 
-1. Enable **Persist access logs** under **Settings → Nginx**.
-2. Open the host or stream, select **General** and enable **Persist access logs** there.
+The console applies current service permissions and the IP filter, then displays up to 500 matches from the latest 4 MiB as text in browser time. Disable **Auto-scroll** to keep your reading position. The raw NGINX input stays in RAM. SQLite keeps sign-ins and hourly totals, with no individual access events in those totals.
 
-Saving begins with the next full second after enabling both switches. The collector does not copy older events from the RAM buffer. Legacy settings that disabled RAM details continue to hide IP and method until persistence is enabled. The collector writes at the configured read interval or after 4,096 queued events. A separate writer can queue up to 65,536 events. If the queue fills or SQLite fails, the management log reports skipped events. Pending events can be lost on a crash. Each saved record contains the service type and ID, timestamp, peer IP, method or protocol, status and byte count. The peer IP may belong to a reverse proxy. Stream records include TCP and UDP admission decisions. Raw log lines, request paths, query strings, headers and bodies stay out of the database.
+**Disk writes and privacy.** Busy services can generate large files containing IP addresses. The writer batches up to 4,096 lines at a time and queues at most 65,536 events. Saving starts at the next full second after enabling the service setting. The writer runs at the log read interval or when a batch fills. A crash or full queue can lose events. The management log reports overflow and write failures.
 
-Turning either switch off stops saving new events for the service. Existing records expire according to the configured retention period, 30 days by default. Sign-ins, audit events and grouped NGINX errors are handled separately.
+Turning storage off stops new events. The console hides expired lines after the configured retention period (30 days by default). Whole files are deleted after all lines for that UTC day have expired. Keep the directory private. New [snapshots](backup.md) exclude the files. Back them up separately if needed.
+
+On the first start after upgrading, the gateway exports the previous SQLite access history to separate daily `-legacy-` files and drops the old table only after a successful export. If the export fails, check disk space and permissions before restarting to retry. Existing snapshots are unchanged.
 
 ## Scrape the management endpoint
 
@@ -159,5 +162,7 @@ The access log reader recognizes the exact JSON format generated by YouShallNotP
 The NGINX error reader caches up to 128 diagnostic fingerprints and their classifications in memory. Repeated errors reuse the classification. The reader resolves the host and severity for each line. The cache holds no raw messages or request fields.
 
 ## Interpreting Nginx warnings
+
+**Ruby-Management unavailable** identifies NGINX connection errors that explicitly name the internal Puma socket. NGINX can start before Ruby or keep serving while Ruby restarts. A missing socket or refused connection can occur during that interval. Compare timestamps with the management startup log. If errors continue while the service is running, check Puma and its socket. **Upstream socket unavailable** identifies another Unix socket. Older summaries cannot identify which one. The count groups matching messages by minute and does not count distinct failed requests.
 
 A response buffered to a temporary file can complete successfully. Check free space on the shared `/tmp` tmpfs. The configuration warning `worker_connections exceed open file resource limit` compares the configured connection count with the process file limit. Compose sets soft and hard `nofile` to 8192 for 2048 configured connections per worker. Recreate the container for changed limits to apply. An actual shortage of connection slots is shown separately as **Connection capacity**. Historic grouped messages do not retain raw request text and cannot be reclassified reliably.

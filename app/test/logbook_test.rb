@@ -111,20 +111,23 @@ class LogbookTest < GateTest
     refute_includes rows.inspect, '192.0.2.1'
   end
 
-  def test_archive_requires_two_explicit_opt_ins_and_never_backfills
+  def access_files = Dir[File.join(@tmp, 'access-logs', '*.log')]
+  def line_count = access_files.sum { |path| File.foreach(path).count }
+
+  def test_archive_is_controlled_only_by_the_service_and_never_backfills
     settings = Store.settings.merge('access_log' => true)
     service = @host.merge('access_log' => true)
-    # Existing access_log values control RAM details, never storage.
-    [[nil, nil], [true, false], [false, true]].each do |global, local|
-      Store.save('settings', global.nil? ? settings : settings.merge('persist_access_log' => global))
-      Store.save('hosts', local.nil? ? service : service.merge('persist_access_log' => local))
+    [nil, true, false].each do |legacy|
+      Store.save('settings', settings.merge('persist_access_log' => legacy))
       Logbook.refresh_servers
       RamEvents.record(JSON.parse(line), @now + 5)
       AccessArchive.flush
-      assert_empty Store.db[:access_events].all
+      assert_empty access_files
+      refute Store.db.table_exists?(:access_events)
     end
     assert_equal 3, RamEvents.recent.size
-    Store.save('settings', settings.merge('persist_access_log' => true))
+    assert_empty Logbook.text('access', @manager)
+    Store.save('hosts', service.merge('persist_access_log' => true))
     Logbook.refresh_servers
     at = Time.now.to_i + 2
     # The first line arrived before opt-in and was still in the raw log.
@@ -133,21 +136,21 @@ class LogbookTest < GateTest
     @meter.tick(now: at)
     AccessArchive.flush
     assert_equal 3, @meter.totals[:requests]
-    saved = Store.db[:access_events].all
-    assert_equal 1, saved.size
-    assert_equal({at: at, scope: @scope, ip: '192.0.2.1', method: 'OTHER', status: 200, bytes: 42},
-                 saved.first.reject { |key, _| key == :id })
-    refute_match(/private|token|SECRET/, saved.inspect)
-
+    assert_equal 1, line_count
+    path = access_files.first
+    assert_equal 0o600, File.stat(path).mode & 0o777
+    assert_equal "#{Time.at(at).utc.iso8601} #{@scope} 192.0.2.1 OTHER 200 42\n", File.read(path)
+    assert_equal 1, Logbook.text('access', @manager).size
+    refute Store.db.table_exists?(:access_events)
     Store.save('hosts', service.merge('persist_access_log' => false))
     Logbook.refresh_servers
     RamEvents.record(JSON.parse(line), at + 1)
     AccessArchive.flush
-    assert_equal 1, Store.db[:access_events].count
+    assert_equal 1, line_count
   end
 
   def test_saved_host_and_stream_events_obey_current_permissions_and_retention
-    Store.save('settings', Store.settings.merge('persist_access_log' => true, 'retention' => 1))
+    Store.save('settings', Store.settings.merge('retention' => 1))
     Store.save('hosts', @host.merge('persist_access_log' => true))
     stream = Store.save('streams', 'name' => 'TCP', 'persist_access_log' => true)
     scope = "streams:#{stream['id']}"
@@ -167,31 +170,77 @@ class LogbookTest < GateTest
     Store.save('hosts', @host.merge('manager_ids' => []))
     assert_empty Access.recent_log('saved_access', @manager)
     Logbook.tick(now: at + 86_401)
-    assert_empty Store.db[:access_events].all
+    assert_empty Logbook.text('access', @admin)
+    Logbook.tick(now: at + 2 * 86_400)
+    assert_empty access_files
   end
 
   def test_archive_writer_flushes_batches_and_drains_on_shutdown
-    Store.save('settings', Store.settings.merge('persist_access_log' => true))
     Store.save('hosts', @host.merge('persist_access_log' => true))
     Logbook.refresh_servers
     at = Time.now.to_i + 2
     row = JSON.parse(line)
-    events = Store.db[:access_events]
     AccessArchive.start
     begin
       129.times { RamEvents.record(row, at) }
       AccessArchive.schedule
-      Timeout.timeout(5) { sleep(0.01) until events.count == 129 }
+      Timeout.timeout(5) { sleep(0.01) until line_count == 129 }
       AccessArchive::BATCH.times { RamEvents.record(row, at) }
-      Timeout.timeout(5) { sleep(0.01) until events.count == 129 + AccessArchive::BATCH }
+      Timeout.timeout(5) { sleep(0.01) until line_count == 129 + AccessArchive::BATCH }
       RamEvents.record(row.merge('status' => 503), at + 1)
     ensure
       AccessArchive.stop
     end
-    assert_equal 130 + AccessArchive::BATCH, events.count
+    assert_equal 130 + AccessArchive::BATCH, line_count
     saved = Access.recent_log('saved_access', @manager)
     assert_equal 500, saved.size
     assert_equal 503, saved.first['status']
+  end
+
+  def test_legacy_export_is_repeatable_and_keeps_sign_ins
+    Access.attempt(@scope, '192.0.2.4', true)
+    2.times do
+      Store.db.run('CREATE TABLE access_events(id INTEGER PRIMARY KEY, at INTEGER, scope TEXT, ip TEXT, method TEXT, status INTEGER, bytes INTEGER)')
+      Store.db[:access_events].insert(at:@now, scope:@scope, ip:'192.0.2.1', method:'GET', status:200, bytes:42)
+      AccessArchive.setup
+      refute Store.db.table_exists?(:access_events)
+      assert_equal 1, line_count
+      assert_equal 1, Logbook.text('access', @manager).size
+      assert_equal 1, Access.recent_log('login_logs', @manager).size
+    end
+  end
+
+  def test_legacy_export_failure_preserves_the_original_table_for_retry
+    Store.db.run('CREATE TABLE access_events(id INTEGER PRIMARY KEY, at INTEGER, scope TEXT, ip TEXT, method TEXT, status INTEGER, bytes INTEGER)')
+    Store.db[:access_events].insert(at:@now, scope:@scope, ip:'192.0.2.1', method:'GET', status:200, bytes:42)
+    File.symlink(@tmp, File.join(@tmp, 'access-logs'))
+    capture_io { AccessArchive.setup }
+    assert_equal 1, Store.db[:access_events].count
+    assert_empty Dir[File.join(@tmp, '*.log')]
+    File.unlink(File.join(@tmp, 'access-logs'))
+    AccessArchive.setup
+    refute Store.db.table_exists?(:access_events)
+    assert_equal 1, line_count
+  end
+
+  def test_archive_reads_only_complete_lines_and_never_follows_a_symlink
+    Store.save('hosts', @host.merge('persist_access_log'=>true))
+    Logbook.refresh_servers(startup:true)
+    RamEvents.record(JSON.parse(line), @now)
+    AccessArchive.flush
+    path = access_files.first
+    raw = File.read(path)
+    File.write(path, raw * 2000 + raw.chomp)
+    assert_equal 500, Logbook.text('access', @manager).size
+    File.write(path, raw + raw.chomp)
+    assert_equal 1, Logbook.text('access', @manager).size
+    dest = File.join(@tmp,'unrelated')
+    File.rename(path, dest)
+    File.symlink(dest, path)
+    assert_raises(Errno::ELOOP) { Logbook.text('access', @manager) }
+    RamEvents.record(JSON.parse(line), @now)
+    capture_io { AccessArchive.flush }
+    assert_equal raw + raw.chomp, File.read(dest)
   end
 
   def test_stderr_uses_fixed_labels_and_no_raw_messages
@@ -220,6 +269,21 @@ class LogbookTest < GateTest
     assert_equal 'Connecting to upstream', row['phase']
     assert_includes row['hint'], 'port'
     refute_match(/secret|192\.0|backend\.test|unknown\.test/, Store.db[:nginx_errors].all.to_s)
+  end
+
+  def test_upstream_socket_diagnostics_distinguish_the_management_process_without_storing_paths
+    Logbook.consume(StringIO.new(<<~LOG))
+      nginx: [crit] connect() to unix:#{Store.data}/run/app.sock failed (2: No such file or directory) while connecting to upstream
+      nginx: [error] connect() to unix:#{Store.data}/run/app.sock failed (111: Connection refused) while connecting to upstream
+      nginx: [crit] connect() to unix:/private/other.sock failed (2: No such file or directory) while connecting to upstream
+      nginx: [error] connect() to 192.0.2.1:8080 failed (111: Connection refused) while connecting to upstream, request: "GET unix:#{Store.data}/run/app.sock"
+    LOG
+    Logbook.tick
+    rows = Logbook.errors(@admin)
+    assert_equal 2, rows.count { |row| row['category'] == 'Ruby-Management unavailable' }
+    assert_equal 1, rows.count { |row| row['category'] == 'Upstream socket unavailable' }
+    assert_equal 1, rows.count { |row| row['category'] == 'Upstream unavailable' }
+    refute_match(/private|app[.]sock|192[.]0|other[.]sock/, Store.db[:nginx_errors].all.to_s)
   end
 
   def test_diagnostic_cache_never_shares_service_or_severity_between_lines

@@ -77,6 +77,9 @@ def smoke(token):
         for label in ["RUBY_IMAGE=ruby:", "Prepare Ruby update from Docker Hub", "docker compose pull gate", "docker compose up -d"]:
             assert label in page.locator("main").inner_text()
         assert not page.locator("#patch-sha").count()
+        for component in ("Ruby", "NGINX"):
+            assert page.get_by_role("button", name=f"Check {component} for updates").is_visible()
+            assert "Not checked" in page.locator("h3:has([role=status])").filter(has_text=component).inner_text()
         page.select_option("#update-source", "custom")
         assert page.is_visible("#update-tag")
         page.select_option("#update-source", "main")
@@ -150,6 +153,8 @@ def smoke(token):
         assert page.locator("#navigation a[href='/monitoring']").inner_text().strip() == "Monitoring"
         assert not page.locator("a[href='/migration']").count()
         page.locator("button.nav-link").filter(has_text="Network").click()
+        explanation = page.locator("#trusted-proxies").inner_text()
+        assert "10.0.0.5" in explanation and "management, HTTP hosts and stream sign-in pages" in explanation
         proxies = page.locator("[data-proxies] input")
         proxies.first.fill("192.0.2.10")
         page.locator("[data-add-proxy]").click()

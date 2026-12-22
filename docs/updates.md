@@ -59,6 +59,8 @@ Startup also restores missing versions required by `/app/Gemfile.lock` for comma
 
 Use **Operations → Updates → Emergency security patch** when a vendor has published a fix before the next YouShallNotPass release. Check the advisory against the versions in the signed-in sidebar. Make a [backup](backup.md), keep access to the Docker host and activate any pending changes first.
 
+Select **Check for updates** beside NGINX or Ruby to check that component without preparing a patch. NGINX checks the signed APT index. Ruby checks Docker Hub metadata without downloading image layers. The status appears next to the installed version and resets when management restarts. A failed check never confirms that a component is current.
+
 An administrator must request each patch and confirm the restart. Preparation needs internet access and free space in the container. **Up to date** reports what the selected source offers for the current series. Check the advisory to confirm that the required fix is available.
 
 **Replace the container with a patched production image as soon as possible.** Temporary patches live under `/opt/ysnp`. They survive a normal container restart. Recreating the container removes them. If a trial fails before the service confirms startup, the next container start reverts that trial.

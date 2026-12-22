@@ -168,32 +168,27 @@ def smoke(token):
         assert len(service_events) == count
         assert all("host" not in r and "uri" not in r and "headers" not in r for r in service_events)
         def saved_lines():
-            saved = context.request.get(BASE + "/logs?log=saved_access&format=lines")
+            saved = context.request.get(BASE + "/logs?log=access&format=lines")
             assert saved.status == 200
             return saved.json()
 
         assert saved_lines() == []
         assert not list(folder.glob("*/nginx/access.log"))
 
-        # The old live view and traffic counters do not imply disk storage.
-        # Enable both switches and check what reaches SQLite via the log API.
+        # Only the individual host controls persistence.
         switch = page.locator("input[name=persist_access_log]")
-        assert "Global setting off" in page.locator("#persist-hint").inner_text()
+        warning = page.locator("#persist-warning").inner_text()
+        assert "disk write load" in warning and "IP addresses" in warning
         switch.check()
         page.get_by_role("button", name="Save changes").click()
         page.wait_for_url(BASE + "/hosts?saved=1")
         page.goto(BASE + "/settings")
         page.get_by_role("tab", name="Nginx").click()
-        monitoring = page.locator("input[name=monitoring_enabled]")
-        assert monitoring.is_checked()
-        assert not switch.is_checked()
-        warning = page.locator("#persist-warning").inner_text()
-        assert "disk write load" in warning and "IP addresses" in warning
-        switch.check()
+        monitoring = page.locator("#monitoring-enabled")
+        assert not page.locator("input[name=monitoring_enabled]").count() and not switch.count()
         page.fill("#f-log_interval", "1")
         page.get_by_role("button", name="Save changes").click()
         page.wait_for_url(BASE + "/settings?saved=1")
-        assert switch.is_checked()
 
         # Opt-in takes effect at the next full second.
         time.sleep(1.1)
@@ -208,13 +203,20 @@ def smoke(token):
         assert "GET" in message and "404" in message
         assert all(value not in message for value in ("secret-path", "private", DOMAIN, ADMIN))
 
+        config, = folder.glob("*/nginx/nginx.conf")
+        archive, = (config.parent.parent / 'access-logs').glob('*.log')
+        assert len(archive.read_text().splitlines()) == 1
+        assert ' 127.0.0.1 GET 404 ' in archive.read_text()
+        page.goto(BASE + "/logs?log=access")
+        assert '127.0.0.1' in page.locator('pre#log-text').inner_text()
+        assert not page.locator('table').count()
+
         def set_monitoring(enabled):
-            page.goto(BASE + "/settings")
-            page.get_by_role("tab", name="Nginx").click()
+            page.goto(BASE + "/monitoring")
             assert monitoring.is_checked() != enabled
             monitoring.set_checked(enabled)
-            page.get_by_role("button", name="Save changes").click()
-            page.wait_for_url(BASE + "/settings?saved=1")
+            page.click("#monitoring-collection button")
+            page.wait_for_url(BASE + "/monitoring?saved=1")
             assert monitoring.is_checked() == enabled
 
         set_monitoring(False)
@@ -243,7 +245,9 @@ def smoke(token):
             assert local_get(18090, f"/disabled-{index}", DOMAIN) == expected
 
         set_monitoring(True)
-        assert switch.is_checked(), "Global access log preference was lost"
+        page.goto(BASE + "/hosts")
+        page.locator("tr[data-edit] .record-id").first.click()
+        assert switch.is_checked(), "Host access log preference was lost"
         assert "access.log safe" in config.read_text()
         page.goto(BASE + "/")
         page.locator("#monitoring").wait_for()

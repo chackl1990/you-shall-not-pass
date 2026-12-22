@@ -43,6 +43,20 @@ class RuntimePatch
     raise ArgumentError, 'Unknown NGINX version.' unless @current&.match?(/\A\d+\.\d+\.\d+\z/)
   end
 
+  def check
+    if @component == 'ruby'
+      require_relative 'ruby_registry'
+      begin
+        RubyRegistry.new.fetch(nil, check_only: true)
+      rescue RubyRegistry::Current
+        raise Current
+      end
+    else
+      FileUtils.mkdir_p(self.class::ROOT, mode: 0o700)
+      Dir.mktmpdir('check-', self.class::ROOT) { |work| prepare_nginx(work, work, mode: 'check') }
+    end
+  end
+
   def build
     root = self.class::ROOT
     FileUtils.mkdir_p(root, mode: 0o700)
@@ -62,11 +76,11 @@ class RuntimePatch
 
   private
 
-  def prepare_nginx(work, target)
+  def prepare_nginx(work, target, mode: @force ? 'force' : 'update')
     env = {'PATH'=>'/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin', 'HOME'=>work,
            'LANG'=>'C.UTF-8', 'TMPDIR'=>work}
     script = File.expand_path('../bin/build-patch', __dir__)
-    unless system(env, '/bin/sh', script, target, @current, @force ? 'force' : 'update',
+    unless system(env, '/bin/sh', script, target, @current, mode,
                   chdir: work, unsetenv_others: true, close_others: true)
       raise Current if $?&.exitstatus == 10
       raise IOError, 'NGINX package preparation failed.'

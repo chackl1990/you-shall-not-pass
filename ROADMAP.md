@@ -8,11 +8,11 @@ These checkboxes track implementation. The [compatibility matrix](docs/npm-featu
 
 - [x] **[Console](docs/console.md)** · Compact record dialogs, clickable rows, domain lists, searchable assignments, role checks and browser-local timestamps.
 - [x] **[Monitoring](docs/monitoring.md)** · Nginx HTTP totals and per-host status classes, separate Ruby-Management and Ruby-Public CPU and RSS, container resources, TCP/UDP relay counters, and update availability. Dashboard polling runs every 10 seconds. RAM log reads default to 15 seconds. Administrators can stop monitoring and configure the generated Prometheus key independently. The relay sleeps when no listeners are configured.
-- [x] **Diagnostics** · Text logs with optional auto-scroll, scoped access events and separate diagnostics for response buffering, configured open-file limits and exhausted worker slots.
+- [x] **Diagnostics** · Text logs with optional auto-scroll, daily access files enabled per service, legacy SQLite access export, scoped log views and separate diagnostics for response buffering, configured open-file limits and exhausted worker slots.
 - [x] **[Certificate requests](docs/certificates.md)** · Persistent ACME pause and resume, request log, DNS wait status, editable 60-second default timeout and changes during an active wait.
 - [x] **[Application delivery](docs/updates.md)** · Default `./app:/app` mount, GitHub source selection, automatic `rubytest` on main, required passing tests for the selected commit and manual `dockerbuild`. **Restart Ruby** activates prepared application files while NGINX keeps running.
 - [x] **Container maintenance controls** · Separate Ruby, NGINX and container restarts, saved configuration startup, background gem updates and restart notifications.
-- [x] **[Emergency patches](docs/updates.md#emergency-security-patches)** · Administrators can prepare a temporary Ruby patch from the official Docker Hub image or an NGINX patch from the signed APT repository. NGINX offers **Force-Update** after an **Up to date** result. Each patch requires a separate restart.
+- [x] **[Emergency patches](docs/updates.md#emergency-security-patches)** · Administrators can check Ruby and NGINX versions independently and prepare a temporary Ruby patch from the official Docker Hub image or an NGINX patch from the signed APT repository. NGINX offers **Force-Update** after an **Up to date** result. Each patch requires a separate restart.
 
 ## Verified locally
 

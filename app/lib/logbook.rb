@@ -57,6 +57,8 @@ module Logbook
     'Configuration error' => 'Review hostnames and custom Nginx directives.',
     'File or socket permission error' => 'Check directory ownership, mount permissions and socket access.',
     'File or socket missing' => 'Check mounted files and running upstream processes.',
+    'Ruby-Management unavailable' => 'Check Ruby-Management startup and restart times. If this continues, check Puma and its socket.',
+    'Upstream socket unavailable' => 'Check the upstream service and its Unix socket inside the container.',
     'Open-file configuration' => 'Check the container nofile limit against worker_connections and recreate the container after changing Compose.',
     'Connection capacity' => 'A worker ran out of connection slots. Check concurrent clients and upstream connections.',
     'Buffering' => 'Nginx used a temporary buffer. This alone does not mean the request failed. Check free space on /tmp.'
@@ -67,7 +69,7 @@ module Logbook
     /(?:temporarily |is )?buffered to a temporary file/i => 'Buffering',
     /no such file or directory/i => 'File or socket missing',
     /upstream timed out/i => 'Upstream timeout',
-    /connect\(\) failed.*connecting to upstream|no live upstreams/i => 'Upstream unavailable',
+    /connect\(\).* failed.*connecting to upstream|no live upstreams/i => 'Upstream unavailable',
     /upstream (?:prematurely closed|sent|response)|reading response header from upstream/i => 'Upstream response error',
     /ssl|certificate|handshake/i => 'TLS error',
     /access forbidden by rule/i => 'Access denied by rule',
@@ -121,7 +123,7 @@ module Logbook
           labels[Integer(item.fetch('id'))] = item['name'].to_s.gsub(/["\\\n]/) { |c| c == "\n" ? '\n' : "\\#{c}" }.freeze
         end
         next unless item.fetch('enabled', true)
-        if monitoring && settings['persist_access_log'] == true && item['persist_access_log'] == true
+        if monitoring && item['persist_access_log'] == true
           saved_scopes << "#{kind}:#{item['id']}"
         end
         names = kind == 'hosts' ? Array(item['domains']) : [item['auth_domain']]
@@ -131,7 +133,7 @@ module Logbook
     @servers = servers.freeze
     @host_names = labels.freeze
     @log_interval = Integer(settings.fetch('log_interval', 15)).clamp(1, 60)
-    RamEvents.logging = monitoring && RamEvents.details?(settings)
+    RamEvents.logging = monitoring && (settings['access_log'] != false || !saved_scopes.empty?)
     AccessArchive.configure(saved_scopes, startup: startup)
   end
 
@@ -146,12 +148,21 @@ module Logbook
   end
 
   def classify(message)
+    message = message.lstrip
     category = diagnostic_label(ERROR_CLASSES, message) || 'Other Nginx diagnostic'
     detail = diagnostic_label(DETAILS, message)
     if category == 'Open-file configuration' && (limits = message.match(/(\d{1,10}) worker_connections exceed open file resource limit: (\d{1,10})/i))
       detail = "worker_connections #{limits[1]} exceeds nofile #{limits[2]}"
     end
-    [category, detail, diagnostic_label(PHASES, message)]
+    phase = diagnostic_label(PHASES, message)
+    if phase == 'Connecting to upstream' && message.start_with?('connect() to unix:')
+      if message.start_with?("connect() to unix:#{Store.data}/run/app.sock failed ")
+        category = 'Ruby-Management unavailable'
+      else
+        category = 'Upstream socket unavailable'
+      end
+    end
+    [category, detail, phase]
   end
 
   def consume(io)
@@ -202,8 +213,16 @@ module Logbook
     return [] unless user['admin'] == true
     Store.db[:nginx_errors].reverse_order(:at).limit(500).all.map do |r|
       category, scope, detail, phase = r[:category].split('|')
+      # Older summaries retained the phase and errno, but not the target.
+      if phase == 'Connecting to upstream' && category == 'Other Nginx diagnostic' && detail == 'Connection refused'
+        category = 'Upstream unavailable'
+      end
+      hint = HINTS[category]
+      if phase == 'Connecting to upstream' && category == 'File or socket missing'
+        hint = 'Upstream path missing. Compare Ruby restart times and check upstream sockets. Target unknown.'
+      end
       r.transform_keys(&:to_s).merge('category'=>category, 'scope'=>scope, 'detail'=>detail,
-                                    'phase'=>phase, 'hint'=>HINTS[category])
+                                    'phase'=>phase, 'hint'=>hint)
     end
   end
 
@@ -234,6 +253,8 @@ module Logbook
     raise Management::Forbidden if kind == 'errors' && user['admin'] != true
     raise ArgumentError unless %w[errors access saved_access audit].include?(kind)
     labels = Access.scope_labels(user)
+    # Both the current URL and older saved-access bookmarks read only files.
+    kind = 'saved_access' if kind == 'access'
     Access.recent_log(kind, user, scope: scope, ip: ip).reverse.map do |row|
       service = labels[row['scope']] || row['scope']
       fields = case kind
@@ -276,7 +297,7 @@ module Logbook
   def prune(cutoff)
     Store.db[:nginx_errors].where { at < cutoff }.delete
     Store.db[:http_hours].where { at < cutoff }.delete
-    Store.db[:access_events].where { at < cutoff }.delete
+    AccessArchive.prune(cutoff)
   end
 
   # Only HTTP traffic for currently assigned services is included. This excludes

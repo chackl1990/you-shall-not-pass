@@ -58,6 +58,24 @@ class MonitoringTest < GateTest
     end
   end
 
+  def test_collection_switch_is_only_on_monitoring_and_requires_an_admin
+    path = '/monitoring/collection'
+    form = 'monitoring_enabled=0'
+    assert_includes request('/monitoring', user:@admin).body, 'Enable monitoring'
+    refute_includes request('/settings', user:@admin).body, 'name="monitoring_enabled"'
+    refute_includes request('/settings', user:@admin).body, 'name="persist_access_log"'
+    assert_equal 403, request(path, user:@manager, form:form).status
+    assert_equal 403, request(path, user:@admin, form:form, csrf:false).status
+    assert_equal 422, request(path, user:@admin, form:'monitoring_enabled=bad').status
+    assert Store.monitoring?
+    Proxy.stub(:apply, true) do
+      assert_equal 303, request(path, user:@admin, form:form).status
+      refute Store.monitoring?
+      assert_equal 303, request(path, user:@admin, form:form+'&monitoring_enabled=1').status
+      assert Store.monitoring?
+    end
+  end
+
   def test_switch_is_commit_scoped_and_hides_samplers_and_dashboard_queries
     assert Store.monitoring?
     Store.db.transaction(rollback: :always) do

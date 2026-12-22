@@ -139,8 +139,22 @@
     Recreating the container removes temporary patches. Verify both versions afterwards.
   </div>
   <% if RuntimePatch.active? %><p class="text-danger fw-bold">A temporary patch is active. Update the image now.</p><% end %>
-  <% force = Maintenance.nginx_current? %>
-  <h3 class="h4">NGINX <%= h RuntimePatch.nginx_version %> · APT<% if force %> <span class="text-success">✅ Up to date</span><% end %></h3>
+  <% force = Maintenance.nginx_current?
+     runtime_header = lambda do |component, label, version, source|
+       state, color = {current: ['✅ Up to date','success'], checking: ['Checking…','secondary'],
+                       available: ['Update available','warning'], failed: ['Check or update failed','danger'],
+                       prepared: ['Ready to activate','primary']}.fetch(Maintenance.patch_status(component), ['Not checked','secondary']) %>
+    <div class="d-flex align-items-center flex-wrap gap-2 mb-2">
+      <h3 id="runtime-<%= component %>" class="h4 mb-0"><%= label %> <%= h version %> <span class="text-<%= color %>" role="status"><%= state %></span></h3>
+      <span class="text-secondary"><%= source %></span>
+      <form method="post" action="/updates" class="ms-auto">
+        <%= csrf_field %>
+        <input type="hidden" name="component" value="<%= component %>">
+        <button class="btn btn-sm" type="submit" name="action" value="check_patch" aria-label="Check <%= label %> for updates" <%= 'disabled' if locked || required.any? %>>Check for updates</button>
+      </form>
+    </div>
+  <% end
+     runtime_header.call('nginx', 'NGINX', RuntimePatch.nginx_version, 'APT') %>
   <p>Prepare the newest available patch in this stable series from the signed nginx.org repository.
      Building the matching headers module uses CPU and disk space. After validation, select <strong>Restart NGINX</strong> above.
      Active connections can close.</p>
@@ -156,7 +170,7 @@
       data-confirm="<%= force ? 'Reinstall the current NGINX package or prepare a newer one if available?' : 'Download and verify the NGINX APT package and build its matching module now?' %> Activation requires a separate NGINX restart."><%= force ? 'Force-Update' : 'Prepare NGINX update via APT' %></button>
   </form>
   <hr class="my-3">
-  <h3 class="h4">Ruby <%= h RUBY_VERSION %> · Docker image</h3>
+  <% runtime_header.call('ruby', 'Ruby', RUBY_VERSION, 'Docker image') %>
   <p>Check <code>ruby:<%= RUBY_VERSION.rpartition('.').first %>-trixie</code> on Docker Hub for a newer patch.
     The service downloads and checks the Ruby files for this architecture, then tests both Ruby processes with the installed gems.
     It needs internet access and free space in the container. Select <strong>Restart Ruby</strong> to activate the patch.</p>

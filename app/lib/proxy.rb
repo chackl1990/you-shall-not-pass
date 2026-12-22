@@ -551,13 +551,14 @@ module Proxy
 
   def access_logging(settings, events_dir)
     return "error_log /dev/null emerg;\naccess_log off;" unless settings.fetch('monitoring_enabled', true)
-    disabled = []
+    log_all = RamEvents.normalize(settings)['access_log'] != false
+    overrides = []
     %w[hosts streams].each do |kind|
       Store.all(kind).each do |item|
-        disabled << "#{kind}:#{item['id']}" unless RamEvents.details?(RamEvents.normalize(item))
+        details = log_all ? RamEvents.details?(RamEvents.normalize(item)) : item['persist_access_log'] == true
+        overrides << "#{kind}:#{item['id']} #{details ? 1 : 0};" if details != log_all
       end
     end
-    log_all = RamEvents.details?(RamEvents.normalize(settings))
     <<~NGINX
         map "$gate_log_scope:$uri" $event_needed {
           default 1;
@@ -566,7 +567,7 @@ module Proxy
         }
         map $gate_log_scope $event_details {
           default #{log_all ? 1 : 0};
-          #{disabled.map { |scope| "#{scope} 0;" }.join(" ")}
+          #{overrides.join(" ")}
         }
         map $event_details $event_ip { default ""; 1 $realip_remote_addr; }
         map $event_details $event_method { default ""; 1 $request_method; }

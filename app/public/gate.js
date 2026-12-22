@@ -258,7 +258,11 @@ function askAction(message, action = 'Continue', danger = false) {
         const status = await response.json();
         dot.hidden = !status.required.length;
         active = status.busy || status.restarting;
-        if ((busy && !active) || (restarting && !status.restarting)) location.replace(destination);
+        if (busy && !active && !status.required.length && /^#runtime-(ruby|nginx)$/.test(location.hash)) {
+          location.reload();
+        } else if ((busy && !active) || (restarting && !status.restarting)) {
+          location.replace(destination);
+        }
       } catch { /* The listener may be down while the service starts. */ }
       finally {
         pending = false;

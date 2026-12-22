@@ -8,11 +8,10 @@ A checksum detects accidental changes but does not prove a snapshot is
 trustworthy. Restore only your own trusted snapshots. An installed provider
 can execute Ruby code at startup.
 
-Snapshots include the individual events in **Logs → Saved access**, including
-peer IP addresses. High traffic can make these copies much larger when
-[access log persistence](monitoring.md#saving-access-events) is enabled.
-Turning persistence off or expiring events in the live database leaves
-existing backups unchanged. Review backup retention separately.
+New snapshots exclude `/data/access-logs`. Protect these files separately if
+you need them. Restoring a snapshot leaves the files in place. Keep files
+from other installations separate because the console filters by service ID.
+Older snapshots can contain individual access events and peer IP addresses.
 
 ## Management console
 

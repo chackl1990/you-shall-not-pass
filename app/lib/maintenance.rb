@@ -6,7 +6,7 @@ require_relative 'runtime_patch'
 module Maintenance
   extend self
   TARGETS = {'restart'=>'docker', 'restart_ruby'=>'ruby', 'restart_nginx'=>'nginx'}.freeze
-  ACTIONS = (TARGETS.keys + %w[check_gems gems patch]).freeze
+  ACTIONS = (TARGETS.keys + %w[check_gems gems patch check_patch]).freeze
   GEM_DIR = File.expand_path('../gems', __dir__)
 
   def enabled? = ENV['YSNP_CONTAINER'] == '1' && !!@supervised
@@ -121,43 +121,49 @@ module Maintenance
     end
   end
 
-  def nginx_current? = !!@nginx_current
+  @patch_status = {}
+  def patch_status(component)
+    return :prepared if RuntimePatch.prepared?(component)
+    @patch_status[component]
+  end
+  def nginx_current? = patch_status('nginx') == :current
 
   def prepare_patch(params, user)
-    raise ArgumentError, 'Confirm the emergency update warning.' unless params['ack'] == '1'
+    check = params['action'] == 'check_patch'
+    raise ArgumentError, 'Confirm the emergency update warning.' unless check || params['ack'] == '1'
     raise ArgumentError, 'Restart to apply the pending update first.' unless required.empty?
     component = params['component']
     force = params['force'] == '1'
     unless RuntimePatch::PARTS.include?(component) && !params.key?('version') && !params.key?('checksum') &&
-           (!force || (component == 'nginx' && nginx_current?))
+           (!force || (!check && component == 'nginx' && nginx_current?))
       raise ArgumentError, 'Choose a supported emergency update.'
     end
     patch = RuntimePatch.new(component, force: force)
-    if component == 'nginx'
-      @nginx_current = false
-      label = 'NGINX'
-      source = 'the stable APT repository'
-      action = force ? 'reinstall' : 'update'
-      @progress = 'Checking the NGINX APT repository and preparing the matching module. Keep the container running.'
-    else
-      label = 'Ruby'
-      source = 'the official Ruby Docker image'
-      action = 'update'
-      @progress = 'Checking the official Ruby image and testing the interpreter. Keep the container running.'
-    end
+    label, source = component == 'nginx' ? ['NGINX', 'the stable APT repository'] : ['Ruby', 'the official Ruby Docker image']
+    action = check ? 'version check' : (force ? 'reinstall' : 'update')
     Management.audit(user, "Requested #{label} #{action} from #{source}", 'admin')
+    @patch_status[component] = :checking
+    @progress = check ? "Checking #{label} against #{source}." : "Preparing #{label} from #{source}. Keep the container running."
     @building = true
     Thread.new do
       begin
-        patch.build
-        @progress = "#{label} package verified. Restart #{label} to activate it."
+        if check
+          patch.check
+          @patch_status[component] = :available
+          @progress = "#{label} · Update available. Select Prepare to download and test the patch."
+        else
+          patch.build
+          @patch_status.delete(component)
+          @progress = "#{label} package verified. Restart #{label} to activate it."
+        end
         Logbook.event('ruby_management', @progress)
       rescue RuntimePatch::Current
-        @nginx_current = true if component == 'nginx'
-        @progress = "#{label} · ✅ Up to date"
-        Logbook.event('ruby_management', @progress)
+        @patch_status[component] = :current
+        @progress = nil
+        Logbook.event('ruby_management', "#{label} · ✅ Up to date")
       rescue StandardError => e
-        @progress = "#{label} update failed. Check access to #{source}, available space and compatibility. Running software unchanged."
+        @patch_status[component] = :failed
+        @progress = "#{label} #{action} failed. Check access to #{source}, available space and compatibility. Running software unchanged."
         Logbook.management "#{@progress} (#{e.class})"
       ensure
         @building = false
@@ -183,7 +189,7 @@ module Maintenance
         ensure
           Updates.release
         end
-      elsif action == 'patch'
+      elsif %w[patch check_patch].include?(action)
         worker = prepare_patch(params, user)
       else
         raise ArgumentError, 'Wait for certificate validation to finish.' if Certificates.ordering?

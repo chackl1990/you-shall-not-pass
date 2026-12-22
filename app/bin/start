@@ -70,7 +70,7 @@ worker('Updates', wait: -> { sleep Updates::INTERVAL }) { Updates.automatic } un
 worker('Backups') { Backups.tick }
 worker('Feeds') { Feeds.tick }
 worker('Certificates', wait: Certificates.method(:wait_for_work)) do
-  if !Maintenance.restarting? && Certificates.tick
+  if !Maintenance.restarting? && Certificates.run_worker
     Store.db.transaction(mode: :immediate) { Proxy.apply }
   end
 end

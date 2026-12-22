@@ -6,8 +6,46 @@ module Certificates
   # Coalesce wakeups even when a certificate is currently being issued.
   WAKE = SizedQueue.new(1)
 
+  CHECK_INTERVAL = 3600
+  MANUAL_CHECK = SizedQueue.new(1)
+
+  def request_check
+    MANUAL_CHECK.push(true, true)
+    certificate_event(nil, 'Manual certificate check queued.')
+    wake_worker
+  rescue ThreadError
+    # A pending check already covers this request.
+  end
+
+  def run_worker(now: Process.clock_gettime(Process::CLOCK_MONOTONIC))
+    manual = !MANUAL_CHECK.empty?
+    scheduled = !@next_check || now >= @next_check
+    reason = manual ? 'Manual' : 'Scheduled' if manual || scheduled
+    completed = false
+    changed = tick(check: !!reason, reason: reason) do |retry_at|
+      @retry_at = retry_at
+      completed = true
+    end
+    if completed
+      MANUAL_CHECK.clear if manual
+      @next_check = now + CHECK_INTERVAL if scheduled
+      @retry_worker = nil
+    else
+      @retry_worker = now + 5 # Revocation owns the renewal lock.
+    end
+    changed
+  rescue StandardError
+    @retry_worker = now + 300
+    certificate_event(nil, "#{reason || 'Pending'} certificate check failed. Retrying in five minutes.")
+    raise
+  end
+
   def wait_for_work
-    WAKE.pop(timeout: 60)
+    now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    delay = (@retry_worker || @next_check || now + CHECK_INTERVAL) - now
+    # Pending orders retain their backoff without polling the certificate store.
+    delay = [delay, @retry_at - Time.now.to_i].min if @retry_at && !@retry_worker
+    WAKE.pop(timeout: [delay, 1].max)
   end
 
   def requests_enabled?
@@ -127,14 +165,19 @@ module Certificates
     method = provider.empty? ? 'HTTP-01' : "DNS-01 · #{provider}"
     target = row['staging'] ? 'staging' : 'production'
     summary = "#{method} · #{target} · #{row.fetch('domains').join(', ')} · #{message}"
+    certificate_event(row['id'], summary)
+  end
+
+  def certificate_event(id, summary)
     Store.db.transaction(mode: :immediate) do
-      Store.save('certificate_events', 'at' => Time.now.to_i, 'certificate_id' => row['id'], 'message' => summary)
+      Store.save('certificate_events', 'at' => Time.now.to_i, 'certificate_id' => id, 'message' => summary)
       events = Store.db[:records].where(kind: 'certificate_events')
       cutoff = events.reverse_order(:id).limit(1, 100).get(:id)
-      events.where { id <= cutoff }.delete if cutoff
+      events.where { Sequel[:id] <= cutoff }.delete if cutoff
     end
-    Logbook.event('ruby_management', "Certificate ID #{row['id']} · #{summary}")
-    puts "Certificate ID #{row['id']} · #{summary}"
+    text = id ? "Certificate ID #{id} · #{summary}" : summary
+    Logbook.event('ruby_management', text)
+    puts text
   rescue Sequel::DatabaseError, IOError
     warn 'Certificate event logging unavailable'
   end

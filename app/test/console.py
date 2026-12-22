@@ -86,6 +86,17 @@ def smoke(token):
         page.locator("details summary").filter(has_text="DNS request log").click()
         log = page.locator("#certificate-events").inner_text()
         assert "DNS-01" in log and "Request skipped" in log and "test-only-private" not in page.content()
+        assert page.input_value("#renewal-divisor") == "4"
+        assert page.locator("#renewal-divisor option").count() == 31
+        page.select_option("#renewal-divisor", "8")
+        page.get_by_role("button", name="Save threshold").click()
+        page.wait_for_url(BASE + "/certificates?saved=1")
+        assert page.input_value("#renewal-divisor") == "8"
+        page.get_by_role("button", name="Check certificates now").click()
+        page.wait_for_url(BASE + "/certificates?log=1")
+        page.get_by_text("Manual certificate check queued.", exact=True).wait_for()
+        page.get_by_role("link", name="Refresh log").click()
+        page.get_by_text(re.compile("Manual certificate check · .*threshold 1/8")).wait_for()
         for path in ["config","logs","locks","backups","settings","logs?log=access"]:
             check("/" + path)
         page.uncheck("#log-follow")

@@ -72,6 +72,17 @@ module Admin
     when '/certificates/status'
       raise Management::Forbidden unless @req.get? && @user['admin']
       return json(Store.all('certificates').to_h { |row| [row['id'], Certificates.display_status(row)] })
+    when '/certificates/check', '/certificates/threshold'
+      raise Management::Forbidden unless @user['admin']
+      return json({error:'Method not allowed'},405) unless @req.post?
+      if @path == '/certificates/check'
+        Certificates.request_check
+        Management.audit(@user, 'Requested certificate check', 'admin')
+        return redirect('/certificates?log=1')
+      end
+      Certificates.recalculate_renewals(@params.fetch('renewal_divisor', ''))
+      Management.audit(@user, "Changed renewal threshold to 1/#{Certificates.renewal_divisor}", 'admin')
+      return redirect('/certificates?saved=1')
     when '/certificates/requests'
       raise Management::Forbidden unless @user['admin']
       return json({error:'Method not allowed'},405) unless @req.post?

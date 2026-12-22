@@ -117,6 +117,47 @@ class CertificatesTest < GateTest
     refute Certificates.ensure_management
   end
 
+  def test_fraction_applies_to_existing_and_new_certificates
+    assert_equal 4, Certificates.renewal_divisor
+    assert_equal 750, Certificates.renewal_time(0, 1000)
+    row = Certificates.issue('type'=>'self_signed', 'domains'=>'test.example')
+    initial = row.delete('valid_from')
+    row['renew_at'] = 1
+    Store.save('certificates', row)
+    Certificates.setup
+    current = Store.get('certificates',row['id'])
+    assert_equal initial, current['valid_from']
+    assert_equal Certificates.renewal_time(initial, row['expires_at']), current['renew_at']
+    [32, 7, 2].each do |divisor|
+      Certificates.recalculate_renewals(divisor.to_s)
+      assert_equal row['expires_at'] - (row['expires_at'] - initial) / divisor, Store.get('certificates',row['id'])['renew_at']
+    end
+    %w[0 1 33 2.5].each { |bad| assert_raises(ArgumentError) { Certificates.recalculate_renewals(bad) } }
+    assert_equal 2, Certificates.renewal_divisor
+  end
+
+  def test_hourly_check_and_explicit_wakeups
+    Certificates::MANUAL_CHECK.clear
+    Certificates.instance_variable_set(:@next_check, nil)
+    capture_io do
+      Certificates.run_worker(now: 0)
+      assert_equal 1, Certificates.request_log.size
+      Certificates.run_worker(now: 60)
+      assert_equal 1, Certificates.request_log.size
+      Certificates.request_check
+      Certificates.request_check
+      Certificates.run_worker(now: 120)
+      assert_match(/Manual certificate check ·/, Certificates.request_log.first['message'])
+      Certificates.run_worker(now: 3599)
+      assert_equal 3, Certificates.request_log.size
+      Certificates.run_worker(now: 3600)
+      assert_match(/Scheduled certificate check ·/, Certificates.request_log.first['message'])
+    end
+  ensure
+    Certificates.instance_variable_set(:@next_check, nil)
+    Certificates::MANUAL_CHECK.clear
+  end
+
   def test_local_ca_and_renew
     row = Certificates.issue('type' => 'internal', 'domains' => 'example.org, *.example.org')
     cert, key = read_pair(row['id'])
@@ -221,7 +262,7 @@ class CertificatesTest < GateTest
     Certificates.stub(:client_for, client) { assert Certificates.tick }
     current = Store.get('certificates', row['id'])
     assert_equal 'ready', current['status']
-    assert_in_delta Time.now.to_i + 60 * 86_400, current['renew_at'], 20
+    assert_in_delta Time.now.to_i + 67.5 * 86_400, current['renew_at'], 20
     cert, key = read_pair(row['id'])
     assert cert.check_private_key(key)
     assert cert.verify(ca.public_key)

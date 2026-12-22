@@ -87,7 +87,11 @@ The record enters `revoking` before contacting the issuer. A successful response
 
 ### Worker and storage
 
-The certificate worker processes pending orders and renewals. Generated leaves renew with one third of their lifetime remaining, or half for lifetimes up to ten days. Failed attempts use increasing delays up to twelve hours. Check the certificate status and retry after correcting configuration. A request failure does not replace the live certificate. A forced shutdown during validation can leave challenge data behind. Verify the exact TXT record before removing it to avoid affecting another pending order.
+The certificate worker checks at startup and every hour. Under **Certificates**, choose **Renew at remaining lifetime** and **Save threshold**. The global selector accepts 1/32 through 1/2, default 1/4. The due date is the leaf expiry minus the selected fraction of its original validity period. For a 90-day certificate, 1/4 means 22 days and 12 hours remaining. The setting recalculates existing managed certificates and applies to new ones, including local and management certificates. Imported PEM certificates require manual replacement. Choose a fraction that leaves enough time for the hourly interval, DNS validation and retries.
+
+**Check certificates now** queues an administrator check without changing the hourly schedule. Open the certificate log and select **Refresh log** for the result. The log retains the latest 100 events including the threshold, records checked, due or pending records, installations and failures. Manual checks respect the Let's Encrypt switch. The separate per-certificate renewal action can still request an early renewal.
+
+New orders, resumed requests and retries wake the worker independently of the hourly check. Failed attempts use increasing delays up to twelve hours. Check the certificate status and retry after correcting configuration. A request failure does not replace the live certificate. A forced shutdown during validation can leave challenge data behind. Verify the exact TXT record before removing it to avoid affecting another pending order.
 
 Nginx reads versioned files under `/data/certificates`. Keep the data volume private. Private keys for live and archived versions are readable by the service account. DNS credentials, ACME account keys and the internal CA key are encrypted using the installation key. Protect backups of both the installation key and the volume. Deleting a certificate removes its stored versions without revoking it at the issuer.
 

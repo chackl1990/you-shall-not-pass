@@ -102,7 +102,7 @@ module Certificates
       raise ArgumentError, 'Imported certificates require replacement' if row['type'] == 'import'
       ensure_active!(row)
       queue_request(row.merge('status' => 'pending', 'error' => nil, 'next_attempt' => 0, 'failures' => 0))
-    end
+    end.tap { |saved| wake_worker unless saved['deferred'] }
   end
 
   # Keep the renewal worker out of a revocation and release SQLite before
@@ -255,7 +255,7 @@ module Certificates
     names.concat(Store.all('streams').filter_map { |s| s['auth_domain'] if s['certificate_id'] == id })
     settings = Store.settings
     names << settings['management_domain'] if settings['management_certificate_id'] == id
-    names.compact.map { |name| name.strip.downcase.delete_suffix('.') }.reject(&:empty?).uniq
+    names.compact.map { |name| name.partition('/').first.strip.downcase.delete_suffix('.') }.reject(&:empty?).uniq
   end
 
   def reserve_revocation(id, reason)

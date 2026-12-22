@@ -44,7 +44,48 @@ module Certificates
       end
       set_requests(active)
     end
+    recalculate_renewals
     ensure_management
+  end
+
+  def renewal_divisor
+    Store.settings.fetch('renewal_divisor', 4)
+  end
+
+  def renewal_time(started, expires, divisor = renewal_divisor)
+    expires - (expires - started) / divisor
+  end
+
+  # Older records only stored expiry and the old renewal threshold. Read the
+  # actual leaf once, since backdating and short-lived certificates vary.
+  def recalculate_renewals(value = nil)
+    if value && !/\A(?:[2-9]|[12]\d|3[0-2])\z/.match?(value.to_s)
+      raise ArgumentError, 'Choose a renewal fraction between 1/32 and 1/2'
+    end
+    Store.db.transaction(mode: :immediate) do
+      Store.save('settings', Store.settings.merge('renewal_divisor'=>Integer(value))) if value
+      divisor = renewal_divisor
+      Store.all('certificates').each do |row|
+        next if row['type'] == 'import' || INACTIVE.include?(row['status']) || !row['expires_at']
+        started = row['valid_from']
+        unless started
+          begin
+            started = OpenSSL::X509::Certificate.new(File.read(paths(row['id']).first)).not_before.to_i
+          rescue SystemCallError, OpenSSL::OpenSSLError
+            Logbook.management "Certificate ID #{row['id']} · Could not read validity. Previous renewal date retained."
+            next
+          end
+        end
+        due = renewal_time(started, row['expires_at'], divisor)
+        next if row['valid_from'] == started && row['renew_at'] == due
+        row.delete('deferred') if row['status'] == 'ready' && due > Time.now.to_i
+        Store.save('certificates', row.merge('valid_from'=>started, 'renew_at'=>due))
+      end
+    end
+  end
+
+  def renewal_due?(leaf)
+    renewal_time(leaf.not_before.to_i, leaf.not_after.to_i) <= Time.now.to_i
   end
 
   def ensure_management
@@ -52,7 +93,7 @@ module Certificates
       # Keep the management SAN and key off public virtual hosts.
       fallback = fallback_paths.first
       renewed = false
-      unless File.exist?(fallback) && OpenSSL::X509::Certificate.new(File.read(fallback)).not_after > Time.now + 30 * DAY
+      unless File.exist?(fallback) && !renewal_due?(OpenSSL::X509::Certificate.new(File.read(fallback)))
         cert, key = generate(['localhost'])
         publish(0, cert.to_pem, key)
         renewed = true
@@ -61,7 +102,7 @@ module Certificates
       pem, key = paths(nil)
       if File.exist?(pem) && File.exist?(key)
         leaf = OpenSSL::X509::Certificate.new(File.read(pem))
-        return renewed if leaf.not_after > Time.now + 30 * DAY &&
+        return renewed if !renewal_due?(leaf) &&
                         domains.all? { |domain| OpenSSL::SSL.verify_certificate_identity(leaf, domain) }
       end
       cert, private_key = generate(domains)
@@ -121,19 +162,26 @@ module Certificates
 
   # Run from a worker. A crashed worker leaves a pending request for the next run.
   # Return true only if a new keypair needs to be loaded into Nginx.
-  def tick
+  def tick(check: true, reason: nil)
     lock('renewal', nonblocking: true) do
-      changed = ensure_management
-      Store.all('certificates').each do |row|
+      changed = check && ensure_management
+      rows = Store.all('certificates')
+      due = installed = failed = 0
+      retry_at = nil
+      rows.each do |row|
+        next if !check && row['status'] == 'ready' && !row['deferred']
+        next if row['status'] == 'ready' && row['renew_at'].to_i > Time.now.to_i
         next if row['type'] == 'import' || INACTIVE.include?(row['status'])
+        due += 1
+        if !row['deferred'] && row['next_attempt'].to_i > Time.now.to_i
+          retry_at = [retry_at, row['next_attempt'].to_i].compact.min
+          next
+        end
         if row['type'] == 'acme'
           next unless due_acme?(row)
           row = start_request(row)
           next unless row
-        elsif row['next_attempt'].to_i > Time.now.to_i
-          next
         end
-        next if row['status'] == 'ready' && row['renew_at'].to_i > Time.now.to_i
         begin
           chain, key = if row['type'] == 'acme'
                          order(row)
@@ -142,19 +190,23 @@ module Certificates
                          [leaf.to_pem, local_key]
                        end
           if install(row, chain, key)
+            installed += 1
             changed = true
             request_event(row, 'Certificate installed.') if row['type'] == 'acme'
           end
         rescue StandardError => e
           # Never copy server responses, API keys or provider exceptions to records/logs.
+          failed += 1
           failures = row['failures'].to_i + 1
           error = e.is_a?(OrderError) ? e.message : "Certificate operation failed (#{e.class})"
           delay = [300 * (2**[failures - 1, 8].min), 43_200].min
           Store.db.transaction(mode: :immediate) do
             next unless current?(row)
             row = Store.get('certificates', row['id'])
+            retry_time = Time.now.to_i + delay
+            retry_at = [retry_at, retry_time].compact.min
             Store.save('certificates', row.merge('status' => 'error', 'error' => error,
-                                                 'failures' => failures, 'next_attempt' => Time.now.to_i + delay))
+                                                 'failures' => failures, 'next_attempt' => retry_time))
             if row['type'] == 'acme'
               http = e.message[/\ADNS provider returned HTTP [0-9]{3}\z/] if e.is_a?(OrderError)
               request_event(row, "#{http || 'Order failed'}. Retry scheduled in #{delay}s.")
@@ -164,6 +216,10 @@ module Certificates
           @active_order_id = nil
         end
       end
+      if reason
+        certificate_event(nil, "#{reason} certificate check · #{rows.size} records · #{due} due or pending · #{installed} installed · #{failed} failed · threshold 1/#{renewal_divisor}.")
+      end
+      yield retry_at if block_given?
       changed
     end
   end
@@ -268,12 +324,12 @@ module Certificates
     certs = checked_chain(chain, key, row['domains'])
     leaf = certs.first
     expires = leaf.not_after.to_i
-    lifetime = expires - leaf.not_before.to_i
-    renew_at = expires - lifetime / (lifetime <= 10 * DAY ? 2 : 3)
-    updated = row.merge('status' => 'ready', 'sha256' => fingerprint(leaf), 'expires_at' => expires, 'renew_at' => renew_at,
+    started = leaf.not_before.to_i
+    updated = row.merge('status' => 'ready', 'sha256' => fingerprint(leaf), 'expires_at' => expires, 'valid_from' => started,
                         'error' => nil, 'failures' => 0, 'next_attempt' => 0)
     Store.db.transaction(mode: :immediate) do
       next if row['id'] && !current?(row)
+      updated['renew_at'] = renewal_time(started, expires)
       if row['id'] && !row['dns_provider'].to_s.empty?
         updated['propagation'] = Store.get('certificates', row['id']).fetch('propagation', 60)
       end

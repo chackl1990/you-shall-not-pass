@@ -85,6 +85,23 @@ class ConsoleTest < GateTest
     refute_includes request('GET',path,token:token).body, 'Imported from proxy_host ID 3'
   end
 
+  def test_certificate_controls_require_admin_and_csrf
+    manager = Identity.issue('admin', Store.settings, @owner)
+    admin = Store.save('users', 'username'=>'admin', 'admin'=>true, 'enabled'=>true)
+    token = Identity.issue('admin', Store.settings, admin)
+    %w[threshold check].each do |action|
+      path = "/certificates/#{action}"
+      assert_equal 403, request('POST', path, token:manager).status
+      assert_equal 403, request('POST', path, token:token, csrf:false).status
+      assert_equal 405, request('GET', path, token:token).status
+      assert_equal 303, request('POST', path, token:token, params:{'renewal_divisor'=>'32'}).status
+    end
+    assert_equal 32, Certificates.renewal_divisor
+    assert_includes request('GET','/certificates',token:token).body, 'Manual certificate check queued'
+  ensure
+    Certificates::MANUAL_CHECK.clear
+  end
+
   def test_only_admin_with_csrf_can_toggle_acme
     path = '/certificates/requests'
     token = Identity.issue('admin', Store.settings, @owner)

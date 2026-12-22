@@ -20,8 +20,26 @@
       </div>
       <noscript><button class="btn btn-primary mt-2">Save changes</button></noscript>
     </form>
+    <div class="card-body border-top">
+      <div class="d-flex align-items-center gap-2 flex-wrap">
+        <form method="post" action="/certificates/threshold" class="d-flex align-items-center gap-2 flex-wrap">
+          <%= csrf_field %>
+          <label for="renewal-divisor" class="form-label mb-0">Renew at remaining lifetime</label>
+          <% selected = Certificates.renewal_divisor %>
+          <select id="renewal-divisor" class="form-select w-auto" name="renewal_divisor">
+            <% 32.downto(2) do |n| %><option value="<%= n %>" <%= 'selected' if n == selected %>>1/<%= n %></option><% end %>
+          </select>
+          <button type="submit" class="btn btn-sm">Save threshold</button>
+        </form>
+        <form method="post" action="/certificates/check" class="ms-auto">
+          <%= csrf_field %>
+          <button type="submit" class="btn btn-sm btn-primary">Check certificates now</button>
+        </form>
+      </div>
+      <div class="text-secondary small mt-1">Checked hourly. The fraction applies to the original validity period. A manual check renews only due certificates and respects the Let's Encrypt switch. Imported certificates require replacement.</div>
+    </div>
     <details class="card-footer" <%= 'open' if @params['log'] == '1' %>>
-      <summary class="fw-semibold">ACME &amp; DNS request log · <%= events.size %> events</summary>
+      <summary class="fw-semibold">Certificate checks · ACME &amp; DNS request log · <%= events.size %> events</summary>
       <div class="mt-2 overflow-auto" id="certificate-events">
         <% if events.empty? %><p class="text-secondary">No requests yet.</p><% end %>
         <% unless events.empty? %>
@@ -30,7 +48,7 @@
             <tbody>
               <% events.each do |event| %>
                 <tr>
-                  <td class="record-id"><%= h event['certificate_id'] %></td>
+                  <td class="record-id"><%= h(event['certificate_id'] || '—') %></td>
                   <td><time class="text-secondary" data-time="<%= event['at'] %>"></time></td>
                   <td class="text-wrap text-break"><%= h event['message'] %></td>
                 </tr>

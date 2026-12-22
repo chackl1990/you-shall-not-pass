@@ -79,6 +79,44 @@ class MaintenanceTest < GateTest
     Maintenance.instance_variable_set(:@progress,nil)
   end
 
+  def test_repair_keeps_both_lockfiles_and_does_not_prune_on_failed_repair
+    Dir.chdir(@tmp) do
+      home = File.expand_path('gems')
+      dir = File.join(home,'.runtime')
+      FileUtils.mkdir_p(dir)
+      File.write('Gemfile', 'source')
+      File.write('Gemfile.lock', 'checkout')
+      File.write("#{dir}/Gemfile", 'source')
+      File.write("#{dir}/Gemfile.lock", 'runtime')
+      File.write("#{dir}/source", Digest::SHA256.hexdigest("source\0checkout"))
+      task = GemMaintenance.new(home, [], '9')
+      checkout = %w[faraday-2.16.0 json-3.3.1]
+      runtime = %w[faraday-2.17.0 json-3.4.0]
+      installed = false
+      online = true
+      kept = []
+      attempted = []
+      task.define_singleton_method(:usable?) do |path|
+        File.read("#{path}.lock") == 'runtime' ? runtime : (checkout if installed)
+      end
+      task.define_singleton_method(:command) do |path, verb, *args, **opts|
+        next false unless verb == 'install'
+        attempted << path
+        installed = online
+      end
+      task.define_singleton_method(:clean) { |keep| kept << keep; 0 }
+      capture_io { task.run }
+      assert_equal [File.expand_path('Gemfile')], attempted
+      assert_equal [runtime | checkout], kept
+      assert_equal 'checkout', File.read('Gemfile.lock')
+      assert_equal 'runtime', File.read("#{dir}/Gemfile.lock")
+      installed = online = false
+      capture_io { task.run }
+      assert_equal 1, kept.size
+      assert_includes File.read("#{dir}/status"), 'Cleanup skipped'
+    end
+  end
+
   def test_cleanup_keeps_active_and_bundler_and_leaves_other_directories_alone
     home = File.join(@tmp, 'gems')
     specs = File.join(home,'specifications')

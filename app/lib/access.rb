@@ -317,7 +317,14 @@ module Access
                 end
         action = row['action']
         action = 'Configuration change' unless user['admin'] || %w[Created Updated Deleted].include?(action)
-        row.slice('at', 'scope').merge('actor' => actor, 'action' => action)
+        event = row.slice('at', 'scope').merge('actor' => actor, 'action' => action)
+        if user['admin'] && row['npm_audit_id']
+          event['source_id'] = action.to_s[/ #(\d+)\z/, 1]
+          event['source_user'] = actor.to_s[/\ANPM user #(\d+)\z/, 1]
+          event['action'] = action.to_s.sub(/ #\d+\z/, '')
+          event['actor'] = 'NPM user'
+        end
+        event
       end
     end
   end

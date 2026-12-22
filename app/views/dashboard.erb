@@ -104,12 +104,13 @@
     </div>
     <div class="table-responsive" style="max-height:22rem">
       <table class="table table-vcenter card-table text-end">
-        <thead class="sticky-top"><tr><th class="text-start">Host</th><th>Total</th>
+        <thead class="sticky-top"><tr><th class="record-id">ID</th><th class="text-start">Host</th><th>Total</th>
           <% Monitoring::STATUS_CLASSES.each_with_index do |label, n| %><th title="<%= label %>"><%= n+1 %>xx</th><% end %>
           <th>Sent</th></tr></thead>
         <tbody>
         <% hosts.each do |host| %>
           <tr data-edit="/hosts/<%= host['id'] %>" data-host-scope="hosts:<%= host['id'] %>">
+            <td class="record-id"><%= h host['id'] %></td>
             <td class="text-start text-break"><a href="/hosts/<%= host['id'] %>"><%= h host['name'] %></a></td>
             <% %w[requests info success redirect client_errors server_errors bytes].each do |key| %>
               <td data-field="<%= key %>">—</td>

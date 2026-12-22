@@ -65,14 +65,24 @@ class ConsoleTest < GateTest
     ENV['NPM_DIR'] = original
   end
 
+  def test_source_audit_ids_are_separate_from_actor_and_action
+    admin = Store.save('users', 'username'=>'admin', 'admin'=>true, 'enabled'=>true)
+    Store.save('audit', 'at'=>Time.now.to_i, 'scope'=>'admin', 'actor'=>'NPM user #3',
+               'action'=>'NPM update proxy-host #7', 'npm_audit_id'=>20)
+    body = request('GET','/logs?log=audit',token:Identity.issue('admin',Store.settings,admin)).body
+    assert_includes body, '<td class="record-id">7</td>'
+    assert_includes body, '<td class="record-id">3</td>'
+    assert_includes body, '<td>NPM user</td><td>NPM update proxy-host</td>'
+  end
+
   def test_import_notice_disappears_on_enabled_service
     admin = Store.save('users', 'username'=>'admin', 'admin'=>true, 'enabled'=>true)
     token = Identity.issue('admin', Store.settings, admin)
     item = Store.save('hosts', 'domains'=>['test.example'], 'type'=>'dead', 'enabled'=>false, 'npm_origin'=>'proxy_host #3')
     path = "/hosts/#{item['id']}"
-    assert_includes request('GET',path,token:token).body, 'Imported from proxy_host #3'
+    assert_includes request('GET',path,token:token).body, 'Imported from proxy_host ID 3'
     Store.save('hosts', item.merge('enabled'=>true))
-    refute_includes request('GET',path,token:token).body, 'Imported from proxy_host #3'
+    refute_includes request('GET',path,token:token).body, 'Imported from proxy_host ID 3'
   end
 
   def test_only_admin_with_csrf_can_toggle_acme

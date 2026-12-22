@@ -49,11 +49,12 @@
   </div>
   <div class="table-responsive">
     <table class="table table-vcenter card-table">
-      <thead><tr><th>Rule</th><th>Action</th><th>Scope</th><th>Expires</th><th></th></tr></thead>
+      <thead><tr><th class="record-id">ID</th><th>Rule</th><th>Action</th><th>Scope</th><th>Expires</th><th></th></tr></thead>
       <tbody>
         <% visible.each do |item|
              expiry = item['expires_at'].to_i %>
           <tr>
+            <td class="record-id"><%= h item['id'] %></td>
             <td><code><%= h item['rule'] %></code></td>
             <td><%= h types[item['type']] %> <%= ' · Auto' if item['automatic'] %></td>
             <td><%= h(scopes[item['scope']] || 'Global') %></td>
@@ -73,7 +74,7 @@
             </td>
           </tr>
         <% end %>
-        <% if visible.empty? %><tr><td class="text-secondary p-4" colspan="5">No locks or exceptions in this scope.</td></tr><% end %>
+        <% if visible.empty? %><tr><td class="text-secondary p-4" colspan="6">No locks or exceptions in this scope.</td></tr><% end %>
       </tbody>
     </table>
   </div>

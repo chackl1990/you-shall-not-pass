@@ -10,6 +10,7 @@ class GemMaintenance
   def initialize(home, bundle, version)
     @home, @bundle, @version = home, bundle, version
     @dir = File.join(home, '.runtime')
+    @checkout = File.expand_path('Gemfile')
     @active = File.join(@dir, 'Gemfile')
     @candidate = File.join(@dir, 'candidate')
   end
@@ -19,33 +20,46 @@ class GemMaintenance
     FileUtils.mkdir_p(@dir)
     signature = Digest::SHA256.hexdigest(File.binread('Gemfile') + "\0" + File.binread('Gemfile.lock'))
     stamp = File.join(@dir, 'source')
-    if !File.file?(stamp) || File.read(stamp) != signature || !File.file?("#{@active}.lock")
+    if !File.file?(@active) || !File.file?(stamp) || File.read(stamp) != signature || !File.file?("#{@active}.lock")
       FileUtils.cp('Gemfile', @active)
       replace('Gemfile.lock', "#{@active}.lock")
       File.write(stamp, signature)
     end
-    updated = false
     result = 'Using cached dependencies'
     if ENV['YSNP_DISABLE_GEM_UPDATE'] != '1'
       FileUtils.cp(@active, @candidate)
       FileUtils.cp("#{@active}.lock", "#{@candidate}.lock")
       puts 'Checking for compatible gem updates'
       if command(@candidate, 'update', '--all', '--jobs', '1', '--retry', '0', frozen: false) && usable?(@candidate)
-        updated = true
+        replace("#{@candidate}.lock", "#{@active}.lock")
         result = 'Compatible gem updates checked'
       else
         warn 'Gem update failed. Checking the previous runtime lock.'
         result = 'Update failed. Using the previous lock'
       end
     end
-    unless updated || usable?(@active)
-      unless command(@active, 'install', '--jobs', '1', '--retry', '1') && usable?(@active)
-        abort 'No working application bundle. Check network access and the gem cache.'
-      end
+
+    # A docker exec or an older entrypoint may run Bundler from /app
+    # without inheriting the service's BUNDLE_GEMFILE. Repair both locks,
+    # including caches pruned by an earlier release.
+    runtime = ensure_bundle(@active)
+    same = FileUtils.compare_file("#{@active}.lock", "#{@checkout}.lock")
+    checkout = same ? runtime : ensure_bundle(@checkout)
+    if !runtime && checkout
+      replace("#{@checkout}.lock", "#{@active}.lock")
+      runtime = checkout
+      result = 'Runtime lock unavailable. Using the checkout lock'
     end
-    replace("#{@candidate}.lock", "#{@active}.lock") if updated
-    removed = clean(JSON.parse(File.read(File.join(@dir, 'keep.json'))))
-    File.write(File.join(@dir, 'status'), "#{result}. Removed #{removed} unused gem versions.")
+    abort 'No working application bundle. Check network access and the gem cache.' unless runtime
+
+    if checkout
+      removed = clean(runtime | checkout)
+      result += ". Removed #{removed} unused gem versions."
+    else
+      warn 'Checkout dependencies unavailable. Keeping the working runtime and skipping cleanup.'
+      result += '. Checkout repair pending. Cleanup skipped.'
+    end
+    File.write(File.join(@dir, 'status'), result)
   ensure
     FileUtils.rm_f([@candidate, "#{@candidate}.lock"])
   end
@@ -61,14 +75,26 @@ class GemMaintenance
     system(env, *@bundle, *args)
   end
 
+  def ensure_bundle(file)
+    specs = usable?(file)
+    return specs if specs
+    puts "Restoring locked gems for #{file}"
+    return unless command(file, 'install', '--jobs', '1', '--retry', '1')
+    usable?(file)
+  end
+
   def usable?(file)
-    command(file, 'check') && command(file, 'exec', 'ruby', '-e', <<~'RUBY', File.join(@dir, 'keep.json'))
+    return unless command(file, 'check')
+    manifest = File.join(@dir, 'keep.json')
+    FileUtils.rm_f(manifest)
+    ok = command(file, 'exec', 'ruby', '-e', <<~'RUBY', manifest)
       require './lib/app'
       require './nginx/relay'
       require 'puma'
       require 'fiddle'
       File.write(ARGV.fetch(0), JSON.generate(Bundler.load.specs.map(&:full_name)))
     RUBY
+    JSON.parse(File.read(manifest)) if ok
   end
 
   # bundle clean --force with system gems enabled could delete image gems.

@@ -93,7 +93,7 @@ module Management
   def suitable_certificate?(row, id)
     return false unless id && Store.get('certificates',id)&.dig('status') == 'ready'
     names = row['domains'] || [row['auth_domain']].compact.reject(&:empty?)
-    names.all? { |name| Certificates.covers?(id, name) }
+    names.all? { |name| Certificates.covers?(id, name.partition('/').first) }
   end
 
   def save(kind, input, user)

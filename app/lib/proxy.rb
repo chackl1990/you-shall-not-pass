@@ -43,6 +43,35 @@ module Proxy
     value
   end
 
+  # Only the authority goes into server_name. Preserve case in path segments.
+  def folder(value)
+    path(value)
+    if value.include?('//') || value.include?('%') || value.split('/').intersect?(%w[. ..])
+      raise ConfigError, 'Use literal folder names without empty or relative segments'
+    end
+    value
+  end
+
+  def sources(item)
+    groups = {}
+    Array(item['domains']).each do |source|
+      name, slash, suffix = source.to_s.partition('/')
+      name = host(name, wildcard: true)
+      prefix = slash.empty? ? '' : folder("/#{suffix}").delete_suffix('/')
+      unless prefix.empty?
+        raise ConfigError, 'Source folders require a proxy host' unless item['type'] == 'proxy'
+        raise ConfigError, 'Reserved source folder' if prefix.match?(%r{\A/(?:_gate|_nrg|\.well-known/acme-challenge)(?:/|$)})
+      end
+      prefixes = groups[name] ||= []
+      if prefixes.any? { |other| "#{prefix}/".start_with?("#{other}/") || "#{other}/".start_with?("#{prefix}/") }
+        raise ConfigError, 'Duplicate or overlapping source paths'
+      end
+      prefixes << prefix
+    end
+    raise ConfigError, 'At least one domain is required' if groups.empty?
+    groups
+  end
+
   def endpoint(hostname)
     hostname.include?(':') ? "[#{hostname}]" : hostname
   end
@@ -300,54 +329,92 @@ module Proxy
     NGINX
   end
 
-  def location(item, route, index)
+  # proxy_pass with a URI replaces the matched prefix after authorization.
+  # An exact location avoids the implicit 301 for a slashless source.
+  def mappings(route, prefixes)
+    destination = upstream(route)
+    relative = path(route['path'])
+    has_folder = route['target'].include?('/')
+    folder('/' + route['target'].partition('/').last) if has_folder && relative == '/'
+    directory_uri = destination.delete_suffix('/') + '/'
+    prefixes.flat_map do |prefix|
+      if relative != '/'
+        # Keep custom locations relative to the mount, including their ACL.
+        target = prefix.empty? || has_folder ? destination : destination + relative
+        [[prefix + relative, target]]
+      elsif prefix.empty?
+        [['/', has_folder ? directory_uri : destination]]
+      else
+        [["= #{prefix}", has_folder ? destination : directory_uri], ["#{prefix}/", directory_uri]]
+      end
+    end
+  end
+
+  def location(item, route, index, prefixes)
     policy = index.zero? ? nil : LocationPolicy.policy(route)
     effective = policy || item
     uri = "/_nrg/check/#{index}"
     scope = "hosts:#{Integer(item['id'])}"
     selector = LocationPolicy.selector(item, index)
     upgrade = item['websockets']
-    <<~NGINX
+    check = <<~NGINX
       location = #{uri} {
         internal;
         #{backend(scope, check: true, selector: selector)}
       }
-      location #{path(route['path'])} {
-        #{access(effective, uri: uri, inherit: policy.nil?)}
-        proxy_pass #{upstream(route)};
-        proxy_http_version 1.1;
-        proxy_set_header Host $forward_host;
-        proxy_set_header X-Forwarded-Host $forward_host;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header X-Forwarded-Scheme $scheme;
-        proxy_set_header X-Forwarded-For $realip_remote_addr;
-        proxy_set_header X-Real-IP $realip_remote_addr;
-        proxy_set_header Forwarded "";
-        proxy_set_header Upgrade #{upgrade ? '$http_upgrade' : '""'};
-        proxy_set_header Connection #{upgrade ? '$connection_upgrade' : '""'};
-        proxy_set_header Cookie $backend_cookie;
-        proxy_set_header X-Gate-Scope "";
-        proxy_set_header X-Gate-IP "";
-        proxy_set_header X-Gate-Original "";
-        proxy_set_header X-Gate-Check "";
-        proxy_set_header X-Gate-Location "";
-        proxy_set_header Authorization #{effective['forward_auth'] ? '$http_authorization' : '""'};
-        proxy_ignore_headers X-Accel-Redirect;
-        proxy_ssl_server_name on;
-        proxy_read_timeout #{upgrade ? '3600s' : '60s'};
-        #{item['cache'] ? 'expires $asset_age;' : ''}
-        #{RamEvents.directives(route['advanced'])}
-      }
     NGINX
+    check + mappings(route, prefixes).map do |match, target|
+      <<~NGINX
+        location #{match} {
+          #{access(effective, uri: uri, inherit: policy.nil?)}
+          proxy_pass #{target};
+          proxy_http_version 1.1;
+          proxy_set_header Host $forward_host;
+          proxy_set_header X-Forwarded-Host $forward_host;
+          proxy_set_header X-Forwarded-Proto $scheme;
+          proxy_set_header X-Forwarded-Scheme $scheme;
+          proxy_set_header X-Forwarded-For $realip_remote_addr;
+          proxy_set_header X-Real-IP $realip_remote_addr;
+          proxy_set_header Forwarded "";
+          proxy_set_header Upgrade #{upgrade ? '$http_upgrade' : '""'};
+          proxy_set_header Connection #{upgrade ? '$connection_upgrade' : '""'};
+          proxy_set_header Cookie $backend_cookie;
+          proxy_set_header X-Gate-Scope "";
+          proxy_set_header X-Gate-IP "";
+          proxy_set_header X-Gate-Original "";
+          proxy_set_header X-Gate-Check "";
+          proxy_set_header X-Gate-Location "";
+          proxy_set_header Authorization #{effective['forward_auth'] ? '$http_authorization' : '""'};
+          proxy_ignore_headers X-Accel-Redirect;
+          proxy_ssl_server_name on;
+          proxy_read_timeout #{upgrade ? '3600s' : '60s'};
+          #{item['cache'] ? 'expires $asset_age;' : ''}
+          #{RamEvents.directives(route['advanced'])}
+        }
+      NGINX
+    end.join
   end
 
-  def locations(item)
+  def locations(item, prefixes = [''])
     case item['type']
     when 'proxy'
       routes = Array(item['locations'])
-      blocks = routes.each_with_index.map { |r, i| location(item, r, i + 1) }
+      blocks = routes.each_with_index.map { |r, i| location(item, r, i + 1, prefixes) }
       unless routes.any? { |r| r['path'] == '/' }
-        blocks << location(item, item.merge('path' => '/', 'advanced' => ''), 0)
+        blocks << location(item, item.merge('path' => '/', 'advanced' => ''), 0, prefixes)
+      end
+      unless prefixes.include?('')
+        blocks << 'location / { return 404; }'
+        if login?(item) && item['login'] != 'basic'
+          blocks << <<~NGINX
+            location = / {
+              #{access(item)}
+              root #{directory}/empty;
+              try_files /_never_exists @source;
+            }
+            location @source { return 302 #{prefixes.first}/; }
+          NGINX
+        end
       end
       blocks.join("\n")
     when 'redirect', 'dead'
@@ -378,7 +445,7 @@ module Proxy
     NGINX
   end
 
-  def server(item, names, stream: false)
+  def server(item, names, stream: false, prefixes: [''])
     id = Integer(item['id'])
     scope = "#{stream ? 'streams' : 'hosts'}:#{id}"
     if item['type'] == 'proxy'
@@ -435,7 +502,7 @@ module Proxy
         }
         #{compatibility_variables(item)}
         #{RamEvents.directives(item['advanced'])}
-        #{locations(item)}
+        #{locations(item, prefixes)}
       NGINX
     end
     (force ? plain : '') + config + "}\n"
@@ -466,10 +533,11 @@ module Proxy
     end
     Store.all('hosts').each do |item|
       next unless item.fetch('enabled', true)
-      names = Array(item['domains']).map { |name| host(name, wildcard: true) }
-      raise ConfigError, 'At least one domain is required' if names.empty?
-      domains.concat(names)
-      servers << server(item, names.join(' '))
+      groups = sources(item)
+      domains.concat(groups.keys)
+      groups.keys.group_by { |name| groups[name] }.each do |prefixes, names|
+        servers << server(item, names.join(' '), prefixes: prefixes)
+      end
     end
     raise ConfigError, 'Duplicate domain' unless domains.uniq.size == domains.size
     dir = directory

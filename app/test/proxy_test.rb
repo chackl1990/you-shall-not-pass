@@ -52,6 +52,16 @@ class ProxyTest < GateTest
     assert_equal 'return 302 https://target/base/$request_uri;', Proxy.redirect('redirect_url'=>'https://target/base/','redirect_code'=>302,'preserve_path'=>true)
   end
 
+  def test_source_paths_are_separate_from_hostnames
+    assert_equal({'app.example.test'=>['/A', '/b']},
+      Proxy.sources(proxy_record.merge('domains'=>%w[APP.example.test/A/ app.example.test/b])))
+    %w[/../x /a/. /a//b /_gate/login /_nrg/check /.well-known/acme-challenge/x /a%2fb /a?b /a;].each do |bad|
+      assert_raises(ArgumentError) { Proxy.sources(proxy_record.merge('domains'=>["app.example.test#{bad}"])) }
+    end
+    assert_raises(ArgumentError) { Proxy.sources(proxy_record.merge('domains'=>%w[a.test/a a.test/a/b])) }
+    assert_raises(ArgumentError) { Proxy.sources(proxy_record.merge('type'=>'redirect','domains'=>['a.test/a'])) }
+  end
+
   def test_domains_and_ports_must_be_unambiguous
     Store.save('hosts', proxy_record)
     Store.save('hosts', proxy_record.merge('domains'=>['APP.example.test']))
@@ -215,6 +225,9 @@ class ProxyTest < GateTest
     record = proxy_record.merge(upstream).merge('locations'=>routes, 'login'=>'none',
       'advanced'=>'set_real_ip_from 127.0.0.1; real_ip_header X-Real-IP;')
     public_host = Store.save('hosts', record)
+    Store.save('hosts', record.merge('domains'=>%w[path.test/Sub1/sub2 path.test/alt root.test],
+                                     'target'=>'127.0.0.1/inside/app'))
+    Store.save('hosts', record.merge('domains'=>['strip.test/prefix']))
     Store.save('hosts', record.merge('domains'=>['portal.example.test'], 'login'=>'gui'))
     Proxy.apply(bootstrap: true)
     pid = spawn('nginx', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf', '-g', 'daemon off;')
@@ -224,6 +237,7 @@ class ProxyTest < GateTest
         headers = +''
         headers << peer.readpartial(4096) until headers.include?("\r\n\r\n")
         flags = []
+        flags << headers.lines.first.split[1] if headers.match?(/^Host: (path|root|strip)\.test/i)
         flags << 'credentials' if headers.match?(/^Authorization:/i)
         flags << 'alias' if headers.include?("X-Upstream: http://127.0.0.1:#{target.local_address.ip_port}")
         flags << 'internal' if headers.match?(/^X-Gate-/i)
@@ -235,7 +249,7 @@ class ProxyTest < GateTest
     Timeout.timeout(15) do
       version = File.read("#{Proxy.directory}/nginx.conf")[/return 200 "([a-f0-9]{24})"/, 1]
       sleep(0.01) until Proxy.serving?(version)
-      fetch = lambda do |path, status, host: 'app.example.test', auth: false, forwarding: false|
+      fetch = lambda do |path, status, host: 'app.example.test', auth: false, forwarding: false, expected: nil|
         http = Net::HTTP.new(host, Proxy.https_port, nil)
         http.ipaddr = '127.0.0.1'
         http.use_ssl = true
@@ -249,9 +263,18 @@ class ProxyTest < GateTest
         request.basic_auth('sample', credentials) if auth
         response = http.request(request)
         assert_equal status.to_s, response.code, path
-        assert_equal(forwarding ? %w[credentials alias] : [], JSON.parse(response.body)) if status == 200
+        assert_equal(expected || (forwarding ? %w[credentials alias] : []), JSON.parse(response.body)) if status == 200
       end
       fetch.call('/', 200)
+      fetch.call('/Sub1/sub2', 200, host: 'path.test', expected: ['/inside/app'])
+      fetch.call('/Sub1/sub2/a/b?x=1&y=two', 200, host: 'path.test', expected: ['/inside/app/a/b?x=1&y=two'])
+      fetch.call('/alt/', 200, host: 'path.test', expected: ['/inside/app/'])
+      fetch.call('/prefix/file', 200, host: 'strip.test', expected: ['/file'])
+      fetch.call('/file', 200, host: 'root.test', expected: ['/inside/app/file'])
+      fetch.call('/Sub1/sub20', 404, host: 'path.test')
+      fetch.call('/', 404, host: 'path.test')
+      fetch.call('/alt/hidden/file', 403, host: 'path.test')
+      fetch.call('/alt/basic/file', 401, host: 'path.test')
       fetch.call('/inherit/file', 303, host: 'portal.example.test')
       fetch.call('/network/file', 200, host: 'portal.example.test')
       fetch.call('/basic/file', 401, host: 'portal.example.test')

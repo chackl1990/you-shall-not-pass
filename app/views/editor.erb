@@ -13,7 +13,7 @@
      sections['General'] = [['name','Service name'],['enabled','Enabled',:check],['access_log','Access log · RAM only',:check,true]]
      if web
        sections['General'] += [['type','Host type',{'proxy'=>'Proxy host','redirect'=>'Redirection','dead'=>'404 host'}],
-         ['domains','Domains',:area],['scheme','Upstream protocol',%w[http https]],['target','Forward hostname or IP'],
+         ['domains','Domains / Sources',:area],['scheme','Upstream protocol',%w[http https]],['target','Destination'],
          ['port','Forward port',:number,80],['websockets','WebSocket upgrade',:check],['cache','Cache assets',:check],
          ['block_exploits','Block common exploits',:check],['redirect_url','Redirect destination'],['redirect_code','HTTP status',%w[301 302 303 307 308]],
          ['preserve_path','Preserve path and query',:check]]
@@ -55,14 +55,14 @@
      sections['Nginx'] = [['access_log','Enable access logs · RAM only',:check,true],['log_interval','Read Nginx access logs every (seconds, 1–60)',:number,15],['default_site','Unmatched requests',%w[404 444 welcome redirect html]],['default_redirect_url','Default redirect URL'],['default_html','Default site HTML',:area],['advanced_http','HTTP directives',:area]]
    end %>
 <% if r['npm_reset_required'] %><div class="alert alert-warning">The source password was missing or looked like a placeholder. Set a new password before enabling this account.</div><% end %>
-<% if r['npm_origin'] && !r['enabled'] %><div class="alert alert-warning">Imported from <%= h r['npm_origin'] %>. Review all access rules and directives before enabling.</div><% end %>
+<% if r['npm_origin'] && !r['enabled'] %><div class="alert alert-warning">Imported from <%= h r['npm_origin'].sub(' #', ' ID ') %>. Review all access rules and directives before enabling.</div><% end %>
 <form method="post" class="card resource-editor" action="/<%= @kind %><%= "/#{r['id']}" if r['id'] %>" <%= 'data-sealed' if local_password %>>
   <%= csrf_field %>
   <% if service && r['migration_blocked'] %>
   <div class="alert alert-warning m-3 d-block">
     <strong>Review this import before enabling it.</strong>
     <% if r['npm_certificate_id'] %>
-      <p class="mb-1">Assign a certificate covering this service. Source certificate #<%= h r['npm_certificate_id'] %>.</p>
+      <p class="mb-1">Assign a certificate covering this service. Source certificate ID <%= h r['npm_certificate_id'] %>.</p>
       <% if r['npm_tls_mismatch'] %><p class="mb-1">The original certificate names did not cover every hostname.</p><% end %>
     <% end %>
     <% Array(r['npm_review_reasons']).each do |reason| %><div><%= h reason %></div><% end %>
@@ -99,7 +99,7 @@
           <div class="<%= mode==:area ? 'col-12' : 'col-md-6' %><%= ' switch-field' if mode==:check %>">
           <% if key == 'domains' %>
             <fieldset class="border rounded p-3">
-              <legend class="float-none w-auto px-1 fs-4 mb-0">Domains</legend>
+              <legend class="float-none w-auto px-1 fs-4 mb-0"><%= label %></legend>
               <div data-domains>
                 <% (Array(value).empty? ? [''] : Array(value)).each_with_index do |entry, i| %>
                   <div class="input-group mb-2">
@@ -109,7 +109,7 @@
                 <% end %>
               </div>
               <button class="btn btn-sm" type="button" data-add-domain>+ Add domain</button>
-              <span class="text-secondary small ms-2">Wildcards such as *.example.org are supported.</span>
+              <span class="text-secondary small ms-2">Use *.example.org or, for proxy hosts, example.org/sub1/sub2. Only the matching path and its children are forwarded.</span>
             </fieldset>
           <% elsif key == 'trusted_proxies' %>
             <fieldset class="border rounded p-3" id="trusted-proxies">
@@ -153,6 +153,9 @@
               <input id="f-<%= key %>" type="password" class="form-control" autocomplete="new-password" minlength="10" name="<%= key %>" data-secret disabled <%= 'required' unless r['id'] %>>
             <% else %>
               <input id="f-<%= key %>" <%= 'min="1" max="60" required' if key=='log_interval' %> type="<%= mode==:number ? 'number' : 'text' %>" class="form-control" name="<%= key %>" value="<%= h value %>" <%= 'readonly' if key=='username' && r['id'] %>>
+              <% if key == 'target' && @kind == 'hosts' %>
+                <div class="form-hint">Hostname or IP with an optional folder, e.g. backend.local/app. With the source example.org/sub1/sub2, a request for /sub1/sub2/file goes to /app/file. Set protocol and port separately.</div>
+              <% end %>
             <% end %>
           <% end %>
           </div>
@@ -189,9 +192,9 @@
 <% if @kind=='user_lists' && r['id'] %>
 <div class="card mt-3"><div class="card-header"><h2 class="card-title">Members · <%= h r['type'] %></h2>
 <a class="ms-auto btn btn-primary" href="/members/new?list_id=<%= r['id'] %>">Add member</a></div>
-<div class="table-responsive"><table class="table table-vcenter card-table"><thead><tr><th>Username</th><th>Status</th><th>Require OTP</th><th></th></tr></thead><tbody>
+<div class="table-responsive"><table class="table table-vcenter card-table"><thead><tr><th class="record-id">ID</th><th>Username</th><th>Status</th><th>Require OTP</th><th></th></tr></thead><tbody>
 <% Store.all('members').select { |u| u['list_id']==r['id'] }.each do |m| %>
-<tr data-edit="/members/<%= m['id'] %>"><td><a href="/members/<%= m['id'] %>"><%= h m['username'] %></a></td><td><%= m['npm_reset_required'] ? 'Reset required' : m['enabled'] ? 'Enabled' : 'Disabled' %></td><td><%= m['totp_required'] ? 'Yes' : 'No' %></td>
+<tr data-edit="/members/<%= m['id'] %>"><td class="record-id"><%= h m['id'] %></td><td><a href="/members/<%= m['id'] %>"><%= h m['username'] %></a></td><td><%= m['npm_reset_required'] ? 'Reset required' : m['enabled'] ? 'Enabled' : 'Disabled' %></td><td><%= m['totp_required'] ? 'Yes' : 'No' %></td>
 <td><form method="post" action="/members/<%= m['id'] %>/delete"><%= csrf_field %><button class="btn btn-sm btn-outline-danger" data-confirm="Remove this member from this list?">Remove</button></form></td></tr>
 <% end %></tbody></table></div></div>
 <% end %>

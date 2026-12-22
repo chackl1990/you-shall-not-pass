@@ -85,7 +85,7 @@ class Migration
       end
       @warnings << 'All imported hosts, streams and management users start disabled. Review permissions and HTTPS before enabling.'
       @names = Store.all('users').map { |u| u['username'].downcase }
-      @domains = Store.all('hosts').flat_map { |h| h['domains'] } + Store.all('streams').map { |s| s['auth_domain'] }
+      @domains = Store.all('hosts').flat_map { |h| h['domains'] }.map { |d| d.partition('/').first } + Store.all('streams').map { |s| s['auth_domain'] }
       @ports = Store.all('streams').map { |s| s['incoming_port'] }
       @domains << Store.settings['management_domain']
       import_certificates(rows['certificate'])
@@ -202,7 +202,7 @@ class Migration
       le = cert['provider'] == 'letsencrypt'
       domains = parsed(cert['domain_names'], [])
       @domain_names[id] = domains
-      name = cert['nice_name'].to_s.empty? ? "NPM ##{id}" : cert['nice_name']
+      name = cert['nice_name'].to_s.empty? ? "NPM certificate #{id}" : cert['nice_name']
       provider = cert['dns_provider'].to_s
       provider = nil unless provider.match?(/\A[a-z0-9-]{1,60}\z/)
       info = @inventory[id] = { 'number'=>id, 'name'=>name, 'domains'=>domains,
@@ -520,7 +520,7 @@ class Migration
     data['migration_blocked'] = blocked || !data['npm_review_reasons'].empty?
     kind = stream ? 'streams' : 'hosts'
     saved_id = save(kind, data)
-    @service_rows << { 'kind'=>kind, 'id'=>(saved_id if @write), 'origin'=>origin, 'name'=>data['name'],
+    @service_rows << { 'kind'=>kind, 'id'=>(saved_id if @write), 'origin'=>origin, 'source_id'=>row['id'], 'name'=>data['name'],
       'active'=>data['npm_enabled'], 'login'=>data['login'], 'locations'=>Array(data['locations']).length,
       'review'=>data['npm_review_reasons'], 'certificate'=>data['npm_certificate_id'],
       'missing'=>cert.positive? && !data['certificate_id'], 'mismatch'=>data['npm_tls_mismatch'] }

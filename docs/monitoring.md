@@ -26,6 +26,8 @@ Under **Settings → Nginx** and **Hosts / Streams → General**, turn off acces
 
 Only administrators see global resources. CPU is measured in units of one logical CPU (100% per core). NGINX RSS sums the master and worker resident sizes and can count shared pages more than once. Container figures use Linux cgroup v2 including page cache. Missing sources display a dash. The stream relay measures successful socket writes, not wire overhead. Upstream is toward the target and downstream is toward the client. A UDP association is active until closed or idle for 60 seconds.
 
+Process CPU readings use Linux per-process CPU clocks across all threads, with `/proc` ticks as a fallback. The dashboard displays two decimal places. One fully used core equals 100%. NGINX includes the master and workers. Summed resident memory (RSS) can count shared pages more than once. Process metrics are sampled independently of access logs and remain available during a failed NGINX status probe while kernel samples are fresh.
+
 Additional series use the `youshallnotpass_` prefix.
 
 | Suffix | Reading |

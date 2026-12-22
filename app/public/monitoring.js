@@ -12,6 +12,7 @@
   const fill = panel.querySelector('#monitor-fill');
   const end = panel.querySelector('#monitor-end');
   const number = new Intl.NumberFormat(undefined, {maximumFractionDigits: 2});
+  const cpuNumber = new Intl.NumberFormat(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
   const compact = new Intl.NumberFormat(undefined, {notation: 'compact', maximumFractionDigits: 1});
   const clock = new Intl.DateTimeFormat(undefined, {timeStyle: 'medium'});
   const connectionNames = ['active', 'reading', 'writing', 'waiting'];
@@ -64,7 +65,7 @@
         const cpu = system[key + '_cpu_percent'];
         const ram = key === 'container' ? system.container_memory_bytes : system[key + '_rss_bytes'];
         node.textContent = valid(ram) || valid(cpu) ?
-          (valid(cpu) ? number.format(cpu) + '% CPU' : '— CPU') + ' · ' + volume(ram) + (key === 'container' ? ' RAM' : ' RSS') : '—';
+          (valid(cpu) ? cpuNumber.format(cpu) + '% CPU' : '— CPU') + ' · ' + volume(ram) + (key === 'container' ? ' RAM' : ' RSS') : '—';
       }
       if (!available) node.removeAttribute('title');
     }

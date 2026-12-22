@@ -139,10 +139,15 @@ def smoke(token):
         assert current["server_errors"] == 0
         assert current["average_ms"] is not None
         info = context.request.get(BASE+"/monitoring/live").json()
+        metrics_text = anonymous.get(BASE + "/metrics", headers={"Authorization": f"Bearer {rotated}"}).text()
         for key in ["nginx", "ruby_management", "ruby_public"]:
+            for suffix in ["cpu_percent", "rss_bytes"]:
+                name = f"youshallnotpass_{key}_{suffix}"
+                assert f"# TYPE {name} gauge" in metrics_text
+                assert float(metrics_text.split(f"\n{name} ")[1].splitlines()[0]) >= 0
             assert info["system"][key + "_rss_bytes"] > 0
             assert info["system"][key + "_cpu_percent"] >= 0
-        assert 'host_name="Synthetic monitoring target",status_class="Client-Error (4xx)"} 4' in anonymous.get(BASE + "/metrics", headers={"Authorization": f"Bearer {rotated}"}).text()
+        assert 'host_name="Synthetic monitoring target",status_class="Client-Error (4xx)"} 4' in metrics_text
         assert info["protocols"]["udp"]["active"] == 0
         assert info["protocols"]["tcp"]["active"] == 0
         page.goto(BASE + "/")

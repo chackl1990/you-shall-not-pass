@@ -118,7 +118,7 @@ module Logbook
         end
         next unless item.fetch('enabled', true)
         names = kind == 'hosts' ? Array(item['domains']) : [item['auth_domain']]
-        names.each { |name| servers[name.downcase] = "#{kind}:#{item['id']}" unless name.to_s.empty? }
+        names.each { |name| servers[name.partition('/').first.downcase] = "#{kind}:#{item['id']}" unless name.to_s.empty? }
       end
     end
     @servers = servers.freeze

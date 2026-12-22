@@ -81,6 +81,7 @@ def smoke(token):
             event = {
                 "at": int(time.time()) - (120 if mode == "old" else 0),
                 "nginx": {"up": True, "active": 15, "reading": 2, "writing": 4, "waiting": 9},
+                "system": {"nginx_cpu_percent": 0.07, "ruby_management_cpu_percent": 1.2, "ruby_public_cpu_percent": 0},
                 "traffic": {
                     "window_seconds": 10, "requests_per_second": 2.5 * len(samples),
                     "bytes_per_second": 4096, "client_errors": 1, "server_errors": 2, "average_ms": 24.5
@@ -99,6 +100,8 @@ def smoke(token):
         expected = {"unit": "KiB/s", "latency": "24.5", "server": "2", "active": "15"}
         for field, text in expected.items():
             assert panel.locator(f'[data-metric="{field}"]').text_content() == text
+        for name, cpu in {"nginx": "0.07", "ruby_management": "1.20", "ruby_public": "0.00"}.items():
+            assert panel.locator(f'[data-resource="{name}"]').inner_text().startswith(cpu + "% CPU")
         assert "should-not-appear" not in panel.inner_text()
         for width in [360, 768, 1024, 1280]:
             page.set_viewport_size({"width":width, "height":920})

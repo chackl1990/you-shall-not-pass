@@ -1,5 +1,5 @@
 <% if @plan %>
-<div class="alert alert-info d-block">Based on NPM certificate #<%= h @plan['number'] %>. Confirm the names, enter fresh credentials and check staging. Issuance does not enable any service.</div>
+<div class="alert alert-info d-block">Based on NPM certificate ID <%= h @plan['number'] %>. Confirm the names, enter fresh credentials and check staging. Issuance does not enable any service.</div>
 <% end %>
 <form class="card" method="post" action="/certificates" data-sealed id="new-cert">
   <%= csrf_field %>

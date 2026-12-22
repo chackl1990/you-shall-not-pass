@@ -17,6 +17,15 @@ class ResourceStats
     nil
   end
 
+  # Linux CPUCLOCK_SCHED counts CPU time across all threads of one PID.
+  # Keep the clock source in the key to avoid spikes if /proc is the fallback.
+  def process_seconds(pid)
+    return unless @proc == '/proc' && RUBY_PLATFORM.include?('linux')
+    Process.clock_gettime((~Integer(pid) << 3) | 2, :nanosecond).fdiv(1_000_000_000)
+  rescue SystemCallError, NotImplementedError
+    nil
+  end
+
   def sample(pid, public_pid: nil, now: Process.clock_gettime(Process::CLOCK_MONOTONIC))
     result = {}
     groups = {ruby_management: [Process.pid], ruby_public: [public_pid].compact}
@@ -30,8 +39,9 @@ class ResourceStats
       ids.each do |id|
         data = read("#{@proc}/#{id}/stat")&.rpartition(') ')&.last&.split
         next unless data && data.length >= 22
-        key = "#{id}:#{data[19]}"
-        cpu = current[key] = (data[11].to_i + data[12].to_i).fdiv(HZ)
+        precise = process_seconds(id)
+        key = "#{id}:#{data[19]}:#{precise ? 'clock' : 'ticks'}"
+        cpu = current[key] = precise || (data[11].to_i + data[12].to_i).fdiv(HZ)
         rss = rss.to_i + data[21].to_i * PAGE
         delta = delta.to_f + [cpu - @previous.fetch(key, cpu), 0].max
       end

@@ -34,6 +34,21 @@ class ResourceStatsTest < GateTest
     assert_equal 50,b[:nginx_cpu_percent]
   end
 
+  def test_cpu_below_one_tick_for_all_process_groups
+    probe = ResourceStats.new(cgroup: @tmp, procfs: @tmp)
+    ids = [Process.pid, 200001, 200002]
+    ids.each do |id|
+      FileUtils.mkdir_p("#{@tmp}/#{id}")
+      File.write("#{@tmp}/#{id}/stat", "#{id} (test) #{Array.new(22,0).join(' ')}")
+    end
+    clocks = ids.to_h { |id| [id, 1.0] }
+    probe.define_singleton_method(:process_seconds) { |id| clocks.fetch(id) }
+    probe.sample(ids[1], public_pid: ids[2], now: 1)
+    clocks.transform_values! { |v| v + 0.0007 }
+    result = probe.sample(ids[1], public_pid: ids[2], now: 2)
+    %i[nginx ruby_management ruby_public].each { |key| assert_equal 0.07, result[:"#{key}_cpu_percent"] }
+  end
+
   def test_stream_delta
     stats = StreamStats.new
     stats.sample(10)

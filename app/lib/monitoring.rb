@@ -109,6 +109,7 @@ class Monitoring
     end
     if @pid
       @system = @resources.sample(@pid, public_pid: @portal_pid)
+      @system_at = now
       @protocols = @streams.sample
     end
   end
@@ -170,11 +171,14 @@ class Monitoring
         write.call("youshallnotpass_#{suffix}", :counter, help, totals.fetch(field))
       end
     end
-    if status
-      (@system || {}).each do |field,value|
+    # Process counters come from the kernel, independently of stub_status.
+    if @system_at && (now - @system_at).between?(0, 4)
+      @system.each do |field,value|
         kind = field.to_s.end_with?('_total') ? :counter : :gauge
         write.call("youshallnotpass_#{field}", kind, field.to_s.tr('_',' '), value)
       end
+    end
+    if status
       (@protocols || {}).each do |protocol,row|
         row.each do |field,value|
           next if field.to_s.end_with?('_bps')

@@ -2,6 +2,7 @@
 
 require_relative 'helper'
 require_relative '../lib/app'
+require_relative '../lib/stream_stats'
 require 'rack/mock'
 
 class MonitoringTest < GateTest
@@ -201,6 +202,19 @@ class MonitoringTest < GateTest
       assert_equal 'Test event', JSON.parse(request(url,user:@admin).body).last.last
     end
     assert_equal 403, request('/logs?log=errors&format=lines',user:@manager).status
+  end
+
+  def test_process_gauges_survive_a_failed_status_probe_but_expire
+    @probe.read = nil
+    @monitor.instance_variable_set(:@pid, Process.pid)
+    @monitor.instance_variable_set(:@resources, ResourceStats.new)
+    @monitor.instance_variable_set(:@streams, StreamStats.new)
+    2.times { @monitor.sample(now: @now) }
+    body = @monitor.prometheus(now: @now)
+    assert_includes body, "nginx_up 0\n"
+    assert_includes body, 'youshallnotpass_ruby_management_cpu_percent'
+    assert_includes body, 'youshallnotpass_nginx_rss_bytes'
+    refute_includes @monitor.prometheus(now: @now + 5), 'youshallnotpass_nginx_rss_bytes'
   end
 
   def test_missing_and_stale_probes_never_fabricate_zero_traffic

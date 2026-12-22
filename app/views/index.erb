@@ -24,11 +24,19 @@
       <summary class="fw-semibold">ACME &amp; DNS request log · <%= events.size %> events</summary>
       <div class="mt-2 overflow-auto" id="certificate-events">
         <% if events.empty? %><p class="text-secondary">No requests yet.</p><% end %>
-        <% events.each do |event| %>
-          <div class="border-top py-2 small text-break">
-            <time class="text-secondary" data-time="<%= event['at'] %>"></time>
-            · #<%= h event['certificate_id'] %> · <%= h event['message'] %>
-          </div>
+        <% unless events.empty? %>
+          <table class="table table-sm table-vcenter mb-0">
+            <thead><tr><th class="record-id">Certificate ID</th><th>Time</th><th>Event</th></tr></thead>
+            <tbody>
+              <% events.each do |event| %>
+                <tr>
+                  <td class="record-id"><%= h event['certificate_id'] %></td>
+                  <td><time class="text-secondary" data-time="<%= event['at'] %>"></time></td>
+                  <td class="text-wrap text-break"><%= h event['message'] %></td>
+                </tr>
+              <% end %>
+            </tbody>
+          </table>
         <% end %>
       </div>
       <a class="btn btn-sm mt-2" href="/certificates?log=1">Refresh log</a>
@@ -50,7 +58,7 @@
     <input class="form-control ms-auto w-auto" data-filter placeholder="Filter records" type="search" aria-label="Filter records">
   </div>
   <div class="table-responsive">
-    <table class="table table-vcenter card-table"><thead><tr><th>Name</th><th>Details</th><th>Status</th><th></th></tr></thead>
+    <table class="table table-vcenter card-table"><thead><tr><th class="record-id">ID</th><th>Name</th><th>Details</th><th>Status</th><th></th></tr></thead>
     <tbody>
     <% @items.each do |r|
          url = "/#{@kind}/#{r['id']}"
@@ -64,7 +72,8 @@
           when 'certificates' then "#{r['type']} · #{r['domains'].join(', ')}"
          end %>
       <tr data-row data-edit="<%= url %>">
-        <td><% if @kind == 'hosts' %><small class="text-secondary me-1">#<%= r['id'] %></small><% end %><strong><%= h label %></strong><% if r['npm_origin'] && !r['enabled'] %><div class="text-secondary small">Imported · <%= h r['npm_origin'] %></div><% if r['migration_blocked'] %><span class="badge bg-orange-lt">Review required</span><% end %><% end %></td>
+        <td class="record-id"><%= h r['id'] %></td>
+        <td><strong><%= h label %></strong><% if r['npm_origin'] && !r['enabled'] %><div class="text-secondary small">Imported · <%= h r['npm_origin'].split(' #').first %></div><% if r['migration_blocked'] %><span class="badge bg-orange-lt">Review required</span><% end %><% end %></td>
         <td class="text-secondary text-wrap"><%= h info %>
           <% if r['auth_domain'] && r['auth_domain']!='' %><br><a href="https://<%= h r['auth_domain'] %>/_gate/stream" target="_blank" rel="noopener">Authorize stream ↗</a><% end %>
           <% if r['expires_at'] %><br>Expires <time data-time="<%= r['expires_at'] %>"></time><% end %>

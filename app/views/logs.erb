@@ -8,6 +8,7 @@
    text_view = %w[access errors ruby_management ruby_public].include?(kind)
    lines = Logbook.text(kind, @user, scope: scope, ip: ip) if text_view
    records = text_view ? [] : Access.recent_log(kind, @user, scope: scope, ip: ip, result: result)
+   imported = kind == 'audit' && records.any? { |event| event['source_id'] }
    pages = [(records.size + 9) / 10, 1].max
    page = @params['page'].to_i.clamp(1, pages)
    link = -> (delta) { '/logs?' + Rack::Utils.build_query('log'=>kind,'scope'=>scope,'ip'=>ip,'result'=>result,'page'=>page+delta) } %>
@@ -85,6 +86,7 @@
   <div class="table-responsive">
     <table class="table table-vcenter card-table">
       <thead><tr>
+        <% if imported %><th class="record-id">Source ID</th><th class="record-id">User ID</th><% end %>
         <th>Time</th><th>Scope</th>
         <% case kind
            when 'login_logs' %><th>Client IP</th><th>Result</th><th>Current rule</th><th></th>
@@ -94,6 +96,10 @@
       <tbody>
         <% records.slice((page-1)*10,10).each do |row| %>
           <tr>
+            <% if imported %>
+              <td class="record-id"><%= h(row['source_id'] || '—') %></td>
+              <td class="record-id"><%= h(row['source_user'] || '—') %></td>
+            <% end %>
             <td><time data-time="<%= row['at'].to_i %>"><%= Time.at(row['at'].to_i).utc %></time></td>
             <td><%= h(scopes[row['scope']] || row['scope']) %></td>
             <% case kind

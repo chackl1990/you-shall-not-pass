@@ -38,7 +38,7 @@ The restart interrupts active connections. The entrypoint verifies the staged fi
 
 Startup resolves current versions within the application's Gemfile constraints, including explicitly pinned dependencies. The committed lockfile seeds the runtime lock in `/app/gems/.runtime`. On a failed update the installer checks the prior lock. When the application dependency files change, the new application lock becomes the baseline. Startup needs network access if required dependencies are absent.
 
-After Bundler checks the selected bundle and loads the application, Puma and Fiddle, cleanup removes unused installed versions from `/app/gems` only. Automatic updates can introduce versions outside the set tested in CI. Set `YSNP_DISABLE_GEM_UPDATE=1` to skip automatic resolution. **Update gems and restart** requests a one-time refresh even with that option set. Never share this cache across unrelated services.
+The startup check also restores missing versions pinned by `/app/Gemfile.lock`. Commands launched outside the entrypoint may still use that lock. Cleanup retains the versions required by either lock and removes unused installed versions from `/app/gems` only. When the runtime works but checkout repair fails, the service can still start and skips cleanup until the next successful repair. Automatic updates can introduce versions outside the set tested in CI. Set `YSNP_DISABLE_GEM_UPDATE=1` to skip automatic resolution. **Update gems and restart** requests a one-time refresh even with that option set. Never share this cache across unrelated services.
 
 ## Temporary security patches
 

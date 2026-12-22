@@ -170,6 +170,7 @@ def smoke(token):
         assert selection.get_by_role("checkbox", name="manager", exact=True).is_checked()
         page.get_by_role("tab", name="General").click()
         page.fill("#f-name","Private service")
+        assert page.locator("label[for=f-target]").inner_text() == "Destination"
         page.fill("#f-domains","localhost")
         page.click("[data-add-domain]")
         page.locator("[data-domains] input").last.fill("second.example.org")
@@ -181,12 +182,19 @@ def smoke(token):
         page.select_option("#f-login","gui")
         page.locator("#f-user_list_ids + .choices").get_by_role("checkbox", name="Staff", exact=True).check()
         save("/hosts")
-        page.get_by_text("Private service", exact=True).click()
+        row = page.locator("tr[data-edit]").filter(has_text="Private service")
+        assert row.locator("td").first.inner_text() == row.get_attribute("data-edit").split("/")[-1]
+        assert row.locator("td").nth(1).inner_text() == "Private service"
+        row.locator("td").first.click()
         page.locator("#f-name").wait_for()
+        assert page.get_by_text("Domains / Sources", exact=True).is_visible()
+        editor_top = page.locator("#record-editor").bounding_box()["y"]
         assert page.locator("[data-domains] input").nth(1).input_value() == "second.example.org"
         page.get_by_role("tab", name="Sign-in protection").click()
         page.locator("#panel-protection [name=rule]").wait_for()
         assert not page.locator("#f-name").is_visible()
+        editor_after = page.locator("#record-editor").bounding_box()["y"]
+        assert abs(editor_after - editor_top) < 1, (editor_top, editor_after)
         page.fill("#panel-protection [name=rule]", "192.0.2.1")
         page.get_by_role("button", name="Add rule").click()
         page.keyboard.press("Escape")

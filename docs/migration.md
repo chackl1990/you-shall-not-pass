@@ -60,7 +60,9 @@ When the service editor requires review, an administrator must check the box lab
 
 For unmatched HTTP names, **Apply source default site** explicitly applies a recognized welcome (`congratulations`), 404 or 444 default and reloads Nginx. This affects the running default immediately. Recreate custom redirects, HTML, global includes and other settings manually.
 
-Enable each service in isolation. Compare the source and destination with valid, missing and rejected credentials, allowed and blocked addresses, and direct requests to protected paths. For authenticated streams verify browser grant expiry and shared-IP behavior. Review logs, confirm upstream isolation, restart and retest before moving DNS or ports. Remove the snapshot mount and recreate the container. Store the original snapshot securely. For rollback, return traffic to the original installation and [restore the verified pre-import backup](backup.md) into a separate empty volume.
+Enable each service in isolation. Compare the source and destination with valid, missing and rejected credentials, allowed and blocked addresses, and direct requests to protected paths. For authenticated streams verify browser grant expiry and shared-IP behavior. Review logs, confirm upstream isolation, restart and retest before moving DNS or ports. Remove the snapshot mount and recreate the container. Store the original snapshot securely.
+
+**The import is one-way.** There is no automatic fallback or conversion from YouShallNotPass back to NPM. Returning to NPM requires your original installation or its own verified backup and a manual traffic switch. Recreate any later changes yourself. The [pre-import YouShallNotPass backup](backup.md) restores only this gateway. Use a separate empty data directory for an offline restore.
 
 ## Offline CLI and tests
 

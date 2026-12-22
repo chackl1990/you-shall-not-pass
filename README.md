@@ -1,75 +1,231 @@
 # <img src="app/public/mark.svg" width="48" height="48" align="center" alt=""> YouShallNotPass
 
-Self-hosted NGINX reverse proxy with a Ruby dashboard, automatic HTTPS, LDAP, TOTP, and TCP/UDP forwarding. Runs in Docker.
+A self-hosted NGINX reverse proxy with a Ruby web console for HTTP hosts, TCP and UDP streams, certificates, access rules and Prometheus monitoring. It runs in a single Docker container.
 
-**Private preview.** One container runs Nginx, a Puma control process, a separate Ruby host and stream sign-in renderer, a TCP/UDP relay and background workers. The English console uses local Tabler assets and a left navigation bar. SQLite, secrets and certificates live in one persistent data volume.
+> [!WARNING]
+> **This is a hobby project in very early alpha testing.** Use it in an isolated test environment. It has not had an independent security audit. I would not put a production service behind it.
+>
+> **For personal use, homelabs and small businesses, I recommend [NGINX Proxy Manager](https://nginxproxymanager.com/).** YouShallNotPass makes the same basic job more complex. A mistake in an IP, network or DNS rule can expose a private service or lock you out of the console.
 
-**Status** · Suitable for isolated evaluation. The [compatibility checklist](docs/npm-feature-matrix.md) tracks Nginx Proxy Manager v2.17.1. Full parity, a live migration and production readiness remain open. See [release gates](ROADMAP.md).
+[Installation](#installation) · [Screenshots](#screenshots) · [Protect a host](#protect-a-host) · [Migrate from NPM](#migrate-from-nginx-proxy-manager) · [Recovery](#recover-console-access) · [Uninstall](#uninstall) · [Guides](#operator-guides)
 
-## Develop without rebuilding
+> [!IMPORTANT]
+> **Port 81 requires HTTPS.** Open `https://SERVER-IP:81`. Plain HTTP on this port will fail.
 
-[Run the published image with local Ruby files](docs/development.md) on separate ports with separate data. The override mounts the complete application with `./app:/app`. Ruby installs missing dependencies under `app/gems/` when the container starts. Keep persistent storage separate. Recreate an existing development container once to replace its old mounts. Restart the service after Ruby changes.
+## Inspired by NGINX Proxy Manager
 
-## Repository layout
+I ran [NGINX Proxy Manager](https://nginxproxymanager.com/) (NPM) for years. It is small, reliable and very good at its job. I still recommend it. For an enterprise deployment, I would choose tools built for the organization’s access controls, auditing and support needs.
 
-- [app/](app/) contains the Ruby application, dependencies manifest, templates, local Tabler assets and tests.
-- [dockerbuild/](dockerbuild/) contains the Dockerfile, module builder and container tests. The Compose files live at the repository root. Run Compose there to preserve the relative data paths.
-- [docs/](docs/) contains operator and developer guides.
+I wanted to grant access to an office whose IP changes with DynDNS, authorize a TCP or UDP stream from a browser, and require an authenticator code outside trusted networks while still checking the password inside them. For sites behind Cloudflare, I wanted the proxy to accept connections only from Cloudflare and keep its IP ranges up to date automatically.
 
-The first start needs access to RubyGems and time to compile native extensions. Compose mounts `./app:/app` and `./data:/data` by default. Keep a complete, trusted checkout on the Docker host. The mounted files take precedence over the code in the image. When switching from the old gems-only mount, run `docker compose up -d --no-build --force-recreate gate` once with your existing image. After application changes run `docker compose restart gate`. Use a separate trusted checkout for development. Keep the executable gem cache private and separate between CPU architectures.
+I also kept pasting the same directives into the **Advanced** field. I turned those into switches and value fields for redirects, buffering, timeouts and request body buffers. Prometheus and the dashboard let me see what the proxy is doing.
 
-## Application updates
+Over the Christmas holidays, those small decisions became an AI-assisted project to build a new reverse proxy with its own web console. I wanted to bring my existing configuration along, so I wrote an importer for NPM’s SQLite database. [Compatibility with NPM 2.17.1](docs/npm-feature-matrix.md) is still a work in progress.
 
-Open **Operations → Updates** as an administrator. GitHub checks run at startup and every 24 hours. Select a release or a tested main commit and confirm the download. A red dot beside **Updates** indicates a pending restart. Use **Restart Ruby** for prepared application files, gems or an emergency Ruby patch from the official Docker image. Use **Restart NGINX** for a staged APT patch. [Replace the container image](docs/updates.md#replace-the-container-image) as soon as possible after either emergency patch. The supplied Compose file disables periodic Docker health checks, including on older images. Apply this change with `docker compose up -d --no-build --force-recreate gate` after updating the Compose file. See [application updates](docs/updates.md) for persistence, source rules and recovery.
+## Screenshots
 
-## Updating an existing installation
+These screenshots come from the development console with fictional services, simulated traffic and a sample SQLite database.
 
-The default Compose file now mounts `./data:/data` and publishes the HTTPS console on port 81 and the HTTP metrics endpoint on port 82 on all host interfaces. Restrict both ports at the network firewall before starting. Confirm which storage the current container uses **before** replacing the Compose file.
+![Overview with nine hosts, two streams, HTTP traffic, process CPU and memory, and TCP and UDP throughput](docs/screenshots/overview.png)
+
+<details>
+<summary><strong>Hosts</strong> · Compare domains, status, routing and authentication</summary>
+
+![Hosts table with proxy hosts, a redirect and a disabled test environment](docs/screenshots/hosts.png)
+
+Click a name to open the site in another tab. Click the rest of the row to edit it.
+
+</details>
+
+<details>
+<summary><strong>Access and Login</strong> · Restrict a host and exempt the office network from TOTP</summary>
+
+| Network access | Application sign-in |
+| --- | --- |
+| ![Access editor requiring Cloudflare, default deny and three allowed lists](docs/screenshots/access.png) | ![Login editor with TOTP for two user lists and a code exemption for the office network](docs/screenshots/login.png) |
+| The connection must come through Cloudflare. Deny rules take precedence. | Only members of Engineering or Operations may sign in. The office network skips the code and still requires a password. |
+
+</details>
+
+See the [SQLite import preview](#preview-and-review) for the migration screen.
+
+## Installation
+
+### 1. Prepare an isolated Docker host
+
+Use Git, Docker Engine and Docker Compose v2 on Linux. Build from a trusted checkout. The local build needs no private registry credentials. The first start needs internet access to install Ruby gems and time to compile native extensions.
+
+The default [compose.yaml](compose.yaml) publishes these TCP ports on **all host interfaces**. Restrict access to ports 81 and 82 before starting. Keep the console on a dedicated management hostname or IP.
+
+| Host port | Protocol | Purpose |
+| --- | --- | --- |
+| 80 | HTTP | Proxied sites, redirects and ACME HTTP-01 challenges |
+| 443 | HTTPS | TLS sites and stream sign-in pages |
+| **81** | **HTTPS only** | **Management console** at `https://SERVER-IP:81` |
+| 82 | HTTP only | Prometheus at `http://SERVER-IP:82/metrics` on a trusted network |
+
+If NPM already uses these ports, use a second machine or change the **left side** of each conflicting mapping before launch. For example, `"8181:81"` moves the console to `https://SERVER-IP:8181`. Give each installation its own data directory. Publish each additional stream port explicitly for TCP, UDP or both.
+
+### 2. Build and start
+
+```sh
+git clone https://github.com/chackl1990/you-shall-not-pass.git
+cd you-shall-not-pass
+docker compose config --quiet
+docker compose up -d --build gate
+docker compose ps gate
+docker compose logs -f gate
+```
+
+Run subsequent Compose commands from this directory. Keep the logs private. Look for `Management certificate SHA256` and `One-time setup token`. Press Ctrl+C to leave the log viewer. The container keeps running.
+
+| Host path | Container path | What to keep |
+| --- | --- | --- |
+| `./app` | `/app` | Complete application checkout, including views and public assets. Ruby writes dependencies to `./app/gems`. |
+| `./data` | `/data` | SQLite database, `master.key`, certificates, providers, logs and local backups. Losing the key can make encrypted data unusable. |
+| RAM-backed tmpfs | `/tmp` | Temporary NGINX data. Keep the supplied tmpfs and memory settings. |
+
+The container runs as **root (0:0)**, including Ruby and NGINX. The writable application mount overrides the image’s application files. Anyone who can modify the code, gems or DNS provider scripts can run code as root inside the container. Review [security notes](SECURITY.md) before granting access.
+
+### 3. Create the first administrator
+
+1. Open **`https://SERVER-IP:81`** in a current browser with Web Crypto and X25519 support. Substitute the host’s LAN address and your mapped port. No SSH tunnel is required.
+2. The initial certificate is self-signed. Compare its SHA-256 fingerprint with the container log before trusting it or entering the token.
+3. Enter the one-time token, choose a username and enter a password of at least 10 characters twice. Check the suggested time zone. If you enable TOTP, save the recovery codes outside the installation. Restarting before account creation generates a new token.
+4. Sign in and open **Overview**. Use **Settings → Management** to assign a trusted certificate. Before restricting the console to one hostname, open it under that name. Leave the restriction empty for IP access.
+5. Under **Operations → Backups**, choose **Create backup** and **Verify**. Store an encrypted copy outside the host. See [backups](#backups-and-updates).
+
+## Protect a host
+
+This example publishes a Git service and requires an approved network and a user login.
+
+1. In **User lists**, create a local list and choose **Add member**, or configure [LDAP over TLS](docs/ldap.md). Management accounts have no automatic access to applications.
+2. In **Certificates**, import or issue a certificate covering the hostname. New installations pause Let’s Encrypt requests. Review the queue before enabling requests. Test with staging first.
+3. In **Hosts → Add host**, set **Domains / Sources** to `git.example.org`, **Destination** to `git` and **Forward port** to `3000` for a backend named `git` on a shared Docker network. Replace these examples with your own values. Inside the proxy container, `127.0.0.1` points to the proxy itself.
+4. Under **TLS**, verify the selected certificate and **Force HTTPS**. Under **Login**, select **GUI login + TOTP** and assign the permitted application user lists.
+5. Under **Access**, choose **Default Deny** and **Deny wins**. Assign your allowed networks or DynDNS entries from **Access lists**. Choose **AND** to require both network approval and login. **Default Allow** with **OR** can admit visitors without a login.
+6. To skip only the code on a trusted network, assign a static IP or network list under **Login → Skip OTP only**. In TOTP-only mode this removes the sole credential. Test both allowed and denied clients and check the logs.
+
+For a Cloudflare-only host, enable **Require Cloudflare connection**. An allow list cannot bypass that check. Shared Cloudflare IPs alone do not identify your zone. See [network policies](docs/access.md).
+
+**Streams** can forward TCP and UDP independently or together. An authenticated stream needs a distinct authorization hostname and matching TLS certificate. Open **Authorize stream** and keep the tab connected. **Everyone sharing the source IP gets access while that grant is active.** Closing the tab requests revocation. Lost heartbeats expire after 30 seconds by default. See [routing and streams](docs/proxy.md).
+
+## Migrate from NGINX Proxy Manager
+
+> [!CAUTION]
+> **One-way import from SQLite only. There is no automatic fallback or export back to NPM.** The projects store accounts, access policies and certificates differently. Keep your original NPM installation and a tested backup. Changes made in YouShallNotPass will not appear in NPM.
+
+The importer targets NPM **v2.17.1**. MySQL, MariaDB and PostgreSQL are unsupported. Rehearse on isolated ports or a separate host. Never point `./data` at NPM’s data or let both proxies write to the same storage.
+
+### 1. Back up both installations
+
+- **NPM** — Record its exact image version and mounts. Stop it in its own Compose directory for a consistent copy of the database and certificates. Back up the entire `/data` and `/etc/letsencrypt` mounts, Compose files, environment, keys and any external secrets. Keep a verified encrypted copy off the machine.
+- **YouShallNotPass** — [Install](#installation) it separately and create the first administrator. Go to **Operations → Backups → Create backup**, choose **Verify** on the new row and copy the ZIP off the machine. Keep the pre-import backup even after a successful test.
+
+The example below assumes a dedicated [NPM Compose directory](https://nginxproxymanager.com/setup/) with `./data` and `./letsencrypt` bind mounts. Run it in that directory with access to all its files. Install the [SQLite CLI](https://sqlite.org/cli.html) before stopping NPM. Plan for downtime while you make both copies. If you use named volumes or different paths, back up those actual mounts instead. The archive is private but unencrypted. Store it securely before proceeding.
+
+```sh
+(
+  set -eu
+  umask 077
+  command -v sqlite3 >/dev/null
+  test -f ./data/database.sqlite
+  test -d ./letsencrypt
+  docker compose stop
+  backup_dir=$(mktemp -d ../npm-backup.XXXXXXXX)
+  tar -czf "$backup_dir/npm.tar.gz" .
+  tar -tzf "$backup_dir/npm.tar.gz" >/dev/null
+  printf 'NPM backup saved in %s\n' "$backup_dir"
+)
+```
+
+Keep NPM stopped for the next step. Listing the archive checks readability. Test a restore in isolation before changing traffic.
+
+### 2. Prepare a separate import copy
+
+From the same NPM directory, use the `sqlite3` command-line tool to create a consistent database. The example uses a fresh directory and stops if it exists. Never delete a live SQLite WAL file to force an import.
+
+```sh
+(
+  set -eu
+  umask 077
+  mkdir ../npm-snapshot
+  mkdir ../npm-snapshot/data
+  sqlite3 -readonly ./data/database.sqlite ".backup '../npm-snapshot/data/database.sqlite'"
+  sqlite3 -readonly ../npm-snapshot/data/database.sqlite 'PRAGMA integrity_check'
+)
+```
+
+Continue only if the check prints `ok`. A database alone is enough for preview. To include certificates, copy the corresponding `data/custom_ssl/npm-<id>` and `letsencrypt/live/npm-<id>` directories into the same relative locations in `npm-snapshot`. Include the matching `letsencrypt/archive/npm-<id>` directories for relative symlinks. Keep `keys.json`, Certbot accounts and hooks out of the import directory.
+
+You can now restart the original with `docker compose start` in the NPM directory if the test deployment is isolated. If testing on another machine, transfer the snapshot securely. Place `npm-snapshot` next to the `you-shall-not-pass` checkout, outside the build context.
+
+### 3. Mount the snapshot read-only
+
+In the **YouShallNotPass** checkout, add the third mount to the existing `services.gate.volumes` section of `compose.yaml`. Keep your existing application and data mounts.
+
+```yaml
+    volumes:
+      - ./data:/data
+      - ./app:/app
+      - ../npm-snapshot:/migration:ro
+```
+
+```sh
+docker compose config --quiet
+docker compose up -d --no-build --force-recreate gate
+```
+
+### Preview and review
+
+Sign in as an administrator and choose **Operations → NPM import → Check source and preview**. The menu entry appears only while the snapshot directory is mounted. Preview does not modify either installation.
+
+<details>
+<summary><strong>See the migration preview</strong> · Four hosts, one missing wildcard certificate</summary>
+
+![NPM import preview for four example hosts showing which services need TLS files](docs/screenshots/migration.png)
+
+In this example three hosts reference a single wildcard certificate. The database contains its metadata, but the PEM files are missing from the snapshot.
+
+</details>
+
+1. Check the counts, domains, TLS files and warnings. Resolve any ambiguity about users with the same name and different Basic Auth passwords. The importer keeps their credentials separate by application list.
+2. Select **Import disabled services** once. Imported services and management accounts start disabled. The same SQLite snapshot cannot be imported twice. If certificates arrive later, use [certificate plans](docs/migration.md#restore-tls-coverage).
+3. Review destinations, custom NGINX directives, network rules, managers, sign-in requirements and stream port mappings. Recreate renewal orders and DNS credentials. Imported certificate files do **not** renew automatically.
+4. Save the review, enable one service at a time in isolation and test both permitted and rejected requests. Check TLS, logs and stream grant expiry. Restart and retest.
+5. Remove the `/migration:ro` mount and repeat the two Compose commands above. Keep the source backup private. Move ports or DNS only after testing. If you need to return to NPM, you must bring your original installation back online and redirect traffic yourself.
+
+See the [full migration guide](docs/migration.md) for identity conflicts, access-list conversion, default sites, CLI import and review procedures.
+
+## Backups and updates
+
+**Backups** live in `./data/backups/` with the default mount. Each ZIP contains the database, master key, private keys and provider scripts. ZIP files are **unencrypted** and exclude `/data/logs`. Protect logs separately if you need them. [Schedule, verify or restore a backup](docs/backup.md) before upgrading. A console restore requires your password and restarts the container.
+
+**Operations → Updates** checks for application and runtime updates at startup and every 24 hours. Every application source requires a successful `rubytest` run for the exact commit. The red dot indicates a pending restart.
+
+| Prepared change | Action |
+| --- | --- |
+| Application update, gems or emergency Ruby patch | **Restart Ruby** |
+| NGINX patch via APT | **Restart NGINX** |
+| Full service restart | **Restart Docker** |
+| Image, port or mount change | Recreate the container from the Docker host |
+
+[Replace the image](docs/updates.md#replace-the-container-image) promptly after an emergency patch. See [update and recovery procedures](docs/updates.md) for automatic startup gem updates and temporary runtime patches.
+
+<details>
+<summary><strong>Upgrading an older installation</strong> · Check storage before changing Compose files</summary>
+
+Run this in the existing project before changing anything.
 
 ```sh
 docker inspect "$(docker compose ps -q gate)" --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Type}} {{.Name}} {{.Source}}{{end}}{{end}}'
 ```
 
-[Back up the full installation](docs/backup.md) first. If you have a named volume, keep its original Compose mapping and project name until you migrate. To switch, stop the original service and restore an offline snapshot into a fresh `./data` directory as described in the backup guide. Keep the original volume for rollback. Never start two services on the same writable data or initialize a new administrator if setup unexpectedly reappears.
+Keep the same project name and original data mount. To move from a named volume, stop the original and [restore an offline backup](docs/backup.md#restore-an-offline-snapshot-into-an-empty-directory) into a fresh directory. Preserve the old volume. If setup unexpectedly asks for a new administrator, stop and check the mounts.
 
-## Start an isolated instance
+The current Compose file mounts the full `./app` tree and disables periodic Docker health checks. Recreate the container after switching from older mounts. Check permissions when upgrading from UID 10001. The entrypoint adjusts the old backup directory itself without recursively changing stored files.
 
-Use Docker Compose with ports 80, 443, 81 and 82 available. On a machine already running NPM, test this project on a separate machine or change the published host ports first. Give YouShallNotPass a separate writable volume.
-
-```sh
-docker compose up -d --build
-docker compose logs gate
-```
-
-1. Open `https://SERVER-IP:81` in your browser. Replace SERVER-IP with the Docker host's LAN address. The console requires HTTPS. No tunnel is needed.
-2. Compare the certificate SHA-256 fingerprint with the container log before entering the one-time setup token. Keep the log private. A restart regenerates the token while there are no management accounts.
-3. Create the first administrator and optionally enroll an authenticator. Save recovery codes outside the installation. To restrict the console to one name later, open it under that name first and use **Settings → Management**. Leave the field blank for IP access.
-4. Assign a trusted certificate in **Settings → Management**. The initial server timezone is Europe/Vienna unless overridden by TZ. The browser suggests its own time zone during setup and renders log times locally.
-5. For a first private application, follow the example below. To stage existing services, use [NPM import](docs/migration.md).
-
-The container runs as UID and GID 0 throughout its lifetime, including Ruby and Nginx. Only mount trusted data and DNS provider scripts. They can execute as root inside the container. The entrypoint protects a new empty data directory with mode 0700. On upgrade it transfers ownership of the old UID 10001 backup directory itself to root. It never recursively changes stored files. Back up before upgrading as new root-owned files may require a permissions review before a downgrade.
-
-For a fresh install from a root shell, Docker can manage a named volume instead. Use `docker compose -f compose.yaml -f compose.volume.yaml up -d --build` and keep those same two files for subsequent operations. Do not switch storage modes on an existing installation without migrating the data first.
-
-Back up the entire data directory including its master key. Bridge mode requires explicit TCP and UDP port mappings for each stream. Host networking is optional on Linux and exposes management on all interfaces. Restrict it with a firewall before starting.
-
-```sh
-docker compose -f compose.yaml -f compose.host.yaml up -d --build
-```
-
-## Images and releases
-
-The [rubytest workflow](.github/workflows/rubytest.yml) runs on every push to main. All update sources require a successful run for the exact target commit. Start [dockerbuild](.github/workflows/dockerbuild.yml) manually. For private publication select **Publish verified release images to private GHCR**. Leaving it unchecked runs tests only. Package visibility is checked separately from repository visibility. Before building, the workflow checks both existing GHCR packages by name. Both must report private visibility. A public package, missing metadata or an API error stops publication before any upload. The first release builds the AMD64 and ARM64 base `ghcr.io/chackl1990/ysnp-base:trixie-<hash>`. The hash covers the Dockerfile stages preceding the application and the Nginx module build script. The base combines the Ruby runtime with Nginx and the dependencies needed to install native gems. The application layer includes the lockfile and Tabler. Keep all dependency inputs in that hash if adding new files to the base.
-
-Subsequent releases resolve the matching base by digest. Select **Force rebuild base image** with publication enabled to refresh Debian packages. Force a base rebuild to pick up upstream image updates to the Ruby or Nginx tags. Local builds and test-only dispatches build from source without private registry credentials. The workflow tests initialization, Ruby and HTTPS before pushing an application candidate. It starts both architectures by digest before promoting the main image to `latest`.
-
-To use the published image after a successful release, authenticate Docker to private GHCR and run these commands from the matching checkout. Keep the same `YSNP_IMAGE` setting in your deployment environment.
-
-```sh
-export YSNP_IMAGE=ghcr.io/chackl1990/you-shall-not-pass:latest
-docker compose pull gate
-docker compose up -d --no-build --pull never
-```
+</details>
 
 ## Recover console access
 
@@ -113,25 +269,32 @@ docker compose start gate
 
 Sign in and restore the intended restrictions before reopening traffic.
 
-## Protect a host
-
-1. Under **User lists**, create a local list. Select **Add member** and set a password. For [LDAP](docs/ldap.md), choose LDAP over TLS and add only permitted usernames. Management users are separate and have no implicit application access.
-2. Under **Certificates**, issue or import a certificate covering the service hostname. New installations start with **Let's Encrypt requests** paused. Check the queue before enabling requests and use staging for tests.
-3. Under **Hosts**, create a proxy host, enter the domain and destination, and select the certificate. For a service in another container, join a shared Docker network and enter the upstream service name. Loopback points to the proxy container itself.
-4. In **Login**, select GUI login + TOTP and the user lists allowed to sign in. The first successful password check prompts for authenticator enrollment.
-5. To skip only the code on a trusted network, create an IP or network list under **Access lists**. Assign it under **Login → Skip OTP only**. Password and membership still apply. In TOTP-only mode this exception removes the sole credential.
-6. In **Access**, choose AND to require both network approval and login. Default allow with OR can make the service public. Full login exemptions are independent of OTP exceptions.
-7. Save, inspect **Logs**, and test from both allowed and denied clients. No access lists are created automatically.
-
-**Streams** support TCP and UDP independently or together. An authenticated stream needs a distinct authorization hostname and matching TLS certificate. Open its authorization link and keep the tab connected. A grant covers everyone sharing the source IP. Closing the tab requests immediate revocation. Lost heartbeats expire after 30 seconds by default. See [routing and streams](docs/proxy.md).
-
-## Volatile request data
-
-Use the supplied Compose file on upgrade and recreate the container. A writable tmpfs mounted at `/tmp` is required. Compose allocates up to 64 MiB for temporary files and sets equal memory and memory-plus-swap limits (512 MiB by default, configurable via `YSNP_MEMORY_LIMIT`). On hosts without swap accounting, disable host swap to keep memory off disk. For direct Docker runs include `--tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777 --memory=512m --memory-swap=512m`. Older log files on existing volumes are left untouched. Review those separately.
-
 ## Monitor NGINX
 
-Use **Operations → Monitoring → Enable monitoring** to start or stop collection, dashboard polling and `/metrics`. Monitoring is on by default. Open **Overview** for live HTTP rates, latency and errors. The panel updates every ten seconds. Administrators also see NGINX connection states and separate Ruby process statistics. Prometheus can read aggregate and per-host [metrics](docs/monitoring.md) at `http://SERVER-IP:82/metrics`. HTTP exposes the token and data in transit. Only allow the monitoring system on a trusted network. **A bearer API key is required by default, including after upgrading.** Administrators can copy the generated key or change this requirement under **Operations → Monitoring**. A mounted token takes precedence. Restrict network access because metrics include host display names.
+Open **Overview** for HTTP traffic, per-host responses, process CPU and memory, and TCP/UDP throughput. Live charts refresh every ten seconds. **Operations → Monitoring** controls collection, dashboard polling and `/metrics`.
+
+Prometheus uses `http://SERVER-IP:82/metrics`. A bearer key is required by default. Copy it under **Monitoring** and select an IP allow list for the scraper. An empty selection adds no IP restriction. HTTP carries the key and metrics in clear text, including host display names. Keep port 82 on a trusted network. See [Prometheus configuration and metrics](docs/monitoring.md).
+
+When monitoring is on, NGINX writes temporary access data in RAM. Saving individual requests to disk is a separate, per-service choice. **Persist access logs** is off by default. Enabling it writes IP addresses and paths to daily log files and increases disk writes.
+
+## Uninstall
+
+**To stop temporarily**, use `docker compose stop gate`. Resume with `docker compose start gate`. To uninstall, follow the steps below.
+
+1. Move traffic away and remove DNS records, port forwards and monitoring jobs that point to this instance. Removing the container does not switch traffic back to NPM.
+2. Create and verify a last backup. Copy it somewhere outside the checkout. Save any logs, Compose overrides, secrets and local code changes you need separately.
+3. In the YouShallNotPass project directory, use the same project name and Compose files you used for installation. For a default install, run the commands below.
+
+```sh
+docker compose down
+docker compose ps -a
+```
+
+[Compose down](https://docs.docker.com/reference/cli/docker/compose/down/) removes the project’s container and default network. The bind-mounted `./data` and `./app` directories remain. To reinstall with the same data, keep the full checkout and follow the [startup steps](#installation).
+
+**To remove the remaining files permanently**, verify your external backup first. Check the directory with `pwd`, then remove only the dedicated YouShallNotPass checkout, including `./data`, `./app/gems` and any local backups. Remove the separate `npm-snapshot` staging copy securely when no longer needed. Keep the original NPM installation and its independent backup.
+
+If you selected Docker-managed storage, identify the exact data volume before shutdown. Compose retains it by default. Delete it separately only if you intend to erase that installation. If no other installation uses the locally built image, you can also run `docker image rm you-shall-not-pass:local`.
 
 ## Operator guides
 
@@ -152,7 +315,34 @@ Use **Operations → Monitoring → Enable monitoring** to start or stop collect
 | Resolve lockout from the Docker host | [Local recovery](docs/recovery.md) |
 | Review trust boundaries before exposure | [Security](SECURITY.md) |
 
+## Development and deployment options
+
+<details>
+<summary><strong>Repository layout, development mounts and alternative deployments</strong></summary>
+
+- [app/](app/) holds Ruby code, dependency manifests, views, Tabler assets and tests. [dockerbuild/](dockerbuild/) contains the Dockerfile, module builder and container tests. Run Compose from the repository root.
+- [Develop without rebuilding](docs/development.md) with a separate checkout and data directory. Keep executable gem caches private and separate between CPU architectures. Restart Ruby after Ruby code changes.
+- For a new named volume, use `docker compose -f compose.yaml -f compose.volume.yaml up -d --build gate`. Keep both files for subsequent operations.
+- For Linux host networking, use `docker compose -f compose.yaml -f compose.host.yaml up -d --build gate`. Port mappings no longer apply. Restrict management and metrics at the host before launch.
+- Compose provides a 64 MiB tmpfs at `/tmp` and equal memory and memory-plus-swap limits (512 MiB by default, configurable via `YSNP_MEMORY_LIMIT`). For direct Docker runs include `--tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777 --memory=512m --memory-swap=512m`. On hosts without swap accounting, disable swap if temporary data must stay off disk.
+
+</details>
+
+<details>
+<summary><strong>Images and releases</strong> · CI, private GHCR and local builds</summary>
+
+[rubytest](.github/workflows/rubytest.yml) runs on pushes to main. [dockerbuild](.github/workflows/dockerbuild.yml) runs manually. With publication unchecked, it tests without pushing. Private publication requires both existing GHCR packages to report private visibility. A public package, unavailable metadata or an API error stops publication.
+
+The shared base `ghcr.io/chackl1990/ysnp-base:trixie-<hash>` includes Ruby, NGINX and build dependencies for native gems. Its hash covers the base stages and module builder. Include new dependency inputs in that hash. Subsequent builds resolve the base by digest. Select **Force rebuild base image** when publishing to refresh upstream images and Debian packages. The release workflow checks AMD64 and ARM64 before promotion.
+
+For an account with package read access, follow the [published image instructions](docs/updates.md#pull-a-published-image) from a matching checkout. Preserve the `YSNP_IMAGE` setting for subsequent commands. The `./app` mount still overrides the application code in the image.
+
+</details>
+
 ## Verification
+
+<details>
+<summary><strong>Run Ruby and browser tests</strong></summary>
 
 Run the Ruby suite in the same image as the application. Tests use disposable databases and local listeners.
 
@@ -176,4 +366,6 @@ python test/monitoring_smoke.py
 python test/monitoring_browser.py
 ```
 
-This private repository has no public license grant. The [Tabler license](app/Tabler-LICENSE) applies to its bundled assets.
+</details>
+
+This project has no public license grant. The [Tabler license](app/Tabler-LICENSE) applies to its bundled assets.

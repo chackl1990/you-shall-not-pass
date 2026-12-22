@@ -6,6 +6,10 @@ Self-hosted NGINX reverse proxy with a Ruby dashboard, automatic HTTPS, LDAP, TO
 
 **Status** · Suitable for isolated evaluation. The [compatibility checklist](docs/npm-feature-matrix.md) tracks Nginx Proxy Manager v2.17.1. Full parity, a live migration and production readiness remain open. See [release gates](ROADMAP.md).
 
+## Develop without rebuilding
+
+[Run the published image with local Ruby files](docs/development.md) on separate ports with separate data. Restart the development service after Ruby changes.
+
 ## Updating an existing installation
 
 The default Compose file now mounts `./data:/data` and publishes HTTPS port 81 on all host interfaces. Restrict it at the network firewall before starting. Confirm which storage the current container uses **before** replacing the Compose file.

@@ -104,6 +104,7 @@ The endpoint returns [Prometheus text format 0.0.4](https://prometheus.io/docs/i
 | `nginx_connections_active`, `nginx_connections_reading`, `nginx_connections_writing`, `nginx_connections_waiting` | Gauges | Current connection counts by state |
 | `nginx_connections_accepted_total`, `nginx_connections_handled_total` | Counters | Accepted and handled connections |
 | `nginx_http_requests_total` | Counter | Requests across all NGINX listeners |
+| `youshallnotpass_update_available` | Gauge | 1 when the stored check reports an available app update, including one staged for restart. 0 when current, unchecked or the check failed. Scraping never contacts GitHub. |
 | `youshallnotpass_last_sample_timestamp_seconds` | Gauge | Unix time of the latest probe attempt |
 | `youshallnotpass_access_log_up` | Gauge | Log available and collector caught up |
 | `youshallnotpass_http_requests_total` | Counter | Logged service requests |

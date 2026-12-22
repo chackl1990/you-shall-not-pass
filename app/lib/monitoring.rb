@@ -5,6 +5,7 @@ require_relative 'access'
 require_relative 'nginx_status'
 require_relative 'live_traffic'
 require_relative 'resource_stats'
+require_relative 'updates'
 
 # One process samples Nginx independently of dashboard visitors and scrapers.
 # Only the fixed allowlist below is exposed, with numeric IDs for configured HTTP hosts.
@@ -139,6 +140,8 @@ class Monitoring
     write = lambda do |name, type, help, value|
       output << "# HELP #{name} #{help}\n# TYPE #{name} #{type}\n#{name} #{value}\n"
     end
+    write.call('youshallnotpass_update_available', :gauge,
+               'Whether the stored update check reports an available application update.', Updates.state['available'] == true ? 1 : 0)
     write.call('nginx_up', :gauge, 'Whether the latest private Nginx status probe succeeded.', status ? 1 : 0)
     if status
       NGINX.each { |field, metadata| write.call(*metadata, status.fetch(field)) }

@@ -39,6 +39,7 @@
         <p><code>nginx_*</code> measures the entire server, including management requests and status probes.</p>
         <p><code>youshallnotpass_http_*</code> measures logged host requests and stream authorization pages. It excludes the console, unmatched requests and TCP/UDP payloads. The access log switch controls client details independently of counters. TCP and UDP relay counters use separate series.</p>
         <p><code>youshallnotpass_host_http_responses_total</code> groups responses by <code>host_id</code> from Hosts and <code>status_class</code> (1xx–5xx). Nginx records the final status of each logged request.</p>
+        <p><code>youshallnotpass_update_available</code> is 1 when the stored check reports an available update and 0 otherwise. See <a href="/updates">Updates</a> for check errors.</p>
         <p class="mb-0">No hostnames, IP addresses, account names, request paths or certificate details are exported.</p>
       </div>
     </section>

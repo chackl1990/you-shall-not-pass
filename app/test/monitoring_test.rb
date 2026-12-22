@@ -141,6 +141,18 @@ class MonitoringTest < GateTest
     assert_equal 403,request('/monitoring/live',user:@manager).status
   end
 
+  def test_update_gauge_uses_stored_result_without_exposing_metadata
+    name = 'youshallnotpass_update_available'
+    assert_includes @monitor.prometheus, "#{name} 0\n"
+    row = Store.save('updates', 'available'=>true, 'label'=>'private-release', 'sha'=>'a' * 40)
+    body = @monitor.prometheus
+    assert_includes body, "# TYPE #{name} gauge\n#{name} 1\n"
+    refute_includes body, row['sha']
+    refute_includes body, row['label']
+    Store.save('updates', row.merge('available'=>false))
+    assert_includes @monitor.prometheus, "#{name} 0\n"
+  end
+
   def test_batched_counts_cover_every_class_and_host
     idle = Store.save('hosts', 'enabled'=>false, 'name'=>'idle.example')
     Logbook.refresh_servers

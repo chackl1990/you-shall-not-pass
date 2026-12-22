@@ -12,6 +12,7 @@ class CountryCounters
   def initialize
     @guard = Mutex.new
     @rows = {}
+    @labels = { 'ZZ' => '🌐 ZZ' }
     @cache = {}
     @check_database = true
   end
@@ -22,6 +23,17 @@ class CountryCounters
       counts = @rows[code] ||= EMPTY.dup
       counts[event] += 1
       @snapshot = @metrics = nil
+    end
+  end
+
+  # The archive writer shares the bounded IP cache, without counting events.
+  def access_label(peer)
+    @guard.synchronize do
+      code = country(peer)
+      @labels[code] ||= begin
+        flag = code.bytes.map { |byte| 0x1F1E6 + byte - 65 }.pack('U*')
+        "#{flag} #{code}".freeze
+      end
     end
   end
 

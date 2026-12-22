@@ -17,7 +17,8 @@ module AccessArchive
   FILE_NAME = /\A\d{4}-\d\d-\d\d(?:-(hosts|streams)-([1-9]\d{0,18}))?(?:-legacy-[a-f0-9]{64})?(?:-part-\d+)?\.log(?:\.gz)?\z/
   URL = %r{https?://(?:[a-zA-Z0-9._-]{1,253}|\[[0-9a-fA-F:]{2,45}\])(?::\d{1,5})?/[a-zA-Z0-9._~+%/,:!=\[\]-]{0,1023}}
   VALID_URL = /\A#{URL}\z/
-  LINE = /\A(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) ((?:hosts|streams):[1-9]\d{0,18}) ([a-fA-F0-9.:]{2,45}) ([A-Z]{2,12}) (\d{1,3}) (\d{1,20})(?: (#{URL}))?\n\z/
+  LINE = /\A(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) ([a-zA-Z0-9][a-zA-Z0-9._-]{0,119}) ([a-fA-F0-9.:]{2,45}) (?:[🇦-🇿]{2} [A-Z]{2}|🌐 ZZ) ([A-Z]{2,12}) (\d{1,3}) (\d{1,20})(?: (#{URL}))?\n\z/
+  LEGACY_LINE = /\A(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) ((?:hosts|streams):[1-9]\d{0,18}) ([a-fA-F0-9.:]{2,45}) ([A-Z]{2,12}) (\d{1,3}) (\d{1,20})(?: (#{URL}))?\n\z/
 
   def safe_url(value)
     return unless value.is_a?(String) && value.bytesize <= 1400 && value.ascii_only?
@@ -50,7 +51,10 @@ module AccessArchive
     # Event timestamps have second precision. Never backfill the RAM ring
     # or unparsed input from before the administrator enabled persistence.
     @names = %w[hosts streams].each_with_object({}) do |kind, names|
-      Store.all(kind).each { |item| names["#{kind}:#{item['id']}"] = LogFiles.service_name(kind, item) }
+      Store.all(kind).each do |item|
+        name = LogFiles.service_name(kind, item)
+        names["#{kind}:#{item['id']}"] = [name, name.partition('-#').first].freeze
+      end
     end.freeze
     previous = @since
     @since = scopes.to_h { |scope| [scope, previous.fetch(scope, startup ? 0 : now + 1)] }.freeze
@@ -118,6 +122,9 @@ module AccessArchive
 
   def write_batch(root, rows)
     buffers = {}
+    names = @names # Keep the folder and label consistent across a concurrent rename.
+    legacy = root != @root
+    pattern = legacy ? LEGACY_LINE : LINE
     last = stamp = day = nil
     rows.each do |row|
       at = row.fetch('at')
@@ -126,15 +133,24 @@ module AccessArchive
         stamp = Time.at(at).utc.iso8601
         day = stamp[0,10]
       end
-      line = "#{stamp} #{row['scope']} #{row['ip']} #{row['method']} #{row['status']} #{row['bytes']}#{" #{row['url']}" if row['url']}\n"
-      raise ArgumentError unless LINE.match?(line)
+      scope = row['scope']
+      ip = row['ip']
+      if legacy
+        label = scope
+        country = nil
+      else
+        label = names[scope]&.last || scope.partition(':').first
+        country = Logbook.countries.access_label(ip)
+      end
+      line = "#{stamp} #{label} #{ip}#{" #{country}" if country} #{row['method']} #{row['status']} #{row['bytes']}#{" #{row['url']}" if row['url']}\n"
+      raise ArgumentError unless pattern.match?(line)
       services = buffers[day] ||= {}
-      (services[row['scope']] ||= +''.b) << line
+      (services[scope] ||= +''.b) << line
     end
     buffers.each do |day, services|
       services.each do |scope, buffer|
         path = if root == @root
-                 name = @names.fetch(scope) { scope.sub(':', '-#') }
+                 name = names[scope]&.first || scope.sub(':', '-#')
                  LogFiles.access_path(scope, name, day)
                else
                  File.join(root, "#{day}-#{scope.tr(':', '-')}.log")
@@ -226,14 +242,25 @@ module AccessArchive
     end.sort_by(&:first).reverse!
   end
 
-  def reader(scope, ip, service, allowed, raw)
+  def reader(scope, ip, service, allowed, raw, path)
+    folder = File.basename(File.dirname(path))
+    label = folder.partition('-#').first if service && LogFiles::SERVICE.match?(folder)
     last_stamp = at = nil
     lambda do |line|
       next unless ip.empty? || line.include?(ip)
-      match = LINE.match(line)
-      next unless match && (scope.empty? || match[2] == scope)
-      next if service && match[2] != service
-      next if allowed && !allowed.key?(match[2])
+      line.force_encoding(Encoding::UTF_8)
+      next unless line.valid_encoding?
+      if label && (match = LINE.match(line))
+        next unless match[2] == label
+        key = service
+      else
+        match = LEGACY_LINE.match(line)
+        next unless match
+        key = match[2]
+        next if service && key != service
+      end
+      next unless scope.empty? || key == scope
+      next if allowed && !allowed.key?(key)
       next unless match[3].include?(ip)
       if last_stamp != match[1]
         begin
@@ -245,7 +272,7 @@ module AccessArchive
       end
       next if at < @cutoff
       next [at, line] if raw
-      {'at'=>at, 'scope'=>match[2], 'ip'=>match[3], 'method'=>match[4],
+      {'at'=>at, 'scope'=>key, 'ip'=>match[3], 'method'=>match[4],
        'status'=>match[5].to_i, 'bytes'=>match[6].to_i, 'url'=>match[7]}.compact
     end
   end
@@ -256,7 +283,7 @@ module AccessArchive
     budget = MAX_READ
     candidates(user, scopes, scope, history: false).each do |_, service, allowed, path|
       break if budget.zero?
-      parse = reader(scope, ip, service, allowed, raw)
+      parse = reader(scope, ip, service, allowed, raw, path)
       before = rows.size
       open_log(path) do |file|
         budget = reverse_lines(file, budget) do |line|
@@ -362,7 +389,7 @@ module AccessArchive
     return {lines: [], cursor: nil} if files.empty?
     name, service, allowed, path = files.shift
     ending = offset.to_i if key == name && offset && offset.match?(/\A[1-9]\d{0,17}\z/)
-    parse ||= reader(scope, ip, service, allowed, true)
+    parse ||= reader(scope, ip, service, allowed, true, path)
     data, pos = open_log(path) { |file| window(file, name.end_with?('.gz'), ending) }
     lines = data.lines
     lines.shift if pos > data.bytesize

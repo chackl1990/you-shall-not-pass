@@ -69,10 +69,10 @@ Under **Hosts** or **Streams**, open the service and enable **General → Persis
 
 Files appear when an event is written. Each diagnostic has its own line. The GUI reads these text files directly, including the ACME panel on **Certificates**. The process files contain selected application diagnostics. Raw console output can contain setup secrets. Changes are recorded after a successful transaction. Managers only see changes on assigned services, with other operators anonymized. Sign-ins remain in a separate table.
 
-Lines contain UTC time, service type and ID, peer IP, method or relay protocol, status, bytes and an optional HTTP URL. The peer may be a reverse proxy. NGINX records the original path before internal rewrites. It omits query strings, headers and bodies, masks ACME challenge tokens and redacts some sensitive or unsupported paths. Paths can still contain private information. TCP and UDP events have no URL.
+New access lines contain UTC time, the hostname from the log folder without its ID, peer IP, country flag and two-letter code, method or relay protocol, status, bytes and an optional HTTP URL. The writer uses the local country database and cached IP results. A lookup never sends the address to an external service. Private or unknown addresses and a missing database produce `🌐 ZZ`. Older lines with internal service IDs remain readable verbatim. The peer may be a reverse proxy. NGINX records the original path before internal rewrites. It omits query strings, headers and bodies, masks ACME challenge tokens and redacts some sensitive or unsupported paths. Paths can still contain private information. TCP and UDP events have no URL.
 
 ```text
-2026-12-22T13:45:36Z hosts:7 192.0.2.14 GET 200 1024 https://example.org/folder/file
+2026-12-22T13:45:36Z example.org 192.0.2.14 🌐 ZZ GET 200 1024 https://example.org/folder/file
 ```
 
 The console checks current permissions and the IP filter on each request. It preserves UTC timestamps, spacing and exact byte counts. The live view searches up to 4 MiB of today's logs and shows up to 500 matches. Disable **Auto-scroll** to keep your reading position.

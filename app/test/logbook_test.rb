@@ -140,7 +140,7 @@ class LogbookTest < GateTest
     assert_equal 1, line_count
     path = access_files.first
     assert_equal 0o600, File.stat(path).mode & 0o777
-    assert_equal "#{Time.at(at).utc.iso8601} #{@scope} 192.0.2.1 OTHER 200 42\n", File.read(path)
+    assert_equal "#{Time.at(at).utc.iso8601} Managed 192.0.2.1 🌐 ZZ OTHER 200 42\n", File.read(path)
     assert_equal 1, Logbook.text('access', @manager).size
     refute Store.db.table_exists?(:access_events)
     Store.save('hosts', service.merge('persist_access_log' => false))
@@ -160,11 +160,11 @@ class LogbookTest < GateTest
     assert_equal 2, access_files.size
     path = access_files.find { |name| name.include?("/hosts/Managed-##{@host['id']}/Managed-##{@host['id']}-") }
     raw = File.read(path)
-    assert_equal "#{Time.at(@now).utc.iso8601} #{@scope} 192.0.2.1 GET 200 42 #{url}\n", raw
-    File.write(path, raw * 100 + raw.sub(@scope, @other))
+    assert_equal "#{Time.at(@now).utc.iso8601} Managed 192.0.2.1 🌐 ZZ GET 200 42 #{url}\n", raw
+    File.write(path, raw * 100 + raw.sub('Managed', 'Unassigned'))
     assert_equal raw * 100, Logbook.text('access', @manager, scope: @scope).map(&:last).join
     assert_equal 101, Logbook.text('access', @admin).size
-    legacy = raw.sub(" #{url}", '')
+    legacy = raw.sub(" #{url}", '').sub('Managed', @scope).sub('🌐 ZZ ', '')
     Dir.mkdir(File.join(@tmp, 'logs', 'legacy'), 0o700)
     File.write(File.join(@tmp, 'logs', 'legacy', "#{raw[0,10]}.log"), legacy, perm: 0o600)
     assert_equal legacy + raw * 100, Logbook.text('access', @manager, scope: @scope).map(&:last).join
@@ -395,6 +395,23 @@ class LogbookTest < GateTest
     File.binwrite(Feeds.mmdb, nodes + "\0" * 16 + record + "\xab\xcd\xefMaxMind.com".b + metadata)
   end
 
+  def test_access_log_uses_configured_hostname_and_cached_flag_without_counting
+    country_fixture('AT')
+    counters = Logbook.countries
+    counters.check_database
+    Store.save('hosts', @host.merge('domains' => ['example.org/sub'], 'persist_access_log' => true))
+    Logbook.refresh_servers(startup: true)
+    ip = '8.42.1.1'
+    2.times { RamEvents.record(JSON.parse(line).merge('ip'=>ip), @now) }
+    AccessArchive.flush
+    expected = "#{Time.at(@now).utc.iso8601} example.org #{ip} 🇦🇹 AT GET 200 42\n"
+    assert_equal expected * 2, File.read(access_files.first, encoding: 'UTF-8')
+    assert_equal expected * 2, Logbook.text('access', @manager, scope: @scope, ip: ip).map(&:last).join
+    assert_same counters.access_label(ip), counters.access_label(ip)
+    assert_empty counters.snapshot
+    assert_equal '🌐 ZZ', counters.access_label('::1')
+  end
+
   def test_country_counts_cache_local_lookups_and_refresh_after_database_replacement
     counters = Logbook.countries
     counters.record(:host_4xx, '8.42.1.1')
@@ -443,6 +460,7 @@ class LogbookTest < GateTest
       end
     end
     assert_equal({'AT'=>3,'DE'=>1,'CH'=>2,'ZZ'=>2}, counters.snapshot.transform_values { |v| v.fetch(:tls_rejected) })
+    assert_equal '🇨🇭 CH', counters.access_label('2001:4860::2')
     assert_equal 1, lookup.count('2001:4860::1')
     refute_includes lookup, '2001:4860::2'
     refute_includes counters.metrics(counters.snapshot), 'bad'

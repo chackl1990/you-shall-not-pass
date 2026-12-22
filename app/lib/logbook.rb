@@ -108,6 +108,7 @@ module Logbook
 
   # Only map known server names to internal IDs. Never persist header values.
   def log_interval = @log_interval || 15
+  def metric_label(value) = value.to_s.gsub(/["\\\n]/) { |c| c == "\n" ? '\n' : "\\#{c}" }.freeze
   def host_names = @host_names || {}
   def host_ids = host_names.keys
 
@@ -120,7 +121,7 @@ module Logbook
     %w[hosts streams].each do |kind|
       Store.all(kind).each do |item|
         if kind == 'hosts'
-          labels[Integer(item.fetch('id'))] = item['name'].to_s.gsub(/["\\\n]/) { |c| c == "\n" ? '\n' : "\\#{c}" }.freeze
+          labels[Integer(item.fetch('id'))] = metric_label(item['name'])
         end
         next unless item.fetch('enabled', true)
         if monitoring && item['persist_access_log'] == true

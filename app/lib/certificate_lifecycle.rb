@@ -16,6 +16,40 @@ module Certificates
                'generation' => SecureRandom.hex(16), 'status' => 'awaiting_upload')
   end
 
+  # Match all sources to one valid certificate. Compare DNS labels, never
+  # a suffix alone. A wildcard covers one level, excluding the apex.
+  def preferred(sources)
+    names = Array(sources).map { |source| source.to_s.partition('/').first.downcase.delete_suffix('.') }.uniq
+    return if names.empty? || names.any?(&:empty?)
+    wildcards = names.filter_map do |name|
+      next if ip?(name) || !name.include?('.')
+      "*.#{name.partition('.').last}"
+    end
+    candidates = Store.all('certificates').filter_map do |row|
+      next unless row['status'] == 'ready'
+      patterns = row['leaf_names']
+      unless patterns
+        # Older imports can specify just a subset of the actual SANs.
+        patterns = certificate_names(parse_chain(read_pem(paths(row['id']).first)).first)
+      end
+      patterns = patterns.map(&:downcase)
+      next unless names.all? { |name| patterns.include?(name) || (!ip?(name) && patterns.include?("*.#{name.partition('.').last}")) }
+      [patterns.intersect?(wildcards) ? 0 : 1, -row['expires_at'].to_i, row['id'], row]
+    rescue ArgumentError, TypeError
+      next
+    end
+    candidates.sort.each do |_, _, _, row|
+      chain, key = paths(row.fetch('id'))
+      next unless File.file?(key)
+      leaf = checked_chain(read_pem(chain), nil, names).first
+      next if row['sha256'] && row['sha256'] != fingerprint(leaf)
+      return row['id']
+    rescue ArgumentError, TypeError
+      next
+    end
+    nil
+  end
+
   def covers?(id, name)
     row = certificate!(id)
     ensure_active!(row)

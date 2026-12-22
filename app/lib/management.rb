@@ -81,6 +81,8 @@ module Management
       raise ArgumentError, 'Assign a valid certificate covering the imported service.'
     end
     if kind == 'hosts'
+      Proxy.validate_tuning!(row['tuning']) if row.key?('tuning')
+      Proxy.port(row.fetch('acme_port', 80)) if row['acme_passthrough']
       LocationPolicy.validate!(row)
       raise ArgumentError, 'Enter at least one domain' if Array(row['domains']).empty?
       raise ArgumentError, 'Invalid host type' unless %w[proxy redirect dead].include?(row['type'])
@@ -103,7 +105,7 @@ module Management
       raise Forbidden unless permitted?(user,kind,old)
       raise Forbidden unless user['admin'] || RESOURCES.include?(kind)
       if !user['admin']
-        %w[manager_ids advanced locations basic_credentials].each do |key|
+        %w[manager_ids advanced locations tuning basic_credentials].each do |key|
           raise Forbidden if input.key?(key) && input[key] != old[key]
         end
       end
@@ -214,6 +216,7 @@ module Management
           raise ArgumentError, "Still referenced in #{other}. Remove assignments first."
         end
       end
+      Certificates.purge(id) if kind == 'certificates'
       Store.delete(kind,id)
       if %w[users members].include?(kind)
         admin_left! if kind == 'users'
@@ -223,6 +226,5 @@ module Management
       audit(user, 'Deleted', "#{kind}:#{id}")
       Proxy.apply if RESOURCES.include?(kind)
     end
-    Certificates.purge(id) if kind == 'certificates'
   end
 end

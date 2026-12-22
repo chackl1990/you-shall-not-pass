@@ -2,6 +2,16 @@
 
 The database is the source of truth. `lib/proxy.rb` generates `$DATA/nginx/nginx.conf` and the management UI can preview it. Avoid editing the generated file, which is replaced on startup and configuration changes.
 
+## New proxy hosts
+
+**Force HTTPS**, **WebSocket upgrade** and **Block common exploits** start enabled. **Proxy redirects** and **Proxy buffering** start disabled, which adds `proxy_redirect off` and `proxy_buffering off`. Enabling either removes its generated override. Existing and imported hosts retain their settings.
+
+In **TLS**, **Automatic** picks a currently valid certificate covering all source domains, ignoring path prefixes. A matching wildcard takes priority over an exact certificate. For example, `*.example.org` covers `app.example.org` but neither `example.org` nor `a.b.example.org`. Saving resolves the choice once. Without a match, NGINX uses the default self-signed certificate. Select a specific certificate to override this behavior.
+
+**Let's Encrypt port 80 passthrough** is off by default. Enable it only for a trusted device that should be able to obtain a certificate for this host. Point public TCP port 80 at NGINX. After the global block check, a local HTTP-01 token takes priority. For a missing token, NGINX forwards only HTTP GET or HEAD requests for `/.well-known/acme-challenge/<token>` without a query string. This route bypasses the host login, host network rules and HTTPS redirect. The device receives the original hostname and challenge path over HTTP, without client cookies or authorization headers. The **HTTP challenge destination port** defaults to 80. For a destination of `https://device:5001/app`, choosing port 8080 sends the challenge to `http://device:8080/.well-known/acme-challenge/<token>`. Other requests keep their usual routing.
+
+Under **Advanced**, each generated directive has its own switch and value. The defaults are `3600s` for `proxy_connect_timeout`, `proxy_read_timeout`, `proxy_send_timeout` and `send_timeout`, plus `10m` for `client_body_buffer_size`. Larger body buffers can increase memory use during concurrent uploads. Turning off a switch retains the value but omits the directive. An explicit matching directive in custom configuration takes precedence. **Server directives** apply inside the host's `server` block. Use a custom location for a path-specific setting.
+
 ## Applying a change
 
 1. Validate structured fields, duplicate names, protocol and port combinations. Render a private candidate file under the data directory.

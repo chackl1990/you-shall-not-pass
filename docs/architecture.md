@@ -8,6 +8,8 @@ The [Dockerfile](../dockerbuild/Dockerfile) copies /usr/local from `ruby:trixie`
 
 The boot process passes the lock, NGINX child and diagnostic pipe across exec to [bin/start](../app/bin/start). It prepares the schema, default certificate and runtime sockets. An unchanged configuration reuses the running NGINX workers. A changed configuration goes through the normal validation and reload checks. Compatible gem updates start in the background after the services come up. [Service controls](updates.md#service-controls) can replace either runtime independently. An Nginx master and threaded Puma server share the container. A Ruby event loop owns stream ports. Separate threads schedule certificate work, feed refresh, backups and log retention. The supervisor exits if a critical server stops. Use one replica per data directory. Two long-lived Ruby processes divide management and portal rendering. The Puma process alone owns form challenges, login concurrency controls and boot-bound sessions.
 
+Ruby-Public waits on a pipe. Ruby-Management sends the page type, step and flags only when rendering a portal page and substitutes sensitive values after rendering. There is no periodic configuration sync. NGINX sends access subrequests directly to management and reloads validated configuration on changes. Every 30 seconds the Docker health check requests a test login page via NGINX and management to check all three processes. Monitoring separately samples NGINX status every three seconds while enabled.
+
 ### Host and stream portal
 
 The supervisor starts [bin/portal](../app/bin/portal) with a fresh Ruby interpreter before opening SQLite. The image build compiles the four ERB templates into Ruby source. A source checkout compiles them on startup instead. The child runs with `--disable=all`, explicitly loads Fiddle for seccomp, uses a 1 MiB native stack limit and talks only over two inherited pipes. It receives a page type, a stage and fixed display flags. It has no Rack server, published port, configuration, record IDs or request data. The parent escapes and inserts dynamic values once after rendering, including CSRF fields, enrollment details, recovery codes and stream information. Login decisions, redirects, Basic checks, HTTP parsing, cookies and all credential operations remain in Puma. Static assets and heartbeat requests need no rendering round trip.
@@ -18,7 +20,7 @@ The parent bounds and serializes frames. A broken or stalled channel cannot fall
 
 ### Container health
 
-Docker runs the [native health probe](../dockerbuild/healthcheck.c) every 30 seconds with a five-second timeout, a five-minute initial grace period for native gem installation and three retries. The probe is built into the image at `/usr/local/bin/ysnp-healthcheck`. Its four-second deadline bounds the complete exchange. Older images still invoke [bin/healthcheck](../app/bin/healthcheck) with Ruby. Rebuild and recreate the container to change its Docker health command. It requests `/health` on the existing private Nginx status socket. Nginx sets a dedicated internal scope. Puma requests a fresh sign-in form from the portal, verifies the password and CSRF placeholders and returns 204 without a body. This creates no session, access event or database write. No health endpoint is added to the public virtual hosts. Inspect the result with `docker compose ps`. The probe does not test external services or individual upstreams.
+The [native health probe](../dockerbuild/healthcheck.c) targets seconds 18 and 48 of each minute. Docker launches it 25 seconds after the last completion in steady state. With `--scheduled` the process sleeps until the next slot using the system clock. A late start can skip a slot. The 35-second Docker timeout allows for initial alignment plus the four-second exchange. The five-minute startup grace period and three retries still apply. Running the executable without arguments checks immediately. The probe is built into the image at `/usr/local/bin/ysnp-healthcheck`. Its four-second deadline bounds the complete exchange. Older images still invoke [bin/healthcheck](../app/bin/healthcheck) with Ruby. Rebuild and recreate the container to change its Docker health command. It requests `/health` on the existing private Nginx status socket. Nginx sets a dedicated internal scope. Puma requests a fresh sign-in form from the portal, verifies the password and CSRF placeholders and returns 204 without a body. This creates no session, access event or database write. No health endpoint is added to the public virtual hosts. Inspect the result with `docker compose ps`. The probe does not test external services or individual upstreams.
 
 ### Storage
 
@@ -30,7 +32,7 @@ Docker runs the [native health probe](../dockerbuild/healthcheck.c) every 30 sec
 | /tmp | Bounded tmpfs for request buffers and transient event data |
 | /data/backups | Owner-only [online snapshots](backup.md) with a copy of the installation key. Protect the volume as a secret. |
 | /data/run | Private Puma socket |
-| /data/certificates | Versioned key pairs, local authority and ACME state |
+| /data/certificates | Named TLS key pair directories, local authority and ACME state |
 | /data/acme | HTTP-01 challenges |
 | /data/providers/dns | Operator-installed Ruby extensions |
 | /data/country.mmdb | Optional country database |

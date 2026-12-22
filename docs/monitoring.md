@@ -118,10 +118,13 @@ Rotate both copies together. Recreate any container whose bind mount still point
 
 ## Exported metrics
 
-The endpoint returns [Prometheus text format 0.0.4](https://prometheus.io/docs/instrumenting/exposition_formats/) with HELP and TYPE records. The endpoint exposes host IDs, display names and status classes. Display names may contain domains or internal information. Restrict access or configure a scrape token. Use Prometheus target labels for instance and environment.
+The endpoint returns [Prometheus text format 0.0.4](https://prometheus.io/docs/instrumenting/exposition_formats/) with HELP and TYPE records. The endpoint exposes host and certificate IDs, display names, certificate status and HTTP status classes. Display names may contain domains or internal information. Restrict access or configure a scrape token. Use Prometheus target labels for instance and environment.
 
 | Series | Type | Meaning |
 | --- | --- | --- |
+| `youshallnotpass_certificate_validity_days` | Gauge | Original lifetime from start to expiry in fractional days |
+| `youshallnotpass_certificate_remaining_days` | Gauge | Days until expiry, negative after expiration |
+| `youshallnotpass_certificate_status` | Gauge | Value 1 for the current `status` label, e.g. `ready`, `expired`, `queued`, `waiting_for_dns_timeout` or `error` |
 | `nginx_up` | Gauge | Latest private status read succeeded and is fresh |
 | `nginx_connections_active`, `nginx_connections_reading`, `nginx_connections_writing`, `nginx_connections_waiting` | Gauges | Current connection counts by state |
 | `nginx_connections_accepted_total`, `nginx_connections_handled_total` | Counters | Accepted and handled connections |
@@ -133,6 +136,8 @@ The endpoint returns [Prometheus text format 0.0.4](https://prometheus.io/docs/i
 | `youshallnotpass_http_response_bytes_total` | Counter | Logged service response body bytes |
 | `youshallnotpass_http_client_errors_total`, `youshallnotpass_http_server_errors_total` | Counters | 4xx and 5xx service responses |
 | `youshallnotpass_http_request_duration_seconds_total`, `youshallnotpass_http_timed_requests_total` | Counters | Sum and sample count of measured service durations |
+
+Certificate gauges use `certificate_id` and `certificate_name` for each record in **Certificates**. The exporter omits duration samples when the relevant dates are unknown. Only the current status is emitted. For example, use `youshallnotpass_certificate_remaining_days < 14` for an expiry alert and `youshallnotpass_certificate_status{status="error"} == 1` for failed orders.
 
 The counter `youshallnotpass_host_http_responses_total` has five series per configured host, including idle hosts. Match `host_id` to the number on **Hosts**. `host_name` is the configured display name. Renaming a host starts new series. Replace old Grafana filters such as `status_class="2xx"` with `status_class="Success (2xx)"`. The `status_class` values are Info (1xx), Success (2xx), Redirect (3xx), Client-Error (4xx) and Server-Error (5xx). These count the logged status, so a 101 upgrade counts while interim 100 responses before a final 200 do not count separately. All aliases share a host ID. Stream portals and management requests do not enter these series.
 

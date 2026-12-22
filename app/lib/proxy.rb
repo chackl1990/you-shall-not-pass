@@ -22,6 +22,28 @@ module Proxy
   SAFE_PATH = %r{\A/[a-zA-Z0-9._~+%/@=-]*\z}
   REDIRECT_CODES = [300, 301, 302, 303, 307, 308].freeze
 
+  TUNING = {
+    'proxy_connect_timeout'=>'3600s', 'proxy_read_timeout'=>'3600s',
+    'proxy_send_timeout'=>'3600s', 'send_timeout'=>'3600s', 'client_body_buffer_size'=>'10m'
+  }.freeze
+
+  def new_host
+    {'force_ssl'=>true, 'websockets'=>true, 'block_exploits'=>true,
+     'proxy_redirect'=>false, 'proxy_buffering'=>false,
+     'tuning'=>TUNING.transform_values { |value| {'enabled'=>true, 'value'=>value} }}
+  end
+
+  def validate_tuning!(options)
+    raise ConfigError, 'Invalid proxy settings' unless options.is_a?(Hash) && (options.keys - TUNING.keys).empty?
+    options.each do |key, entry|
+      format = key == 'client_body_buffer_size' ? /\A[0-9]{1,9}[kKmM]?\z/ : /\A[0-9]{1,9}(?:ms|s|m|h|d)?\z/
+      unless entry.is_a?(Hash) && [true,false].include?(entry['enabled']) && entry['value'].is_a?(String) &&
+             format.match?(entry['value'])
+        raise ConfigError, "Invalid #{key}. Use a value such as #{TUNING.fetch(key)}."
+      end
+    end
+  end
+
   def port(value)
     n = Integer(value.to_s, 10)
     raise ConfigError, 'Port must be in 1..65535' unless (1..65_535).cover?(n)
@@ -190,8 +212,9 @@ module Proxy
     NGINX
   end
 
-  def challenge
-    <<~NGINX
+  def challenge(item = nil)
+    passthrough = item && item['type'] == 'proxy' && item['acme_passthrough'] == true
+    local = <<~NGINX
       location = /_nrg/global {
         internal;
         #{backend('admin', check: true)}
@@ -200,7 +223,28 @@ module Proxy
         auth_request /_nrg/global;
         root #{Store.data}/acme;
         default_type text/plain;
-        try_files $uri =404;
+        try_files $uri #{passthrough ? '@device_challenge' : '=404'};
+      }
+    NGINX
+    return local unless passthrough
+
+    # Only the authorized local file lookup can jump to this named location.
+    # Check the original URI too, so no encoding, query or rewrite can expand
+    # this exception into a general-purpose route around host access controls.
+    address = endpoint(host(item.fetch('target').partition('/').first))
+    local + <<~NGINX
+      location @device_challenge {
+        if ($scheme != http) { return 404; }
+        if ($request_method !~ ^(GET|HEAD)$) { return 404; }
+        if ($request_uri !~ "^/[.]well-known/acme-challenge/[A-Za-z0-9_-]{1,256}$") { return 404; }
+        proxy_pass http://#{address}:#{port(item.fetch('acme_port', 80))};
+        proxy_pass_request_headers off;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header Host $host;
+        proxy_ignore_headers X-Accel-Redirect;
+        proxy_hide_header Set-Cookie;
+        proxy_redirect off;
       }
     NGINX
   end
@@ -351,6 +395,27 @@ module Proxy
     end
   end
 
+  def proxy_settings(item, route)
+    options = item['tuning']
+    validate_tuning!(options) if options
+    directives = {}
+    %w[proxy_redirect proxy_buffering].each do |key|
+      directives[key] = 'off' if item[key] == false
+    end
+    if options
+      options.each { |key, entry| directives[key] = entry['value'] if entry['enabled'] }
+    else
+      directives['proxy_read_timeout'] = item['websockets'] ? '3600s' : '60s'
+    end
+    # Preserve explicit server and custom location directives. Duplicating
+    # a scalar in the same NGINX location would prevent the reload.
+    [item['advanced'], route['advanced']].each do |raw|
+      next if raw.to_s.empty?
+      each_directive(raw) { |name| directives.delete(name) }
+    end
+    directives.map { |key, value| "#{key} #{value};" }.join("\n      ")
+  end
+
   def location(item, route, index, prefixes)
     policy = index.zero? ? nil : LocationPolicy.policy(route)
     effective = policy || item
@@ -388,7 +453,7 @@ module Proxy
           proxy_set_header Authorization #{effective['forward_auth'] ? '$http_authorization' : '""'};
           proxy_ignore_headers X-Accel-Redirect;
           proxy_ssl_server_name on;
-          proxy_read_timeout #{upgrade ? '3600s' : '60s'};
+          #{proxy_settings(item, route)}
           #{item['cache'] ? 'expires $asset_age;' : ''}
           #{RamEvents.directives(route['advanced'])}
         }
@@ -488,7 +553,7 @@ module Proxy
         set $gate_log_scope #{scope};
         server_name #{names};
         #{privacy}
-        #{challenge}
+        #{challenge(item)}
         #{guarded_response("return #{upgrade_code} https://$host#{secure_port}$request_uri;")}
       }
     NGINX
@@ -498,7 +563,7 @@ module Proxy
         set $gate_log_scope #{scope};
         server_name #{names};
         #{privacy}
-        #{challenge}
+        #{challenge(force ? nil : item)}
         #{listen(https_port, 'ssl') if secure}
         #{tls(item['certificate_id']) if secure}
         #{'http2 on;' if secure && item['http2']}
@@ -536,18 +601,22 @@ module Proxy
   # quoted parameters and overrides inside server or location blocks.
   def http_proxy_temp_limit?(text)
     return false unless text.include?('proxy_max_temp_file_size')
+    each_directive(text) { |name| return true if name == 'proxy_max_temp_file_size' }
+    false
+  end
+
+  def each_directive(text)
     depth = 0
     start = true
     text.scan(/#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\\.|[{};]|[^\s#{};"'\\]+/) do |token|
       next if token.start_with?('#')
-      return true if depth.zero? && start && token == 'proxy_max_temp_file_size'
+      yield token if depth.zero? && start
       depth += 1 if token == '{'
       depth -= 1 if token == '}'
       start = token == ';' || token == '}'
     end
-    false
   end
-  private :http_proxy_temp_limit?
+  private :http_proxy_temp_limit?, :each_directive
 
   def access_logging(settings, events_dir)
     return "error_log /dev/null emerg;\naccess_log off;" unless settings.fetch('monitoring_enabled', true)

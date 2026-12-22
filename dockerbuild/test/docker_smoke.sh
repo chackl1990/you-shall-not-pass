@@ -54,7 +54,8 @@ for attempt in {1..900}; do
     docker exec "$cid" sh -ec 'test "$(id -u):$(id -g)" = 0:0'
     docker top "$cid" -eo pid,uid,gid | awk 'NR > 1 && ($2 != 0 || $3 != 0) { bad=1 } END { exit (NR < 2 || bad) }'
     docker exec -i "$cid" ruby - < dockerbuild/test/docker_metrics.rb
-    for check in {1..20}; do
+    # Allow alignment to :18/:48 and one retry if startup crossed a slot.
+    for check in {1..65}; do
       [[ "$(docker inspect --format '{{.State.Health.Status}}' "$cid")" == healthy ]] && break
       sleep 1
     done

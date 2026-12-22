@@ -143,3 +143,8 @@ pre.log-window{
 
 .table .record-name{min-width:7rem}
 .table .record-id{width:1%;white-space:nowrap;text-align:left;font-variant-numeric:tabular-nums;color:var(--tblr-secondary)}
+
+.proxy-tuning{display:grid;grid-template-columns:minmax(0,1fr) clamp(5rem,24%,9rem);align-items:center;gap:.5rem;padding:.25rem 0}
+.proxy-tuning .form-check-label{overflow-wrap:anywhere;font-size:.81rem}
+.proxy-tuning .form-control{min-width:0}
+.proxy-tuning:has(input:not(:checked)[type=checkbox]) .form-control{color:var(--tblr-secondary);background:var(--tblr-bg-surface-secondary)}

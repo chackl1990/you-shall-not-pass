@@ -5,6 +5,42 @@ require_relative '../lib/app'
 require 'rack/mock'
 
 class CertificatesTest < GateTest
+  def test_migrate_old_links_to_named_directories_and_preserve_keypairs
+    row = Certificates.issue('type'=>'self_signed', 'domains'=>['*.example.org'])
+    id = row['id']
+    pairs = [nil, 0, id].to_h do |number|
+      label = number.nil? ? 'management' : number.to_s
+      files = Certificates.paths(number)
+      data = files.map { |path| File.binread(path) }
+      relative = ".versions/#{label}/#{'a' * 32}"
+      archive = File.join(Certificates.directory, relative)
+      FileUtils.mkdir_p(File.dirname(archive))
+      File.rename(File.dirname(files.first), archive)
+      File.symlink(relative, File.join(Certificates.directory, label))
+      [number, data]
+    end
+    assert Certificates.setup
+    assert File.symlink?(File.join(Certificates.directory, id.to_s))
+    Certificates.finish_migration
+    refute Certificates.setup
+    assert_equal 'wildcard.example.org--' + id.to_s, File.basename(Certificates.pair_directory(id))
+    assert_empty Dir.children(Certificates.directory).select { |name| File.symlink?(File.join(Certificates.directory, name)) }
+    pairs.each { |number, data| assert_equal data, Certificates.paths(number).map { |file| File.binread(file) } }
+    same = Certificates.issue('name'=>'../../*.example.org', 'type'=>'self_signed', 'domains'=>['*.example.org'])
+    assert_equal Certificates.directory, File.dirname(Certificates.pair_directory(same['id']))
+    refute_equal Certificates.paths(id), Certificates.paths(same['id'])
+  end
+
+  def test_automatic_selection_requires_coverage_and_prefers_wildcard
+    exact = Certificates.issue('type'=>'self_signed','domains'=>%w[one.example.org example.org])
+    wildcard = Certificates.issue('type'=>'self_signed','domains'=>['*.example.org'])
+    assert_equal wildcard['id'], Certificates.preferred(['ONE.example.org/sub'])
+    assert_equal wildcard['id'], Certificates.preferred(%w[one.example.org two.example.org])
+    assert_equal exact['id'], Certificates.preferred(%w[example.org one.example.org])
+    assert_nil Certificates.preferred(['deep.one.example.org'])
+    assert_nil Certificates.preferred([])
+  end
+
   def test_paused_orders_survive_restart_and_resume_once_without_leaking_credentials
     options = {'type'=>'acme', 'email'=>'admin@example.org', 'terms'=>true}
     refute Certificates.requests_enabled?

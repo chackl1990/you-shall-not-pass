@@ -108,8 +108,8 @@ module ApiRoutes
                'tcp_forwarding'=>'tcp','udp_forwarding'=>'udp','certificate_id'=>'certificate_id','enabled'=>'enabled'}
   }.freeze
   TEXT = %w[name type scheme target redirect_url auth_domain login default_rule conflict logic path].freeze
-  NUMBERS = %w[port incoming_port timeout redirect_code certificate_id].freeze
-  FLAGS = %w[enabled tcp udp stream_tls websockets cache block_exploits forward_auth force_ssl http2 hsts
+  NUMBERS = %w[port acme_port incoming_port timeout redirect_code certificate_id].freeze
+  FLAGS = %w[enabled proxy_redirect proxy_buffering acme_passthrough tcp udp stream_tls websockets cache block_exploits forward_auth force_ssl http2 hsts
              hsts_subdomains preserve_path cloudflare_only].freeze
   IDS = %w[allow_ids deny_ids bypass_ids otp_bypass_ids user_list_ids manager_ids].freeze
   PUBLIC_FIELDS = (TEXT + NUMBERS + FLAGS + IDS + %w[domains locations]).freeze
@@ -354,6 +354,10 @@ module ApiRoutes
       attrs['enabled'] = !type.nil? unless attrs.key?('enabled')
       attrs['login'] ||= 'none'
       attrs['forward_auth'] = true if type == 'proxy'
+      if !type && kind == 'hosts'
+        attrs = Proxy.new_host.merge(attrs)
+        attrs['certificate_id'] = Certificates.preferred(attrs['domains']) unless attrs.key?('certificate_id')
+      end
     end
     if current && current['api_acl_id']
       policy_fields = LocationPolicy::DEFAULTS.keys + ['type']

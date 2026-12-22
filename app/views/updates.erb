@@ -35,7 +35,7 @@
 <% end %>
 <% if busy && !restarting %>
   <div class="alert alert-info d-flex align-items-center gap-2" data-update-busy role="status">
-    <span class="spinner-border spinner-border-sm"></span><%= h(Maintenance.building? ? Maintenance.progress : 'Checking application files…') %>
+    <span class="spinner-border spinner-border-sm"></span><%= h(Maintenance.building? ? Maintenance.progress : 'Checking updates…') %>
   </div>
 <% elsif Maintenance.progress && !restarting %>
   <p role="status"><%= h Maintenance.progress %></p>
@@ -54,7 +54,7 @@
         <span class="ms-auto badge bg-<%= tone %>-lt"><%= status %></span>
       </div>
       <div class="card-body">
-        <p>Checks GitHub at startup and every 24 hours. Every source requires a successful rubytest run on main for the exact commit. An administrator confirms the download.</p>
+        <p>Checks GitHub, Ruby on Docker Hub and NGINX via APT at startup and every 24 hours. Ruby and NGINX installation is always manual. Every source requires a successful rubytest run on main for the exact commit. An administrator confirms the download.</p>
         <dl class="row mb-2">
           <dt class="col-4">Installed</dt><dd class="col-8 text-break"><code><%= h Updates.running %></code></dd>
           <dt class="col-4">Last check</dt><dd class="col-8"><% if state['checked'] %><time data-time="<%= state['checked'] %>"><%= Time.at(state['checked']).utc %></time><% else %>—<% end %></dd>

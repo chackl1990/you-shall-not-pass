@@ -232,6 +232,40 @@ class Monitoring
     data
   end
 
+  # Cache only the exported fields. Never retain credentials or read PEMs on a scrape.
+  def certificate_metrics(output, now)
+    revision = Store.certificate_revision
+    cache = @certificate_cache
+    unless cache && cache.first.equal?(revision)
+      rows = Store.all('certificates').map do |row|
+        id = Integer(row.fetch('id'))
+        label = "certificate_id=\"#{id}\",certificate_name=\"#{Logbook.metric_label(row['name'])}\""
+        [label, row.slice('id', 'status', 'deferred', 'valid_from', 'expires_at')]
+      end
+      cache = @certificate_cache = [revision, rows]
+    end
+    rows = cache.last
+    return if rows.empty?
+    prefix = 'youshallnotpass_certificate'
+    output << "# HELP #{prefix}_validity_days Original certificate lifetime in days.\n# TYPE #{prefix}_validity_days gauge\n"
+    rows.each do |label, row|
+      next unless row['valid_from'] && row['expires_at']
+      output << "#{prefix}_validity_days{#{label}} #{((row['expires_at'] - row['valid_from']) / 86400.0).round(6)}\n"
+    end
+    output << "# HELP #{prefix}_remaining_days Days until expiry, negative after expiry.\n# TYPE #{prefix}_remaining_days gauge\n"
+    rows.each do |label, row|
+      next unless row['expires_at']
+      output << "#{prefix}_remaining_days{#{label}} #{((row['expires_at'] - now) / 86400.0).round(6)}\n"
+    end
+    output << "# HELP #{prefix}_status Current certificate state, one for the active status.\n# TYPE #{prefix}_status gauge\n"
+    rows.each do |label, row|
+      state = Certificates.display_status(row).to_s.downcase.gsub(/[^a-z0-9_]+/, '_')
+      state = 'expired' if state == 'ready' && row['expires_at'] && row['expires_at'] <= now
+      output << "#{prefix}_status{#{label},status=\"#{state}\"} 1\n"
+    end
+  end
+  private :certificate_metrics
+
   def prometheus(now: Time.now.to_i)
     at, status = latest(now)
     output = +''
@@ -240,6 +274,7 @@ class Monitoring
     end
     write.call('youshallnotpass_update_available', :gauge,
                'Whether the stored update check reports an available application update.', Updates.state['available'] == true ? 1 : 0)
+    certificate_metrics(output, now)
     write.call('nginx_up', :gauge, 'Whether the latest private Nginx status probe succeeded.', status ? 1 : 0)
     if status
       NGINX.each { |field, metadata| write.call(*metadata, status.fetch(field)) }

@@ -10,11 +10,12 @@ require 'sqlite3'
 
 module Store
   class << self
-    attr_reader :db, :data, :stream_revision
+    attr_reader :db, :data, :stream_revision, :certificate_revision
 
     def setup(dir = ENV.fetch('DATA', '/data'))
       @db&.disconnect
       @stream_revision = Object.new
+      @certificate_revision = Object.new
       @stream_wake = Queue.new
       @data = File.expand_path(dir)
       @monitoring_enabled = true
@@ -108,6 +109,7 @@ module Store
           enabled = record.fetch('monitoring_enabled', true)
           db.after_commit { @monitoring_enabled = enabled }
         end
+        db.after_commit { @certificate_revision = Object.new } if kind == 'certificates'
         streams_changed if kind == 'streams' || kind == 'settings'
         record
       end
@@ -115,6 +117,7 @@ module Store
 
     def delete(kind, id)
       count = db[:records].where(kind: kind, id: Integer(id)).delete
+      db.after_commit { @certificate_revision = Object.new } if kind == 'certificates' && count.positive?
       streams_changed if kind == 'streams' && count.positive?
       count
     end

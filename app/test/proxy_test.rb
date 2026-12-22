@@ -51,6 +51,21 @@ class ProxyTest < GateTest
       'enabled' => true, 'login' => 'basic', 'http2' => true, 'websockets' => true, 'block_exploits' => true }
   end
 
+  def test_generated_proxy_settings
+    item = Proxy.new_host
+    config = Proxy.proxy_settings(item, {})
+    Proxy::TUNING.each { |key,value| assert_includes config, "#{key} #{value};" }
+    assert_includes config, 'proxy_redirect off;'
+    assert_includes config, 'proxy_buffering off;'
+    item['tuning']['send_timeout']['enabled'] = false
+    item['advanced'] = "proxy_buffering on;"
+    config = Proxy.proxy_settings(item, 'advanced'=>'proxy_read_timeout 30s;')
+    refute_match(/\b(?:send_timeout|proxy_read_timeout|proxy_buffering) /, config)
+    item['tuning']['send_timeout']['value'] = "1; return 200"
+    assert_raises(Proxy::ConfigError) { Proxy.proxy_settings(item, {}) }
+    assert_equal 'proxy_read_timeout 60s;', Proxy.proxy_settings({}, {})
+  end
+
   def test_structured_fields_cannot_introduce_directives
     %w[localhost; localhost$arg_test !server].each do |bad|
       assert_raises(ArgumentError) { Proxy.host(bad) }
@@ -222,6 +237,9 @@ class ProxyTest < GateTest
       Store.save('hosts', proxy_record.merge('domains'=>["#{login}.example.test"], 'login'=>login,
                                              'port'=>target.local_address.ip_port, 'user_list_ids'=>[list['id']]))
     end
+    Store.save('hosts', proxy_record.merge(Proxy.new_host).merge('domains'=>['device.example.test/sub'],
+      'target'=>'127.0.0.1/base', 'scheme'=>'https', 'port'=>5001, 'login'=>'gui',
+      'acme_passthrough'=>true, 'acme_port'=>target.local_address.ip_port, 'user_list_ids'=>[list['id']]))
     Store.save('hosts', proxy_record.merge('domains'=>['force.example.test'], 'type'=>'dead', 'login'=>'none', 'force_ssl'=>true))
     Proxy.apply(bootstrap: true)
     pid = spawn('nginx', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf', '-g', 'daemon off;')
@@ -259,6 +277,28 @@ class ProxyTest < GateTest
       challenge = '/.well-known/acme-challenge/test-token'
       File.write("#{Store.data}/acme#{challenge}", 'test-response')
       assert_equal 'test-response', http.get(challenge).body
+      headers = {'Host'=>'device.example.test', 'Cookie'=>'secret=private', 'Authorization'=>'Bearer private'}
+      assert_equal 'test-response', http.get(challenge, headers).body
+      token = "#{challenge}_2"
+      assert_equal '404', http.get("#{token}?x", headers).code
+      assert_equal '404', http.get("#{token}/other", headers).code
+      assert_equal '404', http.post(token, 'x', headers).code
+      assert_equal '404', http.get(token, 'Host'=>'force.example.test').code
+      assert_equal '301', http.get('/sub', headers).code
+      device = Thread.new do
+        client = target.accept
+        request = +''
+        request << client.readpartial(4096) until request.include?("\r\n\r\n")
+        client.write("HTTP/1.1 200 OK\r\nContent-Length: 6\r\nSet-Cookie: test=1\r\nConnection: close\r\n\r\ndevice")
+        client.close
+        request
+      end
+      response = http.get(token, headers)
+      assert_equal 'device', response.body
+      assert_nil response['Set-Cookie']
+      assert_includes device.value, "GET #{token} "
+      assert_includes device.value, 'Host: device.example.test'
+      refute_match(/private|Cookie:|Authorization:/i, device.value)
       assert_equal '308', private_response(http.get('/', 'Host'=>'gui.example.test')).code
       upgrade = private_response(http.get('/a%20b?r=2', 'Host'=>'force.example.test'))
       assert_equal '301', upgrade.code
@@ -276,6 +316,7 @@ class ProxyTest < GateTest
       Store.save('settings', Store.settings.merge('global_ids'=>[blocked['id']]))
       assert_equal '403', private_response(http.get('/')).code
       assert_equal '403', http.get(challenge).code
+      assert_equal '403', http.get(token, headers).code
       assert_equal '403', http.get('/', 'Host'=>'gui.example.test').code
     end
   ensure

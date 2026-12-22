@@ -108,6 +108,48 @@ function askAction(message, action = 'Continue', danger = false) {
       if (item === 'domain') list.querySelector('input').id = 'f-domains';
     });
   }
+  const cert = document.querySelector('#f-certificate_id');
+  const automatic = cert?.querySelector('option[value="auto"]');
+  if (automatic) {
+    const domains = document.querySelector('[data-domains]');
+    let last, revision = 0;
+    const preview = async () => {
+      if (!cert.offsetWidth || cert.value !== 'auto') return;
+      const names = [...domains.querySelectorAll('input')].map(field => field.value.trim()).filter(Boolean);
+      const key = JSON.stringify(names);
+      if (key === last) return;
+      last = key;
+      const current = ++revision;
+      if (!names.length) {
+        automatic.textContent = 'Automatic · Enter a domain first';
+        return;
+      }
+      automatic.textContent = 'Automatic · Checking certificates…';
+      const body = new URLSearchParams({_csrf: cert.form.elements._csrf.value});
+      names.forEach(value => body.append('domains[]', value));
+      try {
+        const response = await fetch('/hosts/certificate', {method:'POST', body, redirect:'error', cache:'no-store'});
+        if (!response.ok) throw new Error();
+        const {id} = await response.json();
+        if (revision !== current) return;
+        const match = id && [...cert.options].find(option => option.value === String(id));
+        automatic.textContent = 'Automatic · ' + (match ? match.textContent : 'Default self-signed certificate');
+      } catch {
+        if (revision !== current) return;
+        last = null;
+        automatic.textContent = 'Automatic · Check on save';
+      }
+    };
+    document.addEventListener('shown.bs.tab', preview);
+    cert.addEventListener('change', preview);
+  }
+  for (const row of document.querySelectorAll('.proxy-tuning')) {
+    const toggle = row.querySelector('[type=checkbox]');
+    const value = row.querySelector('[type=text]');
+    const sync = () => { value.readOnly = !toggle.checked; };
+    toggle.addEventListener('change', sync);
+    sync();
+  }
   const logic = document.getElementById('f-logic');
   const rule = document.getElementById('f-default_rule');
   if (logic && rule) {
@@ -139,7 +181,7 @@ function askAction(message, action = 'Continue', danger = false) {
       const key = form.querySelector('#metrics-key-required');
       if (key.defaultChecked && !key.checked) {
         danger = true;
-        message = 'Allow access without an API key? When monitoring is on, anyone allowed by the network rules can read metrics and host names.';
+        message = 'Allow access without an API key? When monitoring is on, anyone allowed by the network rules can read metrics, host names and certificate names.';
       }
     }
     if (!message) return;
@@ -203,11 +245,23 @@ function askAction(message, action = 'Continue', danger = false) {
   });
   const hostType = document.querySelector('#f-type');
   if (hostType?.querySelector('option[value="proxy"]')) {
+    const passthrough = document.querySelector('[name=acme_passthrough]');
     const filter = () => {
-      for (const [type, keys] of Object.entries({proxy:['target','port','scheme','websockets','cache'],redirect:['redirect_url','redirect_code','preserve_path']})) {
+      const proxy = hostType.value === 'proxy';
+      document.querySelectorAll('[data-proxy-only]').forEach(node => { node.hidden = !proxy; });
+      const port = document.getElementById('f-acme_port');
+      if (port) {
+        port.closest('.col-md-6').hidden = !proxy || !passthrough.checked;
+        port.required = proxy && passthrough.checked;
+        port.disabled = !port.required;
+        port.min = '1';
+        port.max = '65535';
+      }
+      for (const [type, keys] of Object.entries({proxy:['target','port','scheme','websockets','cache','proxy_redirect','proxy_buffering','acme_passthrough'],redirect:['redirect_url','redirect_code','preserve_path']})) {
         keys.forEach(key => { document.querySelector('[name="'+key+'"]')?.closest('.col-md-6')?.toggleAttribute('hidden',hostType.value !== type); });
       }
     };
+    passthrough?.addEventListener('change', filter);
     hostType.addEventListener('change',filter);
     filter();
   }

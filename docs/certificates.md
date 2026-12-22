@@ -93,7 +93,11 @@ The certificate worker checks at startup and every hour. Under **Certificates**,
 
 New orders, resumed requests and retries wake the worker independently of the hourly check. Failed attempts use increasing delays up to twelve hours. Check the certificate status and retry after correcting configuration. A request failure does not replace the live certificate. A forced shutdown during validation can leave challenge data behind. Verify the exact TXT record before removing it to avoid affecting another pending order.
 
-Nginx reads versioned files under `/data/certificates`. Keep the data volume private. Private keys for live and archived versions are readable by the service account. DNS credentials, ACME account keys and the internal CA key are encrypted using the installation key. Protect backups of both the installation key and the volume. Deleting a certificate removes its stored versions without revoking it at the issuer.
+NGINX reads `/data/certificates/<name>--<id>/fullchain.pem` and `privkey.pem`. Names come from the certificate display name, which defaults to the first domain. A wildcard becomes `wildcard`, unsafe characters are replaced and the ID keeps duplicate names separate. For example, `*.example.org` with ID 12 uses `wildcard.example.org--12`. Built-in certificates use `management` and `fallback`.
+
+Back up the volume before upgrading. At startup the application converts legacy links to regular directories, keeps previous archives under `.versions` and retires the old links after NGINX accepts the new paths. Update any external consumers of the old numeric paths. Renewals use a Linux atomic directory exchange (`renameat2` with `RENAME_EXCHANGE`) on the data filesystem. The old pair remains available for rollback until the transaction commits. Use a volume that supports this operation.
+
+Keep the data volume private. Private keys for live and archived versions are readable by the service account. DNS credentials, ACME account keys and the internal CA key are encrypted using the installation key. Protect backups of both the installation key and the volume. Deleting a certificate removes its stored versions without revoking it at the issuer.
 
 ## Adding a DNS adapter
 

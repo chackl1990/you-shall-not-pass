@@ -52,7 +52,7 @@
           <% elsif @protected_scrape %>
             <p class="text-danger mt-2 mb-0">The stored key could not be read. Scraping is blocked.</p>
           <% else %>
-            <p class="text-warning-emphasis mt-2 mb-0">When monitoring is on, anyone who can reach this address and passes the network rules can read metrics and host names without a key.</p>
+            <p class="text-warning-emphasis mt-2 mb-0">When monitoring is on, anyone who can reach this address and passes the network rules can read metrics, host names and certificate names without a key.</p>
           <% end %>
         <% end %>
       </div>
@@ -84,6 +84,7 @@
         <p><code>nginx_*</code> measures the entire server, including management requests and status probes.</p>
         <p><code>youshallnotpass_http_*</code> measures host requests and stream authorization pages. It excludes the console, unmatched requests and TCP/UDP payloads. TCP and UDP relay counters use separate series.</p>
         <p>Monitoring processes access events in RAM and saves hourly totals. <strong>Persist access logs</strong> saves individual lines in daily <code>.log</code> files for the hosts and streams where you enable it. This does not change the counters.</p>
+        <p>Certificate metrics use <code>certificate_id</code> and <code>certificate_name</code>. <code>youshallnotpass_certificate_validity_days</code> measures the original lifetime. <code>youshallnotpass_certificate_remaining_days</code> becomes negative after expiry. <code>youshallnotpass_certificate_status</code> reports 1 for the current <code>status</code>.</p>
         <p><code>youshallnotpass_host_http_responses_total</code> groups responses by <code>host_id</code>, <code>host_name</code> and <code>status_class</code> (<%= h Monitoring::STATUS_CLASSES.join(", ") %>). Nginx records the final status of each logged request.</p>
         <p><code>youshallnotpass_update_available</code> is 1 when the stored check reports an available update and 0 otherwise. See <a href="/updates">Updates</a> for check errors.</p>
         <p class="mb-0">Anyone with access to this endpoint can see host display names. Avoid sensitive names or enable the scrape token.</p>

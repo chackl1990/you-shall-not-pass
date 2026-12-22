@@ -92,8 +92,9 @@ The CLI validates the copied SQLite database and key, discards browser
 sessions, API tokens, pending form challenges and stream grants, and writes a checksum
 manifest. It omits generated Nginx files, runtime sockets and transient
 ACME challenge files. Raw Nginx access logs are omitted, while database log
-records are preserved. Nginx is regenerated on startup. It preserves the
-application's versioned certificate links and rejects other links.
+records are preserved. Nginx is regenerated on startup. New certificates use regular directories. Older snapshots can contain the
+application's legacy certificate links. Startup converts those links after restore.
+Other symbolic links are rejected.
 
 ## Restore an offline snapshot into an empty directory
 

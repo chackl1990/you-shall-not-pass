@@ -7,6 +7,7 @@
    users_opt = opts.call(users)
    lists = opts.call(Store.all('lists'))
    certs = {''=>'Default self-signed certificate'}.merge(opts.call(Store.all('certificates').select { |c| c['status']=='ready' }))
+   certs = {'auto'=>'Automatic · Match domains'}.merge(certs) if web && !r['id']
    local_password = @kind=='users' || (@kind=='members' && @parent['type']=='local')
    hints = {'cloudflare_only'=>'cloudflare-rule-hint',
             'persist_access_log'=>'persist-hint persist-warning'}
@@ -17,9 +18,10 @@
        sections['General'] += [['type','Host type',Admin::HOST_TYPES],
          ['domains','Domains / Sources',:area],['scheme','Upstream protocol',%w[http https]],['target','Destination'],
          ['port','Forward port',:number,80],['websockets','WebSocket upgrade',:check],['cache','Cache assets',:check],
-         ['block_exploits','Block common exploits',:check],['redirect_url','Redirect destination'],['redirect_code','HTTP status',%w[301 302 303 307 308]],
+         ['block_exploits','Block common exploits',:check],
+         ['proxy_redirect','Proxy redirects',:check,true],['proxy_buffering','Proxy buffering',:check,true],['redirect_url','Redirect destination'],['redirect_code','HTTP status',%w[301 302 303 307 308]],
          ['preserve_path','Preserve path and query',:check]]
-       sections['TLS'] = [['certificate_id','Certificate',certs],['force_ssl','Force HTTPS',:check],['http2','HTTP/2',:check],['hsts','HSTS',:check],['hsts_subdomains','HSTS subdomains',:check]]
+       sections['TLS'] = [['certificate_id','Certificate',certs],['force_ssl','Force HTTPS',:check],['acme_passthrough',"Let's Encrypt port 80 passthrough",:check],['acme_port','HTTP challenge destination port',:number,80],['http2','HTTP/2',:check],['hsts','HSTS',:check],['hsts_subdomains','HSTS subdomains',:check]]
      else
        sections['General'] += [['incoming_port','Incoming port',:number],['target','Destination hostname or IP'],['port','Destination port',:number],
          ['tcp','TCP',:check,true],['udp','UDP',:check],['stream_tls','Terminate TLS on TCP port',:check],
@@ -34,7 +36,7 @@
        ['otp_bypass_ids','Skip OTP only · IP and network lists',opts.call(Store.all('lists').select { |l| %w[ip network].include?(l['type']) })],['new_key','Create a named TOTP-only key']]
      sections['Login'] << ['forward_auth','Pass Authorization to upstream',:check] if web
      sections['Managers'] = [['manager_ids','Assigned managers',users_opt]] if admin
-     sections['Advanced'] = [['locations','Custom locations · JSON array',:area,[]],['advanced','Server directives',:area]] if admin && web
+     sections['Advanced'] = [['tuning','Proxy settings',:area],['locations','Custom locations · JSON array',:area,[]],['advanced','Custom NGINX configuration · Server directives',:area]] if admin && web
    elsif %w[users members].include?(@kind)
      sections['Account'] = [['username','Username'],['name','Display name'],['email','Email'],['enabled','Active',:check]]
      sections['Account'] << ['admin','Administrator',:check] if @kind == 'users'
@@ -91,7 +93,7 @@
       <% when 'Authentication source' %><p><strong>Authentication source</strong> · <%= r['id'] ? (r['type']=='ldap' ? 'LDAP over TLS' : 'Local passwords') : 'Choose once when creating this list' %></p><p class="text-secondary">Local passwords are stored here. LDAP checks passwords against your directory over TLS. Only listed members can sign in to assigned services. Management accounts are separate.</p>
       <% when 'Login' %><p class="alert alert-warning">An OTP exception retains the password on GUI logins. In TOTP-only mode it skips the only sign-in check for matching addresses.</p><p class="text-secondary">Leave authentication off for public access. A TOTP-only key identifies the key, not the person. The setup code appears once after saving.</p>
         <% Array(r['totp_keys']).each_with_index do |key,n| %><label class="form-check"><input class="form-check-input" name="remove_keys[]" value="<%= n %>" type="checkbox">Remove <%= h key['name'] %></label><% end %>
-      <% when 'Advanced' %><p>Raw directives are trusted configuration and can override access controls.</p>
+      <% when 'Advanced' %><p class="form-hint mb-2" data-proxy-only>Turn off a row to inherit the NGINX setting. A matching custom directive takes precedence.</p>
       <% when 'Network' %><div class="alert alert-warning">A global block can lock you out of this console. Recovery requires local command-line access.</div>
       <% when 'Management' %><p>Leave the hostname blank to allow access by IP or hostname. To restrict access, first open this console at the exact hostname you want to keep. This will block localhost and IP access. Configure wildcard names under Certificates.</p>
       <% when 'General' %><% unless web %><p>The authorization page grants access to the entire client IP. Keep the tab open. Publish the stream ports in Docker before use.</p><% end %>
@@ -141,6 +143,22 @@
                 <span class="text-secondary small">Examples · 192.0.2.10 · 192.0.2.0/28 · edge.example.org</span>
               </div>
             </fieldset>
+          <% elsif key=='tuning' %>
+            <div data-proxy-only>
+              <% Proxy::TUNING.each do |name, default|
+                   previous_read = r['id'] && name == 'proxy_read_timeout'
+                   fallback = previous_read && !r['websockets'] ? '60s' : default
+                   option = r.dig('tuning', name) || {'enabled'=>!r['id'] || previous_read, 'value'=>fallback} %>
+                <div class="proxy-tuning">
+                  <label class="form-check form-switch mb-0">
+                    <input class="form-check-input" type="checkbox" name="tuning[<%= name %>][enabled]" value="1" <%= 'checked' if option['enabled'] %>>
+                    <span class="form-check-label font-monospace"><%= name %></span>
+                  </label>
+                  <input class="form-control form-control-sm font-monospace" id="f-<%= name %>" aria-label="<%= name %> value" name="tuning[<%= name %>][value]" type="text" maxlength="11" autocomplete="off" spellcheck="false" value="<%= h option['value'] %>">
+                </div>
+              <% end %>
+              <p class="form-hint">Use time units such as 30s or 5m. Buffer sizes accept bytes, k or m. Large buffers can increase memory use during concurrent uploads.</p>
+            </div>
           <% elsif key=='locations' %>
             <%= partial('locations') %>
           <% elsif mode == :rule %>
@@ -155,7 +173,11 @@
             </fieldset>
           <% elsif mode == :check %>
             <label class="form-check form-switch mb-0"><input class="form-check-input" type="checkbox" name="<%= key %>" value="1" <%= 'checked' if value %> <%= %(aria-describedby="#{hints[key]}") if hints.key?(key) %>><span class="form-check-label"><%= label %></span></label>
-            <% if key == 'persist_access_log' %>
+            <% if key == 'acme_passthrough' %>
+              <div class="form-hint">Forward HTTP-01 challenges received on port 80 to the destination over HTTP without its folder. Local challenges take priority. This public path bypasses host sign-in, host access rules and HTTPS redirects. Global blocks still apply.</div>
+            <% elsif %w[proxy_redirect proxy_buffering].include?(key) %>
+              <div class="form-hint"><code><%= key %></code> · <%= key == 'proxy_redirect' ? 'Rewrite upstream Location and Refresh headers.' : 'Buffer upstream responses before sending them to clients.' %></div>
+            <% elsif key == 'persist_access_log' %>
               <div id="persist-hint" class="form-hint">
                 Save this service's access events to daily <code>.log</code> files. View them under <strong>Logs → Access</strong>.
                 When off, monitoring still counts traffic. Existing lines remain until they expire.
@@ -176,7 +198,9 @@
               <select id="f-<%= key %>" class="form-select" <%= %(aria-label="#{label}") if effect %> name="<%= key %><%= '[]' if multiple %>" <%= 'multiple size="5"' if multiple %>>
                 <% mode.each do |v,text| %><option value="<%= h v %>" <%= 'selected' if Array(value).map(&:to_s).include?(v.to_s) %>><%= h(text || v) %></option><% end %>
               </select>
-              <% if key == 'logic' %>
+              <% if key == 'certificate_id' && web && !r['id'] %>
+                <div class="form-hint" id="certificate-hint">Automatic selects a valid certificate for all domains, preferring a matching wildcard. Choose another option to override it.</div>
+              <% elsif key == 'logic' %>
                 <div class="form-hint">
                   <div><strong>AND</strong> requires a permitted IP and a successful login unless a login exception applies.</div>
                   <div><strong>OR</strong> lets permitted IPs in without a login. Other clients can sign in, even on this service’s <%= rule_caption('deny') %> list.</div>
@@ -184,6 +208,9 @@
                 <div class="alert alert-warning mt-2 mb-0" id="or-warning" hidden><div>Default <%= rule_caption('allow') %> with OR lets unmatched IPs in without signing in.</div></div>
               <% end %>
             <% elsif mode==:area %>
+              <% if key == 'advanced' %>
+                <p class="form-hint mb-1">Inserted inside this host's <code>server { … }</code> block. For one path, use Custom locations. Raw directives can override access controls.</p>
+              <% end %>
               <textarea class="form-control font-monospace" id="f-<%= key %>" name="<%= key %>" spellcheck="false" rows="<%= %w[advanced advanced_http locations].include?(key) ? 8 : 3 %>"><%= h(key=='locations' ? JSON.pretty_generate(value || []) : Array(value).join("\n")) %></textarea>
             <% elsif mode==:decimal %>
               <input id="f-<%= key %>" type="text" inputmode="decimal" class="form-control" name="<%= key %>" value="<%= h value.to_s.delete_suffix('.0') %>" required aria-describedby="stream-check-hint">
@@ -192,7 +219,9 @@
               <input id="f-<%= key %>" type="password" class="form-control" autocomplete="new-password" minlength="10" name="<%= key %>" data-secret disabled <%= 'required' unless r['id'] %>>
             <% else %>
               <input id="f-<%= key %>" <%= 'min="1" max="60" required' if key=='log_interval' %> type="<%= mode==:number ? 'number' : 'text' %>" class="form-control" name="<%= key %>" value="<%= h value %>" <%= 'readonly' if key=='username' && r['id'] %>>
-              <% if key == 'target' && @kind == 'hosts' %>
+              <% if key == 'acme_port' %>
+                <div class="form-hint">Default 80. Independent of the application port and protocol.</div>
+              <% elsif key == 'target' && @kind == 'hosts' %>
                 <div class="form-hint">Hostname or IP with an optional folder, e.g. backend.local/app. With the source example.org/sub1/sub2, a request for /sub1/sub2/file goes to /app/file. Set protocol and port separately.</div>
               <% end %>
             <% end %>

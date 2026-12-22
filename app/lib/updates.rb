@@ -182,7 +182,7 @@ module Updates
       end
       Management.audit(user, action == 'stage' ? "Requested app update #{row['sha']}" : "Checked #{row['source']} updates", 'admin')
       task = Thread.new do
-        perform(row, stage: action == 'stage')
+        action == 'stage' ? perform(row, stage: true) : check_sources(row)
       ensure
         release
       end
@@ -194,11 +194,20 @@ module Updates
   def automatic
     return unless reserve
     begin
-      perform(state) unless UpdateFiles.new.pending
+      check_sources(UpdateFiles.new.pending ? nil : state)
     ensure
       release
     end
   end
+
+  # The caller already owns the update lock. No staging, restart or gem
+  # installation is part of the scheduled version checks.
+  def check_sources(row)
+    perform(row) if row
+  ensure
+    Maintenance.check_runtimes if defined?(Maintenance) && Maintenance.enabled?
+  end
+  private :check_sources
 
   def perform(row, stage: false, github: GithubUpdates.new, files: UpdateFiles.new)
     next_row = row.merge('checked'=>Time.now.to_i, 'error'=>nil, 'sha'=>nil, 'label'=>nil, 'available'=>false)

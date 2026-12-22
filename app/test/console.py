@@ -227,7 +227,29 @@ def smoke(token):
         page.get_by_role("button", name="Save changes").click()
         page.get_by_text("gate-user", exact=True).wait_for()
         check("/hosts/")
+        for domain in ("test.device.example.org", "*.device.example.org"):
+            check("/certificates/new")
+            page.select_option("#certificate-type", "self_signed")
+            page.fill("#certificate-domains", domain)
+            page.click("#new-cert button[type=submit]")
+            page.wait_for_url(BASE + "/certificates?saved=1")
         check("/hosts/new")
+        page.fill("#f-domains", "test.device.example.org/path")
+        for name in ("websockets", "block_exploits", "force_ssl"):
+            assert page.locator(f"[name={name}]").is_checked(), name
+        for name in ("proxy_redirect", "proxy_buffering", "acme_passthrough"):
+            assert not page.locator(f"[name={name}]").is_checked(), name
+        page.get_by_role("tab", name="TLS", exact=True).click()
+        page.wait_for_function("""() => document.querySelector('#f-certificate_id option:checked').textContent.includes('*.device.example.org')""", timeout=5000)
+        page.check("[name=acme_passthrough]")
+        assert page.locator("#f-acme_port").is_visible()
+        assert page.input_value("#f-acme_port") == "80"
+        page.uncheck("[name=acme_passthrough]")
+        page.get_by_role("tab", name="Advanced").click()
+        assert page.locator(".proxy-tuning input:checked").count() == 5
+        assert page.input_value("#f-client_body_buffer_size") == "10m"
+        assert page.input_value("#f-proxy_read_timeout") == "3600s"
+        page.get_by_role("tab", name="General").click()
         port = page.locator("#f-port").bounding_box()
         toggle = page.locator("[name=websockets]").bounding_box()
         assert toggle["y"] >= port["y"] + port["height"]

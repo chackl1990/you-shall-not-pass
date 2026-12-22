@@ -318,6 +318,25 @@ class MonitoringTest < GateTest
     assert_equal 403,request('/monitoring/live',user:@manager).status
   end
 
+  def test_certificate_metrics_are_cached_and_expiry_is_live
+    now = Time.now.to_i
+    row = Store.save('certificates', 'name'=>"A\"b\nc", 'status'=>'ready', 'valid_from'=>now-86400, 'expires_at'=>now+43200)
+    label = 'certificate_id="' + row['id'].to_s + '",certificate_name="A\"b\nc"'
+    body = @monitor.prometheus(now: now)
+    assert_includes body, "certificate_validity_days{#{label}} 1.5\n"
+    assert_includes body, "certificate_remaining_days{#{label}} 0.5\n"
+    assert_includes body, "certificate_status{#{label},status=\"ready\"} 1\n"
+    read = Store.method(:all)
+    body = Store.stub(:all, ->(kind) { refute_equal 'certificates', kind; read.call(kind) }) { @monitor.prometheus(now: now+86400) }
+    assert_includes body, "certificate_remaining_days{#{label}} -0.5\n"
+    assert_includes body, 'status="expired"'
+    Store.save('certificates', row.slice('id', 'name').merge('status'=>'pending', 'deferred'=>true))
+    assert_includes @monitor.prometheus, 'status="queued"'
+    refute_includes @monitor.prometheus, "certificate_remaining_days{#{label}}"
+    Store.delete('certificates', row['id'])
+    refute_includes @monitor.prometheus, label
+  end
+
   def test_update_gauge_uses_stored_result_without_exposing_metadata
     name = 'youshallnotpass_update_available'
     assert_includes @monitor.prometheus, "#{name} 0\n"

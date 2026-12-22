@@ -33,6 +33,7 @@ else
   service.launch
   abort 'NGINX did not start' unless service.ready?
 end
+Certificates.finish_migration
 puts "One-time setup token: #{Identity.setup_token}" if Store.all('users').empty?
 puts "Management certificate SHA256: #{OpenSSL::Digest::SHA256.hexdigest(OpenSSL::X509::Certificate.new(File.read(Certificates.paths(nil).first)).to_der)}"
 

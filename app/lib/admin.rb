@@ -11,7 +11,7 @@ module Admin
   COMMON = %w[name enabled persist_access_log target port certificate_id default_rule conflict allow_ids deny_ids bypass_ids
               logic login user_list_ids otp_bypass_ids manager_ids].freeze
   FIELDS = {
-    'hosts'=>COMMON + %w[type domains scheme websockets cache block_exploits forward_auth advanced locations
+    'hosts'=>COMMON + %w[type domains scheme websockets cache block_exploits proxy_redirect proxy_buffering acme_passthrough acme_port forward_auth advanced locations
                          redirect_url redirect_code preserve_path force_ssl http2 hsts hsts_subdomains cloudflare_only],
     'streams'=>COMMON + %w[incoming_port tcp udp stream_tls auth_domain timeout],
     'users'=>%w[username name enabled admin totp_required email force_change],
@@ -21,9 +21,9 @@ module Admin
     'settings'=>%w[timezone management_domain management_certificate_id global_ids trusted_proxies log_interval stream_check_interval dns_grace geoip_url retention advanced_http default_site default_redirect_url default_html],
     'locks'=>%w[rule type scope expires_at]
   }.freeze
-  BOOLEAN = %w[persist_access_log enabled websockets cache block_exploits forward_auth preserve_path force_ssl http2 hsts
+  BOOLEAN = %w[persist_access_log enabled websockets cache block_exploits proxy_redirect proxy_buffering acme_passthrough forward_auth preserve_path force_ssl http2 hsts
                hsts_subdomains cloudflare_only tcp udp stream_tls admin totp_required force_change].freeze
-  NUMBERS = %w[port ldap_port list_id incoming_port timeout redirect_code certificate_id management_certificate_id
+  NUMBERS = %w[port acme_port ldap_port list_id incoming_port timeout redirect_code certificate_id management_certificate_id
                dns_grace log_interval retention expires_at interval].freeze
 
   # Include aliases from the installed tzdata so saved and browser zones survive edits.
@@ -77,6 +77,10 @@ module Admin
     @path = @path.delete_suffix('/') if @req.get? && @path != '/'
     case @path
     when '/' then return render('dashboard','Overview')
+    when '/hosts/certificate'
+      raise Management::Forbidden unless @user['admin']
+      return json({error:'Method not allowed'},405) unless @req.post?
+      return json({id: Certificates.preferred(host_domains)})
     when '/certificates/status'
       raise Management::Forbidden unless @req.get? && @user['admin']
       return json(Store.all('certificates').to_h { |row| [row['id'], Certificates.display_status(row)] })
@@ -220,6 +224,9 @@ module Admin
     end
     raise Management::Forbidden unless @user['admin'] || @record
     @record ||= {'enabled'=>true}
+    if @kind == 'hosts' && !@record['id']
+      @record.merge!(Proxy.new_host).merge!('certificate_id'=>'auto')
+    end
     if @kind == 'certificates'
       if @record['id']
         return render('certificate_detail', @record['name'])
@@ -260,19 +267,27 @@ module Admin
     end
   end
 
+  def host_domains
+    Array(@params['domains']).flat_map { |entry| entry.to_s.split(/[\s,]+/) }.reject(&:empty?).uniq
+  end
+
   def form_data
     result = @record ? {'id'=>@record['id']} : {}
     FIELDS.fetch(@kind).each do |key|
       next if !@user['admin'] && %w[advanced locations manager_ids].include?(key)
       value = @params[key]
-      result[key] = if BOOLEAN.include?(key)
+      result[key] = if @kind == 'hosts' && key == 'certificate_id' && !@record && (value.nil? || value == 'auto')
+                      Certificates.preferred(host_domains)
+                    elsif key == 'domains'
+                      host_domains
+                    elsif BOOLEAN.include?(key)
                       value == '1'
                     elsif key.end_with?('_ids')
                       Array(value).reject(&:empty?).map { |v| Integer(v,10) }.uniq
                     elsif NUMBERS.include?(key)
                       next if value.to_s.empty? && !key.end_with?('certificate_id')
                       value.to_s.empty? ? nil : Integer(value,10)
-                    elsif %w[trusted_proxies domains].include?(key)
+                    elsif key == 'trusted_proxies'
                       Array(value).flat_map { |entry| entry.to_s.split(/[\s,]+/) }.reject(&:empty?).uniq
                     elsif key == 'entries'
                       value.to_s.split(/[\s,]+/).reject(&:empty?).uniq
@@ -282,6 +297,18 @@ module Admin
                       next if value.nil?
                       value.to_s.strip
                     end
+    end
+    if @kind == 'hosts' && @user['admin'] && @params.key?('tuning')
+      settings = @params.fetch('tuning')
+      raise ArgumentError unless settings.is_a?(Hash)
+      result['tuning'] = Proxy::TUNING.to_h do |name, default|
+        field = settings.fetch(name, {})
+        raise ArgumentError unless field.is_a?(Hash)
+        value = field['value'].to_s.strip
+        enabled = field['enabled'] == '1'
+        value = default if !enabled && value.empty?
+        [name, {'enabled'=>enabled, 'value'=>value}]
+      end
     end
     if @kind == 'lists' && result['type'] == 'addresses'
       entries = Array(result['entries'])

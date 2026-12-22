@@ -23,9 +23,19 @@ module Certificates
     File.join(Store.data, 'certificates')
   end
 
+  def pair_directory(id)
+    return File.join(directory, 'management') if id.nil?
+    id = Integer(id)
+    return File.join(directory, 'fallback') if id.zero?
+    row = Store.get('certificates', id)
+    name = row && (row['name'].to_s.empty? ? Array(row['domains']).first : row['name'])
+    slug = name.to_s.gsub('*', 'wildcard').gsub(/[^a-zA-Z0-9._-]+/, '-').sub(/\A[.-]+/, '')[0, 120]
+    File.join(directory, "#{slug.empty? ? 'certificate' : slug}--#{id}")
+  end
+
   def paths(id)
-    label = id.nil? ? 'management' : Integer(id).to_s
-    %w[fullchain.pem privkey.pem].map { |file| File.join(directory, label, file) }
+    dir = pair_directory(id)
+    %w[fullchain.pem privkey.pem].map { |file| File.join(dir, file) }
   end
 
   def fallback_paths = paths(0)
@@ -44,8 +54,9 @@ module Certificates
       end
       set_requests(active)
     end
+    migrated = migrate_pairs
     recalculate_renewals
-    ensure_management
+    ensure_management || migrated
   end
 
   def renewal_divisor
@@ -156,8 +167,12 @@ module Certificates
 
   def purge(id)
     label = Integer(id).to_s
-    FileUtils.rm_f(File.join(directory, label))
-    FileUtils.rm_rf(File.join(directory, '.versions', label))
+    target = pair_directory(id)
+    Store.db.after_commit do
+      FileUtils.rm_rf(target)
+      FileUtils.rm_f(File.join(directory, label))
+      FileUtils.rm_rf(File.join(directory, '.versions', label))
+    end
   end
 
   # Run from a worker. A crashed worker leaves a pending request for the next run.
@@ -325,7 +340,7 @@ module Certificates
     leaf = certs.first
     expires = leaf.not_after.to_i
     started = leaf.not_before.to_i
-    updated = row.merge('status' => 'ready', 'sha256' => fingerprint(leaf), 'expires_at' => expires, 'valid_from' => started,
+    updated = row.merge('status' => 'ready', 'leaf_names' => certificate_names(leaf), 'sha256' => fingerprint(leaf), 'expires_at' => expires, 'valid_from' => started,
                         'error' => nil, 'failures' => 0, 'next_attempt' => 0)
     Store.db.transaction(mode: :immediate) do
       next if row['id'] && !current?(row)
@@ -340,31 +355,74 @@ module Certificates
     end
   end
 
-  # Nginx always opens a matching pair after a version switch. Never modify a live key in place.
-  def publish(id, fullchain, key)
-    label = id ? Integer(id).to_s : 'management'
-    relative = File.join('.versions', label, SecureRandom.hex(16))
-    dir = File.join(directory, relative)
-    temp = File.join(directory, ".new-#{SecureRandom.hex(16)}")
-    FileUtils.mkdir_p(dir, mode: 0o700)
-    File.write(File.join(dir, 'fullchain.pem'), fullchain, perm: 0o644)
-    File.write(File.join(dir, 'privkey.pem'), key.private_to_pem, perm: 0o600)
-    target = File.join(directory, label)
-    previous = File.readlink(target) if File.symlink?(target)
-    File.symlink(relative, temp)
-    File.rename(temp, target)
-    Store.db.after_rollback(savepoint: true) do
-      next unless File.symlink?(target) && File.readlink(target) == relative
-      if previous
-        File.symlink(previous, temp)
-        File.rename(temp, target)
-      else
-        File.unlink(target)
+  # Keep old paths usable until NGINX accepts the regenerated configuration.
+  # Only links created by the previous publisher are eligible for migration.
+  def migrate_pairs
+    @legacy_pairs = {}
+    return false unless File.directory?(File.join(directory, '.versions'))
+    raise 'Unsafe certificate archive' if File.symlink?(File.join(directory, '.versions'))
+    [nil, 0, *Store.all('certificates').map { |row| row.fetch('id') }].each do |id|
+      label = id ? Integer(id).to_s : 'management'
+      old = File.join(directory, label)
+      next unless File.symlink?(old)
+      relative = File.readlink(old)
+      raise 'Unexpected certificate link' unless relative.match?(%r{\A\.versions/#{label}/[0-9a-f]{32}\z})
+      src = File.join(directory, relative)
+      raise 'Unsafe certificate directory' if File.symlink?(File.dirname(src)) || File.symlink?(src)
+      pem, key = %w[fullchain.pem privkey.pem].map do |name|
+        File.open(File.join(src, name), File::RDONLY | File::NOFOLLOW, &:read)
       end
-      FileUtils.rm_rf(dir)
+      target = pair_directory(id)
+      if target == old || !File.exist?(target)
+        publish(id, pem, OpenSSL::PKey.read(key), legacy: target == old)
+      else
+        raise 'Certificate migration conflict' if File.symlink?(target) ||
+          paths(id).any? { |file| File.symlink?(file) } ||
+          File.read(paths(id).first) != pem ||
+          OpenSSL::PKey.read(File.read(paths(id).last)).private_to_der != OpenSSL::PKey.read(key).private_to_der
+      end
+      @legacy_pairs[old] = relative
     end
-  ensure
-    FileUtils.rm_f(temp) if temp
+    !@legacy_pairs.empty?
+  end
+
+  def finish_migration
+    @legacy_pairs.each do |old, relative|
+      File.unlink(old) if File.symlink?(old) && File.readlink(old) == relative
+    end
+    @legacy_pairs.clear
+  end
+  public :finish_migration
+
+  # Linux renameat2(RENAME_EXCHANGE) swaps non-empty directories atomically.
+  # Never rewrite one half of a live TLS pair.
+  def exchange_pairs(left, right)
+    require 'fiddle'
+    int = Fiddle::TYPE_INT
+    ptr = Fiddle::TYPE_VOIDP
+    swap = Fiddle::Function.new(Fiddle::Handle::DEFAULT['renameat2'], [int, ptr, int, ptr, int], int)
+    raise SystemCallError.new('Certificate directory exchange', Fiddle.last_error) unless swap.call(-100, left, -100, right, 2).zero?
+  end
+
+  def publish(id, fullchain, key, legacy: false)
+    target = pair_directory(id)
+    raise 'Unexpected certificate link' if File.symlink?(target) && !legacy
+    staging = File.join(directory, ".new-#{SecureRandom.hex(16)}")
+    Dir.mkdir(staging, 0o700)
+    begin
+      File.write(File.join(staging, 'fullchain.pem'), fullchain, perm: 0o644)
+      File.write(File.join(staging, 'privkey.pem'), key.private_to_pem, perm: 0o600)
+      existing = File.exist?(target)
+      existing ? exchange_pairs(staging, target) : File.rename(staging, target)
+    rescue StandardError
+      FileUtils.remove_entry(staging)
+      raise
+    end
+    Store.db.after_rollback(savepoint: true) do
+      exchange_pairs(staging, target) if existing
+      FileUtils.remove_entry(existing ? staging : target)
+    end
+    Store.db.after_commit(savepoint: true) { FileUtils.remove_entry(staging) } if existing
   end
 
   def configure_acme(row, options)

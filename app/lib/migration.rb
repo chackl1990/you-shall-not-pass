@@ -44,7 +44,6 @@ class Migration
   def initialize(write)
     @write = write
     @root = File.realpath(ENV.fetch('NPM_DIR', '/migration'))
-    @created_certs = []
     @items, @warnings, @counts = [], [], Hash.new(0)
     @simulated_id = 0
   rescue SystemCallError
@@ -112,7 +111,6 @@ class Migration
       report
     end
   rescue StandardError => e
-    @created_certs.each { |id| Certificates.purge(id) }
     raise e.wrapped_exception if e.is_a?(Sequel::DatabaseError) && e.wrapped_exception.is_a?(ArgumentError)
     raise
   end
@@ -218,7 +216,6 @@ class Migration
             issued = Certificates.issue('name'=>name, 'domains'=>domains, 'type'=>'import',
                                         'fullchain'=>fullchain, 'private_key'=>private_key)
             @certificates[id] = issued.fetch('id')
-            @created_certs << issued.fetch('id')
           else
             @certificates[id] = -id
           end

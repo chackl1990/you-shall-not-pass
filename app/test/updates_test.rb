@@ -9,6 +9,30 @@ class UpdatesTest < GateTest
   TREE = 'c' * 40
   APP = 'd' * 40
 
+  def test_automatic_checks_both_runtimes_without_installation
+    calls = []
+    factory = lambda do |part|
+      Object.new.tap do |patch|
+        patch.define_singleton_method(:check) do
+          calls << part
+          raise 'offline' if part == 'ruby'
+          raise RuntimePatch::Current
+        end
+      end
+    end
+    Maintenance.stub(:enabled?, true) do
+      RuntimePatch.stub(:new, factory) do
+        Updates.stub(:perform, ->(*) { calls << 'app' }) { Updates.automatic }
+      end
+    end
+    assert_equal %w[app ruby nginx], calls
+    assert_equal :failed, Maintenance.patch_status('ruby')
+    assert_equal :current, Maintenance.patch_status('nginx')
+    refute Updates.busy?
+  ensure
+    Maintenance.instance_variable_get(:@patch_status).clear
+  end
+
   def setup
     super
     @root = File.join(@tmp, 'app')

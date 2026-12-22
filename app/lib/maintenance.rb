@@ -128,6 +128,20 @@ module Maintenance
   end
   def nginx_current? = patch_status('nginx') == :current
 
+  def check_runtimes
+    RuntimePatch::PARTS.each do |component|
+      next if RuntimePatch.prepared?(component)
+      @patch_status[component] = :checking
+      RuntimePatch.new(component).check
+      @patch_status[component] = :available
+    rescue RuntimePatch::Current
+      @patch_status[component] = :current
+    rescue StandardError => e
+      @patch_status[component] = :failed
+      Logbook.management "#{component} version check failed (#{e.class})."
+    end
+  end
+
   def prepare_patch(params, user)
     check = params['action'] == 'check_patch'
     raise ArgumentError, 'Confirm the emergency update warning.' unless check || params['ack'] == '1'

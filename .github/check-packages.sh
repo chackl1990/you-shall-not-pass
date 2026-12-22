@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# A manual initialization may reserve a missing base with an empty image.
-# Check the application first. Never change package visibility.
+# Read package metadata only. Never change package visibility.
 set -euo pipefail
 metadata=$(mktemp)
 trap 'rm -f "$metadata"' EXIT
@@ -15,22 +14,10 @@ for name in "${GITHUB_REPOSITORY#*/}" ysnp-base; do
       case "$visibility" in
         private) echo "$name is private." ;;
         public|internal)
-          echo "::error::$name is $visibility. This workflow publishes only to private packages. Release stopped."
+          echo "::error::$name is $visibility. This workflow publishes only to private packages. No images were uploaded."
           failed=1 ;;
         *) echo "::error::Unsupported or missing visibility for $name."; failed=1 ;;
       esac ;;
-    404)
-      if [[ "$name" == ysnp-base && "${INITIALIZE_BASE:-false}" == true && "$failed" == 0 ]]; then
-        echo "Initializing ysnp-base without application or dependency files."
-        echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-        marker="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/ysnp-base:bootstrap"
-        printf 'FROM scratch\nLABEL org.opencontainers.image.title="Empty package initializer"\n' |
-          docker build --provenance=false -t "$marker" -
-        docker push "$marker"
-      else
-        echo "::error::Cannot verify $name (HTTP $status)."
-        failed=1
-      fi ;;
     *) echo "::error::Cannot verify $name (HTTP $status)."; failed=1 ;;
   esac
 done

@@ -16,16 +16,7 @@ curl() {
     *) printf '{"visibility":"%s"}' "$result" > "$2"; echo 200 ;;
   esac
 }
-docker() {
-  case "$1" in
-    login) cat >/dev/null ;;
-    build) grep -q '^FROM scratch$' ;;
-    push) echo "Mock push $2" ;;
-    *) return 1 ;;
-  esac
-}
-export GITHUB_ACTOR=example INITIALIZE_BASE=false
-export -f curl docker
+export -f curl
 check() {
   local output status=0
   output=$(APP=$1 BASE=$2 bash .github/check-packages.sh) || status=$?
@@ -40,9 +31,4 @@ check unknown private 1 'missing visibility for you-shall-not-pass'
 for status in 403 404 500; do
   check private "$status" 1 "ysnp-base (HTTP $status)"
 done
-export INITIALIZE_BASE=true
-check private 404 0 'Mock push ghcr.io/example/ysnp-base:bootstrap'
-check private public 1 'ysnp-base is public'
-check 404 private 1 'you-shall-not-pass (HTTP 404)'
-check public 404 1 'ysnp-base (HTTP 404)'
 echo 'PASS private package checks'

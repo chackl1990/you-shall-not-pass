@@ -58,6 +58,12 @@ Store uses integer keys and JSON documents in the records table. Identity ticket
 
 Use [DNS adapters](certificates.md) for new providers and the [management API](api.md) for automation. Nginx changes belong in the settings or host editor. Configuration generation, validation, activation and failed reload recovery are described in [routing](proxy.md).
 
+## Private release packages
+
+Both `you-shall-not-pass` and `ysnp-base` must exist as private GHCR packages before publication. Grant the release repository write access under **Package settings → Manage Actions access** for each package. The release guard stops before the build if either visibility cannot be confirmed.
+
+Do not initialize these packages using the public repository's Actions token. During initial creation GitHub can inherit the repository's public visibility. Initialize with a personal GHCR login or a dedicated private workflow and verify the resulting package visibility before uploading any project content.
+
 ## Container verification
 
 Use local tests during development. Pushes, pull requests and tags do not

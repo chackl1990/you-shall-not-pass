@@ -3,10 +3,6 @@ run-name: ${{ inputs.publish && 'Test and publish private images' || 'Test only'
 on:
   workflow_dispatch:
     inputs:
-      initialize_base:
-        description: 'Initialize a missing ysnp-base package on main and verify private visibility before building'
-        type: boolean
-        default: false
       force_rebuild_base:
         description: 'Force rebuild base image during private publication'
         type: boolean
@@ -82,12 +78,7 @@ jobs:
       - name: Check both GHCR packages for private visibility
         env:
           GH_TOKEN: ${{ github.token }}
-          INITIALIZE_BASE: ${{ inputs.initialize_base && github.ref == 'refs/heads/main' }}
-        run: |
-          bash .github/check-packages.sh
-          if [[ "$INITIALIZE_BASE" == true ]]; then
-            INITIALIZE_BASE=false bash .github/check-packages.sh
-          fi
+        run: bash .github/check-packages.sh
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
           platforms: arm64

@@ -2,7 +2,6 @@
 
 require 'fileutils'
 require 'io/nonblock'
-require 'io/wait'
 require 'rbconfig'
 require_relative 'runtime_directory'
 
@@ -113,8 +112,9 @@ class NginxService
 
   def capture_errors
     return if @errors&.alive? || !@reader || @reader.closed?
-    # Drop only the backlog present at resume, even under sustained load.
-    @reader.read_nonblock(@reader.nread, exception: false) if @paused
+    # One bounded read drains the Linux pipe on resume. Never loop while
+    # a writer is active, and do not depend on IO#nread (removed in Ruby 4).
+    @reader.read_nonblock(1024 * 1024, exception: false) if @paused
     @paused = false
     @capture = @reader.dup
     @errors = Thread.new(@capture) do |reader|

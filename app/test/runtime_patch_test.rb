@@ -7,7 +7,8 @@ require_relative '../lib/ruby_layer'
 
 class RuntimePatchTest < Minitest::Test
   def setup
-    @root = Dir.mktmpdir
+    # The container mounts /tmp with noexec. The real patch runs under /opt.
+    @root = Dir.mktmpdir('patch-test-', File.realpath(__dir__))
     @patch = Class.new(RuntimePatch).tap { |k| k.const_set(:ROOT, @root) }.new('ruby')
     series, _, patch = RUBY_VERSION.rpartition('.')
     @newer = "#{series}.#{patch.to_i + 1}"

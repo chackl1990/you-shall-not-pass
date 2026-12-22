@@ -81,14 +81,21 @@ def smoke(token):
         assert "/metrics" in guidance.text() and "prometheus" in guidance.text().lower()
         assert initial not in guidance.text()
         assert "metrics-key-form" not in guidance.text() and "Token configured" in guidance.text()
-        assert context.request.get(BASE + "/metrics", max_redirects=0).status == 403
+        assert context.request.get("http://127.0.0.1:18092/metrics", max_redirects=0).status == 403
+
+        auth = {"Authorization": f"Bearer {initial}", "X-Gate-Scope": "metrics"}
+        assert context.request.get(BASE + "/metrics", headers=auth, max_redirects=0).status == 404
+        for path in ("/", "/login", "/monitoring/live", "/api/settings", "/metrics/"):
+            assert local_get(18092, path)[0] == 404
+        assert local_get(18092, "/metrics?token=no")[0] == 403
+        assert context.request.post("http://127.0.0.1:18092/metrics", headers=auth).status == 403
 
         # The exporter has no administrator session, even during rotation.
         anonymous = browser.new_context(ignore_https_errors=True).request
 
         def scrape(secret=None, denied=False):
             headers = {"Authorization": f"Bearer {secret}"} if secret else {}
-            response = anonymous.get(BASE + "/metrics", headers=headers, max_redirects=0, timeout=2500)
+            response = anonymous.get("http://127.0.0.1:18092/metrics", headers=headers, max_redirects=0, timeout=2500)
             if denied:
                 assert response.status in (401, 403, 404), response.status
                 assert SERVICE_COUNTER not in response.text()
@@ -133,6 +140,12 @@ def smoke(token):
         # Rejections before HTTP must not affect host or default HTTP totals.
         tls = ssl.create_default_context()
         tls.check_hostname = False
+        with socket.create_connection(("127.0.0.1", 18092), timeout=3) as sock:
+            try:
+                tls.wrap_socket(sock, server_hostname="metrics.example.test")
+                raise AssertionError("The metrics port negotiated TLS")
+            except ssl.SSLError as exc:
+                assert exc.reason in ("WRONG_VERSION_NUMBER", "HTTP_REQUEST"), exc.reason
         for name in ("unknown.example.test", None):
             with socket.create_connection(("127.0.0.1", 18091), timeout=3) as sock:
                 try:
@@ -159,7 +172,7 @@ def smoke(token):
         assert current["server_errors"] == 0
         assert current["average_ms"] is not None
         info = context.request.get(BASE+"/monitoring/live").json()
-        metrics_text = anonymous.get(BASE + "/metrics", headers={"Authorization": f"Bearer {rotated}"}).text()
+        metrics_text = anonymous.get("http://127.0.0.1:18092/metrics", headers={"Authorization": f"Bearer {rotated}"}).text()
         assert metric(metrics_text, "youshallnotpass_unassigned_http_requests_total") == 1
         assert 'youshallnotpass_unassigned_http_responses_total{status_class="Client-Error (4xx)"} 1' in metrics_text
         assert "unassigned.example.test" not in metrics_text
@@ -274,7 +287,7 @@ def smoke(token):
         assert "error_log stderr info;" not in config.read_text()
         headers = {"Authorization": f"Bearer {rotated}"}
         for auth in ({}, headers):
-            response = anonymous.get(BASE + "/metrics", headers=auth, max_redirects=0)
+            response = anonymous.get("http://127.0.0.1:18092/metrics", headers=auth, max_redirects=0)
             assert response.status == 404 and SERVICE_COUNTER not in response.text()
         assert context.request.get(BASE + "/monitoring/live", max_redirects=0).status == 404
         assert context.request.get(BASE + "/logs?log=access&format=lines", max_redirects=0).status == 204

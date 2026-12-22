@@ -7,7 +7,7 @@ require 'net/http'
 require 'timeout'
 
 class NginxStatusTest < GateTest
-  PORTS = %w[NRG_PUMA_PORT NRG_STATUS_PORT NRG_HTTP_PORT NRG_HTTPS_PORT NRG_ADMIN_PORT].freeze
+  PORTS = %w[NRG_PUMA_PORT NRG_STATUS_PORT NRG_HTTP_PORT NRG_HTTPS_PORT NRG_ADMIN_PORT NRG_METRICS_PORT].freeze
   STUB = "Active connections: 5 \nserver accepts handled requests\n 98 97 120 \nReading: 1 Writing: 1 Waiting: 3 \n"
 
   def setup

@@ -10,7 +10,7 @@ require 'net/http'
 require 'timeout'
 
 class ProxyTest < GateTest
-  PORTS = %w[NRG_PUMA_PORT NRG_STATUS_PORT NRG_HTTP_PORT NRG_HTTPS_PORT NRG_ADMIN_PORT].freeze
+  PORTS = %w[NRG_PUMA_PORT NRG_STATUS_PORT NRG_HTTP_PORT NRG_HTTPS_PORT NRG_ADMIN_PORT NRG_METRICS_PORT].freeze
 
   def setup
     @old_env = ENV.to_h.slice(*PORTS, 'NRG_IPV6')
@@ -92,12 +92,22 @@ class ProxyTest < GateTest
     assert_raises(ArgumentError) { Proxy.sources(proxy_record.merge('type'=>'redirect','domains'=>['a.test/a'])) }
   end
 
+  def test_metrics_has_an_independent_http_only_listener
+    ENV.delete('NRG_METRICS_PORT')
+    assert_equal 82, Proxy.metrics_port
+    assert_includes Proxy.metrics_server, 'listen 82 default_server;'
+    refute_includes Proxy.metrics_server, 'ssl'
+    ENV['NRG_METRICS_PORT'] = ENV.fetch('NRG_ADMIN_PORT')
+    assert_raises(ArgumentError) { Proxy.validate_streams([]) }
+  end
+
   def test_domains_and_ports_must_be_unambiguous
     Store.save('hosts', proxy_record)
     Store.save('hosts', proxy_record.merge('domains'=>['APP.example.test']))
     assert_raises(ArgumentError) { Proxy.preview }
     row = { 'tcp'=>true, 'port'=>1234, 'target'=>'localhost', 'incoming_port'=>Proxy.admin_port }
     assert_raises(ArgumentError) { Proxy.validate_streams([row]) }
+    assert_raises(ArgumentError) { Proxy.validate_streams([row.merge('incoming_port'=>Proxy.metrics_port)]) }
     row['incoming_port'] = 25000
     assert_raises(ArgumentError) { Proxy.validate_streams([row, row]) }
     Proxy.validate_streams([row, row.merge('tcp'=>false, 'udp'=>true)])

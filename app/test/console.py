@@ -146,7 +146,7 @@ def smoke(token):
         save("/settings")
         assert page.input_value("#f-log_interval") == "2"
         assert page.input_value("#f-stream_check_interval") == "0.75"
-        assert context.request.get(BASE + "/metrics").status == 403
+        assert context.request.get("http://127.0.0.1:18092/metrics").status == 403
         page.select_option("#f-timezone", "Europe/Berlin")
         save("/settings")
         assert page.input_value("#f-timezone") == "Europe/Berlin"
@@ -167,10 +167,10 @@ def smoke(token):
         assert proxies.first.input_value() == "edge.example.org"
         check("/")
         page.locator("#navigation a[href='/monitoring']").click()
-        assert page.locator("[data-metrics-url]").inner_text() == BASE + "/metrics"
+        assert page.locator("[data-metrics-url]").inner_text() == "http://127.0.0.1:18092/metrics"
         assert page.is_checked("#metrics-key-required")
         key = page.input_value("#metrics-key")
-        assert context.request.get(BASE + "/metrics", headers={"Authorization": "Bearer " + key}).status == 200
+        assert context.request.get("http://127.0.0.1:18092/metrics", headers={"Authorization": "Bearer " + key}).status == 200
         # Test both browser paths without putting the test secret on the host clipboard.
         page.evaluate("""Object.defineProperty(navigator, 'clipboard', {configurable:true, value:{
           writeText: async value => { window.copied = value === document.querySelector('#metrics-key').value }
@@ -187,12 +187,12 @@ def smoke(token):
         page.click("#metrics-key-form button")
         page.locator("#action-dialog [value=accept]").click()
         page.wait_for_url(BASE + "/monitoring?saved=1")
-        assert context.request.get(BASE + "/metrics").status == 200
+        assert context.request.get("http://127.0.0.1:18092/metrics").status == 200
         assert key not in page.content()
         page.check("#metrics-key-required")
         page.click("#metrics-key-form button")
         page.locator("#metrics-key").wait_for()
-        assert context.request.get(BASE + "/metrics").status == 403
+        assert context.request.get("http://127.0.0.1:18092/metrics").status == 403
         assert page.input_value("#metrics-key") == key
         check("/lists/new")
         assert page.locator("#list-editor [name=type] option").count() == 3

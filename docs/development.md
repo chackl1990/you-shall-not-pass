@@ -13,6 +13,8 @@ docker compose up -d --no-build --pull never
 docker compose logs gate
 ```
 
+The development metrics endpoint is `http://SERVER-IP:28082/metrics`. Restrict it to a trusted network.
+
 Open https://SERVER-IP:28081 and follow the first-run instructions in the README. Keep the setup token private. This instance starts with a separate ./data-dev directory. Never point two instances at the same data. The original /tmp RAM mount remains in effect.
 
 ## Edit and test

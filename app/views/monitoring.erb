@@ -1,4 +1,5 @@
-<% enabled = Store.monitoring? %>
+<% enabled = Store.monitoring?
+   scrape_port = Proxy.port(ENV.fetch('YSNP_METRICS_PUBLIC_PORT', Proxy.metrics_port)) %>
 <section class="card mb-3">
   <div class="card-body">
     <form method="post" action="/monitoring/collection" id="monitoring-collection" class="d-flex align-items-center gap-2 flex-wrap">
@@ -29,7 +30,8 @@
       </div>
       <div class="card-body">
         <% if enabled %>
-          <p class="mb-2"><strong>Metrics endpoint</strong> · <a class="text-break" href="/metrics" data-metrics-url>/metrics</a></p>
+          <p class="mb-2"><strong>Metrics endpoint</strong> · <a class="text-break" data-metrics-url="<%= scrape_port %>" rel="noreferrer">http://SERVER:<%= scrape_port %>/metrics</a></p>
+          <p class="text-warning-emphasis">HTTP sends metrics and the bearer key in clear text. Restrict this port to the monitoring system on a trusted network.</p>
         <% end %>
         <% if @external_token %>
           <p class="mb-0">A mounted secret controls access. Use its value as the bearer token in Prometheus. A missing or invalid file blocks scraping.</p>
@@ -61,17 +63,17 @@
     <section class="card mt-3">
       <div class="card-header"><h2 class="card-title">Prometheus configuration</h2></div>
       <div class="card-body">
-        <p>Replace the sample hostname with the management hostname reachable from Prometheus. Configure <code>tls_config.ca_file</code> for a private CA.</p>
+        <p>Use the server address and published HTTP port reachable from Prometheus.</p>
         <pre class="mb-0"><code>scrape_configs:
   - job_name: youshallnotpass
-    scheme: https
+    scheme: http
     metrics_path: /metrics
     scrape_interval: 15s
 <% if @protected_scrape %>    authorization:
       type: Bearer
       credentials_file: /run/secrets/metrics_token
 <% end %>    static_configs:
-      - targets: ["proxy.example.test:81"]</code></pre>
+      - targets: ["proxy.example.test:<%= scrape_port %>"]</code></pre>
       </div>
     </section>
     <% end %>

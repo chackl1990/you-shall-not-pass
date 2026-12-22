@@ -2,7 +2,6 @@
 
 # Inside the disposable smoke container only. Never print scrape credentials.
 require 'net/http'
-require 'openssl'
 require 'securerandom'
 
 puts RUBY_DESCRIPTION
@@ -26,10 +25,7 @@ abort 'Management did not use --disable=all' unless management
 
 path = ENV.fetch('YSNP_METRICS_TOKEN_FILE')
 token = SecureRandom.hex(32)
-http = Net::HTTP.new('127.0.0.1', Integer(ENV.fetch('NRG_ADMIN_PORT', 81)), nil)
-http.use_ssl = true
-# The isolated first boot uses a newly generated, self-signed certificate.
-http.verify_mode = OpenSSL::SSL::VERIFY_NONE
+http = Net::HTTP.new('127.0.0.1', Integer(ENV.fetch('NRG_METRICS_PORT', 82)), nil)
 http.open_timeout = http.read_timeout = 4
 abort 'Anonymous scrape available' unless http.get('/metrics').code == '403'
 File.open(path, 'wx', 0o600) { |io| io.puts token }

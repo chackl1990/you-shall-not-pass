@@ -140,13 +140,17 @@ module Proxy
     port(ENV.fetch('NRG_ADMIN_PORT', '81'))
   end
 
+  def metrics_port
+    port(ENV.fetch('NRG_METRICS_PORT', '82'))
+  end
+
   def validate_streams(streams)
-    ports = [http_port, https_port, admin_port]
-    raise ConfigError, 'HTTP, HTTPS and management ports must differ' unless ports.uniq.size == 3
+    ports = [http_port, https_port, admin_port, metrics_port]
+    raise ConfigError, 'HTTP, HTTPS, management and metrics ports must differ' unless ports.uniq.size == ports.size
     used = {}
     streams.each do |stream|
       listen = port(stream['incoming_port'])
-      raise ConfigError, 'Reserved HTTP or management port' if ports.include?(listen)
+      raise ConfigError, 'Reserved HTTP, management or metrics port' if ports.include?(listen)
       host(stream['target'])
       port(stream['port'])
       protocols = %w[tcp udp].select { |p| stream[p] }
@@ -290,6 +294,28 @@ module Proxy
     NGINX
   end
 
+  def metrics_server
+    <<~NGINX
+      server {
+        #{listen(metrics_port, 'default_server')}
+        #{privacy}
+        access_log off;
+        location = /metrics {
+          if ($request_uri != /metrics) { return 403; }
+          if ($request_method != GET) { return 403; }
+          proxy_pass_request_headers off;
+          proxy_pass_request_body off;
+          proxy_set_header Content-Length "";
+          proxy_set_header X-Gate-Scope metrics;
+          proxy_set_header X-Gate-IP $realip_remote_addr;
+          proxy_set_header Authorization $http_authorization;
+          proxy_pass http://gate/metrics;
+        }
+        location / { return 404; }
+      }
+    NGINX
+  end
+
   def management(settings)
     domain = settings['management_domain'].to_s
     <<~NGINX
@@ -300,6 +326,7 @@ module Proxy
         #{tls(settings['management_certificate_id'], admin: true)}
         #{domain.empty? ? '' : "if ($host != #{host(domain)}) { return 421; }"}
         client_max_body_size 100m;
+        location = /metrics { return 404; }
         location / {
           #{backend('admin')}
         }
@@ -751,6 +778,7 @@ module Proxy
         }
         #{advanced_http}
         #{management(settings)}
+        #{metrics_server}
         #{servers.join("\n")}
       }
     NGINX

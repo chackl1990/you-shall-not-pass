@@ -24,7 +24,7 @@ Open **Operations → Updates** as an administrator. GitHub checks run at startu
 
 ## Updating an existing installation
 
-The default Compose file now mounts `./data:/data` and publishes HTTPS port 81 on all host interfaces. Restrict it at the network firewall before starting. Confirm which storage the current container uses **before** replacing the Compose file.
+The default Compose file now mounts `./data:/data` and publishes the HTTPS console on port 81 and the HTTP metrics endpoint on port 82 on all host interfaces. Restrict both ports at the network firewall before starting. Confirm which storage the current container uses **before** replacing the Compose file.
 
 ```sh
 docker inspect "$(docker compose ps -q gate)" --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Type}} {{.Name}} {{.Source}}{{end}}{{end}}'
@@ -34,7 +34,7 @@ docker inspect "$(docker compose ps -q gate)" --format '{{range .Mounts}}{{if eq
 
 ## Start an isolated instance
 
-Use Docker Compose with ports 80, 443 and 81 available. On a machine already running NPM, test this project on a separate machine or change the published host ports first. Give YouShallNotPass a separate writable volume.
+Use Docker Compose with ports 80, 443, 81 and 82 available. On a machine already running NPM, test this project on a separate machine or change the published host ports first. Give YouShallNotPass a separate writable volume.
 
 ```sh
 docker compose up -d --build
@@ -89,7 +89,7 @@ Use the supplied Compose file on upgrade and recreate the container. A writable 
 
 ## Monitor NGINX
 
-Use **Operations → Monitoring → Enable monitoring** to start or stop collection, dashboard polling and `/metrics`. Monitoring is on by default. Open **Overview** for live HTTP rates, latency and errors. The panel updates every ten seconds. Administrators also see NGINX connection states and separate Ruby process statistics. Prometheus can read aggregate and per-host [metrics](docs/monitoring.md) at HTTPS `/metrics` on the management port. **A bearer API key is required by default, including after upgrading.** Administrators can copy the generated key or change this requirement under **Operations → Monitoring**. A mounted token takes precedence. Restrict network access because metrics include host display names.
+Use **Operations → Monitoring → Enable monitoring** to start or stop collection, dashboard polling and `/metrics`. Monitoring is on by default. Open **Overview** for live HTTP rates, latency and errors. The panel updates every ten seconds. Administrators also see NGINX connection states and separate Ruby process statistics. Prometheus can read aggregate and per-host [metrics](docs/monitoring.md) at `http://SERVER-IP:82/metrics`. HTTP exposes the token and data in transit. Only allow the monitoring system on a trusted network. **A bearer API key is required by default, including after upgrading.** Administrators can copy the generated key or change this requirement under **Operations → Monitoring**. A mounted token takes precedence. Restrict network access because metrics include host display names.
 
 ## Operator guides
 

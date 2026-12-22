@@ -97,7 +97,7 @@ def run():
     assert Path("public/tabler.min.css").exists(), "Install local Tabler assets first"
     with tempfile.TemporaryDirectory() as folder:
         env = dict(os.environ, DATA=folder, YSNP_DISABLE_UPDATE_CHECK="1", NRG_STATUS_PORT="18889", NRG_PUMA_PORT="18888",
-                   NRG_ADMIN_PORT="18444", NRG_HTTP_PORT="18090", NRG_HTTPS_PORT="18091", NRG_IPV6="0")
+                   NRG_ADMIN_PORT="18444", NRG_METRICS_PORT="18092", NRG_HTTP_PORT="18090", NRG_HTTPS_PORT="18091", NRG_IPV6="0")
         log = Path(folder) / "process.log"
         with log.open("wb") as out:
             server = subprocess.Popen(["bundle", "exec", "ruby", "bin/start"],

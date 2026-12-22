@@ -198,7 +198,10 @@ function askAction(message, action = 'Continue', danger = false) {
     event.target.form.requestSubmit();
   });
   const metrics = document.querySelector('[data-metrics-url]');
-  if (metrics) metrics.textContent = metrics.href;
+  if (metrics) {
+    metrics.href = 'http://' + location.hostname + ':' + metrics.dataset.metricsUrl + '/metrics';
+    metrics.textContent = metrics.href;
+  }
   document.getElementById('copy-metrics-key')?.addEventListener('click', async () => {
     const key = document.getElementById('metrics-key');
     const status = document.getElementById('metrics-copy-status');

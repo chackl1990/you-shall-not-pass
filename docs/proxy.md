@@ -24,6 +24,7 @@ An initial startup performs the first two checks and writes the configuration be
 ## HTTP
 
 - Port 81 serves the HTTPS management application. A configured management hostname restricts acceptable Host names. Use a distinct domain for administration. Install an appropriate certificate before exposing the service remotely.
+- Port 82 serves [Prometheus metrics](monitoring.md#scrape-the-dedicated-http-endpoint) over HTTP only. Keep the port on a trusted network. The console stays on HTTPS port 81.
 - The HTTP and HTTPS defaults are 80 and 443. Unknown HTTPS names fail during TLS negotiation. For unknown HTTP names choose 404, 444, a welcome page, a 302 redirect or sandboxed custom HTML. Custom pages have a 256 KiB limit. Static snapshots are stored by content digest.
 - Application requests use Nginx `auth_request` before the content phase, including custom locations, redirects and 404 hosts. Reserved paths begin with `/_gate/`, `/_nrg/` and `/.well-known/acme-challenge/`. Avoid overlapping custom locations. HTTP challenges and HTTP-to-HTTPS redirects use the global management IP checks, including hard locks. If certificate validation is blocked by these policies, use DNS validation.
 - Login-enabled hosts force HTTPS. Without an assigned certificate, Nginx uses a separate self-signed fallback that does not contain the management hostname. Replace it with a matching certificate before signing in. The application session cookies are stripped from requests to the backend. Set Forward Authorization only when required by the backend.

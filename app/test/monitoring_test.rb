@@ -43,7 +43,9 @@ class MonitoringTest < GateTest
     end
   end
 
-  def request(url, bearer:nil, user:nil, step:'active', protocol:'https', scope:'admin', method:'GET', form:nil, csrf:true)
+  def request(url, bearer:nil, user:nil, step:'active', protocol:nil, scope:nil, method:'GET', form:nil, csrf:true)
+    scope ||= url.split('?').first == '/metrics' ? 'metrics' : 'admin'
+    protocol ||= scope == 'metrics' ? 'http' : 'https'
     token = Identity.issue('admin',Store.settings,user,step:step) if user
     headers = {'HTTP_X_GATE_SCOPE'=>scope,'HTTP_X_GATE_IP'=>'192.0.2.1',
       'HTTP_COOKIE'=>"__Host-s_#{Identity.digest('admin')[0,12]}=#{token}"}
@@ -192,7 +194,7 @@ class MonitoringTest < GateTest
       refute Store.metrics_key_required?
       assert_equal 200, request('/metrics').status
       assert_equal 403, request('/metrics',method:'POST').status
-      assert_equal 403, request('/metrics',protocol:'http').status
+      assert_equal 403, request('/metrics',protocol:'https').status
       assert_equal 403, request('/metrics?token=no').status
       assert_equal 403, request('/monitoring/live').status
       page = request('/monitoring',user:@admin).body
@@ -248,9 +250,11 @@ class MonitoringTest < GateTest
     assert_equal 403,request('/metrics',user:@admin).status
     assert_equal 403,request('/metrics',bearer:'z'*64).status
     assert_equal 403,request('/metrics',bearer:@password,method:'POST').status
-    assert_equal 403,request('/metrics',bearer:@password,protocol:'http').status
+    assert_equal 403,request('/metrics',bearer:@password,protocol:'https').status
     assert_equal 403,request('/metrics?token=redacted',bearer:@password).status
     refute_equal 200,request('/metrics',bearer:@password,scope:"hosts:#{@owned['id']}").status
+    assert_equal 404, request('/metrics',bearer:@password,scope:'admin').status
+    assert_equal 404, request('/login',scope:'metrics').status
     result = request('/metrics',bearer:@password)
     assert_equal 200,result.status
     assert_equal Monitoring::TYPE,result['content-type']

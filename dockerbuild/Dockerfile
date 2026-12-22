@@ -40,7 +40,7 @@ RUN ruby --disable=all bin/compile_portal > lib/portal_templates.rb
 USER 0:0
 ENTRYPOINT ["/bin/sh", "/app/bin/init-data"]
 VOLUME ["/data"]
-EXPOSE 80 81 443
+EXPOSE 80 81 82 443
 STOPSIGNAL SIGTERM
 HEALTHCHECK NONE
 CMD ["bundle", "exec", "ruby", "bin/start"]

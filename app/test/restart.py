@@ -96,7 +96,7 @@ def exercise(folder):
     shim.write_text('module Maintenance; def self.enabled? = !!@supervised; end\n')
     env = dict(os.environ, DATA=str(data), YSNP_DISABLE_GEM_UPDATE='1',
                YSNP_DISABLE_UPDATE_CHECK='1', NRG_STATUS_PORT='18889', NRG_PUMA_PORT='18888',
-               NRG_ADMIN_PORT='18444', NRG_HTTP_PORT='18090', NRG_HTTPS_PORT='18091',
+               NRG_ADMIN_PORT='18444', NRG_METRICS_PORT='18092', NRG_HTTP_PORT='18090', NRG_HTTPS_PORT='18091',
                NRG_IPV6='0', RUBYOPT=f"-r{shim}")
     env['BUNDLE_GEMFILE'] = str(Path(env.get('BUNDLE_GEMFILE', app / 'Gemfile')).resolve())
     path = folder / 'service.log'

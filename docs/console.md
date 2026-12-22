@@ -56,7 +56,7 @@ Setup suggests the browser's time zone. Under **Settings → Management → Serv
 
 Administrators can open **Operations → Monitoring** to copy the generated key and see the scrape URL for the current address. **Require API key** is on by default. Turning it off lets anyone who can reach the endpoint read metrics and host names. An externally mounted token file takes precedence. See [monitoring setup](monitoring.md).
 
-**Operations → Monitoring → Enable monitoring** controls collection independently. Switching it off stops the collectors and live log refresh, hides dashboard measurements and disables `/metrics`. Login and authorization records remain available.
+**Operations → Monitoring → Enable monitoring** controls collection independently. Switching it off stops the collectors and live log refresh, hides dashboard measurements and disables `http://SERVER-IP:82/metrics`. Login and authorization records remain available.
 
 ## Text logs
 

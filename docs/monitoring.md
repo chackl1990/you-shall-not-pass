@@ -85,18 +85,24 @@ Turning storage off stops new events. The console hides expired lines after the 
 
 On the first start after upgrading, the gateway exports the previous SQLite access history to separate daily `-legacy-` files and drops the old table only after a successful export. If the export fails, check disk space and permissions before restarting to retry. Existing snapshots are unchanged.
 
-## Scrape the management endpoint
+## Scrape the dedicated HTTP endpoint
 
-**HTTPS GET `/metrics` requires a bearer API key by default**, including after upgrading an installation that previously allowed anonymous scrapes. Existing scrapers without a key will receive HTTP 403. When monitoring is off, the endpoint returns HTTP 404 regardless of the key setting.
+Use `http://SERVER-IP:82/metrics`. The HTTPS console on port 81 returns 404 for this path. Port 82 serves only the metrics endpoint. Requests use the direct peer address for global blocks and management hard locks. The management hostname restriction applies only on port 81.
+
+**Network protection.** The HTTP connection carries the bearer key and metric values in clear text. Restrict access to your scraper over a private network or VPN. Remove the port mapping if only containers on the same Compose network need to scrape `http://gate:82/metrics`.
+
+For an existing bridge deployment, add `- "82:82"` to the `gate` service ports and run `docker compose up -d --no-build gate` after updating the mounted application. Updating `/app` alone cannot publish a new port. If you publish another host port, set `YSNP_METRICS_PUBLIC_PORT` in the container environment to show that port in the console. The development override publishes port 28082. With host networking, reserve TCP port 82 on the host.
+
+**HTTP GET `/metrics` requires a bearer API key by default**, including after upgrading an installation that previously allowed anonymous scrapes. Existing scrapers without a key will receive HTTP 403. When monitoring is off, the endpoint returns HTTP 404 regardless of the key setting.
 
 1. Sign in as a management administrator and open **Operations → Monitoring**. The page shows the scrape URL and whether **Require API key** is on. A management session or management API token cannot authorize a scrape.
 2. Select **Copy key**. Store the key in a private file readable by the Prometheus service, for example `/run/secrets/metrics_token` inside the Prometheus container. If automatic copying fails, use your browser’s copy command on the selected key. Keep it out of URLs, shell history, access logs and source control.
-3. Add the following job to your [Prometheus configuration](https://prometheus.io/docs/prometheus/latest/configuration/configuration/). Replace the hostname and port with a management address reachable from Prometheus. For a private CA, configure `tls_config.ca_file` with its trusted certificate.
+3. Add the following job to your [Prometheus configuration](https://prometheus.io/docs/prometheus/latest/configuration/configuration/). Replace the hostname and port with the gateway address reachable from Prometheus. Remove any previous `tls_config` for this job.
 
 ```yaml
 scrape_configs:
   - job_name: youshallnotpass
-    scheme: https
+    scheme: http
     metrics_path: /metrics
     scrape_interval: 15s
     scrape_timeout: 5s
@@ -104,14 +110,14 @@ scrape_configs:
       type: Bearer
       credentials_file: /run/secrets/metrics_token
     static_configs:
-      - targets: ["proxy.example.test:81"]
+      - targets: ["proxy.example.test:82"]
 ```
 
 4. Validate with `promtool check config /etc/prometheus/prometheus.yml` and reload Prometheus. Check `up == 1` for scrape success and `nginx_up == 1` for a healthy NGINX probe.
 
 The gateway generates the key once and encrypts it in `gate.sqlite` with the installation key. Protect backups because they include both the database and `master.key`. Restarting the gateway preserves the key and your access choice. Turning **Require API key** off and on reuses the same key. The key grants access only to metrics.
 
-To allow keyless scraping, turn off **Require API key**, select **Save changes** and confirm. Omit the `authorization` block in Prometheus. Anyone who can reach the management listener and passes its network rules can then read metrics, including host IDs and display names. Restrict access to trusted networks.
+To allow keyless scraping, turn off **Require API key**, select **Save changes** and confirm. Omit the `authorization` block in Prometheus. Anyone who can reach the metrics listener and passes its network rules can then read metrics, including host IDs and display names. Restrict access to trusted networks.
 
 ## Use an external bearer token
 

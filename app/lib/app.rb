@@ -61,6 +61,16 @@ class App
     @path = @req.path_info
     @scope = env.fetch('HTTP_X_GATE_SCOPE','')
     @standalone = true
+    if @scope == 'metrics'
+      return [404, HEADERS.dup, []] unless @path == '/metrics' && Store.monitoring?
+      return denied unless @req.scheme == 'http' && @req.get? && @req.query_string.empty?
+      return denied if Access.check(nil, env.fetch('HTTP_X_GATE_IP'), scope: 'admin') == :deny
+      return denied unless Monitoring.authorized?(env['HTTP_AUTHORIZATION'])
+      monitor = Monitoring.current
+      return [503, HEADERS.dup, []] unless monitor
+      return [200, HEADERS.merge('content-type'=>Monitoring::TYPE), [monitor.prometheus]]
+    end
+    return [404, HEADERS.dup, []] if @scope == 'admin' && @path == '/metrics'
     if @scope == 'admin'
       @resource = Store.settings
     elsif /\A(hosts|streams):(\d+)\z/ =~ @scope
@@ -90,14 +100,10 @@ class App
     return [204,{},[]] if @scope == 'admin' && env['HTTP_X_GATE_CHECK'] == '1' && @path == '/_gate/check'
     return check if env['HTTP_X_GATE_CHECK'] == '1' && @path == '/_gate/check' && @scope.start_with?('hosts:')
     return denied unless @req.ssl?
-    if @scope == 'admin' && (@path == '/metrics' || @path == '/monitoring/live')
+    if @scope == 'admin' && @path == '/monitoring/live'
       return [404, HEADERS.dup, []] unless Store.monitoring?
       monitor = Monitoring.current
       return [503, HEADERS.dup, []] unless monitor
-      if @path == '/metrics'
-        return denied unless @req.get? && @req.query_string.empty? && Monitoring.authorized?(env['HTTP_AUTHORIZATION'])
-        return [200, HEADERS.merge('content-type'=>Monitoring::TYPE), [monitor.prometheus]]
-      end
       return denied unless @req.get? && manager?(current_user)
       return json(monitor.dashboard(current_user))
     end

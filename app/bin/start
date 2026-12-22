@@ -3,7 +3,7 @@
 require_relative '../lib/nginx_service'
 require_relative '../lib/app'
 require 'puma'
-require_relative '../nginx/relay'
+require_relative '../lib/relay_process'
 
 $stdout.sync = true
 File.umask(0o077)
@@ -47,7 +47,7 @@ else
 end
 # Readiness also verifies a trial runtime when monitoring is switched off.
 RuntimePatch.confirm
-relay_engine = Relay.new { |id, ip| Gate.stream_allowed?(id, ip) }
+relay_engine = RelayProcess.new { |id, ip| Gate.stream_allowed?(id, ip) }
 Monitoring.supervise(service, relay_engine.stats, portal.pid)
 Maintenance.supervise!
 http = server.run
@@ -68,7 +68,13 @@ def worker(name, wait: -> { sleep 60 }, &task)
       rescue StandardError => e
         Logbook.management "#{name} failed (#{e.class})"
       end
-      wait.call
+      begin
+        wait.call
+      rescue StandardError => e
+        Logbook.management "#{name} wait failed (#{e.class})"
+        sleep 5
+        retry
+      end
     end
   end
 end
@@ -99,13 +105,25 @@ end
 begin
   until stopping
     abort 'Nginx exited' unless service.alive?
-    abort 'Portal exited' unless portal.alive?
     abort 'Application or relay exited' unless http.alive? && relay.alive?
     if Maintenance.due?
       break unless Maintenance.restart_target == 'nginx'
-      Monitoring.restart_nginx
+      master = service.pid
+      begin
+        Monitoring.restart_nginx
+      rescue StandardError => e
+        # Only recover a failure before the working master has been replaced.
+        raise unless service.pid == master && service.alive? && Maintenance.restart_target == 'nginx'
+        Maintenance.finished("NGINX restart failed (#{e.class}). Master is still running.")
+      end
     end
-    Maintenance.wait
+    unless stopping || portal.alive?
+      if (pid = portal.recover)
+        Monitoring.portal_pid = pid
+        Logbook.management 'Ruby-Public restarted.'
+      end
+    end
+    Maintenance.wait unless stopping
   end
 ensure
   reexec = !stopping && !$! && Maintenance.restart_target == 'ruby'

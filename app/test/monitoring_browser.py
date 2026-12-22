@@ -30,6 +30,7 @@ def smoke(token):
 
         panel = page.locator("#monitoring")
         page.locator('#monitoring[data-state=live]').wait_for()
+        assert panel.locator("[data-relay]").is_hidden()
         assert panel.locator("a[href='/monitoring']").count() == 1
         assert panel.locator("#monitor-nginx").get_attribute("data-up") == "true"
         assert panel.locator('[data-metric="latency"]').text_content() == "—"
@@ -60,7 +61,10 @@ def smoke(token):
         other.fill("#password", PASSWORD)
         other.click("button[type=submit]")
         other.locator('#monitoring[data-state=live]').wait_for()
-        assert not other.locator("#monitor-nginx, .monitor-setup").count()
+        assert not other.locator("#monitor-nginx, .monitor-setup, [data-metric=tls-rejected]").count()
+        assert "tls_handshakes_rejected" not in limited.request.get(live).json()
+        assert "countries" not in limited.request.get(live).json()
+        assert not other.locator("#country-events, .resource-chart").count()
         assert "nginx" not in limited.request.get(live).json()
         assert not other.locator('[data-host-scope="default"]').count()
         assert "default" not in limited.request.get(live).json()["hosts"]
@@ -84,7 +88,11 @@ def smoke(token):
             event = {
                 "at": int(time.time()) - (120 if mode == "old" else 0),
                 "nginx": {"up": True, "active": 15, "reading": 2, "writing": 4, "waiting": 9},
-                "system": {"nginx_cpu_percent": 0.07, "ruby_management_cpu_percent": 1.2, "ruby_public_cpu_percent": 0},
+                "system": {"nginx_cpu_percent": 0.07, "ruby_management_cpu_percent": 1.2, "ruby_public_cpu_percent": 0,
+                           "ruby_relay_cpu_percent": 0.01, "ruby_relay_rss_bytes": 10 * 1024**2,
+                           "container_cpu_percent": 0.55, "container_memory_bytes": 200 * 1024**2,
+                           "nginx_rss_bytes": (20 + len(samples)) * 1024**2,
+                           "ruby_management_rss_bytes": 75 * 1024**2, "ruby_public_rss_bytes": 15 * 1024**2},
                 "traffic": {
                     "window_seconds": 10, "requests_per_second": 2.5 * len(samples),
                     "bytes_per_second": 4096, "client_errors": 1, "server_errors": 2, "average_ms": 24.5
@@ -99,6 +107,9 @@ def smoke(token):
         page.goto(BASE + "/")
         page.locator('#monitoring[data-state=live]').wait_for()
         page.locator('#monitor-trend[d*="L"]').wait_for(state="attached")
+        assert panel.locator('.resource-chart .trend[d*="L"]').count() == 10
+        assert panel.locator("[data-relay]").is_visible()
+        assert "22 MiB RSS" in panel.locator('[data-series="nginx_rss_bytes"]').inner_text()
         assert len(samples) >= 2 and samples[1] - samples[0] > 9.5
         expected = {"unit": "KiB/s", "latency": "24.5", "server": "2", "active": "15"}
         for field, text in expected.items():
@@ -119,6 +130,7 @@ def smoke(token):
         mode = "old"
         page.locator('#monitoring[data-state=stale]').wait_for()
         assert panel.locator('[data-metric=rate]').text_content() == "—"
+        assert not panel.locator('.resource-chart .trend[d]').count()
         mode = "live"
         page.locator('#monitoring[data-state=live]').wait_for()
 

@@ -7,6 +7,7 @@ require 'ipaddr'
 require 'time'
 require_relative 'store'
 require_relative 'ram_events'
+require_relative 'country_counters'
 
 # Capture only the minimum fields needed by the console. Nginx diagnostic
 # text can include request lines, auth information and local file names.
@@ -87,6 +88,8 @@ module Logbook
     @worker = Mutex.new
     @guard = Mutex.new
     @pending = Hash.new(0)
+    @countries&.close
+    @countries = CountryCounters.new
     @servers = {}
     Store.db.create_table?(:nginx_errors) do
       Integer :at, null: false
@@ -166,6 +169,11 @@ module Logbook
     [category, detail, phase]
   end
 
+  # Only NGINX's explicit ssl_reject_handshake event. Discard client details
+  # and unrelated info messages before the diagnostic cache or persistence.
+  TLS_REJECTED = /\A\d{4}\/\d\d\/\d\d \d\d:\d\d:\d\d \[info\] \d+#\d+: \*\d+ handshake rejected while SSL handshaking(?:,|$)/
+  attr_reader :countries
+
   def consume(io)
     # Cache only fingerprints and fixed labels, never raw messages, paths or
     # request fields. Resolve the service on each line across config reloads.
@@ -173,7 +181,13 @@ module Logbook
     io.binmode
     while (line = io.gets(8192))
       header = DIAGNOSTIC_HEADER.match(line)
-      next unless header
+      unless header
+        if TLS_REJECTED.match?(line)
+          peer = line[/, client: \[?([0-9a-fA-F:.]{2,45})\]?(?:,|$)/, 1]
+          @countries.record(:tls_rejected, peer)
+        end
+        next
+      end
       start = header.end(0)
       stop = line.index(DIAGNOSTIC_FIELDS, start) || line.bytesize
       message = line.byteslice(start, stop - start)
@@ -289,6 +303,7 @@ module Logbook
   end
 
   def maintain(now)
+    @countries.check_database
     cutoff = now - 86_400 * Integer(Store.settings.fetch('retention', 30)).clamp(1, 365)
     flush_errors
     prune(cutoff)

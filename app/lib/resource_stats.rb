@@ -26,9 +26,10 @@ class ResourceStats
     nil
   end
 
-  def sample(pid, public_pid: nil, now: Process.clock_gettime(Process::CLOCK_MONOTONIC))
+  def sample(pid, public_pid: nil, relay_pid: nil, now: Process.clock_gettime(Process::CLOCK_MONOTONIC))
     result = {}
     groups = {ruby_management: [Process.pid], ruby_public: [public_pid].compact}
+    groups[:ruby_relay] = [relay_pid] if relay_pid
     if pid
       children = read("#{@proc}/#{pid}/task/#{pid}/children").to_s.split.grep(/\A\d+\z/)
       groups[:nginx] = [pid, *children]

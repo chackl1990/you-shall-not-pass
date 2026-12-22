@@ -1,8 +1,6 @@
 # frozen_string_literal: true
 
 require 'socket'
-require_relative '../lib/proxy'
-require_relative '../lib/access'
 require_relative '../lib/stream_stats'
 
 # A dedicated event loop owns stream sockets so browser revocation can tear down
@@ -14,12 +12,6 @@ class Relay
   CAPACITY = 384
   CHUNK = 32_768
   HOUSEKEEPING_INTERVAL = 0.5
-
-  def self.run
-    relay = new { |id, ip| Gate.stream_allowed?(id, ip) }
-    %w[TERM INT].each { |signal| Signal.trap(signal) { relay.stop } }
-    relay.run
-  end
 
   attr_reader :stats
 
@@ -76,8 +68,11 @@ class Relay
         end
       end
     end
-    ready = IO.select(readable.keys, writable.keys, [], [@next_review - now, 0].max)
+    readable[@wake] = nil if @wake
+    timeout = [@next_review - now, 0].max unless @wake && @flows.empty? && @revision && !@stats.dirty
+    ready = IO.select(readable.keys, writable.keys, [], timeout)
     return unless ready
+    return reload_configuration if @wake && ready.first.include?(@wake)
     ready[0].each do |io|
       next if io.closed?
       item = readable.fetch(io)
@@ -121,12 +116,7 @@ class Relay
     @denied.clear
     stamp = now
     @next_review = stamp + HOUSEKEEPING_INTERVAL
-    revision = Store.stream_revision
-    unless revision.equal?(@revision)
-      @check_interval = Access.stream_check_interval(Store.settings)
-      refresh_listeners(revision)
-      @next_check = stamp
-    end
+    refresh_configuration(stamp)
 
     # Listener changes, denied peers and socket deadlines must stay responsive
     # even when the administrator chooses a long permission check interval.
@@ -153,15 +143,23 @@ class Relay
     warn "Stream refresh failed, closing listeners (#{e.class})"
   end
 
-  def refresh_listeners(revision)
-    desired = {}
+  def refresh_configuration(stamp)
+    revision = Store.stream_revision
+    return if revision.equal?(@revision)
+    @check_interval = Access.stream_check_interval(Store.settings)
     records = Store.all('streams').select { |s| s.fetch('enabled', true) }
     Proxy.validate_streams(records)
+    refresh_listeners(revision, records)
+    @next_check = stamp
+  end
+
+  def refresh_listeners(revision, records)
+    desired = {}
     records.each do |record|
       %w[tcp udp].each do |protocol|
         next unless record[protocol]
         addresses = ENV['NRG_IPV6'] == '0' ? ['0.0.0.0'] : ['0.0.0.0', '::']
-        addresses.each { |address| desired[[protocol, address, Proxy.port(record['incoming_port'])]] = record }
+        addresses.each { |address| desired[[protocol, address, Integer(record['incoming_port'].to_s, 10)]] = record }
       end
     end
     @listeners.delete_if do |key, listener|
@@ -184,9 +182,9 @@ class Relay
   def bind(protocol, address, number, record)
     type = protocol == 'tcp' ? Socket::SOCK_STREAM : Socket::SOCK_DGRAM
     target = if protocol == 'tcp' && record['stream_tls']
-               Addrinfo.unix(Proxy.stream_socket(record))
+               Addrinfo.unix(record.fetch('tls_socket') { Proxy.stream_socket(record) })
              else
-               Addrinfo.getaddrinfo(Proxy.host(record['target']), Proxy.port(record['port']), nil, type,
+               Addrinfo.getaddrinfo(record.fetch('target'), Integer(record['port'].to_s, 10), nil, type,
                                     0, 0, timeout: 1).first
              end
     local = Addrinfo.getaddrinfo(address, number, nil, type).first

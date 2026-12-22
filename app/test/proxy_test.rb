@@ -5,6 +5,7 @@ require_relative '../lib/app'
 require 'puma'
 require_relative '../lib/proxy'
 require_relative '../nginx/relay'
+require_relative '../lib/relay_process'
 require 'net/http'
 require 'timeout'
 
@@ -633,6 +634,34 @@ class ProxyTest < GateTest
     end
   end
 
+  def test_relay_child_follows_committed_listeners_and_recovers
+    port = TCPServer.open('127.0.0.1', 0) { |s| s.local_address.ip_port }
+    row = Store.save('streams', 'enabled'=>false, 'port'=>80, 'target'=>'127.0.0.1',
+                                'incoming_port'=>port, 'tcp'=>true, 'login'=>'none', 'secret'=>'not-for-relay')
+    supervisor = RelayProcess.new { false }
+    thread = Thread.new { supervisor.run }
+    Timeout.timeout(8) do
+      sleep 0.1
+      assert_nil supervisor.stats.pid
+      row = Store.save('streams', row.merge('enabled'=>true))
+      sleep 0.01 until (pid = supervisor.stats.pid)
+      refute_equal Process.pid, pid
+      refute_includes supervisor.send(:configuration).last.first.keys, 'secret'
+      Process.kill('KILL', pid)
+      sleep 0.01 until supervisor.stats.pid && supervisor.stats.pid != pid
+      Store.save('streams', row.merge('enabled'=>false))
+      sleep 0.01 while supervisor.stats.pid
+      Store.save('streams', row)
+      sleep 0.01 until supervisor.stats.pid
+      Store.delete('streams', row['id'])
+      sleep 0.01 while supervisor.stats.pid
+      assert thread.alive?
+    end
+  ensure
+    supervisor&.stop
+    assert thread&.join(3)
+  end
+
   def test_stream_revocation_disconnects_tcp_and_udp
     target = TCPServer.new('127.0.0.1', 0)
     port = target.local_address.ip_port
@@ -642,11 +671,15 @@ class ProxyTest < GateTest
     row = Store.save('streams', 'name'=>'Both', 'enabled'=>true, 'port'=>port, 'incoming_port'=>listen, 'tcp'=>true, 'udp'=>true,
                                 'target'=>'127.0.0.1', 'login'=>'gui', 'auth_domain'=>'stream.example.test')
     permitted = true
-    relay = Relay.new { |id, ip| id == row['id'] && ip == '127.0.0.1' && permitted }
-    relay.tick
+    relay = RelayProcess.new { |id, ip| id == row['id'] && ip == '127.0.0.1' && permitted }
     thread = Thread.new { relay.run }
-    Timeout.timeout(6) do
-      client = TCPSocket.new('127.0.0.1', listen)
+    Timeout.timeout(9) do
+      begin
+        client = TCPSocket.new('127.0.0.1', listen)
+      rescue Errno::ECONNREFUSED
+        sleep 0.02
+        retry
+      end
       client.write('tcp')
       app = target.accept
       assert_equal 'tcp', app.read(3)

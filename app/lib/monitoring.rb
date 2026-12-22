@@ -63,6 +63,13 @@ class Monitoring
       end
     end
 
+    def portal_pid=(pid)
+      LIFECYCLE.synchronize do
+        @portal_pid = pid
+        @current.portal_pid = pid if @current
+      end
+    end
+
     def restart_nginx
       LIFECYCLE.synchronize { @service.restart_nginx(@current) }
     end
@@ -129,7 +136,7 @@ class Monitoring
     @sampled_at = 0
   end
 
-  attr_writer :pid
+  attr_writer :pid, :portal_pid
 
   def start(nginx, streams, portal_pid)
     @portal_pid = portal_pid
@@ -173,6 +180,7 @@ class Monitoring
     # A switch-off flushes previously collected data without another read.
     finish_logs if final && Store.monitoring?
     @traffic.close
+    Logbook.countries.close
     AccessArchive.stop
     Logbook.tick
     RamEvents.clear_recent unless final
@@ -199,7 +207,7 @@ class Monitoring
     status = @status.read
     @guard.synchronize { @sampled_at, @sampled_pid, @nginx = now, pid, status }
     return unless pid
-    @system = @resources.sample(pid, public_pid: @portal_pid)
+    @system = @resources.sample(pid, public_pid: @portal_pid, relay_pid: @streams.pid)
     @system_at = now
     @protocols = @streams.sample
   end
@@ -225,6 +233,9 @@ class Monitoring
     traffic = @traffic.snapshot(scopes: scopes, now: now, hosts: hosts)
     data = {at: at, traffic: traffic, hosts: hosts}
     if user['admin'] == true
+      countries = Logbook.countries.snapshot
+      data[:countries] = countries
+      data[:tls_handshakes_rejected] = countries.sum { |_, counts| counts[:tls_rejected] }
       data[:restart_required] = !Maintenance.required.empty?
       data[:system] = @system if @system && status
       data[:protocols] = @protocols if @protocols && status
@@ -276,6 +287,10 @@ class Monitoring
     write.call('youshallnotpass_update_available', :gauge,
                'Whether the stored update check reports an available application update.', Updates.state['available'] == true ? 1 : 0)
     certificate_metrics(output, now)
+    countries = Logbook.countries.snapshot
+    output << Logbook.countries.metrics(countries) unless countries.empty?
+    write.call('youshallnotpass_tls_handshakes_rejected_total', :counter,
+               'TLS handshakes explicitly rejected by the NGINX default HTTPS server before HTTP.', countries.sum { |_, counts| counts[:tls_rejected] })
     write.call('nginx_up', :gauge, 'Whether the latest private Nginx status probe succeeded.', status ? 1 : 0)
     if status
       NGINX.each { |field, metadata| write.call(*metadata, status.fetch(field)) }

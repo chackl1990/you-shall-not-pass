@@ -30,6 +30,8 @@ With monitoring enabled, NGINX keeps producing events in RAM even when **Persist
 
 Only administrators see global resources. CPU is measured in units of one logical CPU (100% per core). NGINX RSS sums the master and worker resident sizes and can count shared pages more than once. Container figures use Linux cgroup v2 including page cache. Missing sources display a dash. The stream relay measures successful socket writes, not wire overhead. Upstream is toward the target and downstream is toward the client. A UDP association is active until closed or idle for 60 seconds.
 
+The admin dashboard plots CPU and memory separately for the container, NGINX, Ruby-Management, Ruby-Public and the optional Ruby-Relay. The relay panel appears when its process is sampled. Each graph scales to its own peak over the last 60 seconds. The browser reuses the ten-second dashboard samples and leaves gaps for missed intervals. Reloading the page clears this history. No extra sampling, requests or disk storage are required.
+
 Process CPU readings use Linux per-process CPU clocks across all threads, with `/proc` ticks as a fallback. The dashboard displays two decimal places. One fully used core equals 100%. NGINX runs one master and two workers (`worker_processes 2`). The master manages configuration and workers handle connections. During a reload, older workers can stay alive to finish active requests. The process counters include the master and workers. Summed resident memory (RSS) can count shared pages more than once. Process metrics are sampled independently of access logs and remain available during a failed NGINX status probe while kernel samples are fresh.
 
 Additional series use the `youshallnotpass_` prefix.
@@ -38,6 +40,7 @@ Additional series use the `youshallnotpass_` prefix.
 | --- | --- |
 | `ruby_management_cpu_percent`, `ruby_management_rss_bytes` | Puma and management workers |
 | `ruby_public_cpu_percent`, `ruby_public_rss_bytes` | Isolated public page renderer |
+| `ruby_relay_cpu_percent`, `ruby_relay_rss_bytes` | TCP/UDP forwarding process while running |
 | `nginx_cpu_percent`, `nginx_rss_bytes` | NGINX process group |
 | `container_cpu_percent`, `container_cpu_seconds_total` | CPU consumption and cumulative seconds |
 | `container_memory_bytes`, `container_memory_limit_bytes` | Memory usage and finite limit |
@@ -132,6 +135,8 @@ The endpoint returns [Prometheus text format 0.0.4](https://prometheus.io/docs/i
 | `youshallnotpass_update_available` | Gauge | 1 when the stored check reports an available app update, including one staged for restart. 0 when current, unchecked or the check failed. Scraping never contacts GitHub. |
 | `youshallnotpass_last_sample_timestamp_seconds` | Gauge | Unix time of the latest probe attempt |
 | `youshallnotpass_access_log_up` | Gauge | RAM log available and collector caught up, regardless of persistence |
+| `youshallnotpass_country_events_total` | Counter | Direct peer country and event type for TLS rejections, unassigned HTTP requests and host errors |
+| `youshallnotpass_tls_handshakes_rejected_total` | Counter | Explicit TLS handshake rejections at the default HTTPS listener, before HTTP |
 | `youshallnotpass_unassigned_http_requests_total` | Counter | Requests logged by the NGINX default site |
 | `youshallnotpass_unassigned_http_responses_total` | Counter | Default site responses split by `status_class` (1xx through 5xx) |
 | `youshallnotpass_unassigned_http_response_bytes_total` | Counter | Response body bytes logged by the default site |
@@ -141,6 +146,23 @@ The endpoint returns [Prometheus text format 0.0.4](https://prometheus.io/docs/i
 | `youshallnotpass_http_request_duration_seconds_total`, `youshallnotpass_http_timed_requests_total` | Counters | Sum and sample count of measured service durations |
 
 Certificate gauges use `certificate_id` and `certificate_name` for each record in **Certificates**. The exporter omits duration samples when the relevant dates are unknown. Only the current status is emitted. For example, use `youshallnotpass_certificate_remaining_days < 14` for an expiry alert and `youshallnotpass_certificate_status{status="error"} == 1` for failed orders.
+
+**TLS handshakes rejected** on the administrator dashboard is a cumulative count since Ruby-Management started. With monitoring enabled, only the default HTTPS server logs at `info` level to the existing nonblocking pipe. The reader counts explicit `ssl_reject_handshake` events such as missing or unrecognized SNI. It discards the raw message and unrelated informational events. There are no IP or hostname labels, database writes or extra polling jobs. Other TLS failures and client disconnects are excluded. Under heavy load a full pipe can drop events. Monitoring pauses collection while disabled. To graph rejections over five minutes use `increase(youshallnotpass_tls_handshakes_rejected_total[5m])`.
+
+Expand **Nginx · Requests and TLS rejections by country** on the administrator dashboard. Totals start with Ruby-Management. The `country` label contains a two-letter code. `ZZ` means unknown, private, missing peer details or unavailable database. Behind a reverse proxy the country can be that of the proxy. The lookup uses the transport peer and ignores client-supplied headers. Install a [local country database](access.md) at `/data/country.mmdb` or configure **Country MMDB update URL**. Previously counted events retain their original code.
+
+| `event` | Counted once for |
+| --- | --- |
+| `tls_rejected` | An explicit handshake rejection on the default HTTPS listener |
+| `unassigned_http` | Any request on the default HTTP site, including its 404 responses |
+| `host_4xx` | A configured host returning a client error |
+| `host_5xx` | A configured host returning a server error |
+
+Management, stream sign-in pages and successful assigned requests are excluded. The service uses the existing log readers and maintenance cycle. The first relevant event opens the database. Files up to 16 MiB are read into memory, larger files stay file-backed. A shared RAM cache holds up to 2,048 address and network entries. An IPv4 /24 or IPv6 /64 is reused only when covered by a single database result. Disabling monitoring clears the lookup cache. The counters never store addresses on disk or export them as labels.
+
+```promql
+sum by (country, event) (increase(youshallnotpass_country_events_total[5m]))
+```
 
 The administrator dashboard shows **Unassigned** in **Nginx · Responses by host**, including when there are no configured hosts. It counts logged HTTP requests handled by the default site. These counters exclude management, internal probes, stream portals and configured hosts. They never use incoming hostnames as labels. A 404 returned by a configured host stays with that host. TLS handshakes rejected before an HTTP request produce no HTTP sample. The dashboard shows the current sample window. For five-minute totals use `increase(youshallnotpass_unassigned_http_requests_total[5m])`.
 
@@ -161,7 +183,7 @@ For availability alerts, monitor `up{job="youshallnotpass"} == 0` as well as bot
 
 The management process samples NGINX status, CPU, RSS and TCP/UDP counters every three seconds. A failed status check is retried the next second. Samples older than four seconds expire. The dashboard refreshes every ten seconds. The access log reader follows the separate interval in Settings (15 seconds by default) and can retry a backlog every second.
 
-The stream relay loads its listeners at startup and after committed stream changes. With no listeners configured it sleeps until a committed change or shutdown. Active listeners keep their half-second housekeeping interval. The TCP/UDP permission check interval in **Settings → Nginx** defaults to 3 seconds and accepts fractional values from 0.1 to 60 seconds. It affects active permissions independently of socket deadlines, new clients and monitoring. Failed listener binds are retried even if the configuration stays unchanged.
+The stream relay loads its listeners at startup and after committed stream changes. Without enabled streams the relay process stops and its management supervisor sleeps until a committed change or shutdown. Idle listeners wait for socket events or configuration changes. Active flows keep their half-second housekeeping interval. The TCP/UDP permission check interval in **Settings → Nginx** defaults to 3 seconds and accepts fractional values from 0.1 to 60 seconds. It affects active permissions independently of socket deadlines, new clients and monitoring. Failed listener binds are retried even if the configuration stays unchanged.
 
 Service counters reset at process startup and when monitoring resumes. The collector skips old records, keeps up to two retired log descriptors across rotation and drains up to one chunk per configured interval second (maximum 32 chunks) per descriptor per read. Each chunk holds up to 1 MiB or 8,192 lines. The live window holds at most 4,096 service IDs per second. During a backlog, stale input or overflow the health gauge falls to zero and affected series are omitted. Sustained overload or rapid repeated rotations can lose live samples. Hourly history uses the same parsed events.
 

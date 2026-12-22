@@ -726,6 +726,7 @@ module Proxy
         server {
           #{listen(https_port, 'ssl default_server')}
           #{privacy}
+          #{'error_log stderr info;' if monitoring}
           ssl_reject_handshake on;
           return 404;
         }

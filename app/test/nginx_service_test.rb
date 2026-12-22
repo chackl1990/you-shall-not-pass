@@ -84,6 +84,9 @@ class NginxServiceTest < GateTest
         Proxy.preview
       end
     end
+    assert_equal 1, active.scan('error_log stderr info;').size
+    refute_includes disabled, 'error_log stderr info;'
+    refute accepts_warm_start?(active.sub('error_log stderr info;', 'error_log /data/leak info;'))
     assert accepts_warm_start?(active)
     assert accepts_warm_start?(disabled)
     refute accepts_warm_start?(disabled.sub('access_log off;', '# access_log off;'))

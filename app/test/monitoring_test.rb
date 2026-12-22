@@ -305,6 +305,8 @@ class MonitoringTest < GateTest
     assert_equal 'no-store', response['cache-control']
     info = JSON.parse(response.body)
     refute info.key?('nginx')
+    refute info.key?('tls_handshakes_rejected')
+    refute info.key?('countries')
     assert_equal ["hosts:#{@owned['id']}"],info['hosts'].keys
     assert_equal 1,info['hosts'].values.first['client_errors']
     assert_equal 1,info.dig('traffic','client_errors')
@@ -312,6 +314,9 @@ class MonitoringTest < GateTest
     assert_equal 1.0 / 15,info.dig('traffic','requests_per_second')
     rest = JSON.parse(request('/monitoring/live',user:@admin).body)
     assert_equal 8,rest.dig('nginx','active')
+    assert_equal 0, rest['tls_handshakes_rejected']
+    assert_equal({'tls_rejected'=>0, 'unassigned_http'=>0, 'host_4xx'=>1, 'host_5xx'=>0}, rest.dig('countries','ZZ'))
+    assert_includes @monitor.prometheus, "youshallnotpass_tls_handshakes_rejected_total 0\n"
     assert_equal 1,rest.dig('traffic','server_errors')
     assert_equal 20.0 / 15,rest.dig('traffic','bytes_per_second')
     Store.save('hosts',@owned.merge('manager_ids'=>[]))
@@ -455,11 +460,18 @@ class MonitoringTest < GateTest
     @probe.read = nil
     @monitor.instance_variable_set(:@pid, Process.pid)
     @monitor.instance_variable_set(:@resources, ResourceStats.new)
-    @monitor.instance_variable_set(:@streams, StreamStats.new)
+    stats = StreamStats.new
+    stats.pid = Process.pid
+    @monitor.instance_variable_set(:@streams, stats)
     2.times { @monitor.sample(now: @now) }
     body = @monitor.prometheus(now: @now)
     assert_includes body, "nginx_up 0\n"
     assert_includes body, 'youshallnotpass_ruby_management_cpu_percent'
+    assert_includes body, 'youshallnotpass_ruby_relay_cpu_percent'
+    assert_includes body, 'youshallnotpass_ruby_relay_rss_bytes'
+    stats.disconnect
+    @monitor.sample(now: @now)
+    refute_includes @monitor.prometheus(now: @now), 'youshallnotpass_ruby_relay_'
     assert_includes body, 'youshallnotpass_nginx_rss_bytes'
     refute_includes @monitor.prometheus(now: @now + 5), 'youshallnotpass_nginx_rss_bytes'
   end

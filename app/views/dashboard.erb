@@ -80,17 +80,54 @@
   </div>
   <% if @user['admin'] %>
     <p class="small text-secondary px-3 mb-2">Nginx access events for hosts and stream sign-in pages. Management requests are excluded.</p>
+    <div class="resource-heading">
+      <h3 class="card-title mb-0">CPU and memory</h3>
+      <span>Last 60 seconds · Each graph scales to its peak</span>
+    </div>
+    <div class="resource-history">
+      <% %w[Container Nginx Ruby-Management Ruby-Public Ruby-Relay].each do |label|
+           key = label.downcase.tr('-', '_') %>
+        <section class="resource-series" <% if key == 'ruby_relay' %>hidden data-relay<% end %> aria-label="<%= label %> resources">
+          <h4><%= label %></h4>
+          <% %w[cpu memory].each do |kind|
+               cpu = kind == 'cpu'
+               unit = cpu ? 'CPU' : (key == 'container' ? 'RAM' : 'RSS')
+               field = cpu ? "#{key}_cpu_percent" : (key == 'container' ? 'container_memory_bytes' : "#{key}_rss_bytes")
+               series = "#{key}-#{kind}" %>
+            <figure class="resource-chart" data-series="<%= field %>" data-kind="<%= kind %>" data-unit="<%= unit %>" data-label="<%= label %> <%= unit %>">
+              <figcaption>
+                <strong <%= "data-resource=\"#{key}\"" if cpu %>>— <%= unit %></strong>
+                <small>Peak —</small>
+              </figcaption>
+              <svg viewBox="0 0 300 48" preserveAspectRatio="none" role="img" aria-label="<%= label %> <%= unit %> · Waiting for data">
+                <defs>
+                  <linearGradient id="fade-<%= series %>" x1="0%" y1="0%" x2="0%" y2="100%">
+                    <stop offset="0%" stop-color="currentColor" stop-opacity=".25"/>
+                    <stop offset="100%" stop-color="currentColor" stop-opacity=".015"/>
+                  </linearGradient>
+                </defs>
+                <path d="M0 5H300 M0 25H300 M0 45H300" stroke="currentColor" stroke-opacity=".22" stroke-dasharray="3 4" vector-effect="non-scaling-stroke"/>
+                <path class="area" fill="url(#fade-<%= series %>)"/>
+                <path class="trend" stroke="currentColor" stroke-width="2" fill="none" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
+                <circle fill="currentColor" cx="297" cy="45" r="3" visibility="hidden"/>
+              </svg>
+            </figure>
+          <% end %>
+        </section>
+      <% end %>
+    </div>
     <div class="monitor-resources">
-      <% %w[Container Nginx Ruby-Management Ruby-Public TCP UDP].each do |label| %>
+      <% %w[TCP UDP].each do |label| %>
         <div>
           <strong><%= label %></strong>
           <span data-resource="<%= label.downcase.tr('-', '_') %>">—</span>
         </div>
       <% end %>
     </div>
-    <p class="small text-secondary px-3 mb-2">Ruby-Management runs the console, access checks and TCP/UDP relay. Ruby-Public renders public sign-in pages. Nginx connections below include all listeners.</p>
+    <p class="small text-secondary px-3 mb-2">Ruby-Management runs the console and access checks. Ruby-Relay forwards TCP and UDP only when streams are enabled. Ruby-Public renders public sign-in pages. Nginx connections below include all listeners.</p>
     <div class="monitor-engine">
       <span id="monitor-nginx" data-up="unknown" role="status" aria-atomic="true">Nginx · Checking</span>
+      <span class="small text-secondary" title="Default HTTPS server · unknown or missing SNI · since Ruby-Management started">TLS handshakes rejected <strong data-metric="tls-rejected">—</strong></span>
       <dl class="monitor-connections" aria-label="Nginx connections">
         <% %w[active reading writing waiting].each do |field| %>
           <div><dt><%= field.capitalize %></dt><dd data-metric="<%= field %>">—</dd></div>
@@ -130,6 +167,18 @@
         </tbody>
       </table>
     </div>
+  <% end %>
+  <% if @user['admin'] %>
+    <details class="border-top" id="country-events">
+      <summary class="px-3 py-2 fw-semibold">Nginx · Requests and TLS rejections by country</summary>
+      <p class="small text-secondary px-3 mb-2">Totals since Ruby-Management started, by direct peer IP. Proxies may appear as the source. ZZ means unknown or private. Unassigned requests are separate from host errors.</p>
+      <div class="table-responsive" style="max-height:18rem">
+        <table class="table table-vcenter card-table text-end">
+          <thead class="sticky-top"><tr><th class="text-start">Country</th><th>TLS rejected</th><th>Unassigned HTTP</th><th>Host 4xx</th><th>Host 5xx</th></tr></thead>
+          <tbody id="country-rows"></tbody>
+        </table>
+      </div>
+    </details>
   <% end %>
   <noscript><p class="px-3">Enable JavaScript to see live traffic.</p></noscript>
 </section>

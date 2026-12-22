@@ -221,7 +221,7 @@ class LiveTraffic
       scope = +''.b << scope if scope.bytesize > 20
       status = $7.to_i
       RamEvents.http(scope, at, status, bytes, $2, $4) if @events
-      tally(scope, at, status, bytes, $6.to_f, now) unless scope == 'admin'
+      tally(scope, at, status, bytes, $6.to_f, now, $2) unless scope == 'admin'
       return
     end
 
@@ -237,18 +237,22 @@ class LiveTraffic
     RamEvents.record(row, at) if @events
     return unless scope == 'default' || SCOPE.match?(scope)
     duration = nil unless duration.is_a?(Numeric) && duration.finite? && duration.between?(0, MAX_NUMBER)
-    tally(scope, at, status, bytes, duration, now)
+    tally(scope, at, status, bytes, duration, now, row['ip'])
   rescue JSON::ParserError, ArgumentError, RangeError
     nil
   end
 
-  def tally(scope, at, status, bytes, duration, now)
+  def tally(scope, at, status, bytes, duration, now, peer)
     index = status / 100 - 1
     if scope == 'default'
+      Logbook.countries&.record(:unassigned_http, peer)
       @unassigned[:requests] += 1
       @unassigned[:bytes] += bytes
       @unassigned[CLASSES[index]] += 1
     else
+      if index >= 3 && scope.start_with?('hosts:')
+        Logbook.countries&.record(index == 3 ? :host_4xx : :host_5xx, peer)
+      end
       counts = @counts_by_scope[scope]
       counts[index] += 1 if counts
       add(@totals, index, bytes, duration)

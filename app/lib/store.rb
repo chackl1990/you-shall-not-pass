@@ -126,8 +126,15 @@ module Store
     # the outer transaction commits so a rollback never signals a change.
     # One relay owns all listeners. A queued notification also covers a
     # commit or shutdown between checking the revision and going to sleep.
+    attr_writer :relay_notification
+
     def wake_relay
       @stream_wake << true if @stream_wake.empty?
+      # A full pipe already has a pending configuration notification.
+      @relay_notification&.write_nonblock('.', exception: false)
+    rescue IOError, Errno::EPIPE
+      # The supervisor is already replacing or stopping this child.
+      nil
     end
 
     def wait_for_streams(revision)

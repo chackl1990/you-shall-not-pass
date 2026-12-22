@@ -1,0 +1,55 @@
+# frozen_string_literal: true
+
+require 'json'
+require_relative '../nginx/relay'
+
+# No management application, database, keys or session data in this process.
+class SocketRelay < Relay
+  def initialize
+    @wake = STDIN
+    @channel = UNIXSocket.for_fd(3)
+    @channel.sync = true
+    @channel.timeout = 5
+    super do |id, ip|
+      exchange(['allow', id, ip]) == "1\n"
+    end
+  end
+
+  private
+
+  def exchange(message)
+    @channel.puts(JSON.generate(message))
+    @channel.readline
+  rescue IOError, SystemCallError
+    exit 1
+  end
+
+  def reload_configuration
+    exit if @wake.read_nonblock(4096, exception: false).nil?
+    @revision = nil
+    @next_review = 0
+  end
+
+  def refresh_configuration(stamp)
+    if @stats.dirty
+      @channel.puts(JSON.generate(['stats', @stats.drain]))
+    end
+    return if @revision
+    config = JSON.parse(exchange(['config']))
+    exit unless config
+    @check_interval, @monitoring, routes = config
+    @stats.enabled = @monitoring
+    refresh_listeners(true, routes)
+    @next_check = stamp
+  end
+
+  def log(listener, peer, status)
+    return unless @monitoring
+    @channel.puts(JSON.generate(['access', listener.record['id'], peer.ip_address,
+                                 listener.protocol.upcase, status]))
+  rescue IOError, SystemCallError
+    exit 1
+  end
+end
+
+SocketRelay.new.run

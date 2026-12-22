@@ -73,7 +73,7 @@ Application HTML, application error bodies, cookies and custom assets can indepe
 
 ## TCP and UDP
 
-The event loop in `nginx/relay.rb` owns the incoming TCP and UDP sockets, forwards bytes and evaluates each new peer using the shared access policy. This permits live, per-IP revocation without reloading Nginx for every authorization. Optional TCP TLS termination uses an internal Nginx stream listener on a private Unix socket. It requires a certificate. An authentication page always uses HTTPS and can use the same certificate. UDP payloads are passed through unchanged.
+The first enabled stream starts [Ruby-Relay](architecture.md#on-demand-stream-process). Its event loop in `nginx/relay.rb` owns incoming TCP and UDP sockets, forwards bytes and asks management to check each new peer against the shared access policy. This permits live, per-IP revocation without reloading Nginx for every authorization. Optional TCP TLS termination uses an internal Nginx stream listener on a private Unix socket. It requires a certificate. An authentication page always uses HTTPS and can use the same certificate. UDP payloads are passed through unchanged.
 
 - In bridge mode publish each incoming port for each selected protocol. Confirm that the address reaching the relay is the original source IP. Do not put an address-translating stream proxy in front of IP-based authorization. Publishing ports through Docker Desktop or a user-space proxy may hide the original address.
 - Keep the stream page connected. The grant belongs to the source IP. **Other devices sharing this address can use the stream.** Multiple independent browser grants may coexist. A missed close notification is handled by the configured timeout.

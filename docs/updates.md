@@ -32,7 +32,7 @@ A red dot next to **Updates** means a restart is required. The panel at the top 
 
 | Button | Activates | Effect |
 | --- | --- | --- |
-| **Restart Ruby** | Prepared application files, gems or a Ruby patch | Restarts management and the public renderer. Sessions end, stream grants and relay connections close, and authorization pauses briefly. The NGINX master stays up. |
+| **Restart Ruby** | Prepared application files, gems or a Ruby patch | Restarts management, the public renderer and any active stream relay. Sessions end, stream grants and relay connections close, and authorization pauses briefly. The NGINX master stays up. |
 | **Restart NGINX** | An NGINX patch | Validates the configuration before replacing the master and workers. HTTP connections and NGINX TLS streams can close. Ruby, its sessions and its relay keep running. |
 | **Restart Docker** | All prepared changes | Stops the entire gateway and relies on Docker to restart the same container. All connections close and sessions end. |
 

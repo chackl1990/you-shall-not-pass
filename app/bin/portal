@@ -45,17 +45,25 @@ module Sandbox
 end
 
 Sandbox.install unless ARGV == ['--emulated-smoke']
+# A template failure belongs to this request. A broken pipe or malformed
+# protocol still terminates the renderer so management can replace it.
+def render_page(page)
+  page.html
+rescue StandardError, SyntaxError
+  ''
+end
+
 STDOUT.sync = true
 puts 'ready'
 while (line = STDIN.gets(96))
   if line == "health\n"
     # Check a fresh render here. Only the result crosses the pipe.
-    html = Portal.new('auth', 'login', '').html
+    html = render_page(Portal.new('auth', 'login', ''))
     STDOUT.write(html.include?('id="password"') && html.include?('@@csrf@@') ? '1' : '0')
     next
   end
   abort unless line.match?(/\A[a-z_]+ [a-z-]+ [sbltoecuq]*\n\z/)
   page, stage, flags = line.split
-  html = Portal.new(page, stage, flags.to_s).html
+  html = render_page(Portal.new(page, stage, flags.to_s))
   STDOUT.write([html.bytesize].pack('N'), html)
 end

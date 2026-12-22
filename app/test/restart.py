@@ -174,6 +174,13 @@ def exercise(folder):
 
                 old_master, old_portal = pid(), portal()
                 assert old_master and old_portal
+                # A renderer crash must not terminate management, NGINX or this session.
+                os.kill(int(old_portal), signal.SIGKILL)
+                eventually(lambda: portal() and portal() != old_portal)
+                eventually(lambda: 'Ruby-Public restarted.' in path.read_text())
+                old_portal = portal()
+                assert pid() == old_master and ready()
+                assert page.request.get(BASE + '/updates/status', max_redirects=0).status == 200
                 request('restart_nginx')
                 eventually(lambda: pid() and pid() != old_master)
                 new_master = pid()

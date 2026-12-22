@@ -34,6 +34,51 @@ class PortalTest < GateTest
     worker&.stop
   end
 
+  def test_supervisor_replaces_lost_renderer_and_throttles_repeated_failures
+    worker = PortalProcess.new
+    initial = worker.pid
+    assert_nil worker.recover(now: 0)
+    worker.stop
+    assert_raises(PortalProcess::Unavailable) { worker.page('auth','login','') }
+    first = worker.recover(now: 1)
+    assert first
+    refute_equal initial, first
+    assert worker.healthy?
+    worker.stop
+    assert_nil worker.recover(now: 2)
+    assert_nil worker.stub(:launch, -> { raise IOError }) { worker.recover(now: 6) }
+    refute worker.alive?
+    assert_nil worker.recover(now: 15)
+    assert worker.recover(now: 16)
+    assert_includes worker.page('auth','login',''), 'id="password"'
+  ensure
+    worker&.stop
+  end
+
+  def test_one_failed_render_preserves_the_next_exchange
+    hook = File.join(@tmp, 'broken_page.rb')
+    File.write(hook, <<~RUBY)
+      module FailedPage
+        def html
+          raise 'private error text' if @page == 'stream'
+          super
+        end
+      end
+      class Portal
+        prepend FailedPage
+      end
+    RUBY
+    spawn = Process.method(:spawn)
+    inject = ->(env, ruby, *args) { spawn.call(env, ruby, "-r#{hook}", *args) }
+    worker = Process.stub(:spawn, inject) { PortalProcess.new }
+    error = assert_raises(PortalProcess::Unavailable) { worker.page('stream','-','c') }
+    refute_includes error.message, 'private error text'
+    assert worker.alive?
+    assert_includes worker.page('auth','login',''), 'id="password"'
+  ensure
+    worker&.stop
+  end
+
   def test_health_requires_real_render_and_private_scope
     worker = PortalProcess.new
     app = Rack::MockRequest.new(App.new(portal: worker))

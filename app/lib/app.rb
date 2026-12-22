@@ -126,6 +126,9 @@ class App
     response = dispatch
     Rack::Utils.set_cookie_header!(response[1],csrf_key,value:@csrf,secure:true,httponly:true,same_site: :strict,path:'/') if create
     response
+  rescue PortalProcess::Unavailable
+    Logbook.event('ruby_public', 'Login page unavailable')
+    json({error:'Request failed'},503)
   rescue Management::Forbidden
     denied
   rescue ArgumentError, JSON::ParserError, Rack::BadRequest => e

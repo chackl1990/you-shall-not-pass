@@ -17,7 +17,7 @@
   const clock = new Intl.DateTimeFormat(undefined, {timeStyle: 'medium'});
   const connectionNames = ['active', 'reading', 'writing', 'waiting'];
   const interval = 10000;
-  let points = [];
+  const requests = {points: [], trend, fill, end};
   let timer;
   let pending;
   let stopped = false;
@@ -39,14 +39,73 @@
     return Number.isFinite(value) && value >= 0;
   }
 
-  const resources = [...panel.querySelectorAll('[data-resource]')];
+  const resources = panel.querySelectorAll('.monitor-resources [data-resource]');
+  const histories = [...panel.querySelectorAll('.resource-chart')].map(node => ({
+    ...node.dataset, points: [], current: node.querySelector('strong'), peak: node.querySelector('small'),
+    plot: node.querySelector('svg'), trend: node.querySelector('.trend'),
+    fill: node.querySelector('.area'), end: node.querySelector('circle')
+  }));
+  const relay = panel.querySelector('[data-relay]');
+  function updateResources(at, system) {
+    if (relay) relay.hidden = !valid(system?.ruby_relay_rss_bytes);
+    for (const chart of histories) {
+      const value = system?.[chart.series];
+      if (!valid(value)) {
+        chart.points.length = 0;
+        chart.current.textContent = '— ' + chart.unit;
+        chart.peak.textContent = 'Peak —';
+        chart.plot.setAttribute('aria-label', chart.label + ' unavailable');
+        chart.trend.removeAttribute('d');
+        chart.fill.removeAttribute('d');
+        chart.end.setAttribute('visibility', 'hidden');
+        continue;
+      }
+      const format = chart.kind === 'cpu' ? n => cpuNumber.format(n) + '%' : volume;
+      const peak = drawHistory(chart, at, value);
+      chart.current.textContent = format(value) + ' ' + chart.unit;
+      chart.peak.textContent = 'Peak ' + format(peak);
+      chart.plot.setAttribute('aria-label', chart.label + ' over the last minute. Current ' +
+        format(value) + ', peak ' + format(peak) + '.');
+    }
+  }
   function volume(bytes) {
     if (!valid(bytes)) return '—';
     const i = Math.min(4, Math.floor(Math.log(Math.max(1,bytes))/Math.log(1024)));
     return number.format(bytes / 1024**i) + ' ' + ['B','KiB','MiB','GiB','TiB'][i];
   }
-  function updateEngine(nginx, system = {}, protocols = {}) {
+  const countryPanel = panel.querySelector('#country-events');
+  let countries, displayed;
+  function showCountries() {
+    if (!countryPanel?.open) return;
+    const rows = Object.entries(countries || {});
+    const key = countries ? JSON.stringify(rows) : 'unavailable';
+    if (displayed === key) return;
+    displayed = key;
+    const body = countryPanel.querySelector('tbody');
+    body.replaceChildren();
+    if (!rows.length) {
+      const cell = body.insertRow().insertCell();
+      cell.colSpan = 5;
+      cell.className = 'text-center text-secondary';
+      cell.textContent = countries ? 'No events recorded' : 'No current sample';
+    }
+    for (const [code, counts] of rows.sort(([a], [b]) => a.localeCompare(b))) {
+      const row = body.insertRow();
+      const label = row.insertCell();
+      label.className = 'text-start';
+      label.textContent = code;
+      for (const field of ['tls_rejected', 'unassigned_http', 'host_4xx', 'host_5xx']) {
+        row.insertCell().textContent = number.format(counts[field]);
+      }
+    }
+  }
+  countryPanel?.addEventListener('toggle', showCountries);
+
+  function updateEngine(nginx, system = {}, protocols = {}, rejected, breakdown, at) {
     if (!engine) return;
+    countries = breakdown;
+    showCountries();
+    if (fields['tls-rejected']) metric('tls-rejected', valid(rejected) ? rejected : null);
     const available = nginx?.up === true && connectionNames.every(key => valid(nginx[key]));
     const flag = available ? 'true' : nginx?.up === false ? 'false' : 'unknown';
     if (engine.dataset.up !== flag || flag === 'unknown') {
@@ -54,20 +113,17 @@
       const label = available ? 'Nginx online' : flag === 'false' ? 'Nginx unavailable' : 'Nginx status unknown';
       if (engine.textContent !== label) engine.textContent = label;
     }
+    updateResources(at, available ? system : null);
     for (const node of resources) {
       const key = node.dataset.resource;
       const stats = protocols[key];
-      if (!available) node.textContent = '—';
-      else if (stats) {
+      if (available && stats) {
         node.textContent = stats.active + ' active · ↑ ' + volume(stats.upstream_bps) + '/s · ↓ ' + volume(stats.downstream_bps) + '/s';
         node.title = 'Opened ' + stats.opened_total + ' · Rejected ' + stats.rejected_total;
       } else {
-        const cpu = system[key + '_cpu_percent'];
-        const ram = key === 'container' ? system.container_memory_bytes : system[key + '_rss_bytes'];
-        node.textContent = valid(ram) || valid(cpu) ?
-          (valid(cpu) ? cpuNumber.format(cpu) + '% CPU' : '— CPU') + ' · ' + volume(ram) + (key === 'container' ? ' RAM' : ' RSS') : '—';
+        node.textContent = '—';
+        node.removeAttribute('title');
       }
-      if (!available) node.removeAttribute('title');
     }
     for (const key of connectionNames) metric(key, available ? nginx[key] : null);
   }
@@ -98,14 +154,14 @@
     fill.removeAttribute('d');
     end.setAttribute('visibility', 'hidden');
     plot.setAttribute('aria-label', 'Request rate unavailable.');
-    points = [];
+    requests.points.length = 0;
   }
 
-  function plotRate(at, rate) {
-    if (points.length && at < points.at(-1).time) points = [];
+  function drawHistory({points, trend, fill, end}, at, rate) {
+    if (points.length && at < points.at(-1).time) points.length = 0;
     if (points.at(-1)?.time === at) points.pop();
     points.push({time: at, rate});
-    points = points.filter(p => p.time >= at - 60);
+    while (points[0].time < at - 60) points.shift();
     const peak = Math.max(...points.map(p => p.rate));
     let line = '', area = '', previous;
     for (const point of points) {
@@ -125,6 +181,11 @@
     fill.setAttribute('d', area + 'L297 45Z');
     end.setAttribute('cy', previous.y);
     end.setAttribute('visibility', 'visible');
+    return peak;
+  }
+
+  function plotRate(at, rate) {
+    const peak = drawHistory(requests, at, rate);
     plot.setAttribute('aria-label', 'Requests per second over the last minute. Current ' +
       number.format(rate) + ', peak ' + number.format(peak) + '.');
   }
@@ -143,7 +204,7 @@
     }
     if (lastAt !== at) lastFresh = performance.now();
     lastAt = at;
-    updateEngine(nginx, data.system, data.protocols);
+    updateEngine(nginx, data.system, data.protocols, data.tls_handshakes_rejected, data.countries, at);
     time.hidden = false;
     time.dateTime = new Date(stamp).toISOString();
     time.textContent = clock.format(stamp);
@@ -178,7 +239,7 @@
   function signedOut() {
     stopped = true;
     clearTimeout(timer);
-    points = [];
+    requests.points.length = 0;
     // A cached private dashboard must not remain visible after revocation.
     document.title = 'Sign in';
     const page = document.createElement('main');

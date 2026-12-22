@@ -7,6 +7,7 @@ require_relative 'logbook'
 # and stream heartbeats never queue behind rendering.
 class PortalProcess
   attr_reader :pid
+  class Unavailable < IOError; end
 
   # Embedded Rack callers use the same process boundary as bin/start.
   START = Mutex.new
@@ -18,6 +19,29 @@ class PortalProcess
 
   def initialize
     @mutex = Mutex.new
+    launch
+  end
+
+  # Only the management supervisor replaces a renderer. Requests never retry
+  # an exchange or consume a response left over from an earlier process.
+  def recover(now: Process.clock_gettime(Process::CLOCK_MONOTONIC))
+    return if alive? || (@retry_at && now < @retry_at)
+    @mutex.synchronize do
+      return if alive?
+      repeated = @last_attempt && now - @last_attempt < 120
+      @delay = repeated ? [@delay * 2, 60].min : 5
+      @last_attempt = now
+      @retry_at = now + @delay
+      stop
+      launch
+      @pid
+    end
+  rescue StandardError => e
+    Logbook.management "Ruby-Public restart failed (#{e.class}). Retrying after a delay."
+    nil
+  end
+
+  def launch
     input, @send = IO.pipe
     @receive, output = IO.pipe
     @send.timeout = @receive.timeout = 15
@@ -51,6 +75,8 @@ class PortalProcess
     raise
   end
 
+  private :launch
+
   def alive? = @wait&.alive? && !@receive.closed?
 
   def stop
@@ -76,13 +102,17 @@ class PortalProcess
   end
 
   def page(name, stage, flags)
-    exchange("#{name} #{stage} #{flags}\n") do
+    html = exchange("#{name} #{stage} #{flags}\n") do
       size = @receive.read(4)&.unpack1('N')
+      next nil if size == 0 # Complete error frame. The channel is still synchronized.
       raise IOError unless size && size.between?(1, 32_768)
       html = @receive.read(size)
       raise IOError unless html && html.bytesize == size
       html.force_encoding('UTF-8')
     end
+    html || raise(IOError)
+  rescue IOError, SystemCallError
+    raise Unavailable
   end
 
   private

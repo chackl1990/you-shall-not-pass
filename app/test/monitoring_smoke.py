@@ -3,6 +3,8 @@ import os
 import json
 import re
 import secrets
+import socket
+import ssl
 import shutil
 import tempfile
 import time
@@ -126,6 +128,16 @@ def smoke(token):
         assert nginx >= first_nginx and service == first_service == 0
 
         start = time.monotonic()
+        # Rejections before HTTP must not affect host or default HTTP totals.
+        tls = ssl.create_default_context()
+        tls.check_hostname = False
+        for name in ("unknown.example.test", None):
+            with socket.create_connection(("127.0.0.1", 18091), timeout=3) as sock:
+                try:
+                    tls.wrap_socket(sock, server_hostname=name)
+                    raise AssertionError("Unexpected TLS handshake")
+                except ssl.SSLError as exc:
+                    assert "UNRECOGNIZED_NAME" in exc.reason
         count = 4
         assert local_get(18090, "/unknown", "unassigned.example.test")[0] == 404
         for index in range(count):
@@ -149,6 +161,12 @@ def smoke(token):
         assert metric(metrics_text, "youshallnotpass_unassigned_http_requests_total") == 1
         assert 'youshallnotpass_unassigned_http_responses_total{status_class="Client-Error (4xx)"} 1' in metrics_text
         assert "unassigned.example.test" not in metrics_text
+        assert metric(metrics_text, "youshallnotpass_tls_handshakes_rejected_total") == 2
+        assert info["tls_handshakes_rejected"] == 2
+        expected_counts = {"tls_rejected":2, "unassigned_http":1, "host_4xx":4, "host_5xx":0}
+        assert info["countries"] == {"ZZ":expected_counts}
+        for event, value in expected_counts.items():
+            assert f'youshallnotpass_country_events_total{{country="ZZ",event="{event}"}} {value}' in metrics_text
         assert info["hosts"]["default"]["requests"] == 1
         for key in ["nginx", "ruby_management", "ruby_public"]:
             for suffix in ["cpu_percent", "rss_bytes"]:
@@ -163,8 +181,12 @@ def smoke(token):
         page.goto(BASE + "/")
         page.locator('[data-host-scope] [data-field="client_errors"]').filter(has_text="4").wait_for()
         unassigned = page.locator('[data-host-scope="default"]')
+        assert page.locator('[data-metric="tls-rejected"]').inner_text() == "2"
         assert unassigned.locator("td").nth(6).inner_text() == "1"
         assert unassigned.locator("td").last.get_attribute("data-field") == "bytes"
+        page.locator("#country-events summary").click()
+        page.locator("#country-rows tr").wait_for()
+        assert page.locator("#country-rows td").all_text_contents() == ["ZZ","2","1","4","0"]
         assert "Nginx · Responses by host" in page.locator("#monitoring").inner_text()
         page.goto(BASE + "/hosts")
         page.locator("tr[data-edit] .record-id").first.click()
@@ -235,6 +257,7 @@ def smoke(token):
         config, = folder.glob("*/nginx/nginx.conf")
         directives = re.findall(r"^\s*access_log\s+([^;]+);", config.read_text(), re.M)
         assert set(directives) == {"off"}, directives
+        assert "error_log stderr info;" not in config.read_text()
         headers = {"Authorization": f"Bearer {rotated}"}
         for auth in ({}, headers):
             response = anonymous.get(BASE + "/metrics", headers=auth, max_redirects=0)

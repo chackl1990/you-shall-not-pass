@@ -243,6 +243,85 @@ class LogbookTest < GateTest
     assert_equal raw + raw.chomp, File.read(dest)
   end
 
+  # Synthetic 24-level IPv4 MMDB with the same test country in all leaves.
+  def country_fixture(code)
+    nodes = (1..24).map do |step|
+      pointer = [step == 24 ? 40 : step].pack('N').byteslice(1,3)
+      pointer * 2
+    end.join
+    metadata = "\xe4\x4anode_count\xa1\x18\x4brecord_size\xa1\x18\x4aip_version\xa1\x04\x4ddatabase_type\x47Country".b
+    record = "\xe1\x47country\xe1\x48iso_code\x42".b + code
+    File.binwrite(Feeds.mmdb, nodes + "\0" * 16 + record + "\xab\xcd\xefMaxMind.com".b + metadata)
+  end
+
+  def test_country_counts_cache_local_lookups_and_refresh_after_database_replacement
+    counters = Logbook.countries
+    counters.record(:host_4xx, '8.42.1.1')
+    assert_equal 1, counters.snapshot.dig('ZZ', :host_4xx)
+    country_fixture('AT')
+    counters.check_database
+    counters.record(:unassigned_http, '8.42.1.1')
+    counters.record(:host_5xx, '8.42.1.2')
+    assert_equal 1, counters.snapshot.dig('AT', :unassigned_http)
+    assert_equal 1, counters.snapshot.dig('AT', :host_5xx)
+    old = counters.snapshot
+    assert_same old, counters.snapshot
+    assert_same counters.metrics(old), counters.metrics(old)
+    File.rename(Feeds.mmdb, Feeds.mmdb + '.old')
+    country_fixture('DE')
+    counters.check_database
+    Logbook.consume(StringIO.new("2026/12/22 01:02:03 [info] 24#24: *4 handshake rejected while SSL handshaking, client: 8.42.1.1, server: 0.0.0.0:443\n"))
+    assert_equal 1, counters.snapshot.dig('DE', :tls_rejected)
+    refute old.key?('DE')
+    File.unlink(Feeds.mmdb)
+    counters.check_database
+    counters.record(:host_4xx, '8.42.1.1')
+    assert_equal 2, counters.snapshot.dig('ZZ', :host_4xx)
+    refute_includes counters.metrics(counters.snapshot), '8.42.'
+  end
+
+  def test_country_cache_respects_database_prefixes_and_rejects_bad_labels
+    country_fixture('AT')
+    reader = Object.new
+    lookup = []
+    reader.define_singleton_method(:get_with_prefix_length) do |address|
+      lookup << address.to_s
+      code, bits = case address.to_s
+                   when '8.8.8.1' then ['AT', 25]
+                   when '8.8.8.200' then ['DE', 25]
+                   when '2001:4860::1' then ['CH', 48]
+                   else ['bad"label', 32]
+                   end
+      [{'country'=>{'iso_code'=>code}}, bits]
+    end
+    def reader.close; end
+    counters = Logbook.countries
+    MaxMind::DB.stub(:new, ->(*, **){ reader }) do
+      %w[8.8.8.1 8.8.8.200 ::ffff:8.8.8.1 8.8.8.1 2001:4860::1 2001:4860::2 1.1.1.1 127.0.0.1].each do |ip|
+        counters.record(:tls_rejected, ip)
+      end
+    end
+    assert_equal({'AT'=>3,'DE'=>1,'CH'=>2,'ZZ'=>2}, counters.snapshot.transform_values { |v| v.fetch(:tls_rejected) })
+    assert_equal 1, lookup.count('2001:4860::1')
+    refute_includes lookup, '2001:4860::2'
+    refute_includes counters.metrics(counters.snapshot), 'bad'
+  end
+
+  def test_only_explicit_tls_rejections_are_counted_and_never_saved
+    prefix = '2026/12/22 01:02:03 [info] 24#24: *4 '
+    reject = 'handshake rejected while SSL handshaking, client: 192.0.2.1, server: 0.0.0.0:443'
+    Logbook.consume(StringIO.new([
+      prefix + reject, prefix + reject,
+      prefix + 'SSL_do_handshake() failed while SSL handshaking',
+      prefix + 'client closed connection while SSL handshaking',
+      prefix + 'client sent invalid request: ' + reject
+    ].join("\n")))
+    Logbook.tick
+    assert_equal 2, Logbook.countries.snapshot.dig('ZZ', :tls_rejected)
+    assert_empty Store.db[:nginx_errors].all
+    assert_empty Logbook.errors(@admin)
+  end
+
   def test_stderr_uses_fixed_labels_and_no_raw_messages
     sensitive = '2026/12/21 01:02:03 [error] 24#24: *4 upstream timed out, request: "GET /private?token=secret"'
     Logbook.consume(StringIO.new(([sensitive] * 2 + ['nginx: [crit] /private/secret.pem', 'secret']).join("\n")))

@@ -45,6 +45,5 @@ ENTRYPOINT ["/bin/sh", "/app/bin/init-data"]
 VOLUME ["/data"]
 EXPOSE 80 81 443
 STOPSIGNAL SIGTERM
-# Leave five seconds for execution and scheduling before the next :18/:48 slot.
-HEALTHCHECK --interval=25s --timeout=35s --start-period=5m --retries=3 CMD ["/usr/local/bin/ysnp-healthcheck", "--scheduled"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=5m --retries=3 CMD ["/usr/local/bin/ysnp-healthcheck"]
 CMD ["bundle", "exec", "ruby", "bin/start"]

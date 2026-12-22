@@ -174,7 +174,7 @@
           <% elsif mode == :check %>
             <label class="form-check form-switch mb-0"><input class="form-check-input" type="checkbox" name="<%= key %>" value="1" <%= 'checked' if value %> <%= %(aria-describedby="#{hints[key]}") if hints.key?(key) %>><span class="form-check-label"><%= label %></span></label>
             <% if key == 'acme_passthrough' %>
-              <div class="form-hint">Only HTTP requests for <code>/.well-known/acme-challenge/&lt;token&gt;</code> can use this port. Local tokens take priority. The device must answer directly. Redirects are rejected. This path skips sign-in, host access rules and Force HTTPS. Global blocks still apply.</div>
+              <div class="form-hint">Only HTTP requests for <code>/.well-known/acme-challenge/&lt;token&gt;</code> can use this port. Local tokens take priority. This path skips sign-in, host access rules and Force HTTPS. Global blocks still apply.</div>
             <% elsif %w[proxy_redirect proxy_buffering].include?(key) %>
               <div class="form-hint"><code><%= key %></code> · <%= key == 'proxy_redirect' ? 'Rewrite upstream Location and Refresh headers.' : 'Buffer upstream responses before sending them to clients.' %></div>
             <% elsif key == 'persist_access_log' %>

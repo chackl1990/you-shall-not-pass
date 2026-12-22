@@ -277,8 +277,8 @@ class ProxyTest < GateTest
         redirect = token.sub('valid-Token_123', 'redirect')
         response = http.get(redirect)
         assert_equal ['challenge', redirect], requests.pop
-        assert_nil response['Location']
-        assert_equal '404', response.code
+        assert_equal '301', response.code
+        assert_equal 'http://device.example.test:80/', response['Location']
         assert_equal '301', https.get('/redirect').code
         assert_equal ['application', '/app/redirect'], requests.pop
         ['/', '/path?a=1', '/.well-known/other'].each do |path|

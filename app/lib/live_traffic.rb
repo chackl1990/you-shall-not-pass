@@ -23,6 +23,7 @@ class LiveTraffic
     "duration":((?:0|[1-9]\d{0,11})\.\d{3}),
     "status":([1-5]\d{2})\}\n\z
   /x
+  RESPONSE_FIELDS = {requests:0, info:0, success:0, redirect:0, client_errors:0, server_errors:0, bytes:0}.freeze
   MAX_NUMBER = 2**53
   MAX_TAILS = 3
   MAX_SCOPES_PER_SECOND = 4096
@@ -102,6 +103,7 @@ class LiveTraffic
     @counts_by_scope = {}
     @window = WINDOW
     @interval = 1
+    @unassigned = RESPONSE_FIELDS.dup
     @totals = EMPTY.dup
     @buckets = {}
     @tails = []
@@ -153,6 +155,7 @@ class LiveTraffic
     end
   end
 
+  def unassigned = @guard.synchronize { @unassigned.dup }
   def totals = @guard.synchronize { @totals.dup }
 
   def snapshot(scopes:, now:, hosts: nil)
@@ -164,7 +167,7 @@ class LiveTraffic
       allowed = scopes.uniq
       if hosts
         allowed.each do |scope|
-          hosts[scope] = {requests:0, bytes:0, info:0, success:0, redirect:0, client_errors:0, server_errors:0} if scope.start_with?('hosts:')
+          hosts[scope] = RESPONSE_FIELDS.dup if scope == 'default' || scope.start_with?('hosts:')
         end
       end
       @buckets.each do |at, bucket|
@@ -172,7 +175,8 @@ class LiveTraffic
         allowed.each do |scope|
           sample = bucket[scope]
           next unless sample
-          EMPTY.each_key { |key| result[key] += sample[key] }
+          # Default-site responses have their own row, outside assigned service rates.
+          EMPTY.each_key { |key| result[key] += sample[key] } unless scope == 'default'
           if (host = hosts&.[](scope))
             host.each_key { |key| host[key] += sample.fetch(key, 0) }
           end
@@ -217,7 +221,7 @@ class LiveTraffic
       scope = +''.b << scope if scope.bytesize > 20
       status = $7.to_i
       RamEvents.http(scope, at, status, bytes, $2, $4) if @events
-      tally(scope, at, status, bytes, $6.to_f, now) unless scope == 'admin' || scope == 'default'
+      tally(scope, at, status, bytes, $6.to_f, now) unless scope == 'admin'
       return
     end
 
@@ -231,7 +235,7 @@ class LiveTraffic
     # Reading the private status socket and log can cross a second boundary.
     return if at > now + 1
     RamEvents.record(row, at) if @events
-    return unless SCOPE.match?(scope)
+    return unless scope == 'default' || SCOPE.match?(scope)
     duration = nil unless duration.is_a?(Numeric) && duration.finite? && duration.between?(0, MAX_NUMBER)
     tally(scope, at, status, bytes, duration, now)
   rescue JSON::ParserError, ArgumentError, RangeError
@@ -240,9 +244,15 @@ class LiveTraffic
 
   def tally(scope, at, status, bytes, duration, now)
     index = status / 100 - 1
-    counts = @counts_by_scope[scope]
-    counts[index] += 1 if counts
-    add(@totals, index, bytes, duration)
+    if scope == 'default'
+      @unassigned[:requests] += 1
+      @unassigned[:bytes] += bytes
+      @unassigned[CLASSES[index]] += 1
+    else
+      counts = @counts_by_scope[scope]
+      counts[index] += 1 if counts
+      add(@totals, index, bytes, duration)
+    end
     return if at < now - @window
     bucket = @buckets[at] ||= {}
     if bucket.length >= MAX_SCOPES_PER_SECOND && !bucket.key?(scope)

@@ -1,37 +1,48 @@
 # frozen_string_literal: true
 
-# Test response handling separately from Docker's live three-process check.
-require 'socket'
-require 'tmpdir'
+# Docker smoke runs this on stdin with all three live processes. Run the file
+# from a checkout for isolated negative tests without signaling real services.
+if $PROGRAM_NAME == '-'
+  abort 'Native process check failed' unless system('/usr/local/bin/ysnp-healthcheck')
+  abort 'Legacy process check failed' unless system('ruby', '--disable=all', '/app/bin/healthcheck')
+  exit
+end
 
-probe = '/usr/local/bin/ysnp-healthcheck'
-Dir.mktmpdir do |data|
-  env = { 'DATA' => data }
-  Dir.mkdir("#{data}/nginx")
-  abort 'Missing socket accepted' if system(env, probe)
-  UNIXServer.open("#{data}/nginx/status.sock") do |server|
-    {
-      "HTTP/1.0 204 No Content\r\n\r\n" => true,
-      "HTTP/1.1 204 No Content\r\n\r\n" => true,
-      "HTTP/1.1 200 OK\r\n\r\n" => false,
-      "HTTP/1.1 503 Service Unavailable\r\n\r\n" => false,
-      "HTTP/1.1 2040\r\n\r\n" => false,
-      "HTTP/1.1 204" => false
-    }.each do |response, expected|
-      pid = spawn(env, probe)
-      begin
-        abort 'No probe connection' unless IO.select([server], nil, nil, 5)
-        server.accept.tap do |peer|
-          peer.timeout = 3
-          abort 'Unexpected probe request' unless peer.gets("\r\n\r\n", 128) == "GET /health HTTP/1.0\r\nConnection: close\r\n\r\n"
-          peer.write(response)
-        ensure
-          peer.close
-        end
-      ensure
-        status = Process.wait2(pid).last
-      end
-      abort 'Unexpected probe exit status' unless status.exitstatus == (expected ? 0 : 1)
-    end
+require 'tmpdir'
+load File.expand_path('../../app/bin/healthcheck', __dir__)
+Dir.mktmpdir do |root|
+  probe = "#{root}/probe"
+  source = File.expand_path('../healthcheck.c', __dir__)
+  system('cc', '-std=c11', '-static-pie', '-Os', '-Wall', '-Wextra', '-Werror',
+         %(-DPROC_ROOT="#{root}"), source, '-o', probe, exception: true)
+  process = lambda do |id, parent, state, *args|
+    dir = "#{root}/#{id}"
+    Dir.mkdir(dir) unless Dir.exist?(dir)
+    File.write("#{dir}/stat", "#{id} (title ) space) #{state} #{parent} 1 1 1\n")
+    File.binwrite("#{dir}/cmdline", args.join("\0") + "\0")
   end
+  check = lambda do |expected|
+    abort 'Wrong native health result' unless system(probe) == expected
+    abort 'Wrong legacy health result' unless healthy_processes?(root) == expected
+  end
+  process.call(10, 1, 'S', '/usr/local/bin/ruby', '-rbundler/setup', 'bin/start')
+  process.call(11, 10, 'S', '/usr/local/bin/ruby', '--disable=all', '/app/bin/portal')
+  process.call(13, 12, 'S', 'nginx: worker process')
+  check.call(false)
+  process.call(12, 10, 'R', 'nginx: master process nginx -g daemon off;')
+  check.call(true)
+  process.call(11, 10, 'S', 'ruby', '/app/bin/portal-other')
+  check.call(false)
+  process.call(11, 99, 'S', 'ruby', '/app/bin/portal')
+  check.call(false)
+  %w[T t X Z].each do |state|
+    process.call(11, 10, state, 'ruby', '/app/bin/portal')
+    check.call(false)
+  end
+  process.call(11, 10, 'S', 'ruby', '/app/bin/portal')
+  process.call(10, 1, 'Z', 'ruby', 'bin/start')
+  check.call(false)
+  process.call(10, 1, 'S', 'ruby', 'bin/start')
+  File.unlink("#{root}/12/cmdline")
+  check.call(false)
 end

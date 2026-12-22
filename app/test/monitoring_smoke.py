@@ -127,6 +127,7 @@ def smoke(token):
 
         start = time.monotonic()
         count = 4
+        assert local_get(18090, "/unknown", "unassigned.example.test")[0] == 404
         for index in range(count):
             assert local_get(18090, f"/missing-{index}", DOMAIN)[0] == 404
         while time.monotonic() - start < 32:
@@ -145,6 +146,10 @@ def smoke(token):
         assert current["average_ms"] is not None
         info = context.request.get(BASE+"/monitoring/live").json()
         metrics_text = anonymous.get(BASE + "/metrics", headers={"Authorization": f"Bearer {rotated}"}).text()
+        assert metric(metrics_text, "youshallnotpass_unassigned_http_requests_total") == 1
+        assert 'youshallnotpass_unassigned_http_responses_total{status_class="Client-Error (4xx)"} 1' in metrics_text
+        assert "unassigned.example.test" not in metrics_text
+        assert info["hosts"]["default"]["requests"] == 1
         for key in ["nginx", "ruby_management", "ruby_public"]:
             for suffix in ["cpu_percent", "rss_bytes"]:
                 name = f"youshallnotpass_{key}_{suffix}"
@@ -157,6 +162,9 @@ def smoke(token):
         assert info["protocols"]["tcp"]["active"] == 0
         page.goto(BASE + "/")
         page.locator('[data-host-scope] [data-field="client_errors"]').filter(has_text="4").wait_for()
+        unassigned = page.locator('[data-host-scope="default"]')
+        assert unassigned.locator("td").nth(6).inner_text() == "1"
+        assert unassigned.locator("td").last.get_attribute("data-field") == "bytes"
         assert "Nginx · Responses by host" in page.locator("#monitoring").inner_text()
         page.goto(BASE + "/hosts")
         page.locator("tr[data-edit] .record-id").first.click()

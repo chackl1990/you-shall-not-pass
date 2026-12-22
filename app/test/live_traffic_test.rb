@@ -159,6 +159,8 @@ class LiveTrafficTest < Minitest::Test
     @meter.tick(now:@now, hosts:[2,9])
     assert_equal({2=>[1,1,1,1,1],9=>[0,1,0,0,0]}, @meter.host_counts)
     assert_equal 7, @meter.totals[:requests]
+    assert_equal 1, @meter.unassigned[:success]
+    assert_equal 1, @meter.unassigned[:requests]
     assert_in_delta 124.206, @meter.totals[:duration_seconds], 1e-8
     hosts = {}
     @meter.snapshot(scopes:[@host], now:@now, hosts:hosts)

@@ -219,6 +219,7 @@ class Monitoring
   def dashboard(user, now: Time.now.to_i)
     # Re-evaluate the user's assignments at request time, not at page load.
     scopes = Access.scope_labels(user).keys.grep(/\A(?:hosts|streams):/)
+    scopes << 'default' if user['admin'] == true
     at, status = latest(now)
     hosts = {}
     traffic = @traffic.snapshot(scopes: scopes, now: now, hosts: hosts)
@@ -284,6 +285,16 @@ class Monitoring
     ready = (now - at).between?(0, 4) && @traffic.snapshot(scopes: [], now: now)
     write.call('youshallnotpass_access_log_up', :gauge, 'Whether service log samples are current.', ready ? 1 : 0)
     if ready
+      unassigned = @traffic.unassigned
+      write.call('youshallnotpass_unassigned_http_requests_total', :counter,
+                 'Logged HTTP requests handled by the NGINX default site.', unassigned[:requests])
+      write.call('youshallnotpass_unassigned_http_response_bytes_total', :counter,
+                 'Response body bytes logged by the NGINX default site.', unassigned[:bytes])
+      name = 'youshallnotpass_unassigned_http_responses_total'
+      output << "# HELP #{name} Default site responses by HTTP status class.\n# TYPE #{name} counter\n"
+      LiveTraffic::CLASSES.each_with_index do |field, i|
+        output << "#{name}{status_class=\"#{STATUS_CLASSES.fetch(i)}\"} #{unassigned.fetch(field)}\n"
+      end
       name = 'youshallnotpass_host_http_responses_total'
       output << "# HELP #{name} Logged HTTP responses by configured host ID and status class.\n# TYPE #{name} counter\n"
       counters = @traffic.host_counts

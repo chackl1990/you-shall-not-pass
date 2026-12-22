@@ -132,12 +132,17 @@ The endpoint returns [Prometheus text format 0.0.4](https://prometheus.io/docs/i
 | `youshallnotpass_update_available` | Gauge | 1 when the stored check reports an available app update, including one staged for restart. 0 when current, unchecked or the check failed. Scraping never contacts GitHub. |
 | `youshallnotpass_last_sample_timestamp_seconds` | Gauge | Unix time of the latest probe attempt |
 | `youshallnotpass_access_log_up` | Gauge | RAM log available and collector caught up, regardless of persistence |
+| `youshallnotpass_unassigned_http_requests_total` | Counter | Requests logged by the NGINX default site |
+| `youshallnotpass_unassigned_http_responses_total` | Counter | Default site responses split by `status_class` (1xx through 5xx) |
+| `youshallnotpass_unassigned_http_response_bytes_total` | Counter | Response body bytes logged by the default site |
 | `youshallnotpass_http_requests_total` | Counter | Logged service requests |
 | `youshallnotpass_http_response_bytes_total` | Counter | Logged service response body bytes |
 | `youshallnotpass_http_client_errors_total`, `youshallnotpass_http_server_errors_total` | Counters | 4xx and 5xx service responses |
 | `youshallnotpass_http_request_duration_seconds_total`, `youshallnotpass_http_timed_requests_total` | Counters | Sum and sample count of measured service durations |
 
 Certificate gauges use `certificate_id` and `certificate_name` for each record in **Certificates**. The exporter omits duration samples when the relevant dates are unknown. Only the current status is emitted. For example, use `youshallnotpass_certificate_remaining_days < 14` for an expiry alert and `youshallnotpass_certificate_status{status="error"} == 1` for failed orders.
+
+The administrator dashboard shows **Unassigned** in **Nginx · Responses by host**, including when there are no configured hosts. It counts logged HTTP requests handled by the default site. These counters exclude management, internal probes, stream portals and configured hosts. They never use incoming hostnames as labels. A 404 returned by a configured host stays with that host. TLS handshakes rejected before an HTTP request produce no HTTP sample. The dashboard shows the current sample window. For five-minute totals use `increase(youshallnotpass_unassigned_http_requests_total[5m])`.
 
 The counter `youshallnotpass_host_http_responses_total` has five series per configured host, including idle hosts. Match `host_id` to the number on **Hosts**. `host_name` is the configured display name. Renaming a host starts new series. Replace old Grafana filters such as `status_class="2xx"` with `status_class="Success (2xx)"`. The `status_class` values are Info (1xx), Success (2xx), Redirect (3xx), Client-Error (4xx) and Server-Error (5xx). These count the logged status, so a 101 upgrade counts while interim 100 responses before a final 200 do not count separately. All aliases share a host ID. Stream portals and management requests do not enter these series.
 

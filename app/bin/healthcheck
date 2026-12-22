@@ -1,15 +1,33 @@
 # frozen_string_literal: true
 
-# No Bundler, TLS, credentials, public listener or log output.
-require 'socket.so'
-
-begin
-  path = File.join(ENV.fetch('DATA', '/data'), 'nginx', 'status.sock')
-  UNIXSocket.open(path) do |socket|
-    socket.timeout = 3
-    socket.write("GET /health HTTP/1.0\r\nConnection: close\r\n\r\n")
-    exit(socket.gets(128).to_s.match?(/\AHTTP\/1\.[01] 204 /) ? 0 : 1)
+# Compatibility for pre-native images invoking ruby --disable=all.
+# Do not delegate to an older binary which may still send an HTTP request.
+def healthy_processes?(root)
+  management = []
+  portals = []
+  masters = []
+  Dir.each_child(root) do |pid|
+    next unless /\A[1-9]\d*\z/.match?(pid)
+    dir = File.join(root, pid)
+    fields = File.binread("#{dir}/stat", 2048).rpartition(') ').last
+    next unless /\A[RSDI] (\d+) /.match?(fields)
+    parent = fields.split(' ', 3)[1]
+    args = File.binread("#{dir}/cmdline", 8192).to_s.split("\0")
+    args.shift if File.basename(args.first.to_s).start_with?('qemu-')
+    cmd = args.first.to_s
+    if cmd.start_with?('nginx: master process ') || File.basename(cmd) == 'nginx'
+      masters << parent
+    elsif /\Aruby(?:[0-9][0-9.]*)?\z/.match?(File.basename(cmd))
+      if args.any? { |arg| arg == 'bin/start' || arg.end_with?('/app/bin/start') }
+        management << pid
+      elsif args.any? { |arg| arg.end_with?('/app/bin/portal') }
+        portals << parent
+      end
+    end
+  rescue SystemCallError
+    next # A process can exit during the scan.
   end
-rescue StandardError
-  exit 1
+  !(management & portals & masters).empty?
 end
+
+exit(healthy_processes?('/proc') ? 0 : 1) if $PROGRAM_NAME == __FILE__

@@ -34,6 +34,7 @@ def smoke(token):
         assert panel.locator("#monitor-nginx").get_attribute("data-up") == "true"
         assert panel.locator('[data-metric="latency"]').text_content() == "—"
         assert page.locator('#usage-heading').is_visible()
+        assert panel.locator('[data-host-scope="default"]').is_visible()
 
         # Exercise the manager's actual dashboard and JSON authorization.
         page.goto(BASE + "/users/new")
@@ -61,6 +62,8 @@ def smoke(token):
         other.locator('#monitoring[data-state=live]').wait_for()
         assert not other.locator("#monitor-nginx, .monitor-setup").count()
         assert "nginx" not in limited.request.get(live).json()
+        assert not other.locator('[data-host-scope="default"]').count()
+        assert "default" not in limited.request.get(live).json()["hosts"]
         limited.close()
 
         # Only the following browser requests are simulated, to cover idle,

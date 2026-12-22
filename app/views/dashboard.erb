@@ -98,7 +98,7 @@
       </dl>
     </div>
   <% end %>
-  <% unless hosts.empty? %>
+  <% if @user['admin'] || !hosts.empty? %>
     <div class="border-top p-3 pb-2 d-flex flex-wrap gap-2 align-items-center">
       <h3 class="card-title mb-0">Nginx · Responses by host</h3>
       <span class="text-secondary small ms-auto" id="host-window">Waiting for access log sample</span>
@@ -109,11 +109,20 @@
           <% Monitoring::STATUS_CLASSES.each_with_index do |label, n| %><th title="<%= label %>"><%= n+1 %>xx</th><% end %>
           <th>Sent</th></tr></thead>
         <tbody>
+        <% if @user['admin'] %>
+          <tr data-host-scope="default" class="table-secondary">
+            <td class="record-id">—</td>
+            <td class="text-start"><strong>Unassigned</strong><div class="small text-secondary">Default site · excluded from service totals</div></td>
+            <% LiveTraffic::RESPONSE_FIELDS.each_key do |key| %>
+              <td data-field="<%= key %>">—</td>
+            <% end %>
+          </tr>
+        <% end %>
         <% hosts.each do |host| %>
           <tr data-edit="/hosts/<%= host['id'] %>" data-host-scope="hosts:<%= host['id'] %>">
             <td class="record-id"><%= h host['id'] %></td>
             <td class="text-start text-break"><a href="/hosts/<%= host['id'] %>"><%= h host['name'] %></a></td>
-            <% %w[requests info success redirect client_errors server_errors bytes].each do |key| %>
+            <% LiveTraffic::RESPONSE_FIELDS.each_key do |key| %>
               <td data-field="<%= key %>">—</td>
             <% end %>
           </tr>

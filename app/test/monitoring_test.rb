@@ -364,6 +364,28 @@ class MonitoringTest < GateTest
     assert_equal ['Info (1xx)', 'Success (2xx)', 'Redirect (3xx)', 'Client-Error (4xx)', 'Server-Error (5xx)'], Monitoring::STATUS_CLASSES
   end
 
+  def test_unassigned_responses_are_separate_and_admin_only
+    assert_includes @monitor.prometheus(now:@now), "youshallnotpass_unassigned_http_requests_total 0\n"
+    @now += 15
+    [101, 200, 307, 444, 503].each { |code| add('default', code) }
+    add('admin', 404)
+    @monitor.sample(now:@now)
+    text = @monitor.prometheus(now:@now)
+    assert_includes text, "youshallnotpass_unassigned_http_requests_total 5\n"
+    assert_includes text, "youshallnotpass_unassigned_http_response_bytes_total 50\n"
+    Monitoring::STATUS_CLASSES.each do |label|
+      assert_includes text, "youshallnotpass_unassigned_http_responses_total{status_class=\"#{label}\"} 1\n"
+    end
+    assert_includes text, "youshallnotpass_http_requests_total 2\n"
+    data = @monitor.dashboard(@admin, now:@now)
+    assert_equal 0, data[:traffic][:requests_per_second]
+    assert_equal [5,1,1,1,1,1,50], data[:hosts]['default'].values
+    refute @monitor.dashboard(@manager, now:@now)[:hosts].key?('default')
+    @monitor.sample(now:@now+15)
+    assert_equal 0, @monitor.dashboard(@admin, now:@now+15)[:hosts]['default'][:requests]
+    assert_includes @monitor.prometheus(now:@now+15), "youshallnotpass_unassigned_http_requests_total 5\n"
+  end
+
   def test_batched_counts_cover_every_class_and_host
     idle = Store.save('hosts', 'enabled'=>false, 'name'=>'idle.example')
     Logbook.refresh_servers

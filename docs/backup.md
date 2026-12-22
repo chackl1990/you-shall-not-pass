@@ -49,7 +49,7 @@ changes to provider files or keys during capture.
 
 The service never opens the restored database alongside the old one. Startup skips the saved NGINX configuration, checks the staged files again, moves aside the previous data and regenerates the configuration. If startup stops before confirmation, the next start reinstates the previous files. Check Docker logs if the console stays unavailable. For a restore that starts successfully but has unsuitable settings, restore the manual safety snapshot or follow the offline instructions below.
 
-Restoring replaces the database, master key, certificates, local providers and country database. Sessions, stream leases and API tokens expire. Local snapshots and unrelated top-level files remain in place. The service regenerates runtime directories. This requires writable storage under `/data` with same-filesystem renames. Application code, gems, the container image and Compose settings stay unchanged.
+Restoring replaces the database, master key, certificates, local providers and country data (IPdeny or MMDB). Sessions, stream leases and API tokens expire. Local snapshots and unrelated top-level files remain in place. The service regenerates runtime directories. This requires writable storage under `/data` with same-filesystem renames. Application code, gems, the container image and Compose settings stay unchanged.
 
 ### Recover from a console snapshot offline
 

@@ -177,9 +177,8 @@ module Management
       when 'settings'
         raise Forbidden unless old && old['id'] == 1
         Access.validate_settings!(row)
-        if input.key?('geoip_url')
-          row['geoip_disabled'] = row['geoip_url'].to_s.empty?
-          Feeds.source('geoip').update(refresh_at: 0) if row['geoip_url'] != old['geoip_url']
+        if row.values_at('geoip_source', 'geoip_url') != old.values_at('geoip_source', 'geoip_url')
+          Feeds.source('geoip').update(refresh_at: 0)
         end
         zone = row['timezone'].to_s
         unless zone.match?(%r{\A[a-zA-Z0-9_+-]+(?:/[a-zA-Z0-9_+-]+)*\z}) && File.file?("/usr/share/zoneinfo/#{zone}")

@@ -178,7 +178,7 @@
   <% if @user['admin'] %>
     <details class="border-top" id="country-events">
       <summary class="px-3 py-2 fw-semibold">Nginx · Requests and TLS rejections by country</summary>
-      <p class="small text-secondary px-3 mb-2">Totals since Ruby-Management started, by direct peer IP. Proxies may appear as the source. ZZ means unknown or private. Unassigned requests are separate from host errors. <% if Store.settings['geoip_url'].to_s.start_with?('https://download.db-ip.com/') || Feeds.source('geoip').get(:version) == 'db-ip' %><a href="https://db-ip.com/" target="_blank" rel="noreferrer">IP Geolocation by DB-IP</a><% end %></p>
+      <p class="small text-secondary px-3 mb-2">Totals since Ruby-Management started, by direct peer IP. Proxies may appear as the source. ZZ means unknown or private. Unassigned requests are separate from host errors. <% if Feeds.source('geoip').get(:version) == 'db-ip' %><a href="https://db-ip.com/" target="_blank" rel="noreferrer">IP Geolocation by DB-IP</a><% end %></p>
       <div class="table-responsive" style="max-height:18rem">
         <table class="table table-vcenter card-table text-end">
           <thead class="sticky-top"><tr><th class="text-start">Country</th><th>TLS rejected</th><th>Unassigned HTTP</th><th>Host 4xx</th><th>Host 5xx</th></tr></thead>

@@ -159,7 +159,9 @@ module Access
 
   def validate_settings!(settings)
     Array(settings['trusted_proxies']).each { |value| range(value) unless dns?(value) }
-    Feeds.url(Feeds.country_url(settings['geoip_url'])) unless settings['geoip_url'].to_s.empty?
+    source = Feeds.country_source(settings)
+    raise ArgumentError, 'Choose a country source' unless %w[ipdeny mmdb paused].include?(source)
+    Feeds.url(Feeds.country_url(settings['geoip_url'].to_s)) if source == 'mmdb'
     settings['stream_check_interval'] = stream_check_interval(settings)
     raise ArgumentError, 'Log interval must be 1–60 seconds' unless Integer(settings.fetch('log_interval', 15)).between?(1, 60)
     raise ArgumentError, 'DNS grace outside 0–86400s' unless Integer(settings.fetch('dns_grace', 300)).between?(0, 86_400)

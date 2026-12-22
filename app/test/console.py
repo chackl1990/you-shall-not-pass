@@ -146,15 +146,15 @@ def smoke(token):
         assert page.input_value("#f-log_interval") == "15"
         page.get_by_role("tab", name="Nginx").click()
         assert page.input_value("#f-stream_check_interval") == "3"
-        assert page.input_value("#f-geoip_url") == "https://download.db-ip.com/free/dbip-country-lite-{YYYY-MM}.mmdb.gz"
+        assert page.input_value("#f-geoip_source") == "ipdeny"
         page.get_by_role("tab", name="Network").click()
-        page.fill("#f-geoip_url", "")
+        page.select_option("#f-geoip_source", "paused")
         page.get_by_role("tab", name="Nginx").click()
         page.fill("#f-stream_check_interval", "0,75")
         page.fill("#f-log_interval", "2")
         save("/settings")
         assert page.input_value("#f-log_interval") == "2"
-        assert page.input_value("#f-geoip_url") == ""
+        assert page.input_value("#f-geoip_source") == "paused"
         assert page.input_value("#f-stream_check_interval") == "0.75"
         assert context.request.get("http://127.0.0.1:18092/metrics").status == 403
         page.select_option("#f-timezone", "Europe/Berlin")

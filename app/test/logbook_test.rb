@@ -140,7 +140,7 @@ class LogbookTest < GateTest
     assert_equal 1, line_count
     path = access_files.first
     assert_equal 0o600, File.stat(path).mode & 0o777
-    assert_equal "#{Time.at(at).utc.iso8601} Managed 192.0.2.1 🌐 ZZ OTHER 200 42\n", File.read(path)
+    assert_equal "#{Time.at(at).utc.iso8601} Managed 192.0.2.1 ZZ OTHER 200 42\n", File.read(path)
     assert_equal 1, Logbook.text('access', @manager).size
     refute Store.db.table_exists?(:access_events)
     Store.save('hosts', service.merge('persist_access_log' => false))
@@ -160,11 +160,11 @@ class LogbookTest < GateTest
     assert_equal 2, access_files.size
     path = access_files.find { |name| name.include?("/hosts/Managed-##{@host['id']}/Managed-##{@host['id']}-") }
     raw = File.read(path)
-    assert_equal "#{Time.at(@now).utc.iso8601} Managed 192.0.2.1 🌐 ZZ GET 200 42 #{url}\n", raw
+    assert_equal "#{Time.at(@now).utc.iso8601} Managed 192.0.2.1 ZZ GET 200 42 #{url}\n", raw
     File.write(path, raw * 100 + raw.sub('Managed', 'Unassigned'))
     assert_equal raw * 100, Logbook.text('access', @manager, scope: @scope).map(&:last).join
     assert_equal 101, Logbook.text('access', @admin).size
-    legacy = raw.sub(" #{url}", '').sub('Managed', @scope).sub('🌐 ZZ ', '')
+    legacy = raw.sub(" #{url}", '').sub('Managed', @scope).sub('ZZ ', '')
     Dir.mkdir(File.join(@tmp, 'logs', 'legacy'), 0o700)
     File.write(File.join(@tmp, 'logs', 'legacy', "#{raw[0,10]}.log"), legacy, perm: 0o600)
     assert_equal legacy + raw * 100, Logbook.text('access', @manager, scope: @scope).map(&:last).join
@@ -364,12 +364,12 @@ class LogbookTest < GateTest
   # Synthetic 24-level IPv4 MMDB with the same test country in all leaves.
   def test_monthly_country_download_and_last_good_file
     template = Feeds::COUNTRY_URL
-    assert_equal template, Feeds.suggested_country_url(Store.settings)
+    assert_equal 'ipdeny', Feeds.country_source(Store.settings)
     country_fixture('AT')
     bytes = File.binread(Feeds.mmdb)
-    assert_equal '', Feeds.suggested_country_url(Store.settings)
+    assert_equal 'paused', Feeds.country_source(Store.settings)
     File.unlink(Feeds.mmdb)
-    Store.save('settings', Store.settings.merge('geoip_url' => template))
+    Store.save('settings', Store.settings.merge('geoip_source'=>'mmdb', 'geoip_url' => template))
     now = Time.utc(2026, 12, 22)
     Time.stub(:now, now) do
       fetch = lambda do |url, limit:|
@@ -404,12 +404,12 @@ class LogbookTest < GateTest
     ip = '8.42.1.1'
     2.times { RamEvents.record(JSON.parse(line).merge('ip'=>ip), @now) }
     AccessArchive.flush
-    expected = "#{Time.at(@now).utc.iso8601} example.org #{ip} 🇦🇹 AT GET 200 42\n"
+    expected = "#{Time.at(@now).utc.iso8601} example.org #{ip} AT GET 200 42\n"
     assert_equal expected * 2, File.read(access_files.first, encoding: 'UTF-8')
     assert_equal expected * 2, Logbook.text('access', @manager, scope: @scope, ip: ip).map(&:last).join
-    assert_same counters.access_label(ip), counters.access_label(ip)
+    assert_same counters.access_code(ip), counters.access_code(ip)
     assert_empty counters.snapshot
-    assert_equal '🌐 ZZ', counters.access_label('::1')
+    assert_equal 'ZZ', counters.access_code('::1')
   end
 
   def test_country_counts_cache_local_lookups_and_refresh_after_database_replacement
@@ -460,7 +460,7 @@ class LogbookTest < GateTest
       end
     end
     assert_equal({'AT'=>3,'DE'=>1,'CH'=>2,'ZZ'=>2}, counters.snapshot.transform_values { |v| v.fetch(:tls_rejected) })
-    assert_equal '🇨🇭 CH', counters.access_label('2001:4860::2')
+    assert_equal 'CH', counters.access_code('2001:4860::2')
     assert_equal 1, lookup.count('2001:4860::1')
     refute_includes lookup, '2001:4860::2'
     refute_includes counters.metrics(counters.snapshot), 'bad'

@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative 'ipdeny'
 require 'csv'
 require 'digest'
 require 'json'
@@ -28,6 +29,7 @@ module Feeds
 
   def setup
     @cache = {}
+    @ipdeny = nil
     @guard = Mutex.new
     Store.db.create_table?(:access_sources) do
       String :key, primary_key: true
@@ -230,7 +232,24 @@ module Feeds
     File.join(Store.data, 'country.mmdb')
   end
 
+  def ipdeny_path = File.join(Store.data, 'country.ipdeny')
+  def country_path = File.file?(ipdeny_path) ? ipdeny_path : mmdb
+
+  def ipdeny_index(stat)
+    version = [stat.dev, stat.ino, stat.mtime]
+    cached = @ipdeny
+    return cached.last if cached && cached.first == version
+    raise ArgumentError unless stat.file? && stat.size <= IPdeny::MAX * 2
+    index = IPdeny.new(File.binread(ipdeny_path))
+    @ipdeny = [version, index].freeze
+    index
+  end
+
   def country(ip)
+    if File.file?(ipdeny_path)
+      address = ip.is_a?(IPAddr) ? ip : Access.address(ip)
+      return ipdeny_index(File.stat(ipdeny_path)).lookup(address)
+    end
     reader = MaxMind::DB.new(mmdb)
     reader.get(ip.to_s)&.dig('country', 'iso_code')
   rescue StandardError
@@ -243,12 +262,57 @@ module Feeds
     template.gsub('{YYYY-MM}', now.strftime('%Y-%m'))
   end
 
-  def suggested_country_url(settings)
-    current = settings['geoip_url'].to_s
-    return current unless current.empty?
-    return '' if settings['geoip_disabled'] || File.exist?(mmdb)
-    COUNTRY_URL
+  def country_source(settings)
+    return settings['geoip_source'] if settings.key?('geoip_source')
+    url = settings['geoip_url'].to_s
+    return 'ipdeny' if url == COUNTRY_URL
+    return 'mmdb' unless url.empty?
+    return 'paused' if settings['geoip_disabled'] || (File.exist?(mmdb) && !File.exist?(ipdeny_path))
+    'ipdeny'
   end
+
+  def refresh_ipdeny
+    inputs = IPdeny::URLS.map.with_index do |url, i|
+      sleep 0.5 if i.positive?
+      download(url, limit: IPdeny::MAX)
+    end
+    version = 'ipdeny:' + inputs.map { |tar| Digest::SHA256.hexdigest(tar) }.join
+    unchanged = source('geoip').get(:version) == version && File.file?(ipdeny_path)
+    if unchanged
+      begin
+        ipdeny_index(File.stat(ipdeny_path))
+      rescue ArgumentError, IOError, SystemCallError
+        unchanged = false
+      end
+    end
+    return publish_ipdeny(version) if unchanged
+    bytes = IPdeny.encode(IPdeny.compile(inputs.shift, 4), IPdeny.compile(inputs.shift, 16))
+    index = IPdeny.new(bytes)
+    Tempfile.create('ipdeny', Store.data) do |file|
+      file.binmode
+      file.write(bytes)
+      file.flush
+      publish_ipdeny(version) do
+        File.rename(file.path, ipdeny_path)
+        stat = file.stat
+        @ipdeny = [[stat.dev, stat.ino, stat.mtime], index].freeze
+      end
+    end
+  rescue StandardError => e
+    failed('geoip', e, retry_in: IPdeny::INTERVAL) if country_source(Store.settings) == 'ipdeny'
+    false
+  end
+
+  def publish_ipdeny(version)
+    Store.db.transaction(mode: :immediate) do
+      next false unless country_source(Store.settings) == 'ipdeny'
+      yield if block_given?
+      update('geoip', [], IPdeny::INTERVAL)
+      source('geoip').update(version: version)
+      true
+    end
+  end
+  private :publish_ipdeny
 
   def refresh_geoip(template)
     now = Time.now.utc
@@ -265,8 +329,11 @@ module Feeds
         reader.close
       end
       Store.db.transaction(mode: :immediate) do
-        next false unless Store.settings['geoip_url'] == template
+        settings = Store.settings
+        next false unless country_source(settings) == 'mmdb' && settings['geoip_url'] == template
         File.rename(file.path, mmdb)
+        File.unlink(ipdeny_path) if File.file?(ipdeny_path)
+        @ipdeny = nil
         ttl = 86_400
         if monthly
           following = Time.utc(now.year, now.month, 1) + 32 * 86_400
@@ -278,7 +345,7 @@ module Feeds
       end
     end
   rescue StandardError => e
-    failed('geoip', e, retry_in: monthly ? 21_600 : 3600) if Store.settings['geoip_url'] == template
+    failed('geoip', e, retry_in: monthly ? 21_600 : 3600) if country_source(Store.settings) == 'mmdb' && Store.settings['geoip_url'] == template
     false
   end
 
@@ -298,7 +365,13 @@ module Feeds
       refresh_cloudflare
     end
     lists.each { |list| refresh(list) if list['type'] == 'feed' && due?(key_for(list)) }
-    refresh_geoip(settings['geoip_url']) if due?('geoip') && !settings['geoip_url'].to_s.empty?
+    case country_source(settings)
+    when 'ipdeny'
+      geo = source('geoip').first
+      refresh_ipdeny if !geo || geo[:refresh_at].to_i <= Time.now.to_i || geo[:refresh_at].to_i > Time.now.to_i + IPdeny::INTERVAL
+    when 'mmdb'
+      refresh_geoip(settings['geoip_url']) if due?('geoip')
+    end
     if due?('retention')
       before = Time.now.to_i - 86_400 * Integer(settings.fetch('retention', 30))
       Store.db[:records].where(kind: 'login_logs').where(Sequel.function(:json_extract, :payload, '$.at') < before).delete

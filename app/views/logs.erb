@@ -79,7 +79,7 @@
       <div class="form-hint">
         Showing original UTC lines from per-service daily <code>/data/logs/hosts/</code> and <code>/data/logs/streams/</code> files.
         <% unless Store.monitoring? %><strong>Monitoring is off. New writes and live refresh are paused.</strong><% end %>
-        Country flags refer to the logged peer IP. ZZ means private or unknown.
+        Country codes refer to the logged peer IP. ZZ means private or unknown.
         <% if Feeds.source('geoip').get(:version) == 'db-ip' %><a href="https://db-ip.com/" target="_blank" rel="noreferrer">IP Geolocation by DB-IP</a><% end %>
         To save events, enable <strong>Persist access logs</strong> in the host or stream's General tab.
         Live view shows today's UTC files. Load previous days from <code>.log.gz</code> archives in batches of up to 500 lines. Reading history pauses live refresh.

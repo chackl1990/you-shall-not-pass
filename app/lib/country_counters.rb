@@ -12,7 +12,6 @@ class CountryCounters
   def initialize
     @guard = Mutex.new
     @rows = {}
-    @labels = { 'ZZ' => '🌐 ZZ' }
     @cache = {}
     @check_database = true
   end
@@ -27,14 +26,8 @@ class CountryCounters
   end
 
   # The archive writer shares the bounded IP cache, without counting events.
-  def access_label(peer)
-    @guard.synchronize do
-      code = country(peer)
-      @labels[code] ||= begin
-        flag = code.bytes.map { |byte| 0x1F1E6 + byte - 65 }.pack('U*')
-        "#{flag} #{code}".freeze
-      end
-    end
+  def access_code(peer)
+    @guard.synchronize { country(peer) }
   end
 
   def snapshot
@@ -63,7 +56,7 @@ class CountryCounters
 
   def close
     @guard.synchronize do
-      @reader&.close
+      @reader.close if @reader.is_a?(MaxMind::DB)
       @reader = @version = nil
       @check_database = true
       @cache.clear
@@ -74,15 +67,20 @@ class CountryCounters
 
   def refresh
     @check_database = false
-    path = Feeds.mmdb
+    path = Feeds.country_path
     stat = File.stat(path) if File.file?(path)
     version = [stat.dev, stat.ino, stat.mtime] if stat
     return if @version == version
     @cache.clear
     previous = @reader
     @reader = @version = nil
-    previous&.close
+    previous.close if previous.is_a?(MaxMind::DB)
     return unless version
+    if path == Feeds.ipdeny_path
+      @reader = Feeds.ipdeny_index(stat)
+      @version = version
+      return
+    end
     # Keep small country databases in memory. Larger City databases stay file-backed.
     mode = stat.size <= 16 * 1024 * 1024 ? MaxMind::DB::MODE_MEMORY : MaxMind::DB::MODE_FILE
     @reader = MaxMind::DB.new(path, mode: mode)
@@ -98,18 +96,22 @@ class CountryCounters
     address = IPAddr.new(peer)
     address = address.native if address.ipv4_mapped?
     unless address.private? || address.loopback? || address.link_local?
-      # Reuse a result across a subnet only if the database covers it in full.
-      # Disjoint integer keys distinguish IPv4 /24 and IPv6 /64 from exact IP strings.
-      prefix = address.ipv4? ? 24 : 64
-      network = address.ipv4? ? address.to_i >> 8 : ~(address.to_i >> 64)
-      code = @cache[network]
-      unless code
-        record, depth = @reader.get_with_prefix_length(address)
-        code = record&.dig('country', 'iso_code')
-        code = 'ZZ' unless code.is_a?(String) && /\A[A-Z]{2}\z/.match?(code)
-        if depth <= prefix
-          @cache.shift if @cache.size >= LIMIT
-          @cache[network] = code.freeze
+      if @reader.is_a?(IPdeny)
+        code = @reader.lookup(address)
+      else
+        # Reuse a result across a subnet only if the database covers it in full.
+        # Disjoint integer keys distinguish IPv4 /24 and IPv6 /64 from exact IP strings.
+        prefix = address.ipv4? ? 24 : 64
+        network = address.ipv4? ? address.to_i >> 8 : ~(address.to_i >> 64)
+        code = @cache[network]
+        unless code
+          record, depth = @reader.get_with_prefix_length(address)
+          code = record&.dig('country', 'iso_code')
+          code = 'ZZ' unless code.is_a?(String) && /\A[A-Z]{2}\z/.match?(code)
+          if depth <= prefix
+            @cache.shift if @cache.size >= LIMIT
+            @cache[network] = code.freeze
+          end
         end
       end
     end

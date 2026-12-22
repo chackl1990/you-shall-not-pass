@@ -55,7 +55,8 @@
      sections['Management'] = [['management_domain','Restrict console to this hostname (optional)'],['management_certificate_id','Certificate',certs],
        ['timezone','Server time zone',Admin::SERVER_ZONES,'Europe/Vienna'],['retention','Log retention in days, including saved access',:number,30]]
      sections['Network'] = [['global_ids','Global blocklist · overrides every exemption',lists],
-       ['trusted_proxies','Trusted reverse proxies',:area],['dns_grace','DNS failure grace in seconds',:number,300],['geoip_url','Country MMDB update URL']]
+       ['trusted_proxies','Trusted reverse proxies',:area],['dns_grace','DNS failure grace in seconds',:number,300],['geoip_source','Country source',{'ipdeny'=>'IPdeny · OpenWrt banIP · every 6 hours','mmdb'=>'Custom MMDB URL','paused'=>'Keep local data · no downloads'}],
+       ['geoip_url','Country MMDB update URL']]
      sections['Nginx'] = [['log_interval','Read Nginx access logs every (seconds, 1–60)',:number,15],
        ['stream_check_interval','TCP/UDP permission check interval (seconds)',:decimal,Access::DEFAULT_STREAM_CHECK_INTERVAL],
        ['default_site','Unmatched requests',%w[404 444 welcome redirect html]],['default_redirect_url','Default redirect URL'],['default_html','Default site HTML',:area],['advanced_http','HTTP directives',:area]]
@@ -100,7 +101,7 @@
       <% end %>
       <div class="row g-3">
         <% fields.each do |key,label,mode,default|
-             value = key == 'geoip_url' ? Feeds.suggested_country_url(r) : r.fetch(key,default)
+             value = key == 'geoip_source' ? Feeds.country_source(r) : r.fetch(key,default)
              multiple = key.end_with?('_ids')
              effect = %w[allow_ids deny_ids].include?(key) ? key.delete_suffix('_ids') : nil %>
           <div class="<%= mode==:area || hints.key?(key) ? 'col-12' : 'col-md-6' %><%= ' switch-field' if mode==:check %><%= " rule-#{effect}" if effect %>">
@@ -198,7 +199,14 @@
               <select id="f-<%= key %>" class="form-select" <%= %(aria-label="#{label}") if effect %> name="<%= key %><%= '[]' if multiple %>" <%= 'multiple size="5"' if multiple %>>
                 <% mode.each do |v,text| %><option value="<%= h v %>" <%= 'selected' if Array(value).map(&:to_s).include?(v.to_s) %>><%= h(text || v) %></option><% end %>
               </select>
-              <% if key == 'certificate_id' && web && !r['id'] %>
+              <% if key == 'geoip_source' %>
+                <div class="form-hint">IPdeny supplies IPv4 and IPv6 ranges for country rules, access logs and monitoring. Failed updates keep the previous data.
+                  <% if (geo = Feeds.source('geoip').first) %>
+                    <div>Last check · <%= h geo[:status] %></div>
+                    <% if geo[:updated_at] %>Last success · <time data-time="<%= geo[:updated_at] %>"><%= Time.at(geo[:updated_at]).utc %></time><% end %>
+                  <% end %>
+                </div>
+              <% elsif key == 'certificate_id' && web && !r['id'] %>
                 <div class="form-hint" id="certificate-hint">Automatic selects a valid certificate for all domains, preferring a matching wildcard. Choose another option to override it.</div>
               <% elsif key == 'logic' %>
                 <div class="form-hint">
@@ -220,7 +228,7 @@
             <% else %>
               <input id="f-<%= key %>" <%= 'min="1" max="60" required' if key=='log_interval' %> type="<%= mode==:number ? 'number' : 'text' %>" class="form-control" name="<%= key %>" value="<%= h value %>" <%= 'readonly' if key=='username' && r['id'] %>>
               <% if key == 'geoip_url' %>
-                <div class="form-hint">Save to use the suggested monthly <a href="https://db-ip.com/db/download/ip-to-country-lite" rel="noreferrer" target="_blank">DB-IP Country Lite</a> download. <code>{YYYY-MM}</code> follows the UTC month. A fixed HTTPS URL is checked daily. Clear and save to keep the current file without updates.</div>
+                <div class="form-hint">Only used with Custom MMDB URL. Fixed HTTPS URLs refresh daily. <code>{YYYY-MM}</code> selects monthly updates.</div>
               <% elsif key == 'acme_port' %>
                 <div class="form-hint" id="acme-routing" aria-live="polite">Default 80. The application uses the Forward port on the General tab.</div>
               <% elsif key == 'target' && @kind == 'hosts' %>

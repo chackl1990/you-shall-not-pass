@@ -18,7 +18,7 @@ module Admin
     'user_lists'=>%w[name enabled type ldap_host ldap_port ldap_dn],
     'members'=>%w[list_id username name enabled email totp_required force_change],
     'lists'=>%w[name type entries list_ids enabled url format column interval description],
-    'settings'=>%w[timezone management_domain management_certificate_id global_ids trusted_proxies log_interval stream_check_interval dns_grace geoip_url retention advanced_http default_site default_redirect_url default_html],
+    'settings'=>%w[timezone management_domain management_certificate_id global_ids trusted_proxies log_interval stream_check_interval dns_grace geoip_source geoip_url retention advanced_http default_site default_redirect_url default_html],
     'locks'=>%w[rule type scope expires_at]
   }.freeze
   BOOLEAN = %w[persist_access_log enabled websockets cache block_exploits proxy_redirect proxy_buffering acme_passthrough forward_auth preserve_path force_ssl http2 hsts

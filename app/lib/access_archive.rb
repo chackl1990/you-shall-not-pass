@@ -17,7 +17,7 @@ module AccessArchive
   FILE_NAME = /\A\d{4}-\d\d-\d\d(?:-(hosts|streams)-([1-9]\d{0,18}))?(?:-legacy-[a-f0-9]{64})?(?:-part-\d+)?\.log(?:\.gz)?\z/
   URL = %r{https?://(?:[a-zA-Z0-9._-]{1,253}|\[[0-9a-fA-F:]{2,45}\])(?::\d{1,5})?/[a-zA-Z0-9._~+%/,:!=\[\]-]{0,1023}}
   VALID_URL = /\A#{URL}\z/
-  LINE = /\A(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) ([a-zA-Z0-9][a-zA-Z0-9._-]{0,119}) ([a-fA-F0-9.:]{2,45}) (?:[🇦-🇿]{2} [A-Z]{2}|🌐 ZZ) ([A-Z]{2,12}) (\d{1,3}) (\d{1,20})(?: (#{URL}))?\n\z/
+  LINE = /\A(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) ([a-zA-Z0-9][a-zA-Z0-9._-]{0,119}) ([a-fA-F0-9.:]{2,45}) (?:(?:[🇦-🇿]{2}|🌐) )?[A-Z]{2} ([A-Z]{2,12}) (\d{1,3}) (\d{1,20})(?: (#{URL}))?\n\z/
   LEGACY_LINE = /\A(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) ((?:hosts|streams):[1-9]\d{0,18}) ([a-fA-F0-9.:]{2,45}) ([A-Z]{2,12}) (\d{1,3}) (\d{1,20})(?: (#{URL}))?\n\z/
 
   def safe_url(value)
@@ -140,7 +140,7 @@ module AccessArchive
         country = nil
       else
         label = names[scope]&.last || scope.partition(':').first
-        country = Logbook.countries.access_label(ip)
+        country = Logbook.countries.access_code(ip)
       end
       line = "#{stamp} #{label} #{ip}#{" #{country}" if country} #{row['method']} #{row['status']} #{row['bytes']}#{" #{row['url']}" if row['url']}\n"
       raise ArgumentError unless pattern.match?(line)

@@ -39,6 +39,7 @@ class AccessTest < GateTest
 
   def test_no_lists_preinstalled
     assert_empty Store.all('lists')
+    Store.save('settings', Store.settings.merge('geoip_source'=>'paused'))
     Feeds.tick
     assert_empty Store.all('lists')
     assert_equal :allow, decide({})
@@ -209,6 +210,7 @@ class AccessTest < GateTest
   def test_log_retention
     Store.save('login_logs', 'scope' => 'admin', 'ip' => IP, 'at' => 0)
     Access.attempt('admin', IP, true)
+    Store.save('settings', Store.settings.merge('geoip_source'=>'paused'))
     Feeds.tick
     assert_equal 1, Store.all('login_logs').size
   end

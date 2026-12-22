@@ -6,7 +6,7 @@ require_relative 'backup_snapshot'
 # online, but never move a database beneath an open SQLite connection.
 module BackupRestore
   extend self
-  CONTENT = %w[master.key certificates country.mmdb providers gate.sqlite].freeze
+  CONTENT = %w[master.key certificates country.mmdb country.ipdeny providers gate.sqlite].freeze
   MANAGED = (CONTENT + BackupSnapshot::SQLITE_FILES + %w[nginx acme run]).uniq.freeze
 
   def path(data) = File.join(data, '.ysnp-restore')

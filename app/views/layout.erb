@@ -50,6 +50,10 @@
             <li class="nav-item">
               <a class="nav-link <%= 'selected' if @path == url || (url != '/' && @path.start_with?(url + '/')) %>" href="<%= url %>">
                 <svg class="icon me-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="<%= icon %>"/></svg><%= label %>
+                <% if url == '/updates' %>
+                  <span id="restart-dot" class="ms-2" role="img" aria-label="Restart required" title="Restart required"
+                    <%= 'hidden' if Maintenance.required.empty? %> <%= 'data-busy' if Updates.busy? %>></span>
+                <% end %>
               </a>
             </li>
           <% end %>

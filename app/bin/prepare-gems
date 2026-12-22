@@ -5,6 +5,16 @@ require 'rbconfig'
 require 'rubygems'
 
 Dir.chdir(File.expand_path('..', __dir__))
+mode = ARGV.shift || '--boot'
+abort 'Expected --boot, --check or --update' unless ARGV.empty? && %w[--boot --check --update].include?(mode)
+# The live service should win CPU time while native extensions compile.
+unless mode == '--boot'
+  begin
+    Process.setpriority(Process::PRIO_PROCESS, 0, 10)
+  rescue SystemCallError, NotImplementedError
+    # Some container policies do not permit changing process priorities.
+  end
+end
 home = File.expand_path('gems')
 abort 'Expected GEM_HOME in the application directory' unless File.expand_path(Gem.dir) == home
 FileUtils.mkdir_p(home, mode: 0o700)
@@ -19,9 +29,11 @@ File.open(File.join(home, '.install.lock'), File::RDWR | File::CREAT | File::NOF
   FileUtils.mkdir_p(ENV['TMPDIR'], mode: 0o700)
   ENV['BUNDLE_FROZEN'] = ENV['BUNDLE_PATH__SYSTEM'] = 'true'
   if Gem::Specification.find_all_by_name('bundler', version).empty?
+    abort 'Locked Bundler unavailable for read-only check.' if mode == '--check'
     system(RbConfig.ruby, '-S', 'gem', 'install', 'bundler', '-v', version, '--no-document', exception: true)
   end
+  gem 'bundler', version if mode == '--check'
   bundle = [RbConfig.ruby, '-S', 'bundle', "_#{version}_"]
   require_relative '../lib/gem_maintenance'
-  GemMaintenance.new(home, bundle, version).run
+  GemMaintenance.new(home, bundle, version).run(update: mode == '--update', check: mode == '--check')
 end

@@ -20,7 +20,7 @@ The first start needs access to RubyGems and time to compile native extensions. 
 
 ## Application updates
 
-Open **Operations → Updates** as an administrator. GitHub checks run at startup and every 24 hours. Select a release or a tested main commit and confirm the download. **Restart the Docker container after preparation completes** with **Restart and activate update** or `docker compose restart gate`. See [application updates](docs/updates.md) for persistence, source rules and recovery.
+Open **Operations → Updates** as an administrator. GitHub checks run at startup and every 24 hours. Select a release or a tested main commit and confirm the download. A red dot beside **Updates** indicates a pending restart. Use **Restart Docker** to activate prepared application files, **Restart Ruby** for gems or a Ruby patch, and **Restart NGINX** for an NGINX patch. The native health probe requires a new image. A mounted checkout alone retains the probe defined by the old image. See [application updates](docs/updates.md) for persistence, source rules and recovery.
 
 ## Updating an existing installation
 
@@ -125,6 +125,7 @@ For local development use Linux with libseccomp2, Ruby 4.0.10, Bundler 4, Nginx 
 cd app
 python test/browser.py
 python test/console.py
+python test/restart.py
 python test/isolation.py
 python test/stream_browser.py
 python test/locations.py

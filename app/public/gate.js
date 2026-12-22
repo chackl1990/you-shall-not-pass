@@ -209,20 +209,37 @@ function askAction(message, action = 'Continue', danger = false) {
 })();
 
 (() => {
-  if (document.querySelector('[data-restarting]')) {
-    const reconnect = async () => {
+  const dot = document.getElementById('restart-dot');
+  // The dashboard already gets this state with each monitoring sample.
+  if (dot && !document.getElementById('monitoring')) {
+    const restarting = !!document.querySelector('[data-restarting]');
+    const busy = !!document.querySelector('[data-update-busy]');
+    let active = restarting || busy || dot.hasAttribute('data-busy');
+    let timer, pending;
+    const refresh = async () => {
+      if (document.hidden || pending) return;
+      clearTimeout(timer);
+      pending = true;
       try {
-        const response = await fetch('/updates', {cache:'no-store', redirect:'manual'});
-        if (response.type === 'opaqueredirect' || response.ok) {
-          location.replace('/updates');
+        const response = await fetch('/updates/status', {cache:'no-store', redirect:'manual'});
+        if (response.type === 'opaqueredirect' || [401, 403].includes(response.status)) {
+          active = false;
+          if (busy || restarting) location.replace('/updates');
           return;
         }
-      } catch { /* The listener is down while the runtime starts. */ }
-      setTimeout(reconnect, 5000);
+        if (!response.ok) return;
+        const status = await response.json();
+        dot.hidden = !status.required.length;
+        active = status.busy || status.restarting;
+        if ((busy && !active) || (restarting && !status.restarting)) location.replace('/updates');
+      } catch { /* The listener may be down while the service starts. */ }
+      finally {
+        pending = false;
+        if (active && !document.hidden) timer = setTimeout(refresh, 5000);
+      }
     };
-    setTimeout(reconnect, 6000);
-  } else if (document.querySelector('[data-update-busy]')) {
-    setTimeout(() => window.location.reload(), 2500);
+    if (active) timer = setTimeout(refresh, restarting ? 5000 : 2500);
+    document.addEventListener('visibilitychange', refresh);
   }
   const source = document.querySelector('#update-source');
   if (!source) return;

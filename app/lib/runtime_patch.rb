@@ -13,13 +13,21 @@ class RuntimePatch
   PARTS = %w[ruby nginx].freeze
   attr_reader :step
 
-  def self.pending? = PARTS.any? { |part| File.symlink?("#{ROOT}/#{part}.next") }
+  def self.prepared?(part) = File.symlink?("#{ROOT}/#{part}.next")
+  def self.pending? = PARTS.any? { |part| prepared?(part) }
   def self.active? = PARTS.any? { |part| File.symlink?("#{ROOT}/#{part}") }
 
   def self.confirm
     return if @confirmed || ENV['YSNP_CONTAINER'] != '1'
     PARTS.each { |part| FileUtils.rm_f("#{ROOT}/#{part}.trial") }
     @confirmed = true
+  end
+
+  def self.activate_nginx
+    system('sh', 'bin/activate-runtime', 'nginx', exception: true)
+    ENV['PATH'] = ["#{ROOT}/nginx/bin", *ENV.fetch('PATH').split(':')].uniq.join(':')
+    ENV['NGINX_HEADERS_MODULE'] = "#{ROOT}/nginx/ngx_http_headers_more_filter_module.so"
+    @nginx_version = nil
   end
 
   def self.nginx_version

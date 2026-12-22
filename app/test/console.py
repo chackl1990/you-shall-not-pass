@@ -42,6 +42,18 @@ def smoke(token):
             assert brand.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
             assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
         assert page.locator("main").bounding_box()["width"] <= 1000
+        assert page.locator("#restart-dot").is_hidden()
+
+        def with_restart(route):
+            response = route.fetch()
+            payload = response.json()
+            payload["restart_required"] = True
+            route.fulfill(response=response, json=payload)
+
+        page.route(BASE + "/monitoring/live", with_restart)
+        check("/")
+        page.locator('a[href="/updates"] #restart-dot').wait_for()
+        page.unroute(BASE + "/monitoring/live", with_restart)
         for path in ["hosts","streams","users","user_lists","lists","certificates"]:
             check("/" + path)
             check("/" + path + "/new")
@@ -50,8 +62,16 @@ def smoke(token):
             page.wait_for_url(BASE + "/" + path)
         check("/updates")
         assert page.locator("#update-source option").count() == 4
-        assert page.locator('button[value=restart]').is_visible()
-        assert page.locator('button[value=gems]').is_visible()
+        assert page.locator("#restart-dot").is_hidden()
+        assert page.locator('button[value="check_gems"]').inner_text() == "Check gems"
+        for action, label in [("restart_ruby", "Restart Ruby"), ("restart_nginx", "Restart NGINX"),
+                              ("restart", "Restart Docker"), ("gems", "Update gems")]:
+            button = page.locator(f'button[value="{action}"]')
+            assert button.is_visible() and button.inner_text() == label
+            assert button.get_attribute("data-confirm")
+        page.set_viewport_size({"width":360, "height":820})
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        page.set_viewport_size({"width":1280, "height":820})
         assert "Temporary fix only" in page.locator("main").inner_text()
         page.select_option("#update-source", "custom")
         assert page.is_visible("#update-tag")

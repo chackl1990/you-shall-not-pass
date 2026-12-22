@@ -13,36 +13,98 @@ class GemMaintenance
     @checkout = File.expand_path('Gemfile')
     @active = File.join(@dir, 'Gemfile')
     @candidate = File.join(@dir, 'candidate')
+    @available = File.join(@dir, 'available.json')
+    @pending = File.join(@dir, 'pending.lock')
+    @status = File.join(@dir, 'status')
   end
 
-  def run
+  def run(update: false, check: false)
     raise 'Invalid gem cache' unless File.realpath(@home) == File.expand_path(@home)
     FileUtils.mkdir_p(@dir)
+    raise 'Invalid gem runtime directory' if File.symlink?(@dir)
     signature = Digest::SHA256.hexdigest(File.binread('Gemfile') + "\0" + File.binread('Gemfile.lock'))
     stamp = File.join(@dir, 'source')
     if !File.file?(@active) || !File.file?(stamp) || File.read(stamp) != signature || !File.file?("#{@active}.lock")
+      abort 'Application dependencies changed. Restart Ruby before updating gems.' if update || check
+      FileUtils.rm_f([@pending, @available])
       FileUtils.cp('Gemfile', @active)
       replace('Gemfile.lock', "#{@active}.lock")
       File.write(stamp, signature)
     end
+    begin
+      return check_versions if check
+      update ? stage : boot
+    ensure
+      FileUtils.rm_f([@candidate, "#{@candidate}.lock"])
+    end
+  end
+
+  def versions(path)
+    require 'bundler'
+    specs = Bundler::LockfileParser.new(File.read("#{path}.lock")).specs
+    specs.group_by(&:name).transform_values { |group| group.map { |spec| spec.version.to_s }.uniq.sort.join(', ') }
+  end
+
+  # Resolve against a disposable lock. No install, exec, pruning or promotion.
+  def check_versions
+    FileUtils.cp(@active, @candidate)
+    FileUtils.cp("#{@active}.lock", "#{@candidate}.lock")
+    unless command(@candidate, 'lock', '--update', frozen: false)
+      File.write(@status, 'Gem check failed. Running dependencies unchanged.')
+      abort 'Could not resolve available gem versions.'
+    end
+    current, proposed = versions(@active), versions(@candidate)
+    changes = (current.keys | proposed.keys).sort.filter_map do |name|
+      [name, current[name], proposed[name]] if current[name] != proposed[name]
+    end
+    File.write("#{@available}.new", JSON.generate(changes))
+    File.rename("#{@available}.new", @available)
+    File.write(@status, changes.empty? ? 'Compatible gems are up to date.' : 'Gem changes available. Nothing installed.')
+  end
+
+  # Live Ruby processes may still lazily require files from the active set.
+  # Only install additions here. Never prune gems or swap their lock in use.
+  def stage
+    FileUtils.cp(@active, @candidate)
+    FileUtils.cp("#{@active}.lock", "#{@candidate}.lock")
+    puts 'Checking for compatible gem updates'
+    unless command(@candidate, 'update', '--all', '--jobs', '1', '--retry', '0', frozen: false) &&
+           (specs = usable?(@candidate))
+      message = 'Gem update failed. Running dependencies unchanged.'
+      File.write(@status, message)
+      abort message
+    end
+    FileUtils.rm_f(@available)
+    # Bundler may rewrite metadata without changing this platform's gem set.
+    if FileUtils.compare_file("#{@candidate}.lock", "#{@active}.lock") || specs.sort == usable?(@active)&.sort
+      FileUtils.rm_f(@pending)
+      File.write(@status, 'Compatible gems are up to date.')
+    else
+      File.rename("#{@candidate}.lock", @pending)
+      File.write(@status, 'Gem updates ready. Restart Ruby to activate them.')
+    end
+  end
+
+  def boot
     result = 'Using cached dependencies'
-    if ENV['YSNP_DISABLE_GEM_UPDATE'] != '1'
+    if File.file?(@pending)
       FileUtils.cp(@active, @candidate)
-      FileUtils.cp("#{@active}.lock", "#{@candidate}.lock")
-      puts 'Checking for compatible gem updates'
-      if command(@candidate, 'update', '--all', '--jobs', '1', '--retry', '0', frozen: false) && usable?(@candidate)
-        replace("#{@candidate}.lock", "#{@active}.lock")
-        result = 'Compatible gem updates checked'
+      FileUtils.cp(@pending, "#{@candidate}.lock")
+      runtime = usable?(@candidate)
+      if runtime
+        File.rename(@pending, "#{@active}.lock")
+        result = 'Gem updates activated'
       else
-        warn 'Gem update failed. Checking the previous runtime lock.'
-        result = 'Update failed. Using the previous lock'
+        FileUtils.rm_f(@pending)
+        warn 'Staged gems failed validation. Keeping the previous runtime lock.'
+        result = 'Gem activation failed. Using the previous lock'
       end
     end
 
     # A docker exec or an older entrypoint may run Bundler from /app
     # without inheriting the service's BUNDLE_GEMFILE. Repair both locks,
     # including caches pruned by an earlier release.
-    runtime = ensure_bundle(@active)
+    runtime ||= ensure_bundle(@active)
     same = FileUtils.compare_file("#{@active}.lock", "#{@checkout}.lock")
     checkout = same ? runtime : ensure_bundle(@checkout)
     if !runtime && checkout
@@ -59,9 +121,7 @@ class GemMaintenance
       warn 'Checkout dependencies unavailable. Keeping the working runtime and skipping cleanup.'
       result += '. Checkout repair pending. Cleanup skipped.'
     end
-    File.write(File.join(@dir, 'status'), result)
-  ensure
-    FileUtils.rm_f([@candidate, "#{@candidate}.lock"])
+    File.write(@status, result)
   end
 
   def replace(source, target)

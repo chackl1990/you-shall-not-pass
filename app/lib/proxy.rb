@@ -618,8 +618,8 @@ module Proxy
     NGINX
   end
 
-  def validate(file)
-    log, result = Open3.capture2e('nginx', '-e', 'stderr', '-t', '-p', "#{directory}/", '-c', file)
+  def validate(file, binary: 'nginx')
+    log, result = Open3.capture2e(binary, '-e', 'stderr', '-t', '-p', "#{directory}/", '-c', file)
     raise ConfigError, log.lines.first(5).join unless result.success? && !log.include?('conflicting server name')
   end
 
@@ -638,14 +638,14 @@ module Proxy
     false
   end
 
-  def apply(bootstrap: false)
+  def apply(bootstrap: false, reuse: false)
     MUTEX.synchronize do
       dir = directory
       FileUtils.mkdir_p("#{dir}/empty")
       # Changes can originate in the certificate worker and management process.
       File.open("#{dir}/apply.lock", File::RDWR | File::CREAT, 0o600) do |lock|
         lock.flock(File::LOCK_EX)
-        install(dir, bootstrap).tap do
+        install(dir, bootstrap, reuse).tap do
           RamEvents.logging = Store.settings.fetch('access_log',true)
           Logbook.refresh_servers
           Logbook.event('ruby_management', bootstrap ? 'Nginx configuration prepared' : 'Nginx configuration applied')
@@ -656,7 +656,7 @@ module Proxy
     raise ConfigError, e.message
   end
 
-  def install(dir, bootstrap)
+  def install(dir, bootstrap, reuse)
     version = SecureRandom.hex(12)
     temp = "#{dir}/candidate-#{version}.conf"
     file = "#{dir}/nginx.conf"
@@ -673,7 +673,12 @@ module Proxy
         File.write(temp, settings.fetch('default_html', ''), perm: 0o600)
         File.rename(temp, "#{dir}/#{default_page(settings)}")
       end
-      File.write(temp, preview(version: version), perm: 0o600)
+      candidate = preview(version: version)
+      if reuse && previous
+        old_version = previous[/location \/ \{ return 200 "([0-9a-f]{24})"; \}/, 1]
+        return true if old_version && candidate.sub(version, old_version) == previous && serving?(old_version)
+      end
+      File.write(temp, candidate, perm: 0o600)
       validate(temp)
       File.rename(temp, file)
       return true if bootstrap

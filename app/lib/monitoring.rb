@@ -6,7 +6,7 @@ require_relative 'nginx_status'
 require_relative 'live_traffic'
 require_relative 'resource_stats'
 require_relative 'updates'
-require_relative 'runtime_patch'
+require_relative 'maintenance'
 
 # One process samples Nginx independently of dashboard visitors and scrapers.
 # Only the fixed allowlist below is exposed, including configured host names and numeric IDs.
@@ -77,6 +77,8 @@ class Monitoring
     @sampled_at = 0
   end
 
+  attr_writer :pid
+
   def start(nginx, streams, portal_pid)
     @portal_pid = portal_pid
     @pid, @streams, @resources = nginx, streams, ResourceStats.new
@@ -133,6 +135,7 @@ class Monitoring
     traffic = @traffic.snapshot(scopes: scopes, now: now, hosts: hosts)
     data = {at: at, traffic: traffic, hosts: hosts}
     if user['admin'] == true
+      data[:restart_required] = !Maintenance.required.empty?
       data[:system] = @system if @system && status
       data[:protocols] = @protocols if @protocols && status
       data[:nginx] = status ? status.slice(:active, :reading, :writing, :waiting).merge(up: true) : {up: false}

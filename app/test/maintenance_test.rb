@@ -45,6 +45,98 @@ class MaintenanceTest < GateTest
     Updates.release
   end
 
+  def test_restart_targets_and_admin_status
+    request = lambda do |user, path|
+      token = Identity.issue('admin', Store.settings, user)
+      Rack::MockRequest.new(App.new).get("https://gate.test#{path}",
+        'HTTP_X_GATE_SCOPE'=>'admin','HTTP_X_GATE_IP'=>'192.0.2.1',
+        'HTTP_COOKIE'=>"__Host-s_#{Identity.digest('admin')[0,12]}=#{token}")
+    end
+    assert_equal 403, request.call(@manager, '/updates/status').status
+    RuntimePatch.stub(:prepared?, ->(part) { part == 'nginx' }) do
+      assert_equal ['nginx'], Maintenance.required
+    end
+    Maintenance.stub(:required, ['ruby']) do
+      body = request.call(@admin, '/updates').body
+      assert_match(/id="restart-dot"[^>]+>\s*<\/span>/, body)
+      refute_match(/id="restart-dot"[^>]*hidden/, body)
+      assert_match(/data-restart-required.*?value="restart_ruby"/m, body)
+      assert_equal ['ruby'], JSON.parse(request.call(@admin, '/updates/status').body)['required']
+    end
+    Maintenance.stub(:enabled?, true) do
+      Maintenance::TARGETS.each do |action, target|
+        assert_equal 303, post(@admin, action).status
+        assert_equal target, Maintenance.restart_target
+        assert_equal target, JSON.parse(request.call(@admin, '/updates/status').body)['restarting']
+        Maintenance.finished('Done')
+        refute Updates.busy?
+      end
+    end
+  ensure
+    Maintenance.instance_variable_set(:@progress, nil)
+    Maintenance.instance_variable_set(:@deadline, nil)
+    Updates.release
+  end
+
+  def test_startup_restarts_only_ruby_after_a_successful_changed_bundle
+    previous = ENV.delete('YSNP_DISABLE_GEM_UPDATE')
+    Maintenance.stub(:enabled?, true) do
+      Maintenance.stub(:gem_cache?, true) do
+        Maintenance.stub(:required, []) do
+          [[false, true], [true, false], [true, true]].each do |success, changed|
+            Maintenance.stub(:update_gems, success) do
+              Maintenance.stub(:gems_pending?, changed) do
+                capture_io { Maintenance.automatic_gems(startup: true) }
+              end
+            end
+            assert_equal success && changed, Maintenance.restarting?
+            assert_equal success && changed, Updates.busy?
+          end
+          assert_equal 'ruby', Maintenance.restart_target
+          Certificates.stub(:ordering?,true) { refute Maintenance.due? }
+          assert Maintenance.due?
+        end
+      end
+    end
+  ensure
+    ENV['YSNP_DISABLE_GEM_UPDATE'] = previous
+    Maintenance.instance_variable_set(:@deadline,nil)
+    Updates.release
+  end
+
+  def test_periodic_and_manual_gem_checks_never_install
+    prev = ENV.delete('YSNP_DISABLE_GEM_UPDATE')
+    modes = []
+    Maintenance.stub(:enabled?, true) do
+      Maintenance.stub(:gem_cache?, true) do
+        Maintenance.stub(:gem_task, ->(mode) { modes << mode }) do
+          Maintenance.automatic_gems
+          Maintenance.submit({'action'=>'check_gems'}, @admin).value
+          assert_equal %w[--check --check], modes
+          refute Maintenance.restarting?
+          refute Updates.busy?
+        end
+      end
+    end
+  ensure
+    ENV['YSNP_DISABLE_GEM_UPDATE'] = prev
+  end
+
+  def test_manual_gem_updates_run_without_stopping_services
+    signals = Queue.new
+    Maintenance.stub(:enabled?, true) do
+      Maintenance.stub(:gem_cache?, true) do
+        Maintenance.stub(:update_gems, -> { signals << :running }) do
+          task = Maintenance.submit({'action'=>'gems'}, @admin)
+          task.value
+          assert_equal :running, signals.pop(true)
+          refute Maintenance.restarting?
+          refute Updates.busy?
+        end
+      end
+    end
+  end
+
   def test_patch_requires_newer_official_patch_and_matching_digest
     sha = Digest::SHA256.hexdigest('source')
     newer = RUBY_VERSION.split('.').tap { |v| v[2] = v[2].to_i + 1 }.join('.')

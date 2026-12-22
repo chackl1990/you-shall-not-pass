@@ -104,6 +104,9 @@ module Admin
       end
       return render('logs','Logs')
     when '/locks' then return render('locks','Security') if @req.get?
+    when '/updates/status'
+      raise Management::Forbidden unless @req.get? && @user['admin']
+      return json({required: Maintenance.required, busy: Updates.busy?, restarting: Maintenance.restart_target})
     when '/updates'
       raise Management::Forbidden unless @user['admin']
       if @req.post?

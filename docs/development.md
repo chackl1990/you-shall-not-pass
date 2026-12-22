@@ -45,7 +45,7 @@ The application directory includes the Gemfile, lockfile, scripts, providers, ca
 
 ## Gem installation
 
-The Nginx-based image copies /usr/local from `ruby:trixie`. On startup Ruby installs the locked Bundler version if needed, updates compatible dependencies and removes unused versions under /app/gems. See [gem maintenance](updates.md#gem-maintenance). The first boot requires network access. A complete cache can start offline. Native extensions need a writable filesystem that supports execution. Do not share the cache across architectures, Ruby versions or untrusted deployments. The cache is excluded from Git and Docker builds.
+The Nginx-based image copies /usr/local from `ruby:trixie`. On startup Ruby installs any missing locked dependencies and cleans unused versions under /app/gems. Compatible updates are staged in the background after both Ruby processes start. When the automatic startup check installs new versions it restarts Ruby. For manually staged updates, select **Restart Ruby**. See [gem maintenance](updates.md#gem-maintenance). The first boot requires network access. A complete cache can start offline. Native extensions need a writable filesystem that supports execution. Do not share the cache across architectures, Ruby versions or untrusted deployments. The cache is excluded from Git and Docker builds.
 
 The development override uses one writable application mount. For a read-only checkout, create app/gems first and mount a separate writable volume at /app/gems. Preserve the existing /data mount. Older images using /usr/local/bundle still use their preinstalled dependencies. Build or pull the new image once to enable startup installation.
 

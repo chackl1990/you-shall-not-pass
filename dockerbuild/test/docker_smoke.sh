@@ -62,6 +62,7 @@ for attempt in {1..900}; do
       echo 'Private Nginx, Puma and portal health check failed' >&2
       exit 1
     }
+    docker exec -i "$cid" ruby - < dockerbuild/test/docker_healthcheck.rb
     echo 'Docker health check passed'
     docker stop --time 30 "$cid" >/dev/null
     [[ "$(docker inspect --format '{{.State.ExitCode}}' "$cid")" == 0 ]] || {

@@ -11,7 +11,7 @@ These checkboxes track implementation. The [compatibility matrix](docs/npm-featu
 - [x] **Diagnostics** · Text logs with optional auto-scroll, scoped access events and separate diagnostics for response buffering, configured open-file limits and exhausted worker slots.
 - [x] **[Certificate requests](docs/certificates.md)** · Persistent ACME pause and resume, request log, DNS wait status, editable 60-second default timeout and changes during an active wait.
 - [x] **[Application delivery](docs/updates.md)** · Default `./app:/app` mount, GitHub source selection, exact-commit test requirement, automatic `rubytest` on main and manually dispatched `dockerbuild`.
-- [x] **Container maintenance controls** · Administrator restart, compatible gem updates and cleanup, and manually prepared temporary Ruby or Nginx patches. End-to-end container verification remains below.
+- [x] **Container maintenance controls** · Separate Ruby, NGINX and container restarts, saved configuration startup, background gem staging, restart notifications and manually prepared temporary Ruby or NGINX patches. End-to-end container verification remains below.
 
 ## Verified locally
 

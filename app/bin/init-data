@@ -11,26 +11,11 @@ fi
 if [ -d /data/backups ] && [ ! -L /data/backups ] && [ "$(stat -c %u /data/backups)" = 10001 ]; then
   chown -h 0:0 /data/backups
 fi
-# Only an administrator can prepare a verified runtime in the container layer.
-for part in ruby nginx; do
-  base=/opt/ysnp/$part
-  # If the previous trial never reached the private Nginx probe, roll back.
-  if [ -f "$base.trial" ]; then
-    echo "Reverting unconfirmed $part patch" >&2
-    if [ -L "$base.previous" ]; then
-      mv -Tf "$base.previous" "$base"
-    else
-      rm -f "$base"
-    fi
-    rm -f "$base.trial"
-  fi
-  if [ -L "$base.next" ]; then
-    rm -f "$base.previous"
-    if [ -L "$base" ]; then cp -P "$base" "$base.previous"; fi
-    touch "$base.trial"
-    mv -Tf "$base.next" "$base"
-  fi
-done
+if [ -d /app/.ysnp-next ]; then
+  ruby /app/lib/update_files.rb
+  exec /bin/sh /app/bin/init-data "$@"
+fi
+sh /app/bin/activate-runtime ruby nginx
 if [ -x /opt/ysnp/ruby/bin/ruby ]; then
   export PATH="/opt/ysnp/ruby/bin:$PATH"
 fi
@@ -38,14 +23,14 @@ if [ -x /opt/ysnp/nginx/bin/nginx ]; then
   export PATH="/opt/ysnp/nginx/bin:$PATH"
   export NGINX_HEADERS_MODULE=/opt/ysnp/nginx/ngx_http_headers_more_filter_module.so
 fi
-if [ -f /opt/.ysnp-refresh-gems ]; then
-  rm /opt/.ysnp-refresh-gems
-  unset YSNP_DISABLE_GEM_UPDATE
+# Only the service command owns listeners. One-off CLI commands stay offline.
+if [ "$1" = bundle ] && [ "${2:-}" = exec ] && [ "${3:-}" = ruby ] && [ "${4:-}" = bin/start ]; then
+  shift 4
+  exec ruby /app/bin/boot "$@"
 fi
-if [ -d /app/.ysnp-next ]; then ruby /app/lib/update_files.rb; fi
 # Older published images already provide a complete system bundle.
 if [ "${GEM_HOME:-}" = /app/gems ]; then
-  ruby /app/bin/prepare-gems
+  ruby /app/bin/prepare-gems --boot
   export BUNDLE_GEMFILE=/app/gems/.runtime/Gemfile
 fi
 if [ "$1" = bundle ]; then exec ruby -S "$@"; fi

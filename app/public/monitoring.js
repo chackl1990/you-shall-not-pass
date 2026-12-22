@@ -131,6 +131,8 @@
 
   function show(data, serverDate) {
     const {at, nginx, traffic} = data;
+    const dot = document.getElementById('restart-dot');
+    if (dot && typeof data.restart_required === 'boolean') dot.hidden = !data.restart_required;
     const now = Number.isFinite(serverDate) ? serverDate : Date.now();
     const stamp = at * 1000;
     if (!valid(at) || Math.abs(now - stamp) > 15000 ||

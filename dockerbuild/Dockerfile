@@ -30,6 +30,9 @@ RUN printf '%s\n' 'load_module /usr/lib/nginx/modules/ngx_http_headers_more_filt
     && nginx -t -c /tmp/check.conf && rm /tmp/check.conf
 
 FROM ${BASE_IMAGE} AS app
+# Keep the probe outside /app so a development bind mount cannot hide it.
+RUN --mount=type=bind,source=dockerbuild/healthcheck.c,target=/tmp/healthcheck.c \
+    cc -std=c11 -Os -Wall -Wextra -Werror -s /tmp/healthcheck.c -o /usr/local/bin/ysnp-healthcheck
 LABEL org.opencontainers.image.title="YouShallNotPass" \
       org.opencontainers.image.description="Self-hosted NGINX reverse proxy with a Ruby dashboard, automatic HTTPS, LDAP, TOTP, and TCP/UDP forwarding. Runs in Docker."
 ARG GATE_REVISION=development
@@ -41,5 +44,5 @@ ENTRYPOINT ["/bin/sh", "/app/bin/init-data"]
 VOLUME ["/data"]
 EXPOSE 80 81 443
 STOPSIGNAL SIGTERM
-HEALTHCHECK --interval=30s --timeout=5s --start-period=5m --retries=3 CMD ["ruby", "--disable=all", "/app/bin/healthcheck"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=5m --retries=3 CMD ["/usr/local/bin/ysnp-healthcheck"]
 CMD ["bundle", "exec", "ruby", "bin/start"]

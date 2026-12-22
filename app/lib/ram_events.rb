@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require 'tmpdir'
+require_relative 'runtime_directory'
 require_relative 'store'
 
 module RamEvents
@@ -31,14 +31,7 @@ module RamEvents
   end
 
   def start
-    if ENV['YSNP_CONTAINER']
-      memory = File.foreach('/proc/self/mountinfo').any? do |line|
-        line.split(' ',6)[4] == '/tmp' && line.include?(' - tmpfs ')
-      end
-      abort 'Mount /tmp as tmpfs before starting the container' unless memory
-    end
-    @root = Dir.mktmpdir('ysnp-', ENV['YSNP_CONTAINER'] ? '/tmp' : Dir.tmpdir)
-    at_exit { FileUtils.remove_entry_secure(@root) if File.directory?(@root) }
+    @root = RuntimeDirectory.events
     %w[settings hosts].each do |kind|
       Store.all(kind).each do |row|
         before = JSON.generate(row)

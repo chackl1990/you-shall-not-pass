@@ -1,0 +1,24 @@
+#!/bin/sh
+set -eu
+umask 077
+# Only an administrator can prepare a verified runtime in the container layer.
+for part do
+  case "$part" in ruby|nginx) ;; *) exit 2 ;; esac
+  base=/opt/ysnp/$part
+  # If the previous trial never reached the private Nginx probe, roll back.
+  if [ -f "$base.trial" ]; then
+    echo "Reverting unconfirmed $part patch" >&2
+    if [ -L "$base.previous" ]; then
+      mv -Tf "$base.previous" "$base"
+    else
+      rm -f "$base"
+    fi
+    rm -f "$base.trial"
+  fi
+  if [ -L "$base.next" ]; then
+    rm -f "$base.previous"
+    if [ -L "$base" ]; then cp -P "$base" "$base.previous"; fi
+    touch "$base.trial"
+    mv -Tf "$base.next" "$base"
+  fi
+done

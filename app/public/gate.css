@@ -21,6 +21,7 @@ body{font-variant-numeric:tabular-nums}
 .navbar-vertical .nav-link:hover{background:#113a43;color:#fff}
 .navbar-vertical .nav-link.selected{background:#154c50;color:#fff;font-weight:600}
 .navbar-vertical .nav-link.selected svg{color:var(--mint)}
+#restart-dot{width:.625rem;height:.625rem;flex:none;border-radius:50%;background:#ff626d}
 .navbar-vertical :focus-visible{outline:2px solid #ffc34c;outline-offset:-2px}
 .nav-label{list-style:none;padding:1.15rem 1.15rem .4rem;color:#91b6bf;font-size:.67rem;font-weight:650;letter-spacing:.11em;text-transform:uppercase}
 .nav-label:first-child{padding-top:.6rem}

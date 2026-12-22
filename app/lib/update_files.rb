@@ -83,6 +83,14 @@ class UpdateFiles
       (installed.fetch('files', {}).keys - files.keys).empty?
   end
 
+  # The trixie tag can move to a newer patch without changing the Ruby ABI.
+  def compatible_ruby?(version)
+    return false unless version.match?(/\A\d+\.\d+\.\d+\z/)
+    target = version.split('.').map(&:to_i)
+    runtime = RUBY_VERSION.split('.').map(&:to_i)
+    target.first(2) == runtime.first(2) && target.last <= runtime.last
+  end
+
   def stage(sha, files)
     raise Invalid unless SHA.match?(sha) && !File.exist?(@next) && !File.symlink?(@next)
     validate(files)
@@ -95,7 +103,7 @@ class UpdateFiles
         raise Invalid unless bytes.bytesize <= MAX && digest(bytes) == hash
         File.binwrite(target, bytes)
       end
-      raise Invalid unless File.read(File.join(tmp,'.ruby-version')).strip == RUBY_VERSION
+      raise Invalid unless compatible_ruby?(File.read(File.join(tmp,'.ruby-version')).strip)
       File.write(File.join(tmp, 'manifest.json'), JSON.generate('sha'=>sha, 'files'=>files))
       File.rename(tmp, @next)
     ensure

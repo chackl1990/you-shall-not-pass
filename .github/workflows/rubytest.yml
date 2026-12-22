@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     container:
-      image: ruby:4.0.10-slim-trixie
+      image: ruby:trixie
       options: --tmpfs /tmp:rw,nosuid,nodev,size=256m,mode=1777
     env:
       YSNP_CONTAINER: '1'
@@ -25,6 +25,7 @@ jobs:
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             git ca-certificates build-essential libssl-dev libyaml-dev pkg-config \
             libseccomp2 openssl tzdata nginx libnginx-mod-http-headers-more-filter libnginx-mod-stream
+          ruby -v
           nginx -v
           test -s /usr/lib/nginx/modules/ngx_stream_module.so
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -5,7 +5,7 @@ require 'net/http'
 require 'openssl'
 require 'securerandom'
 
-abort 'Unexpected Ruby version' unless RUBY_VERSION == '4.0.10'
+puts RUBY_DESCRIPTION
 # Report only the memory figure from the disposable container.
 Dir.glob('/proc/[0-9]*/cmdline').each do |cmd|
   begin

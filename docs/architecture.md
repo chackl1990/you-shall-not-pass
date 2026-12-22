@@ -2,7 +2,7 @@
 
 ## Runtime
 
-The [Dockerfile](../dockerbuild/Dockerfile) copies /usr/local from Ruby 4.0.10 slim into Nginx stable on Debian Trixie. A temporary stage compiles the headers-more filter using the matching Nginx package source. Stream support is built into this Nginx binary. Startup runs [prepare-gems](../app/bin/prepare-gems) under an exclusive cache lock before the application starts. The cache at /app/gems holds executable code and must be trusted.
+The [Dockerfile](../dockerbuild/Dockerfile) copies /usr/local from `ruby:trixie` into Nginx stable on Debian Trixie. A temporary stage compiles the headers-more filter using the matching Nginx package source. Stream support is built into this Nginx binary. Startup runs [prepare-gems](../app/bin/prepare-gems) under an exclusive cache lock before the application starts. The cache at /app/gems holds executable code and must be trusted.
 
 The service entry point is [bin/start](../app/bin/start). It acquires an exclusive storage lock and prepares the schema, default certificate and runtime sockets. An Nginx master and threaded Puma server share the container. A Ruby event loop owns stream ports. Separate threads schedule certificate work, feed refresh, backups and log retention. The supervisor exits if a critical server stops. Use one replica per data directory. Two long-lived Ruby processes divide management and portal rendering. The Puma process alone owns form challenges, login concurrency controls and boot-bound sessions.
 

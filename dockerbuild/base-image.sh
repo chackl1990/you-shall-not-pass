@@ -7,7 +7,7 @@ key=$({
   sed '/^FROM ${BASE_IMAGE} AS app$/,$d' dockerbuild/Dockerfile | sha256sum
   sha256sum dockerbuild/build-headers.sh
 } | sha256sum | cut -d' ' -f1)
-tag="$image:4.0.10-$key"
+tag="$image:trixie-$key"
 digest=''
 if [[ "${FORCE_BASE:-false}" != true ]]; then
   if info=$(docker buildx imagetools inspect "$tag" 2>"$RUNNER_TEMP/base-error"); then

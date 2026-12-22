@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 ARG BASE_IMAGE=base
-FROM ruby:4.0.10-slim-trixie AS ruby
+FROM ruby:trixie AS ruby
 
 FROM nginx:stable-trixie AS runtime
 COPY --from=ruby /usr/local/ /usr/local/
@@ -22,7 +22,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     build-essential pkg-config libssl-dev libyaml-dev \
     && rm -rf /var/lib/apt/lists/* \
     && ldconfig && install -d -m 0700 /data \
-    && ruby -rfiddle -ropenssl -rpsych -rzlib -e 'abort unless RUBY_VERSION == "4.0.10"; puts RUBY_DESCRIPTION'
+    && ruby -rfiddle -ropenssl -rpsych -rzlib -e 'puts RUBY_DESCRIPTION'
 COPY --from=headers /ngx_http_headers_more_filter_module.so /usr/lib/nginx/modules/
 RUN printf '%s\n' 'load_module /usr/lib/nginx/modules/ngx_http_headers_more_filter_module.so;' \
     'events {}' 'stream {}' 'http { more_clear_headers Server; }' >/tmp/check.conf \

@@ -43,6 +43,15 @@ class UpdatesTest < GateTest
     @fixture = ->(path) { @api.fetch(path) }
   end
 
+  def test_ruby_patch_compatibility
+    major, minor, patch = RUBY_VERSION.split('.').map(&:to_i)
+    assert @files.compatible_ruby?(RUBY_VERSION)
+    assert @files.compatible_ruby?("#{major}.#{minor}.0")
+    refute @files.compatible_ruby?("#{major}.#{minor}.#{patch + 1}")
+    refute @files.compatible_ruby?("#{major}.#{minor + 1}.0")
+    refute @files.compatible_ruby?('trixie')
+  end
+
   def test_sources_and_annotated_tag
     @api['git/ref/tags/v1'] = {'object'=>{'type'=>'tag','sha'=>TREE}}
     @api["git/tags/#{TREE}"] = {'object'=>{'type'=>'commit','sha'=>SHA}}

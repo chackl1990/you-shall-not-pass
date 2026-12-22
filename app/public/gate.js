@@ -246,10 +246,23 @@ function askAction(message, action = 'Continue', danger = false) {
   const hostType = document.querySelector('#f-type');
   if (hostType?.querySelector('option[value="proxy"]')) {
     const passthrough = document.querySelector('[name=acme_passthrough]');
+    const port = document.getElementById('f-acme_port');
+    const forward = document.getElementById('f-port');
+    const scheme = document.getElementById('f-scheme');
+    const routing = document.getElementById('acme-routing');
+    const describePorts = () => {
+      if (!routing || !port || !forward || !scheme) return;
+      const same = port.value && port.value === forward.value;
+      routing.textContent = `HTTP-01 only → HTTP port ${port.value || '—'} without the destination folder. ` +
+        `Application → ${scheme.value.toUpperCase()} port ${forward.value || '—'}.` +
+        (same ? ' Both ports match. Change the application port under General → Forward port if needed.' : '');
+      routing.classList.toggle('text-warning', Boolean(same));
+    };
+    [port, forward, scheme].forEach(field => field?.addEventListener('input', describePorts));
     const filter = () => {
       const proxy = hostType.value === 'proxy';
       document.querySelectorAll('[data-proxy-only]').forEach(node => { node.hidden = !proxy; });
-      const port = document.getElementById('f-acme_port');
+      describePorts();
       if (port) {
         port.closest('.col-md-6').hidden = !proxy || !passthrough.checked;
         port.required = proxy && passthrough.checked;

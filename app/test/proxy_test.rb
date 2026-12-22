@@ -225,6 +225,86 @@ class ProxyTest < GateTest
     end
   end
 
+  def test_only_http01_reaches_the_challenge_destination
+    skip 'nginx required' unless system('nginx', '-v', out: File::NULL, err: File::NULL)
+    puma = Puma::Server.new(App.new, nil, min_threads: 1, max_threads: 2)
+    puma.add_tcp_listener('127.0.0.1', Integer(ENV['NRG_PUMA_PORT']))
+    puma.run
+    listeners = %w[application challenge].to_h { |name| [name, TCPServer.new('127.0.0.1', 0)] }
+    requests = Queue.new
+    workers = listeners.map do |name, server|
+      Thread.new do
+        loop do
+          client = server.accept
+          first = client.gets
+          while (line = client.gets)
+            break if line == "\r\n"
+          end
+          path = first.split[1]
+          requests << [name, path]
+          if path.end_with?('/redirect')
+            client.write("HTTP/1.1 301 Moved Permanently\r\nLocation: http://device.example.test:80/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+          else
+            client.write("HTTP/1.1 200 OK\r\nContent-Length: #{name.size}\r\nConnection: close\r\n\r\n#{name}")
+          end
+          client.close
+        end
+      end
+    end
+    cert = Certificates.issue('type'=>'self_signed', 'domains'=>%w[plain.example.test secure.example.test])
+    %w[plain secure].each do |label|
+      Store.save('hosts', proxy_record.merge('domains'=>["#{label}.example.test"], 'login'=>'none',
+        'force_ssl'=>label == 'secure', 'certificate_id'=>cert.fetch('id'), 'target'=>'127.0.0.1/app',
+        'port'=>listeners['application'].local_address.ip_port, 'acme_passthrough'=>true,
+        'acme_port'=>listeners['challenge'].local_address.ip_port))
+    end
+    Proxy.apply(bootstrap: true)
+    pid = spawn('nginx', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf', '-g', 'daemon off;')
+    Timeout.timeout(10) do
+      version = File.read("#{Proxy.directory}/nginx.conf")[/return 200 "([a-f0-9]{24})"/, 1]
+      sleep(0.01) until Proxy.serving?(version)
+      token = '/.well-known/acme-challenge/valid-Token_123'
+      %w[plain secure].each do |label|
+        domain = "#{label}.example.test"
+        http = Net::HTTP.new(domain, Proxy.http_port, nil)
+        https = Net::HTTP.new(domain, Proxy.https_port, nil)
+        http.ipaddr = https.ipaddr = '127.0.0.1'
+        https.use_ssl = true
+        https.verify_mode = OpenSSL::SSL::VERIFY_NONE
+        assert_equal 'challenge', http.get(token).body
+        assert_equal ['challenge', token], requests.pop
+        assert_equal '404', https.get(token).code
+        redirect = token.sub('valid-Token_123', 'redirect')
+        response = http.get(redirect)
+        assert_equal ['challenge', redirect], requests.pop
+        assert_nil response['Location']
+        assert_equal '404', response.code
+        assert_equal '301', https.get('/redirect').code
+        assert_equal ['application', '/app/redirect'], requests.pop
+        ['/', '/path?a=1', '/.well-known/other'].each do |path|
+          if label == 'secure'
+            assert_equal '301', http.get(path).code
+          else
+            assert_equal 'application', http.get(path).body
+            assert_equal ['application', "/app#{path}"], requests.pop
+          end
+          assert_equal 'application', https.get(path).body
+          assert_equal ['application', "/app#{path}"], requests.pop
+        end
+        assert requests.empty?
+      end
+    end
+  ensure
+    workers&.each(&:kill)
+    workers&.each(&:join)
+    listeners&.each_value(&:close)
+    if pid
+      Process.kill('TERM', pid)
+      Process.wait(pid)
+    end
+    puma&.stop(true)
+  end
+
   def test_nginx_puma_basic_and_gui_boundaries
     skip 'nginx required' unless system('nginx', '-v', out: File::NULL, err: File::NULL)
     puma = Puma::Server.new(App.new, nil, min_threads: 1, max_threads: 2)

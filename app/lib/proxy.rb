@@ -234,6 +234,7 @@ module Proxy
     address = endpoint(host(item.fetch('target').partition('/').first))
     local + <<~NGINX
       location @device_challenge {
+        if ($uri != $request_uri) { return 404; }
         if ($scheme != http) { return 404; }
         if ($request_method !~ ^(GET|HEAD)$) { return 404; }
         if ($request_uri !~ "^/[.]well-known/acme-challenge/[A-Za-z0-9_-]{1,256}$") { return 404; }
@@ -243,6 +244,12 @@ module Proxy
         proxy_set_header Content-Length "";
         proxy_set_header Host $host;
         proxy_ignore_headers X-Accel-Redirect;
+        # A device may redirect an unknown challenge to its admin interface.
+        # Keep that redirect confined to the HTTP-01 exception.
+        proxy_intercept_errors on;
+        error_page 301 302 303 307 308 =404 @generic_error;
+        proxy_hide_header Location;
+        proxy_hide_header Refresh;
         proxy_hide_header Set-Cookie;
         proxy_redirect off;
       }

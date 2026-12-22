@@ -244,6 +244,13 @@ def smoke(token):
         page.check("[name=acme_passthrough]")
         assert page.locator("#f-acme_port").is_visible()
         assert page.input_value("#f-acme_port") == "80"
+        assert "Both ports match" in page.locator("#acme-routing").inner_text()
+        page.get_by_role("tab", name="General").click()
+        page.select_option("#f-scheme", "https")
+        page.fill("#f-port", "5001")
+        page.get_by_role("tab", name="TLS", exact=True).click()
+        assert "Application → HTTPS port 5001" in page.locator("#acme-routing").inner_text()
+        assert page.input_value("#f-acme_port") == "80"
         page.uncheck("[name=acme_passthrough]")
         page.get_by_role("tab", name="Advanced").click()
         assert page.locator(".proxy-tuning input:checked").count() == 5

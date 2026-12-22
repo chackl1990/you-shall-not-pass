@@ -140,26 +140,44 @@ class MaintenanceTest < GateTest
     end
   end
 
-  def test_only_manual_nginx_apt_is_allowed
+  def test_manual_runtime_patches_require_confirmation_and_use_fixed_sources
     params = {'action'=>'patch', 'ack'=>'1', 'component'=>'nginx'}
     RuntimePatch.stub(:nginx_version, '1.30.0') do
       patch = RuntimePatch.new
       Maintenance.stub(:enabled?, true) do
-        [params.merge('component'=>'ruby'), params.merge('version'=>'1.30.2'), params.merge('checksum'=>'x'),
+        [params.merge('component'=>'other'), params.merge('component'=>'ruby','force'=>'1'),
+         params.merge('force'=>'1'), params.merge('version'=>'1.30.2'), params.merge('checksum'=>'x'),
          params.merge('ack'=>'0')].each do |bad|
           assert_raises(ArgumentError) { Maintenance.submit(bad, @admin) }
           refute Updates.busy?
         end
         RuntimePatch.stub(:new, patch) do
-          [[RuntimePatch::Current, 'No newer'], [IOError, 'failed'], [nil, 'Restart NGINX']].each do |error, text|
+          [[RuntimePatch::Current, '✅ Up to date'], [IOError, 'failed'], [nil, 'Restart NGINX']].each do |error, text|
             patch.stub(:build, -> { raise error if error }) do
-              capture_io { Maintenance.submit(params, @admin).value }
+              request = Maintenance.nginx_current? ? params.merge('force'=>'1') : params
+              capture_io { Maintenance.submit(request, @admin).value }
             end
+            assert_equal(error == RuntimePatch::Current, Maintenance.nginx_current?)
             assert_includes Maintenance.progress, text
             refute Updates.busy?
             refute Maintenance.restarting?
           end
         end
+      end
+    end
+  ensure
+    Maintenance.instance_variable_set(:@progress,nil)
+  end
+
+  def test_ruby_image_staging_never_restarts_automatically
+    params = {'action'=>'patch','component'=>'ruby','ack'=>'1'}
+    patch = RuntimePatch.new('ruby')
+    Maintenance.stub(:enabled?, true) do
+      RuntimePatch.stub(:new, patch) do
+        patch.stub(:build, true) { Maintenance.submit(params, @admin).value }
+        assert_includes Maintenance.progress, 'Restart Ruby'
+        refute Maintenance.restarting?
+        refute Updates.busy?
       end
     end
   ensure
@@ -187,14 +205,16 @@ class MaintenanceTest < GateTest
     SH
     # POSIX sh does not support '-' in function names.
     multiple = ['1.28.7-1~trixie', '1.30.2-1~trixie', '1.32.0-1~trixie', '1.30.3-1~trixie']
-    {multiple=>'1.30.3-1~trixie', ['1.30.1-2~trixie']=>'1.30.1-2~trixie',
-     ['1.30.1-1~trixie', '1.32.0-1~trixie']=>nil}.each do |versions, expected|
+    [[multiple, 'update', '1.30.3-1~trixie'], [['1.30.1-2~trixie'], 'update', '1.30.1-2~trixie'],
+     [['1.30.1-1~trixie','1.32.0-1~trixie'], 'update', nil],
+     [['1.30.1-1~trixie','1.30.0-1~trixie'], 'force', '1.30.1-1~trixie'],
+     [['1.30.0-1~trixie'], 'force', nil]].each do |versions, mode, expected|
       Dir.mktmpdir('apt-', @tmp) do |work|
         index = versions.map { |v| "Version: #{v}" }.join("\n")
         code = (stubs + script).gsub('apt-get', 'apt_get').gsub('apt-cache', 'apt_cache').gsub('dpkg-query', 'dpkg_query')
-        status = system({'INDEX'=>index}, '/bin/sh', '-c', code, 'test', 'target', '1.30.1', chdir: work)
+        status = system({'INDEX'=>index}, '/bin/sh', '-c', code, 'test', 'target', '1.30.1', mode, chdir: work)
         refute status
-        assert_equal(expected ? 1 : 10, $?.exitstatus)
+        assert_equal(expected || mode == 'force' ? 1 : 10, $?.exitstatus)
         if expected
           assert_equal expected, File.read(File.join(work, 'selected')).strip.split('=').last
         else

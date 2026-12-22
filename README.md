@@ -20,7 +20,7 @@ The first start needs access to RubyGems and time to compile native extensions. 
 
 ## Application updates
 
-Open **Operations → Updates** as an administrator. GitHub checks run at startup and every 24 hours. Select a release or a tested main commit and confirm the download. A red dot beside **Updates** indicates a pending restart. Use **Restart Docker** to activate prepared application files, **Restart Ruby** for gems and **Restart NGINX** for a staged APT patch. For a Ruby security fix, [rebuild with the official Ruby image](docs/updates.md#ruby-from-the-official-docker-image). The native health probe requires a new image. A mounted checkout alone retains the probe defined by the old image. See [application updates](docs/updates.md) for persistence, source rules and recovery.
+Open **Operations → Updates** as an administrator. GitHub checks run at startup and every 24 hours. Select a release or a tested main commit and confirm the download. A red dot beside **Updates** indicates a pending restart. Use **Restart Ruby** for prepared application files, gems or an emergency Ruby patch from the official Docker image. Use **Restart NGINX** for a staged APT patch. [Replace the container image](docs/updates.md#replace-the-container-image) as soon as possible after either emergency patch. The native health probe requires a new image. A mounted checkout alone retains the probe defined by the old image. See [application updates](docs/updates.md) for persistence, source rules and recovery.
 
 ## Updating an existing installation
 
@@ -89,7 +89,7 @@ Use the supplied Compose file on upgrade and recreate the container. A writable 
 
 ## Monitor NGINX
 
-Open **Overview** for live HTTP rates, latency and errors. The panel updates every ten seconds. Administrators also see NGINX connection states and separate Ruby process statistics. Prometheus can read aggregate and per-host [metrics](docs/monitoring.md) at HTTPS `/metrics` on the management port without a key by default. Host display names are visible to scrapers. Restrict network access to this port. A dedicated bearer token is optional.
+Use **Settings → Nginx → Enable monitoring** to start or stop collection, dashboard polling and `/metrics`. Monitoring is on by default. Open **Overview** for live HTTP rates, latency and errors. The panel updates every ten seconds. Administrators also see NGINX connection states and separate Ruby process statistics. Prometheus can read aggregate and per-host [metrics](docs/monitoring.md) at HTTPS `/metrics` on the management port. **A bearer API key is required by default, including after upgrading.** Administrators can copy the generated key or change this requirement under **Operations → Monitoring**. A mounted token takes precedence. Restrict network access because metrics include host display names.
 
 ## Operator guides
 

@@ -35,14 +35,69 @@ class Monitoring
     duration_seconds: ['http_request_duration_seconds_total', 'Total duration of measured service requests in seconds.']
   }.freeze
 
+  LIFECYCLE = Mutex.new
+
   class << self
-    def current
-      @current ||= new
+    attr_reader :current
+
+    def supervise(service, streams, portal_pid)
+      @service, @streams, @portal_pid = service, streams, portal_pid
+      configure
     end
 
-    # Re-read a small regular file for each scrape. A removed or invalid token
-    # immediately disables access, including for previously authorized scrapers.
-    def token
+    # Run after the settings transaction and the NGINX reload succeeded.
+    # A disabled installation never constructs a file tail or a sampler.
+    def configure
+      LIFECYCLE.synchronize do
+        return unless @service
+        @streams.enabled = Store.monitoring?
+        if Store.monitoring?
+          return if @current
+          @service.capture_errors
+          @current = new
+          @current.start(@service.pid, @streams, @portal_pid)
+        else
+          @service.pause_errors
+          retire(final: false)
+        end
+      end
+    end
+
+    def restart_nginx
+      LIFECYCLE.synchronize { @service.restart_nginx(@current) }
+    end
+
+    def shutdown
+      LIFECYCLE.synchronize do
+        @service = nil
+        retire(final: true)
+      end
+    end
+
+    def retire(final:)
+      monitor = @current
+      @current = nil
+      monitor&.stop(final: final)
+    end
+    private :retire
+
+    # Once a default mount is detected, keep requiring it until restart.
+    # Removing it must never silently open an explicitly keyless local policy.
+    def external_token?
+      return true if ENV.key?('YSNP_METRICS_TOKEN_FILE') || @mounted_token
+      File.lstat(SECRET_FILE)
+      @mounted_token = true
+    rescue Errno::ENOENT
+      false
+    rescue SystemCallError
+      @mounted_token = true
+    end
+
+    def protected_scrape?(external = external_token?) = external || Store.metrics_key_required?
+
+    # Re-read external secrets on each authorized attempt for live rotation.
+    def token(external = external_token?)
+      return Store.metrics_key unless external
       path = ENV.fetch('YSNP_METRICS_TOKEN_FILE', SECRET_FILE)
       return unless path.start_with?('/')
       File.open(path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |file|
@@ -54,24 +109,19 @@ class Monitoring
       nil
     end
 
-    def protected_scrape?
-      return true if ENV.key?('YSNP_METRICS_TOKEN_FILE')
-      File.lstat(SECRET_FILE)
-      true
-    rescue Errno::ENOENT
-      false
-    rescue SystemCallError
-      true
-    end
-
     def authorized?(authorization)
-      return true unless protected_scrape?
+      return false unless Store.monitoring?
+      external = external_token?
+      return true unless protected_scrape?(external)
       candidate = authorization.to_s[/\ABearer ([a-z0-9_-]{32,128})\z/i, 1]
       return false unless candidate
-      expected = token
+      expected = token(external)
       !!(expected && Identity.same?(candidate, expected))
     end
   end
+
+  # Remember an automatic mount even if it vanishes before the first scrape.
+  external_token?
 
   def initialize(traffic: LiveTraffic.new, status: NginxStatus)
     @traffic, @status = traffic, status
@@ -84,18 +134,48 @@ class Monitoring
   def start(nginx, streams, portal_pid)
     @portal_pid = portal_pid
     @pid, @streams, @resources = nginx, streams, ResourceStats.new
+    @stop = Queue.new
+    AccessArchive.start
+    @sampler = periodic('monitoring', 1) { sample; next_delay }
+    @logs = periodic('log-maintenance', 60) { Logbook.tick; 60 }
+  end
+
+  # Wake for the next due read rather than checking both clocks every second.
+  def next_delay
+    return 1 unless @read_at && @nginx && @sampled_pid == @pid
+    due = [@sampled_at + PROBE_INTERVAL, @read_at + @interval].min
+    (due - Time.now.to_i).clamp(1, PROBE_INTERVAL)
+  end
+  private :next_delay
+
+  def periodic(name, fallback)
     Thread.new do
-      loop do
+      Thread.current.name = name
+      until @stop.closed?
         started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         begin
-          sample
+          seconds = Store.monitoring? ? yield : fallback
         rescue StandardError => e
-          Logbook.management "Monitoring sample failed (#{e.class})"
+          seconds = fallback
+          Logbook.management "#{name} failed (#{e.class})"
         end
         elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
-        sleep [1 - elapsed, 0.1].max
+        @stop.pop(timeout: [seconds - elapsed, 0.1].max)
       end
     end
+  end
+  private :periodic
+
+  def stop(final:)
+    @stop.close
+    @sampler.join
+    @logs.join
+    # A switch-off flushes previously collected data without another read.
+    finish_logs if final && Store.monitoring?
+    @traffic.close
+    AccessArchive.stop
+    Logbook.tick
+    RamEvents.clear_recent unless final
   end
 
   def sample(now: Time.now.to_i)
@@ -117,7 +197,6 @@ class Monitoring
 
   def sample_system(now, pid)
     status = @status.read
-    RuntimePatch.confirm if pid && status
     @guard.synchronize { @sampled_at, @sampled_pid, @nginx = now, pid, status }
     return unless pid
     @system = @resources.sample(pid, public_pid: @portal_pid)

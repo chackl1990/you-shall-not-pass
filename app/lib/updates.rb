@@ -169,7 +169,7 @@ module Updates
     end
     raise ArgumentError, 'An update task is already running.' unless reserve
     begin
-      raise ArgumentError, 'Restart the container to activate the pending update.' if UpdateFiles.new.pending
+      raise ArgumentError, 'Restart Ruby to activate the pending update.' if UpdateFiles.new.pending
       row = state
       if action == 'check'
         source = params['source']

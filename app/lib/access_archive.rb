@@ -59,7 +59,9 @@ module AccessArchive
   end
 
   def start
+    @wakeup = SizedQueue.new(1) if @wakeup.closed?
     @writer = Thread.new do
+      Thread.current.name = "access-archive"
       flush while @wakeup.pop
     end
   end
@@ -67,6 +69,7 @@ module AccessArchive
   def stop
     @wakeup.close
     @writer&.join
+    @writer = nil
     flush
   end
 

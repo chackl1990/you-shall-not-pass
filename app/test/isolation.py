@@ -63,7 +63,7 @@ def smoke(token):
         encrypted_login(visitor, PASSWORD, denied=True)
         encrypted_login(visitor, alpha, denied=True)
         encrypted_login(visitor, beta)
-        visitor.wait_for_url(BASE + "/_gate/login")
+        visitor.wait_for_url(BASE + "/login")
         encrypted_login(visitor, beta, denied=True)
         assert anonymous.request.get(portal + "/", max_redirects=0).status == 301
         assert anonymous.request.get(BASE + "/", max_redirects=0).status == 303

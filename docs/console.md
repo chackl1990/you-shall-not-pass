@@ -54,7 +54,9 @@ In **User lists**, choose the authentication source when creating a list. Local 
 
 Setup suggests the browser's time zone. Under **Settings → Management → Server time zone**, select an installed IANA zone and save. The console displays event times in the browser's zone. Stored timestamps remain UTC.
 
-Administrators can follow **Prometheus** on the overview. The setup page at `/monitoring` shows the full scrape URL for the current address. Use a management address reachable by the scraper. The `/metrics` endpoint allows keyless reads by default. A configured scrape secret requires a dedicated bearer token. See [monitoring setup](monitoring.md).
+Administrators can open **Operations → Monitoring** to copy the generated key and see the scrape URL for the current address. **Require API key** is on by default. Turning it off lets anyone who can reach the endpoint read metrics and host names. An externally mounted token file takes precedence. See [monitoring setup](monitoring.md).
+
+**Settings → Nginx → Enable monitoring** controls collection independently. Switching it off stops the collectors and live log refresh, hides dashboard measurements and disables `/metrics`. Login and authorization records remain available.
 
 ## Text logs
 

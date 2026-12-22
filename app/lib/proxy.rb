@@ -147,7 +147,7 @@ module Proxy
     "#{directory}/tls-#{Integer(stream['id'])}.sock"
   end
 
-  def stream_config(streams)
+  def stream_config(streams, monitoring: true)
     items = streams.select { |s| s['stream_tls'] }
     return '' if items.empty?
     servers = items.map do |stream|
@@ -166,6 +166,7 @@ module Proxy
     <<~NGINX
       #{"load_module #{safe_file(module_path)};" unless module_path == 'builtin'}
       stream {
+        #{'error_log /dev/null emerg;' unless monitoring}
         #{servers.join("\n")}
       }
     NGINX
@@ -548,8 +549,8 @@ module Proxy
   end
   private :http_proxy_temp_limit?
 
-  def preview(version: 'preview')
-    settings = Store.settings
+  def access_logging(settings, events_dir)
+    return "error_log /dev/null emerg;\naccess_log off;" unless settings.fetch('monitoring_enabled', true)
     disabled = []
     %w[hosts streams].each do |kind|
       Store.all(kind).each do |item|
@@ -557,6 +558,27 @@ module Proxy
       end
     end
     log_all = RamEvents.details?(RamEvents.normalize(settings))
+    <<~NGINX
+        map "$gate_log_scope:$uri" $event_needed {
+          default 1;
+          "admin:/metrics" 0;
+          "admin:/monitoring/live" 0;
+        }
+        map $gate_log_scope $event_details {
+          default #{log_all ? 1 : 0};
+          #{disabled.map { |scope| "#{scope} 0;" }.join(" ")}
+        }
+        map $event_details $event_ip { default ""; 1 $realip_remote_addr; }
+        map $event_details $event_method { default ""; 1 $request_method; }
+        log_format safe escape=json '{"scope":"$gate_log_scope","ip":"$event_ip","time":"$msec","method":"$event_method","bytes":$body_bytes_sent,"duration":$request_time,"status":$status}';
+        access_log #{events_dir}/access.log safe#{RamEvents.active? ? ' buffer=32k flush=500ms' : ''} if=$event_needed;
+    NGINX
+  end
+  private :access_logging
+
+  def preview(version: 'preview')
+    settings = Store.settings
+    monitoring = settings.fetch('monitoring_enabled', true)
     events_dir = safe_file(Logbook.directory)
     domains = [settings['management_domain'].to_s.downcase]
     servers = []
@@ -580,11 +602,11 @@ module Proxy
     dir = directory
     <<~NGINX
       load_module #{safe_file(ENV.fetch('NGINX_HEADERS_MODULE', '/usr/lib/nginx/modules/ngx_http_headers_more_filter_module.so'))};
-      #{stream_config(streams)}
+      #{stream_config(streams, monitoring: monitoring)}
       #{'user root root;' if Process.euid.zero? && ENV['YSNP_CONTAINER'] == '1'}
       worker_processes 2;
       pid #{dir}/nginx.pid;
-      error_log stderr warn;
+      error_log stderr #{monitoring ? 'warn' : 'emerg'};
       events { worker_connections 2048; }
       http {
         server_tokens off;
@@ -606,19 +628,7 @@ module Proxy
         map $scheme $x_forwarded_scheme { default $scheme; }
         map $scheme $x_forwarded_proto { default $scheme; }
         map $request $gate_log_scope { default default; }
-        map "$gate_log_scope:$uri" $event_needed {
-          default 1;
-          "admin:/metrics" 0;
-          "admin:/monitoring/live" 0;
-        }
-        map $gate_log_scope $event_details {
-          default #{log_all ? 1 : 0};
-          #{disabled.map { |scope| "#{scope} 0;" }.join(" ")}
-        }
-        map $event_details $event_ip { default ""; 1 $realip_remote_addr; }
-        map $event_details $event_method { default ""; 1 $request_method; }
-        log_format safe escape=json '{"scope":"$gate_log_scope","ip":"$event_ip","time":"$msec","method":"$event_method","bytes":$body_bytes_sent,"duration":$request_time,"status":$status}';
-        access_log #{events_dir}/access.log safe#{RamEvents.active? ? ' buffer=32k flush=500ms' : ''} if=$event_needed;
+        #{access_logging(settings, events_dir).rstrip.gsub("\n", "\n    ")}
         ssl_protocols TLSv1.2 TLSv1.3;
         map $http_upgrade $connection_upgrade { default upgrade; '' close; }
         map $uri $asset_age { default off; ~*\\.(css|js|gif|png|jpg|jpeg|webp|svg|ico|woff2?)$ 30m; }

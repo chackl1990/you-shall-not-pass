@@ -1,5 +1,6 @@
 """Disposable Linux process test. Run separately from browser.py on the same ports."""
 import fcntl
+import json
 import os
 from pathlib import Path
 import re
@@ -10,6 +11,8 @@ import tempfile
 import time
 
 from browser import BASE, PASSWORD, sync_playwright
+
+REVISION = 'abc1234567' * 4
 
 
 def eventually(check, timeout=16):
@@ -22,7 +25,7 @@ def eventually(check, timeout=16):
 
 
 def sign_in(page):
-    page.wait_for_url(BASE + '/_gate/login')
+    page.wait_for_url(BASE + '/login')
     page.fill('#username', 'admin-test')
     page.fill('#password', PASSWORD)
     page.click('button[type=submit]')
@@ -61,8 +64,30 @@ def request_restore(page, service):
     return state
 
 
+def stage_update(app, env):
+    # Use the real staging and integrity checks with an offline test revision
+    # targeting the interpreter that runs this test.
+    script = r'''
+        files = UpdateFiles.new(Dir.pwd)
+        paths = Dir.glob('**/*', File::FNM_DOTMATCH).select { |p| files.valid_path?(p) && File.file?(p) }
+        source = paths.to_h { |p| [p, File.binread(p)] }
+        source['.ruby-version'] = RUBY_VERSION + "\n"
+        source.fetch('views/updates.erb').sub!('Before test update', 'After test update') or abort
+        manifest = source.transform_values { |bytes| files.digest(bytes) }
+        files.stage(ARGV.fetch(0), manifest) { |path| source.fetch(path) }
+    '''
+    subprocess.run(['ruby', '-r./lib/update_files', '-e', script, REVISION], cwd=app, env=env, check=True)
+    assert 'After test update' in (app / '.ysnp-next/views/updates.erb').read_text()
+    assert 'Before test update' in (app / 'views/updates.erb').read_text()
+
+
 def exercise(folder):
     # Keep test-only code and process output outside the restored volume.
+    app = folder / 'app'
+    shutil.copytree(Path(__file__).resolve().parents[1], app,
+                    ignore=shutil.ignore_patterns('gems', '.ysnp-*', '.bundle', '__pycache__', 'portal_templates.rb'))
+    with (app / 'views/updates.erb').open('a') as view:
+        view.write('\n<p data-test-build>Before test update</p>\n')
     data = folder / 'data'
     data.mkdir()
     # Enable the Docker-only controls in the disposable service process.
@@ -73,6 +98,7 @@ def exercise(folder):
                YSNP_DISABLE_UPDATE_CHECK='1', NRG_STATUS_PORT='18889', NRG_PUMA_PORT='18888',
                NRG_ADMIN_PORT='18444', NRG_HTTP_PORT='18090', NRG_HTTPS_PORT='18091',
                NRG_IPV6='0', RUBYOPT=f"-r{shim}")
+    env['BUNDLE_GEMFILE'] = str(Path(env.get('BUNDLE_GEMFILE', app / 'Gemfile')).resolve())
     path = folder / 'service.log'
     master = data / 'nginx/nginx.pid'
 
@@ -91,7 +117,8 @@ def exercise(folder):
     state = None
     for boot in [1, 2, 3, 4]:
         with path.open('wb') as out:
-            service = subprocess.Popen(['ruby', 'bin/boot'], env=env, stdout=out, stderr=out, start_new_session=True)
+            service = subprocess.Popen(['ruby', 'bin/boot'], cwd=app, env=env,
+                                       stdout=out, stderr=out, start_new_session=True)
         try:
             def ready(count=1):
                 assert service.poll() is None, "Service exited"
@@ -137,6 +164,10 @@ def exercise(folder):
 
                 def request(action):
                     page.goto(BASE + '/updates')
+                    if action == 'restart_ruby':
+                        assert page.locator('[data-test-build]').inner_text() == 'Before test update'
+                        assert page.request.get(BASE + '/updates/status').json()['required'] == ['ruby']
+                        assert page.locator('[data-restart-required] button').all_inner_texts() == ['Restart Ruby']
                     page.click(f'button[value="{action}"]')
                     page.click('#action-dialog [value=accept]')
                     page.locator('[data-restarting]').wait_for()
@@ -162,8 +193,11 @@ def exercise(folder):
 
                 old_workers = workers()
                 assert old_workers
+                stage_update(app, env)
                 request('restart_ruby')
                 eventually(lambda: ready(2))
+                assert not (app / '.ysnp-next').exists()
+                assert json.loads((app / '.ysnp-installed').read_text())['sha'] == REVISION
                 assert workers() == old_workers, 'Unexpected NGINX reload on Ruby restart'
                 assert pid() == new_master and portal() and portal() != old_portal
                 with (data / '.offline.lock').open() as lock:
@@ -174,6 +208,11 @@ def exercise(folder):
                         pass
                 page.goto(BASE + '/updates')
                 sign_in(page)
+                page.goto(BASE + '/updates')
+                assert page.locator('[data-test-build]').inner_text() == 'After test update'
+                assert page.locator('.sidebar-versions dd').first.inner_text() == REVISION[:12]
+                assert not page.locator('[data-restart-required]').count()
+                assert pid() == new_master and workers() == old_workers
                 request('restart')
                 assert service.wait(timeout=12) == 0
                 assert not master.exists()
@@ -194,4 +233,4 @@ def exercise(folder):
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory() as folder:
         exercise(Path(folder))
-    print('PASS saved configuration, NGINX replacement, Ruby exec, session and lock isolation, Docker exit and restore')
+    print('PASS saved configuration, NGINX replacement, Ruby-only application update, session and lock isolation, Docker exit and restore')

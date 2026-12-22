@@ -43,29 +43,185 @@ class MonitoringTest < GateTest
     end
   end
 
-  def request(url, bearer:nil, user:nil, step:'active', protocol:'https', scope:'admin', method:'GET')
+  def request(url, bearer:nil, user:nil, step:'active', protocol:'https', scope:'admin', method:'GET', form:nil, csrf:true)
     token = Identity.issue('admin',Store.settings,user,step:step) if user
     headers = {'HTTP_X_GATE_SCOPE'=>scope,'HTTP_X_GATE_IP'=>'192.0.2.1',
       'HTTP_COOKIE'=>"__Host-s_#{Identity.digest('admin')[0,12]}=#{token}"}
     headers['HTTP_AUTHORIZATION'] = "Bearer #{bearer}" if bearer
+    if form
+      headers['HTTP_COOKIE'] += "; __Host-csrf=#{'a'*64}"
+      headers[:params] = csrf ? "_csrf=#{'a'*64}&#{form}" : form
+      method = 'POST'
+    end
     Monitoring.stub(:current, @monitor) do
       @app.request(method,"#{protocol}://example.test#{url}", headers)
     end
   end
 
-  def test_direct_scrape_by_default
-    ENV.delete('YSNP_METRICS_TOKEN_FILE')
-    Monitoring.stub(:protected_scrape?, false) do
+  def test_switch_is_commit_scoped_and_hides_samplers_and_dashboard_queries
+    assert Store.monitoring?
+    Store.db.transaction(rollback: :always) do
+      Store.save('settings', Store.settings.merge('monitoring_enabled'=>false))
+      assert Store.monitoring?
+    end
+    assert Store.monitoring?
+    Store.save('settings', Store.settings.merge('monitoring_enabled'=>false))
+    refute Store.monitoring?
+    assert_equal 404, request('/metrics', bearer:@password).status
+    assert_equal 404, request('/monitoring/live', user:@manager).status
+    assert_equal 204, request('/logs?log=errors&format=lines', user:@admin).status
+    assert_equal 403, request('/logs?log=errors&format=lines', user:@manager).status
+    assert_equal 200, request('/logs?log=audit&format=lines', user:@manager).status
+    Logbook.stub(:history, ->(*) { flunk 'Inactive dashboards must not query history' }) do
+      [@admin, @manager].each do |user|
+        result = request('/', user:user)
+        assert_equal 200, result.status
+        refute_includes result.body, '/_gate/monitoring.js'
+        refute_includes result.body, 'Nginx · HTTP history'
+        assert_includes result.body, 'Monitoring is off'
+      end
+    end
+  end
+
+  def test_monitoring_workers_stop_and_reopen_from_end_of_file
+    service = Struct.new(:pid, :capturing) do
+      def capture_errors = self.capturing = true
+      def pause_errors = self.capturing = false
+    end.new
+    stats = StreamStats.new
+    Store.save('settings', Store.settings.merge('monitoring_enabled'=>false))
+    Logbook.refresh_servers
+    LiveTraffic.stub(:new, -> { flunk 'Unexpected file open' }) do
+      Monitoring.supervise(service, stats, nil)
+      assert_nil Monitoring.current
+      refute service.capturing
+    end
+    stats.change('tcp', :active)
+    stats.change('tcp', :upstream_bytes_total, 77)
+    2.times do
+      add("hosts:#{@owned['id']}", 500)
+      Store.save('settings', Store.settings.merge('monitoring_enabled'=>true))
+      Logbook.refresh_servers
+      Monitoring.configure
+      running = Monitoring.current
+      assert service.capturing
+      assert_equal 0, stats.sample['tcp'][:upstream_bytes_total]
+      assert_equal 1, stats.sample['tcp'][:active]
+      workers = [running.instance_variable_get(:@sampler), running.instance_variable_get(:@logs),
+                 AccessArchive.instance_variable_get(:@writer)]
+      assert workers.all?(&:alive?)
+      assert_equal 0, running.instance_variable_get(:@traffic).totals[:requests]
+      Store.save('settings', Store.settings.merge('monitoring_enabled'=>false))
+      Logbook.refresh_servers
+      Monitoring.configure
+      assert_nil Monitoring.current
+      refute service.capturing
+      refute workers.any?(&:alive?)
+      assert_empty running.instance_variable_get(:@traffic).instance_variable_get(:@tails)
+    end
+  ensure
+    Monitoring.shutdown
+  end
+
+  def test_generated_metrics_key_is_private_stable_and_separate_from_api_tokens
+    Monitoring.stub(:external_token?, false) do
+      assert_equal 403, request('/metrics').status
+      assert_equal 403, request('/metrics',user:@admin).status
+      assert_equal 403, request('/monitoring',user:@manager).status
+      admin_page = request('/monitoring',user:@admin)
+      assert_equal 200, admin_page.status
+      assert_equal 'no-store', admin_page['cache-control']
+      assert_includes admin_page.body, 'Copy key'
+      assert_includes admin_page.body, 'credentials_file:'
+      key = admin_page.body[/id="metrics-key"[^>]+value="([^"]+)"/,1]
+      assert_match Monitoring::TOKEN, key
+      assert_equal key, Store.metrics_key
+      encrypted = Store.db[:metrics_auth].get(:encrypted_key)
+      refute_includes encrypted, key
+      assert_equal key, Store.decrypt(encrypted)
+      assert_equal 200, request('/metrics',bearer:key).status
+      assert_equal 403, request('/metrics',bearer:@password).status
+      assert_equal 401, request('/api/v1/users/me',bearer:key).status
+      api = ApiTokens.issue(@admin).fetch(:token)
+      assert_equal 403, request('/metrics',bearer:api).status
+      [request('/metrics',bearer:key),request('/api/settings',bearer:api),
+       request('/monitoring/live',user:@admin),request('/monitoring',user:@manager),
+       request('/monitoring'),request('/login'),request('/',user:@admin)].each do |response|
+        refute_includes response.body, key
+      end
+      refute_includes request('/',user:@manager).body, 'href="/monitoring"'
+      Store.setup(@tmp)
+      assert_equal key, Store.metrics_key
+      assert_equal 200, request('/metrics',bearer:key).status
+      Store.db[:metrics_auth].update(encrypted_key:'invalid')
+      Store.setup(@tmp)
+      assert_equal 403, request('/metrics',bearer:key).status
+      assert_includes request('/monitoring',user:@admin).body,'Scraping is blocked'
+    end
+  end
+
+  def test_metrics_key_toggle_requires_admin_and_csrf_and_survives_restart
+    Monitoring.stub(:external_token?, false) do
+      key = Store.metrics_key
+      off = 'require_key=0'
+      assert_equal 403, request('/monitoring', user:@manager, form:off).status
+      assert_equal 403, request('/monitoring', user:@admin, form:off, csrf:false).status
+      assert_equal 422, request('/monitoring', user:@admin, form:'require_key=bad').status
+      assert_equal 422, request('/monitoring', user:@admin, form:'').status
+      assert_equal 403, request('/metrics').status
+      assert_equal 303, request('/monitoring',user:@admin,form:off).status
+      Store.setup(@tmp)
+      refute Store.metrics_key_required?
       assert_equal 200, request('/metrics').status
       assert_equal 403, request('/metrics',method:'POST').status
       assert_equal 403, request('/metrics',protocol:'http').status
       assert_equal 403, request('/metrics?token=no').status
       assert_equal 403, request('/monitoring/live').status
-      assert_includes request('/monitoring',user:@admin).body,'No key required'
+      page = request('/monitoring',user:@admin).body
+      assert_includes page,'No key required'
+      refute_includes page,'credentials_file:'
+      refute_includes page,key
       list = Store.save('lists', 'type'=>'ip','name'=>'Blocked','entries'=>['192.0.2.1'])
       Store.save('settings',Store.settings.merge('global_ids'=>[list['id']]))
       assert_equal 403, request('/metrics').status
+      Store.save('settings',Store.settings.merge('global_ids'=>[], 'monitoring_enabled'=>false))
+      assert_equal 404, request('/metrics').status
+      assert_includes request('/',user:@admin).body, 'href="/monitoring"'
+      assert_includes request('/monitoring',user:@admin).body, 'HTTP 404'
+      assert_equal 303, request('/monitoring',user:@admin,form:'require_key=0&require_key=1').status
+      assert_equal 404, request('/metrics',bearer:key).status
+      Store.save('settings',Store.settings.merge('monitoring_enabled'=>true))
+      assert Store.metrics_key_required?
+      assert_equal 403, request('/metrics').status
+      assert_equal 200, request('/metrics',bearer:key).status
+      refute_includes Store.all('audit').to_s,key
     end
+  end
+
+  def test_external_secret_overrides_a_disabled_local_policy
+    Store.require_metrics_key(false)
+    assert_equal 403, request('/metrics').status
+    File.write(@path,@password)
+    assert_equal 403, request('/monitoring',user:@admin,form:'require_key=0').status
+    assert_equal 403, request('/metrics',bearer:Store.metrics_key).status
+    assert_equal 200, request('/metrics',bearer:@password).status
+    page = request('/monitoring',user:@admin).body
+    refute_includes page, Store.metrics_key
+    refute_includes page, 'metrics-key-form'
+    File.unlink(@path)
+    assert_equal 403, request('/metrics').status
+    assert_equal 403, request('/metrics',bearer:@password).status
+    assert_includes request('/monitoring',user:@admin).body, 'Check token file'
+  end
+
+  def test_disappearing_default_mount_does_not_reopen_keyless_access
+    ENV.delete('YSNP_METRICS_TOKEN_FILE')
+    Store.require_metrics_key(false)
+    instance = Class.new(Monitoring)
+    missing = ->(*) { raise Errno::ENOENT }
+    File.stub(:lstat, missing) { assert instance.authorized?(nil) }
+    File.stub(:lstat, true) { refute instance.authorized?(nil) }
+    File.stub(:lstat, missing) { refute instance.authorized?(nil) }
   end
 
   def test_separate_scrape_credentials_rotation_and_no_secret_echo
@@ -211,6 +367,19 @@ class MonitoringTest < GateTest
     assert_equal [@now + 4, @engine], @monitor.latest(@now + 4)
     @monitor.sample(now: @now - 1)
     assert_equal [@now - 1, @engine], @monitor.latest(@now - 1)
+  end
+
+  def test_sampler_sleeps_until_the_next_probe_or_log_read
+    Time.stub(:now, Time.at(@now)) { assert_equal 3, @monitor.send(:next_delay) }
+    Store.save('settings', Store.settings.merge('log_interval'=>2))
+    Logbook.refresh_servers
+    @monitor.sample(now: @now)
+    Time.stub(:now, Time.at(@now)) { assert_equal 2, @monitor.send(:next_delay) }
+    @monitor.sample(now: @now + 2)
+    Time.stub(:now, Time.at(@now + 2)) { assert_equal 1, @monitor.send(:next_delay) }
+    @probe.read = nil
+    @monitor.sample(now: @now + 3)
+    Time.stub(:now, Time.at(@now + 3)) { assert_equal 1, @monitor.send(:next_delay) }
   end
 
   def test_private_process_logs

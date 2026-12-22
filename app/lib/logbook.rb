@@ -112,6 +112,7 @@ module Logbook
   def refresh_servers(startup: false)
     settings = Store.settings
     saved_scopes = []
+    monitoring = settings.fetch('monitoring_enabled', true)
     labels = {}
     servers = {}
     %w[hosts streams].each do |kind|
@@ -120,7 +121,7 @@ module Logbook
           labels[Integer(item.fetch('id'))] = item['name'].to_s.gsub(/["\\\n]/) { |c| c == "\n" ? '\n' : "\\#{c}" }.freeze
         end
         next unless item.fetch('enabled', true)
-        if settings['persist_access_log'] == true && item['persist_access_log'] == true
+        if monitoring && settings['persist_access_log'] == true && item['persist_access_log'] == true
           saved_scopes << "#{kind}:#{item['id']}"
         end
         names = kind == 'hosts' ? Array(item['domains']) : [item['auth_domain']]
@@ -130,7 +131,7 @@ module Logbook
     @servers = servers.freeze
     @host_names = labels.freeze
     @log_interval = Integer(settings.fetch('log_interval', 15)).clamp(1, 60)
-    RamEvents.logging = RamEvents.details?(settings)
+    RamEvents.logging = monitoring && RamEvents.details?(settings)
     AccessArchive.configure(saved_scopes, startup: startup)
   end
 
@@ -212,6 +213,7 @@ module Logbook
   PROCESS_LOCK = Mutex.new
 
   def event(source, message)
+    return unless Store.monitoring?
     PROCESS_LOCK.synchronize do
       rows = PROCESS_LOGS.fetch(source)
       rows.shift if rows.size >= 500
@@ -267,10 +269,14 @@ module Logbook
   def maintain(now)
     cutoff = now - 86_400 * Integer(Store.settings.fetch('retention', 30)).clamp(1, 365)
     flush_errors
+    prune(cutoff)
+    RamEvents.flush
+  end
+
+  def prune(cutoff)
     Store.db[:nginx_errors].where { at < cutoff }.delete
     Store.db[:http_hours].where { at < cutoff }.delete
     Store.db[:access_events].where { at < cutoff }.delete
-    RamEvents.flush
   end
 
   # Only HTTP traffic for currently assigned services is included. This excludes

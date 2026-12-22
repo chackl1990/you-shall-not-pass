@@ -74,7 +74,8 @@ def smoke(token):
         page.set_viewport_size({"width":1280, "height":820})
         assert "Prepare NGINX update via APT" in page.locator("main").inner_text()
         page.get_by_text("Emergency steps on the Docker host").click()
-        assert "RUBY_IMAGE=ruby:" in page.locator("main").inner_text()
+        for label in ["RUBY_IMAGE=ruby:", "Prepare Ruby update from Docker Hub", "docker compose pull gate", "docker compose up -d"]:
+            assert label in page.locator("main").inner_text()
         assert not page.locator("#patch-sha").count()
         page.select_option("#update-source", "custom")
         assert page.is_visible("#update-tag")
@@ -142,11 +143,12 @@ def smoke(token):
         save("/settings")
         assert page.input_value("#f-log_interval") == "2"
         assert page.input_value("#f-stream_check_interval") == "0.75"
-        assert context.request.get(BASE + "/metrics").status == 200
+        assert context.request.get(BASE + "/metrics").status == 403
         page.select_option("#f-timezone", "Europe/Berlin")
         save("/settings")
         assert page.input_value("#f-timezone") == "Europe/Berlin"
-        assert not page.locator("#navigation a[href='/monitoring'], a[href='/migration']").count()
+        assert page.locator("#navigation a[href='/monitoring']").inner_text().strip() == "Monitoring"
+        assert not page.locator("a[href='/migration']").count()
         page.locator("button.nav-link").filter(has_text="Network").click()
         proxies = page.locator("[data-proxies] input")
         proxies.first.fill("192.0.2.10")
@@ -159,8 +161,34 @@ def smoke(token):
         save("/settings")
         assert proxies.first.input_value() == "edge.example.org"
         check("/")
-        page.locator("a[href='/monitoring']").click()
+        page.locator("#navigation a[href='/monitoring']").click()
         assert page.locator("[data-metrics-url]").inner_text() == BASE + "/metrics"
+        assert page.is_checked("#metrics-key-required")
+        key = page.input_value("#metrics-key")
+        assert context.request.get(BASE + "/metrics", headers={"Authorization": "Bearer " + key}).status == 200
+        # Test both browser paths without putting the test secret on the host clipboard.
+        page.evaluate("""Object.defineProperty(navigator, 'clipboard', {configurable:true, value:{
+          writeText: async value => { window.copied = value === document.querySelector('#metrics-key').value }
+        }})""")
+        page.click("#copy-metrics-key")
+        assert page.evaluate("window.copied")
+        page.evaluate("""delete navigator.clipboard;
+          Object.defineProperty(navigator, 'clipboard', {value:undefined});
+          document.execCommand = () => false""")
+        page.click("#copy-metrics-key")
+        assert page.locator("#metrics-copy-status").inner_text().startswith("Key selected")
+        assert page.locator("#metrics-key").evaluate("el => el.selectionEnd - el.selectionStart === el.value.length")
+        page.uncheck("#metrics-key-required")
+        page.click("#metrics-key-form button")
+        page.locator("#action-dialog [value=accept]").click()
+        page.wait_for_url(BASE + "/monitoring?saved=1")
+        assert context.request.get(BASE + "/metrics").status == 200
+        assert key not in page.content()
+        page.check("#metrics-key-required")
+        page.click("#metrics-key-form button")
+        page.locator("#metrics-key").wait_for()
+        assert context.request.get(BASE + "/metrics").status == 403
+        assert page.input_value("#metrics-key") == key
         check("/lists/new")
         assert page.locator("#list-editor [name=type] option").count() == 3
         page.fill("#list-editor [name=name]", "Temporary")

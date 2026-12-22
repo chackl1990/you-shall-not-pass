@@ -23,7 +23,12 @@ class PortalProcess
     @send.timeout = @receive.timeout = 15
     env = {'LANG'=>'C.UTF-8'}
     # Local source builds may use a relocatable Ruby installation.
-    env.merge!(ENV.to_h.slice('RUBYLIB', 'LD_LIBRARY_PATH')) unless ENV['YSNP_CONTAINER']
+    if !ENV['YSNP_CONTAINER']
+      env.merge!(ENV.to_h.slice('RUBYLIB', 'LD_LIBRARY_PATH'))
+    elsif RbConfig.ruby.start_with?('/opt/ysnp/ruby')
+      # Only the interpreter's own library path crosses into the renderer.
+      env['LD_LIBRARY_PATH'] = File.expand_path('../lib', File.dirname(RbConfig.ruby))
+    end
     # Ruby 4 ships Fiddle as a bundled gem. Pass just its Ruby and native
     # library directories, leaving RubyGems and Bundler disabled in the child.
     args = [RbConfig.ruby, '--disable=all']

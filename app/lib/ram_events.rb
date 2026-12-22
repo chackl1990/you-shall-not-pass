@@ -62,7 +62,7 @@ module RamEvents
   def active? = !!@root
   # A legacy opt-out still suppresses peer details until explicitly enabled.
   def details?(row) = row['access_log'] != false || row['persist_access_log'] == true
-  def global? = @logging != false
+  def global? = Store.monitoring? && @logging != false
   def logging=(value)
     @logging = value
   end
@@ -74,6 +74,10 @@ module RamEvents
       @index = (@index + 1) % CAPACITY
     end
     AccessArchive.append(row) if AccessArchive.enabled?
+  end
+
+  def clear_recent
+    @guard.synchronize { @ring.fill(nil) }
   end
 
   def recent
@@ -91,6 +95,7 @@ module RamEvents
   # Call only with validated scalar fields. Nginx also emits anonymous
   # counter-only rows when access details have been disabled.
   def http(scope, at, status, bytes, ip, method)
+    return unless Store.monitoring?
     if scope == 'admin' && status == 421 && (!@last_misdirected || at >= @last_misdirected + 60)
       @last_misdirected = at
       warn 'NGINX: management HTTP 421. Use the configured management hostname or check bin/recover status offline.'

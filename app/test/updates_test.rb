@@ -110,6 +110,13 @@ class UpdatesTest < GateTest
     assert_equal 'old', File.read("#{@root}/Gemfile")
     assert_equal SHA, @files.pending['sha']
     File.write("#{@root}/.ysnp-next/Gemfile",'tampered')
+    UpdateFiles.stub(:new, @files) do
+      Maintenance.stub(:enabled?, true) do
+        assert_raises(ArgumentError) { Maintenance.submit({'action'=>'restart_ruby'}, {'admin'=>true}) }
+        refute Maintenance.restarting?
+        refute Updates.busy?
+      end
+    end
     assert_raises(UpdateFiles::Invalid) { @files.activate }
     assert_equal 'old', File.read("#{@root}/Gemfile")
     File.write("#{@root}/.ysnp-next/Gemfile",@body['Gemfile'])

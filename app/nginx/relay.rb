@@ -42,6 +42,7 @@ class Relay
 
   def stop
     @stopped = true
+    Store.wake_relay
   end
 
   def close
@@ -53,7 +54,13 @@ class Relay
 
   def tick
     review if now >= @next_review
-    return sleep(HOUSEKEEPING_INTERVAL) if @listeners.empty?
+    if @listeners.empty?
+      # Retry failed binds, but an empty configuration needs no polling.
+      return sleep(HOUSEKEEPING_INTERVAL) unless @revision
+      Store.wait_for_streams(@revision)
+      @next_review = 0
+      return
+    end
 
     readable = @listeners.values.to_h { |l| [l.socket, l] }
     writable = {}
@@ -171,7 +178,7 @@ class Relay
       warn "Stream #{record['id']} unavailable (#{e.class})"
     end
     # Retry a failed bind even if no further configuration change occurs.
-    @revision = revision if @listeners.size == desired.size
+    @revision = @listeners.size == desired.size ? revision : nil
   end
 
   def bind(protocol, address, number, record)

@@ -50,7 +50,7 @@
           <% elsif @stage == :change %>
             <p>Enter your current password and choose a new one with at least 10 characters.</p>
           <% end %>
-          <form action="/_gate/<%= @stage %>" method="post" data-sealed>
+          <form action="<%= @scope == 'admin' && @stage == :login ? '/login' : "/_gate/#{@stage}" %>" method="post" data-sealed>
             <%= csrf_field %>
             <% if @stage == :setup %>
               <label class="form-label" for="token">Setup token</label>

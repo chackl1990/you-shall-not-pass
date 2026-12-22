@@ -4,10 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <% if @standalone %>
+  <% form_path = @stage == :login ? '/login' : '/_gate' %>
   <title>Access</title>
-  <link rel="stylesheet" href="/_gate/form.css">
-  <script src="/_gate/auth.js" defer></script>
-  <script src="/_gate/form.js" defer></script>
+  <link rel="stylesheet" href="<%= form_path %>/form.css">
+  <script src="<%= form_path %>/auth.js" defer></script>
+  <script src="<%= form_path %>/form.js" defer></script>
   <% else %>
   <title><%= h(@editor_title || @title) %> · YouShallNotPass</title>
   <link rel="icon" type="image/svg+xml" href="/_gate/icon.svg">

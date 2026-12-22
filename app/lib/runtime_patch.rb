@@ -4,8 +4,7 @@ require 'fileutils'
 require 'tmpdir'
 require 'open3'
 
-# Stage an official NGINX package without replacing the running master.
-# Keep compatibility with trials left by earlier images.
+# Stage verified runtime files in the container layer. Activation is a separate restart.
 class RuntimePatch
   class Current < StandardError; end
 
@@ -35,26 +34,83 @@ class RuntimePatch
     nil
   end
 
-  def initialize
+  def initialize(component = 'nginx', force: false)
+    raise ArgumentError, 'Unknown emergency update.' unless PARTS.include?(component)
+    @component = component
+    @force = force
+    return if component == 'ruby'
     @current = self.class.nginx_version
     raise ArgumentError, 'Unknown NGINX version.' unless @current&.match?(/\A\d+\.\d+\.\d+\z/)
   end
 
   def build
-    FileUtils.mkdir_p(ROOT, mode: 0o700)
-    target = Dir.mktmpdir('nginx-', ROOT)
-    Dir.mktmpdir('build-', ROOT) do |work|
-      env = {'PATH'=>'/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin', 'HOME'=>work,
-             'LANG'=>'C.UTF-8', 'TMPDIR'=>work}
-      script = File.expand_path('../bin/build-patch', __dir__)
-      unless system(env, '/bin/sh', script, target, @current, chdir: work, unsetenv_others: true, close_others: true)
-        raise Current if $?&.exitstatus == 10
-        raise IOError, 'NGINX package preparation failed.'
+    root = self.class::ROOT
+    FileUtils.mkdir_p(root, mode: 0o700)
+    target = Dir.mktmpdir("#{@component}-", root)
+    Dir.mktmpdir('build-', root) do |work|
+      if @component == 'ruby'
+        prepare_ruby(work, target)
+      else
+        prepare_nginx(work, target)
       end
     end
-    File.symlink(target, "#{ROOT}/nginx.next")
+    File.symlink(target, "#{root}/#{@component}.next")
     staged = true
   ensure
     FileUtils.remove_entry_secure(target) if target && !staged
+  end
+
+  private
+
+  def prepare_nginx(work, target)
+    env = {'PATH'=>'/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin', 'HOME'=>work,
+           'LANG'=>'C.UTF-8', 'TMPDIR'=>work}
+    script = File.expand_path('../bin/build-patch', __dir__)
+    unless system(env, '/bin/sh', script, target, @current, @force ? 'force' : 'update',
+                  chdir: work, unsetenv_others: true, close_others: true)
+      raise Current if $?&.exitstatus == 10
+      raise IOError, 'NGINX package preparation failed.'
+    end
+  end
+
+  def prepare_ruby(work, target)
+    require_relative 'ruby_registry'
+    require_relative 'ruby_layer'
+    version = RubyRegistry.new.fetch(work) { |archive| RubyLayer.extract(archive, target) }
+    raise IOError unless version.rpartition('.').first == RUBY_VERSION.rpartition('.').first &&
+                         Gem::Version.new(version) > Gem::Version.new(RUBY_VERSION)
+    preflight(target, version, work)
+  rescue RubyRegistry::Current
+    raise Current
+  end
+
+  # Use a clean interpreter with the installed application bundle and a real
+  # isolated portal. Never point the running installation at untested files.
+  def preflight(target, version, work)
+    ruby = File.join(target, 'bin/ruby')
+    raise IOError unless File.executable?(ruby) && File.realpath(ruby).start_with?("#{target}/")
+    env = ENV.to_h.slice('GEM_HOME', 'BUNDLE_GEMFILE', 'BUNDLE_PATH__SYSTEM', 'BUNDLE_FROZEN',
+                         'BUNDLE_SILENCE_ROOT_WARNING', 'YSNP_CONTAINER')
+    env.merge!('PATH'=>"#{target}/bin:/usr/bin:/bin", 'LD_LIBRARY_PATH'=>"#{target}/lib",
+               'LANG'=>'C.UTF-8', 'HOME'=>work, 'TMPDIR'=>work, 'DATA'=>work)
+    probe = <<~'RUBY'
+      require 'rbconfig'
+      abort unless RUBY_VERSION == ARGV.fetch(0) && File.identical?(RbConfig.ruby, ARGV.fetch(1))
+      prefix = File.realpath(File.dirname(File.dirname(ARGV.fetch(1))))
+      abort unless File.realpath(RbConfig::CONFIG.fetch('rubylibdir')).start_with?("#{prefix}/")
+      require 'bundler/setup'
+      require './lib/app'
+      require './nginx/relay'
+      require 'puma'
+      require 'fiddle'
+      worker = PortalProcess.new
+      begin
+        abort unless worker.page('auth', 'login', '').include?('@@csrf@@')
+      ensure
+        worker.stop
+      end
+    RUBY
+    system(env, ruby, '-e', probe, version, ruby, chdir: File.expand_path('..', __dir__),
+           unsetenv_others: true, close_others: true, exception: true)
   end
 end

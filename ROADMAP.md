@@ -7,11 +7,12 @@ The first stable release depends on the [NPM v2.17.1 acceptance matrix](docs/npm
 These checkboxes track implementation. The [compatibility matrix](docs/npm-feature-matrix.md) tracks independent comparisons against the reference.
 
 - [x] **[Console](docs/console.md)** · Compact record dialogs, clickable rows, domain lists, searchable assignments, role checks and browser-local timestamps.
-- [x] **[Monitoring](docs/monitoring.md)** · Nginx HTTP totals and per-host status classes, separate Ruby-Management and Ruby-Public CPU and RSS, container resources, TCP/UDP relay counters, and update availability. Dashboard polling runs every 10 seconds. RAM log reads default to 15 seconds.
+- [x] **[Monitoring](docs/monitoring.md)** · Nginx HTTP totals and per-host status classes, separate Ruby-Management and Ruby-Public CPU and RSS, container resources, TCP/UDP relay counters, and update availability. Dashboard polling runs every 10 seconds. RAM log reads default to 15 seconds. Administrators can stop monitoring and configure the generated Prometheus key independently. The relay sleeps when no listeners are configured.
 - [x] **Diagnostics** · Text logs with optional auto-scroll, scoped access events and separate diagnostics for response buffering, configured open-file limits and exhausted worker slots.
 - [x] **[Certificate requests](docs/certificates.md)** · Persistent ACME pause and resume, request log, DNS wait status, editable 60-second default timeout and changes during an active wait.
-- [x] **[Application delivery](docs/updates.md)** · Default `./app:/app` mount, GitHub source selection, exact-commit test requirement, automatic `rubytest` on main and manually dispatched `dockerbuild`.
-- [x] **Container maintenance controls** · Separate Ruby, NGINX and container restarts, saved configuration startup, background gem staging, restart notifications and manual NGINX updates via APT and Ruby image replacement instructions. End-to-end container verification remains below.
+- [x] **[Application delivery](docs/updates.md)** · Default `./app:/app` mount, GitHub source selection, automatic `rubytest` on main, required passing tests for the selected commit and manual `dockerbuild`. **Restart Ruby** activates prepared application files while NGINX keeps running.
+- [x] **Container maintenance controls** · Separate Ruby, NGINX and container restarts, saved configuration startup, background gem updates and restart notifications.
+- [x] **[Emergency patches](docs/updates.md#emergency-security-patches)** · Administrators can prepare a temporary Ruby patch from the official Docker Hub image or an NGINX patch from the signed APT repository. NGINX offers **Force-Update** after an **Up to date** result. Each patch requires a separate restart.
 
 ## Verified locally
 
@@ -21,10 +22,11 @@ These checkboxes track implementation. The [compatibility matrix](docs/npm-featu
 | HTTP routing | 136 matching status and redirect responses across 34 reference fixtures | Verify custom directives and production traffic |
 | Authentication and relay | Browser checks cover isolated user lists, OTP exceptions, stream grants and disconnects | Reproduce an intermittent TCP disconnect immediately after editing a stream. The unchanged rerun passed. |
 | Gem maintenance | Local package source exercised upgrade, stale removal, dependency removal and failed resolution | Repeat with production RubyGems, native extensions and both image architectures |
+| Ruby image updates | Local registry fixtures covered both architectures. Archive tests exercised Ruby binaries, internal links, long names and rejection of unsafe paths. | Verify a newer official patch from Docker Hub on both architectures |
 
 ## Available for evaluation
 
-- **Management** runs on Puma behind Nginx, with local Tabler assets, HTTPS setup and form login, separate management roles, TOTP and recovery. Public responses suppress common server identifiers. Administrators can check GitHub for releases and tested main commits and prepare application updates for a container restart.
+- **Management** runs on Puma behind Nginx, with local Tabler assets, HTTPS setup and form login, separate management roles, TOTP and recovery. Public responses suppress common server identifiers. Administrators can check GitHub for releases and tested main commits and activate application updates with **Restart Ruby**.
 - **[HTTP routing](docs/proxy.md)** covers reverse proxies, redirects, 404 hosts, default pages, TLS, visual and JSON [location editing](docs/locations.md), per-prefix access, administrator directives, revisions and tested reloads with rollback.
 - **[Access](docs/access.md)** includes local and LDAPS application lists, independent Basic credentials, GUI login, named TOTP, OTP exemptions, IP and network rules, DNS, countries, feeds, global blocks, Cloudflare peer filtering and lock management.
 - **Streams** support TCP, UDP or both, optional TCP TLS termination and browser-maintained IP grants. Revocation affects active flows. All devices sharing the authorized source IP can use the grant.
@@ -35,8 +37,9 @@ These checkboxes track implementation. The [compatibility matrix](docs/npm-featu
 
 ## Remaining deployment checks
 
-- [ ] Exercise the Docker restart policy after staging an application update and after a normal GUI restart on amd64 and arm64. Verify session invalidation, recovery after network loss and reuse of the mounted gem cache.
-- [ ] Test signed NGINX package staging and rebuilding from a newer Ruby image in disposable containers on both architectures. Verify failed startup rollback, resource usage and replacement by a refreshed image. No automatic runtime patching.
+- [ ] Activate a staged application update with **Restart Ruby** on AMD64 and ARM64. Verify that NGINX stays up, sessions end and the mounted gem cache is reused. Check recovery after network loss and the Docker restart policy separately.
+- [ ] Test signed NGINX package updates and reinstalls, and prepare a newer Ruby patch from Docker Hub in disposable containers on both architectures. Verify rollback after failed startup and measure resource usage.
+- [ ] [Replace temporary patches](docs/updates.md#replace-the-container-image) with a published GHCR image and a local build. Verify both runtimes, the mounted application revision and the health check after recreation.
 - [ ] Verify Grafana queries after the status-label change and validate access restrictions on host display names in the deployment.
 
 ## Work before production

@@ -148,7 +148,13 @@ class ConsoleTest < GateTest
   def test_management_head_preserves_redirect_and_drops_body
     response = request('HEAD','/')
     assert_equal 303, response.status
-    assert_equal '/_gate/login', response['location']
+    assert_equal '/login', response['location']
+    assert_equal '/login', request('GET','/_gate/login')['location']
+    assert_equal '/login', request('GET','/_gate/verify')['location']
+    assert_equal '/login', request('POST','/_gate/logout')['location']
+    assert_equal 403, request('POST','/login',csrf:false).status
+    assert_equal 403, request('POST','/login/challenge',csrf:false).status
+    refute_equal 200, request('GET','/login',scope:@scope).status
     assert_empty response.body
   end
 
@@ -165,7 +171,10 @@ class ConsoleTest < GateTest
 
   def test_management_and_application_assets_are_private
     %w[admin].push(@scope).each do |scope|
-      response = request('GET','/_gate/login',scope:scope)
+      path = scope == 'admin' ? '/login' : '/_gate/login'
+      response = request('GET',path,scope:scope)
+      assert_includes response.body, %(action="#{path}")
+      refute_includes response.body, '/_gate/' if scope == 'admin'
       assert_equal 200, response.status
       refute_includes response.body, 'sidebar-versions'
       refute_match(/youshallnotpass|mark\.svg|icon\.svg|tabler|nginx|puma|ruby|private label|192\.0\.2\.1|Accounting|Europe\/Vienna/i,response.body)
@@ -173,7 +182,7 @@ class ConsoleTest < GateTest
         refute_equal 200, request('GET',"/_gate/#{asset}",scope:scope).status
       end
       App::PUBLIC_ASSETS.each do |asset|
-        file = request('GET',"/_gate/#{asset}",scope:scope)
+        file = request('GET',scope == 'admin' ? "/login/#{asset}" : "/_gate/#{asset}",scope:scope)
         assert_equal 200, file.status
         assert_equal 'no-store', file['cache-control']
         refute_match(%r{youshallnotpass|tabler|nginx|puma|ruby|\bnrg\b|/v\d+|\d+\.\d+\.\d+|stream|private label|Accounting}i, file.body)

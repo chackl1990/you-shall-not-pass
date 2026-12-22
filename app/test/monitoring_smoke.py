@@ -72,6 +72,7 @@ def smoke(token):
         assert guidance.status == 200
         assert "/metrics" in guidance.text() and "prometheus" in guidance.text().lower()
         assert initial not in guidance.text()
+        assert "metrics-key-form" not in guidance.text() and "Token configured" in guidance.text()
         assert context.request.get(BASE + "/metrics", max_redirects=0).status == 403
 
         # The exporter has no administrator session, even during rotation.
@@ -183,6 +184,8 @@ def smoke(token):
         page.wait_for_url(BASE + "/hosts?saved=1")
         page.goto(BASE + "/settings")
         page.get_by_role("tab", name="Nginx").click()
+        monitoring = page.locator("input[name=monitoring_enabled]")
+        assert monitoring.is_checked()
         assert not switch.is_checked()
         warning = page.locator("#persist-warning").inner_text()
         assert "disk write load" in warning and "IP addresses" in warning
@@ -194,7 +197,8 @@ def smoke(token):
 
         # Opt-in takes effect at the next full second.
         time.sleep(1.1)
-        assert local_get(18090, "/secret-path?private=value", DOMAIN)[0] == 404
+        expected = local_get(18090, "/secret-path?private=value", DOMAIN)
+        assert expected[0] == 404
         deadline = time.monotonic() + 10
         while not (lines := saved_lines()) and time.monotonic() < deadline:
             time.sleep(0.2)
@@ -203,8 +207,71 @@ def smoke(token):
         assert stamp > 0 and HOST in message and "127.0.0.1" in message
         assert "GET" in message and "404" in message
         assert all(value not in message for value in ("secret-path", "private", DOMAIN, ADMIN))
+
+        def set_monitoring(enabled):
+            page.goto(BASE + "/settings")
+            page.get_by_role("tab", name="Nginx").click()
+            assert monitoring.is_checked() != enabled
+            monitoring.set_checked(enabled)
+            page.get_by_role("button", name="Save changes").click()
+            page.wait_for_url(BASE + "/settings?saved=1")
+            assert monitoring.is_checked() == enabled
+
+        set_monitoring(False)
+        config, = folder.glob("*/nginx/nginx.conf")
+        directives = re.findall(r"^\s*access_log\s+([^;]+);", config.read_text(), re.M)
+        assert set(directives) == {"off"}, directives
+        headers = {"Authorization": f"Bearer {rotated}"}
+        for auth in ({}, headers):
+            response = anonymous.get(BASE + "/metrics", headers=auth, max_redirects=0)
+            assert response.status == 404 and SERVICE_COUNTER not in response.text()
+        assert context.request.get(BASE + "/monitoring/live", max_redirects=0).status == 404
+        assert context.request.get(BASE + "/logs?log=access&format=lines", max_redirects=0).status == 204
+
+        # A fresh management login and the existing host still work without monitoring.
+        context.clear_cookies()
+        page.goto(BASE + "/")
+        page.wait_for_url(BASE + "/login")
+        page.fill("#username", ADMIN)
+        page.fill("#password", PASSWORD)
+        page.click("button[type=submit]")
+        page.wait_for_url(BASE + "/")
+        assert ADMIN in page.locator("body").inner_text()
+        dashboard = page.locator('#monitoring, script[src*="monitoring.js"]')
+        assert dashboard.count() == 0
+        for index in range(8):
+            assert local_get(18090, f"/disabled-{index}", DOMAIN) == expected
+
+        set_monitoring(True)
+        assert switch.is_checked(), "Global access log preference was lost"
+        assert "access.log safe" in config.read_text()
+        page.goto(BASE + "/")
+        page.locator("#monitoring").wait_for()
+        assert dashboard.count() == 2
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            response = context.request.get(BASE + "/monitoring/live", max_redirects=0)
+            assert response.status == 200
+            sample = response.json()
+            if sample["nginx"]["up"] and sample.get("traffic"):
+                break
+            time.sleep(0.2)
+        else:
+            raise AssertionError("Monitoring did not resume")
+        resumed = scrape(rotated)[1]
+        assert resumed in (0, count + 1), "Requests from the disabled interval were counted"
+        assert saved_lines() == lines
+
+        # Only a new request should advance the counter and reach the archive.
+        time.sleep(1.1)
+        assert local_get(18090, "/resumed", DOMAIN) == expected
+        deadline = time.monotonic() + 10
+        while len(saved := saved_lines()) < 2 and time.monotonic() < deadline:
+            time.sleep(0.2)
+        assert len(saved) == 2 and lines[0] in saved, saved
+        assert scrape(rotated)[1] == resumed + 1
         browser.close()
-        print("PASS exporter authentication, rotation, privacy, Nginx status, live counters and opt-in access logs")
+        print("PASS exporter authentication, rotation, privacy, live counters, access logs and monitoring toggle")
 
 
 if __name__ == "__main__":
@@ -213,5 +280,6 @@ if __name__ == "__main__":
         path.write_text(secrets.token_hex(32) + "\n")
         os.environ["YSNP_METRICS_TOKEN_FILE"] = str(path)
         os.environ["TMPDIR"] = str(path.parent)
+        tempfile.tempdir = None  # Let the harness create its data directory under this test's TMPDIR.
         harness.smoke = smoke
         harness.run()

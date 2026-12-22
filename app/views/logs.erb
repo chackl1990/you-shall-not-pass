@@ -9,7 +9,9 @@
    access_view = %w[access saved_access].include?(kind)
    if text_view
      lines = Logbook.text(kind, @user, scope: scope, ip: ip)
-     interval = access_view ? Logbook.log_interval : kind == 'errors' ? 60 : 5
+     if kind == 'audit' || Store.monitoring?
+       interval = access_view ? Logbook.log_interval : kind == 'errors' ? 60 : 5
+     end
      page = 1
    else
      records = Access.recent_log(kind, @user, scope: scope, ip: ip, result: result)
@@ -72,11 +74,16 @@
           <span class="form-check-label">Refresh every 10 seconds</span>
         </label>
       </div>
+    <% elsif !interval %>
+      <div class="form-hint">
+        Monitoring is off. Refresh manually to see available entries.
+        <% if kind == 'saved_access' %>Saving new access events is paused. Existing records remain until their retention period expires.<% end %>
+      </div>
     <% elsif kind == 'access' %>
-      <div class="form-hint">Monitoring stays active in RAM. This shared buffer holds up to 2,048 events and clears on restart. The peer IP may belong to a reverse proxy. See Saved access for retained events.</div>
+      <div class="form-hint">This shared RAM buffer holds up to 2,048 events and clears on restart. The peer IP may belong to a reverse proxy. See Saved access for retained events.</div>
     <% elsif kind == 'saved_access' %>
       <div class="form-hint">
-        Events are saved in SQLite in batches when <strong>Persist access logs</strong> is enabled both globally and for the service.
+        While monitoring is on, events are saved in SQLite in batches when <strong>Persist access logs</strong> is enabled both globally and for the service.
         Turning either switch off stops new writes. Existing records remain until their retention period expires.
       </div>
       <div class="text-warning small mt-1">Busy services can generate heavy disk writes and larger backups. Saved events include peer IP addresses.</div>
@@ -85,13 +92,14 @@
     <% end %>
     <% if text_view %>
       <div class="d-flex align-items-center gap-2 mt-2">
+        <% if !interval && !access_view %><a class="btn btn-sm" href="<%= h link.call(0) %>">Refresh</a><% end %>
         <small class="text-secondary" id="log-status" role="status">Last 500 entries · oldest first</small>
         <label class="form-check form-switch mb-0 ms-auto">
           <input class="form-check-input" id="log-follow" type="checkbox" aria-controls="log-text" checked>
           <span class="form-check-label">Auto-scroll</span>
         </label>
       </div>
-      <pre id="log-text" class="log-window" tabindex="0" aria-label="<%= h labels[kind] %>" data-interval="<%= interval %>"><% lines.each do |at, message| %><time data-time="<%= at %>"><%= Time.at(at).utc %></time>  <%= h message %>
+      <pre id="log-text" class="log-window" tabindex="0" aria-label="<%= h labels[kind] %>"<% if interval %> data-interval="<%= interval %>"<% end %>><% lines.each do |at, message| %><time data-time="<%= at %>"><%= Time.at(at).utc %></time>  <%= h message %>
 <% end %><%= 'No matching records.' if lines.empty? %></pre>
     <% end %>
   </div>

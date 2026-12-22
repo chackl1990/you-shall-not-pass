@@ -15,7 +15,9 @@ module Store
     def setup(dir = ENV.fetch('DATA', '/data'))
       @db&.disconnect
       @stream_revision = Object.new
+      @stream_wake = Queue.new
       @data = File.expand_path(dir)
+      @monitoring_enabled = true
       FileUtils.mkdir_p([data, "#{data}/run"], mode: 0o700)
       key_path = "#{data}/master.key"
       unless File.exist?(key_path)
@@ -38,6 +40,43 @@ module Store
                         'global_ids'=>[], 'trusted_proxies'=>[]}) unless get('settings', 1)
       raise 'Invalid master key' unless decrypt(settings.fetch('check', encrypt('gate'))) == 'gate'
       save('settings', settings.merge('check'=>encrypt('gate'))) unless settings['check']
+      @monitoring_enabled = settings.fetch('monitoring_enabled', true)
+      setup_metrics_key
+    end
+
+    # Used on the relay hot path. Publish only committed configuration.
+    def monitoring? = @monitoring_enabled != false
+
+    # Keep the scrape credential separate from editable settings, service
+    # revisions and API records. Cache only the encrypted value.
+    def setup_metrics_key
+      db.create_table?(:metrics_auth) do
+        Integer :id, primary_key: true
+        String :encrypted_key, null: false
+        Integer :required, null: false
+      end
+      policy = db[:metrics_auth].where(id: 1).first
+      unless policy
+        db[:metrics_auth].insert_conflict.insert(id: 1, encrypted_key: encrypt(SecureRandom.urlsafe_base64(32)), required: 1)
+        policy = db[:metrics_auth].where(id: 1).first
+      end
+      @encrypted_metrics_key = policy.fetch(:encrypted_key)
+      @metrics_key_required = policy.fetch(:required) != 0
+    end
+    private :setup_metrics_key
+
+    def metrics_key_required? = @metrics_key_required != false
+
+    def metrics_key
+      decrypt(@encrypted_metrics_key)
+    rescue ArgumentError, TypeError, OpenSSL::Cipher::CipherError
+      nil
+    end
+
+    def require_metrics_key(required)
+      raise ArgumentError unless [true, false].include?(required)
+      raise ArgumentError unless db[:metrics_auth].where(id: 1).update(required: required ? 1 : 0) == 1
+      db.after_commit { @metrics_key_required = required }
     end
 
     def settings
@@ -65,6 +104,10 @@ module Store
         record = hash.merge('id'=>id)
         count = table.where(kind: kind, id: id).update(payload: JSON.generate(record), updated: Time.now.to_i)
         raise ArgumentError, "Missing #{kind} record" unless count == 1
+        if kind == 'settings'
+          enabled = record.fetch('monitoring_enabled', true)
+          db.after_commit { @monitoring_enabled = enabled }
+        end
         streams_changed if kind == 'streams' || kind == 'settings'
         record
       end
@@ -78,8 +121,21 @@ module Store
 
     # The running management process owns the database. Publish only after
     # the outer transaction commits so a rollback never signals a change.
+    # One relay owns all listeners. A queued notification also covers a
+    # commit or shutdown between checking the revision and going to sleep.
+    def wake_relay
+      @stream_wake << true if @stream_wake.empty?
+    end
+
+    def wait_for_streams(revision)
+      @stream_wake.pop if revision.equal?(@stream_revision)
+    end
+
     def streams_changed
-      db.after_commit { @stream_revision = Object.new }
+      db.after_commit do
+        @stream_revision = Object.new
+        wake_relay
+      end
     end
     private :streams_changed
 

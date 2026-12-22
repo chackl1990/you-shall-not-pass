@@ -8,6 +8,8 @@
    lists = opts.call(Store.all('lists'))
    certs = {''=>'Default self-signed certificate'}.merge(opts.call(Store.all('certificates').select { |c| c['status']=='ready' }))
    local_password = @kind=='users' || (@kind=='members' && @parent['type']=='local')
+   hints = {'cloudflare_only'=>'cloudflare-rule-hint', 'monitoring_enabled'=>'monitoring-hint',
+            'persist_access_log'=>'persist-hint persist-warning'}
    sections = {}
    if service
      sections['General'] = [['name','Service name'],['enabled','Enabled',:check],['persist_access_log','Persist access logs',:check,false]]
@@ -52,7 +54,8 @@
        ['timezone','Server time zone',Admin::SERVER_ZONES,'Europe/Vienna'],['retention','Log retention in days, including saved access',:number,30]]
      sections['Network'] = [['global_ids','Global blocklist · overrides every exemption',lists],
        ['trusted_proxies','Trusted reverse proxies',:area],['dns_grace','DNS failure grace in seconds',:number,300],['geoip_url','Country MMDB update URL']]
-     sections['Nginx'] = [['persist_access_log','Persist access logs',:check,false],['log_interval','Read Nginx access logs every (seconds, 1–60)',:number,15],
+     sections['Nginx'] = [['monitoring_enabled','Enable monitoring',:check,true],['persist_access_log','Persist access logs',:check,false],
+       ['log_interval','Read Nginx access logs every (seconds, 1–60)',:number,15],
        ['stream_check_interval','TCP/UDP permission check interval (seconds)',:decimal,Access::DEFAULT_STREAM_CHECK_INTERVAL],
        ['default_site','Unmatched requests',%w[404 444 welcome redirect html]],['default_redirect_url','Default redirect URL'],['default_html','Default site HTML',:area],['advanced_http','HTTP directives',:area]]
    end %>
@@ -99,7 +102,7 @@
              value = r.fetch(key,default)
              multiple = key.end_with?('_ids')
              effect = %w[allow_ids deny_ids].include?(key) ? key.delete_suffix('_ids') : nil %>
-          <div class="<%= mode==:area ? 'col-12' : 'col-md-6' %><%= ' switch-field' if mode==:check %><%= " rule-#{effect}" if effect %>">
+          <div class="<%= mode==:area || hints.key?(key) ? 'col-12' : 'col-md-6' %><%= ' switch-field' if mode==:check %><%= " rule-#{effect}" if effect %>">
           <% if key == 'domains' %>
             <fieldset class="border rounded p-3">
               <legend class="float-none w-auto px-1 fs-4 mb-0"><%= label %></legend>
@@ -149,17 +152,24 @@
               <% end %>
             </fieldset>
           <% elsif mode == :check %>
-            <label class="form-check form-switch mb-0"><input class="form-check-input" type="checkbox" name="<%= key %>" value="1" <%= 'checked' if value %> <%= 'aria-describedby="cloudflare-rule-hint"' if key == 'cloudflare_only' %><%= 'aria-describedby="persist-hint persist-warning"' if key == 'persist_access_log' %>><span class="form-check-label"><%= label %></span></label>
-            <% if key == 'persist_access_log' %>
+            <label class="form-check form-switch mb-0"><input class="form-check-input" type="checkbox" name="<%= key %>" value="1" <%= 'checked' if value %> <%= %(aria-describedby="#{hints[key]}") if hints.key?(key) %>><span class="form-check-label"><%= label %></span></label>
+            <% if key == 'monitoring_enabled' %>
+              <div id="monitoring-hint" class="form-hint">
+                Collect traffic, CPU and memory metrics for the dashboard and Prometheus. Nginx access events are processed in RAM and hourly totals are saved.
+                Turning monitoring off stops collection, disables the metrics endpoint and pauses access log storage without changing your settings.
+                Sign-ins and configuration changes are still logged.
+              </div>
+            <% elsif key == 'persist_access_log' %>
               <div id="persist-hint" class="form-hint">
-                Monitoring always runs in RAM. Hourly totals are saved even when this switch is off.
+                Save individual access events in SQLite under <strong>Logs → Saved access</strong> while monitoring is on.
                 <% if service %>
-                  Saving individual events also requires <strong>Settings → Nginx → Persist access logs</strong>.
+                  Also enable <strong>Settings → Nginx → Persist access logs</strong>.
                   Global setting <strong><%= Store.settings['persist_access_log'] == true ? 'on' : 'off' %></strong>.
+                  Monitoring <strong><%= Store.monitoring? ? 'on' : 'off' %></strong>.
                 <% else %>
-                  Only hosts and streams with their own switch on save individual events under <strong>Logs → Saved access</strong>.
+                  Only hosts and streams with their own switch on save events.
                 <% end %>
-                Turning this off stops new entries. Saved events expire after the configured retention period.
+                Turning this off leaves monitoring unchanged. Saved events expire after the configured retention period.
               </div>
               <div class="form-hint text-warning-emphasis" id="persist-warning">
                 <strong>High disk write load.</strong> Busy services can generate many database writes and large backups. Saved events include peer IP addresses.

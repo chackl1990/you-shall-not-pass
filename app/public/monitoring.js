@@ -188,7 +188,7 @@
     notice.textContent = 'Dashboard access ended. Sign in again to continue.';
     const link = document.createElement('a');
     link.className = 'btn btn-primary';
-    link.href = '/_gate/login';
+    link.href = '/login';
     link.textContent = 'Sign in';
     page.append(notice, link);
     document.body.replaceChildren(page);
@@ -210,8 +210,20 @@
         signedOut();
         return;
       }
+      if (response.status === 404) {
+        stopped = true;
+        panel.remove();
+        document.getElementById('usage-heading')?.closest('section')?.remove();
+        // A proxy can also return 404. Avoid a reload loop in that case.
+        if (!history.state?.monitoringReloaded) {
+          history.replaceState({...history.state, monitoringReloaded:true}, '');
+          location.reload();
+        }
+        return;
+      }
       if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) throw new Error();
       const data = await response.json();
+      if (history.state?.monitoringReloaded) history.replaceState({...history.state, monitoringReloaded:false}, '');
       if (!paused && !controller.signal.aborted) show(data, Date.parse(response.headers.get('date')));
     } catch {
       if (!paused) {

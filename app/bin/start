@@ -26,19 +26,17 @@ Identity.setup
 management_renewed = Certificates.setup
 Store.db[:leases].delete
 if service.pid
-  service.capture_errors
   abort 'NGINX did not start with the previous configuration' unless service.ready?
   Proxy.apply(reuse: !management_renewed)
 else
   Proxy.apply(bootstrap: true)
   service.launch
-  service.capture_errors
   abort 'NGINX did not start' unless service.ready?
 end
 puts "One-time setup token: #{Identity.setup_token}" if Store.all('users').empty?
 puts "Management certificate SHA256: #{OpenSSL::Digest::SHA256.hexdigest(OpenSSL::X509::Certificate.new(File.read(Certificates.paths(nil).first)).to_der)}"
 
-server = Puma::Server.new(App.new(portal: portal), nil, min_threads: 2, max_threads: 16)
+server = Puma::Server.new(App.new(portal: portal), nil, min_threads: 2, max_threads: 16, reaping_time: 5)
 if ENV['NRG_PUMA_PORT']
   server.add_tcp_listener('127.0.0.1', Integer(ENV.fetch('NRG_PUMA_PORT')))
 else
@@ -46,18 +44,19 @@ else
   FileUtils.rm_f(socket)
   server.add_unix_listener(socket)
 end
-monitor = Monitoring.current
+# Readiness also verifies a trial runtime when monitoring is switched off.
+RuntimePatch.confirm
+relay_engine = Relay.new { |id, ip| Gate.stream_allowed?(id, ip) }
+Monitoring.supervise(service, relay_engine.stats, portal.pid)
 Maintenance.supervise!
 http = server.run
 BackupRestore.confirm(restore)
 Logbook.event('ruby_management', "Puma ready · PID #{Process.pid}")
 puts 'Ruby: management and isolated portal started. HTTPS on container port 81.'
 Logbook.management 'Management hostname restriction active. Requests to other names receive HTTP 421.' unless Store.settings['management_domain'].to_s.empty?
-relay_engine = Relay.new { |id, ip| Gate.stream_allowed?(id, ip) }
-AccessArchive.start
-monitor.start(service.pid, relay_engine.stats, portal.pid)
 stopping = false
-%w[INT TERM].each { |signal| Signal.trap(signal) { stopping = true } }
+%w[INT TERM].each { |signal| Signal.trap(signal) { stopping = true; Maintenance.wake } }
+Signal.trap('CHLD') { Maintenance.wake }
 relay = Thread.new { relay_engine.run }
 
 def worker(name, wait: -> { sleep 60 }, &task)
@@ -73,7 +72,6 @@ def worker(name, wait: -> { sleep 60 }, &task)
   end
 end
 
-worker('Logs') { Logbook.tick(service.pid) }
 # Only one network/installation task at a time. Never start a second
 # dependency check when restarting the interpreter to activate a gem set.
 initial = true
@@ -95,6 +93,7 @@ worker('Retention') do
   Store.db[:leases].where { expires <= now }.delete
   cutoff = now - Store.settings.fetch('retention',30).to_i * 86_400
   Store.db[:records].where(kind:%w[login_logs audit]).where { updated < cutoff }.delete
+  Logbook.prune(cutoff) unless Store.monitoring?
 end
 begin
   until stopping
@@ -103,21 +102,21 @@ begin
     abort 'Application or relay exited' unless http.alive? && relay.alive?
     if Maintenance.due?
       break unless Maintenance.restart_target == 'nginx'
-      service.restart_nginx(monitor)
+      Monitoring.restart_nginx
     end
-    sleep 0.3
+    Maintenance.wait
   end
 ensure
   reexec = !stopping && !$! && Maintenance.restart_target == 'ruby'
   service.stop unless reexec
   relay_engine.stop
   relay.join(2)
-  monitor.finish_logs
-  AccessArchive.stop
-  Logbook.tick
   server.stop(true)
+  Monitoring.shutdown
   if reexec
     portal.stop
+    # Retain the data lock and NGINX master across application activation.
+    UpdateFiles.new.activate
     service.restart_ruby
   end
 end

@@ -90,6 +90,8 @@ def smoke(token):
         assert "Private stream" not in viewer.content()
         viewer.get_by_role("button", name="Continue").click()
         viewer.get_by_text("Stream access active").wait_for()
+        # The relay replaces the old listener on its next configuration review.
+        time.sleep(0.8)
         with socket.create_connection(incoming, timeout=4) as client:
             target, _ = upstream.accept()
             with target:

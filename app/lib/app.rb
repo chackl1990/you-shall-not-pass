@@ -35,7 +35,7 @@ class App
     head = env['HTTP_X_GATE_SCOPE'] == 'admin' && env['REQUEST_METHOD'] == 'HEAD' && env['PATH_INFO'] == '/'
     result = self.class.new(portal: @portal).handle(head ? env.merge('REQUEST_METHOD'=>'GET') : env)
     return [result[0], result[1], []] if head
-    if env['HTTP_X_GATE_SCOPE'] == 'admin' && env['PATH_INFO'] == '/_gate/challenge' && result[0] >= 400
+    if env['HTTP_X_GATE_SCOPE'] == 'admin' && %w[/_gate/challenge /login/challenge].include?(env['PATH_INFO']) && result[0] >= 400
       self.class.warn_challenge(result[0])
     end
     result
@@ -92,16 +92,20 @@ class App
     return [204,{},[]] if @scope == 'admin' && env['HTTP_X_GATE_CHECK'] == '1' && @path == '/_gate/check'
     return check if env['HTTP_X_GATE_CHECK'] == '1' && @path == '/_gate/check' && @scope.start_with?('hosts:')
     return denied unless @req.ssl?
-    if @scope == 'admin' && @path == '/metrics'
-      return denied unless @req.get? && @req.query_string.empty? && Monitoring.authorized?(env['HTTP_AUTHORIZATION'])
-      return [200, HEADERS.merge('content-type'=>Monitoring::TYPE), [Monitoring.current.prometheus]]
-    end
-    if @scope == 'admin' && @path == '/monitoring/live'
+    if @scope == 'admin' && (@path == '/metrics' || @path == '/monitoring/live')
+      return [404, HEADERS.dup, []] unless Store.monitoring?
+      monitor = Monitoring.current
+      return [503, HEADERS.dup, []] unless monitor
+      if @path == '/metrics'
+        return denied unless @req.get? && @req.query_string.empty? && Monitoring.authorized?(env['HTTP_AUTHORIZATION'])
+        return [200, HEADERS.merge('content-type'=>Monitoring::TYPE), [monitor.prometheus]]
+      end
       return denied unless @req.get? && manager?(current_user)
-      return json(Monitoring.current.dashboard(current_user))
+      return json(monitor.dashboard(current_user))
     end
-    file = @path.delete_prefix('/_gate/')
-    if @path.start_with?('/_gate/') && asset_allowed?(file)
+    login_asset = @scope == 'admin' && @path.start_with?('/login/')
+    file = @path.delete_prefix(login_asset ? '/login/' : '/_gate/')
+    if login_asset ? PUBLIC_ASSETS.include?(file) : @path.start_with?('/_gate/') && asset_allowed?(file)
       type = Rack::Mime.mime_type(File.extname(file))
       return [200, HEADERS.merge('content-type'=>type), [File.binread(File.join(ROOT,'public',file))]]
     end
@@ -152,7 +156,7 @@ class App
     return result if result
     return stream_page if @scope.start_with?('streams:') && @path == '/_gate/stream'
     return denied unless @scope == 'admin'
-    return redirect('/_gate/login') unless manager?(current_user)
+    return redirect(login_path) unless manager?(current_user)
     @user = current_user
     @standalone = false
     admin_routes
@@ -175,7 +179,7 @@ class App
       return denied unless @params['action'] == 'confirm'
       return issue_login(nil)
     end
-    return redirect('/_gate/login') unless authorized?
+    return redirect(login_path) unless authorized?
     if @req.post?
       Gate.touch(@resource,@ip,@params['token'],@params['action'],session:ticket.fetch(:verifier))
       return json({active:@params['action']!='stop'})

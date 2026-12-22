@@ -1,5 +1,9 @@
 # NGINX monitoring
 
+Administrators can switch off **Settings → Nginx → Enable monitoring**. It is on by default. Switching it off stops the samplers, access log processing, archive writer and NGINX error reader. The dashboard hides measurements and stops polling. Both `/metrics` and `/monitoring/live` return 404, even with a valid key. The key and log preferences are retained. The existing history still follows the log retention policy.
+
+Authentication, security records, stream authorization checks, startup checks and Docker health checks keep working. Re-enabling monitoring starts a new measurement window. Requests during the pause are never replayed. NGINX's own server-wide counters can still include traffic during the pause.
+
 **Overview → Live traffic** is available after sign-in. The panel refreshes every ten seconds while the overview is visible. The 60-second chart builds up in the browser. The independent hourly history below it updates every minute. Neither view needs a running Prometheus server.
 
 **Nginx · Responses by host** lists the response count, all five HTTP classes and body bytes for each visible host in the current sampled window. The aggregate rate includes stream sign-in pages. Management requests are excluded from both. Nginx connection states include all listeners. Ruby-Management handles the console, access decisions, background jobs and TCP/UDP forwarding. Ruby-Public renders the public sign-in pages.
@@ -22,7 +26,7 @@ Under **Settings → Nginx**, configure the access log read interval from 1 to 6
 
 The runtime batches NGINX events into a private directory on the container's `/tmp` tmpfs. Startup refuses a disk-backed /tmp. Each worker buffers 32 KiB for up to 500 ms. The sampler reopens the input after 2 MiB or 60 seconds and unlinks the previous name. Short-lived open descriptors catch late writes. Temporary proxy and request body buffers share the 64 MiB limit. Increase the mount size for large buffered requests. A full mount can cause missing measurements and failed requests. No disk fallback is used.
 
-NGINX keeps producing monitoring events in RAM even when **Persist access logs** is off. Dashboard and Prometheus counters continue updating. SQLite stores hourly traffic totals independently of [individual access events](#saving-access-events).
+With monitoring enabled, NGINX keeps producing events in RAM even when **Persist access logs** is off. Dashboard and Prometheus counters continue updating. SQLite stores hourly traffic totals independently of [individual access events](#saving-access-events).
 
 Only administrators see global resources. CPU is measured in units of one logical CPU (100% per core). NGINX RSS sums the master and worker resident sizes and can count shared pages more than once. Container figures use Linux cgroup v2 including page cache. Missing sources display a dash. The stream relay measures successful socket writes, not wire overhead. Upstream is toward the target and downstream is toward the client. A UDP association is active until closed or idle for 60 seconds.
 
@@ -58,42 +62,11 @@ Turning either switch off stops saving new events for the service. Existing reco
 
 ## Scrape the management endpoint
 
-**HTTPS GET /metrics** is available without a key by default on the management listener (normally port 81). Anyone who can reach that address and passes the network policy can read aggregate metrics and host display names. Keep port 81 restricted. The live dashboard still requires a management session.
+**HTTPS GET `/metrics` requires a bearer API key by default**, including after upgrading an installation that previously allowed anonymous scrapes. Existing scrapers without a key will receive HTTP 403. When monitoring is off, the endpoint returns HTTP 404 regardless of the key setting.
 
-Open **Overview → Prometheus** for the URL and configuration. Use the job below for direct access. Supply a trusted CA file when needed.
-
-```yaml
-scrape_configs:
-  - job_name: youshallnotpass
-    scheme: https
-    metrics_path: /metrics
-    scrape_interval: 15s
-    static_configs:
-      - targets: ["proxy.example.test:81"]
-```
-
-## Optional bearer protection
-
-The monitoring override explicitly requires a token, including when its file is missing or invalid. A file at the standard secret path also enables protection. For manual mounts, set `YSNP_METRICS_TOKEN_FILE` explicitly to keep protection active if the file disappears. To use direct access, omit the override, the token path variable and the secret mount.
-
-1. Choose a private management address reachable by Prometheus. Compose publishes port 81 on all interfaces by default. Restrict access to trusted clients. For containers, prefer an isolated management network and a DNS name matching the management certificate. Keep public ingress closed. Use a trusted certificate or configure the private signing CA for Prometheus.
-2. Create a random secret **outside the checkout and data volume**. In a private directory on the Docker host, use a fresh filename and limit read permission to the required service identities. On Linux the following example assumes the gateway's default UID. Give Prometheus a separate, equally protected copy or a secret mount readable by its service identity.
-
-```sh
-umask 077
-openssl rand -hex 32 > metrics_token
-export YSNP_METRICS_TOKEN_PATH="$PWD/metrics_token"
-sudo chown 0:0 "$YSNP_METRICS_TOKEN_PATH"
-```
-
-3. From the project directory include the optional Compose override. Preserve your existing project name and any other overrides. Keep the host path in your deployment configuration for future recreation.
-
-```sh
-docker compose -f compose.yaml -f compose.monitoring.yaml up -d --build
-```
-
-4. Under **Overview → Prometheus**, check for **Token configured**. The gateway reads a regular file at `/run/secrets/metrics_token` on each authorized attempt. An alternate absolute in-container path can be set with `YSNP_METRICS_TOKEN_FILE`. The token accepts 32–128 ASCII letters, digits, hyphens or underscores with an optional trailing newline. File symlinks are rejected. Avoid URLs, command-line tokens, access logs and source control.
-5. Mount the matching token at the path accessible from Prometheus. Add this job to your existing [scrape configuration](https://prometheus.io/docs/prometheus/latest/configuration/configuration/), replacing the sample name. Omit the `tls_config` block if the server chain is already trusted. Do not disable certificate verification.
+1. Sign in as a management administrator and open **Operations → Monitoring**. The page shows the scrape URL and whether **Require API key** is on. A management session or management API token cannot authorize a scrape.
+2. Select **Copy key**. Store the key in a private file readable by the Prometheus service, for example `/run/secrets/metrics_token` inside the Prometheus container. If automatic copying fails, use your browser’s copy command on the selected key. Keep it out of URLs, shell history, access logs and source control.
+3. Add the following job to your [Prometheus configuration](https://prometheus.io/docs/prometheus/latest/configuration/configuration/). Replace the hostname and port with a management address reachable from Prometheus. For a private CA, configure `tls_config.ca_file` with its trusted certificate.
 
 ```yaml
 scrape_configs:
@@ -105,13 +78,40 @@ scrape_configs:
     authorization:
       type: Bearer
       credentials_file: /run/secrets/metrics_token
-    tls_config:
-      ca_file: /etc/prometheus/certs/management-ca.pem
     static_configs:
       - targets: ["proxy.example.test:81"]
 ```
 
-6. Validate with `promtool check config /etc/prometheus/prometheus.yml` and reload Prometheus. The target should report `up == 1`, `nginx_up == 1` and `youshallnotpass_access_log_up == 1`. A missing target or failed HTTPS scrape is a different failure from a successfully scraped unhealthy probe. Rotate both files together. Recreate any container whose bind mount still points to an old inode after atomic replacement. With the explicit token path set, removing the mounted secret disables scrapes.
+4. Validate with `promtool check config /etc/prometheus/prometheus.yml` and reload Prometheus. Check `up == 1` for scrape success and `nginx_up == 1` for a healthy NGINX probe.
+
+The gateway generates the key once and encrypts it in `gate.sqlite` with the installation key. Protect backups because they include both the database and `master.key`. Restarting the gateway preserves the key and your access choice. Turning **Require API key** off and on reuses the same key. The key grants access only to metrics.
+
+To allow keyless scraping, turn off **Require API key**, select **Save changes** and confirm. Omit the `authorization` block in Prometheus. Anyone who can reach the management listener and passes its network rules can then read metrics, including host IDs and display names. Restrict access to trusted networks.
+
+## Use an external bearer token
+
+An external secret takes precedence over the generated key and any saved choice to allow keyless scraping. The management page shows the file status and hides the key and switch. A missing, unreadable or invalid configured file blocks all scrapes.
+
+1. Create a random secret in a private directory outside the checkout and data volume. Give the gateway and Prometheus access to matching copies.
+
+```sh
+umask 077
+openssl rand -hex 32 > metrics_token
+export YSNP_METRICS_TOKEN_PATH="$PWD/metrics_token"
+sudo chown 0:0 "$YSNP_METRICS_TOKEN_PATH"
+```
+
+2. From the project directory include the optional Compose override. Preserve your existing project name and any other overrides. Keep the host path in your deployment configuration for future recreation.
+
+```sh
+docker compose -f compose.yaml -f compose.monitoring.yaml up -d
+```
+
+3. Under **Operations → Monitoring**, check for **Token configured**. Use the same Prometheus configuration shown above. The gateway rereads the file for each bearer authentication attempt. Use a regular file containing 32–128 ASCII letters, digits, hyphens or underscores with an optional trailing newline. File symlinks are rejected.
+
+The Compose override explicitly sets `YSNP_METRICS_TOKEN_FILE` to `/run/secrets/metrics_token`. For manual mounts, set this variable to the absolute path inside the gateway container to enforce file authentication even if the mount is missing at startup. The gateway also detects a file at the standard path automatically. Once detected, removing that file blocks scraping until it returns or the gateway restarts.
+
+Rotate both copies together. Recreate any container whose bind mount still points to an old inode after atomic replacement. Removing both the external configuration and the mount and restarting the gateway restores the saved local choice. Check **Require API key** before exposing the listener.
 
 ## Exported metrics
 
@@ -148,9 +148,9 @@ For availability alerts, monitor `up{job="youshallnotpass"} == 0` as well as bot
 
 The management process samples NGINX status, CPU, RSS and TCP/UDP counters every three seconds. A failed status check is retried the next second. Samples older than four seconds expire. The dashboard refreshes every ten seconds. The access log reader follows the separate interval in Settings (15 seconds by default) and can retry a backlog every second.
 
-The stream relay loads its listeners at startup and after committed stream changes. While idle it checks an in-memory revision every half second, without querying SQLite. The TCP/UDP permission check interval in **Settings → Nginx** defaults to 3 seconds and accepts fractional values from 0.1 to 60 seconds. It affects active permissions independently of socket deadlines, new clients and monitoring. Failed listener binds are retried even if the configuration stays unchanged.
+The stream relay loads its listeners at startup and after committed stream changes. With no listeners configured it sleeps until a committed change or shutdown. Active listeners keep their half-second housekeeping interval. The TCP/UDP permission check interval in **Settings → Nginx** defaults to 3 seconds and accepts fractional values from 0.1 to 60 seconds. It affects active permissions independently of socket deadlines, new clients and monitoring. Failed listener binds are retried even if the configuration stays unchanged.
 
-Exported service counters start at process startup and reset on restart. The collector skips old records, keeps up to two retired log descriptors across rotation and drains up to one chunk per configured interval second (maximum 32 chunks) per descriptor per read. Each chunk holds up to 1 MiB or 8,192 lines. The live window holds at most 4,096 service IDs per second. During a backlog, stale input or overflow the health gauge falls to zero and affected series are omitted. Sustained overload or rapid repeated rotations can lose live samples. Hourly history uses the same parsed events.
+Service counters reset at process startup and when monitoring resumes. The collector skips old records, keeps up to two retired log descriptors across rotation and drains up to one chunk per configured interval second (maximum 32 chunks) per descriptor per read. Each chunk holds up to 1 MiB or 8,192 lines. The live window holds at most 4,096 service IDs per second. During a backlog, stale input or overflow the health gauge falls to zero and affected series are omitted. Sustained overload or rapid repeated rotations can lose live samples. Hourly history uses the same parsed events.
 
 ## Log processing
 

@@ -140,7 +140,7 @@ def smoke(token):
         # Real session loss must clear the private dashboard, including history.
         page.unroute(live, reply)
         context.clear_cookies()
-        page.locator('a[href="/_gate/login"]').wait_for()
+        page.locator('a[href="/login"]').wait_for()
         assert not page.locator('#monitoring, #usage-heading').count()
         assert "dashboard-test" not in page.locator("body").inner_text()
         assert not errors, errors

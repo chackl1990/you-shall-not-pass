@@ -18,10 +18,10 @@ module Admin
     'user_lists'=>%w[name enabled type ldap_host ldap_port ldap_dn],
     'members'=>%w[list_id username name enabled email totp_required force_change],
     'lists'=>%w[name type entries list_ids enabled url format column interval description],
-    'settings'=>%w[persist_access_log timezone management_domain management_certificate_id global_ids trusted_proxies log_interval stream_check_interval dns_grace geoip_url retention advanced_http default_site default_redirect_url default_html],
+    'settings'=>%w[monitoring_enabled persist_access_log timezone management_domain management_certificate_id global_ids trusted_proxies log_interval stream_check_interval dns_grace geoip_url retention advanced_http default_site default_redirect_url default_html],
     'locks'=>%w[rule type scope expires_at]
   }.freeze
-  BOOLEAN = %w[persist_access_log enabled websockets cache block_exploits forward_auth preserve_path force_ssl http2 hsts
+  BOOLEAN = %w[monitoring_enabled persist_access_log enabled websockets cache block_exploits forward_auth preserve_path force_ssl http2 hsts
                hsts_subdomains cloudflare_only tcp udp stream_tls admin totp_required force_change].freeze
   NUMBERS = %w[port ldap_port list_id incoming_port timeout redirect_code certificate_id management_certificate_id
                dns_grace log_interval retention expires_at interval].freeze
@@ -56,6 +56,7 @@ module Admin
                  ['/locks','Security','M12 3 3 6v5q1 7 9 10 8-3 9-10V6z M8 12l3 3 5-6'],
                  ['/certificates','Certificates','M6 9a6 6 0 1 0 12 0a6 6 0 1 0 -12 0 M8 14l-2 7 6-3 6 3-2-7']],
       'Operations'=>[['/logs','Logs','M4 3h16v18H4z M8 8h8 M8 12h8 M8 16h4'],
+                     ['/monitoring','Monitoring','M2 12h5l3-9 4 18 3-9h5'],
                      ['/backups','Backups','M3 5h18v6H3z M3 13h18v6H3z M6 8h1 M6 16h1'],
                      ['/migration','NPM import','M12 3v12 M7 10l5 5 5-5 M4 16v5h16v-5'],
                      ['/config','Nginx','M8 6l-6 6 6 6 M16 6l6 6-6 6 M14 3l-4 18'],
@@ -99,14 +100,33 @@ module Admin
       Management.audit(@user, value == '1' ? 'Enabled ACME requests' : 'Paused ACME requests', 'admin')
       return redirect('/certificates?saved=1')
     when '/monitoring'
-      raise Management::Forbidden unless @req.get? && @user['admin']
-      @protected_scrape = Monitoring.protected_scrape?
-      @metrics_enabled = !@protected_scrape || !Monitoring.token.nil?
-      return render('monitoring','Prometheus')
+      raise Management::Forbidden unless @user['admin']
+      @external_token = Monitoring.external_token?
+      if @req.post?
+        raise Management::Forbidden if @external_token
+        value = @req.POST['require_key']
+        raise ArgumentError, 'Choose whether to require an API key.' unless %w[0 1].include?(value)
+        Store.db.transaction(mode: :immediate) do
+          Store.require_metrics_key(value == '1')
+          Management.audit(@user, value == '1' ? 'Required a metrics API key' : 'Allowed metrics without an API key', 'admin')
+        end
+        return redirect('/monitoring?saved=1')
+      end
+      @protected_scrape = Monitoring.protected_scrape?(@external_token)
+      if @external_token
+        @file_valid = !Monitoring.token.nil?
+      elsif @protected_scrape
+        @metrics_key = Store.metrics_key
+      end
+      return render('monitoring','Monitoring')
     when '/logs'
       @scope_filter = @params['scope']
       raise Management::Forbidden unless @scope_filter.to_s.empty? || Management.scoped?(@user,@scope_filter)
       if @params['format'] == 'lines'
+        if !Store.monitoring? && %w[errors access saved_access ruby_management ruby_public].include?(@params['log'])
+          raise Management::Forbidden unless @user['admin'] || %w[access saved_access].include?(@params['log'])
+          return [204, App::HEADERS.dup, []]
+        end
         return json(Logbook.text(@params['log'], @user, scope: @scope_filter.to_s, ip: @params['ip'].to_s.strip))
       end
       return render('logs','Logs')

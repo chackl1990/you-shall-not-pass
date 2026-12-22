@@ -111,9 +111,8 @@ class UpdateFiles
     end
   end
 
-  # Keep the complete verified staging directory until all replacements are
-  # done. Interrupted copies can be repeated before opening any listener.
-  def activate
+  # Check before stopping the running Ruby processes, and again at activation.
+  def verify_pending
     plan = pending
     return unless plan
     files = validate(plan.fetch('files'))
@@ -124,6 +123,15 @@ class UpdateFiles
       location(@root, path)
       raise Invalid unless matches?(@next, path, hash)
     end
+    raise Invalid unless compatible_ruby?(File.read(File.join(@next, '.ruby-version')).strip)
+    [plan, files, stale]
+  end
+
+  # Keep the complete verified staging directory until all replacements are
+  # done. Interrupted copies can be repeated before opening any listener.
+  def activate
+    plan, files, stale = verify_pending
+    return unless plan
     files.each do |path, hash|
       next if matches?(@root, path, hash)
       target = location(@root, path)

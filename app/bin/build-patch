@@ -5,6 +5,8 @@ umask 077
 trap 'exit 1' 0  # Reserve exit 10 for a successful check without a newer patch.
 dest=$1
 current=$2
+mode=${3:-update}
+case "$mode" in update|force) ;; *) exit 1 ;; esac
 work=$PWD
 export LC_ALL=C
 printf '%s\n' "$current" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'
@@ -60,11 +62,13 @@ for version in $versions; do
   if [ "$installed" = "$current" ]; then
     dpkg --compare-versions "$upstream" gt "$current" || continue
   else
-    dpkg --compare-versions "$version" gt "$installed" || continue
+    dpkg --compare-versions "$version" gt "$installed" ||
+      { [ "$mode" = force ] && [ "$version" = "$installed" ]; } || continue
   fi
   if [ -z "$best" ] || dpkg --compare-versions "$version" gt "$best"; then best=$version; fi
 done
 if [ -z "$best" ]; then
+  [ "$mode" != force ] || { echo "No matching or newer NGINX package for reinstall" >&2; exit 1; }
   trap - 0
   exit 10
 fi

@@ -1,6 +1,6 @@
 # Application updates
 
-Open **Operations → Updates** as a management administrator. The application checks the public GitHub repository `chackl1990/you-shall-not-pass` on startup and every 24 hours. An automatic check never installs software. **Save and check now** stores the selection and checks immediately.
+Open **Operations → Updates** as a management administrator. The application checks the public GitHub repository `chackl1990/you-shall-not-pass` on startup and every 24 hours. These checks only report available application updates. **Save and check now** stores the selection and checks immediately.
 
 | Source | Selection |
 | --- | --- |
@@ -16,16 +16,15 @@ Every source requires the latest matching rubytest workflow run for the exact ta
 1. Save a backup of the installation and a separate copy of any local source changes. The data backup does not include application files. A custom release can be older than the running application.
 2. Review the tag and commit, then select **Prepare update** and confirm. The gateway checks the source again. If the commit changed, check again and review the new target.
 3. Wait for **Restart required**. The download fetches changed files from raw.githubusercontent.com under the pinned commit's app/ directory. Matching local files are reused. The gateway checks Git blob hashes and stages the verified files under `/app/.ysnp-next`. No code changes are applied to the running server.
-4. Select **Restart Docker** and confirm. Wait for sign-in to return. The management process stops cleanly and Compose restarts it with `restart: unless-stopped`. The GUI cannot read the Docker restart policy. A custom installation without a restart policy stays stopped. Keep host access available.
+4. Select **Restart Ruby** and confirm. Ruby verifies the staged files before stopping. If verification fails, the current processes keep running. During activation NGINX keeps listening, sessions end, stream connections close and new HTTP authorizations pause briefly.
+5. Sign in again and confirm the installed revision under **Updates**. The gateway checks the files again at activation, replaces managed files, removes obsolete files tracked by the previous update and clears compiled portal templates. It records the installed revision in `/app/.ysnp-installed`.
 
-To restart from the Docker host, use the same project and Compose files as the running installation.
+If you cannot use the console, a full container restart also applies the staged files. This interrupts all connections. Use the same project and Compose files as the running installation.
 
 ```sh
 docker compose restart gate
 docker compose logs --tail 50 gate
 ```
-
-The restart interrupts active connections. The entrypoint verifies the staged files, replaces managed files and removes obsolete files tracked by the previous in-app update. It clears compiled portal templates and records the installed revision in `/app/.ysnp-installed`. The current runtime checks for missing gems before starting the service. Confirm the new revision under **Updates**.
 
 ## Service controls
 
@@ -33,11 +32,11 @@ A red dot next to **Updates** means a restart is required. The panel at the top 
 
 | Button | Activates | Effect |
 | --- | --- | --- |
-| **Restart Ruby** | Prepared gems | Replaces the management interpreter in place and starts a fresh public renderer. Sessions end, stream grants and relay connections close, and authorization pauses briefly. The NGINX master stays up. |
+| **Restart Ruby** | Prepared application files, gems or a Ruby patch | Restarts management and the public renderer. Sessions end, stream grants and relay connections close, and authorization pauses briefly. The NGINX master stays up. |
 | **Restart NGINX** | An NGINX patch | Validates the configuration before replacing the master and workers. HTTP connections and NGINX TLS streams can close. Ruby, its sessions and its relay keep running. |
-| **Restart Docker** | Staged application files and all prepared runtime changes | Exits the gateway for the Docker restart policy. This restarts only the gate container. It does not restart the Docker daemon or replace the image. |
+| **Restart Docker** | All prepared changes | Stops the entire gateway and relies on Docker to restart the same container. All connections close and sessions end. |
 
-When an application update is staged, one Docker restart covers all pending changes. No Docker socket mount is needed. A container restart does not rebuild the image. For a new health probe or system packages, build or pull the updated image and recreate the container.
+The supplied Compose file uses `restart: unless-stopped`. The GUI cannot inspect that policy. With automatic restarts disabled, **Restart Docker** leaves the container stopped. Keep host access available. No Docker socket mount is needed. For a new health probe or system packages, [replace the container image](#replace-the-container-image).
 
 ## Persistence and recovery
 
@@ -48,37 +47,75 @@ When an application update is staged, one Docker restart covers all pending chan
 
 ## Gem maintenance
 
-The container starts NGINX from the last usable configuration when available. It checks installed gems before starting Ruby. Once management and the portal are running, a separate installer checks for compatible updates. The current lock and its gems stay available to the running processes. Validated changes are staged at `/app/gems/.runtime/pending.lock`. If the installed gem set is unchanged, no restart is requested. After a successful automatic check with changed dependencies, Ruby restarts automatically as soon as any ongoing certificate validation finishes. This ends sessions and interrupts streams. NGINX stays up. The next checks run every 24 hours and only resolve available versions into a disposable lockfile. **Check gems** does the same on demand. The table shows current and available versions. No installation or restart takes place on these checks. Select **Update gems** to resolve and install the latest compatible versions manually, then **Restart Ruby** when prompted. The installer validates them again before replacing the active lock and pruning obsolete versions. A Ruby-only restart does not trigger a second update check. The committed lockfile seeds the runtime lock in `/app/gems/.runtime`. On a failed update the installer checks the prior lock. When the application dependency files change, the new application lock becomes the baseline. Startup needs network access if required dependencies are absent.
+- **At container startup**, NGINX starts with the last usable configuration when available. Ruby checks for missing dependencies before starting the application. Once management and the portal are running, a background installer prepares compatible gem updates. If versions change, Ruby restarts automatically after any active certificate validation finishes. Sessions end and streams disconnect. NGINX stays up.
+- **During operation**, daily checks and **Check gems** only list available changes. Select **Update gems** to install compatible versions in the background, then **Restart Ruby** to activate them. A Ruby restart skips the automatic startup update.
+- **To disable automatic updates**, set `YSNP_DISABLE_GEM_UPDATE=1`. Manual updates remain available. Automatic updates may install versions outside the set tested in CI. Missing dependencies still require network access.
 
-The startup check also restores missing versions pinned by `/app/Gemfile.lock`. Commands launched outside the entrypoint may still use that lock. Cleanup retains the versions required by either lock and removes unused installed versions from `/app/gems` only. When the runtime works but checkout repair fails, the service can still start and skips cleanup until the next successful repair. Automatic updates can introduce versions outside the set tested in CI. Set `YSNP_DISABLE_GEM_UPDATE=1` to skip automatic resolution. **Update gems** requests a one-time background refresh even with that option set. Never share this cache across unrelated services.
+The installer keeps the running versions available while it checks the new set. It records pending versions in `/app/gems/.runtime/pending.lock` and validates them again before activation. Changes to the application's dependency files reset the baseline to `/app/Gemfile.lock`.
+
+Startup also restores missing versions required by `/app/Gemfile.lock` for commands run outside the entrypoint. Cleanup removes only unused versions in `/app/gems` and preserves those needed by either lockfile. If the running set works but restoring the checkout dependencies fails, startup can continue and cleanup waits for a successful repair. Keep each installation's gem cache private.
 
 ## Emergency security patches
 
-Use **Operations → Updates → Emergency security patch** when a vendor has published a fix before the next YouShallNotPass release. Check the vendor advisory and the versions shown in the signed-in sidebar. Make a [backup](backup.md) first and keep access to the Docker host. All actions here are manual. Replace temporary deployments with a maintained, patched image as soon as possible.
+Use **Operations → Updates → Emergency security patch** when a vendor has published a fix before the next YouShallNotPass release. Check the advisory against the versions in the signed-in sidebar. Make a [backup](backup.md), keep access to the Docker host and activate any pending changes first.
+
+An administrator must request each patch and confirm the restart. Preparation needs internet access and free space in the container. **Up to date** reports what the selected source offers for the current series. Check the advisory to confirm that the required fix is available.
+
+**Replace the container with a patched production image as soon as possible.** Temporary patches live under `/opt/ysnp`. They survive a normal container restart. Recreating the container removes them. If a trial fails before the service confirms startup, the next container start reverts that trial.
 
 ### NGINX via APT
 
-1. Acknowledge the warning and select **Prepare NGINX update via APT**. The service uses private APT lists for the [official stable repository](https://nginx.org/en/linux_packages.html) on Debian Trixie, AMD64 or ARM64. It accepts a newer package in the installed major and minor series. A missing candidate does not prove that the installed version is safe.
-2. APT verifies the package and matching source against the signed indexes. The service extracts the binary in a private directory under `/opt/ysnp`, builds the matching headers-more module and tests the current configuration with `nginx -t`. It leaves the running master and system package database alone. Docker logs contain build diagnostics. Older images missing the nginx.org keyring or build tools need an image refresh.
-3. After successful preparation select **Restart NGINX**. Active connections may close. Check both the sidebar version and the affected endpoints. An unconfirmed trial rolls back on the next startup. Recreating the container removes this temporary update. Check that the replacement image contains the fix.
+1. Acknowledge the warning and select **Prepare NGINX update via APT**. The gateway checks the signed [nginx.org stable repository](https://nginx.org/en/linux_packages.html) for Debian Trixie on AMD64 or ARM64. It stays within the installed major and minor series and includes packaging fixes when the installed package revision is known.
+2. If the check reports **✅ Up to date**, no restart is needed. **Force-Update** runs the check again and can reinstall the exact package if its revision is known and still available. A newer eligible version takes priority. Downgrades are blocked.
+3. For an eligible package, APT verifies the binary and matching source against the signed indexes. The gateway extracts the binary, builds the matching headers-more module and runs `nginx -t` against the current configuration. The system package database stays unchanged. Check Docker logs for build failures. Older images missing the nginx.org keyring or build tools need an image refresh.
+4. When prompted, select **Restart NGINX**. Check the signed-in sidebar and test affected endpoints. For a packaging-only fix, the displayed upstream version can stay the same. Check the active revision with `docker compose exec gate cat /opt/ysnp/nginx/package-version`.
 
 ### Ruby from the official Docker image
 
-The interpreter comes from the [official Ruby image](https://hub.docker.com/_/ruby). A gem update, application update or restart cannot install a new interpreter. The GUI has no Docker socket. Use a Docker host with the project checkout, including the current `dockerbuild/Dockerfile` supporting `RUBY_IMAGE`. An application-only update does not replace that file.
+1. Acknowledge the warning and select **Prepare Ruby update from Docker Hub**. On Ruby 4.0 the gateway checks the [official Ruby image](https://hub.docker.com/_/ruby) tagged `ruby:4.0-trixie`. It accepts only a newer patch in the running series for Linux AMD64 or ARM64. The same version reports **✅ Up to date**. Ruby has no forced reinstall.
+2. The gateway verifies the selected image metadata and layer digests, extracts only files under `/usr/local` from the Ruby layers and tests the interpreter with the installed gems, management code and public renderer. Docker Hub rate limits, an unfamiliar image layout or a failed compatibility check can prevent preparation. The running interpreter stays active.
+3. When prompted, select **Restart Ruby**. Sign in again, confirm the Ruby version and test a protected host. If Docker Hub has yet to publish the required fix, follow the vendor's mitigation guidance.
 
-Run the following from the directory containing `compose.yaml`. Use the same Compose files, project name, data mount and application mount as the running instance. The example uses the newest patch in the 4.0 series. For an exact version, replace `4.0-trixie` with the fixed release tag from Docker Hub. The default build still uses `ruby:trixie`.
+## Replace the container image
+
+Run these commands from the project directory on the Docker host. Keep the existing Compose files, project name and mounts. The default `./app:/app` mount takes precedence over the image's application files. Update those files separately under **Operations → Updates**. Back up local edits and `./data` first.
+
+### Pull a published image
+
+Use an account with access to the private package. If needed, enter your GitHub username and a [classic personal access token with package read permission](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry) at the login prompt.
 
 ```sh
-docker compose build --pull --build-arg RUBY_IMAGE=ruby:4.0-trixie gate
-docker compose run --rm --no-deps --entrypoint ruby gate -v
-docker compose run --rm --no-deps --entrypoint nginx gate -v
+docker login ghcr.io
+export YSNP_IMAGE=ghcr.io/chackl1990/you-shall-not-pass:latest
+docker compose pull gate
 ```
 
-Compare both versions with the advisories **before replacing the live container**. If the official Ruby tag still lacks the fix, stop here and apply the vendor mitigation until a fixed image is available. Preserve the running container while investigating a build failure. Recreating the container ends all connections and clears temporary NGINX patches.
+After a successful pull, continue with [version checks](#check-versions-and-recreate). The `latest` tag changes when the private main image is published. A push to main only runs the Ruby tests.
+
+### Build locally
+
+If a suitable published image is unavailable, use a current checkout with `dockerbuild/Dockerfile` and the `RUBY_IMAGE` build argument. The example selects the 4.0 series. The default build uses `ruby:trixie`.
+
+```sh
+export YSNP_IMAGE=you-shall-not-pass:local
+docker compose build --pull --build-arg RUBY_IMAGE=ruby:4.0-trixie gate
+```
+
+### Check versions and recreate
+
+Use the same shell so `YSNP_IMAGE` still selects the image you just pulled or built. Check the replacement while the existing gateway keeps running.
+
+```sh
+docker compose run --rm --no-deps --pull never --entrypoint ruby gate -v
+docker compose run --rm --no-deps --pull never --entrypoint nginx gate -v
+docker compose run --rm --no-deps --pull never --entrypoint dpkg-query gate -W nginx
+```
+
+**Stop here unless the replacement includes all required fixes.** Check both versions and the NGINX package revision against the advisories. Recreating the container ends sessions, closes connections and removes all temporary patches.
 
 ```sh
 docker compose up -d --no-build --pull never --force-recreate gate
 docker compose ps gate
 ```
 
-Wait for the health check. Sign in again, confirm both runtime versions and verify hosts, authentication and streams. Publish a refreshed production image with the updated base through the normal release process.
+Wait for the health check. Sign in again, confirm both runtime versions and verify hosts, authentication and streams. Save the selected `YSNP_IMAGE` value in the project's `.env` file for future Compose commands. With no override, `compose.yaml` selects `you-shall-not-pass:local`.

@@ -83,8 +83,10 @@ module AuthRoutes
     raise ArgumentError, 'Secure form required. Reload and try again.'
   end
 
+  def login_path = @scope == 'admin' ? '/login' : '/_gate/login'
+
   def auth_routes
-    if @req.post? && @req.path_info.match?(%r{\A/_gate/(?:login|setup|verify|change|account)\z})
+    if @req.post? && (@path == login_path || @path.match?(%r{\A/_gate/(?:setup|verify|change|account)\z}))
       busy = json({error: 'Sign-in busy. Try again shortly.'}, 429)
       busy[1]['retry-after'] = '5'
       limited_auth(busy) { dispatch_auth }
@@ -95,7 +97,7 @@ module AuthRoutes
 
   def dispatch_auth
     path = @req.path_info
-    if path == '/_gate/challenge' && @req.post?
+    if @req.post? && (path == '/_gate/challenge' || (@scope == 'admin' && path == '/login/challenge'))
       return json({error: 'HTTPS required'}, 403) unless @req.ssl?
       op = @params['operation'].to_s
       raise ArgumentError unless op.start_with?('/') && op.bytesize <= 512
@@ -105,17 +107,17 @@ module AuthRoutes
       return redirect('/_gate/setup') unless path == '/_gate/setup'
       return setup_route
     end
-    return unless path.match?(%r{\A/_gate/(?:setup|login|logout|verify|account|change)\z})
+    return unless path == login_path || path.match?(%r{\A/_gate/(?:setup|logout|verify|account|change)\z})
     return json({error: 'HTTPS required'}, 403) unless @req.ssl?
     return json({error: 'Method not allowed'}, 405) unless @req.get? || @req.post?
     return redirect('/') if @scope != 'admin' && !%w[basic gui gui_totp totp].include?(@resource['login'])
     case path
-    when '/_gate/setup' then redirect('/_gate/login')
-    when '/_gate/login' then login_route
+    when '/_gate/setup' then redirect(login_path)
+    when login_path then login_route
     when '/_gate/logout'
       return json({error: 'POST required'}, 405) unless @req.post?
       Identity.destroy(auth_token)
-      response = redirect('/_gate/login')
+      response = redirect(login_path)
       Rack::Utils.delete_cookie_header!(response[1], auth_cookie, path: '/', secure: true)
       response
     when '/_gate/verify' then verify_route
@@ -224,7 +226,7 @@ module AuthRoutes
   end
 
   def verify_route
-    return redirect('/_gate/login') unless ticket && %w[enroll verify].include?(ticket[:step])
+    return redirect(login_path) unless ticket && %w[enroll verify].include?(ticket[:step])
     user = ticket.fetch(:user)
     enroll = ticket[:step] == 'enroll'
     secret = Store.decrypt(enroll ? ticket.fetch(:pending) : user.fetch('totp_secret'))
@@ -266,12 +268,12 @@ module AuthRoutes
   end
 
   def account_route
-    return redirect('/_gate/login') unless current_user
+    return redirect(login_path) unless current_user
     return auth_page(:account, 'My account') if @req.get?
-    return redirect('/_gate/login') if basic_host?
+    return redirect(login_path) if basic_host?
     if @params['action'] == 'signout'
       Identity.revoke(current_user['id'])
-      return redirect('/_gate/login')
+      return redirect(login_path)
     end
     return redirect('/_gate/account') unless @scope == 'admin' && current_user['totp_secret'].to_s.empty?
     return invalid_login(:account) unless Identity.matches?(current_user['password_hash'], sealed_fields['password'])
@@ -280,7 +282,7 @@ module AuthRoutes
 
   def change_route
     forced = ticket && ticket[:step] == 'change'
-    return redirect('/_gate/login') unless basic_host? || forced || current_user
+    return redirect(login_path) unless basic_host? || forced || current_user
     return redirect('/_gate/account') if !basic_host? && !local_password?(ticket[:user])
     return auth_page(:change, 'Change password') if @req.get?
     fields = sealed_fields

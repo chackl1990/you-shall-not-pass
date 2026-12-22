@@ -1,4 +1,5 @@
 (() => {
+  const challenge = new URL('challenge', document.currentScript.src);
   const subtle = globalThis.crypto?.subtle;
   const encode = s => new TextEncoder().encode(s);
   const from64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
@@ -11,7 +12,7 @@
   class ChallengeError extends Error {}
 
   async function seal(fields, op, csrf) {
-    const response = await fetch('/_gate/challenge', {
+    const response = await fetch(challenge, {
       method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
       headers: { 'X-CSRF-Token': csrf },
       body: new URLSearchParams({ operation: op })

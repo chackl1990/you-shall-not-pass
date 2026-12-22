@@ -18,6 +18,7 @@ fi
 sh /app/bin/activate-runtime ruby nginx
 if [ -x /opt/ysnp/ruby/bin/ruby ]; then
   export PATH="/opt/ysnp/ruby/bin:$PATH"
+  export LD_LIBRARY_PATH=/opt/ysnp/ruby/lib
 fi
 if [ -x /opt/ysnp/nginx/bin/nginx ]; then
   export PATH="/opt/ysnp/nginx/bin:$PATH"

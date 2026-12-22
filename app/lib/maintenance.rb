@@ -11,6 +11,22 @@ module Maintenance
 
   def enabled? = ENV['YSNP_CONTAINER'] == '1' && !!@supervised
   def supervise! = @supervised = true
+  # A signal or scheduled restart interrupts the idle supervisor immediately.
+  WAKE = Queue.new
+  def wake
+    WAKE << true if WAKE.empty?
+  end
+
+  def wait
+    timeout = 5
+    if @deadline
+      remaining = @deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      # A certificate order can hold a restart past its scheduled time.
+      timeout = remaining.positive? ? [remaining, timeout].min : 0.3
+    end
+    WAKE.pop(timeout: timeout)
+  end
+
   def restarting? = !!@deadline
   def due?
     @deadline && Process.clock_gettime(Process::CLOCK_MONOTONIC) >= @deadline && !Certificates.ordering?
@@ -23,9 +39,8 @@ module Maintenance
   def gems_pending? = File.file?("#{GEM_DIR}/.runtime/pending.lock")
 
   def required
-    return ['docker'] if File.directory?(File.expand_path('../.ysnp-next', __dir__))
     actions = []
-    actions << 'ruby' if gems_pending? || RuntimePatch.prepared?('ruby')
+    actions << 'ruby' if File.directory?(File.expand_path('../.ysnp-next', __dir__)) || gems_pending? || RuntimePatch.prepared?('ruby')
     actions << 'nginx' if RuntimePatch.prepared?('nginx')
     actions
   end
@@ -89,6 +104,7 @@ module Maintenance
   def schedule(target, delay:)
     @target = target
     @deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + delay
+    wake
   end
   private :schedule
 
@@ -105,6 +121,52 @@ module Maintenance
     end
   end
 
+  def nginx_current? = !!@nginx_current
+
+  def prepare_patch(params, user)
+    raise ArgumentError, 'Confirm the emergency update warning.' unless params['ack'] == '1'
+    raise ArgumentError, 'Restart to apply the pending update first.' unless required.empty?
+    component = params['component']
+    force = params['force'] == '1'
+    unless RuntimePatch::PARTS.include?(component) && !params.key?('version') && !params.key?('checksum') &&
+           (!force || (component == 'nginx' && nginx_current?))
+      raise ArgumentError, 'Choose a supported emergency update.'
+    end
+    patch = RuntimePatch.new(component, force: force)
+    if component == 'nginx'
+      @nginx_current = false
+      label = 'NGINX'
+      source = 'the stable APT repository'
+      action = force ? 'reinstall' : 'update'
+      @progress = 'Checking the NGINX APT repository and preparing the matching module. Keep the container running.'
+    else
+      label = 'Ruby'
+      source = 'the official Ruby Docker image'
+      action = 'update'
+      @progress = 'Checking the official Ruby image and testing the interpreter. Keep the container running.'
+    end
+    Management.audit(user, "Requested #{label} #{action} from #{source}", 'admin')
+    @building = true
+    Thread.new do
+      begin
+        patch.build
+        @progress = "#{label} package verified. Restart #{label} to activate it."
+        Logbook.event('ruby_management', @progress)
+      rescue RuntimePatch::Current
+        @nginx_current = true if component == 'nginx'
+        @progress = "#{label} · ✅ Up to date"
+        Logbook.event('ruby_management', @progress)
+      rescue StandardError => e
+        @progress = "#{label} update failed. Check access to #{source}, available space and compatibility. Running software unchanged."
+        Logbook.management "#{@progress} (#{e.class})"
+      ensure
+        @building = false
+        Updates.release
+      end
+    end
+  end
+  private :prepare_patch
+
   def submit(params, user)
     raise Management::Forbidden unless user['admin'] == true
     action = params['action']
@@ -113,7 +175,7 @@ module Maintenance
     begin
       if %w[check_gems gems].include?(action)
         raise ArgumentError, 'This installation has no managed gem cache.' unless gem_cache?
-        raise ArgumentError, 'Restart to apply the pending update first.' if (required & %w[docker ruby]).any?
+        raise ArgumentError, 'Restart to apply the pending update first.' if required.include?('ruby')
         check = action == 'check_gems'
         Management.audit(user, check ? 'Checked available gems' : 'Requested background gem update', 'admin')
         worker = Thread.new do
@@ -122,34 +184,17 @@ module Maintenance
           Updates.release
         end
       elsif action == 'patch'
-        raise ArgumentError, 'Confirm the emergency update warning.' unless params['ack'] == '1'
-        raise ArgumentError, 'Restart to apply the pending update first.' if UpdateFiles.new.pending || RuntimePatch.pending?
-        unless params['component'] == 'nginx' && !params.key?('version') && !params.key?('checksum')
-          raise ArgumentError, 'Use the NGINX APT button. Ruby requires an image update.'
-        end
-        patch = RuntimePatch.new
-        Management.audit(user, 'Requested NGINX update from the stable APT repository', 'admin')
-        @building = true
-        @progress = 'Checking the NGINX APT repository and preparing the matching module. Keep the container running.'
-        worker = Thread.new do
-          begin
-            patch.build
-            @progress = 'NGINX package verified. Restart NGINX to activate it.'
-            Logbook.event('ruby_management', @progress)
-          rescue RuntimePatch::Current
-            @progress = 'No newer NGINX package in the installed stable series. Check the security advisory and the image version.'
-            Logbook.event('ruby_management', @progress)
-          rescue StandardError => e
-            @progress = 'NGINX update failed. Check Docker logs for APT, module build or configuration errors. Running software unchanged.'
-            Logbook.management "#{@progress} (#{e.class})"
-          ensure
-            @building = false
-            Updates.release
-          end
-        end
+        worker = prepare_patch(params, user)
       else
         raise ArgumentError, 'Wait for certificate validation to finish.' if Certificates.ordering?
         target = TARGETS.fetch(action)
+        if target == 'ruby'
+          begin
+            UpdateFiles.new.verify_pending
+          rescue UpdateFiles::Invalid, JSON::ParserError, KeyError, TypeError, SystemCallError
+            raise ArgumentError, 'Staged update failed verification. Ruby is still running. Check the update files.'
+          end
+        end
         Management.audit(user, "Requested #{target} restart", 'admin')
         # Let the POST and redirect finish before interrupting the listener.
         schedule(target, delay: 2)

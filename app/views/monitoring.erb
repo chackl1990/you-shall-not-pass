@@ -1,20 +1,52 @@
-<div class="mb-3"><a href="/">← Overview</a></div>
+<% enabled = Store.monitoring? %>
+<% unless enabled %>
+  <div class="alert alert-warning d-block">
+    <strong>Monitoring is off.</strong> The <code>/metrics</code> endpoint returns HTTP 404 until you enable monitoring under <a href="/settings">Settings</a> → Nginx.
+    You can configure access in advance.
+  </div>
+<% end %>
 <div class="row row-cards">
-  <div class="col-lg-7">
+  <div class="<%= enabled ? 'col-lg-7' : 'col-12' %>">
     <section class="card">
-      <div class="card-header">
-        <h2 class="card-title">Metrics endpoint</h2>
-        <span class="ms-auto badge bg-<%= @metrics_enabled ? 'green' : 'secondary' %>-lt"><%= !@protected_scrape ? 'No key required' : (@metrics_enabled ? 'Token configured' : 'Check token file') %></span>
+      <div class="card-header flex-wrap">
+        <h2 class="card-title">Prometheus access</h2>
+        <% if @external_token %>
+          <span class="ms-auto badge bg-<%= @file_valid ? 'green' : 'red' %>-lt"><%= @file_valid ? 'Token configured' : 'Check token file' %></span>
+        <% elsif !@protected_scrape %>
+          <span class="ms-auto badge bg-yellow-lt">No key required</span>
+        <% end %>
       </div>
       <div class="card-body">
-        <p><a class="text-break" href="/metrics" data-metrics-url>/metrics</a></p>
-        <% if @protected_scrape %>
-          <p>Use the configured bearer token. A missing or invalid token file blocks scraping.</p>
+        <% if enabled %>
+          <p class="mb-2"><strong>Metrics endpoint</strong> · <a class="text-break" href="/metrics" data-metrics-url>/metrics</a></p>
+        <% end %>
+        <% if @external_token %>
+          <p class="mb-0">A mounted secret controls access. Use its value as the bearer token in Prometheus. A missing or invalid file blocks scraping.</p>
         <% else %>
-          <p>Anyone who can reach this management address can read metrics including host IDs and display names without a login. Restrict access to your monitoring network.</p>
+          <form method="post" action="/monitoring" id="metrics-key-form" class="d-flex align-items-center gap-2 flex-wrap">
+            <%= csrf_field %>
+            <input type="hidden" name="require_key" value="0">
+            <label class="form-check form-switch mb-0">
+              <input id="metrics-key-required" class="form-check-input" type="checkbox" name="require_key" value="1" <%= 'checked' if @protected_scrape %>>
+              <span class="form-check-label fw-bold">Require API key</span>
+            </label>
+            <button type="submit" class="btn btn-primary btn-sm ms-auto">Save changes</button>
+          </form>
+          <% if @metrics_key %>
+            <div class="input-group mt-2">
+              <input id="metrics-key" class="form-control font-monospace" aria-label="Metrics API key" type="password" autocomplete="off" readonly value="<%= h @metrics_key %>">
+              <button type="button" class="btn" id="copy-metrics-key">Copy key</button>
+            </div>
+            <div class="form-hint" id="metrics-copy-status" role="status">Use this key as the bearer token for <code>/metrics</code>. It stays the same across restarts.</div>
+          <% elsif @protected_scrape %>
+            <p class="text-danger mt-2 mb-0">The stored key could not be read. Scraping is blocked.</p>
+          <% else %>
+            <p class="text-warning-emphasis mt-2 mb-0">When monitoring is on, anyone who can reach this address and passes the network rules can read metrics and host names without a key.</p>
+          <% end %>
         <% end %>
       </div>
     </section>
+    <% if enabled %>
     <section class="card mt-3">
       <div class="card-header"><h2 class="card-title">Prometheus configuration</h2></div>
       <div class="card-body">
@@ -31,13 +63,16 @@
       - targets: ["proxy.example.test:81"]</code></pre>
       </div>
     </section>
+    <% end %>
   </div>
+  <% if enabled %>
   <div class="col-lg-5">
     <section class="card">
       <div class="card-header"><h2 class="card-title">What counts as traffic?</h2></div>
       <div class="card-body">
         <p><code>nginx_*</code> measures the entire server, including management requests and status probes.</p>
-        <p><code>youshallnotpass_http_*</code> measures logged host requests and stream authorization pages. It excludes the console, unmatched requests and TCP/UDP payloads. The access log switch controls client details independently of counters. TCP and UDP relay counters use separate series.</p>
+        <p><code>youshallnotpass_http_*</code> measures host requests and stream authorization pages. It excludes the console, unmatched requests and TCP/UDP payloads. TCP and UDP relay counters use separate series.</p>
+        <p>Monitoring processes access events in RAM and saves hourly totals. <strong>Persist access logs</strong> also saves individual events when enabled globally and on the service. This does not change the counters.</p>
         <p><code>youshallnotpass_host_http_responses_total</code> groups responses by <code>host_id</code>, <code>host_name</code> and <code>status_class</code> (<%= h Monitoring::STATUS_CLASSES.join(", ") %>). Nginx records the final status of each logged request.</p>
         <p><code>youshallnotpass_update_available</code> is 1 when the stored check reports an available update and 0 otherwise. See <a href="/updates">Updates</a> for check errors.</p>
         <p class="mb-0">Anyone with access to this endpoint can see host display names. Avoid sensitive names or enable the scrape token.</p>
@@ -55,4 +90,5 @@
       </div>
     </section>
   </div>
+  <% end %>
 </div>

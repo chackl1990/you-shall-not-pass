@@ -505,6 +505,34 @@ class ProxyTest < GateTest
     relay&.close
   end
 
+  def test_idle_relay_waits_for_a_commit_and_wakes_on_stop
+    relay = Relay.new
+    entered = Queue.new
+    thread = nil
+    wait = Store.method(:wait_for_streams)
+    observe = lambda do |revision|
+      entered << revision
+      wait.call(revision)
+    end
+    Store.stub(:wait_for_streams, observe) do
+      # Drain the notification from the initial settings creation.
+      Store.wake_relay
+      thread = Thread.new { relay.run }
+      Timeout.timeout(4) do
+        2.times { assert_same Store.stream_revision, entered.pop }
+        Store.db.transaction(rollback: :always) { Store.save('streams', 'enabled'=>false) }
+        assert_nil entered.pop(timeout: 0.6)
+        Store.save('streams', 'enabled'=>false)
+        assert_same Store.stream_revision, entered.pop
+        relay.stop
+        assert thread.join(1)
+      end
+    end
+  ensure
+    relay&.stop
+    thread&.join(2)
+  end
+
   def test_relay_retries_unavailable_ports_and_closes_deleted_listener
     blocker = TCPServer.new('127.0.0.1', 0)
     port = blocker.local_address.ip_port

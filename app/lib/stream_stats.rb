@@ -6,9 +6,19 @@ class StreamStats
   def initialize
     @totals = %w[tcp udp].to_h { |p| [p, EMPTY.dup] }
     @previous = {}
+    @enabled = true
+  end
+
+  def enabled=(enabled)
+    return if @enabled == enabled
+    @enabled = enabled
+    @previous.clear
   end
 
   def change(protocol, field, count = 1)
+    # Live sockets can span a pause. Keep only the open socket count so a
+    # later close still balances its open. Never accumulate traffic while off.
+    return unless @enabled || field == :active
     @totals.fetch(protocol)[field] += count
   end
 

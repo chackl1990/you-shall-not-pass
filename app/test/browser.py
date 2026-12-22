@@ -64,7 +64,7 @@ def smoke(token):
         assert page.goto(BASE + "/_gate/setup").url == BASE + "/"
         page.goto(BASE + "/_gate/account")
         page.get_by_text("Sign out all sessions").click()
-        page.wait_for_url(BASE + "/_gate/login")
+        page.wait_for_url(BASE + "/login")
         page.fill("#username", "test-admin")
         page.fill("#password", PASSWORD)
         page.click("button[type=submit]")
@@ -77,7 +77,7 @@ def smoke(token):
         assert context.request.get(BASE + "/", max_redirects=0).status == 200
         page.goto(BASE + "/_gate/account")
         page.get_by_text("Sign out all sessions").click()
-        page.wait_for_url(BASE + "/_gate/login")
+        page.wait_for_url(BASE + "/login")
         page.fill("#username", "test-admin")
         page.fill("#password", PASSWORD)
         page.click("button[type=submit]")

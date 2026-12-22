@@ -135,6 +135,12 @@ function askAction(message, action = 'Continue', danger = false) {
       if (duration) fields.expires_at.value = +duration.value ? Math.floor(Date.now()/1000) + Number(duration.value) : 0;
     } else if (form.hasAttribute('data-remove-lock')) {
       message = 'Remove this rule for ' + form.dataset.removeLock + '?';
+    } else if (form.id === 'metrics-key-form') {
+      const key = form.querySelector('#metrics-key-required');
+      if (key.defaultChecked && !key.checked) {
+        danger = true;
+        message = 'Allow access without an API key? When monitoring is on, anyone allowed by the network rules can read metrics and host names.';
+      }
     }
     if (!message) return;
     event.preventDefault();
@@ -151,6 +157,26 @@ function askAction(message, action = 'Continue', danger = false) {
   });
   const metrics = document.querySelector('[data-metrics-url]');
   if (metrics) metrics.textContent = metrics.href;
+  document.getElementById('copy-metrics-key')?.addEventListener('click', async () => {
+    const key = document.getElementById('metrics-key');
+    const status = document.getElementById('metrics-copy-status');
+    try {
+      await navigator.clipboard.writeText(key.value);
+    } catch {
+      key.type = 'text';
+      key.focus();
+      key.select();
+      key.addEventListener('blur', () => { key.type = 'password'; }, {once:true});
+      let copied = false;
+      try { copied = document.execCommand('copy'); } catch {}
+      if (!copied) {
+        status.textContent = 'Key selected. Use your browser’s Copy command.';
+        return;
+      }
+      key.blur();
+    }
+    status.textContent = 'API key copied.';
+  });
   const root = document.documentElement;
   const theme = document.querySelector('#theme');
   const pref = localStorage.getItem('nrg-mode');

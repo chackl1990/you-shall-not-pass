@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require 'fileutils'
+require 'io/nonblock'
+require 'io/wait'
 require 'rbconfig'
 require_relative 'runtime_directory'
 
@@ -38,9 +40,7 @@ class NginxService
     return unless File.file?(@config) && !File.symlink?(@config)
     config = File.read(@config)
     root = RuntimeDirectory.events
-    return unless RuntimeDirectory.managed_buffers?(config, root) &&
-                  config.include?("access_log #{root}/access.log safe") &&
-                  config.include?("pid #{@dir}/nginx.pid;")
+    return unless RuntimeDirectory.managed_buffers?(config, root) && managed_logs?(config, root)
     # Stale sockets may remain in /data after an unclean container stop.
     [*Dir.glob("#{@dir}/tls-*.sock"), "#{@dir}/status.sock", "#{@data}/run/app.sock"].each do |socket|
       File.unlink(socket) if File.socket?(socket)
@@ -53,16 +53,84 @@ class NginxService
     puts "NGINX: starting saved configuration (PID #{@pid})"
   end
 
+  # A private status server always has access_log off, even when monitoring
+  # is on. Require an explicit policy on http itself before a warm start.
+  def managed_logs?(config, root)
+    scope = []
+    words = []
+    pid = errors = access = nil
+    config.scan(RuntimeDirectory::NGINX_TOKEN) do |token|
+      next if token.start_with?('#')
+      case token
+      when '{' then scope << words.first
+      when '}' then scope.pop
+      when ';'
+        case words.first.to_s.delete(%q{"'})
+        when 'include'
+          # An external snippet could change a destination since validation.
+          return false
+        when 'pid'
+          pid = scope.empty? && words == ['pid', "#{@dir}/nginx.pid"]
+        when 'error_log'
+          if scope.empty?
+            return false unless errors.nil? && words[0, 2] == %w[error_log stderr] &&
+                                words.size == 3 && %w[warn emerg].include?(words.last)
+            errors = words.last == 'warn'
+          else
+            return false unless words == %w[error_log /dev/null emerg]
+          end
+        when 'access_log'
+          if scope == ['http']
+            return false unless access.nil?
+            access = words != %w[access_log off]
+            if access
+              return false unless words[0, 3] == ['access_log', "#{root}/access.log", 'safe'] &&
+                                  [%w[if=$event_needed], %w[buffer=32k flush=500ms if=$event_needed]].include?(words.drop(3))
+            end
+          else
+            return false unless words == %w[access_log off]
+          end
+        end
+      else
+        words << token
+        next
+      end
+      words.clear
+    end
+    pid && !access.nil? && errors == access
+  end
+  private :managed_logs?
+
   def launch
     @reader, writer = IO.pipe
     @pid = spawn('nginx', '-e', 'stderr', '-p', "#{@dir}/", '-c', 'nginx.conf', '-g', 'daemon off;', err: writer)
+    # spawn makes stderr blocking. Set O_NONBLOCK afterwards on the shared
+    # pipe description so a paused reader or Ruby exec cannot stall NGINX.
+    writer.nonblock = true
   ensure
     writer&.close
   end
 
   def capture_errors
-    reader = @reader
-    @errors = Thread.new { Logbook.consume(reader) }
+    return if @errors&.alive? || !@reader || @reader.closed?
+    # Drop only the backlog present at resume, even under sustained load.
+    @reader.read_nonblock(@reader.nread, exception: false) if @paused
+    @paused = false
+    @capture = @reader.dup
+    @errors = Thread.new(@capture) do |reader|
+      Logbook.consume(reader)
+    rescue IOError
+      raise unless @paused
+    end
+  end
+
+  def pause_errors
+    # Interrupt the blocking gets on its duplicate. Keep the original open
+    # for the master's lifetime and pass only that descriptor across exec.
+    @paused = true
+    @capture&.close
+    @errors&.join
+    @capture = @errors = nil
   end
 
   def alive?
@@ -79,6 +147,7 @@ class NginxService
       @pid = nil
     end
     @errors&.join(2)
+    pause_errors
     @reader&.close
   end
 
@@ -124,13 +193,13 @@ class NginxService
       else
         Proxy.validate(@config)
       end
-      monitor.pid = nil
+      monitor&.pid = nil
       stop
       launch
-      capture_errors
+      capture_errors if monitor
       raise 'NGINX did not return after restart' unless ready?
       FileUtils.rm_f("#{RuntimePatch::ROOT}/nginx.trial") if activate
-      monitor.pid = @pid
+      monitor&.pid = @pid
     ensure
       FileUtils.rm_f(candidate) if candidate
     end
@@ -151,7 +220,11 @@ class NginxService
       system('sh', 'bin/activate-runtime', 'ruby', exception: true)
     end
     ruby = "#{RuntimePatch::ROOT}/ruby/bin/ruby"
-    ruby = RbConfig.ruby unless File.executable?(ruby)
+    if File.executable?(ruby)
+      env['LD_LIBRARY_PATH'] = "#{RuntimePatch::ROOT}/ruby/lib"
+    else
+      ruby = RbConfig.ruby
+    end
     env['PATH'] = [File.dirname(ruby), *env.fetch('PATH').split(':')].uniq.join(':')
     env['YSNP_RUBY_RESTART'] = '1'
     handoff(env, ruby, 'bin/boot', *ARGV)

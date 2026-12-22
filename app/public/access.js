@@ -86,15 +86,22 @@
     });
     return;
   }
+  if (!box.dataset.interval) return;
   const status = document.getElementById('log-status');
   const url = new URL(location.href);
   url.searchParams.set('format', 'lines');
   const delay = Number(box.dataset.interval) * 1000;
   const fmt = new Intl.DateTimeFormat(undefined, {dateStyle:'short', timeStyle:'medium'});
+  let stopped = false;
   async function refresh() {
     try {
       if (document.hidden) return;
       const response = await fetch(url, {redirect:'error', cache:'no-store'});
+      if (response.status === 204) {
+        stopped = true;
+        location.reload();
+        return;
+      }
       if (!response.ok) throw new Error();
       const lines = await response.json();
       const text = lines.map(([at, msg]) => fmt.format(at * 1000) + '  ' + msg).join('\n') || 'No matching records.';
@@ -107,7 +114,7 @@
     } catch {
       status.textContent = 'Refresh failed. Retrying…';
     } finally {
-      setTimeout(refresh, delay);
+      if (!stopped) setTimeout(refresh, delay);
     }
   }
   setTimeout(refresh, delay);

@@ -184,7 +184,10 @@ module Management
       audit(user, old ? 'Updated' : 'Created', scope)
       Gate.clear_leases(record['id']) if kind == 'streams'
       Proxy.apply if %w[hosts streams settings].include?(kind)
-      ENV['TZ'] = record['timezone'] if kind == 'settings'
+      if kind == 'settings'
+        ENV['TZ'] = record['timezone']
+        Store.db.after_commit { Monitoring.configure } if defined?(Monitoring)
+      end
       record
     end
   end

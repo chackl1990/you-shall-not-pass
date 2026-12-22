@@ -5,11 +5,11 @@
    required = Maintenance.required
    restarting = Maintenance.restart_target
    services = {
-     'ruby' => ['Ruby', 'restart_ruby', 'Activate prepared gems.',
+     'ruby' => ['Ruby', 'restart_ruby', pending ? 'Activate the prepared application update and any staged gems.' : (RuntimePatch.prepared?('ruby') ? 'Activate the prepared Ruby interpreter.' : 'Activate prepared gems.'),
                 'Both Ruby processes restart. Sessions end, streams disconnect and new HTTP authorizations pause briefly. NGINX keeps running.'],
      'nginx' => ['NGINX', 'restart_nginx', 'Activate the prepared NGINX patch.',
                  'Active HTTP and HTTPS connections close. Ruby keeps running and signed-in sessions remain valid.'],
-     'docker' => ['Docker', 'restart', 'Activate the prepared application update.',
+     'docker' => ['Docker', 'restart', 'Restart all services.',
                   'The entire container restarts and applies all prepared updates. Connections close and sessions end. Docker must have an automatic restart policy.']
    }
    source = state['source'] %>
@@ -63,7 +63,7 @@
           <% end %>
         </dl>
         <% if pending %>
-          <div>Ready to install · <code><%= h pending['sha'][0,12] %></code></div>
+          <div>Ready to install with Restart Ruby · <code><%= h pending['sha'][0,12] %></code></div>
         <% elsif !busy %>
           <% if state['error'] %><div class="alert alert-warning" role="alert"><%= h state['error'] %></div><% end %>
           <form method="post" action="/updates">
@@ -85,7 +85,7 @@
               <%= csrf_field %>
               <input type="hidden" name="sha" value="<%= h state['sha'] %>">
               <p>Local edits to managed application files will be overwritten. Back up your changes before continuing.</p>
-              <button type="submit" name="action" value="stage" class="btn btn-warning" data-confirm="Prepare commit <%= h state['sha'][0,12] %>? Restart the Docker container afterwards to replace the application files.">Prepare update</button>
+              <button type="submit" name="action" value="stage" class="btn btn-warning" data-confirm="Prepare commit <%= h state['sha'][0,12] %>? Select Restart Ruby afterwards to activate the application files. NGINX stays running.">Prepare update</button>
             </form>
           <% end %>
         <% end %>
@@ -139,33 +139,56 @@
     Recreating the container removes temporary patches. Verify both versions afterwards.
   </div>
   <% if RuntimePatch.active? %><p class="text-danger fw-bold">A temporary patch is active. Update the image now.</p><% end %>
-  <h3 class="h4">NGINX <%= h RuntimePatch.nginx_version %> · APT</h3>
+  <% force = Maintenance.nginx_current? %>
+  <h3 class="h4">NGINX <%= h RuntimePatch.nginx_version %> · APT<% if force %> <span class="text-success">✅ Up to date</span><% end %></h3>
   <p>Prepare the newest available patch in this stable series from the signed nginx.org repository.
      Building the matching headers module uses CPU and disk space. After validation, select <strong>Restart NGINX</strong> above.
      Active connections can close.</p>
   <form method="post" action="/updates">
     <%= csrf_field %>
     <input type="hidden" name="component" value="nginx">
+    <% if force %><input type="hidden" name="force" value="1"><p>Force-Update also allows reinstalling the same signed package.</p><% end %>
     <label class="form-check">
       <input type="checkbox" class="form-check-input" required name="ack" value="1">
       <span class="form-check-label">I understand this patch applies only to the current container.</span>
     </label>
-    <button class="btn btn-outline-danger" type="submit" name="action" value="patch" <%= 'disabled' if locked || pending || RuntimePatch.pending? %>
-      data-confirm="Download and verify the NGINX APT package and build its matching module now? Activation requires a separate NGINX restart.">Prepare NGINX update via APT</button>
+    <button class="btn btn-outline-danger" type="submit" name="action" value="patch" <%= 'disabled' if locked || required.any? %>
+      data-confirm="<%= force ? 'Reinstall the current NGINX package or prepare a newer one if available?' : 'Download and verify the NGINX APT package and build its matching module now?' %> Activation requires a separate NGINX restart."><%= force ? 'Force-Update' : 'Prepare NGINX update via APT' %></button>
   </form>
   <hr class="my-3">
   <h3 class="h4">Ruby <%= h RUBY_VERSION %> · Docker image</h3>
-  <p>If a fixed official Ruby image is available before the next application release, rebuild locally.
-     Restarting Ruby alone keeps the installed interpreter.</p>
+  <p>Check <code>ruby:<%= RUBY_VERSION.rpartition('.').first %>-trixie</code> on Docker Hub for a newer patch.
+    The service downloads and checks the Ruby files for this architecture, then tests both Ruby processes with the installed gems.
+    It needs internet access and free space in the container. Select <strong>Restart Ruby</strong> to activate the patch.</p>
+  <form method="post" action="/updates" class="mb-3">
+    <%= csrf_field %>
+    <input type="hidden" name="component" value="ruby">
+    <label class="form-check">
+      <input type="checkbox" class="form-check-input" required name="ack" value="1">
+      <span class="form-check-label">I will replace this temporary interpreter with a patched production image.</span>
+    </label>
+    <button class="btn btn-outline-danger" type="submit" name="action" value="patch" <%= 'disabled' if locked || required.any? %>
+      data-confirm="Fetch and test a newer official Ruby patch? Ruby keeps running until you select Restart Ruby.">Prepare Ruby update from Docker Hub</button>
+  </form>
   <details>
     <summary>Emergency steps on the Docker host</summary>
-    <p class="mt-2">From the project directory with the current Dockerfile and Compose files, build with the latest Ruby patch in your series. Keep the existing data and application mounts.</p>
-    <pre class="text-wrap">docker compose build --pull --build-arg RUBY_IMAGE=ruby:<%= RUBY_VERSION.rpartition('.').first %>-trixie gate
-docker compose run --rm --no-deps --entrypoint ruby gate -v
-docker compose run --rm --no-deps --entrypoint nginx gate -v</pre>
+    <p class="mt-2">Back up the installation. From your project directory, use the same Compose files and mounts. Sign in to GHCR with package read permission if needed. Pull a published, patched release.</p>
+    <pre class="text-wrap">docker login ghcr.io
+export YSNP_IMAGE=ghcr.io/chackl1990/you-shall-not-pass:latest
+docker compose pull gate
+docker compose run --rm --no-deps --pull never --entrypoint ruby gate -v
+docker compose run --rm --no-deps --pull never --entrypoint nginx gate -v
+docker compose run --rm --no-deps --pull never --entrypoint dpkg-query gate -W nginx</pre>
+    <p>If both versions contain the required fixes, skip the local build and recreate the container below. To keep using the published image, save the same <code>YSNP_IMAGE</code> value in your Compose <code>.env</code> file.</p>
+    <p>If a patched application image is unavailable, you can build locally from the current project files using the official Ruby image.</p>
+    <pre class="text-wrap">export YSNP_IMAGE=you-shall-not-pass:local
+docker compose build --pull --build-arg RUBY_IMAGE=ruby:<%= RUBY_VERSION.rpartition('.').first %>-trixie gate
+docker compose run --rm --no-deps --pull never --entrypoint ruby gate -v
+docker compose run --rm --no-deps --pull never --entrypoint nginx gate -v
+docker compose run --rm --no-deps --pull never --entrypoint dpkg-query gate -W nginx</pre>
     <p>Stop here unless both versions include the required fixes. Recreating the container interrupts all connections and ends sessions.</p>
     <pre class="text-wrap">docker compose up -d --no-build --pull never --force-recreate gate
 docker compose ps gate</pre>
-    <p class="mb-0">Sign in again, verify the versions in the sidebar and test your hosts and streams.</p>
+    <p class="mb-0">Sign in again, verify the versions in the sidebar and test your hosts and streams. A bind mount at <code>./app:/app</code> keeps your local application files. Update those separately under Updates.</p>
   </details>
 </div></section>

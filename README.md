@@ -20,7 +20,7 @@ The first start needs access to RubyGems and time to compile native extensions. 
 
 ## Application updates
 
-Open **Operations → Updates** as an administrator. GitHub checks run at startup and every 24 hours. Select a release or a tested main commit and confirm the download. **Restart the Docker container after preparation completes** with `docker compose restart gate`. See [application updates](docs/updates.md) for persistence, source rules and recovery.
+Open **Operations → Updates** as an administrator. GitHub checks run at startup and every 24 hours. Select a release or a tested main commit and confirm the download. **Restart the Docker container after preparation completes** with **Restart and activate update** or `docker compose restart gate`. See [application updates](docs/updates.md) for persistence, source rules and recovery.
 
 ## Updating an existing installation
 
@@ -89,7 +89,7 @@ Use the supplied Compose file on upgrade and recreate the container. A writable 
 
 ## Monitor NGINX
 
-Open **Overview** for live HTTP rates, latency and errors. The panel updates every two seconds. Administrators also see NGINX connection states. Prometheus can read aggregate and per-host [metrics](docs/monitoring.md) at HTTPS `/metrics` on the management port without a key by default. Restrict network access to this port. A dedicated bearer token is optional.
+Open **Overview** for live HTTP rates, latency and errors. The panel updates every ten seconds. Administrators also see NGINX connection states and separate Ruby process statistics. Prometheus can read aggregate and per-host [metrics](docs/monitoring.md) at HTTPS `/metrics` on the management port without a key by default. Host display names are visible to scrapers. Restrict network access to this port. A dedicated bearer token is optional.
 
 ## Operator guides
 

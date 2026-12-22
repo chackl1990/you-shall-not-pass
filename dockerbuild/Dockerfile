@@ -19,10 +19,11 @@ ENV LANG=C.UTF-8 YSNP_CONTAINER=1 DATA=/data TZ=Europe/Vienna \
 # Native extensions are compiled at first boot, including bcrypt, nio4r and Puma.
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     ca-certificates libseccomp2 openssl tzdata libffi8 libgmp10 libreadline8t64 libyaml-0-2 \
-    build-essential pkg-config libssl-dev libyaml-dev \
+    build-essential pkg-config libssl-dev libyaml-dev zlib1g-dev libffi-dev libgmp-dev libpcre2-dev \
     && rm -rf /var/lib/apt/lists/* \
     && ldconfig && install -d -m 0700 /data \
     && ruby -rfiddle -ropenssl -rpsych -rzlib -e 'puts RUBY_DESCRIPTION'
+COPY --from=headers /headers-more /opt/headers-more
 COPY --from=headers /ngx_http_headers_more_filter_module.so /usr/lib/nginx/modules/
 RUN printf '%s\n' 'load_module /usr/lib/nginx/modules/ngx_http_headers_more_filter_module.so;' \
     'events {}' 'stream {}' 'http { more_clear_headers Server; }' >/tmp/check.conf \

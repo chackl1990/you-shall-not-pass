@@ -10,6 +10,7 @@ require_relative 'logbook'
 class LiveTraffic
   WINDOW = 10
   STALE_AFTER = 2
+  LOW_CLASSES = %i[info success redirect].freeze
   MAX_TAILS = 3
   MAX_SCOPES_PER_SECOND = 4096
   SCOPE = /\A(?:hosts|streams):[1-9][0-9]{0,18}\z/
@@ -134,18 +135,27 @@ class LiveTraffic
 
   def totals = @guard.synchronize { @totals.dup }
 
-  def snapshot(scopes:, now:)
+  def snapshot(scopes:, now:, hosts: nil)
     @guard.synchronize do
       return unless @last_tick && now.between?(@last_tick, @last_tick + @interval - 1 + STALE_AFTER)
       now = @last_tick # Never include seconds that were incomplete at sampling.
       return if @overflow_at && @overflow_at >= now - @window
       result = EMPTY.dup
       allowed = scopes.uniq
+      if hosts
+        allowed.each do |scope|
+          hosts[scope] = {requests:0, bytes:0, info:0, success:0, redirect:0, client_errors:0, server_errors:0} if scope.start_with?('hosts:')
+        end
+      end
       @buckets.each do |at, bucket|
         next unless at >= now - @window && at < now
         allowed.each do |scope|
           sample = bucket[scope]
-          sample&.each { |key, value| result[key] += value }
+          next unless sample
+          EMPTY.each_key { |key| result[key] += sample[key] }
+          if (host = hosts&.[](scope))
+            host.each_key { |key| host[key] += sample.fetch(key, 0) }
+          end
         end
       end
       n = result[:timed_requests]
@@ -199,7 +209,12 @@ class LiveTraffic
       @overflow_at = [at, @overflow_at || at].max
       return
     end
-    add(bucket[scope] ||= EMPTY.dup, status, bytes, duration)
+    sample = bucket[scope] ||= EMPTY.dup
+    add(sample, status, bytes, duration)
+    if status < 400
+      field = LOW_CLASSES[status / 100 - 1]
+      sample[field] = sample.fetch(field, 0) + 1
+    end
   rescue JSON::ParserError, ArgumentError, RangeError
     nil
   end

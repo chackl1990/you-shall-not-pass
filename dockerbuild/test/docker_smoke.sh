@@ -33,7 +33,7 @@ if [[ "$platform" == linux/arm64 && "$(uname -m)" == x86_64 ]]; then
   command=(bundle exec ruby bin/start --emulated-smoke)
 fi
 cid=$(docker run --health-interval=5s --pull=never --platform "$platform" -d --init --cap-drop ALL \
-  --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777 --cap-add NET_BIND_SERVICE --cap-add SETGID --cap-add DAC_OVERRIDE --cap-add CHOWN -e YSNP_METRICS_TOKEN_FILE=/tmp/metrics-test -p 127.0.0.1::81/tcp "$image" "${command[@]}")
+  -e YSNP_DISABLE_GEM_UPDATE=1 --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777 --cap-add NET_BIND_SERVICE --cap-add SETGID --cap-add DAC_OVERRIDE --cap-add CHOWN -e YSNP_METRICS_TOKEN_FILE=/tmp/metrics-test -p 127.0.0.1::81/tcp "$image" "${command[@]}")
 address=$(docker port "$cid" 81/tcp)
 [[ "$address" =~ ^127\.0\.0\.1:[0-9]+$ ]] || {
   echo "Expected one loopback-only port binding" >&2

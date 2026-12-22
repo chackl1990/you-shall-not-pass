@@ -6,9 +6,10 @@ require_relative 'nginx_status'
 require_relative 'live_traffic'
 require_relative 'resource_stats'
 require_relative 'updates'
+require_relative 'runtime_patch'
 
 # One process samples Nginx independently of dashboard visitors and scrapers.
-# Only the fixed allowlist below is exposed, with numeric IDs for configured HTTP hosts.
+# Only the fixed allowlist below is exposed, including configured host names and numeric IDs.
 class Monitoring
   SECRET_FILE = '/run/secrets/metrics_token'
   TOKEN = /\A[A-Za-z0-9_-]{32,128}\z/
@@ -22,6 +23,7 @@ class Monitoring
     handled:  ['nginx_connections_handled_total', :counter, 'Connections handled by Nginx.'],
     requests: ['nginx_http_requests_total', :counter, 'HTTP requests on all Nginx listeners, including monitoring.']
   }.freeze
+  STATUS_CLASSES = ['Info (1xx)', 'Success (2xx)', 'Redirect (3xx)', 'Client-Error (4xx)', 'Server-Error (5xx)'].freeze
   TRAFFIC = {
     requests: ['http_requests_total', 'Logged HTTP responses for hosts and stream portals.'],
     bytes: ['http_response_bytes_total', 'Logged response body bytes for hosts and stream portals.'],
@@ -94,6 +96,7 @@ class Monitoring
 
   def sample(now: Time.now.to_i)
     status = @status.read
+    RuntimePatch.confirm if @pid && status
     @guard.synchronize { @sampled_at, @nginx = now, status }
     interval = Logbook.log_interval
     if !@read_at || now < @read_at || now - @read_at >= interval || @interval != interval
@@ -125,7 +128,9 @@ class Monitoring
     # Re-evaluate the user's assignments at request time, not at page load.
     scopes = Access.scope_labels(user).keys.grep(/\A(?:hosts|streams):/)
     at, status = latest(now)
-    data = {at: at, traffic: @traffic.snapshot(scopes: scopes, now: now)}
+    hosts = {}
+    traffic = @traffic.snapshot(scopes: scopes, now: now, hosts: hosts)
+    data = {at: at, traffic: traffic, hosts: hosts}
     if user['admin'] == true
       data[:system] = @system if @system && status
       data[:protocols] = @protocols if @protocols && status
@@ -153,9 +158,11 @@ class Monitoring
     if ready
       name = 'youshallnotpass_host_http_responses_total'
       output << "# HELP #{name} Logged HTTP responses by configured host ID and status class.\n# TYPE #{name} counter\n"
-      @traffic.host_counts.each do |id, counts|
+      counters = @traffic.host_counts
+      Logbook.host_names.each do |id, label|
+        counts = counters[id] || [0, 0, 0, 0, 0]
         counts.each_with_index do |count, i|
-          output << "#{name}{host_id=\"#{id}\",status_class=\"#{i + 1}xx\"} #{count}\n"
+          output << "#{name}{host_id=\"#{id}\",host_name=\"#{label}\",status_class=\"#{STATUS_CLASSES.fetch(i)}\"} #{count}\n"
         end
       end
       totals = @traffic.totals

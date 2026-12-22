@@ -22,9 +22,6 @@ File.open(File.join(home, '.install.lock'), File::RDWR | File::CREAT | File::NOF
     system(RbConfig.ruby, '-S', 'gem', 'install', 'bundler', '-v', version, '--no-document', exception: true)
   end
   bundle = [RbConfig.ruby, '-S', 'bundle', "_#{version}_"]
-  unless system(*bundle, 'check', out: File::NULL)
-    puts 'Installing locked Ruby dependencies in /app/gems'
-    system(*bundle, 'install', '--jobs', '1', '--retry', '3', exception: true)
-    system(*bundle, 'check', exception: true)
-  end
+  require_relative '../lib/gem_maintenance'
+  GemMaintenance.new(home, bundle, version).run
 end

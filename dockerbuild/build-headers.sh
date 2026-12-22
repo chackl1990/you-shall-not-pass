@@ -14,6 +14,7 @@ apt-get source --only-source "nginx=$(dpkg-query -W -f='${Version}' nginx)" libn
 cd "nginx-$NGINX_VERSION"
 set -- /tmp/libnginx-mod-http-headers-more-filter-*
 test -f "$1/config"
+cp -r "$1" /headers-more
 ./configure --with-compat --with-http_ssl_module --add-dynamic-module="$1"
 make -j2 modules
 cp objs/ngx_http_headers_more_filter_module.so /

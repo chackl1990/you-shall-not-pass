@@ -96,7 +96,9 @@ module Certificates
     case row['type']
     when 'acme'
       configure_acme(row, options)
-      return queue_request(row)
+      saved = queue_request(row)
+      wake_worker unless saved['deferred']
+      return saved
     when 'self_signed', 'internal'
       cert, key = generate(domains, internal: row['type'] == 'internal')
       chain = cert.to_pem
@@ -150,6 +152,7 @@ module Certificates
           delay = [300 * (2**[failures - 1, 8].min), 43_200].min
           Store.db.transaction(mode: :immediate) do
             next unless current?(row)
+            row = Store.get('certificates', row['id'])
             Store.save('certificates', row.merge('status' => 'error', 'error' => error,
                                                  'failures' => failures, 'next_attempt' => Time.now.to_i + delay))
             if row['type'] == 'acme'
@@ -271,6 +274,9 @@ module Certificates
                         'error' => nil, 'failures' => 0, 'next_attempt' => 0)
     Store.db.transaction(mode: :immediate) do
       next if row['id'] && !current?(row)
+      if row['id'] && !row['dns_provider'].to_s.empty?
+        updated['propagation'] = Store.get('certificates', row['id']).fetch('propagation', 60)
+      end
       record = Store.save('certificates', updated)
       publish(record['id'], certs.map(&:to_pem).join, key)
       yield if block_given?
@@ -357,7 +363,7 @@ module Certificates
     request.authorizations.each do |auth|
       next if auth.status == 'valid'
       if provider
-        dns_challenge(auth, provider, row.fetch('propagation'), row)
+        dns_challenge(auth, provider, row.fetch('propagation', 60), row)
       else
         http_challenge(auth)
       end
@@ -399,8 +405,9 @@ module Certificates
     label = NAME.match?(domain) ? "_acme-challenge.#{domain}" : 'challenge record'
     request_event(row, "Creating TXT record for #{label}.") if row
     record = provider.create_txt("#{challenge.record_name}.#{auth.domain}", challenge.record_content)
+    propagation = Store.get('certificates', row['id'])&.fetch('propagation', propagation) || propagation if row
     request_event(row, "TXT record created. Waiting #{propagation}s for propagation.") if row
-    sleep propagation
+    row ? wait_for_dns(row, propagation) : sleep(propagation)
     request_event(row, 'Requesting DNS validation.') if row
     challenge.request_validation
     poll(challenge, 'valid')

@@ -99,6 +99,20 @@ class LogbookTest < GateTest
     refute_match(/secret|192\.0|backend\.test|unknown\.test/, Store.db[:nginx_errors].all.to_s)
   end
 
+  def test_buffering_and_worker_warning_are_not_backend_or_capacity_failures
+    Logbook.consume(StringIO.new(<<~LOG))
+      nginx: [warn] an upstream response is buffered to a temporary file /tmp/secret while reading upstream, request: private
+      nginx: [warn] 2048 worker_connections exceed open file resource limit: 1024
+      nginx: [alert] 2048 worker_connections are not enough
+    LOG
+    Logbook.tick
+    rows = Logbook.errors(@admin).to_h { |row| [row['category'], row] }
+    assert_equal 'Reading response body', rows.fetch('Buffering')['phase']
+    assert_equal 'worker_connections 2048 exceeds nofile 1024', rows.fetch('Open-file configuration')['detail']
+    assert_equal 'Worker connection limit reached', rows.fetch('Connection capacity')['detail']
+    refute_match(/secret|private/, rows.to_s)
+  end
+
   def test_retention_and_unmanaged_files
     Store.save('settings', Store.settings.merge('retention' => 1))
     File.write(Logbook.active,line)

@@ -3,7 +3,7 @@ services:
   gate:
     image: ${YSNP_IMAGE:-ghcr.io/chackl1990/you-shall-not-pass:latest}
     pull_policy: missing
-    restart: "no"
+    restart: unless-stopped
     ports: !override
       - "28080:80"
       - "28443:443"

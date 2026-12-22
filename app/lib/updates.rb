@@ -137,6 +137,9 @@ module Updates
     raise Management::Forbidden unless user['admin']
     action = params['action']
     raise ArgumentError, 'Invalid action.' unless %w[check stage].include?(action)
+    if action == 'stage' && defined?(RuntimePatch) && RuntimePatch.pending?
+      raise ArgumentError, 'Activate the pending runtime patch before staging application changes.'
+    end
     raise ArgumentError, 'An update task is already running.' unless reserve
     begin
       raise ArgumentError, 'Restart the container to activate the pending update.' if UpdateFiles.new.pending

@@ -14,7 +14,7 @@ git archive HEAD app | tar -x -C "$dir"
 touch "$dir/app/.mount-test"
 sudo install -d -m 0755 "$dir/data"
 run() {
-  "${compose[@]}" run --rm --no-deps gate sh -ec 'test "$(id -u):$(id -g)" = 0:0 && test -f /app/.mount-test && touch /data/test'
+  "${compose[@]}" run -e YSNP_DISABLE_GEM_UPDATE=1 --rm --no-deps gate sh -ec 'test "$(id -u):$(id -g)" = 0:0 && test -f /app/.mount-test && touch /data/test'
 }
 run
 [[ $(stat -c '%u:%g:%a' "$dir/data") == 0:0:700 ]]
@@ -26,7 +26,7 @@ run
 
 # A read-only checkout must work without the image's compiled portal templates.
 mkdir -p app/gems
-docker run --rm --network none --mount "type=bind,src=$dir/app/gems,dst=/app/gems" --mount "type=bind,src=$PWD/app,dst=/app,readonly" "$YSNP_IMAGE" sh -ec '
+docker run --rm -e YSNP_DISABLE_GEM_UPDATE=1 --network none --mount "type=bind,src=$dir/app/gems,dst=/app/gems" --mount "type=bind,src=$PWD/app,dst=/app,readonly" "$YSNP_IMAGE" sh -ec '
   test -s public/tabler.min.css && test -s public/tabler.min.js || exit 1
   test ! -e lib/portal_templates.rb
   ruby -rfiddle -e '\''puts $LOADED_FEATURES.grep(%r{/fiddle[.]so$}).fetch(0)'\'' >/tmp/fiddle-path

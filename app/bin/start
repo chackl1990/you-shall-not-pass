@@ -37,6 +37,7 @@ else
   server.add_unix_listener(socket)
 end
 monitor = Monitoring.current
+Maintenance.supervise!
 http = server.run
 Logbook.event('ruby_management', "Puma ready · PID #{Process.pid}")
 puts 'Ruby: management and isolated portal started. HTTPS on container port 81.'
@@ -69,7 +70,7 @@ worker('Updates', wait: -> { sleep Updates::INTERVAL }) { Updates.automatic } un
 worker('Backups') { Backups.tick }
 worker('Feeds') { Feeds.tick }
 worker('Certificates', wait: Certificates.method(:wait_for_work)) do
-  if Certificates.tick
+  if !Maintenance.restarting? && Certificates.tick
     Store.db.transaction(mode: :immediate) { Proxy.apply }
   end
 end
@@ -81,7 +82,7 @@ worker('Retention') do
   Store.db[:records].where(kind:%w[login_logs audit]).where { updated < cutoff }.delete
 end
 begin
-  until stopping
+  until stopping || Maintenance.due?
     if Process.waitpid(nginx, Process::WNOHANG)
       nginx = nil
       abort 'Nginx exited'

@@ -27,13 +27,14 @@ module Logbook
     /certificate verify failed/i => 'Certificate verification failed',
     /client intended to send too large/i => 'Body larger than client_max_body_size',
     /too many open files/i => 'File descriptor limit reached',
-    /worker_connections/i => 'Worker connection limit reached',
+    /worker_connections exceed open file resource limit/i => 'Configured connection count exceeds open-file limit',
+    /worker_connections are not enough/i => 'Worker connection limit reached',
     /no space left/i => 'Storage full',
     /address already in use/i => 'Port already in use',
     /permission denied/i => 'Permission denied',
     /no such file or directory/i => 'Missing file or socket',
     /conflicting server name/i => 'Duplicate server name',
-    /temporarily buffered to a temporary file/i => 'Buffer spilled to a temporary file'
+    /(?:temporarily |is )?buffered to a temporary file/i => 'Buffer spilled to a temporary file'
   }.freeze
   PHASES = {
     /while connecting to upstream/i => 'Connecting to upstream',
@@ -56,12 +57,14 @@ module Logbook
     'Configuration error' => 'Review hostnames and custom Nginx directives.',
     'File or socket permission error' => 'Check directory ownership, mount permissions and socket access.',
     'File or socket missing' => 'Check mounted files and running upstream processes.',
-    'Buffering' => 'Check request and response buffer sizes for large transfers.'
+    'Open-file configuration' => 'Check the container nofile limit against worker_connections and recreate the container after changing Compose.',
+    'Connection capacity' => 'A worker ran out of connection slots. Check concurrent clients and upstream connections.',
+    'Buffering' => 'Nginx used a temporary buffer. This alone does not mean the request failed. Check free space on /tmp.'
   }.freeze
   ERROR_CLASSES = {
     /could not be resolved|host not found|no resolver defined/i => 'DNS resolution failed',
     /conflicting server name/i => 'Configuration error',
-    /temporarily buffered to a temporary file/i => 'Buffering',
+    /(?:temporarily |is )?buffered to a temporary file/i => 'Buffering',
     /no such file or directory/i => 'File or socket missing',
     /upstream timed out/i => 'Upstream timeout',
     /connect\(\) failed.*connecting to upstream|no live upstreams/i => 'Upstream unavailable',
@@ -70,6 +73,8 @@ module Logbook
     /access forbidden by rule/i => 'Access denied by rule',
     /client intended to send too large/i => 'Request exceeds size limit',
     /client sent invalid|client closed/i => 'Client request error',
+    /worker_connections exceed open file resource limit/i => 'Open-file configuration',
+    /worker_connections are not enough/i => 'Connection capacity',
     /too many open files|worker_connections|no space left/i => 'Resource limit',
     /bind\(\) .* failed|address already in use/i => 'Listener unavailable',
     /configuration file|directive|syntax/i => 'Configuration error',
@@ -100,21 +105,24 @@ module Logbook
 
   # Only map known server names to internal IDs. Never persist header values.
   def log_interval = @log_interval || 15
-  def host_ids = @host_ids || []
+  def host_names = @host_names || {}
+  def host_ids = host_names.keys
 
   def refresh_servers
-    ids = []
+    labels = {}
     servers = {}
     %w[hosts streams].each do |kind|
       Store.all(kind).each do |item|
-        ids << Integer(item.fetch('id')) if kind == 'hosts'
+        if kind == 'hosts'
+          labels[Integer(item.fetch('id'))] = item['name'].to_s.gsub(/["\\\n]/) { |c| c == "\n" ? '\n' : "\\#{c}" }.freeze
+        end
         next unless item.fetch('enabled', true)
         names = kind == 'hosts' ? Array(item['domains']) : [item['auth_domain']]
         names.each { |name| servers[name.downcase] = "#{kind}:#{item['id']}" unless name.to_s.empty? }
       end
     end
     @servers = servers.freeze
-    @host_ids = ids.freeze
+    @host_names = labels.freeze
     @log_interval = Integer(Store.settings.fetch('log_interval', 15)).clamp(1, 60)
   end
 
@@ -130,6 +138,9 @@ module Logbook
       scope = server && @servers[server.downcase]
       category = ERROR_CLASSES.find { |pattern, _| pattern.match?(prefix) }&.last || 'Other Nginx diagnostic'
       detail = DETAILS.find { |pattern, _| pattern.match?(prefix) }&.last
+      if category == 'Open-file configuration' && (limits = prefix.match(/(\d{1,10}) worker_connections exceed open file resource limit: (\d{1,10})/i))
+        detail = "worker_connections #{limits[1]} exceeds nofile #{limits[2]}"
+      end
       phase = PHASES.find { |pattern, _| pattern.match?(prefix) }&.last
       group = [category, scope, detail, phase].join('|')
       key = [Time.now.to_i / 60 * 60, severity, group]

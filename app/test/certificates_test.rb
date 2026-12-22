@@ -31,6 +31,24 @@ class CertificatesTest < GateTest
     end
   end
 
+  def test_dns_timeout_changes_apply_to_an_active_wait
+    row = Store.save('certificates', 'type'=>'acme','dns_provider'=>'cloudflare','propagation'=>60,'status'=>'pending')
+    worker = Thread.new { Certificates.send(:wait_for_dns, row, 60) }
+    100.times do
+      break if Certificates.display_status(row) == 'Waiting for DNS Timeout'
+      sleep 0.01
+    end
+    assert_equal 'Waiting for DNS Timeout', Certificates.display_status(row)
+    assert_raises(ArgumentError) { Certificates.change_timeout(row['id'], '901') }
+    Certificates.change_timeout(row['id'], '0')
+    assert worker.join(1)
+    worker.value
+    assert_equal 'pending', Certificates.display_status(row)
+    assert_equal 0, Store.get('certificates', row['id'])['propagation']
+  ensure
+    worker&.kill
+  end
+
   def test_dns_log_shows_cleanup_but_never_txt_contents
     row = {'id'=>5, 'dns_provider'=>'cloudflare', 'domains'=>['*.example.org']}
     challenge = Struct.new(:record_content, :record_name, :status).new('do-not-print', '_acme-challenge', 'valid')

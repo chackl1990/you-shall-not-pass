@@ -15,7 +15,7 @@
   const compact = new Intl.NumberFormat(undefined, {notation: 'compact', maximumFractionDigits: 1});
   const clock = new Intl.DateTimeFormat(undefined, {timeStyle: 'medium'});
   const connectionNames = ['active', 'reading', 'writing', 'waiting'];
-  const interval = 2000;
+  const interval = 10000;
   let points = [];
   let timer;
   let pending;
@@ -71,7 +71,23 @@
     for (const key of connectionNames) metric(key, available ? nginx[key] : null);
   }
 
+  const hostRows = panel.querySelectorAll('[data-host-scope]');
+  function updateHosts(hosts, seconds) {
+    const label = panel.querySelector('#host-window');
+    if (label) label.textContent = seconds ? 'Last ' + seconds + 's of sampled access events' : 'No current sample';
+    for (const row of hostRows) {
+      const sample = hosts?.[row.dataset.hostScope];
+      for (const cell of row.querySelectorAll('[data-field]')) {
+        const key = cell.dataset.field;
+        const value = sample?.[key];
+        const text = !valid(value) ? '—' : key === 'bytes' ? volume(value) : number.format(value);
+        if (cell.textContent !== text) cell.textContent = text;
+      }
+    }
+  }
+
   function clearTraffic(mode, message) {
+    updateHosts();
     status(mode, message);
     for (const key of ['rate','bytes','latency','client','server']) metric(key, null);
     fields.unit.textContent = 'B/s';
@@ -95,7 +111,7 @@
       const x = (297 - (at - point.time) * 4.9).toFixed(1);
       const y = (45 - 40 * point.rate / (peak || 1)).toFixed(1);
       // A missed interval must not appear as continuous traffic.
-      const gap = !previous || point.time - previous.time > 5;
+      const gap = !previous || point.time - previous.time > 15;
       line += (gap ? 'M' : 'L') + x + ' ' + y;
       if (gap) {
         if (previous) area += 'L' + previous.x + ' 45Z';
@@ -135,7 +151,8 @@
       clearTraffic('stale', 'Traffic unavailable · Retrying');
       return;
     }
-    status('live', 'Live · 2s');
+    status('live', 'Live · 10s');
+    updateHosts(data.hosts, traffic.window_seconds);
     metric('rate', traffic.requests_per_second);
     metric('window', traffic.window_seconds);
     metric('client', traffic.client_errors);

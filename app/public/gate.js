@@ -209,7 +209,19 @@ function askAction(message, action = 'Continue', danger = false) {
 })();
 
 (() => {
-  if (document.querySelector('[data-update-busy]')) {
+  if (document.querySelector('[data-restarting]')) {
+    const reconnect = async () => {
+      try {
+        const response = await fetch('/updates', {cache:'no-store', redirect:'manual'});
+        if (response.type === 'opaqueredirect' || response.ok) {
+          location.replace('/updates');
+          return;
+        }
+      } catch { /* The listener is down while the runtime starts. */ }
+      setTimeout(reconnect, 5000);
+    };
+    setTimeout(reconnect, 6000);
+  } else if (document.querySelector('[data-update-busy]')) {
     setTimeout(() => window.location.reload(), 2500);
   }
   const source = document.querySelector('#update-source');
@@ -221,4 +233,26 @@ function askAction(message, action = 'Continue', danger = false) {
   };
   source.addEventListener('change', syncTag);
   syncTag();
+})();
+
+(() => {
+  const badges = document.querySelectorAll('[data-cert-status]');
+  if (!badges.length) return;
+  async function check() {
+    try {
+      if (document.hidden) return;
+      const response = await fetch('/certificates/status', {cache:'no-store', redirect:'error'});
+      if (!response.ok) return;
+      const statuses = await response.json();
+      for (const badge of badges) {
+        const value = statuses[badge.dataset.certStatus];
+        if (!value || value === badge.textContent) continue;
+        badge.textContent = value;
+        if (badge.classList.contains('badge')) badge.className = 'badge bg-' +
+          (value === 'ready' ? 'green' : value === 'error' ? 'red' : 'orange') + '-lt';
+      }
+    } catch { /* Retry without interrupting an open form. */ }
+    finally { setTimeout(check, 5000); }
+  }
+  setTimeout(check, 2000);
 })();

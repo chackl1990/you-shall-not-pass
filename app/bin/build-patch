@@ -1,0 +1,58 @@
+#!/bin/sh
+# Invoked in a disposable /opt directory after source checksum verification.
+set -eu
+part=$1
+version=$2
+dest=$3
+work=$PWD
+mkdir src
+tar --no-same-owner -xzf source.tar.gz --strip-components=1 -C src
+# Older images lack build headers. Use isolated signed Debian indexes and
+# extract development files locally. Never replace installed OS packages.
+if [ ! -f /usr/include/zlib.h ] || { [ "$part" = nginx ] && [ ! -d /opt/headers-more ]; }; then
+  mkdir -p lists/partial deps
+  printf '%s\n' 'deb https://deb.debian.org/debian trixie main' 'deb-src https://deb.debian.org/debian trixie main' >build.list
+  apt_build() {
+    apt-get -o Dir::Etc::sourcelist="$work/build.list" -o Dir::Etc::sourceparts=- \
+      -o Dir::State::lists="$work/lists" -o APT::Sandbox::User=root \
+      -o Acquire::Languages=none -o Acquire::Retries=1 "$@"
+  }
+  apt_build update
+  apt_build download zlib1g-dev libpcre2-dev libffi-dev libgmp-dev
+  for archive in ./*.deb; do dpkg-deb -x "$archive" deps; done
+  arch=$(gcc -dumpmachine)
+  export C_INCLUDE_PATH="$work/deps/usr/include:$work/deps/usr/include/$arch"
+  export LIBRARY_PATH="$work/deps/usr/lib/$arch"
+  if [ "$part" = nginx ]; then
+    apt_build source --download-only libnginx-mod-http-headers-more-filter
+    mkdir headers-more
+    tar --no-same-owner -xf ./*.orig.tar.* --strip-components=1 -C headers-more
+  fi
+fi
+cd src
+case "$part" in
+  ruby)
+    LDFLAGS="-Wl,-rpath,$dest/lib" ./configure --prefix="$dest" --disable-install-doc --disable-yjit --enable-shared optflags=-O1 debugflags=-g0
+    make -j1
+    make install
+    "$dest/bin/ruby" -ropenssl -rfiddle -rzlib -rpsych -rbundler -rsocket -rerb -e 'abort unless RUBY_VERSION == ARGV.first' "$version"
+    ;;
+  nginx)
+    module=/opt/headers-more
+    if [ -d "$work/headers-more" ]; then module="$work/headers-more"; fi
+    ./configure --prefix=/etc/nginx --conf-path=/etc/nginx/nginx.conf --error-log-path=stderr \
+      --with-compat --with-threads --with-http_ssl_module --with-http_v2_module \
+      --with-http_stub_status_module --with-http_auth_request_module --with-http_realip_module \
+      --with-http_gzip_static_module --with-stream --with-stream_ssl_module \
+      --with-stream_realip_module --with-stream_ssl_preread_module --add-dynamic-module="$module"
+    make -j1
+    mkdir "$dest/bin"
+    cp objs/nginx "$dest/bin/"
+    cp objs/ngx_http_headers_more_filter_module.so "$dest/"
+    "$dest/bin/nginx" -v 2>&1 | grep -F "nginx/$version"
+    sed "s|^[[:space:]]*load_module .*ngx_http_headers_more_filter_module.so;|load_module $dest/ngx_http_headers_more_filter_module.so;|" \
+      /data/nginx/nginx.conf >"$work/check.conf"
+    "$dest/bin/nginx" -e stderr -t -p /data/nginx/ -c "$work/check.conf"
+    ;;
+  *) exit 1 ;;
+esac

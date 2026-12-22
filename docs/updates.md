@@ -16,7 +16,9 @@ Every source requires the latest matching rubytest workflow run for the exact ta
 1. Save a backup of the installation and a separate copy of any local source changes. The data backup does not include application files. A custom release can be older than the running application.
 2. Review the tag and commit, then select **Prepare update** and confirm. The gateway checks the source again. If the commit changed, check again and review the new target.
 3. Wait for **Restart required**. The download fetches changed files from raw.githubusercontent.com under the pinned commit's app/ directory. Matching local files are reused. The gateway checks Git blob hashes and stages the verified files under `/app/.ysnp-next`. No code changes are applied to the running server.
-4. On the Docker host, use the same project and Compose files as the running installation.
+4. Select **Restart and activate update** and confirm. For a normal restart use **Restart container** on the same page. Wait for sign-in to return. The management process stops cleanly and Compose restarts it with `restart: unless-stopped`. The GUI cannot read the Docker restart policy. A custom installation without a restart policy stays stopped. Keep host access available.
+
+To restart from the Docker host, use the same project and Compose files as the running installation.
 
 ```sh
 docker compose restart gate
@@ -31,3 +33,19 @@ The restart interrupts active connections. The entrypoint verifies the staged fi
 - The updater leaves `/app/gems`, `/data`, Compose, Docker build files and the image untouched. The gem installer can add dependencies at startup. The runtime must match the major and minor versions in app/.ruby-version and meet its minimum patch level. New system dependencies require a compatible image.
 - Only use trusted releases. Git object checks verify file content against GitHub metadata. They do not authenticate an independent release signature. Managed source edits can be overwritten. Use a separate deployment copy if you develop locally.
 - If activation stops midway, the staged copy remains available for another restart. Resolve storage or permission errors first. For a damaged download or incompatible release, stop the container and restore a known-good application directory and matching backup before starting it again. Keep logs private.
+
+## Gem maintenance
+
+Startup resolves current versions within the application's Gemfile constraints, including explicitly pinned dependencies. The committed lockfile seeds the runtime lock in `/app/gems/.runtime`. On a failed update the installer checks the prior lock. When the application dependency files change, the new application lock becomes the baseline. Startup needs network access if required dependencies are absent.
+
+After Bundler checks the selected bundle and loads the application, Puma and Fiddle, cleanup removes unused installed versions from `/app/gems` only. Automatic updates can introduce versions outside the set tested in CI. Set `YSNP_DISABLE_GEM_UPDATE=1` to skip automatic resolution. **Update gems and restart** requests a one-time refresh even with that option set. Never share this cache across unrelated services.
+
+## Temporary security patches
+
+**Replace the container with a refreshed image as soon as possible.** A temporary patch lives only in the current container's writable layer. It does not update the image or protect other replicas. Recreating the container with an old image restores its old runtime.
+
+1. Back up the data. Keep host access available. Check free disk and memory before compiling. The default container memory limit may need adjustment for Ruby builds.
+2. Verify the vendor release and SHA-256 for the official `.tar.gz` archive independently. For Nginx verify the vendor signature before calculating the digest. Choose a newer patch in the running major.minor series. A change of series requires an image update.
+3. Under **Updates → Emergency security patch**, select Ruby or Nginx, enter the version and checksum, acknowledge the warning and confirm. No automated check initiates a build. The source URL is fixed to `cache.ruby-lang.org` or `nginx.org`. Existing images may fetch missing development files through signed Debian indexes. Compilation uses one job.
+4. After the build and preflight checks succeed, restart from **Updates**. The first successful private Nginx status probe confirms the trial. A subsequent startup rolls back an unconfirmed trial. Check the version and the affected services. The probe alone does not establish full compatibility.
+5. Refresh the deployment image immediately, including its base runtime, recreate the container and verify the installed version again. Keep the existing application and data mounts. Use `docker compose build --pull --no-cache gate` for a local build followed by `docker compose up -d --force-recreate gate`.

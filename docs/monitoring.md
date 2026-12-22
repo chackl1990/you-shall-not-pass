@@ -1,6 +1,8 @@
 # NGINX monitoring
 
-**Overview → Live traffic** is available after sign-in. The panel refreshes every two seconds while the overview is visible. The 60-second chart builds up in the browser. The independent hourly history below it updates every minute. Neither view needs a running Prometheus server.
+**Overview → Live traffic** is available after sign-in. The panel refreshes every ten seconds while the overview is visible. The 60-second chart builds up in the browser. The independent hourly history below it updates every minute. Neither view needs a running Prometheus server.
+
+**Nginx · Responses by host** lists the response count, all five HTTP classes and body bytes for each visible host in the current sampled window. The aggregate rate includes stream sign-in pages. Management requests are excluded from both. Nginx connection states include all listeners. Ruby-Management handles the console, access decisions, background jobs and TCP/UDP forwarding. Ruby-Public renders the public sign-in pages.
 
 ## What the numbers mean
 
@@ -16,7 +18,7 @@ Managers see HTTP data only for currently assigned hosts and stream authorizatio
 
 ## RAM collector and resource usage
 
-Under **Settings → Nginx**, configure the access log read interval from 1 to 60 seconds. The default is 15. Saving takes effect on the next sampler cycle. The HTTP window spans the last complete seconds at read time, with a minimum of 10 seconds and at least one read interval. The dashboard continues polling every two seconds between batches. Nginx status, CPU, RSS and TCP/UDP sampling remain independent.
+Under **Settings → Nginx**, configure the access log read interval from 1 to 60 seconds. The default is 15. Saving takes effect on the next sampler cycle. The HTTP window spans the last complete seconds at read time, with a minimum of 10 seconds and at least one read interval. The dashboard continues polling every ten seconds between batches. Nginx status, CPU, RSS and TCP/UDP sampling remain independent.
 
 The runtime batches NGINX events into a private directory on the container's `/tmp` tmpfs. Startup refuses a disk-backed /tmp. Each worker buffers 32 KiB for up to 500 ms. The sampler reopens the input after 2 MiB or 60 seconds and unlinks the previous name. Short-lived open descriptors catch late writes. Temporary proxy and request body buffers share the 64 MiB limit. Increase the mount size for large buffered requests. A full mount can cause missing measurements and failed requests. No disk fallback is used.
 
@@ -39,7 +41,7 @@ Additional series use the `youshallnotpass_` prefix.
 
 ## Scrape the management endpoint
 
-**HTTPS GET /metrics** is available without a key by default on the management listener (normally port 81). Anyone who can reach that address and passes the network policy can read aggregate metrics. Keep port 81 restricted. The live dashboard still requires a management session.
+**HTTPS GET /metrics** is available without a key by default on the management listener (normally port 81). Anyone who can reach that address and passes the network policy can read aggregate metrics and host display names. Keep port 81 restricted. The live dashboard still requires a management session.
 
 Open **Overview → Prometheus** for the URL and configuration. Use the job below for direct access. Supply a trusted CA file when needed.
 
@@ -96,7 +98,7 @@ scrape_configs:
 
 ## Exported metrics
 
-The endpoint returns [Prometheus text format 0.0.4](https://prometheus.io/docs/instrumenting/exposition_formats/) with HELP and TYPE records. The only resource labels are numeric host IDs and status classes. Hostnames, user names, IPs, paths and domains are omitted. Use Prometheus target labels for instance and environment.
+The endpoint returns [Prometheus text format 0.0.4](https://prometheus.io/docs/instrumenting/exposition_formats/) with HELP and TYPE records. The endpoint exposes host IDs, display names and status classes. Display names may contain domains or internal information. Restrict access or configure a scrape token. Use Prometheus target labels for instance and environment.
 
 | Series | Type | Meaning |
 | --- | --- | --- |
@@ -112,10 +114,10 @@ The endpoint returns [Prometheus text format 0.0.4](https://prometheus.io/docs/i
 | `youshallnotpass_http_client_errors_total`, `youshallnotpass_http_server_errors_total` | Counters | 4xx and 5xx service responses |
 | `youshallnotpass_http_request_duration_seconds_total`, `youshallnotpass_http_timed_requests_total` | Counters | Sum and sample count of measured service durations |
 
-The counter `youshallnotpass_host_http_responses_total` has five series per configured host, including idle hosts. Match `host_id` to the number on **Hosts**. The `status_class` values are Info (1xx), Success (2xx), Redirect (3xx), Client Error (4xx) and Server Error (5xx). These count the logged status, so a 101 upgrade counts while interim 100 responses before a final 200 do not count separately. All aliases share a host ID. Stream portals and management requests do not enter these series.
+The counter `youshallnotpass_host_http_responses_total` has five series per configured host, including idle hosts. Match `host_id` to the number on **Hosts**. `host_name` is the configured display name. Renaming a host starts new series. Replace old Grafana filters such as `status_class="2xx"` with `status_class="Success (2xx)"`. The `status_class` values are Info (1xx), Success (2xx), Redirect (3xx), Client-Error (4xx) and Server-Error (5xx). These count the logged status, so a 101 upgrade counts while interim 100 responses before a final 200 do not count separately. All aliases share a host ID. Stream portals and management requests do not enter these series.
 
 ```promql
-sum by (host_id, status_class) (rate(youshallnotpass_host_http_responses_total[5m]))
+sum by (host_id, host_name, status_class) (rate(youshallnotpass_host_http_responses_total[5m]))
 ```
 
 Use `rate(youshallnotpass_http_requests_total[5m])` for traffic and `increase(youshallnotpass_http_server_errors_total[5m])` for errors. For mean request time in milliseconds use the following query, which omits periods without timed requests.
@@ -128,3 +130,7 @@ Use `rate(youshallnotpass_http_requests_total[5m])` for traffic and `increase(yo
 For availability alerts, monitor `up{job="youshallnotpass"} == 0` as well as both health gauges. When NGINX itself stops, the HTTPS endpoint also becomes unreachable.
 
 The single background sampler runs once a second. Exported service counters start at process startup and reset on restart. The collector skips old records, keeps up to two retired log descriptors across rotation and drains up to one chunk per configured interval second (maximum 32 chunks) per descriptor per read. Each chunk holds up to 1 MiB or 8,192 lines. The live window holds at most 4,096 service IDs per second. During a backlog, stale input or overflow the health gauge falls to zero and affected series are omitted. Sustained overload or rapid repeated rotations can lose live samples. Hourly history uses the same parsed events.
+
+## Interpreting Nginx warnings
+
+A response buffered to a temporary file can complete successfully. Check free space on the shared `/tmp` tmpfs. The configuration warning `worker_connections exceed open file resource limit` compares the configured connection count with the process file limit. Compose sets soft and hard `nofile` to 8192 for 2048 configured connections per worker. Recreate the container for changed limits to apply. An actual shortage of connection slots is shown separately as **Connection capacity**. Historic grouped messages do not retain raw request text and cannot be reclassified reliably.

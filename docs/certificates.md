@@ -1,5 +1,9 @@
 # TLS certificates
 
+## DNS timeout
+
+For DNS-01 the default delay is 60 seconds. Select a certificate under **Certificates**, change **DNS timeout (seconds)** and save a value from 0 to 900. A paused order stays **Queued**. After creating the TXT record the worker shows **Waiting for DNS Timeout** until validation begins. A change during the wait takes effect relative to TXT creation and applies to subsequent renewals. Reducing the delay below elapsed time starts validation immediately. The status refreshes without reloading open forms.
+
 ## First start
 
 The administration listener uses a self-signed P-256 certificate covering localhost, loopback and the configured management name. Compare its SHA-256 fingerprint with the one in the container log over a trusted channel before entering setup credentials. Assign a trusted certificate and restrict the administrative listener to a trusted network before opening access.

@@ -81,7 +81,7 @@ class MonitoringTest < GateTest
     assert_equal Monitoring::TYPE,result['content-type']
     assert_equal 'no-store',result['cache-control']
     assert_nil result['set-cookie']
-    refute_match(/192\.0|private\.site|other\.site|operator|owner/,result.body)
+    refute_match(/192\.0|other\.site|operator|owner/,result.body)
     refute_includes result.body,@password
     assert_includes result.body,"nginx_http_requests_total 42\n"
     assert_includes result.body,"youshallnotpass_http_requests_total 2\n"
@@ -130,6 +130,8 @@ class MonitoringTest < GateTest
     assert_equal 'no-store', response['cache-control']
     info = JSON.parse(response.body)
     refute info.key?('nginx')
+    assert_equal ["hosts:#{@owned['id']}"],info['hosts'].keys
+    assert_equal 1,info['hosts'].values.first['client_errors']
     assert_equal 1,info.dig('traffic','client_errors')
     assert_equal 0,info.dig('traffic','server_errors')
     assert_equal 1.0 / 15,info.dig('traffic','requests_per_second')
@@ -153,6 +155,21 @@ class MonitoringTest < GateTest
     assert_includes @monitor.prometheus, "#{name} 0\n"
   end
 
+  def test_host_display_name_is_escaped_as_one_label
+    Store.save('hosts', @owned.merge('name'=>"Edge \"a\"\\b\nnext", 'domains'=>['hidden.example']))
+    Logbook.refresh_servers
+    text = @monitor.prometheus
+    assert_includes text, 'host_name="Edge \"a\"\\\\b\nnext"'
+    refute_includes text, 'hidden.example'
+    labels = Logbook.host_names
+    @monitor.prometheus
+    assert_same labels, Logbook.host_names
+    Store.save('hosts', @owned.merge('name'=>'Renamed'))
+    Logbook.refresh_servers
+    assert_includes @monitor.prometheus, 'host_name="Renamed"'
+    assert_equal ['Info (1xx)', 'Success (2xx)', 'Redirect (3xx)', 'Client-Error (4xx)', 'Server-Error (5xx)'], Monitoring::STATUS_CLASSES
+  end
+
   def test_batched_counts_cover_every_class_and_host
     idle = Store.save('hosts', 'enabled'=>false, 'name'=>'idle.example')
     Logbook.refresh_servers
@@ -165,10 +182,10 @@ class MonitoringTest < GateTest
     assert_equal 10, text.lines.grep(/^youshallnotpass_host_http_responses_total/).size
     [1,1,1,2,1].each_with_index do |count, index|
       [@owned, idle].each do |host|
-        assert_includes text, "youshallnotpass_host_http_responses_total{host_id=\"#{host['id']}\",status_class=\"#{index+1}xx\"} #{host == idle ? 0 : count}\n"
+        assert_includes text, "youshallnotpass_host_http_responses_total{host_id=\"#{host['id']}\",host_name=\"#{host['name']}\",status_class=\"#{Monitoring::STATUS_CLASSES[index]}\"} #{host == idle ? 0 : count}\n"
       end
     end
-    refute_includes text, 'idle.example'
+    assert_includes text, 'host_name="idle.example"'
     Store.save('settings', Store.settings.merge('log_interval'=>3))
     Logbook.refresh_servers
     @monitor.sample(now:@now+16)

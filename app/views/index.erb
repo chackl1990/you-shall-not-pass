@@ -70,7 +70,7 @@
           <% if r['expires_at'] %><br>Expires <time data-time="<%= r['expires_at'] %>"></time><% end %>
           <% if r['error'] %><br><span class="text-danger"><%= h r['error'] %></span><% end %>
         </td>
-        <td><span class="badge bg-<%= r['enabled']==false || r['status']=='error' ? 'secondary' : 'green' %>-lt"><%= h(r['deferred'] ? 'Queued' : r['status'] || (r['enabled']==false ? 'Disabled' : 'Active')) %></span></td>
+        <td><span <% if @kind == 'certificates' %>data-cert-status="<%= r['id'] %>"<% end %> class="badge bg-<%= r['enabled']==false || r['status']=='error' ? 'secondary' : 'green' %>-lt"><%= h(@kind == 'certificates' ? Certificates.display_status(r) : r['status'] || (r['enabled']==false ? 'Disabled' : 'Active')) %></span></td>
         <td><div class="d-flex justify-content-end gap-2">
         <% if @kind=='certificates' %><a class="btn btn-sm" href="<%= url %>">Manage</a><% else %><a class="btn btn-sm" href="<%= url %>"><%= @kind=='user_lists' ? 'Manage members' : 'Edit' %></a><% end %>
         <% if @user['admin'] %>

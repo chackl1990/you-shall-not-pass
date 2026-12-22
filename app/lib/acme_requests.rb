@@ -27,11 +27,49 @@ module Certificates
     wake_worker if enabled
   end
 
+  DNS_LOCK = Mutex.new
+  DNS_CHANGED = ConditionVariable.new
+
+  def change_timeout(id, value)
+    raise ArgumentError, 'DNS timeout must be 0–900 seconds' unless /\A\d{1,3}\z/.match?(value.to_s) && value.to_i <= 900
+    Store.db.transaction(mode: :immediate) do
+      row = Store.get('certificates', id)
+      raise ArgumentError, 'Expected a DNS certificate' unless row && row['type'] == 'acme' && !row['dns_provider'].to_s.empty?
+      Store.save('certificates', row.merge('propagation'=>value.to_i))
+    end
+    DNS_LOCK.synchronize { DNS_CHANGED.broadcast }
+  end
+
+  def display_status(row)
+    return 'Queued' if row['deferred']
+    return 'Waiting for DNS Timeout' if DNS_LOCK.synchronize { @waiting_id && @waiting_id == row['id'] }
+    return 'Validating' if @active_order_id == row['id'] && row['id']
+    row['status']
+  end
+
+  def ordering? = !!@active_order_id
+
   def request_log
     Store.recent('certificate_events', 100)
   end
 
   private
+
+  def wait_for_dns(row, fallback)
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    DNS_LOCK.synchronize do
+      @waiting_id = row['id']
+      loop do
+        current = Store.get('certificates', row['id'])
+        seconds = current&.fetch('propagation', fallback) || fallback
+        left = started + seconds - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        break unless left.positive?
+        DNS_CHANGED.wait(DNS_LOCK, left)
+      end
+    ensure
+      @waiting_id = nil
+    end
+  end
 
   def wake_worker
     WAKE.push(true, true)

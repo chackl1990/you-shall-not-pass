@@ -8,13 +8,24 @@
   <h2 class="card-title">Certificate details</h2>
   <dl class="mb-1">
     <dt>Source</dt><dd><%= h cert['type'] %><%= ' · Staging' if cert['staging'] %></dd>
-    <dt>Status</dt><dd><%= h cert['status'] %></dd>
+    <dt>Status</dt><dd data-cert-status="<%= cert['id'] %>"><%= h Certificates.display_status(cert) %></dd>
     <dt>Names</dt><dd class="text-break"><%= h cert['domains'].join(', ') %></dd>
     <% if cert['expires_at'] %><dt>Expires</dt><dd><time data-time="<%= cert['expires_at'] %>"></time></dd><% end %>
     <% if cert['type']!='import' && cert['renew_at'] %><dt>Renewal due</dt><dd><time data-time="<%= cert['renew_at'] %>"></time></dd><% end %>
     <% if cert['sha256'] %><dt>SHA-256</dt><dd class="text-break"><code><%= h cert['sha256'] %></code></dd><% end %>
     <dt>Assignments</dt><dd><% if assigned.empty? %>None<% else %><% assigned.each do |href,name| %><a class="d-block" href="<%= h href %>"><%= h name %></a><% end %><% end %></dd>
   </dl>
+  <% unless cert['dns_provider'].to_s.empty? %>
+    <form method="post" action="<%= url %>/timeout" class="my-3">
+      <%= csrf_field %>
+      <label class="form-label" for="dns-timeout">DNS timeout (seconds)</label>
+      <div class="input-group">
+        <input id="dns-timeout" type="number" class="form-control" name="propagation" min="0" max="900" required value="<%= h cert.fetch('propagation', 60) %>">
+        <button class="btn btn-primary">Save timeout</button>
+      </div>
+      <div class="form-hint">Default 60 seconds from TXT creation. Changes apply to the current wait and future renewals.</div>
+    </form>
+  <% end %>
   <a href="/certificates" class="btn">All certificates</a>
 </section></div>
 <div class="col-lg-7">

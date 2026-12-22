@@ -15,7 +15,7 @@ def smoke(token):
         browser = runtime.chromium.launch(executable_path=shutil.which("chromium"))
         context = browser.new_context(ignore_https_errors=True, timezone_id="Europe/Vienna", locale="en-GB")
         page = context.new_page()
-        page.set_default_timeout(7000)
+        page.set_default_timeout(16000)
         errors = []
         page.on("pageerror", lambda exc: errors.append(type(exc).__name__))
         live = BASE + "/monitoring/live"
@@ -95,7 +95,7 @@ def smoke(token):
         page.goto(BASE + "/")
         page.locator('#monitoring[data-state=live]').wait_for()
         page.locator('#monitor-trend[d*="L"]').wait_for(state="attached")
-        assert len(samples) >= 2 and samples[1] - samples[0] > 1.6
+        assert len(samples) >= 2 and samples[1] - samples[0] > 9.5
         expected = {"unit": "KiB/s", "latency": "24.5", "server": "2", "active": "15"}
         for field, text in expected.items():
             assert panel.locator(f'[data-metric="{field}"]').text_content() == text

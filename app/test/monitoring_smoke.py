@@ -45,7 +45,7 @@ def smoke(token):
     token_file = Path(os.environ["YSNP_METRICS_TOKEN_FILE"])
     initial = token_file.read_text().strip()
     rotated = secrets.token_hex(32)
-    private = (token, initial, rotated, ADMIN, PASSWORD, DOMAIN, HOST)
+    private = (token, initial, rotated, ADMIN, PASSWORD, DOMAIN)
     with sync_playwright() as runtime:
         browser = runtime.chromium.launch(executable_path=shutil.which("chromium"))
         context = browser.new_context(ignore_https_errors=True)
@@ -142,9 +142,12 @@ def smoke(token):
         for key in ["nginx", "ruby_management", "ruby_public"]:
             assert info["system"][key + "_rss_bytes"] > 0
             assert info["system"][key + "_cpu_percent"] >= 0
-        assert 'status_class="4xx"} 4' in anonymous.get(BASE + "/metrics", headers={"Authorization": f"Bearer {rotated}"}).text()
+        assert 'host_name="Synthetic monitoring target",status_class="Client-Error (4xx)"} 4' in anonymous.get(BASE + "/metrics", headers={"Authorization": f"Bearer {rotated}"}).text()
         assert info["protocols"]["udp"]["active"] == 0
         assert info["protocols"]["tcp"]["active"] == 0
+        page.goto(BASE + "/")
+        page.locator('[data-host-scope] [data-field="client_errors"]').filter(has_text="4").wait_for()
+        assert "Nginx · Responses by host" in page.locator("#monitoring").inner_text()
         page.goto(BASE + "/hosts")
         page.get_by_text("Edit",exact=True).first.click()
         assert not page.locator("input[name=access_log]").is_checked()

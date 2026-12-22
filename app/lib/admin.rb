@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'updates'
+require_relative 'maintenance'
 require_relative 'backups'
 require_relative 'import_review'
 
@@ -68,6 +69,9 @@ module Admin
     @path = @path.delete_suffix('/') if @req.get? && @path != '/'
     case @path
     when '/' then return render('dashboard','Overview')
+    when '/certificates/status'
+      raise Management::Forbidden unless @req.get? && @user['admin']
+      return json(Store.all('certificates').to_h { |row| [row['id'], Certificates.display_status(row)] })
     when '/certificates/requests'
       raise Management::Forbidden unless @user['admin']
       return json({error:'Method not allowed'},405) unless @req.post?
@@ -92,7 +96,11 @@ module Admin
     when '/updates'
       raise Management::Forbidden unless @user['admin']
       if @req.post?
-        Updates.submit(@params, @user)
+        if Maintenance::ACTIONS.include?(@params['action'])
+          Maintenance.submit(@params, @user)
+        else
+          Updates.submit(@params, @user)
+        end
         return redirect('/updates')
       end
       return render('updates','Updates')
@@ -112,7 +120,7 @@ module Admin
       raise Management::Forbidden unless @user['admin']
       return operations
     end
-    match = %r{\A/(hosts|streams|users|user_lists|members|lists|settings|locks|certificates)(?:/(new|\d+)(?:/(delete|renew|refresh|rollback|revoke|replace|download|inspect))?)?\z}.match(@path)
+    match = %r{\A/(hosts|streams|users|user_lists|members|lists|settings|locks|certificates)(?:/(new|\d+)(?:/(delete|timeout|renew|refresh|rollback|revoke|replace|download|inspect))?)?\z}.match(@path)
     return json({error:'Not found'},404) unless match
     @kind, id, action = match.captures
     id = '1' if @kind == 'settings'
@@ -255,6 +263,10 @@ module Admin
     elsif action
       raise Management::Forbidden unless @user['admin']
       case [@kind,action]
+      when ['certificates','timeout']
+        Certificates.change_timeout(id, @params['propagation'])
+        Management.audit(@user, 'Changed DNS timeout', "certificates:#{id}")
+        return redirect("/certificates/#{id}?saved=1")
       when ['certificates','renew']
         Certificates.renew(id)
         Management.audit(@user,'Requested renewal',"certificates:#{id}")

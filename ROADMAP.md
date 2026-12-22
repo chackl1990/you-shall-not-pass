@@ -2,6 +2,26 @@
 
 The first stable release depends on the [NPM v2.17.1 acceptance matrix](docs/npm-feature-matrix.md). Its unchecked items remain open where a feature has local tests but still needs a side-by-side comparison. Track deliberate differences in authentication, permissions and privacy alongside the results.
 
+## Implementation milestones · 2026-12-22
+
+These checkboxes track implementation. The [compatibility matrix](docs/npm-feature-matrix.md) tracks independent comparisons against the reference.
+
+- [x] **[Console](docs/console.md)** · Compact record dialogs, clickable rows, domain lists, searchable assignments, role checks and browser-local timestamps.
+- [x] **[Monitoring](docs/monitoring.md)** · Nginx HTTP totals and per-host status classes, separate Ruby-Management and Ruby-Public CPU and RSS, container resources, TCP/UDP relay counters, and update availability. Dashboard polling runs every 10 seconds. RAM log reads default to 15 seconds.
+- [x] **Diagnostics** · Text logs with optional auto-scroll, scoped access events and separate diagnostics for response buffering, configured open-file limits and exhausted worker slots.
+- [x] **[Certificate requests](docs/certificates.md)** · Persistent ACME pause and resume, request log, DNS wait status, editable 60-second default timeout and changes during an active wait.
+- [x] **[Application delivery](docs/updates.md)** · Default `./app:/app` mount, GitHub source selection, exact-commit test requirement, automatic `rubytest` on main and manually dispatched `dockerbuild`.
+- [x] **Container maintenance controls** · Administrator restart, compatible gem updates and cleanup, and manually prepared temporary Ruby or Nginx patches. End-to-end container verification remains below.
+
+## Verified locally
+
+| Check | Result | Remaining boundary |
+| --- | --- | --- |
+| Imported access policies | 3,276 matching decisions across 52 synthetic policies | Rehearse a complete installation and rollback |
+| HTTP routing | 136 matching status and redirect responses across 34 reference fixtures | Verify custom directives and production traffic |
+| Authentication and relay | Browser checks cover isolated user lists, OTP exceptions, stream grants and disconnects | Reproduce an intermittent TCP disconnect immediately after editing a stream. The unchanged rerun passed. |
+| Gem maintenance | Local package source exercised upgrade, stale removal, dependency removal and failed resolution | Repeat with production RubyGems, native extensions and both image architectures |
+
 ## Available for evaluation
 
 - **Management** runs on Puma behind Nginx, with local Tabler assets, HTTPS setup and form login, separate management roles, TOTP and recovery. Public responses suppress common server identifiers. Administrators can check GitHub for releases and tested main commits and prepare application updates for a container restart.
@@ -12,6 +32,12 @@ The first stable release depends on the [NPM v2.17.1 acceptance matrix](docs/npm
 - **[SQLite migration](docs/migration.md)** includes preview, staged imports, saved review reports, disabled services, warnings for conflicts and masked credentials, linked access lists, explicit default-site adoption and certificate replacement plans.
 - **Operations** include scoped sign-in, audit and access logs, categorized Nginx errors, log rotation, [live NGINX monitoring and Prometheus](docs/monitoring.md), HTTP activity over 24 hours or seven days, manual and scheduled [backups](docs/backup.md), checksum verification and offline restore.
 - **[Management API](docs/api.md)** includes native endpoints and handlers for all 70 method and path pairs in the reference inventory. Isolated tests cover selected workflows and security boundaries. Full client compatibility remains open.
+
+## Remaining deployment checks
+
+- [ ] Exercise the Docker restart policy after staging an application update and after a normal GUI restart on amd64 and arm64. Verify session invalidation, recovery after network loss and reuse of the mounted gem cache.
+- [ ] Build and activate verified temporary Ruby and Nginx releases inside disposable containers. Verify failed startup rollback, resource usage and replacement by a refreshed image. No automatic runtime patching.
+- [ ] Verify Grafana queries after the status-label change and validate access restrictions on host display names in the deployment.
 
 ## Work before production
 

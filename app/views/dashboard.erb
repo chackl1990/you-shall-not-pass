@@ -21,7 +21,7 @@
       <svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.85">
         <path d="M2 12h5l3-9 4 18 3-9h5"/>
       </svg>
-      Live traffic
+      Nginx · HTTP traffic
     </h2>
     <span class="monitor-badge" id="monitor-state" role="status" aria-atomic="true">Connecting</span>
     <div class="monitor-context">
@@ -78,6 +78,7 @@
     </dl>
   </div>
   <% if @user['admin'] %>
+    <p class="small text-secondary px-3 mb-2">Nginx access events for hosts and stream sign-in pages. Management requests are excluded.</p>
     <div class="monitor-resources">
       <% %w[Container Nginx Ruby-Management Ruby-Public TCP UDP].each do |label| %>
         <div>
@@ -86,6 +87,7 @@
         </div>
       <% end %>
     </div>
+    <p class="small text-secondary px-3 mb-2">Ruby-Management runs the console, access checks and TCP/UDP relay. Ruby-Public renders public sign-in pages. Nginx connections below include all listeners.</p>
     <div class="monitor-engine">
       <span id="monitor-nginx" data-up="unknown" role="status" aria-atomic="true">Nginx · Checking</span>
       <dl class="monitor-connections" aria-label="Nginx connections">
@@ -95,12 +97,35 @@
       </dl>
     </div>
   <% end %>
+  <% unless hosts.empty? %>
+    <div class="border-top p-3 pb-2 d-flex flex-wrap gap-2 align-items-center">
+      <h3 class="card-title mb-0">Nginx · Responses by host</h3>
+      <span class="text-secondary small ms-auto" id="host-window">Waiting for access log sample</span>
+    </div>
+    <div class="table-responsive" style="max-height:22rem">
+      <table class="table table-vcenter card-table text-end">
+        <thead class="sticky-top"><tr><th class="text-start">Host</th><th>Total</th>
+          <% Monitoring::STATUS_CLASSES.each_with_index do |label, n| %><th title="<%= label %>"><%= n+1 %>xx</th><% end %>
+          <th>Sent</th></tr></thead>
+        <tbody>
+        <% hosts.each do |host| %>
+          <tr data-edit="/hosts/<%= host['id'] %>" data-host-scope="hosts:<%= host['id'] %>">
+            <td class="text-start text-break"><a href="/hosts/<%= host['id'] %>"><%= h host['name'] %></a></td>
+            <% %w[requests info success redirect client_errors server_errors bytes].each do |key| %>
+              <td data-field="<%= key %>">—</td>
+            <% end %>
+          </tr>
+        <% end %>
+        </tbody>
+      </table>
+    </div>
+  <% end %>
   <noscript><p class="px-3">Enable JavaScript to see live traffic.</p></noscript>
 </section>
 <script defer src="/_gate/monitoring.js"></script>
 <section class="card mb-4" aria-labelledby="usage-heading">
   <div class="card-header d-flex flex-wrap gap-2">
-    <h2 class="card-title" id="usage-heading">HTTP activity</h2>
+    <h2 class="card-title" id="usage-heading">Nginx · HTTP history</h2>
     <div class="ms-auto btn-group" aria-label="Time range">
       <a href="/?period=day" class="btn btn-sm <%= 'active' if days == 1 %>" <%= 'aria-current="page"' if days == 1 %>>24 hours</a>
       <a href="/?period=week" class="btn btn-sm <%= 'active' if days == 7 %>" <%= 'aria-current="page"' if days == 7 %>>7 days</a>
@@ -179,7 +204,7 @@
     </div>
   </div>
   <div class="col-xl-4">
-    <div class="card"><div class="card-header"><h2 class="card-title">Recent sign-ins</h2><a href="/logs" class="ms-auto">View log</a></div>
+    <div class="card"><div class="card-header"><h2 class="card-title">Ruby-Management · Sign-ins</h2><a href="/logs" class="ms-auto">View log</a></div>
     <% if attempts.empty? %><div class="card-body text-secondary">No sign-in attempts recorded.</div><% end %>
     <% attempts.first(6).each do |e| %>
     <div class="card-body py-3 d-flex align-items-center justify-content-between">

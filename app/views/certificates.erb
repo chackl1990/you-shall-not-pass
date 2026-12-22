@@ -79,7 +79,7 @@
             </div>
           <% end %>
           <input type="hidden" name="dns_credentials" id="dns-credentials" data-secret disabled>
-          <label class="form-label mt-3" for="propagation">DNS propagation wait (seconds)</label>
+          <label class="form-label mt-3" for="propagation">DNS timeout (seconds)</label>
           <input type="number" class="form-control" name="propagation" id="propagation" value="60" min="0" max="900">
           <div class="form-hint">Use a token scoped to DNS changes in the requested zone. Cloudflare detects the zone automatically with Zone Read and DNS Edit permissions.</div>
         </div>

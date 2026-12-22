@@ -22,7 +22,12 @@ class PortalTest < GateTest
     end
     assert_includes worker.page('auth','verify','q'), '@@secret@@'
     assert_includes worker.page('auth','recovery',''), '@@codes@@'
+    mixed = 16.times.map do |index|
+      Thread.new { index.even? ? worker.healthy? : worker.page('auth','login','').include?('@@csrf@@') }
+    end
+    mixed.each { |task| assert task.value }
     assert_raises(IOError) { worker.page('auth','setup','') }
+    refute worker.healthy?
     refute worker.alive?
     assert_raises(IOError) { worker.page('auth','login','') }
   ensure
@@ -39,7 +44,7 @@ class PortalTest < GateTest
     assert_equal 403, app.get('http://localhost/_gate/login', env).status
     assert_equal 204, app.get(url, env).status
     broken = Object.new
-    def broken.page(*) = ''
+    def broken.healthy? = false
     assert_equal 503, Rack::MockRequest.new(App.new(portal: broken)).get(url, env).status
   ensure
     worker&.stop

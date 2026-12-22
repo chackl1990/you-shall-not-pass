@@ -48,6 +48,12 @@ Sandbox.install unless ARGV == ['--emulated-smoke']
 STDOUT.sync = true
 puts 'ready'
 while (line = STDIN.gets(96))
+  if line == "health\n"
+    # Check a fresh render here. Only the result crosses the pipe.
+    html = Portal.new('auth', 'login', '').html
+    STDOUT.write(html.include?('id="password"') && html.include?('@@csrf@@') ? '1' : '0')
+    next
+  end
   abort unless line.match?(/\A[a-z_]+ [a-z-]+ [sbltoecuq]*\n\z/)
   page, stage, flags = line.split
   html = Portal.new(page, stage, flags.to_s).html

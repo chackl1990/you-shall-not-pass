@@ -31,6 +31,10 @@ class App
   end
 
   def call(env)
+    if env['HTTP_X_GATE_SCOPE'] == 'health'
+      return denied unless env['PATH_INFO'] == '/health' && env['REQUEST_METHOD'] == 'GET' && @portal
+      return [@portal.healthy? ? 204 : 503, HEADERS.dup, []]
+    end
     # curl -I should follow the same access checks and redirects as GET /.
     head = env['HTTP_X_GATE_SCOPE'] == 'admin' && env['REQUEST_METHOD'] == 'HEAD' && env['PATH_INFO'] == '/'
     result = self.class.new(portal: @portal).handle(head ? env.merge('REQUEST_METHOD'=>'GET') : env)
@@ -57,12 +61,6 @@ class App
     @path = @req.path_info
     @scope = env.fetch('HTTP_X_GATE_SCOPE','')
     @standalone = true
-    if @scope == 'health'
-      return denied unless @path == '/health' && @req.get? && @portal
-      html = @portal.page('auth', 'login', '')
-      return [503, HEADERS.dup, []] unless html.include?('id="password"') && html.include?('@@csrf@@')
-      return [204, HEADERS.dup, []]
-    end
     if @scope == 'admin'
       @resource = Store.settings
     elsif /\A(hosts|streams):(\d+)\z/ =~ @scope

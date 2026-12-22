@@ -63,16 +63,36 @@ class PortalProcess
     nil
   end
 
+  def healthy?
+    exchange("health\n") do
+      case @receive.read(1)
+      when '1' then true
+      when '0' then false
+      else raise IOError
+      end
+    end
+  rescue IOError, SystemCallError
+    false
+  end
+
   def page(name, stage, flags)
+    exchange("#{name} #{stage} #{flags}\n") do
+      size = @receive.read(4)&.unpack1('N')
+      raise IOError unless size && size.between?(1, 32_768)
+      html = @receive.read(size)
+      raise IOError unless html && html.bytesize == size
+      html.force_encoding('UTF-8')
+    end
+  end
+
+  private
+
+  def exchange(request)
     @mutex.synchronize do
       raise IOError unless alive?
       begin
-        @send.write("#{name} #{stage} #{flags}\n")
-        size = @receive.read(4)&.unpack1('N')
-        raise IOError unless size && size.between?(1, 32_768)
-        html = @receive.read(size)
-        raise IOError unless html && html.bytesize == size
-        html.force_encoding('UTF-8')
+        @send.write(request)
+        yield
       rescue StandardError
         Logbook.event('ruby_public', 'Renderer communication failed')
         @receive.close # Never reuse a desynchronized response stream.

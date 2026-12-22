@@ -12,7 +12,7 @@ RUN sh /build-headers.sh
 
 FROM runtime AS base
 WORKDIR /app
-ENV YSNP_CONTAINER=1 DATA=/data TZ=Europe/Vienna \
+ENV LANG=C.UTF-8 YSNP_CONTAINER=1 DATA=/data TZ=Europe/Vienna \
     NGINX_STREAM_MODULE=builtin GEM_HOME=/app/gems \
     BUNDLE_FROZEN=true BUNDLE_PATH__SYSTEM=true BUNDLE_SILENCE_ROOT_WARNING=true \
     PATH="/app/gems/bin:${PATH}"

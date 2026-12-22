@@ -36,6 +36,9 @@ jobs:
         run: |
           gem install --conservative --no-document bundler -v 4.0.24
           bundle _4.0.24_ install --jobs 3 --retry 3
+      - name: Check dashboard with the C locale
+        working-directory: app
+        run: LC_ALL=C bundle exec ruby test/console_test.rb -n /dashboard_after_login/
       - name: Run Ruby tests
         working-directory: app
         run: |

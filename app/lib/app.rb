@@ -39,6 +39,9 @@ class App
       self.class.warn_challenge(result[0])
     end
     result
+  rescue SyntaxError => e
+    warn "Template compilation failed: #{e.backtrace.first}"
+    json({error:'Request failed'},500)
   end
 
   def self.warn_challenge(status)
@@ -185,7 +188,7 @@ class App
   def denied = json({error:'Access denied'},403)
 
   def partial(name)
-    ERB.new(File.read(File.join(ROOT,'views',"#{name}.erb")),trim_mode:'-').result(binding)
+    ERB.new(File.read(File.join(ROOT,'views',"#{name}.erb"), encoding: Encoding::UTF_8),trim_mode:'-').result(binding)
   end
 
   def render(name,title)

@@ -24,6 +24,29 @@ class ConsoleTest < GateTest
                  'HTTP_X_GATE_IP'=>ip,'HTTP_COOKIE'=>cookie,params:params)
   end
 
+  def test_dashboard_after_login_renders_utf8_traffic
+    admin = Store.save('users', 'username'=>'operator', 'admin'=>true, 'enabled'=>true)
+    token = Identity.issue('admin', Store.settings, admin)
+    Store.db[:http_hours].insert(at:Time.now.to_i / 3600 * 3600, scope:@scope,
+                                 requests:7, client_errors:2, server_errors:1, bytes:32)
+    response = request('GET','/',token:token)
+    assert_equal 200, response.status
+    assert_includes response['content-type'], 'charset=utf-8'
+    assert_includes response.body, '7 requests · 2 × 4xx · 1 × 5xx'
+  end
+
+  def test_template_syntax_error_keeps_backtrace_private
+    token = Identity.issue('admin', Store.settings, @owner)
+    response = nil
+    capture_io do
+      ERB.stub(:new, ->(*args) { raise SyntaxError, '(erb):133: private detail' }) do
+        response = request('GET','/',token:token)
+      end
+    end
+    assert_equal 500, response.status
+    assert_equal({'error'=>'Request failed'}, JSON.parse(response.body))
+  end
+
   def test_import_visibility_and_backup_fallback
     admin = Store.save('users', 'username'=>'admin', 'admin'=>true, 'enabled'=>true)
     token = Identity.issue('admin', Store.settings, admin)

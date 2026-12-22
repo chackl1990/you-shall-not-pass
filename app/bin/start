@@ -26,6 +26,7 @@ Store.setup(data)
 RamEvents.start
 ENV['TZ'] = Store.settings.fetch('timezone','Europe/Vienna')
 Access.setup
+Logbook.event('ruby_public', "Renderer ready · PID #{portal.pid}")
 Gate.setup
 Identity.setup
 management_renewed = Certificates.setup
@@ -105,7 +106,10 @@ worker('Retention') do
   Store.db[:leases].where { expires <= now }.delete
   cutoff = now - Store.settings.fetch('retention',30).to_i * 86_400
   Store.db[:records].where(kind:%w[login_logs audit]).where { updated < cutoff }.delete
-  Logbook.prune(cutoff) unless Store.monitoring?
+  unless Store.monitoring?
+    Logbook.prune(cutoff)
+    AccessArchive.rotate(now: now)
+  end
 end
 begin
   until stopping

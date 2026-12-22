@@ -1,5 +1,7 @@
 """Live Nginx monitoring smoke test. Run python test/monitoring_smoke.py as for browser.py."""
 import os
+import gzip
+from datetime import datetime, timedelta, timezone
 import json
 import re
 import secrets
@@ -200,7 +202,7 @@ def smoke(token):
         records = [json.loads(line) for line in raw[0].read_text().splitlines()]
         service_events = [r for r in records if r["scope"].startswith("hosts:")]
         assert len(service_events) == count
-        assert all("host" not in r and "uri" not in r and "headers" not in r for r in service_events)
+        assert all("host" not in r and "uri" not in r and "headers" not in r and not r.get("url") for r in service_events)
         def saved_lines():
             saved = context.request.get(BASE + "/logs?log=access&format=lines")
             assert saved.status == 200
@@ -226,24 +228,36 @@ def smoke(token):
 
         # Opt-in takes effect at the next full second.
         time.sleep(1.1)
-        expected = local_get(18090, "/secret-path?private=value", DOMAIN)
+        expected = local_get(18090, "/folder/file?private=value", DOMAIN)
         assert expected[0] == 404
+        local_get(18090, "/.well-known/acme-challenge/demoToken123456789", DOMAIN)
         deadline = time.monotonic() + 10
-        while not (lines := saved_lines()) and time.monotonic() < deadline:
+        while len(lines := saved_lines()) < 2 and time.monotonic() < deadline:
             time.sleep(0.2)
-        assert len(lines) == 1, lines
-        stamp, message = lines[0]
-        assert stamp > 0 and HOST in message and "127.0.0.1" in message
-        assert "GET" in message and "404" in message
-        assert all(value not in message for value in ("secret-path", "private", DOMAIN, ADMIN))
-
+        assert len(lines) == 2, lines
         config, = folder.glob("*/nginx/nginx.conf")
-        archive, = (config.parent.parent / 'access-logs').glob('*.log')
-        assert len(archive.read_text().splitlines()) == 1
-        assert ' 127.0.0.1 GET 404 ' in archive.read_text()
+        archive, = (config.parent.parent / 'logs' / 'hosts').glob(f'{DOMAIN}-#*/{DOMAIN}-#*.log')
+        content = archive.read_text()
+        assert content == ''.join(line for _, line in lines)
+        assert ' 127.0.0.1 GET 404 ' in content
+        assert f'http://{DOMAIN}/folder/file' in content, content
+        assert '/.well-known/acme-challenge/[redacted]' in content
+        assert all(value not in content for value in ("demoToken", "private", ADMIN))
         page.goto(BASE + "/logs?log=access")
-        assert '127.0.0.1' in page.locator('pre#log-text').inner_text()
+        assert page.locator('pre#log-text').text_content() == content
+        page.locator('#log-status').filter(has_text='Updated').wait_for()
+        assert page.locator('pre#log-text').text_content() == content
         assert not page.locator('table').count()
+        yesterday = (datetime.now(timezone.utc) - timedelta(days=1)).date().isoformat()
+        history = content.replace(content[:10], yesterday)
+        rotated_file = archive.with_name(archive.name.replace(content[:10], yesterday) + '.gz')
+        rotated_file.write_bytes(gzip.compress(history.encode()))
+        rotated_file.chmod(0o600)
+        page.click('#log-older')
+        page.locator('#log-status').filter(has_text=yesterday).wait_for()
+        assert page.locator('pre#log-text').text_content() == history + content
+        page.click('#log-live')
+        assert page.locator('pre#log-text').text_content() == content
 
         def set_monitoring(enabled):
             page.goto(BASE + "/monitoring")
@@ -305,9 +319,9 @@ def smoke(token):
         time.sleep(1.1)
         assert local_get(18090, "/resumed", DOMAIN) == expected
         deadline = time.monotonic() + 10
-        while len(saved := saved_lines()) < 2 and time.monotonic() < deadline:
+        while len(saved := saved_lines()) < 3 and time.monotonic() < deadline:
             time.sleep(0.2)
-        assert len(saved) == 2 and lines[0] in saved, saved
+        assert len(saved) == 3 and lines[0] in saved, saved
         assert scrape(rotated)[1] == resumed + 1
         browser.close()
         print("PASS exporter authentication, rotation, privacy, live counters, access logs and monitoring toggle")

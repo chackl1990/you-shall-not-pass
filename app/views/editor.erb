@@ -179,12 +179,12 @@
               <div class="form-hint"><code><%= key %></code> · <%= key == 'proxy_redirect' ? 'Rewrite upstream Location and Refresh headers.' : 'Buffer upstream responses before sending them to clients.' %></div>
             <% elsif key == 'persist_access_log' %>
               <div id="persist-hint" class="form-hint">
-                Save this service's access events to daily <code>.log</code> files. View them under <strong>Logs → Access</strong>.
+                Save this service's access events to a separate daily <code>.log</code> file. View them under <strong>Logs → Access</strong>.
                 When off, monitoring still counts traffic. Existing lines remain until they expire.
                 <% unless Store.monitoring? %><strong>Monitoring is off. Saving is paused.</strong><% end %>
               </div>
               <div class="form-hint text-warning-emphasis" id="persist-warning">
-                <strong>High disk write load.</strong> Busy services can generate large files. Saved lines include peer IP addresses.
+                <strong>High disk write load.</strong> Busy services can generate large files. Saved lines include peer IP addresses and HTTP URLs without query strings. Paths may contain sensitive data.
               </div>
             <% elsif key == 'cloudflare_only' %>
               <div id="cloudflare-rule-hint" class="form-hint">

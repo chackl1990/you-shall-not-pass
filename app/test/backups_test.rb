@@ -34,6 +34,7 @@ class BackupsTest < GateTest
   def test_online_snapshot_preserves_data_and_revokes_only_copied_sessions
     token = Identity.issue('admin', Store.settings, @admin, remember: true)
     before = File.read(Certificates.paths(nil).first)
+    LogFiles.write('ruby_management', 'Before backup')
     action('create')
     first = Backups.entries.first.fetch(:name)
     snapshot = File.join(Backups.root, first)
@@ -45,6 +46,7 @@ class BackupsTest < GateTest
     assert_equal 0o700, File.stat(snapshot).mode & 0o777
     assert_equal 0o600, File.stat(File.join(snapshot, 'files/gate.sqlite')).mode & 0o777
     refute File.exist?(File.join(snapshot, 'files/backups'))
+    refute File.exist?(File.join(snapshot, 'files/logs'))
     Dir.mktmpdir do |dest|
       out, status = Open3.capture2e({ 'DATA' => dest }, RbConfig.ruby, File.expand_path('../bin/backup', __dir__),
                                     'restore', snapshot)

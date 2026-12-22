@@ -447,11 +447,12 @@ class MonitoringTest < GateTest
   end
 
   def test_private_process_logs
-    %w[ruby_management ruby_public].each do |kind|
+    %w[ruby_management ruby_public ruby_relay].each do |kind|
       Logbook.event(kind, 'Test event')
       url = "/logs?log=#{kind}&format=lines"
       assert_equal 403, request(url,user:@manager).status
-      assert_equal 'Test event', JSON.parse(request(url,user:@admin).body).last.last
+      assert_equal 403, request("/logs?log=#{kind}&format=history",user:@manager).status
+      assert_equal File.readlines(LogFiles.active(kind)).last, JSON.parse(request(url,user:@admin).body).last.last
     end
     assert_equal 403, request('/logs?log=errors&format=lines',user:@manager).status
   end

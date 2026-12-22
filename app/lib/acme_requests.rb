@@ -88,7 +88,10 @@ module Certificates
   def ordering? = !!@active_order_id
 
   def request_log
-    Store.recent('certificate_events', 100)
+    AccessArchive.current('acme', {'admin'=>true}).last(100).reverse.map do |_, line|
+      stamp, message = line.chomp.split('  ', 2)
+      {'at'=>Time.iso8601(stamp).to_i, 'message'=>message}
+    end
   end
 
   private
@@ -169,14 +172,8 @@ module Certificates
   end
 
   def certificate_event(id, summary)
-    Store.db.transaction(mode: :immediate) do
-      Store.save('certificate_events', 'at' => Time.now.to_i, 'certificate_id' => id, 'message' => summary)
-      events = Store.db[:records].where(kind: 'certificate_events')
-      cutoff = events.reverse_order(:id).limit(1, 100).get(:id)
-      events.where { Sequel[:id] <= cutoff }.delete if cutoff
-    end
     text = id ? "Certificate ID #{id} · #{summary}" : summary
-    Logbook.event('ruby_management', text)
+    LogFiles.write('acme', text)
     puts text
   rescue Sequel::DatabaseError, IOError
     warn 'Certificate event logging unavailable'

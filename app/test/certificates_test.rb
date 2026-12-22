@@ -100,7 +100,8 @@ class CertificatesTest < GateTest
     refute_includes output, 'do-not-print'
     refute_includes JSON.generate(Certificates.request_log), 'do-not-print'
     capture_io { 101.times { |i| Certificates.send(:request_event, row, "event #{i}") } }
-    assert_equal 100, Store.all('certificate_events').size
+    assert_empty Store.all('certificate_events')
+    assert_equal 100, Certificates.request_log.size
     assert_includes Certificates.request_log.last['message'], 'event 1'
   end
 

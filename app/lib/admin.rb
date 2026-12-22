@@ -133,8 +133,14 @@ module Admin
     when '/logs'
       @scope_filter = @params['scope']
       raise Management::Forbidden unless @scope_filter.to_s.empty? || Management.scoped?(@user,@scope_filter)
+      if @params['format'] == 'history'
+        raise ArgumentError unless %w[access saved_access].include?(@params['log']) || LogFiles::SOURCES.key?(@params['log'])
+        return json(AccessArchive.history(@user, Access.scope_labels(@user).keys,
+                                          scope: @scope_filter.to_s, ip: @params['ip'].to_s.strip,
+                                          cursor: @params['cursor'].to_s, kind: @params['log']))
+      end
       if @params['format'] == 'lines'
-        if !Store.monitoring? && %w[errors access saved_access ruby_management ruby_public].include?(@params['log'])
+        if !Store.monitoring? && %w[errors access saved_access ruby_management ruby_public ruby_relay].include?(@params['log'])
           raise Management::Forbidden unless @user['admin'] || %w[access saved_access].include?(@params['log'])
           return [204, App::HEADERS.dup, []]
         end

@@ -2,6 +2,7 @@
 
 require_relative 'helper'
 require_relative '../lib/access'
+require_relative '../lib/management'
 require_relative '../lib/live_traffic'
 require 'stringio'
 require 'socket'
@@ -111,7 +112,7 @@ class LogbookTest < GateTest
     refute_includes rows.inspect, '192.0.2.1'
   end
 
-  def access_files = Dir[File.join(@tmp, 'access-logs', '*.log')]
+  def access_files = Dir[File.join(@tmp, 'logs', '{hosts,streams,legacy}', '**', '*.log')]
   def line_count = access_files.sum { |path| File.foreach(path).count }
 
   def test_archive_is_controlled_only_by_the_service_and_never_backfills
@@ -147,6 +148,123 @@ class LogbookTest < GateTest
     RamEvents.record(JSON.parse(line), at + 1)
     AccessArchive.flush
     assert_equal 1, line_count
+  end
+
+  def test_original_file_lines_are_scoped_and_legacy_files_still_work
+    AccessArchive.configure([@scope, @other], startup: true)
+    url = 'https://example.test:8443/' + 'a' * 900
+    [@scope, @other].each do |scope|
+      RamEvents.record(JSON.parse(line(scope: scope)).merge('url'=>url), @now)
+    end
+    AccessArchive.flush
+    assert_equal 2, access_files.size
+    path = access_files.find { |name| name.include?("/hosts/Managed-##{@host['id']}/Managed-##{@host['id']}-") }
+    raw = File.read(path)
+    assert_equal "#{Time.at(@now).utc.iso8601} #{@scope} 192.0.2.1 GET 200 42 #{url}\n", raw
+    File.write(path, raw * 100 + raw.sub(@scope, @other))
+    assert_equal raw * 100, Logbook.text('access', @manager, scope: @scope).map(&:last).join
+    assert_equal 101, Logbook.text('access', @admin).size
+    legacy = raw.sub(" #{url}", '')
+    Dir.mkdir(File.join(@tmp, 'logs', 'legacy'), 0o700)
+    File.write(File.join(@tmp, 'logs', 'legacy', "#{raw[0,10]}.log"), legacy, perm: 0o600)
+    assert_equal legacy + raw * 100, Logbook.text('access', @manager, scope: @scope).map(&:last).join
+    %w[https://name:secret@example.test/ https://example.test/?key=x https://example.test/.well-known/acme-challenge/secret].each do |bad|
+      assert_nil AccessArchive.safe_url(bad)
+    end
+    AccessArchive.prune(@now + 86_400)
+    assert_empty access_files
+  end
+
+  def test_previous_shared_files_move_to_legacy_and_are_checked_per_line
+    previous = File.join(@tmp, 'access-logs')
+    Dir.mkdir(previous, 0o700)
+    day = Time.at(@now).utc.strftime('%F')
+    raw = "#{Time.at(@now).utc.iso8601} #{@scope} 192.0.2.1 GET 200 42\n"
+    File.write(File.join(previous, "#{day}.log"), raw + raw.sub(@scope, @other), perm: 0o600)
+    2.times { Logbook.setup }
+    refute File.exist?(previous)
+    assert_equal raw, Logbook.text('access', @manager).map(&:last).join
+    assert_equal 2, Logbook.text('access', @admin).size
+  end
+
+  def test_named_logs_are_exact_private_files_with_daily_rotation
+    paths = %w[acme/acme nginx/error ruby-management/ruby-management ruby-public/ruby-public
+               ruby-relay/ruby-relay changes/changes]
+    yesterday = @now - 86_400
+    date = Time.at(yesterday).utc.strftime('%F')
+    expected = {}
+    LogFiles::SOURCES.each do |kind, base|
+      assert_includes paths, base
+      2.times { LogFiles.write(kind, 'admin  Example · event', at: yesterday) }
+      path = File.join(@tmp, 'logs', "#{base}.log")
+      expected[kind] = File.read(path)
+      assert_equal 2, expected[kind].lines.length
+      assert_equal expected[kind], Logbook.text(kind, @admin).map(&:last).join
+      File.utime(yesterday, yesterday, path)
+    end
+    AccessArchive.rotate(now: @now)
+    LogFiles::SOURCES.each do |kind, base|
+      path = File.join(@tmp, 'logs', "#{base}-#{date}.log.gz")
+      assert_equal expected[kind], Zlib::GzipReader.open(path, &:read).force_encoding('UTF-8')
+      assert_empty Logbook.text(kind, @admin)
+      assert_equal expected[kind], AccessArchive.history(@admin, [], scope:'', ip:'', cursor:'', kind:kind)[:lines].join
+      if kind != 'audit'
+        assert_raises(Management::Forbidden) do
+          AccessArchive.history(@manager, [], scope:'', ip:'', cursor:'', kind:kind)
+        end
+      end
+      LogFiles.write(kind, 'admin  Current')
+    end
+    AccessArchive.prune(@now)
+    assert_empty Dir[File.join(@tmp, 'logs', '*', '*.gz')]
+    assert_equal 6, Dir[File.join(@tmp, 'logs', '*', '*.log')].size
+  end
+
+  def test_changes_read_only_committed_file_rows_and_protect_manager_identity
+    Store.db.transaction do
+      Store.save('audit', 'at'=>@now, 'scope'=>@scope, 'actor'=>'private', 'action'=>'Created')
+      raise Sequel::Rollback
+    end
+    assert_empty Logbook.text('audit', @admin)
+    [@other, @scope].each { |scope| Store.save('audit', 'at'=>@now, 'scope'=>scope, 'actor'=>'private', 'action'=>'Updated') }
+    assert_equal 2, Logbook.text('audit', @admin).size
+    lines = Logbook.text('audit', @manager)
+    assert_equal 1, lines.size
+    refute_includes lines.to_s, 'private'
+    File.unlink(LogFiles.active('audit'))
+    assert_empty Logbook.text('audit', @admin)
+  end
+
+  def test_gzip_rotation_paging_filters_and_retention
+    AccessArchive.configure([@scope, @other], startup: true)
+    yesterday = @now - 86_400
+    row = JSON.parse(line)
+    501.times { |i| RamEvents.record(row.merge('bytes'=>i), yesterday) }
+    RamEvents.record(row.merge('scope'=>@other), yesterday)
+    AccessArchive.flush
+    raw = File.read(access_files.find { |name| name.include?("/hosts/Managed-##{@host['id']}/Managed-##{@host['id']}-") })
+    AccessArchive.rotate
+    assert_empty access_files
+    assert_equal 2, Dir[File.join(@tmp, 'logs', '{hosts,streams,legacy}', '**', '*.log.gz')].size
+    assert_empty Logbook.text('access', @manager)
+    load_page = ->(cursor, ip = '') { AccessArchive.history(@manager, [@scope], scope: '', ip: ip, cursor: cursor) }
+    page = load_page.call('')
+    assert_equal 500, page[:lines].length
+    assert page[:cursor]
+    previous = load_page.call(page[:cursor])
+    assert_nil previous[:cursor]
+    assert_equal raw, (previous[:lines] + page[:lines]).join
+    assert_empty load_page.call('', '203.0.113')[:lines]
+    RamEvents.record(row.merge('bytes'=>502), yesterday)
+    AccessArchive.flush
+    late = load_page.call(page[:cursor])
+    assert late[:cursor]
+    final = load_page.call(late[:cursor])
+    assert_nil final[:cursor]
+    assert_match(/ 502\n\z/, final[:lines].join)
+    assert_empty AccessArchive.history(@manager, [], scope: '', ip: '', cursor: page[:cursor])[:lines]
+    AccessArchive.prune(@now)
+    assert_empty Dir[File.join(@tmp, 'logs', '{hosts,streams,legacy}', '**', '*.log.gz')]
   end
 
   def test_saved_host_and_stream_events_obey_current_permissions_and_retention
@@ -213,11 +331,11 @@ class LogbookTest < GateTest
   def test_legacy_export_failure_preserves_the_original_table_for_retry
     Store.db.run('CREATE TABLE access_events(id INTEGER PRIMARY KEY, at INTEGER, scope TEXT, ip TEXT, method TEXT, status INTEGER, bytes INTEGER)')
     Store.db[:access_events].insert(at:@now, scope:@scope, ip:'192.0.2.1', method:'GET', status:200, bytes:42)
-    File.symlink(@tmp, File.join(@tmp, 'access-logs'))
+    File.symlink(@tmp, File.join(@tmp, 'logs'))
     capture_io { AccessArchive.setup }
     assert_equal 1, Store.db[:access_events].count
     assert_empty Dir[File.join(@tmp, '*.log')]
-    File.unlink(File.join(@tmp, 'access-logs'))
+    File.unlink(File.join(@tmp, 'logs'))
     AccessArchive.setup
     refute Store.db.table_exists?(:access_events)
     assert_equal 1, line_count
@@ -329,8 +447,10 @@ class LogbookTest < GateTest
     assert_empty Access.recent_log('errors', @manager)
     diagnostics = Access.recent_log('errors', @admin)
     assert_equal 3, diagnostics.sum { |event| event['occurrences'] }
+    assert_equal 3, File.readlines(LogFiles.active('errors')).size
+    assert_equal File.read(LogFiles.active('errors')), Logbook.text('errors', @admin).map(&:last).join
     assert_includes diagnostics.map { |r| r['category'] }, 'Upstream timeout'
-    refute_match(/private|secret|token/, Store.db[:nginx_errors].all.to_s)
+    refute_match(/private|secret|token/, File.read(LogFiles.active('errors')))
     Logbook.consume(StringIO.new(sensitive))
     2.times { @meter.tick(now:@now); Logbook.tick }
     assert_equal 4, Logbook.errors(@admin).sum { |event| event['occurrences'] }
@@ -347,7 +467,7 @@ class LogbookTest < GateTest
     assert_equal 'Connection refused', row['detail']
     assert_equal 'Connecting to upstream', row['phase']
     assert_includes row['hint'], 'port'
-    refute_match(/secret|192\.0|backend\.test|unknown\.test/, Store.db[:nginx_errors].all.to_s)
+    refute_match(/secret|192\.0|backend\.test|unknown\.test/, File.read(LogFiles.active('errors')))
   end
 
   def test_upstream_socket_diagnostics_distinguish_the_management_process_without_storing_paths
@@ -362,7 +482,7 @@ class LogbookTest < GateTest
     assert_equal 2, rows.count { |row| row['category'] == 'Ruby-Management unavailable' }
     assert_equal 1, rows.count { |row| row['category'] == 'Upstream socket unavailable' }
     assert_equal 1, rows.count { |row| row['category'] == 'Upstream unavailable' }
-    refute_match(/private|app[.]sock|192[.]0|other[.]sock/, Store.db[:nginx_errors].all.to_s)
+    refute_match(/private|app[.]sock|192[.]0|other[.]sock/, File.read(LogFiles.active('errors')))
   end
 
   def test_diagnostic_cache_never_shares_service_or_severity_between_lines

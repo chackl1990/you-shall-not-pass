@@ -622,11 +622,30 @@ module Proxy
     return "error_log /dev/null emerg;\naccess_log off;" unless settings.fetch('monitoring_enabled', true)
     log_all = RamEvents.normalize(settings)['access_log'] != false
     overrides = []
+    destinations = []
     %w[hosts streams].each do |kind|
       Store.all(kind).each do |item|
+        destinations << %Q(#{kind}:#{item['id']} "$scheme://$forward_host$event_path";) if item['persist_access_log'] == true
         details = log_all ? RamEvents.details?(RamEvents.normalize(item)) : item['persist_access_log'] == true
         overrides << "#{kind}:#{item['id']} #{details ? 1 : 0};" if details != log_all
       end
+    end
+    unless destinations.empty?
+      # Keep the original path through internal redirects. No arguments or
+      # ACME challenge material should reach the RAM log either.
+      url_maps = <<~MAP
+        map $request_uri $event_path {
+          default /[redacted];
+          ~*^/+[.]well-known/+acme-challenge /.well-known/acme-challenge/[redacted];
+          ~*^/[^?]*(?:token|password|secret|session|reset|invite|oauth|auth/|otp/|challenge|%2f|%2e|%3f) /[redacted];
+          "~^(?<gate_access_path>/[a-zA-Z0-9._~+%/,:!=-]{0,1023})(?:[?]|$)" $gate_access_path;
+        }
+        map $gate_log_scope $event_url {
+          default "";
+          #{destinations.join(" ")}
+        }
+      MAP
+      url_field = ',"url":"$event_url"'
     end
     <<~NGINX
         map "$gate_log_scope:$uri" $event_needed {
@@ -640,7 +659,7 @@ module Proxy
         }
         map $event_details $event_ip { default ""; 1 $realip_remote_addr; }
         map $event_details $event_method { default ""; 1 $request_method; }
-        log_format safe escape=json '{"scope":"$gate_log_scope","ip":"$event_ip","time":"$msec","method":"$event_method","bytes":$body_bytes_sent,"duration":$request_time,"status":$status}';
+        #{url_maps}log_format safe escape=json '{"scope":"$gate_log_scope","ip":"$event_ip","time":"$msec","method":"$event_method","bytes":$body_bytes_sent,"duration":$request_time,"status":$status#{url_field}}';
         access_log #{events_dir}/access.log safe#{RamEvents.active? ? ' buffer=32k flush=500ms' : ''} if=$event_needed;
     NGINX
   end

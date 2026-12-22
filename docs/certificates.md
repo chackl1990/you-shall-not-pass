@@ -14,7 +14,7 @@ The **Let's Encrypt requests** switch at the top of **Certificates** saves immed
 
 While paused, new requests and due renewals stay queued. An order already underway can finish, including DNS cleanup. Existing certificates remain usable until expiry. Revocations are blocked and must be requested explicitly after resuming. Local issuance and PEM uploads remain available. Switching on wakes the worker to process all queued requests sequentially, including queued retries. Review the queue first to avoid unnecessary production orders.
 
-Open **ACME & DNS request log** and use **Refresh log** to see the last 100 events. These also appear in the container output. Logs show the domain, validation method, provider, staging or production, pauses, TXT creation, propagation wait, validation and cleanup. The log excludes DNS credentials, TXT contents and raw provider responses. Restrict access to container logs because they include domain names.
+Open **ACME & DNS request log** and use **Refresh log** to see up to 500 lines from `/data/logs/acme/acme.log`. Use **View ACME history** to load earlier days. These also appear in the container output. Logs show the domain, validation method, provider, staging or production, pauses, TXT creation, propagation wait, validation and cleanup. The log excludes DNS credentials, TXT contents and raw provider responses. Restrict access to container logs because they include domain names.
 
 ## Add a certificate
 

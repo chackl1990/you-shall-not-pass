@@ -3,23 +3,41 @@
 require_relative 'store'
 
 require 'time'
+require 'zlib'
 require 'tmpdir'
 require 'digest/sha2'
 
-# One private, append-only text file per UTC day. The network and monitoring
+# One private, append-only text file per service and UTC day. The network and monitoring
 # threads only queue normalized events. They never wait for the filesystem.
 module AccessArchive
   extend self
   LIMIT = 65_536
   BATCH = 4096
   MAX_READ = 4 * 1024 * 1024
-  FILE_NAME = /\A\d{4}-\d\d-\d\d(?:-legacy-[a-f0-9]{64})?\.log\z/
-  LINE = /\A(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) ((?:hosts|streams):[1-9]\d{0,18}) ([a-fA-F0-9.:]{2,45}) ([A-Z]{2,12}) (\d{1,3}) (\d{1,20})\n\z/
+  FILE_NAME = /\A\d{4}-\d\d-\d\d(?:-(hosts|streams)-([1-9]\d{0,18}))?(?:-legacy-[a-f0-9]{64})?(?:-part-\d+)?\.log(?:\.gz)?\z/
+  URL = %r{https?://(?:[a-zA-Z0-9._-]{1,253}|\[[0-9a-fA-F:]{2,45}\])(?::\d{1,5})?/[a-zA-Z0-9._~+%/,:!=\[\]-]{0,1023}}
+  VALID_URL = /\A#{URL}\z/
+  LINE = /\A(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) ((?:hosts|streams):[1-9]\d{0,18}) ([a-fA-F0-9.:]{2,45}) ([A-Z]{2,12}) (\d{1,3}) (\d{1,20})(?: (#{URL}))?\n\z/
+
+  def safe_url(value)
+    return unless value.is_a?(String) && value.bytesize <= 1400 && value.ascii_only?
+    return unless VALID_URL.match?(value)
+    return if value.match?(%r{://[^/]+/.*(?:token|password|secret|session|reset|invite|oauth|auth/|otp/|%2f|%2e|%3f)}i)
+    return if value.match?(%r{://[^/]+/.*challenge}i) && !value.end_with?('/.well-known/acme-challenge/[redacted]')
+    +''.b << value
+  end
 
   def setup
-    @root = File.join(Store.data, 'access-logs')
+    @root = LogFiles.root
+    @names = {}
+    old = File.join(Store.data, 'access-logs')
+    if File.directory?(old) && !File.symlink?(old) && LogFiles.directory(old)
+      directory(create: true)
+      target = File.join(@root, 'legacy')
+      File.rename(old, target) unless File.exist?(target)
+    end
     @cutoff = Time.now.to_i - 86_400 * Integer(Store.settings.fetch('retention', 30)).clamp(1, 365)
-    @pruned = nil
+    @pruned = @rotated = nil
     migrate if Store.db.table_exists?(:access_events)
     @guard = Mutex.new
     @pending = []
@@ -31,6 +49,9 @@ module AccessArchive
   def configure(scopes, startup: false, now: Time.now.to_i)
     # Event timestamps have second precision. Never backfill the RAM ring
     # or unparsed input from before the administrator enabled persistence.
+    @names = %w[hosts streams].each_with_object({}) do |kind, names|
+      Store.all(kind).each { |item| names["#{kind}:#{item['id']}"] = LogFiles.service_name(kind, item) }
+    end.freeze
     previous = @since
     @since = scopes.to_h { |scope| [scope, previous.fetch(scope, startup ? 0 : now + 1)] }.freeze
   end
@@ -51,7 +72,8 @@ module AccessArchive
   end
 
   def schedule
-    return if !@pending || @pending.empty? || @wakeup.closed?
+    return if !@pending || @wakeup.closed?
+    return if @pending.empty? && @rotated == Time.now.to_i.div(86_400)
     @wakeup.push(true, true)
   rescue ThreadError
     # A pending wakeup will also collect this batch.
@@ -62,7 +84,10 @@ module AccessArchive
     @wakeup = SizedQueue.new(1) if @wakeup.closed?
     @writer = Thread.new do
       Thread.current.name = "access-archive"
-      flush while @wakeup.pop
+      while @wakeup.pop
+        flush
+        rotate
+      end
     end
   end
 
@@ -88,41 +113,34 @@ module AccessArchive
     Logbook.management "Access log write failed (#{e.class}). Events may be missing. Check disk space and permissions."
   end
 
-  def directory(create: false)
-    Dir.mkdir(@root, 0o700) if create && !File.exist?(@root)
-    stat = File.lstat(@root)
-    raise IOError unless stat.directory? && stat.owned? && (stat.mode & 0o077).zero?
-    true
-  rescue Errno::ENOENT
-    raise if create
-    false
-  end
-
-  def open_log(path, write: false)
-    mode = write ? File::WRONLY | File::CREAT | File::APPEND : File::RDONLY
-    File.open(path, mode | File::NOFOLLOW | File::NONBLOCK, 0o600) do |file|
-      stat = file.stat
-      raise IOError unless stat.file? && stat.owned? && stat.nlink == 1 && (stat.mode & 0o077).zero?
-      yield file.binmode
-    end
-  end
+  def directory(create: false) = LogFiles.directory(@root, create: create)
+  def open_log(path, write: false, &block) = LogFiles.open_log(path, write: write, &block)
 
   def write_batch(root, rows)
     buffers = {}
-    last = stamp = buffer = nil
+    last = stamp = day = nil
     rows.each do |row|
       at = row.fetch('at')
       if last != at
         last = at
         stamp = Time.at(at).utc.iso8601
-        buffer = buffers[stamp[0,10]] ||= +''.b
+        day = stamp[0,10]
       end
-      line = "#{stamp} #{row['scope']} #{row['ip']} #{row['method']} #{row['status']} #{row['bytes']}\n"
+      line = "#{stamp} #{row['scope']} #{row['ip']} #{row['method']} #{row['status']} #{row['bytes']}#{" #{row['url']}" if row['url']}\n"
       raise ArgumentError unless LINE.match?(line)
-      buffer << line
+      services = buffers[day] ||= {}
+      (services[row['scope']] ||= +''.b) << line
     end
-    buffers.each do |day, buffer|
-      open_log(File.join(root, "#{day}.log"), write: true) { |file| file.write(buffer) }
+    buffers.each do |day, services|
+      services.each do |scope, buffer|
+        path = if root == @root
+                 name = @names.fetch(scope) { scope.sub(':', '-#') }
+                 LogFiles.access_path(scope, name, day)
+               else
+                 File.join(root, "#{day}-#{scope.tr(':', '-')}.log")
+               end
+        open_log(path, write: true) { |file| file.write(buffer) }
+      end
     end
   end
 
@@ -132,6 +150,8 @@ module AccessArchive
     events = Store.db[:access_events]
     unless events.empty?
       directory(create: true)
+      legacy = File.join(@root, 'legacy')
+      LogFiles.directory(legacy, create: true)
       Dir.mktmpdir('.export-', @root) do |work|
         events.order(:id).each_slice(BATCH) do |rows|
           write_batch(work, rows.map { |row| row.transform_keys(&:to_s) })
@@ -140,9 +160,9 @@ module AccessArchive
           file = File.join(work, name)
           open_log(file, write: true, &:fsync)
           digest = Digest::SHA256.file(file).hexdigest
-          File.rename(file, File.join(@root, "#{name.delete_suffix('.log')}-legacy-#{digest}.log"))
+          File.rename(file, File.join(legacy, "#{name.delete_suffix('.log')}-legacy-#{digest}.log"))
         end
-        File.open(@root, &:fsync)
+        File.open(legacy, &:fsync)
       end
     end
     Store.db.drop_table(:access_events)
@@ -151,21 +171,25 @@ module AccessArchive
   end
   private :directory, :open_log, :write_batch, :migrate
 
+  # Only the single archive writer rotates files. Never compress in a request
+  # or in the sampler. Late events get their own part on the next pass.
+  def rotate(now: Time.now.to_i)
+    day = now.div(86_400)
+    return if @rotated == day
+    @rotated = day
+    LogFiles.maintain(Time.at(now).utc.strftime('%F'), Time.at(@cutoff).utc.strftime('%F'))
+  rescue SystemCallError, IOError => e
+    warn "Log rotation failed (#{e.class})"
+  end
+
   def prune(cutoff)
     @cutoff = cutoff
     day = cutoff.div(86_400)
     return if day == @pruned
-    if directory
-      oldest = Time.at(cutoff).utc.strftime('%F')
-      Dir.each_child(@root) do |name|
-        next unless FILE_NAME.match?(name) && name[0,10] < oldest
-        path = File.join(@root, name)
-        File.unlink(path) if File.lstat(path).file?
-      end
-    end
+    LogFiles.maintain(nil, Time.at(cutoff).utc.strftime('%F'))
     @pruned = day
   rescue SystemCallError, IOError => e
-    Logbook.management "Access log retention failed (#{e.class}). Check directory permissions."
+    warn "Log retention failed (#{e.class})"
   end
 
   # Read complete lines backwards, with bounded memory even on a busy server.
@@ -181,49 +205,175 @@ module AccessArchive
       break unless block.bytesize == size
       lines = (block << suffix).lines
       suffix = offset.zero? ? +''.b : lines.shift
-      suffix = +''.b if suffix.bytesize > 160
-      lines.reverse_each { |line| yield line }
+      suffix = +''.b if suffix.bytesize > 10_000
+      lines.reverse_each { |line| return budget if yield(line) == :stop }
     end
     budget
   end
   private :reverse_lines
 
-  def recent(user, scopes, scope:, ip:)
+  def candidates(user, scopes, scope, history:)
     return [] unless directory
     allowed = scopes.to_h { |key| [key, true] } unless user['admin']
     return [] if allowed && !scope.empty? && !allowed.key?(scope)
-    marker = " #{scope} " unless scope.empty?
     oldest = Time.at(@cutoff).utc.strftime('%F')
+    today = Time.now.utc.strftime('%F')
+    return [] if allowed&.empty?
+    LogFiles.service_files.filter_map do |date, service, path|
+      next unless date >= oldest && (date < today) == history
+      next if service && ((!scope.empty? && service != scope) || (allowed && !allowed.key?(service)))
+      ["#{date}-#{service.to_s.tr(':', '-')}-#{File.basename(path)}", service, allowed, path]
+    end.sort_by(&:first).reverse!
+  end
+
+  def reader(scope, ip, service, allowed, raw)
     last_stamp = at = nil
-    rows = []
-    budget = MAX_READ
-    Dir.children(@root).grep(FILE_NAME).sort.reverse_each do |name|
-      break if budget.zero? || name[0,10] < oldest
-      open_log(File.join(@root, name)) do |file|
-        budget = reverse_lines(file, budget) do |line|
-          next if marker && !line.include?(marker)
-          next unless ip.empty? || line.include?(ip)
-          match = LINE.match(line)
-          next unless match && (scope.empty? || match[2] == scope)
-          next if allowed && !allowed.key?(match[2])
-          next unless match[3].include?(ip)
-          if last_stamp != match[1]
-            begin
-              at = Time.iso8601(match[1]).to_i
-              last_stamp = match[1]
-            rescue ArgumentError
-              next
-            end
-          end
-          next if at < @cutoff
-          rows << {'at'=>at, 'scope'=>match[2], 'ip'=>match[3], 'method'=>match[4],
-                   'status'=>match[5].to_i, 'bytes'=>match[6].to_i}
-          return rows if rows.size == 500
+    lambda do |line|
+      next unless ip.empty? || line.include?(ip)
+      match = LINE.match(line)
+      next unless match && (scope.empty? || match[2] == scope)
+      next if service && match[2] != service
+      next if allowed && !allowed.key?(match[2])
+      next unless match[3].include?(ip)
+      if last_stamp != match[1]
+        begin
+          at = Time.iso8601(match[1]).to_i
+          last_stamp = match[1]
+        rescue ArgumentError
+          next
         end
       end
-    rescue Errno::ENOENT
-      next # A concurrent retention pass removed an expired day.
+      next if at < @cutoff
+      next [at, line] if raw
+      {'at'=>at, 'scope'=>match[2], 'ip'=>match[3], 'method'=>match[4],
+       'status'=>match[5].to_i, 'bytes'=>match[6].to_i, 'url'=>match[7]}.compact
     end
-    rows
+  end
+  private :reader, :candidates
+
+  def recent(user, scopes, scope:, ip:, raw: false)
+    rows = []
+    budget = MAX_READ
+    candidates(user, scopes, scope, history: false).each do |_, service, allowed, path|
+      break if budget.zero?
+      parse = reader(scope, ip, service, allowed, raw)
+      before = rows.size
+      open_log(path) do |file|
+        budget = reverse_lines(file, budget) do |line|
+          row = parse.call(line)
+          next unless row
+          rows << row
+          next unless rows.size - before == 500
+          return rows if !scope.empty? && before.zero?
+          :stop
+        end
+      end
+      if before.positive? && rows.size > before && scope.empty?
+        rows = rows.each_with_index.sort_by { |row, i| [-(raw ? row.first : row['at']), i] }.first(500).map!(&:first)
+      end
+    rescue Errno::ENOENT
+      next
+    end
+    rows.first(500)
+  end
+
+  # Read a bounded window ending at an uncompressed byte offset. Never
+  # create a decompressed file. Only explicit history requests open gzip.
+  def window(file, compressed, ending)
+    if compressed
+      chunks = []
+      total = 0
+      Zlib::GzipReader.wrap(file) do |gzip|
+        while !ending || total < ending
+          size = ending ? [ending - total, 65_536].min : 65_536
+          chunk = gzip.read(size)
+          break if !chunk || chunk.empty?
+          chunks << chunk
+          chunks.shift if chunks.size > MAX_READ / 65_536 + 1
+          total += chunk.bytesize
+        end
+      end
+      data = chunks.join
+      data = data.byteslice(-MAX_READ, MAX_READ) if data.bytesize > MAX_READ
+    else
+      total = [ending || file.size, file.size].min
+      size = [total, MAX_READ].min
+      data = size.zero? ? +''.b : file.pread(size, total - size)
+    end
+    [data, total]
+  end
+  private :window
+
+  def file_reader(kind, user, scope)
+    raise Management::Forbidden unless user['admin'] || kind == 'audit'
+    permitted = Access.scope_labels(user) unless user['admin']
+    lambda do |line|
+      next unless line.end_with?("\n") && line.bytesize <= 10_000
+      line.force_encoding(Encoding::UTF_8)
+      next unless line.valid_encoding?
+      if kind == 'audit'
+        stamp, service, actor, action = line.chomp.split('  ', 4)
+        next unless scope.empty? || service == scope
+        if permitted
+          next unless permitted.key?(service)
+          actor = actor == user['username'] ? 'You' : 'Another operator'
+          action = 'Configuration change' unless %w[Created Updated Deleted].include?(action)
+          line = "#{stamp}  #{service}  #{actor}  #{action}\n"
+        end
+      end
+      [0, line]
+    end
+  end
+
+  def current(kind, user, scope: '')
+    parse = file_reader(kind, user, scope)
+    path = LogFiles.active(kind)
+    return [] unless LogFiles.directory(LogFiles.root) && LogFiles.directory(File.dirname(path))
+    rows = []
+    open_log(path) do |file|
+      reverse_lines(file, MAX_READ) do |line|
+        row = parse.call(line)
+        rows << row if row
+        :stop if rows.length == 500
+      end
+    end
+    rows.reverse!
+  rescue Errno::ENOENT
+    []
+  end
+
+  def history(user, scopes, scope:, ip:, cursor:, kind: 'access')
+    if %w[access saved_access].include?(kind)
+      files = candidates(user, scopes, scope, history: true)
+    else
+      parse = file_reader(kind, user, scope)
+      oldest = Time.at(@cutoff).utc.strftime('%F')
+      files = LogFiles.archives(kind).filter_map do |date, _, path|
+        ["#{date}-#{File.basename(path)}", nil, nil, path] if date >= oldest
+      end.sort_by(&:first).reverse!
+    end
+    # A cursor is only a position in the newly authorized listing, never a path.
+    key, offset = cursor.to_s.split(':', 2)
+    if key && !key.empty?
+      # A plain file can have been compressed since the previous click.
+      key = "#{key}.gz" if key.end_with?('.log') && files.none? { |name,| name == key }
+      files = files.drop_while { |name,| name > key }
+    end
+    return {lines: [], cursor: nil} if files.empty?
+    name, service, allowed, path = files.shift
+    ending = offset.to_i if key == name && offset && offset.match?(/\A[1-9]\d{0,17}\z/)
+    parse ||= reader(scope, ip, service, allowed, true)
+    data, pos = open_log(path) { |file| window(file, name.end_with?('.gz'), ending) }
+    lines = data.lines
+    lines.shift if pos > data.bytesize
+    rows = []
+    lines.reverse_each do |line|
+      pos -= line.bytesize
+      row = parse.call(line)
+      rows << row.last if row
+      break if rows.size == 500
+    end
+    more = pos.positive? && !lines.empty? ? "#{name}:#{pos}" : files.first&.first
+    {lines: rows.reverse!, cursor: more, day: name[0,10]}
   end
 end

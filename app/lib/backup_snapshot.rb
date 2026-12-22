@@ -11,7 +11,7 @@ module BackupSnapshot
   class Invalid < StandardError; end
   class Busy < StandardError; end
 
-  SKIP = %w[.offline.lock .backups.lock .ysnp-restore backups run nginx acme gate.sqlite-shm].freeze
+  SKIP = %w[.offline.lock .backups.lock .ysnp-restore backups run nginx acme logs access-logs gate.sqlite-shm].freeze
   SQLITE_FILES = %w[gate.sqlite gate.sqlite-wal gate.sqlite-shm gate.sqlite-journal].freeze
   VOLATILE_TABLES = %w[identities form_keys leases api_tokens].freeze
 

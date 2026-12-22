@@ -60,9 +60,9 @@ Administrators can open **Operations → Monitoring** to copy the generated key 
 
 ## Text logs
 
-Open **Logs** for Nginx access and error text. Managers can filter access events for assigned services. Only administrators see Nginx errors, **Ruby-Management** and **Ruby-Public**. The Ruby views keep the latest 500 selected events per process in memory. Management records configuration changes, certificate tasks and failures. Public records renderer startup, page renders and communication failures at the private pipe boundary. Neither view mirrors raw console output or form contents.
+**Logs** reads the [files in `/data/logs`](monitoring.md#saving-access-events). Managers can filter access and change events for assigned services. Only administrators see Nginx errors, ACME and the three Ruby process logs. Management records configuration tasks and failures. Public records renderer startup, page renders and communication failures. Relay records starts, stops and failures when streams are configured. The text views preserve UTC times and individual lines. The GUI does not combine duplicate events.
 
-The newest entries appear at the bottom. Turn off **Auto-scroll** to keep your reading position during refreshes. The browser remembers this setting across log tabs. Access events refresh on the interval set under **Settings → Nginx**, Ruby events every five seconds and grouped Nginx diagnostics every minute.
+The newest entries appear at the bottom. Turn off **Auto-scroll** to keep your reading position during refreshes. The browser remembers this setting across log tabs. Access events refresh on the interval set under **Settings → Nginx**, other text logs every five seconds.
 
 ## Trusted reverse proxies
 
@@ -76,6 +76,6 @@ The signed-in sidebar shows the application tag or short revision, Ruby version 
 
 Text log windows have a dedicated vertical scrollbar. **Logs → Sign-ins** shows management and service sign-ins in a table with result filters and lock controls. All other log tabs, including **Changes**, display up to 500 matching entries as text, oldest first. Turn off **Auto-scroll** to read earlier entries while updates continue. The scope filter also applies to configuration changes.
 
-**Logs → Access** reads daily text files in `/data/access-logs`. Use **General → Persist access logs** on each host or stream that needs a history. Monitoring must be active. Turning persistence off leaves earlier lines available until expiry. See [saving access events](monitoring.md#saving-access-events) for filtering, retention and disk usage.
+**Logs → Access** shows the original UTC lines from each service’s daily file in `/data/logs`. Use **Load older entries** to read rotated files and **Return to latest** to resume live refresh. Use **General → Persist access logs** on each host or stream that needs a history. Monitoring must be active. Turning persistence off leaves earlier lines available until expiry. See [saving access events](monitoring.md#saving-access-events) for filtering, retention and disk usage.
 
-On **Certificates**, expand **Certificate checks · ACME & DNS request log** to see the last 100 events in your browser’s time zone, oldest first. Use **Refresh log** to load new events. The window shares the **Auto-scroll** setting with **Logs**. Turn it off to keep your scroll position when refreshing.
+On **Certificates**, expand **Certificate checks · ACME & DNS request log** to see up to 500 events from the current UTC day, oldest first. Use **Refresh log** to load new events. The window shares the **Auto-scroll** setting with **Logs**. Turn it off to keep your scroll position when refreshing.

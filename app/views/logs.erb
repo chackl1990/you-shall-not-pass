@@ -1,5 +1,5 @@
 <% labels = { 'login_logs'=>'Sign-ins', 'access'=>'Access', 'audit'=>'Changes' }
-   labels.merge!('errors'=>'Nginx errors', 'ruby_management'=>'Ruby-Management', 'ruby_public'=>'Ruby-Public') if @user['admin']
+   labels.merge!('errors'=>'Nginx errors', 'ruby_management'=>'Ruby-Management', 'ruby_public'=>'Ruby-Public', 'ruby_relay'=>'Ruby-Relay', 'acme'=>'ACME') if @user['admin']
    requested = @params['log'] == 'saved_access' ? 'access' : @params['log']
    kind = labels.key?(requested) ? requested : 'login_logs'
    scope = (@scope_filter || @params['scope']).to_s
@@ -10,8 +10,8 @@
    access_view = kind == 'access'
    if text_view
      lines = Logbook.text(kind, @user, scope: scope, ip: ip)
-     if kind == 'audit' || Store.monitoring?
-       interval = access_view ? Logbook.log_interval : kind == 'errors' ? 60 : 5
+     if %w[audit acme].include?(kind) || Store.monitoring?
+       interval = access_view ? Logbook.log_interval : 5
      end
      page = 1
    else
@@ -33,7 +33,7 @@
     </ul>
   </div>
   <div class="card-body">
-    <% if kind != 'errors' && !Logbook::PROCESS_LOGS.key?(kind) %>
+    <% if access_view || %w[audit login_logs].include?(kind) %>
     <form method="get" action="/logs" class="row g-2 align-items-end" id="log-filters">
       <input type="hidden" name="log" value="<%= kind %>">
       <label class="col-md-4">
@@ -77,27 +77,28 @@
       </div>
     <% elsif access_view %>
       <div class="form-hint">
-        Showing text from daily <code>/data/access-logs/*.log</code> files.
+        Showing original UTC lines from per-service daily <code>/data/logs/hosts/</code> and <code>/data/logs/streams/</code> files.
         <% unless Store.monitoring? %><strong>Monitoring is off. New writes and live refresh are paused.</strong><% end %>
         To save events, enable <strong>Persist access logs</strong> in the host or stream's General tab.
-        Reads search the latest 4 MiB. Older files remain available on the Docker host until expiry.
+        Live view shows today's UTC files. Load previous days from <code>.log.gz</code> archives in batches of up to 500 lines. Reading history pauses live refresh.
       </div>
     <% elsif !interval %>
       <div class="form-hint">Monitoring is off. Refresh manually to see available entries.</div>
-    <% elsif kind == 'errors' %>
-      <div class="form-hint">Grouped by minute and service when identified. Raw request data is discarded. Updated about once a minute.</div>
+    <% else %>
+      <div class="form-hint">UTC · <code>/data/logs/<%= h LogFiles::SOURCES.fetch(kind) %>.log</code> · One line per event. Loading history pauses live refresh.</div>
     <% end %>
     <% if text_view %>
       <div class="d-flex align-items-center gap-2 mt-2">
         <% if !interval && !access_view %><a class="btn btn-sm" href="<%= h link.call(0) %>">Refresh</a><% end %>
+          <button type="button" class="btn btn-sm" id="log-older">Load older entries</button>
+          <a class="btn btn-sm" id="log-live" href="<%= h link.call(0) %>" hidden>Return to latest</a>
         <small class="text-secondary" id="log-status" role="status">Last 500 entries · oldest first</small>
         <label class="form-check form-switch mb-0 ms-auto">
           <input class="form-check-input" id="log-follow" type="checkbox" aria-controls="log-text" checked>
           <span class="form-check-label">Auto-scroll</span>
         </label>
       </div>
-      <pre id="log-text" class="log-window" tabindex="0" aria-label="<%= h labels[kind] %>"<% if interval %> data-interval="<%= interval %>"<% end %>><% lines.each do |at, message| %><time data-time="<%= at %>"><%= Time.at(at).utc %></time>  <%= h message %>
-<% end %><%= 'No matching records.' if lines.empty? %></pre>
+      <pre id="log-text" class="log-window" data-raw="true" tabindex="0" aria-label="<%= h labels[kind] %>"<% if interval %> data-interval="<%= interval %>"<% end %>><%= lines.empty? ? 'No matching records.' : h(lines.map(&:last).join) %></pre>
     <% end %>
   </div>
   <% if kind == 'login_logs' %>

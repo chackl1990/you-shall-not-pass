@@ -1,7 +1,7 @@
 <% if @kind == 'certificates'
      enabled = Certificates.requests_enabled?
      queued = @items.count { |item| item['deferred'] }
-     events = Certificates.request_log
+     events = Logbook.text('acme', @user)
 %>
   <div class="card mb-3">
     <form method="post" action="/certificates/requests" class="card-body">
@@ -41,14 +41,13 @@
     <details class="card-footer" <%= 'open' if @params['log'] == '1' %>>
       <summary class="fw-semibold">Certificate checks · ACME &amp; DNS request log · <%= events.size %> events</summary>
       <div class="d-flex align-items-center gap-2 mt-2">
-        <a class="btn btn-sm" id="certificate-log-refresh" href="/certificates?log=1">Refresh log</a>
+        <a class="btn btn-sm" id="certificate-log-refresh" href="/certificates?log=1">Refresh log</a>\n        <a class="btn btn-sm" href="/logs?log=acme">View ACME history</a>
         <label class="form-check form-switch mb-0 ms-auto">
           <input class="form-check-input" id="log-follow" type="checkbox" aria-controls="certificate-events" checked>
           <span class="form-check-label">Auto-scroll</span>
         </label>
       </div>
-      <pre id="certificate-events" class="log-window" tabindex="0" aria-label="ACME and DNS request log"><% events.reverse_each do |event| %><time data-time="<%= event['at'].to_i %>"><%= Time.at(event['at'].to_i).utc %></time>  <% if event['certificate_id'] %>Certificate ID <%= h event['certificate_id'] %> · <% end %><span><%= h event['message'] %></span>
-<% end %><%= 'No requests yet.' if events.empty? %></pre>
+      <pre id="certificate-events" class="log-window" tabindex="0" aria-label="ACME and DNS request log"><% events.each do |_, line| %><span><%= h line %></span><% end %><%= 'No requests yet.' if events.empty? %></pre>
     </details>
     <script defer src="/_gate/access.js"></script>
   </div>

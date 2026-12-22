@@ -36,7 +36,7 @@ class RelayProcess
       rescue StandardError => e
         break if @stopping
         delay = 1 if started && Process.clock_gettime(Process::CLOCK_MONOTONIC) - started > 60
-        Logbook.management "Ruby-Relay unavailable (#{e.class}). Retrying in #{delay}s."
+        Logbook.event('ruby_relay', "Relay unavailable (#{e.class}). Retrying in #{delay}s.")
         sleep delay
         delay = [delay * 2, 30].min
       end
@@ -85,6 +85,7 @@ class RelayProcess
     Store.relay_notification = notify
     return if @stopping
     @stats.pid = pid = launch(child, wake)
+    Logbook.event('ruby_relay', "Relay started · PID #{pid}")
     child.close
     wake.close
     socket.sync = true
@@ -127,6 +128,7 @@ class RelayProcess
         # Already exited.
       end
       Process.wait(pid)
+      Logbook.event('ruby_relay', "Relay stopped · PID #{pid}")
     end
   end
 end

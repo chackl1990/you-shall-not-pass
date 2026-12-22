@@ -122,13 +122,13 @@ def smoke(token):
         assert page.input_value("#renewal-divisor") == "8"
         page.get_by_role("button", name="Check certificates now").click()
         page.wait_for_url(BASE + "/certificates?log=1")
-        page.get_by_text("Manual certificate check queued.", exact=True).wait_for()
+        page.locator("#certificate-events").filter(has_text="Manual certificate check queued.").wait_for()
         page.get_by_role("link", name="Refresh log").click()
         page.get_by_text(re.compile("Manual certificate check · .*threshold 1/8")).wait_for()
         for path in ["config","logs","locks","backups","settings","logs?log=access"]:
             check("/" + path)
         page.uncheck("#log-follow")
-        for log in ["access", "saved_access", "audit", "errors", "ruby_management", "ruby_public"]:
+        for log in ["access", "saved_access", "audit", "errors", "ruby_management", "ruby_relay", "acme", "ruby_public"]:
             check("/logs?log=" + log)
             assert not page.is_checked("#log-follow")
             assert page.locator("pre#log-text").is_visible()

@@ -7,6 +7,7 @@ require 'base64'
 require 'securerandom'
 require 'sequel'
 require 'sqlite3'
+require_relative 'log_files'
 
 module Store
   class << self
@@ -105,6 +106,7 @@ module Store
         record = hash.merge('id'=>id)
         count = table.where(kind: kind, id: id).update(payload: JSON.generate(record), updated: Time.now.to_i)
         raise ArgumentError, "Missing #{kind} record" unless count == 1
+        db.after_commit { LogFiles.change(record) } if kind == 'audit'
         if kind == 'settings'
           enabled = record.fetch('monitoring_enabled', true)
           db.after_commit { @monitoring_enabled = enabled }

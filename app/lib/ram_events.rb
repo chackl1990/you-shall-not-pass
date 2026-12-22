@@ -90,12 +90,12 @@ module RamEvents
     return unless Logbook::SCOPE.match?(scope.to_s)
     ip = row['ip']
     ip = nil unless ip.is_a?(String) && ip.match?(/\A[0-9a-fA-F.:]{2,45}\z/)
-    http(scope, at, row['status'], row['bytes'], ip, row['method'])
+    http(scope, at, row['status'], row['bytes'], ip, row['method'], row['url'])
   end
 
   # Call only with validated scalar fields. Nginx also emits anonymous
   # counter-only rows when access details have been disabled.
-  def http(scope, at, status, bytes, ip, method)
+  def http(scope, at, status, bytes, ip, method, url = nil)
     return unless Store.monitoring?
     if scope == 'admin' && status == 421 && (!@last_misdirected || at >= @last_misdirected + 60)
       @last_misdirected = at
@@ -104,8 +104,10 @@ module RamEvents
     if ip && global?
       # Do not keep an entire access-log chunk alive for a long IPv6 value.
       ip = +''.b << ip if ip.bytesize > 20
-      push('at'=>at, 'scope'=>scope, 'status'=>status, 'bytes'=>bytes,
-           'ip'=>ip, 'method'=>Logbook::METHODS.include?(method) ? method : 'OTHER')
+      event = {'at'=>at, 'scope'=>scope, 'status'=>status, 'bytes'=>bytes,
+           'ip'=>ip, 'method'=>Logbook::METHODS.include?(method) ? method : 'OTHER'}
+      event['url'] = AccessArchive.safe_url(url) if url && !url.eql?('')
+      push(event)
     end
     return if scope == 'admin' || scope == 'default'
     hour = at / 3600 * 3600

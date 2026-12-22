@@ -86,16 +86,45 @@
     });
     return;
   }
-  if (!box.dataset.interval) return;
   const status = document.getElementById('log-status');
+  const older = document.getElementById('log-older');
+  let stopped = false;
+  let cursor = '';
+  let historyStarted = false;
+  older?.addEventListener('click', async () => {
+    older.disabled = true;
+    stopped = true;
+    document.getElementById('log-live').hidden = false;
+    const historyUrl = new URL(location.href);
+    historyUrl.searchParams.set('format', 'history');
+    historyUrl.searchParams.set('cursor', cursor);
+    try {
+      const result = await fetch(historyUrl, {redirect:'error', cache:'no-store'});
+      if (!result.ok) throw new Error();
+      const page = await result.json();
+      if (page.lines.length) {
+        if (!historyStarted && box.textContent === 'No matching records.') box.textContent = '';
+        box.prepend(document.createTextNode(page.lines.join('')));
+        box.scrollTop = 0;
+        historyStarted = true;
+      }
+      cursor = page.cursor;
+      older.hidden = !cursor;
+      status.textContent = (page.day ? page.day + ' UTC · ' + page.lines.length + ' entries' : '')
+        + (!cursor ? ' No older files.' : '');
+    } catch {
+      status.textContent = 'Could not load older entries. Retry or return to latest.';
+    } finally {
+      older.disabled = false;
+    }
+  });
+  if (!box.dataset.interval) return;
   const url = new URL(location.href);
   url.searchParams.set('format', 'lines');
   const delay = Number(box.dataset.interval) * 1000;
-  const fmt = new Intl.DateTimeFormat(undefined, {dateStyle:'short', timeStyle:'medium'});
-  let stopped = false;
   async function refresh() {
     try {
-      if (document.hidden) return;
+      if (stopped || document.hidden) return;
       const response = await fetch(url, {redirect:'error', cache:'no-store'});
       if (response.status === 204) {
         stopped = true;
@@ -104,7 +133,8 @@
       }
       if (!response.ok) throw new Error();
       const lines = await response.json();
-      const text = lines.map(([at, msg]) => fmt.format(at * 1000) + '  ' + msg).join('\n') || 'No matching records.';
+      if (stopped) return;
+      const text = lines.length ? lines.map(([, line]) => line).join('') : 'No matching records.';
       if (box.textContent !== text) {
         const top = box.scrollTop;
         box.textContent = text;

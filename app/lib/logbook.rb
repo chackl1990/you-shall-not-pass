@@ -86,8 +86,6 @@ module Logbook
 
   def setup
     @worker = Mutex.new
-    @guard = Mutex.new
-    @pending = Hash.new(0)
     @countries&.close
     @countries = CountryCounters.new
     @servers = {}
@@ -141,7 +139,6 @@ module Logbook
     AccessArchive.configure(saved_scopes, startup: startup)
   end
 
-  # Keep the existing SQLite grouping key compatible with historical data.
   DIAGNOSTIC_HEADER = /\A(?:\d{4}\/\d\d\/\d\d \d\d:\d\d:\d\d |nginx: )\[(warn|error|crit|alert|emerg)\](?: \d+#\d+: (?:\*\d+ )?)?/
   DIAGNOSTIC_FIELDS = /, (?:client|request|host|upstream|server): /
   DIAGNOSTIC_CACHE = 128
@@ -200,59 +197,26 @@ module Logbook
       category, detail, phase = labels
       server = line[/, server: ([a-z0-9_.*-]{1,253})(?:,|\s|$)/i, 1]
       scope = server && @servers[server.downcase]
-      group = [category, scope, detail, phase].join('|')
-      key = [Time.now.to_i / 60 * 60, header[1], group]
-      @guard.synchronize { @pending[key] += 1 }
+      hint = HINTS[category]
+      fields = [header[1], scope, category, detail, phase, hint].map { |field| field || '-' }
+      LogFiles.write('errors', fields.join('  '))
     end
   ensure
     io.close unless io.closed?
   end
 
-  def flush_errors
-    pending = @guard.synchronize { @pending.dup }
-    return if pending.empty?
-    Store.db.transaction(mode: :immediate) do
-      pending.each do |(at, severity, category), n|
-        Store.db[:nginx_errors].insert_conflict(
-          target: %i[at severity category], update: { occurrences: Sequel[:occurrences] + n }
-        ).insert(at: at, severity: severity, category: category, occurrences: n)
-      end
-    end
-    @guard.synchronize do
-      pending.each { |key, n| @pending[key] -= n }
-      @pending.delete_if { |_, n| n.zero? }
-    end
-  end
-
   def errors(user)
     return [] unless user['admin'] == true
-    Store.db[:nginx_errors].reverse_order(:at).limit(500).all.map do |r|
-      category, scope, detail, phase = r[:category].split('|')
-      # Older summaries retained the phase and errno, but not the target.
-      if phase == 'Connecting to upstream' && category == 'Other Nginx diagnostic' && detail == 'Connection refused'
-        category = 'Upstream unavailable'
-      end
-      hint = HINTS[category]
-      if phase == 'Connecting to upstream' && category == 'File or socket missing'
-        hint = 'Upstream path missing. Compare Ruby restart times and check upstream sockets. Target unknown.'
-      end
-      r.transform_keys(&:to_s).merge('category'=>category, 'scope'=>scope, 'detail'=>detail,
-                                    'phase'=>phase, 'hint'=>hint)
+    AccessArchive.current('errors', user).reverse_each.filter_map do |_, line|
+      stamp, severity, scope, category, detail, phase, hint = line.chomp.split('  ', 7)
+      next unless hint
+      {'at'=>Time.iso8601(stamp).to_i, 'severity'=>severity, 'scope'=>scope == '-' ? nil : scope,
+       'category'=>category, 'detail'=>detail, 'phase'=>phase, 'hint'=>hint, 'occurrences'=>1}
     end
   end
 
-  # Only explicit diagnostics may enter the UI. stdout contains the setup
-  # token, and the renderer's output pipe carries private HTML frames.
-  PROCESS_LOGS = {'ruby_management'=>[], 'ruby_public'=>[]}.freeze
-  PROCESS_LOCK = Mutex.new
-
   def event(source, message)
-    return unless Store.monitoring?
-    PROCESS_LOCK.synchronize do
-      rows = PROCESS_LOGS.fetch(source)
-      rows.shift if rows.size >= 500
-      rows << [Time.now.to_i, message[0, 512].gsub(/[[:cntrl:]]/, ' ')]
-    end
+    LogFiles.write(source, message) if Store.data && Store.monitoring?
   end
 
   def management(message)
@@ -261,28 +225,11 @@ module Logbook
   end
 
   def text(kind, user, scope: '', ip: '')
-    if PROCESS_LOGS.key?(kind)
-      raise Management::Forbidden unless user['admin'] == true
-      return PROCESS_LOCK.synchronize { PROCESS_LOGS.fetch(kind).dup }
+    if %w[access saved_access].include?(kind)
+      return AccessArchive.recent(user, Access.scope_labels(user).keys, scope: scope, ip: ip, raw: true).reverse!
     end
-    raise Management::Forbidden if kind == 'errors' && user['admin'] != true
-    raise ArgumentError unless %w[errors access saved_access audit].include?(kind)
-    labels = Access.scope_labels(user)
-    # Both the current URL and older saved-access bookmarks read only files.
-    kind = 'saved_access' if kind == 'access'
-    Access.recent_log(kind, user, scope: scope, ip: ip).reverse.map do |row|
-      service = labels[row['scope']] || row['scope']
-      fields = case kind
-               when 'access', 'saved_access'
-                 [service, row['ip'], row['method'], row['status'], Logbook.bytes(row['bytes'])]
-               when 'audit'
-                 [service, ("Source ID #{row['source_id']}" if row['source_id']),
-                  ("User ID #{row['source_user']}" if row['source_user']), row['actor'], row['action']]
-               else
-                 [row['severity'], service, row['category'], row['phase'], row['detail'], row['hint'], "×#{row['occurrences']}"]
-               end
-      [row['at'], fields.compact.join('  ').gsub(/[[:cntrl:]]/, ' ')]
-    end
+    raise ArgumentError unless LogFiles::SOURCES.key?(kind)
+    AccessArchive.current(kind, user, scope: scope)
   end
 
   def directory = RamEvents.root || File.join(Store.data, 'nginx')
@@ -305,7 +252,6 @@ module Logbook
   def maintain(now)
     @countries.check_database
     cutoff = now - 86_400 * Integer(Store.settings.fetch('retention', 30)).clamp(1, 365)
-    flush_errors
     prune(cutoff)
     RamEvents.flush
   end

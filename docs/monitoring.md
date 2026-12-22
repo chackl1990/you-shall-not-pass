@@ -52,13 +52,32 @@ Additional series use the `youshallnotpass_` prefix.
 
 Under **Hosts** or **Streams**, open the service and enable **General → Persist access logs**. This defaults to off. The service setting alone controls storage while monitoring runs. On upgrade, existing per-service choices take effect even if the former global storage switch was off. Disabling monitoring pauses all collection and preserves those choices.
 
-**Logs → Access** and **View logs** read the same daily UTC files under `/data/access-logs/YYYY-MM-DD.log`. With the default mount, use `./data/access-logs/` on the Docker host. Each plain text line contains UTC time, service type and ID, peer IP, HTTP method or relay protocol, status and byte count. The peer may be a reverse proxy. Request paths, bodies, query strings and headers are excluded. For example,
+**Logs → Access** and **View logs** read the same files in `/data/logs/` (`./data/logs/` with the default mount). Each service gets its own directory on its first saved event. The folder and file prefix use the first domain without the path, or the stream authorization domain, with the service name as fallback. Unsafe filename characters are replaced and a wildcard becomes `wildcard.`. The numeric ID preserves access control across renames.
+
+| View | Example active file under `/data/logs/` |
+| --- | --- |
+| Host access | `hosts/example.org-#7/example.org-#7-2026-12-22.log` |
+| Stream access | `streams/db.example.org-#8/db.example.org-#8-2026-12-22.log` |
+| ACME | `acme/acme.log` |
+| Nginx errors | `nginx/error.log` |
+| Ruby-Management | `ruby-management/ruby-management.log` |
+| Ruby-Public | `ruby-public/ruby-public.log` |
+| Ruby-Relay | `ruby-relay/ruby-relay.log` |
+| Changes | `changes/changes.log` |
+
+Files appear when an event is written. Each diagnostic has its own line. The GUI reads these text files directly, including the ACME panel on **Certificates**. The process files contain selected application diagnostics. Raw console output can contain setup secrets. Changes are recorded after a successful transaction. Managers only see changes on assigned services, with other operators anonymized. Sign-ins remain in a separate table.
+
+Lines contain UTC time, service type and ID, peer IP, method or relay protocol, status, bytes and an optional HTTP URL. The peer may be a reverse proxy. NGINX records the original path before internal rewrites. It omits query strings, headers and bodies, masks ACME challenge tokens and redacts some sensitive or unsupported paths. Paths can still contain private information. TCP and UDP events have no URL.
 
 ```text
-2026-12-22T13:45:36Z hosts:7 192.0.2.14 GET 200 1024
+2026-12-22T13:45:36Z hosts:7 192.0.2.14 GET 200 1024 https://example.org/folder/file
 ```
 
-The console applies current service permissions and the IP filter, then displays up to 500 matches from the latest 4 MiB as text in browser time. Disable **Auto-scroll** to keep your reading position. The raw NGINX input stays in RAM. SQLite keeps sign-ins and hourly totals, with no individual access events in those totals.
+The console checks current permissions and the IP filter on each request. It preserves UTC timestamps, spacing and exact byte counts. The live view searches up to 4 MiB of today's logs and shows up to 500 matches. Disable **Auto-scroll** to keep your reading position.
+
+Once a day after midnight UTC, the writer compresses the previous day with fast gzip compression. Startup catches up on missed rotations. The access files keep their date and gain `.gz`. Other files rotate to date-stamped names such as `nginx/error-2026-12-22.log.gz` and new events go to `nginx/error.log`. All these archives use **Settings → Log retention in days** (1–365, default 30). Rotation and retention continue when monitoring is off. Late arrivals can create an additional part. Older shared files move from `/data/access-logs` to `/data/logs/legacy` on upgrade. Choose **Load older entries** to pause refresh and prepend up to 500 matching lines from one previous file at a time. Each click searches up to 4 MiB of uncompressed text. Large gzip files may take longer because decompression starts at the beginning. No decompressed file is written. Choose **Return to latest** to resume live updates.
+
+The raw NGINX input stays in RAM. SQLite keeps sign-ins and hourly totals, with no individual access events in those totals.
 
 **Disk writes and privacy.** Busy services can generate large files containing IP addresses. The writer batches up to 4,096 lines at a time and queues at most 65,536 events. Saving starts at the next full second after enabling the service setting. The writer runs at the log read interval or when a batch fills. A crash or full queue can lose events. The management log reports overflow and write failures.
 
@@ -189,12 +208,12 @@ Service counters reset at process startup and when monitoring resumes. The colle
 
 ## Log processing
 
-The access log reader recognizes the exact JSON format generated by YouShallNotPass and extracts the fields needed for counters and the RAM log directly. Escaped values, alternate field order and older formats use the JSON parser. Both paths apply the same limits and skip incomplete lines until they are complete. Hourly aggregates are written in batches of up to 128 rows. IP addresses and methods stay out of those aggregates.
+The access log reader recognizes the exact JSON format generated by YouShallNotPass and extracts the fields needed for counters and the RAM log directly. Escaped values, alternate field order and older formats use the JSON parser. Both paths apply the same limits and skip incomplete lines until they are complete. Hourly aggregates are written in batches of up to 128 rows. IP addresses, methods and URLs stay out of those aggregates.
 
 The NGINX error reader caches up to 128 diagnostic fingerprints and their classifications in memory. Repeated errors reuse the classification. The reader resolves the host and severity for each line. The cache holds no raw messages or request fields.
 
 ## Interpreting Nginx warnings
 
-**Ruby-Management unavailable** identifies NGINX connection errors that explicitly name the internal Puma socket. NGINX can start before Ruby or keep serving while Ruby restarts. A missing socket or refused connection can occur during that interval. Compare timestamps with the management startup log. If errors continue while the service is running, check Puma and its socket. **Upstream socket unavailable** identifies another Unix socket. Older summaries cannot identify which one. The count groups matching messages by minute and does not count distinct failed requests.
+**Ruby-Management unavailable** identifies NGINX connection errors that explicitly name the internal Puma socket. NGINX can start before Ruby or keep serving while Ruby restarts. A missing socket or refused connection can occur during that interval. Compare timestamps with the management startup log. If errors continue while the service is running, check Puma and its socket. **Upstream socket unavailable** identifies another Unix socket. Repeated errors appear as separate lines. One request may produce multiple diagnostic lines.
 
-A response buffered to a temporary file can complete successfully. Check free space on the shared `/tmp` tmpfs. The configuration warning `worker_connections exceed open file resource limit` compares the configured connection count with the process file limit. Compose sets soft and hard `nofile` to 8192 for 2048 configured connections per worker. Recreate the container for changed limits to apply. An actual shortage of connection slots is shown separately as **Connection capacity**. Historic grouped messages do not retain raw request text and cannot be reclassified reliably.
+A response buffered to a temporary file can complete successfully. Check free space on the shared `/tmp` tmpfs. The configuration warning `worker_connections exceed open file resource limit` compares the configured connection count with the process file limit. Compose sets soft and hard `nofile` to 8192 for 2048 configured connections per worker. Recreate the container for changed limits to apply. An actual shortage of connection slots is shown separately as **Connection capacity**.

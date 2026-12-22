@@ -1,6 +1,6 @@
 # Application updates
 
-Open **Operations → Updates** as a management administrator. The application checks the public GitHub repository `chackl1990/you-shall-not-pass` on startup and every 24 hours. In a supervised container the same schedule also checks NGINX via the signed APT index and Ruby via official Docker image metadata. **Save and check now** stores the selection and checks all three sources immediately. A failure at one source does not prevent the other checks. These checks never install or activate an application or runtime update. Gem maintenance has its own startup policy.
+Open **Operations → Updates** as a management administrator. The application checks the public GitHub repository `chackl1990/you-shall-not-pass` on startup and every 24 hours. In a supervised container the same schedule also checks NGINX via the signed APT index and Ruby via official Docker image metadata. **Check Ruby App Update** stores the selection and checks all three sources immediately. A failure at one source does not prevent the other checks. These checks never install or activate an application or runtime update. Gem maintenance has its own startup policy.
 
 | Source | Selection |
 | --- | --- |

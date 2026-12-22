@@ -86,7 +86,7 @@
           <label for="update-tag" class="form-label">Published release tag</label>
           <input name="tag" id="update-tag" value="<%= h state['tag'] %>" placeholder="v1.2.3" class="form-control" maxlength="128">
         </div>
-        <button type="submit" class="btn btn-primary mt-3" name="action" value="check">Save and check now</button>
+        <button type="submit" class="btn btn-sm mt-3" name="action" value="check">Check Ruby App Update</button>
       </form>
       <% if state['available'] && !RuntimePatch.pending? %>
         <form method="post" action="/updates" class="border-top pt-3 mt-3">

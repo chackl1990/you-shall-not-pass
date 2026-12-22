@@ -32,10 +32,13 @@ class NginxService
   end
 
   def warm_start
+    # Restore needs Bundler and SQLite. Never serve old routes while it waits.
+    restore = File.join(@data, '.ysnp-restore')
+    return if File.exist?(restore) || File.symlink?(restore)
     return unless File.file?(@config) && !File.symlink?(@config)
     config = File.read(@config)
     root = RuntimeDirectory.events
-    return unless config.include?("client_body_temp_path #{root}/body;") &&
+    return unless RuntimeDirectory.managed_buffers?(config, root) &&
                   config.include?("access_log #{root}/access.log safe") &&
                   config.include?("pid #{@dir}/nginx.pid;")
     # Stale sockets may remain in /data after an unclean container stop.

@@ -8,7 +8,7 @@ require_relative 'import_review'
 module Admin
   NAMES = {'hosts'=>'Hosts','streams'=>'Streams','users'=>'Management users','user_lists'=>'User lists','members'=>'List members',
            'lists'=>'Access lists','locks'=>'Security','settings'=>'Settings','certificates'=>'Certificates'}.freeze
-  COMMON = %w[name enabled access_log target port certificate_id default_rule conflict allow_ids deny_ids bypass_ids
+  COMMON = %w[name enabled persist_access_log target port certificate_id default_rule conflict allow_ids deny_ids bypass_ids
               logic login user_list_ids otp_bypass_ids manager_ids].freeze
   FIELDS = {
     'hosts'=>COMMON + %w[type domains scheme websockets cache block_exploits forward_auth advanced locations
@@ -18,10 +18,10 @@ module Admin
     'user_lists'=>%w[name enabled type ldap_host ldap_port ldap_dn],
     'members'=>%w[list_id username name enabled email totp_required force_change],
     'lists'=>%w[name type entries list_ids enabled url format column interval description],
-    'settings'=>%w[access_log timezone management_domain management_certificate_id global_ids trusted_proxies log_interval stream_check_interval dns_grace geoip_url retention advanced_http default_site default_redirect_url default_html],
+    'settings'=>%w[persist_access_log timezone management_domain management_certificate_id global_ids trusted_proxies log_interval stream_check_interval dns_grace geoip_url retention advanced_http default_site default_redirect_url default_html],
     'locks'=>%w[rule type scope expires_at]
   }.freeze
-  BOOLEAN = %w[access_log enabled websockets cache block_exploits forward_auth preserve_path force_ssl http2 hsts
+  BOOLEAN = %w[persist_access_log enabled websockets cache block_exploits forward_auth preserve_path force_ssl http2 hsts
                hsts_subdomains cloudflare_only tcp udp stream_tls admin totp_required force_change].freeze
   NUMBERS = %w[port ldap_port list_id incoming_port timeout redirect_code certificate_id management_certificate_id
                dns_grace log_interval retention expires_at interval].freeze
@@ -127,6 +127,16 @@ module Admin
       return render('updates','Updates')
     when '/backups'
       raise Management::Forbidden unless @user['admin']
+      if @req.post? && @params['action'] == 'restore'
+        return limited_auth(json({error:'Retry later'}, 429)) do
+          fields = sealed_fields
+          Backups.perform(@params.merge('backup_id'=>fields['backup_id']), @user, password: fields['password'], ip: @ip)
+          redirect('/backups')
+        rescue Backups::WrongPassword
+          login_delay
+          error_page('Incorrect management password.')
+        end
+      end
       if @req.post?
         Backups.perform(@params, @user)
         return redirect('/backups?saved=1')
@@ -135,6 +145,14 @@ module Admin
         @snapshots = Backups.entries
       rescue BackupSnapshot::Invalid, SystemCallError, IOError
         @snapshots = nil
+      end
+      if @params['restore'] && @snapshots
+        @snapshot = @snapshots.find { |item| item[:name] == @params['restore'] }
+        raise ArgumentError, 'Select an existing snapshot.' unless @snapshot
+        raise ArgumentError, 'Restore requires the managed Docker container.' unless Maintenance.enabled?
+        @editor_title = 'Restore snapshot'
+        @return_url = '/backups'
+        @editor = partial('restore')
       end
       return render('backups','Backups')
     when '/migration','/config','/certificates/ca.pem'

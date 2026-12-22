@@ -5,7 +5,7 @@
    required = Maintenance.required
    restarting = Maintenance.restart_target
    services = {
-     'ruby' => ['Ruby', 'restart_ruby', 'Activate prepared gems or a Ruby patch.',
+     'ruby' => ['Ruby', 'restart_ruby', 'Activate prepared gems.',
                 'Both Ruby processes restart. Sessions end, streams disconnect and new HTTP authorizations pause briefly. NGINX keeps running.'],
      'nginx' => ['NGINX', 'restart_nginx', 'Activate the prepared NGINX patch.',
                  'Active HTTP and HTTPS connections close. Ruby keeps running and signed-in sessions remain valid.'],
@@ -134,27 +134,38 @@
 <section class="card mt-3"><div class="card-body">
   <h2 class="card-title">Emergency security patch</h2>
   <div class="alert alert-warning d-block">
-    <strong>Temporary fix only. Replace the container with an updated image as soon as possible.</strong>
-    <div>This manual operation builds a new runtime inside this container. Recreating it removes the patch. A build may take several minutes and use significant CPU, RAM and disk space.</div>
+    <strong>Back up your data and keep access to the Docker host.</strong>
+    Check the vendor advisory for the fixed version. Replace the container with a patched production image as soon as possible.
+    Recreating the container removes temporary patches. Verify both versions afterwards.
   </div>
-  <% if RuntimePatch.active? %><p class="text-danger fw-bold">A temporary runtime is active. Update the image now.</p><% end %>
+  <% if RuntimePatch.active? %><p class="text-danger fw-bold">A temporary patch is active. Update the image now.</p><% end %>
+  <h3 class="h4">NGINX <%= h RuntimePatch.nginx_version %> · APT</h3>
+  <p>Prepare the newest available patch in this stable series from the signed nginx.org repository.
+     Building the matching headers module uses CPU and disk space. After validation, select <strong>Restart NGINX</strong> above.
+     Active connections can close.</p>
+  <form method="post" action="/updates">
+    <%= csrf_field %>
+    <input type="hidden" name="component" value="nginx">
+    <label class="form-check">
+      <input type="checkbox" class="form-check-input" required name="ack" value="1">
+      <span class="form-check-label">I understand this patch applies only to the current container.</span>
+    </label>
+    <button class="btn btn-outline-danger" type="submit" name="action" value="patch" <%= 'disabled' if locked || pending || RuntimePatch.pending? %>
+      data-confirm="Download and verify the NGINX APT package and build its matching module now? Activation requires a separate NGINX restart.">Prepare NGINX update via APT</button>
+  </form>
+  <hr class="my-3">
+  <h3 class="h4">Ruby <%= h RUBY_VERSION %> · Docker image</h3>
+  <p>If a fixed official Ruby image is available before the next application release, rebuild locally.
+     Restarting Ruby alone keeps the installed interpreter.</p>
   <details>
-    <summary>Prepare a newer patch for Ruby or Nginx</summary>
-    <form method="post" action="/updates" class="mt-3" style="max-width:36rem">
-      <%= csrf_field %>
-      <label class="form-label" for="runtime">Component</label>
-      <select class="form-select" name="component" id="runtime">
-        <option value="ruby">Ruby · <%= h RUBY_VERSION %></option>
-        <option value="nginx">Nginx · <%= h RuntimePatch.nginx_version %></option>
-      </select>
-      <label class="form-label mt-2" for="patch-version">New patch version in the same major.minor series</label>
-      <input class="form-control" id="patch-version" name="version" required maxlength="20" placeholder="x.y.z">
-      <label class="form-label mt-2" for="patch-sha">Verified SHA-256 of the official .tar.gz source archive</label>
-      <input class="form-control font-monospace" id="patch-sha" name="checksum" required pattern="[A-Fa-f0-9]{64}" maxlength="64">
-      <p class="form-hint">Verify the digest independently before submitting. Sources are restricted to cache.ruby-lang.org and nginx.org.</p>
-      <label class="form-check my-3"><input type="checkbox" class="form-check-input" required name="ack" value="1">I verified the source and will replace the image promptly.</label>
-      <button class="btn btn-outline-danger" type="submit" name="action" value="patch" <%= 'disabled' if locked || pending || RuntimePatch.pending? %>
-        data-confirm="Build a temporary runtime from the verified release? This is a manual emergency measure. Replace the container image as soon as possible.">Prepare emergency patch</button>
-    </form>
+    <summary>Emergency steps on the Docker host</summary>
+    <p class="mt-2">From the project directory with the current Dockerfile and Compose files, build with the latest Ruby patch in your series. Keep the existing data and application mounts.</p>
+    <pre class="text-wrap">docker compose build --pull --build-arg RUBY_IMAGE=ruby:<%= RUBY_VERSION.rpartition('.').first %>-trixie gate
+docker compose run --rm --no-deps --entrypoint ruby gate -v
+docker compose run --rm --no-deps --entrypoint nginx gate -v</pre>
+    <p>Stop here unless both versions include the required fixes. Recreating the container interrupts all connections and ends sessions.</p>
+    <pre class="text-wrap">docker compose up -d --no-build --pull never --force-recreate gate
+docker compose ps gate</pre>
+    <p class="mb-0">Sign in again, verify the versions in the sidebar and test your hosts and streams.</p>
   </details>
 </div></section>

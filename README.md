@@ -20,7 +20,7 @@ The first start needs access to RubyGems and time to compile native extensions. 
 
 ## Application updates
 
-Open **Operations → Updates** as an administrator. GitHub checks run at startup and every 24 hours. Select a release or a tested main commit and confirm the download. A red dot beside **Updates** indicates a pending restart. Use **Restart Docker** to activate prepared application files, **Restart Ruby** for gems or a Ruby patch, and **Restart NGINX** for an NGINX patch. The native health probe requires a new image. A mounted checkout alone retains the probe defined by the old image. See [application updates](docs/updates.md) for persistence, source rules and recovery.
+Open **Operations → Updates** as an administrator. GitHub checks run at startup and every 24 hours. Select a release or a tested main commit and confirm the download. A red dot beside **Updates** indicates a pending restart. Use **Restart Docker** to activate prepared application files, **Restart Ruby** for gems and **Restart NGINX** for a staged APT patch. For a Ruby security fix, [rebuild with the official Ruby image](docs/updates.md#ruby-from-the-official-docker-image). The native health probe requires a new image. A mounted checkout alone retains the probe defined by the old image. See [application updates](docs/updates.md) for persistence, source rules and recovery.
 
 ## Updating an existing installation
 
@@ -106,7 +106,7 @@ Open **Overview** for live HTTP rates, latency and errors. The panel updates eve
 | Preview a SQLite migration | [Import procedure](docs/migration.md) |
 | Scrape metrics and interpret the dashboard | [Monitoring](docs/monitoring.md) |
 | Automate changes | [Native and NPM-style APIs](docs/api.md) |
-| Back up or restore an installation | [Scheduled snapshots and offline restore](docs/backup.md) |
+| Back up or restore an installation | [Scheduled snapshots, console restore and offline recovery](docs/backup.md) |
 | Resolve lockout from the Docker host | [Local recovery](docs/recovery.md) |
 | Review trust boundaries before exposure | [Security](SECURITY.md) |
 

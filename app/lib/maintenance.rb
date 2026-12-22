@@ -92,6 +92,19 @@ module Maintenance
   end
   private :schedule
 
+  def restore
+    raise ArgumentError, 'Restore requires the managed Docker container.' unless enabled?
+    raise ArgumentError, 'An update task is already running.' unless Updates.reserve
+    begin
+      raise ArgumentError, 'Activate prepared updates before restoring a snapshot.' unless required.empty?
+      raise ArgumentError, 'Wait for certificate validation to finish.' if Certificates.ordering?
+      yield
+      schedule('docker', delay: 2)
+    ensure
+      Updates.release unless restarting?
+    end
+  end
+
   def submit(params, user)
     raise Management::Forbidden unless user['admin'] == true
     action = params['action']
@@ -111,17 +124,23 @@ module Maintenance
       elsif action == 'patch'
         raise ArgumentError, 'Confirm the emergency update warning.' unless params['ack'] == '1'
         raise ArgumentError, 'Restart to apply the pending update first.' if UpdateFiles.new.pending || RuntimePatch.pending?
-        patch = RuntimePatch.new(params['component'], params['version'], params['checksum'])
-        Management.audit(user, "Requested emergency #{patch.label} build", 'admin')
+        unless params['component'] == 'nginx' && !params.key?('version') && !params.key?('checksum')
+          raise ArgumentError, 'Use the NGINX APT button. Ruby requires an image update.'
+        end
+        patch = RuntimePatch.new
+        Management.audit(user, 'Requested NGINX update from the stable APT repository', 'admin')
         @building = true
-        @progress = "Building #{patch.label}. Keep the container running."
+        @progress = 'Checking the NGINX APT repository and preparing the matching module. Keep the container running.'
         worker = Thread.new do
           begin
             patch.build
-            @progress = "#{patch.label} prepared. Restart to activate it."
+            @progress = 'NGINX package verified. Restart NGINX to activate it.'
+            Logbook.event('ruby_management', @progress)
+          rescue RuntimePatch::Current
+            @progress = 'No newer NGINX package in the installed stable series. Check the security advisory and the image version.'
             Logbook.event('ruby_management', @progress)
           rescue StandardError => e
-            @progress = "Emergency build failed during #{patch.step}. Running software unchanged."
+            @progress = 'NGINX update failed. Check Docker logs for APT, module build or configuration errors. Running software unchanged.'
             Logbook.management "#{@progress} (#{e.class})"
           ensure
             @building = false

@@ -60,6 +60,9 @@ class MaintenanceTest < GateTest
       body = request.call(@admin, '/updates').body
       assert_match(/id="restart-dot"[^>]+>\s*<\/span>/, body)
       refute_match(/id="restart-dot"[^>]*hidden/, body)
+      assert_includes body, 'Prepare NGINX update via APT'
+      assert_includes body, 'RUBY_IMAGE=ruby:'
+      refute_includes body, 'name="checksum"'
       assert_match(/data-restart-required.*?value="restart_ruby"/m, body)
       assert_equal ['ruby'], JSON.parse(request.call(@admin, '/updates/status').body)['required']
     end
@@ -137,38 +140,68 @@ class MaintenanceTest < GateTest
     end
   end
 
-  def test_patch_requires_newer_official_patch_and_matching_digest
-    sha = Digest::SHA256.hexdigest('source')
-    newer = RUBY_VERSION.split('.').tap { |v| v[2] = v[2].to_i + 1 }.join('.')
-    [RUBY_VERSION,'99.1.1','../ruby','1;shutdown'].each do |bad|
-      assert_raises(ArgumentError) { RuntimePatch.new('ruby',bad,sha) }
-    end
-    assert_raises(ArgumentError) { RuntimePatch.new('other',newer,sha) }
-    assert_raises(ArgumentError) { RuntimePatch.new('ruby',newer,'invalid') }
-    patch = RuntimePatch.new('ruby',newer,sha)
-    path = File.join(@tmp,'archive')
-    File.write(path,'tampered')
-    assert_raises(IOError) { patch.verify(path) }
-    File.write(path,'source')
-    patch.verify(path)
+  def test_only_manual_nginx_apt_is_allowed
+    params = {'action'=>'patch', 'ack'=>'1', 'component'=>'nginx'}
     RuntimePatch.stub(:nginx_version, '1.30.0') do
-      assert_equal 'nginx 1.30.1', RuntimePatch.new('nginx','1.30.1',sha).label
-    end
-    Maintenance.stub(:enabled?, true) do
-      RuntimePatch.stub(:new,patch) do
-        patch.stub(:build, -> { raise IOError }) do
-          capture_io do
-            task = Maintenance.submit({'action'=>'patch','ack'=>'1'},@admin)
-            task.value
-          end
-          assert_includes Maintenance.progress,'failed'
+      patch = RuntimePatch.new
+      Maintenance.stub(:enabled?, true) do
+        [params.merge('component'=>'ruby'), params.merge('version'=>'1.30.2'), params.merge('checksum'=>'x'),
+         params.merge('ack'=>'0')].each do |bad|
+          assert_raises(ArgumentError) { Maintenance.submit(bad, @admin) }
           refute Updates.busy?
-          refute Maintenance.restarting?
+        end
+        RuntimePatch.stub(:new, patch) do
+          [[RuntimePatch::Current, 'No newer'], [IOError, 'failed'], [nil, 'Restart NGINX']].each do |error, text|
+            patch.stub(:build, -> { raise error if error }) do
+              capture_io { Maintenance.submit(params, @admin).value }
+            end
+            assert_includes Maintenance.progress, text
+            refute Updates.busy?
+            refute Maintenance.restarting?
+          end
         end
       end
     end
   ensure
     Maintenance.instance_variable_set(:@progress,nil)
+  end
+
+  def test_offline_nginx_package_selection_and_verification_failure
+    script = File.read(File.expand_path('../bin/build-patch', __dir__))
+    File.write(File.join(@tmp, 'keyring'), 'fixture')
+    File.write(File.join(@tmp, 'config'), 'fixture')
+    script = script.gsub('/etc/apt/keyrings/nginx-archive-keyring.gpg', "#{@tmp}/keyring")
+                   .gsub('/opt/headers-more/config', "#{@tmp}/config")
+                   .gsub('/opt/ysnp/nginx/package-version', "#{@tmp}/active")
+    # Keep real dpkg version ordering. Do not fetch indexes or packages.
+    stubs = <<~'SH'
+      dpkg-query() { echo '1.30.1-1~trixie'; }
+      apt-cache() { printf '%s\n' "$INDEX"; }
+      apt-get() {
+        case "$1" in
+          update) grep -q 'signed-by=' nginx.list && grep -q 'https://nginx.org/packages/debian/' nginx.list ;;
+          download) echo "$2" >selected; return 10 ;;
+          *) return 1 ;;
+        esac
+      }
+    SH
+    # POSIX sh does not support '-' in function names.
+    multiple = ['1.28.7-1~trixie', '1.30.2-1~trixie', '1.32.0-1~trixie', '1.30.3-1~trixie']
+    {multiple=>'1.30.3-1~trixie', ['1.30.1-2~trixie']=>'1.30.1-2~trixie',
+     ['1.30.1-1~trixie', '1.32.0-1~trixie']=>nil}.each do |versions, expected|
+      Dir.mktmpdir('apt-', @tmp) do |work|
+        index = versions.map { |v| "Version: #{v}" }.join("\n")
+        code = (stubs + script).gsub('apt-get', 'apt_get').gsub('apt-cache', 'apt_cache').gsub('dpkg-query', 'dpkg_query')
+        status = system({'INDEX'=>index}, '/bin/sh', '-c', code, 'test', 'target', '1.30.1', chdir: work)
+        refute status
+        assert_equal(expected ? 1 : 10, $?.exitstatus)
+        if expected
+          assert_equal expected, File.read(File.join(work, 'selected')).strip.split('=').last
+        else
+          refute File.exist?(File.join(work, 'selected'))
+        end
+      end
+    end
   end
 
   def test_repair_keeps_both_lockfiles_and_does_not_prune_on_failed_repair

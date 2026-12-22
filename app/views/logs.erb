@@ -1,23 +1,30 @@
-<% labels = { 'login_logs'=>'Sign-ins', 'access'=>'Nginx access', 'audit'=>'Changes' }
+<% labels = { 'login_logs'=>'Sign-ins', 'access'=>'Nginx access', 'saved_access'=>'Saved access', 'audit'=>'Changes' }
    labels.merge!('errors'=>'Nginx errors', 'ruby_management'=>'Ruby-Management', 'ruby_public'=>'Ruby-Public') if @user['admin']
    kind = labels.key?(@params['log']) ? @params['log'] : 'login_logs'
    scope = (@scope_filter || @params['scope']).to_s
    ip = @params['ip'].to_s.strip
    result = @params['result'].to_s
    scopes = Access.scope_labels(@user)
-   text_view = %w[access errors ruby_management ruby_public].include?(kind)
-   lines = Logbook.text(kind, @user, scope: scope, ip: ip) if text_view
-   records = text_view ? [] : Access.recent_log(kind, @user, scope: scope, ip: ip, result: result)
-   imported = kind == 'audit' && records.any? { |event| event['source_id'] }
-   pages = [(records.size + 9) / 10, 1].max
-   page = @params['page'].to_i.clamp(1, pages)
+   text_view = kind != 'login_logs'
+   access_view = %w[access saved_access].include?(kind)
+   if text_view
+     lines = Logbook.text(kind, @user, scope: scope, ip: ip)
+     interval = access_view ? Logbook.log_interval : kind == 'errors' ? 60 : 5
+     page = 1
+   else
+     records = Access.recent_log(kind, @user, scope: scope, ip: ip, result: result)
+     pages = [(records.size + 9) / 10, 1].max
+     page = @params['page'].to_i.clamp(1, pages)
+   end
    link = -> (delta) { '/logs?' + Rack::Utils.build_query('log'=>kind,'scope'=>scope,'ip'=>ip,'result'=>result,'page'=>page+delta) } %>
 <section class="card">
   <div class="card-header">
     <ul class="nav nav-tabs card-header-tabs">
-      <% labels.each do |value, label| %>
+      <% labels.each do |value, label|
+           tab = {'log'=>value, 'scope'=>scope}
+           tab['ip'] = ip if access_view && %w[access saved_access].include?(value) && !ip.empty? %>
         <li class="nav-item">
-          <a class="nav-link <%= 'active' if kind == value %>" href="/logs?log=<%= value %>&amp;scope=<%= h Rack::Utils.escape(scope) %>"><%= label %></a>
+          <a class="nav-link <%= 'active' if kind == value %>" href="/logs?<%= h Rack::Utils.build_query(tab) %>"><%= label %></a>
         </li>
       <% end %>
     </ul>
@@ -35,9 +42,9 @@
           <% end %>
         </select>
       </label>
-      <% if %w[login_logs access].include?(kind) %>
+      <% if access_view || kind == 'login_logs' %>
         <label class="col-md-3">
-          <span class="form-label"><%= kind=='access' ? 'Peer' : 'Client' %> IP</span>
+          <span class="form-label"><%= access_view ? 'Peer' : 'Client' %> IP</span>
           <input class="form-control" name="ip" value="<%= h ip %>" placeholder="Filter by address">
         </label>
       <% end %>
@@ -66,7 +73,13 @@
         </label>
       </div>
     <% elsif kind == 'access' %>
-      <div class="form-hint">Peer IP may identify a reverse proxy. Up to 2,048 access events are held in memory across services. Restarting clears them. Paths and request headers are omitted.</div>
+      <div class="form-hint">Monitoring stays active in RAM. This shared buffer holds up to 2,048 events and clears on restart. The peer IP may belong to a reverse proxy. See Saved access for retained events.</div>
+    <% elsif kind == 'saved_access' %>
+      <div class="form-hint">
+        Events are saved in SQLite in batches when <strong>Persist access logs</strong> is enabled both globally and for the service.
+        Turning either switch off stops new writes. Existing records remain until their retention period expires.
+      </div>
+      <div class="text-warning small mt-1">Busy services can generate heavy disk writes and larger backups. Saved events include peer IP addresses.</div>
     <% elsif kind == 'errors' %>
       <div class="form-hint">Grouped by minute and service when identified. Raw request data is discarded. Updated about once a minute.</div>
     <% end %>
@@ -74,57 +87,43 @@
       <div class="d-flex align-items-center gap-2 mt-2">
         <small class="text-secondary" id="log-status" role="status">Last 500 entries · oldest first</small>
         <label class="form-check form-switch mb-0 ms-auto">
-          <input class="form-check-input" id="log-follow" type="checkbox" checked>
+          <input class="form-check-input" id="log-follow" type="checkbox" aria-controls="log-text" checked>
           <span class="form-check-label">Auto-scroll</span>
         </label>
       </div>
-      <pre id="log-text" tabindex="0" aria-label="<%= h labels[kind] %>" data-interval="<%= kind == 'access' ? Logbook.log_interval : kind == 'errors' ? 60 : 5 %>"><% lines.each do |at, message| %><time data-time="<%= at %>"><%= Time.at(at).utc %></time>  <%= h message %>
+      <pre id="log-text" class="log-window" tabindex="0" aria-label="<%= h labels[kind] %>" data-interval="<%= interval %>"><% lines.each do |at, message| %><time data-time="<%= at %>"><%= Time.at(at).utc %></time>  <%= h message %>
 <% end %><%= 'No matching records.' if lines.empty? %></pre>
     <% end %>
   </div>
-  <% unless text_view %>
+  <% if kind == 'login_logs' %>
   <div class="table-responsive">
     <table class="table table-vcenter card-table">
       <thead><tr>
-        <% if imported %><th class="record-id">Source ID</th><th class="record-id">User ID</th><% end %>
-        <th>Time</th><th>Scope</th>
-        <% case kind
-           when 'login_logs' %><th>Client IP</th><th>Result</th><th>Current rule</th><th></th>
-        <% when 'audit' %><th>Actor</th><th>Action</th>
-        <% end %>
+        <th>Time</th><th>Scope</th><th>Client IP</th><th>Result</th><th>Current rule</th><th></th>
       </tr></thead>
       <tbody>
         <% records.slice((page-1)*10,10).each do |row| %>
           <tr>
-            <% if imported %>
-              <td class="record-id"><%= h(row['source_id'] || '—') %></td>
-              <td class="record-id"><%= h(row['source_user'] || '—') %></td>
-            <% end %>
             <td><time data-time="<%= row['at'].to_i %>"><%= Time.at(row['at'].to_i).utc %></time></td>
             <td><%= h(scopes[row['scope']] || row['scope']) %></td>
-            <% case kind
-               when 'login_logs' %>
-              <td><code><%= h row['ip'] %></code> <%= '· You' if row['ip'] == @ip %></td>
-              <td><span class="badge <%= row['success'] ? 'bg-green-lt' : 'bg-red-lt' %>"><%= row['success'] ? 'Successful' : 'Failed' %></span> <%= ' · Setup' if row['setup'] %></td>
-              <td><%= { white: 'Whitelisted', soft: 'Soft lock', hard: 'Hard lock' }.fetch(Access.lock(row['scope'], row['ip']), '—') %></td>
-              <td>
-                <% if @user['admin'] %>
-                  <form action="/locks" method="post" class="d-flex gap-1" data-confirm-lock>
-                    <%= csrf_field %>
-                    <input type="hidden" name="rule" value="<%= h row['ip'] %>">
-                    <select class="form-select form-select-sm" aria-label="Rule" name="type">
-                      <option value="soft">Soft lock</option><option value="hard">Hard lock</option><option value="white">Whitelist</option>
-                    </select>
-                    <select name="scope" class="form-select form-select-sm" aria-label="Scope">
-                      <option value="<%= h row['scope'] %>">This scope</option><option value="global">Global</option>
-                    </select>
-                    <button class="btn btn-sm" type="submit">Apply</button>
-                  </form>
-                <% else %><a href="/locks">Manage locks</a><% end %>
-              </td>
-            <% when 'audit' %>
-              <td><%= h row['actor'] %></td><td><%= h row['action'] %></td>
-            <% end %>
+            <td><code><%= h row['ip'] %></code> <%= '· You' if row['ip'] == @ip %></td>
+            <td><span class="badge <%= row['success'] ? 'bg-green-lt' : 'bg-red-lt' %>"><%= row['success'] ? 'Successful' : 'Failed' %></span> <%= ' · Setup' if row['setup'] %></td>
+            <td><%= { white: 'Whitelisted', soft: 'Soft lock', hard: 'Hard lock' }.fetch(Access.lock(row['scope'], row['ip']), '—') %></td>
+            <td>
+              <% if @user['admin'] %>
+                <form action="/locks" method="post" class="d-flex gap-1" data-confirm-lock>
+                  <%= csrf_field %>
+                  <input type="hidden" name="rule" value="<%= h row['ip'] %>">
+                  <select class="form-select form-select-sm" aria-label="Rule" name="type">
+                    <option value="soft">Soft lock</option><option value="hard">Hard lock</option><option value="white">Whitelist</option>
+                  </select>
+                  <select name="scope" class="form-select form-select-sm" aria-label="Scope">
+                    <option value="<%= h row['scope'] %>">This scope</option><option value="global">Global</option>
+                  </select>
+                  <button class="btn btn-sm" type="submit">Apply</button>
+                </form>
+              <% else %><a href="/locks">Manage locks</a><% end %>
+            </td>
           </tr>
         <% end %>
         <% if records.empty? %><tr><td class="text-secondary p-4" colspan="6">No matching records.</td></tr><% end %>

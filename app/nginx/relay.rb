@@ -105,7 +105,7 @@ class Relay
 
   def log(listener, peer, status)
     record = listener.record
-    return unless RamEvents.active? && RamEvents.global? && record['access_log'] != false
+    return unless RamEvents.active? && RamEvents.global? && RamEvents.details?(record)
     RamEvents.push('scope'=>"streams:#{record['id']}", 'ip'=>peer.ip_address, 'at'=>Time.now.to_i,
                    'method'=>listener.protocol.upcase, 'status'=>status, 'bytes'=>0)
   end

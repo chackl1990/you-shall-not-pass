@@ -120,6 +120,33 @@ module Updates
     ENV['GATE_REVISION'] || 'Local build'
   end
 
+  # Files are activated before Ruby starts. A completed check can identify
+  # the release tag for a running revision without another network request.
+  def sidebar_version
+    @sidebar_version ||= begin
+      installed = UpdateFiles.new.installed
+      installed = {} unless installed.is_a?(Hash)
+      checked = state
+      sha = installed['sha'] || (checked['sha'] if checked['available'] == false)
+      tag = installed['tag']
+      tag ||= checked['label'] if sha && checked['sha'] == sha && checked['source'] != 'main'
+      version = tag || sha
+      # An /app bind mount hides the image's compiled templates and can
+      # contain a completely different revision than the Docker build.
+      version = ENV['GATE_REVISION'] if !version && File.file?(File.join(__dir__, 'portal_templates.rb'))
+      version = version.to_s
+      if UpdateFiles::SHA.match?(version)
+        version[0,12]
+      elsif GithubUpdates::TAG.match?(version) && version != 'unknown'
+        version
+      else
+        'development'
+      end
+    rescue JSON::ParserError, SystemCallError
+      'development'
+    end
+  end
+
   def busy? = LOCK.synchronize { !!@busy }
 
   def reserve
@@ -194,6 +221,6 @@ module Updates
       warn "Update check failed (#{e.class})"
       next_row['error'] = 'Could not verify the update. Check GitHub access and try again.'
     end
-    Store.save('updates', next_row)
+    Store.save('updates', next_row).tap { @sidebar_version = nil }
   end
 end

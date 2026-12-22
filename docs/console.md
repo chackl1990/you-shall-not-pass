@@ -4,13 +4,15 @@
 
 Record tables show the local ID in the first column. Use the host ID to match Grafana series. Migration tables label source identifiers separately from local IDs.
 
-The record editor stays 3% of the viewport height from the top as you switch tabs. The main area is at most 1,000 pixels wide. Select a record row or focus its name and press Enter to open a 660-pixel editor with one setting per row. The editor fits smaller screens. Close it with Escape or the close button. Links and action buttons inside a row retain their own actions. Under **Hosts → General → Domains / Sources**, use **Add domain** and **Remove** to maintain the list. Use the label or the switch to change a setting. Save the form to apply changes unless the control explicitly saves immediately, such as **Certificates → Let's Encrypt requests**.
+The record editor stays 3% of the viewport height from the top as you switch tabs. The main area is at most 1,000 pixels wide. Select a record row to open a 660-pixel editor with one setting per row. The editor fits smaller screens. Close it with Escape or the close button. Links and action buttons inside a row retain their own actions. Under **Hosts → General → Domains / Sources**, use **Add domain** and **Remove** to maintain the list. Use the label or the switch to change a setting. Save the form to apply changes unless the control explicitly saves immediately, such as **Certificates → Let's Encrypt requests**.
 
 Every multi-selection has a search field above the options and a checkbox on the left. Type part of a name to filter the list. Clearing the search restores all rows. Filtering never clears a selection. Check the selected count before saving. This applies to managers, access lists, user lists, login exceptions, OTP exceptions, the global blocklist and custom locations.
 
 Actions such as deletion, removing a location, changing a lock, restoring a version or exporting a private key open a confirmation dialog. Check the action and target before continuing. Choose **Cancel** or press Escape to leave the record unchanged.
 
 ## Hosts and streams
+
+Click a host name to open the first concrete source address in a new tab. The link keeps the source path and uses HTTPS when the host serves it. Wildcard-only hosts have no single address to open. Click the rest of the row or focus its ID and press Enter to edit the host.
 
 The **Hosts** table shows ID, name and status first, followed by domains or source paths, host type and authentication. Each source has its own line. Administrators can delete the host from the last column. **Host type** shows whether NGINX forwards the request, redirects it or returns a 404. **Authentication** shows the configured login method. **No authentication** means the host does not prompt for credentials. Network restrictions and global blocks still apply.
 
@@ -65,3 +67,15 @@ The newest entries appear at the bottom. Turn off **Auto-scroll** to keep your r
 Open **Settings → Network**. The built-in Nginx passes the actual TCP peer to Ruby automatically. Leave the list empty when clients connect directly. Each row accepts one external proxy IP, CIDR or DNS name. Remove unwanted rows and save the settings. Compare the connected peer and effective client after saving.
 
 Only trust proxies that sanitize forwarding headers. Ruby walks X-Forwarded-For from right to left while the current hop is trusted, falling back to X-Real-IP when the chain is empty. This affects client network rules, locks and OTP exemptions. Cloudflare-only hosts use a separate check of the peer and CF-Connecting-IP.
+
+## Reviewing access and configuration changes
+
+The signed-in sidebar shows the application tag or short revision, Ruby version and NGINX version. A local checkout without revision information shows **development**. Public sign-in pages omit the version panel.
+
+Text log windows have a dedicated vertical scrollbar. **Logs → Sign-ins** shows management and service sign-ins in a table with result filters and lock controls. All other log tabs, including **Changes**, display up to 500 matching entries as text, oldest first. Turn off **Auto-scroll** to read earlier entries while updates continue. The scope filter also applies to configuration changes.
+
+**Nginx access** shows recent events from RAM. **Saved access** shows events saved in SQLite. Switching between these two views keeps the scope and peer IP filters. Both refresh at the interval configured under **Settings → Nginx**.
+
+Enable **Persist access logs** globally and on the individual host or stream to save events in batches. Busy services can generate heavy disk writes and larger backups. Turning either switch off stops new writes for that service. Saved events remain until their retention period expires. See [saving access events](monitoring.md#saving-access-events).
+
+On **Certificates**, expand **Certificate checks · ACME & DNS request log** to see the last 100 events in your browser’s time zone, oldest first. Use **Refresh log** to load new events. The window shares the **Auto-scroll** setting with **Logs**. Turn it off to keep your scroll position when refreshing.

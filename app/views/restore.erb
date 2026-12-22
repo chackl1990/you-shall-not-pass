@@ -1,0 +1,28 @@
+<form class="card" method="post" action="/backups" data-sealed>
+  <%= csrf_field %>
+  <input type="hidden" name="action" value="restore">
+  <input type="hidden" name="backup_id" value="<%= h @snapshot[:name] %>" data-secret disabled>
+  <div class="card-body">
+    <p class="mb-1">Restore the snapshot from <strong><time data-time="<%= @snapshot[:created] %>"><%= Time.at(@snapshot[:created]).utc %></time></strong></p>
+    <p class="text-break"><code><%= h @snapshot[:name] %></code></p>
+    <div class="alert alert-danger d-block">
+      <strong>This replaces live data and restarts the entire container.</strong>
+      <ul class="mb-0 mt-2 ps-3">
+        <li>Configuration, users, passwords, access rules, certificates, keys and saved logs revert to the selected date. Restored DNS provider scripts can execute code.</li>
+        <li>All connections close. Sessions, API tokens and stream grants expire.</li>
+        <li>Sign in again using the management address, credentials and second factor from the snapshot. Docker must have an automatic restart policy.</li>
+      </ul>
+    </div>
+    <p>The service verifies the snapshot and saves a separate manual safety snapshot first. Keep enough free space for both copies and avoid further changes until restart.</p>
+    <label class="form-check">
+      <input class="form-check-input" type="checkbox" name="ack" value="1" required>
+      <span class="form-check-label">I trust this snapshot, have the restored login details and accept the interruption.</span>
+    </label>
+    <label class="form-label mt-3" for="restore-password">Current management password for <%= h @user['username'] %></label>
+    <input id="restore-password" type="password" name="password" class="form-control" autocomplete="current-password" data-secret disabled required>
+  </div>
+  <div class="card-footer d-flex justify-content-end gap-2">
+    <a class="btn" href="/backups">Cancel</a>
+    <button class="btn btn-danger" type="submit">Restore and restart Docker</button>
+  </div>
+</form>

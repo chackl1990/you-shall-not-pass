@@ -99,8 +99,9 @@ module Logbook
       STATS.each { |metric| Integer metric, null: false }
       primary_key %i[at scope]
     end
+    AccessArchive.setup
     RamEvents.reset
-    refresh_servers
+    refresh_servers(startup: true)
   end
 
   # Only map known server names to internal IDs. Never persist header values.
@@ -108,7 +109,9 @@ module Logbook
   def host_names = @host_names || {}
   def host_ids = host_names.keys
 
-  def refresh_servers
+  def refresh_servers(startup: false)
+    settings = Store.settings
+    saved_scopes = []
     labels = {}
     servers = {}
     %w[hosts streams].each do |kind|
@@ -117,13 +120,18 @@ module Logbook
           labels[Integer(item.fetch('id'))] = item['name'].to_s.gsub(/["\\\n]/) { |c| c == "\n" ? '\n' : "\\#{c}" }.freeze
         end
         next unless item.fetch('enabled', true)
+        if settings['persist_access_log'] == true && item['persist_access_log'] == true
+          saved_scopes << "#{kind}:#{item['id']}"
+        end
         names = kind == 'hosts' ? Array(item['domains']) : [item['auth_domain']]
         names.each { |name| servers[name.partition('/').first.downcase] = "#{kind}:#{item['id']}" unless name.to_s.empty? }
       end
     end
     @servers = servers.freeze
     @host_names = labels.freeze
-    @log_interval = Integer(Store.settings.fetch('log_interval', 15)).clamp(1, 60)
+    @log_interval = Integer(settings.fetch('log_interval', 15)).clamp(1, 60)
+    RamEvents.logging = RamEvents.details?(settings)
+    AccessArchive.configure(saved_scopes, startup: startup)
   end
 
   # Keep the existing SQLite grouping key compatible with historical data.
@@ -222,12 +230,16 @@ module Logbook
       return PROCESS_LOCK.synchronize { PROCESS_LOGS.fetch(kind).dup }
     end
     raise Management::Forbidden if kind == 'errors' && user['admin'] != true
-    raise ArgumentError unless %w[errors access].include?(kind)
+    raise ArgumentError unless %w[errors access saved_access audit].include?(kind)
     labels = Access.scope_labels(user)
     Access.recent_log(kind, user, scope: scope, ip: ip).reverse.map do |row|
       service = labels[row['scope']] || row['scope']
-      fields = if kind == 'access'
+      fields = case kind
+               when 'access', 'saved_access'
                  [service, row['ip'], row['method'], row['status'], Logbook.bytes(row['bytes'])]
+               when 'audit'
+                 [service, ("Source ID #{row['source_id']}" if row['source_id']),
+                  ("User ID #{row['source_user']}" if row['source_user']), row['actor'], row['action']]
                else
                  [row['severity'], service, row['category'], row['phase'], row['detail'], row['hint'], "×#{row['occurrences']}"]
                end
@@ -257,6 +269,7 @@ module Logbook
     flush_errors
     Store.db[:nginx_errors].where { at < cutoff }.delete
     Store.db[:http_hours].where { at < cutoff }.delete
+    Store.db[:access_events].where { at < cutoff }.delete
     RamEvents.flush
   end
 

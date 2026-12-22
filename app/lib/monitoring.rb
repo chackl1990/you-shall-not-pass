@@ -110,6 +110,7 @@ class Monitoring
       caught_up = @traffic.tick(now: now, interval: interval, hosts: Logbook.host_ids)
       # Nginx can still be opening the log on the very first probe.
       @read_at = nil unless caught_up
+      AccessArchive.schedule
       RamEvents.rotate(@pid, now) if @pid && caught_up
     end
   end

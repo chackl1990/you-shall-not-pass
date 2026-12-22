@@ -63,7 +63,7 @@
       if (form.dataset.busy) return;
       form.dataset.busy = '1';
       try {
-        const action = new URL(form.action);
+        const action = new URL(form.getAttribute('action'), location.href);
         if (action.origin !== location.origin) throw new Error('Invalid origin');
         const fields = Object.fromEntries(inputs.map(i => [i.dataset.key, i.value]));
         const payload = await seal(fields, action.pathname, form.elements._csrf.value);

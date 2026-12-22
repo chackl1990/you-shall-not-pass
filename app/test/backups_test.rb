@@ -3,7 +3,7 @@
 require 'open3'
 require 'rack/mock'
 require_relative 'helper'
-require_relative '../lib/management'
+require_relative '../lib/app'
 require_relative '../lib/backups'
 
 class BackupsTest < GateTest
@@ -145,8 +145,86 @@ class BackupsTest < GateTest
     assert_raises(Management::Forbidden) { Backups.perform({ 'action' => 'create' }, @manager) }
   end
 
+  def prepare_restore
+    @admin = Store.save('users', @admin.merge('password_hash'=>Identity.password_hash('correct-test-password')))
+    action('create')
+    Store.save('hosts', @host.merge('name'=>'after'))
+    {'action'=>'restore', 'backup_id'=>Backups.entries.first[:name], 'ack'=>'1'}
+  end
+
+  def submit_restore(params, password: 'correct-test-password')
+    Backups.perform(params, @admin, password: password, ip: '192.0.2.3')
+  end
+
+  def test_restore_rejects_bad_requests_before_scheduling
+    params = prepare_restore
+    Maintenance.stub(:enabled?, true) do
+      assert_raises(Management::Forbidden) { Backups.perform(params, @manager) }
+      assert_raises(Management::Forbidden) { Backups.perform(params, @admin) }
+      assert_raises(ArgumentError) { submit_restore(params.merge('ack'=>'0')) }
+      assert_raises(ArgumentError) { submit_restore(params.merge('backup_id'=>'../')) }
+      assert_raises(Backups::WrongPassword) { submit_restore(params, password: 'wrong') }
+      assert_equal false, Store.recent('login_logs').first['success']
+      Maintenance.stub(:required, ['docker']) { assert_raises(ArgumentError) { submit_restore(params) } }
+      File.write(File.join(Backups.root, params['backup_id'], 'files/master.key'), 'x' * 32)
+      assert_raises(ArgumentError) { submit_restore(params) }
+      refute BackupRestore.pending?(@tmp)
+      refute Updates.busy?
+      refute Maintenance.restarting?
+      assert_equal 1, Backups.entries.size
+      assert_equal 'after', Store.get('hosts', @host['id'])['name']
+    end
+  end
+
+  def test_unconfirmed_restore_rolls_back_before_next_start
+    params = prepare_restore
+    FileUtils.mkdir_p(File.join(@tmp, 'nginx'))
+    previous = File.join(@tmp, 'nginx/nginx.conf')
+    File.write(previous, 'previous')
+    untouched = File.join(@tmp, 'operator-data')
+    File.write(untouched, 'keep')
+    Maintenance.stub(:enabled?, true) { submit_restore(params) }
+    assert_equal 'docker', Maintenance.restart_target
+    assert_raises(ArgumentError) { action('delete', 'backup_id'=>params['backup_id']) }
+    assert_equal 2, Backups.entries.size
+    assert_equal 'after', Store.get('hosts', @host['id'])['name']
+    Store.db.disconnect
+    trial = BackupRestore.activate(@tmp)
+    assert_equal params['backup_id'], trial['snapshot']
+    refute File.exist?(previous)
+    Store.setup(@tmp)
+    assert_equal 'before', Store.get('hosts', @host['id'])['name']
+    Store.db.disconnect
+    # Simulate an interrupted launch, including a new transient database file.
+    File.write(File.join(@tmp, 'gate.sqlite-wal'), 'partial')
+    rolled_back = BackupRestore.activate(@tmp)
+    assert rolled_back['failed']
+    refute BackupRestore.pending?(@tmp)
+    assert_equal 'keep', File.read(untouched)
+    assert_equal 'previous', File.read(previous)
+    Store.setup(@tmp)
+    assert_equal 'after', Store.get('hosts', @host['id'])['name']
+    assert_equal 2, Backups.entries.size
+  ensure
+    Maintenance.instance_variable_set(:@deadline, nil)
+    Updates.release
+  end
+
+  def test_restored_bytes_checked_again_after_docker_exit
+    params = prepare_restore
+    Maintenance.stub(:enabled?, true) { submit_restore(params) }
+    Store.db.disconnect
+    File.write(File.join(BackupRestore.path(@tmp), 'files/master.key'), 'bad')
+    capture_io { assert BackupRestore.activate(@tmp)['failed'] }
+    refute BackupRestore.pending?(@tmp)
+    Store.setup(@tmp)
+    assert_equal 'after', Store.get('hosts', @host['id'])['name']
+  ensure
+    Maintenance.instance_variable_set(:@deadline, nil)
+    Updates.release
+  end
+
   def test_management_console_admin_only_and_csrf
-    require_relative '../lib/app'
     app = Rack::MockRequest.new(App.new)
     request = lambda do |user, verb, params|
       token = Identity.issue('admin', Store.settings, user)
@@ -160,6 +238,12 @@ class BackupsTest < GateTest
     assert_equal 403, request.call(@admin, 'POST', { 'action' => 'create' }).status
     assert_empty Backups.entries
     assert_equal 303, request.call(@admin, 'POST', params).status
+    restore = params.merge('action'=>'restore', 'backup_id'=>Backups.entries.first[:name],
+                           'ack'=>'1', 'password'=>'unsealed')
+    assert_equal 403, request.call(@manager, 'POST', restore).status
+    assert_equal 403, request.call(@admin, 'POST', restore.reject { |key, _| key == '_csrf' }).status
+    assert_equal 422, request.call(@admin, 'POST', restore).status
+    refute BackupRestore.pending?(@tmp)
     page = request.call(@admin, 'GET', {})
     assert_equal 200, page.status
     assert_includes page.body, Backups.entries.first[:name]

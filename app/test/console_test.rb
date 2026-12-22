@@ -35,6 +35,22 @@ class ConsoleTest < GateTest
     assert_includes response.body, '7 requests · 2 × 4xx · 1 × 5xx'
   end
 
+  def test_sidebar_versions_for_managers_and_admins
+    admin = Store.save('users', 'username'=>'operator', 'admin'=>true, 'enabled'=>true)
+    [@owner,admin].each do |actor|
+      token = Identity.issue('admin',Store.settings,actor)
+      %w[1.30.0 1.30.1].each do |version|
+        RuntimePatch.stub(:nginx_version, version) do
+          body = request('GET','/',token:token).body
+          assert_includes body, '<dl class="sidebar-versions"'
+          assert_includes body, "<dt>YouShallNotPass</dt><dd>#{Updates.sidebar_version}</dd>"
+          assert_includes body, "<dt>Ruby</dt><dd>#{RUBY_VERSION}</dd>"
+          assert_includes body, "<dt>NGINX</dt><dd>#{version}</dd>"
+        end
+      end
+    end
+  end
+
   def test_template_syntax_error_keeps_backtrace_private
     token = Identity.issue('admin', Store.settings, @owner)
     response = nil
@@ -65,14 +81,14 @@ class ConsoleTest < GateTest
     ENV['NPM_DIR'] = original
   end
 
-  def test_source_audit_ids_are_separate_from_actor_and_action
+  def test_source_audit_ids_have_explicit_labels_in_text_log
     admin = Store.save('users', 'username'=>'admin', 'admin'=>true, 'enabled'=>true)
     Store.save('audit', 'at'=>Time.now.to_i, 'scope'=>'admin', 'actor'=>'NPM user #3',
                'action'=>'NPM update proxy-host #7', 'npm_audit_id'=>20)
     body = request('GET','/logs?log=audit',token:Identity.issue('admin',Store.settings,admin)).body
-    assert_includes body, '<td class="record-id">7</td>'
-    assert_includes body, '<td class="record-id">3</td>'
-    assert_includes body, '<td>NPM user</td><td>NPM update proxy-host</td>'
+    assert_includes body, '<pre id="log-text"'
+    assert_includes body, 'Source ID 7  User ID 3  NPM user  NPM update proxy-host'
+    refute_includes body, '<table'
   end
 
   def test_host_table_explains_type_and_authentication_in_separate_columns
@@ -151,6 +167,7 @@ class ConsoleTest < GateTest
     %w[admin].push(@scope).each do |scope|
       response = request('GET','/_gate/login',scope:scope)
       assert_equal 200, response.status
+      refute_includes response.body, 'sidebar-versions'
       refute_match(/youshallnotpass|mark\.svg|icon\.svg|tabler|nginx|puma|ruby|private label|192\.0\.2\.1|Accounting|Europe\/Vienna/i,response.body)
       %w[mark.svg icon.svg tabler.min.js tabler.min.css certificates.js gate.js access.js gate.css stream.js].each do |asset|
         refute_equal 200, request('GET',"/_gate/#{asset}",scope:scope).status

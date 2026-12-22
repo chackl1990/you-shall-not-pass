@@ -14,6 +14,7 @@ unless File.writable?(data)
 end
 service = NginxService.new
 ruby_restart = ENV.delete('YSNP_RUBY_RESTART')
+restore = BackupRestore.activate(File.expand_path(data))
 portal = PortalProcess.new
 at_exit { portal.stop }
 Store.setup(data)
@@ -48,10 +49,12 @@ end
 monitor = Monitoring.current
 Maintenance.supervise!
 http = server.run
+BackupRestore.confirm(restore)
 Logbook.event('ruby_management', "Puma ready · PID #{Process.pid}")
 puts 'Ruby: management and isolated portal started. HTTPS on container port 81.'
 Logbook.management 'Management hostname restriction active. Requests to other names receive HTTP 421.' unless Store.settings['management_domain'].to_s.empty?
 relay_engine = Relay.new { |id, ip| Gate.stream_allowed?(id, ip) }
+AccessArchive.start
 monitor.start(service.pid, relay_engine.stats, portal.pid)
 stopping = false
 %w[INT TERM].each { |signal| Signal.trap(signal) { stopping = true } }
@@ -110,6 +113,7 @@ ensure
   relay_engine.stop
   relay.join(2)
   monitor.finish_logs
+  AccessArchive.stop
   Logbook.tick
   server.stop(true)
   if reexec

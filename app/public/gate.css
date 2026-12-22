@@ -21,6 +21,14 @@ body{font-variant-numeric:tabular-nums}
 .navbar-vertical .nav-link:hover{background:#113a43;color:#fff}
 .navbar-vertical .nav-link.selected{background:#154c50;color:#fff;font-weight:600}
 .navbar-vertical .nav-link.selected svg{color:var(--mint)}
+#navigation{flex-direction:column}
+.sidebar-versions{
+  display:grid;grid-template-columns:auto minmax(0,1fr);gap:.15rem .5rem;flex:none;
+  margin:auto 1.15rem 0;padding:.65rem 0 .85rem;border-top:1px solid #29505a;
+  font-size:.75rem;line-height:1.35;color:#adc9d0
+}
+.sidebar-versions dt{font-weight:500}
+.sidebar-versions dd{margin:0;text-align:right;color:#e5f4f4;overflow-wrap:anywhere}
 #restart-dot{width:.625rem;height:.625rem;flex:none;border-radius:50%;background:#ff626d}
 .navbar-vertical :focus-visible{outline:2px solid #ffc34c;outline-offset:-2px}
 .nav-label{list-style:none;padding:1.15rem 1.15rem .4rem;color:#91b6bf;font-size:.67rem;font-weight:650;letter-spacing:.11em;text-transform:uppercase}
@@ -43,8 +51,6 @@ details>summary{cursor:pointer}
   .navbar-vertical nav{max-height:calc(100dvh - 5rem);overflow-y:auto}
 }
 @media(max-width:600px){.card-header{display:flex;flex-wrap:wrap}.card-header input[type=search]{max-width:55%}.card-header-tabs{margin-bottom:0}.page-wrapper header .small{display:none}}
-
-#certificate-events { max-height: 20rem; }
 
 /* Compact management controls. Keep the clickable row around each switch. */
 .page-wrapper .card,#action-dialog{
@@ -119,7 +125,21 @@ body:has(#record-editor[open]){overflow:hidden}
 #record-editor .row{--tblr-gutter-y:.65rem}
 #record-editor .switch-field .form-switch{min-height:1.6rem}
 
-#log-text{height:clamp(15rem,55vh,40rem);overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55;background:#10232b;color:#e2f2ef;padding:1rem;margin: .75rem 0 0}
+pre.log-window{
+  height:clamp(15rem,55vh,40rem);overflow-y:scroll;scrollbar-gutter:stable;
+  scrollbar-color:#a6c8d0 #2b4651;scrollbar-width:auto;
+  white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55;
+  background:#10232b;color:#e2f2ef;padding:1rem;margin:.75rem 0 0
+}
+#certificate-events{height:auto;min-height:5rem;max-height:min(20rem,50vh)}
+/* Chromium gives scrollbar-color precedence over WebKit thumb styles. */
+@supports selector(::-webkit-scrollbar){
+  pre.log-window{scrollbar-color:auto}
+  pre.log-window::-webkit-scrollbar{width:14px}
+  pre.log-window::-webkit-scrollbar-track{background:#2b4651}
+  pre.log-window::-webkit-scrollbar-thumb{background:#a6c8d0;border:2px solid #2b4651;border-radius:8px;box-shadow:none}
+  pre.log-window::-webkit-scrollbar-thumb:hover{background:#e2f2ef}
+}
 
 .table .record-name{min-width:7rem}
 .table .record-id{width:1%;white-space:nowrap;text-align:left;font-variant-numeric:tabular-nums;color:var(--tblr-secondary)}

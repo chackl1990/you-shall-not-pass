@@ -8,6 +8,12 @@ A checksum detects accidental changes but does not prove a snapshot is
 trustworthy. Restore only your own trusted snapshots. An installed provider
 can execute Ruby code at startup.
 
+Snapshots include the individual events in **Logs → Saved access**, including
+peer IP addresses. High traffic can make these copies much larger when
+[access log persistence](monitoring.md#saving-access-events) is enabled.
+Turning persistence off or expiring events in the live database leaves
+existing backups unchanged. Review backup retention separately.
+
 ## Management console
 
 An administrator can open **Operations → Backups** and choose **Create
@@ -37,7 +43,18 @@ copy, verifies integrity and publishes the completed directory by rename.
 The snapshots do not contain snapshots of earlier snapshots. Avoid external
 changes to provider files or keys during capture.
 
-### Recover from a console snapshot
+### Restore in the management console
+
+1. Keep host access available and take an independent encrypted backup. Check that the selected snapshot came from a trusted source. Prepare the management address, administrator credentials and second factor that worked on that date. Check free space for both a staged copy and a new safety snapshot.
+2. Open **Operations → Backups**, choose **Restore** on the exact row and review the timestamp and snapshot directory. Confirm the warning and enter the current signed-in administrator’s password. The secure form sends the password and snapshot identifier together. Only administrators in the supervised container can start a restore. Finish pending updates and certificate work first.
+3. Choose **Restore and restart Docker**. Stop making changes. The service verifies checksums, checks the database, master key and administrator availability and saves a manual safety snapshot. It then exits. The Compose restart policy starts the container again. If automatic restarts are disabled, start the container from the Docker host.
+4. Sign in again with credentials from the selected snapshot. Check **Logs → Changes** for the result and safety snapshot name. Verify policies, certificates, management hostname, DNS providers, backup schedule and application access. Reissue API tokens as required.
+
+The service never opens the restored database alongside the old one. Startup skips the saved NGINX configuration, checks the staged files again, moves aside the previous data and regenerates the configuration. If startup stops before confirmation, the next start reinstates the previous files. Check Docker logs if the console stays unavailable. For a restore that starts successfully but has unsuitable settings, restore the manual safety snapshot or follow the offline instructions below.
+
+Restoring replaces the database, master key, certificates, local providers and country database. Sessions, stream leases and API tokens expire. Local snapshots and unrelated top-level files remain in place. The service regenerates runtime directories. This requires writable storage under `/data` with same-filesystem renames. Application code, gems, the container image and Compose settings stay unchanged.
+
+### Recover from a console snapshot offline
 
 Use the identifier shown under **Snapshot directory**. With the default bind mount, a new project name still points to the same directory. Stop the service and keep the original directory intact. The example assumes a separate, empty destination next to the original. Replace SNAPSHOT_DIRECTORY before running the restore.
 

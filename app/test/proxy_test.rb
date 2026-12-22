@@ -21,6 +21,20 @@ class ProxyTest < GateTest
     ENV['NRG_IPV6'] = '0'
   end
 
+  def test_public_host_links_use_public_sources_and_listener_ports
+    item = {'type'=>'proxy', 'domains'=>['*.test', 'public.test/sub/app'], 'scheme'=>'https', 'target'=>'internal'}
+    assert_equal "http://public.test:#{ENV['NRG_HTTP_PORT']}/sub/app", Proxy.public_host_url(item)
+    secure = "https://public.test:#{ENV['NRG_HTTPS_PORT']}/sub/app"
+    assert_equal secure, Proxy.public_host_url(item.merge('certificate_id'=>5))
+    assert_equal secure, Proxy.public_host_url(item.merge('force_ssl'=>true))
+    assert_equal secure, Proxy.public_host_url(item.merge('locations'=>[{'access'=>{'login'=>'basic'}}]))
+    assert_nil Proxy.public_host_url(item.merge('domains'=>['*.example.test/path']))
+    assert_nil Proxy.public_host_url(item.merge('domains'=>['bad@name.test/path']))
+    assert_nil Proxy.public_host_url(item.merge('domains'=>['public.test///other.test']))
+    ENV['NRG_HTTP_PORT'] = '80'
+    assert_equal 'http://[2001:db8::1]/app', Proxy.public_host_url(item.merge('domains'=>['2001:db8::1/app']))
+  end
+
   def teardown
     (PORTS + ['NRG_IPV6']).each { |key| ENV[key] = @old_env[key] }
     super
@@ -71,6 +85,79 @@ class ProxyTest < GateTest
     row['incoming_port'] = 25000
     assert_raises(ArgumentError) { Proxy.validate_streams([row, row]) }
     Proxy.validate_streams([row, row.merge('tcp'=>false, 'udp'=>true)])
+  end
+
+  def test_default_proxy_temp_limit_respects_only_explicit_http_overrides
+    old_root = RamEvents.root
+    skip 'nginx required' unless system('nginx', '-v', out: File::NULL, err: File::NULL)
+    RamEvents.start
+    custom = <<~NGINX
+      # proxy_max_temp_file_size 8m;
+      map $host $custom_label { default "a; proxy_max_temp_file_size 2m;"; }
+      server { listen 127.0.0.1:#{Proxy.http_port}; server_name other.example.test; proxy_max_temp_file_size 1m; }
+    NGINX
+    Store.save('settings', Store.settings.merge('advanced_http'=>custom))
+    Proxy.apply(bootstrap: true)
+    config = File.read("#{Proxy.directory}/nginx.conf")
+    assert_includes config, "proxy_temp_path #{RuntimeDirectory.events}/proxy;"
+    assert_includes config, 'proxy_max_temp_file_size 0;'
+    assert_includes config, custom.strip
+
+    custom += "keepalive_timeout 12; proxy_max_temp_file_size 16m;"
+    Store.save('settings', Store.settings.merge('advanced_http'=>custom))
+    Proxy.apply(bootstrap: true)
+    config = File.read("#{Proxy.directory}/nginx.conf")
+    refute_includes config, 'proxy_max_temp_file_size 0;'
+    assert_includes config, 'proxy_max_temp_file_size 16m;'
+    assert_includes config, "proxy_temp_path #{RuntimeDirectory.events}/proxy;"
+  ensure
+    RamEvents.instance_variable_set(:@root, old_root)
+  end
+
+  def test_large_proxied_response_to_a_paused_reader_does_not_spill
+    skip 'nginx required' unless system('nginx', '-v', out: File::NULL, err: File::NULL)
+    puma = Puma::Server.new(App.new, nil, min_threads: 1, max_threads: 2)
+    puma.add_tcp_listener('127.0.0.1', Integer(ENV['NRG_PUMA_PORT']))
+    puma.run
+    target = TCPServer.new('127.0.0.1', 0)
+    Store.save('hosts', proxy_record.merge('login'=>'none', 'port'=>target.local_address.ip_port))
+    Proxy.apply(bootstrap: true)
+    error_log = "#{Proxy.directory}/test-stderr.log"
+    pid = spawn('nginx', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf',
+                '-g', 'daemon off;', err: error_log)
+    chunk = 'x' * 65_536
+    chunks = 128
+    sender = Thread.new do
+      peer = target.accept
+      request = +''
+      request << peer.readpartial(4096) until request.include?("\r\n\r\n")
+      peer.write("HTTP/1.1 200 OK\r\nContent-Length: #{chunks * chunk.bytesize}\r\nConnection: close\r\n\r\n")
+      chunks.times { peer.write(chunk) }
+    ensure
+      peer&.close
+    end
+    Timeout.timeout(15) do
+      version = File.read("#{Proxy.directory}/nginx.conf")[/return 200 "([a-f0-9]{24})"/, 1]
+      sleep(0.01) until Proxy.serving?(version)
+      TCPSocket.open('127.0.0.1', Proxy.http_port) do |client|
+        client.write("GET /large HTTP/1.1\r\nHost: app.example.test\r\nConnection: close\r\n\r\n")
+        assert_match %r{\AHTTP/1\.1 200 }, client.gets
+        client.gets("\r\n\r\n")
+        sleep 0.15 # Fill the downstream socket while the upstream writes at full speed.
+        assert chunks.times.all? { client.read(chunk.bytesize) == chunk }, 'Unexpected or truncated proxy response'
+        assert_nil client.read(1)
+      end
+      sender.value
+      refute_match(/buffered to a temporary file/i, File.read(error_log))
+    end
+  ensure
+    sender&.kill&.join
+    target&.close
+    if pid
+      Process.kill('TERM', pid)
+      Process.wait(pid)
+    end
+    puma&.stop(true)
   end
 
   def test_real_nginx_reloads_and_authorizes_before_redirecting

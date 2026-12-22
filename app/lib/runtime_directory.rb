@@ -7,6 +7,33 @@ require 'tmpdir'
 module RuntimeDirectory
   extend self
 
+  BUFFER_PATHS = {'client_body'=>'body', 'proxy'=>'proxy', 'fastcgi'=>'fastcgi', 'uwsgi'=>'uwsgi', 'scgi'=>'scgi'}.freeze
+  TEMP_DIRECTIVE = /\b(?:client_body|proxy|fastcgi|uwsgi|scgi)_temp_path\b/i
+
+  # NGINX starts a comment only at a token boundary. Consume quoted values
+  # (which can span lines), escapes and unquoted words before the next '#'.
+  NGINX_TOKEN = /#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{};]|(?:\\.|[^\s;{\\])+/m
+
+  def without_comments(config)
+    return config unless config.include?('#')
+    config.gsub(NGINX_TOKEN) { |token| token.start_with?('#') ? '' : token }
+  end
+
+  # Warm starts must not revive an old per-location override or an NGINX
+  # default directory outside the managed tmpfs.
+  def managed_buffers?(config, root)
+    seen = {}
+    without_comments(config).each_line do |line|
+      next unless TEMP_DIRECTIVE.match?(line)
+      content = line.strip
+      name = content.split('_temp_path', 2).first
+      path = BUFFER_PATHS[name]
+      return false unless path && !seen[name] && content == "#{name}_temp_path #{root}/#{path};"
+      seen[name] = true
+    end
+    seen.size == BUFFER_PATHS.size
+  end
+
   def events
     @events ||= prepare
   end
@@ -33,6 +60,16 @@ module RuntimeDirectory
       root = saved
     else
       root = Dir.mktmpdir('ysnp-', parent)
+    end
+    if ENV['YSNP_CONTAINER']
+      device = File.stat('/tmp').dev
+      [root, *BUFFER_PATHS.values.map { |child| File.join(root, child) }].each do |path|
+        stat = File.lstat(path)
+        abort 'Unsafe NGINX tmpfs directory' unless stat.directory? && stat.dev == device
+      rescue Errno::ENOENT
+        # NGINX creates missing subdirectories within the private root.
+        next
+      end
     end
     at_exit { FileUtils.remove_entry_secure(root) if File.directory?(root) }
     root

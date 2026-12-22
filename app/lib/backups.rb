@@ -1,10 +1,12 @@
 # frozen_string_literal: true
 
 require 'time'
-require_relative 'backup_snapshot'
+require_relative 'backup_restore'
+require_relative 'maintenance'
 
 module Backups
   extend self
+  class WrongPassword < StandardError; end
   INTERVALS = { 'off' => 0, 'hourly' => 3600, 'daily' => 86_400, 'weekly' => 604_800 }.freeze
   NAME = /\A(\d{8}T\d{6}Z)-(manual|scheduled)-[0-9a-f]{12}\z/
 
@@ -42,10 +44,11 @@ module Backups
     end
   end
 
-  def perform(params, user)
+  def perform(params, user, password: nil, ip: nil)
     raise Management::Forbidden unless user && user['enabled'] && user['admin']
     actor = user.fetch('username')
     lock do
+      raise BackupSnapshot::Busy if BackupRestore.pending?(Store.data)
       case params['action']
       when 'schedule'
         frequency = params['interval']
@@ -61,10 +64,23 @@ module Backups
       when 'create'
         name = create('manual', Time.now.to_i)
         audit(actor, "Created backup #{name}")
-      when 'verify', 'delete'
+      when 'verify', 'delete', 'restore'
         name = params['backup_id']
         raise ArgumentError, 'Select an existing snapshot.' unless name.is_a?(String) && entries.any? { |e| e[:name] == name }
-        if params['action'] == 'verify'
+        if params['action'] == 'restore'
+          raise ArgumentError, 'Confirm the restore warning.' unless params['ack'] == '1'
+          # Only the sealed form handler can supply the verified password.
+          raise Management::Forbidden unless ip && password.is_a?(String)
+          valid = Identity.matches?(user['password_hash'], password)
+          raise WrongPassword unless Access.attempt('admin', ip, valid)
+          Maintenance.restore do
+            BackupRestore.stage(Store.data, File.join(root, name), actor) do
+              safety = create('manual', Time.now.to_i)
+              audit(actor, "Requested restore of #{name}. Safety snapshot #{safety}.")
+              safety
+            end
+          end
+        elsif params['action'] == 'verify'
           BackupSnapshot.verify(File.join(root, name))
           Store.save('backup_policy', policy.merge('verified' => name, 'verified_at' => Time.now.to_i))
           audit(actor, "Verified backup #{name}")
@@ -85,6 +101,7 @@ module Backups
   def tick(now = Time.now.to_i)
     return unless due?(policy, now)
     lock do
+      next if BackupRestore.pending?(Store.data)
       schedule = policy
       next unless due?(schedule, now)
       begin

@@ -445,14 +445,33 @@ module Proxy
     NGINX
   end
 
+  def requires_https?(item)
+    login?(item) || item['force_ssl'] ||
+      (item['type'] == 'proxy' && Array(item['locations']).any? do |route|
+        route.is_a?(Hash) && route['access'].is_a?(Hash) && route['access']['login'] == 'basic'
+      end)
+  end
+
+  # Use a public source, never the private upstream or redirect destination.
+  def public_host_url(item)
+    source = Array(item['domains']).find { |entry| entry.is_a?(String) && !entry.start_with?('*.') }
+    return unless source
+    name, slash, suffix = source.partition('/')
+    address = endpoint(host(name))
+    prefix = slash.empty? ? '' : folder("/#{suffix}")
+    secure = item['certificate_id'] || requires_https?(item)
+    scheme, number, standard = secure ? ['https', https_port, 443] : ['http', http_port, 80]
+    "#{scheme}://#{address}#{":#{number}" unless number == standard}#{prefix}"
+  rescue ConfigError
+    # Inactive imports can contain invalid addresses awaiting review.
+    nil
+  end
+
   def server(item, names, stream: false, prefixes: [''])
     id = Integer(item['id'])
     scope = "#{stream ? 'streams' : 'hosts'}:#{id}"
-    if item['type'] == 'proxy'
-      LocationPolicy.validate!(item, references: false)
-      location_login = Array(item['locations']).any? { |route| route.dig('access', 'login') == 'basic' }
-    end
-    force = stream || login?(item) || location_login || item['force_ssl']
+    LocationPolicy.validate!(item, references: false) if item['type'] == 'proxy'
+    force = stream || requires_https?(item)
     secure = force || item['certificate_id']
     # Explicit Force SSL follows NPM. An implicit portal upgrade retains the method.
     upgrade_code = item['force_ssl'] ? 301 : 308
@@ -512,15 +531,32 @@ module Proxy
     ENV[key] ? "127.0.0.1:#{port(ENV[key])}" : "unix:#{socket}"
   end
 
+  # Only an HTTP-wide directive replaces the default. Ignore comments,
+  # quoted parameters and overrides inside server or location blocks.
+  def http_proxy_temp_limit?(text)
+    return false unless text.include?('proxy_max_temp_file_size')
+    depth = 0
+    start = true
+    text.scan(/#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\\.|[{};]|[^\s#{};"'\\]+/) do |token|
+      next if token.start_with?('#')
+      return true if depth.zero? && start && token == 'proxy_max_temp_file_size'
+      depth += 1 if token == '{'
+      depth -= 1 if token == '}'
+      start = token == ';' || token == '}'
+    end
+    false
+  end
+  private :http_proxy_temp_limit?
+
   def preview(version: 'preview')
     settings = Store.settings
     disabled = []
     %w[hosts streams].each do |kind|
       Store.all(kind).each do |item|
-        disabled << "#{kind}:#{item['id']}" if RamEvents.normalize(item)['access_log'] == false
+        disabled << "#{kind}:#{item['id']}" unless RamEvents.details?(RamEvents.normalize(item))
       end
     end
-    log_all = RamEvents.normalize(settings)['access_log'] != false
+    log_all = RamEvents.details?(RamEvents.normalize(settings))
     events_dir = safe_file(Logbook.directory)
     domains = [settings['management_domain'].to_s.downcase]
     servers = []
@@ -540,6 +576,7 @@ module Proxy
       end
     end
     raise ConfigError, 'Duplicate domain' unless domains.uniq.size == domains.size
+    advanced_http = RamEvents.directives(settings['advanced_http'])
     dir = directory
     <<~NGINX
       load_module #{safe_file(ENV.fetch('NGINX_HEADERS_MODULE', '/usr/lib/nginx/modules/ngx_http_headers_more_filter_module.so'))};
@@ -557,6 +594,7 @@ module Proxy
                            'X-Framework' 'X-Version' 'X-Backend' 'X-Served-By' 'X-Cache-Hits' 'Server-Timing';
         client_body_temp_path #{events_dir}/body;
         proxy_temp_path #{events_dir}/proxy;
+        #{'proxy_max_temp_file_size 0;' unless http_proxy_temp_limit?(advanced_http)}
         fastcgi_temp_path #{events_dir}/fastcgi;
         uwsgi_temp_path #{events_dir}/uwsgi;
         scgi_temp_path #{events_dir}/scgi;
@@ -611,7 +649,7 @@ module Proxy
           ssl_reject_handshake on;
           return 404;
         }
-        #{RamEvents.directives(settings['advanced_http'])}
+        #{advanced_http}
         #{management(settings)}
         #{servers.join("\n")}
       }
@@ -646,8 +684,7 @@ module Proxy
       File.open("#{dir}/apply.lock", File::RDWR | File::CREAT, 0o600) do |lock|
         lock.flock(File::LOCK_EX)
         install(dir, bootstrap, reuse).tap do
-          RamEvents.logging = Store.settings.fetch('access_log',true)
-          Logbook.refresh_servers
+          Store.db.after_commit { Logbook.refresh_servers }
           Logbook.event('ruby_management', bootstrap ? 'Nginx configuration prepared' : 'Nginx configuration applied')
         end
       end

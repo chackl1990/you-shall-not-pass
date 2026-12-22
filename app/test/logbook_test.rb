@@ -111,6 +111,89 @@ class LogbookTest < GateTest
     refute_includes rows.inspect, '192.0.2.1'
   end
 
+  def test_archive_requires_two_explicit_opt_ins_and_never_backfills
+    settings = Store.settings.merge('access_log' => true)
+    service = @host.merge('access_log' => true)
+    # Existing access_log values control RAM details, never storage.
+    [[nil, nil], [true, false], [false, true]].each do |global, local|
+      Store.save('settings', global.nil? ? settings : settings.merge('persist_access_log' => global))
+      Store.save('hosts', local.nil? ? service : service.merge('persist_access_log' => local))
+      Logbook.refresh_servers
+      RamEvents.record(JSON.parse(line), @now + 5)
+      AccessArchive.flush
+      assert_empty Store.db[:access_events].all
+    end
+    assert_equal 3, RamEvents.recent.size
+    Store.save('settings', settings.merge('persist_access_log' => true))
+    Logbook.refresh_servers
+    at = Time.now.to_i + 2
+    # The first line arrived before opt-in and was still in the raw log.
+    File.write(Logbook.active, line(at: @now) + line(at: at).sub('GET', 'SECRET') +
+                               [@other, 'admin', 'default'].map { |scope| line(scope: scope, at: at) }.join)
+    @meter.tick(now: at)
+    AccessArchive.flush
+    assert_equal 3, @meter.totals[:requests]
+    saved = Store.db[:access_events].all
+    assert_equal 1, saved.size
+    assert_equal({at: at, scope: @scope, ip: '192.0.2.1', method: 'OTHER', status: 200, bytes: 42},
+                 saved.first.reject { |key, _| key == :id })
+    refute_match(/private|token|SECRET/, saved.inspect)
+
+    Store.save('hosts', service.merge('persist_access_log' => false))
+    Logbook.refresh_servers
+    RamEvents.record(JSON.parse(line), at + 1)
+    AccessArchive.flush
+    assert_equal 1, Store.db[:access_events].count
+  end
+
+  def test_saved_host_and_stream_events_obey_current_permissions_and_retention
+    Store.save('settings', Store.settings.merge('persist_access_log' => true, 'retention' => 1))
+    Store.save('hosts', @host.merge('persist_access_log' => true))
+    stream = Store.save('streams', 'name' => 'TCP', 'persist_access_log' => true)
+    scope = "streams:#{stream['id']}"
+    Logbook.refresh_servers
+    at = Time.now.to_i + 2
+    RamEvents.record(JSON.parse(line), at)
+    RamEvents.push('scope' => scope, 'ip' => '2001:db8::1', 'method' => 'TCP',
+                   'at' => at, 'status' => 200, 'bytes' => 0)
+    AccessArchive.flush
+    Logbook.setup
+    assert_empty RamEvents.recent
+    assert_equal [scope, @scope], Access.recent_log('saved_access', @admin).map { |row| row['scope'] }
+    assert_equal ['TCP'], Access.recent_log('saved_access', @admin, ip: 'db8').map { |row| row['method'] }
+    assert_equal [@scope], Access.recent_log('saved_access', @manager).map { |row| row['scope'] }
+    assert_empty Logbook.text('saved_access', @manager, scope: scope)
+    assert_empty Logbook.text('saved_access', @manager, ip: 'db8')
+    Store.save('hosts', @host.merge('manager_ids' => []))
+    assert_empty Access.recent_log('saved_access', @manager)
+    Logbook.tick(now: at + 86_401)
+    assert_empty Store.db[:access_events].all
+  end
+
+  def test_archive_writer_flushes_batches_and_drains_on_shutdown
+    Store.save('settings', Store.settings.merge('persist_access_log' => true))
+    Store.save('hosts', @host.merge('persist_access_log' => true))
+    Logbook.refresh_servers
+    at = Time.now.to_i + 2
+    row = JSON.parse(line)
+    events = Store.db[:access_events]
+    AccessArchive.start
+    begin
+      129.times { RamEvents.record(row, at) }
+      AccessArchive.schedule
+      Timeout.timeout(5) { sleep(0.01) until events.count == 129 }
+      AccessArchive::BATCH.times { RamEvents.record(row, at) }
+      Timeout.timeout(5) { sleep(0.01) until events.count == 129 + AccessArchive::BATCH }
+      RamEvents.record(row.merge('status' => 503), at + 1)
+    ensure
+      AccessArchive.stop
+    end
+    assert_equal 130 + AccessArchive::BATCH, events.count
+    saved = Access.recent_log('saved_access', @manager)
+    assert_equal 500, saved.size
+    assert_equal 503, saved.first['status']
+  end
+
   def test_stderr_uses_fixed_labels_and_no_raw_messages
     sensitive = '2026/12/21 01:02:03 [error] 24#24: *4 upstream timed out, request: "GET /private?token=secret"'
     Logbook.consume(StringIO.new(([sensitive] * 2 + ['nginx: [crit] /private/secret.pem', 'secret']).join("\n")))

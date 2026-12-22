@@ -62,7 +62,7 @@ def smoke(token):
         page.fill("#f-name", HOST)
         page.fill("#f-domains", DOMAIN)
         page.select_option("#f-type", "dead")
-        page.locator("input[name=access_log]").uncheck()
+        assert not page.locator("input[name=persist_access_log]").is_checked()
         page.get_by_role("button", name="Save changes").click()
         page.wait_for_url(BASE + "/hosts?saved=1")
 
@@ -155,7 +155,7 @@ def smoke(token):
         assert "Nginx · Responses by host" in page.locator("#monitoring").inner_text()
         page.goto(BASE + "/hosts")
         page.locator("tr[data-edit] .record-id").first.click()
-        assert not page.locator("input[name=access_log]").is_checked()
+        assert not page.locator("input[name=persist_access_log]").is_checked()
         assert current["requests_per_second"] == count / current["window_seconds"]
         assert live()["client_errors"] == count
         assert scrape(rotated)[1] == count, "Management probes were counted as service requests"
@@ -165,10 +165,46 @@ def smoke(token):
         records = [json.loads(line) for line in raw[0].read_text().splitlines()]
         service_events = [r for r in records if r["scope"].startswith("hosts:")]
         assert len(service_events) == count
-        assert all(not r["ip"] and not r["method"] and "host" not in r and "uri" not in r for r in service_events)
+        assert all("host" not in r and "uri" not in r and "headers" not in r for r in service_events)
+        def saved_lines():
+            saved = context.request.get(BASE + "/logs?log=saved_access&format=lines")
+            assert saved.status == 200
+            return saved.json()
+
+        assert saved_lines() == []
         assert not list(folder.glob("*/nginx/access.log"))
+
+        # The old live view and traffic counters do not imply disk storage.
+        # Enable both switches and check what reaches SQLite via the log API.
+        switch = page.locator("input[name=persist_access_log]")
+        assert "Global setting off" in page.locator("#persist-hint").inner_text()
+        switch.check()
+        page.get_by_role("button", name="Save changes").click()
+        page.wait_for_url(BASE + "/hosts?saved=1")
+        page.goto(BASE + "/settings")
+        page.get_by_role("tab", name="Nginx").click()
+        assert not switch.is_checked()
+        warning = page.locator("#persist-warning").inner_text()
+        assert "disk write load" in warning and "IP addresses" in warning
+        switch.check()
+        page.fill("#f-log_interval", "1")
+        page.get_by_role("button", name="Save changes").click()
+        page.wait_for_url(BASE + "/settings?saved=1")
+        assert switch.is_checked()
+
+        # Opt-in takes effect at the next full second.
+        time.sleep(1.1)
+        assert local_get(18090, "/secret-path?private=value", DOMAIN)[0] == 404
+        deadline = time.monotonic() + 10
+        while not (lines := saved_lines()) and time.monotonic() < deadline:
+            time.sleep(0.2)
+        assert len(lines) == 1, lines
+        stamp, message = lines[0]
+        assert stamp > 0 and HOST in message and "127.0.0.1" in message
+        assert "GET" in message and "404" in message
+        assert all(value not in message for value in ("secret-path", "private", DOMAIN, ADMIN))
         browser.close()
-        print("PASS exporter authentication, rotation, privacy, Nginx status and live service counters")
+        print("PASS exporter authentication, rotation, privacy, Nginx status, live counters and opt-in access logs")
 
 
 if __name__ == "__main__":

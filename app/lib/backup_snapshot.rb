@@ -11,7 +11,7 @@ module BackupSnapshot
   class Invalid < StandardError; end
   class Busy < StandardError; end
 
-  SKIP = %w[.offline.lock .backups.lock backups run nginx acme gate.sqlite-shm].freeze
+  SKIP = %w[.offline.lock .backups.lock .ysnp-restore backups run nginx acme gate.sqlite-shm].freeze
   SQLITE_FILES = %w[gate.sqlite gate.sqlite-wal gate.sqlite-shm gate.sqlite-journal].freeze
   VOLATILE_TABLES = %w[identities form_keys leases api_tokens].freeze
 
@@ -67,13 +67,17 @@ module BackupSnapshot
     { 'version' => 1, 'entries' => entries }
   end
 
+  def verify_copy(location, files)
+    expected = JSON.parse(File.read(File.join(location, 'manifest.json')))
+    raise Invalid, 'Backup checksum mismatch' unless expected == manifest(files)
+  end
+
   def verify(location)
     files = File.join(location, 'files')
     manifest_path = File.join(location, 'manifest.json')
     raise Invalid, 'Invalid snapshot' unless File.lstat(location).directory? &&
       File.lstat(files).directory? && File.lstat(manifest_path).file?
-    expected = JSON.parse(File.read(manifest_path))
-    raise Invalid, 'Backup checksum mismatch' unless expected == manifest(files)
+    verify_copy(location, files)
     files
   end
 
@@ -168,7 +172,7 @@ module BackupSnapshot
     files = verify(location)
     Dir.mktmpdir('.restore-', data) do |tmp|
       copy(files, tmp)
-      raise Invalid, 'Backup checksum mismatch' unless JSON.parse(File.read(File.join(location, 'manifest.json'))) == manifest(tmp)
+      verify_copy(location, tmp)
       prepare(tmp)
       # Publish the database last. Never overwrite an existing installation.
       Dir.children(tmp).sort_by { |name| name == 'gate.sqlite' ? 1 : 0 }.each do |name|

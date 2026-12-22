@@ -10,7 +10,7 @@
    local_password = @kind=='users' || (@kind=='members' && @parent['type']=='local')
    sections = {}
    if service
-     sections['General'] = [['name','Service name'],['enabled','Enabled',:check],['access_log','Access log · RAM only',:check,true]]
+     sections['General'] = [['name','Service name'],['enabled','Enabled',:check],['persist_access_log','Persist access logs',:check,false]]
      if web
        sections['General'] += [['type','Host type',Admin::HOST_TYPES],
          ['domains','Domains / Sources',:area],['scheme','Upstream protocol',%w[http https]],['target','Destination'],
@@ -49,10 +49,10 @@
        ['ldap_dn','Bind DN · e.g. uid={username},ou=People,dc=example,dc=org']] unless r['type']=='local'
    elsif @kind == 'settings'
      sections['Management'] = [['management_domain','Restrict console to this hostname (optional)'],['management_certificate_id','Certificate',certs],
-       ['timezone','Server time zone',Admin::SERVER_ZONES,'Europe/Vienna'],['retention','Login and audit log retention in days',:number,30]]
+       ['timezone','Server time zone',Admin::SERVER_ZONES,'Europe/Vienna'],['retention','Log retention in days, including saved access',:number,30]]
      sections['Network'] = [['global_ids','Global blocklist · overrides every exemption',lists],
        ['trusted_proxies','Trusted reverse proxies',:area],['dns_grace','DNS failure grace in seconds',:number,300],['geoip_url','Country MMDB update URL']]
-     sections['Nginx'] = [['access_log','Enable access logs · RAM only',:check,true],['log_interval','Read Nginx access logs every (seconds, 1–60)',:number,15],
+     sections['Nginx'] = [['persist_access_log','Persist access logs',:check,false],['log_interval','Read Nginx access logs every (seconds, 1–60)',:number,15],
        ['stream_check_interval','TCP/UDP permission check interval (seconds)',:decimal,Access::DEFAULT_STREAM_CHECK_INTERVAL],
        ['default_site','Unmatched requests',%w[404 444 welcome redirect html]],['default_redirect_url','Default redirect URL'],['default_html','Default site HTML',:area],['advanced_http','HTTP directives',:area]]
    end %>
@@ -149,8 +149,22 @@
               <% end %>
             </fieldset>
           <% elsif mode == :check %>
-            <label class="form-check form-switch mb-0"><input class="form-check-input" type="checkbox" name="<%= key %>" value="1" <%= 'checked' if value %> <%= 'aria-describedby="cloudflare-rule-hint"' if key == 'cloudflare_only' %>><span class="form-check-label"><%= label %></span></label>
-            <% if key == 'cloudflare_only' %>
+            <label class="form-check form-switch mb-0"><input class="form-check-input" type="checkbox" name="<%= key %>" value="1" <%= 'checked' if value %> <%= 'aria-describedby="cloudflare-rule-hint"' if key == 'cloudflare_only' %><%= 'aria-describedby="persist-hint persist-warning"' if key == 'persist_access_log' %>><span class="form-check-label"><%= label %></span></label>
+            <% if key == 'persist_access_log' %>
+              <div id="persist-hint" class="form-hint">
+                Monitoring always runs in RAM. Hourly totals are saved even when this switch is off.
+                <% if service %>
+                  Saving individual events also requires <strong>Settings → Nginx → Persist access logs</strong>.
+                  Global setting <strong><%= Store.settings['persist_access_log'] == true ? 'on' : 'off' %></strong>.
+                <% else %>
+                  Only hosts and streams with their own switch on save individual events under <strong>Logs → Saved access</strong>.
+                <% end %>
+                Turning this off stops new entries. Saved events expire after the configured retention period.
+              </div>
+              <div class="form-hint text-warning-emphasis" id="persist-warning">
+                <strong>High disk write load.</strong> Busy services can generate many database writes and large backups. Saved events include peer IP addresses.
+              </div>
+            <% elsif key == 'cloudflare_only' %>
               <div id="cloudflare-rule-hint" class="form-hint">
                 When enabled, only Cloudflare can connect directly to NGINX. An <%= rule_caption('allow') %> match cannot bypass this check.
                 The lists below then check the visitor IP from <code>CF-Connecting-IP</code>. If that header is missing, they check the Cloudflare peer IP.
@@ -194,7 +208,7 @@
     <% end %>
   </div>
   <div class="card-footer d-flex gap-2 justify-content-end">
-    <% if @scope_filter && service %><a class="btn me-auto" href="/logs?scope=<%= @scope_filter %>">View logs</a><% end %>
+    <% if @scope_filter && service %><a class="btn me-auto" href="/logs?log=access&amp;scope=<%= @scope_filter %>">View logs</a><% end %>
     <a class="btn" href="/<%= @parent ? "user_lists/#{@parent['id']}" : (@kind=='settings' ? '' : @kind) %>">Cancel</a>
     <button class="btn btn-primary" type="submit">Save changes</button>
   </div>

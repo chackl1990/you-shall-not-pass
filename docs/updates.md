@@ -33,7 +33,7 @@ A red dot next to **Updates** means a restart is required. The panel at the top 
 
 | Button | Activates | Effect |
 | --- | --- | --- |
-| **Restart Ruby** | Prepared gems or a Ruby patch | Replaces the management interpreter in place and starts a fresh public renderer. Sessions end, stream grants and relay connections close, and authorization pauses briefly. The NGINX master stays up. |
+| **Restart Ruby** | Prepared gems | Replaces the management interpreter in place and starts a fresh public renderer. Sessions end, stream grants and relay connections close, and authorization pauses briefly. The NGINX master stays up. |
 | **Restart NGINX** | An NGINX patch | Validates the configuration before replacing the master and workers. HTTP connections and NGINX TLS streams can close. Ruby, its sessions and its relay keep running. |
 | **Restart Docker** | Staged application files and all prepared runtime changes | Exits the gateway for the Docker restart policy. This restarts only the gate container. It does not restart the Docker daemon or replace the image. |
 
@@ -52,12 +52,33 @@ The container starts NGINX from the last usable configuration when available. It
 
 The startup check also restores missing versions pinned by `/app/Gemfile.lock`. Commands launched outside the entrypoint may still use that lock. Cleanup retains the versions required by either lock and removes unused installed versions from `/app/gems` only. When the runtime works but checkout repair fails, the service can still start and skips cleanup until the next successful repair. Automatic updates can introduce versions outside the set tested in CI. Set `YSNP_DISABLE_GEM_UPDATE=1` to skip automatic resolution. **Update gems** requests a one-time background refresh even with that option set. Never share this cache across unrelated services.
 
-## Temporary security patches
+## Emergency security patches
 
-**Replace the container with a refreshed image as soon as possible.** A temporary patch lives only in the current container's writable layer. It does not update the image or protect other replicas. Recreating the container with an old image restores its old runtime.
+Use **Operations → Updates → Emergency security patch** when a vendor has published a fix before the next YouShallNotPass release. Check the vendor advisory and the versions shown in the signed-in sidebar. Make a [backup](backup.md) first and keep access to the Docker host. All actions here are manual. Replace temporary deployments with a maintained, patched image as soon as possible.
 
-1. Back up the data. Keep host access available. Check free disk and memory before compiling. The default container memory limit may need adjustment for Ruby builds.
-2. Verify the vendor release and SHA-256 for the official `.tar.gz` archive independently. For Nginx verify the vendor signature before calculating the digest. Choose a newer patch in the running major.minor series. A change of series requires an image update.
-3. Under **Updates → Emergency security patch**, select Ruby or Nginx, enter the version and checksum, acknowledge the warning and confirm. No automated check initiates a build. The source URL is fixed to `cache.ruby-lang.org` or `nginx.org`. Existing images may fetch missing development files through signed Debian indexes. Compilation uses one job.
-4. After the build and preflight checks succeed, use **Restart Ruby** or **Restart NGINX** as indicated at the top of **Updates**. The first successful private Nginx status probe confirms the trial. A subsequent startup rolls back an unconfirmed trial. Check the version and the affected services. The probe alone does not establish full compatibility.
-5. Refresh the deployment image immediately, including its base runtime, recreate the container and verify the installed version again. Keep the existing application and data mounts. Use `docker compose build --pull --no-cache gate` for a local build followed by `docker compose up -d --force-recreate gate`.
+### NGINX via APT
+
+1. Acknowledge the warning and select **Prepare NGINX update via APT**. The service uses private APT lists for the [official stable repository](https://nginx.org/en/linux_packages.html) on Debian Trixie, AMD64 or ARM64. It accepts a newer package in the installed major and minor series. A missing candidate does not prove that the installed version is safe.
+2. APT verifies the package and matching source against the signed indexes. The service extracts the binary in a private directory under `/opt/ysnp`, builds the matching headers-more module and tests the current configuration with `nginx -t`. It leaves the running master and system package database alone. Docker logs contain build diagnostics. Older images missing the nginx.org keyring or build tools need an image refresh.
+3. After successful preparation select **Restart NGINX**. Active connections may close. Check both the sidebar version and the affected endpoints. An unconfirmed trial rolls back on the next startup. Recreating the container removes this temporary update. Check that the replacement image contains the fix.
+
+### Ruby from the official Docker image
+
+The interpreter comes from the [official Ruby image](https://hub.docker.com/_/ruby). A gem update, application update or restart cannot install a new interpreter. The GUI has no Docker socket. Use a Docker host with the project checkout, including the current `dockerbuild/Dockerfile` supporting `RUBY_IMAGE`. An application-only update does not replace that file.
+
+Run the following from the directory containing `compose.yaml`. Use the same Compose files, project name, data mount and application mount as the running instance. The example uses the newest patch in the 4.0 series. For an exact version, replace `4.0-trixie` with the fixed release tag from Docker Hub. The default build still uses `ruby:trixie`.
+
+```sh
+docker compose build --pull --build-arg RUBY_IMAGE=ruby:4.0-trixie gate
+docker compose run --rm --no-deps --entrypoint ruby gate -v
+docker compose run --rm --no-deps --entrypoint nginx gate -v
+```
+
+Compare both versions with the advisories **before replacing the live container**. If the official Ruby tag still lacks the fix, stop here and apply the vendor mitigation until a fixed image is available. Preserve the running container while investigating a build failure. Recreating the container ends all connections and clears temporary NGINX patches.
+
+```sh
+docker compose up -d --no-build --pull never --force-recreate gate
+docker compose ps gate
+```
+
+Wait for the health check. Sign in again, confirm both runtime versions and verify hosts, authentication and streams. Publish a refreshed production image with the updated base through the normal release process.

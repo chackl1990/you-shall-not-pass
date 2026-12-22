@@ -76,6 +76,20 @@ class ResourceStatsTest < GateTest
     RamEvents.reset
   end
 
+  def test_all_temporary_paths_must_stay_inside_the_managed_root
+    root = '/tmp/ysnp-example'
+    paths = RuntimeDirectory::BUFFER_PATHS.map { |key, path| "#{key}_temp_path #{root}/#{path};" }.join("\n")
+    assert RuntimeDirectory.managed_buffers?(paths, root)
+    refute RuntimeDirectory.managed_buffers?(paths.sub("#{root}/proxy", '/data/proxy'), root)
+    refute RuntimeDirectory.managed_buffers?(paths.lines.drop(1).join, root)
+    refute RuntimeDirectory.managed_buffers?(paths + "\nlocation / { proxy_temp_path /data; }", root)
+    RuntimeDirectory::BUFFER_PATHS.each_key do |key|
+      assert_raises(ArgumentError) { RamEvents.directives("#{key}_temp_path /data;") }
+    end
+    assert_equal '# proxy_temp_path /data;', RamEvents.directives('# proxy_temp_path /data;')
+    assert_equal 'proxy_max_temp_file_size 0;', RamEvents.directives('proxy_max_temp_file_size 0;')
+  end
+
   def test_legacy_location_and_destination_guard
     row = {'locations'=>[{'advanced'=>'access_log off; proxy_buffering off;'}]}
     RamEvents.normalize(row)
@@ -83,5 +97,21 @@ class ResourceStatsTest < GateTest
     assert_equal ' proxy_buffering off;',row.dig('locations',0,'advanced')
     assert_raises(ArgumentError) { RamEvents.directives("access_log /data/private.log;") }
     assert_equal '# access_log off;',RamEvents.directives('# access_log off;')
+  end
+
+  def test_literal_hash_does_not_hide_managed_directives
+    root = '/tmp/ysnp-example'
+    paths = RuntimeDirectory::BUFFER_PATHS.map { |key, path| "#{key}_temp_path #{root}/#{path};" }.join("\n")
+    [%q{set $fragment "#";}, %q{set $fragment '#';}, %q{set $fragment "a\"#";},
+     %q{set $fragment \#;}, %q{set $fragment foo#bar;}, "set $fragment \"a\n#\";"].each do |prefix|
+      override = "#{prefix} proxy_temp_path /data;"
+      assert_raises(ArgumentError) { RamEvents.directives(override) }
+      refute RuntimeDirectory.managed_buffers?("#{paths}\n#{override}", root)
+      error = assert_raises(ArgumentError) { RamEvents.directives("#{prefix} access_log /data/private.log;") }
+      assert_includes error.message, 'managed by the gateway'
+    end
+    comment = 'set $fragment "#"; # proxy_temp_path /data; access_log /data/private.log;'
+    assert_equal comment, RamEvents.directives(comment)
+    assert RuntimeDirectory.managed_buffers?("#{paths}\n#{comment}", root)
   end
 end

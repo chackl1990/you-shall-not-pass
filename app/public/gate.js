@@ -213,6 +213,7 @@ function askAction(message, action = 'Continue', danger = false) {
   // The dashboard already gets this state with each monitoring sample.
   if (dot && !document.getElementById('monitoring')) {
     const restarting = !!document.querySelector('[data-restarting]');
+    const destination = location.pathname === '/backups' ? '/backups' : '/updates';
     const busy = !!document.querySelector('[data-update-busy]');
     let active = restarting || busy || dot.hasAttribute('data-busy');
     let timer, pending;
@@ -224,14 +225,14 @@ function askAction(message, action = 'Continue', danger = false) {
         const response = await fetch('/updates/status', {cache:'no-store', redirect:'manual'});
         if (response.type === 'opaqueredirect' || [401, 403].includes(response.status)) {
           active = false;
-          if (busy || restarting) location.replace('/updates');
+          if (busy || restarting) location.replace(destination);
           return;
         }
         if (!response.ok) return;
         const status = await response.json();
         dot.hidden = !status.required.length;
         active = status.busy || status.restarting;
-        if ((busy && !active) || (restarting && !status.restarting)) location.replace('/updates');
+        if ((busy && !active) || (restarting && !status.restarting)) location.replace(destination);
       } catch { /* The listener may be down while the service starts. */ }
       finally {
         pending = false;

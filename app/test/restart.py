@@ -21,16 +21,59 @@ def eventually(check, timeout=16):
     raise TimeoutError("Service state did not change")
 
 
-def exercise(data):
+def sign_in(page):
+    page.wait_for_url(BASE + '/_gate/login')
+    page.fill('#username', 'admin-test')
+    page.fill('#password', PASSWORD)
+    page.click('button[type=submit]')
+    page.wait_for_url(BASE + '/')
+
+
+def request_restore(page, service):
+    page.get_by_role('button', name='Create snapshot').click()
+    page.locator('tbody a[href^="/backups?restore="]').wait_for()
+    page.select_option('select[name=interval]', 'hourly')
+    with page.expect_navigation():
+        page.get_by_role('button', name='Save schedule').click()
+    state = page.context.storage_state()
+    for password in ('incorrect-test-password', PASSWORD):
+        page.goto(BASE + '/backups')
+        assert page.input_value('select[name=interval]') == 'hourly'
+        page.get_by_role('link', name='Restore', exact=True).click()
+        modal = page.locator('#record-editor:modal')
+        modal.locator('#restore-password').fill(password)
+        ack = modal.locator('input[name=ack]')
+        assert not ack.is_checked()
+        ack.check()
+        with page.expect_response(lambda response: response.request.method == 'POST'
+                                  and response.request.is_navigation_request()) as posted:
+            modal.get_by_role('button', name='Restore and restart Docker').click()
+        response = posted.value
+        body = response.request.post_data or ''
+        assert '_sealed=' in body and password not in body
+        if password != PASSWORD:
+            assert response.status == 422
+            page.get_by_text('Incorrect management password.', exact=True).wait_for()
+            assert service.poll() is None
+    page.locator('[data-restarting]').wait_for()
+    assert page.url.split('?')[0] == BASE + '/backups'
+    assert service.wait(timeout=12) == 0
+    return state
+
+
+def exercise(folder):
+    # Keep test-only code and process output outside the restored volume.
+    data = folder / 'data'
+    data.mkdir()
     # Enable the Docker-only controls in the disposable service process.
     # No changes to authentication, CSRF, NGINX, signals or the restart paths.
-    shim = data / 'controls.rb'
+    shim = folder / 'controls.rb'
     shim.write_text('module Maintenance; def self.enabled? = !!@supervised; end\n')
     env = dict(os.environ, DATA=str(data), YSNP_DISABLE_GEM_UPDATE='1',
                YSNP_DISABLE_UPDATE_CHECK='1', NRG_STATUS_PORT='18889', NRG_PUMA_PORT='18888',
                NRG_ADMIN_PORT='18444', NRG_HTTP_PORT='18090', NRG_HTTPS_PORT='18091',
                NRG_IPV6='0', RUBYOPT=f"-r{shim}")
-    path = data / 'service.log'
+    path = folder / 'service.log'
     master = data / 'nginx/nginx.pid'
 
     def pid():
@@ -45,7 +88,8 @@ def exercise(data):
             except (OSError, ValueError):
                 continue
 
-    for boot in [1, 2]:
+    state = None
+    for boot in [1, 2, 3, 4]:
         with path.open('wb') as out:
             service = subprocess.Popen(['ruby', 'bin/boot'], env=env, stdout=out, stderr=out, start_new_session=True)
         try:
@@ -57,12 +101,32 @@ def exercise(data):
             if boot == 1:
                 assert 'starting saved configuration' not in path.read_text()
                 continue
-            assert path.read_text().index('starting saved configuration') < path.read_text().index('Ruby: management')
-            token = re.search(r'One-time setup token: (\S+)', path.read_text())[1]
+            if boot == 4:
+                # Never bring up pre-restore proxy rules during recovery.
+                assert 'starting saved configuration' not in path.read_text()
+                assert not (data / '.ysnp-restore').exists()
+            else:
+                assert path.read_text().index('starting saved configuration') < path.read_text().index('Ruby: management')
             with sync_playwright() as runtime:
                 browser = runtime.chromium.launch(executable_path=shutil.which("chromium"))
-                page = browser.new_page(ignore_https_errors=True)
+                page = browser.new_page(ignore_https_errors=True, storage_state=state)
                 page.set_default_timeout(10000)
+                if boot >= 3:
+                    # Reuse the pre-restore session on boot four and require a fresh sign-in.
+                    page.goto(BASE + '/backups')
+                    sign_in(page)
+                    page.goto(BASE + '/backups')
+                    if boot == 3:
+                        state = request_restore(page, service)
+                        assert not master.exists()
+                    else:
+                        assert page.input_value('select[name=interval]') == 'off'
+                        # The original snapshot and the automatic safety copy both survive.
+                        rows = page.locator('tbody tr')
+                        assert rows.count() == 2 and rows.filter(has_text='Manual').count() == 2
+                    browser.close()
+                    continue
+                token = re.search(r'One-time setup token: (\S+)', path.read_text())[1]
                 page.goto(BASE + '/')
                 page.fill('#token', token)
                 page.fill('#username', 'admin-test')
@@ -109,11 +173,7 @@ def exercise(data):
                     except BlockingIOError:
                         pass
                 page.goto(BASE + '/updates')
-                page.wait_for_url(BASE + '/_gate/login')
-                page.fill('#username', 'admin-test')
-                page.fill('#password', PASSWORD)
-                page.click('button[type=submit]')
-                page.wait_for_url(BASE + '/')
+                sign_in(page)
                 request('restart')
                 assert service.wait(timeout=12) == 0
                 assert not master.exists()
@@ -134,4 +194,4 @@ def exercise(data):
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory() as folder:
         exercise(Path(folder))
-    print('PASS saved configuration, NGINX replacement, Ruby exec, session and lock isolation, Docker exit')
+    print('PASS saved configuration, NGINX replacement, Ruby exec, session and lock isolation, Docker exit and restore')

@@ -1,58 +1,102 @@
 #!/bin/sh
-# Invoked in a disposable /opt directory after source checksum verification.
+# Called by RuntimePatch in an empty private directory with a clean environment.
 set -eu
-part=$1
-version=$2
-dest=$3
+umask 077
+trap 'exit 1' 0  # Reserve exit 10 for a successful check without a newer patch.
+dest=$1
+current=$2
 work=$PWD
-mkdir src
-tar --no-same-owner -xzf source.tar.gz --strip-components=1 -C src
-# Older images lack build headers. Use isolated signed Debian indexes and
-# extract development files locally. Never replace installed OS packages.
-if [ ! -f /usr/include/zlib.h ] || { [ "$part" = nginx ] && [ ! -d /opt/headers-more ]; }; then
-  mkdir -p lists/partial deps
-  printf '%s\n' 'deb https://deb.debian.org/debian trixie main' 'deb-src https://deb.debian.org/debian trixie main' >build.list
-  apt_build() {
-    apt-get -o Dir::Etc::sourcelist="$work/build.list" -o Dir::Etc::sourceparts=- \
-      -o Dir::State::lists="$work/lists" -o APT::Sandbox::User=root \
-      -o Acquire::Languages=none -o Acquire::Retries=1 "$@"
-  }
-  apt_build update
-  apt_build download zlib1g-dev libpcre2-dev libffi-dev libgmp-dev
-  for archive in ./*.deb; do dpkg-deb -x "$archive" deps; done
-  arch=$(gcc -dumpmachine)
-  export C_INCLUDE_PATH="$work/deps/usr/include:$work/deps/usr/include/$arch"
-  export LIBRARY_PATH="$work/deps/usr/lib/$arch"
-  if [ "$part" = nginx ]; then
-    apt_build source --download-only libnginx-mod-http-headers-more-filter
-    mkdir headers-more
-    tar --no-same-owner -xf ./*.orig.tar.* --strip-components=1 -C headers-more
-  fi
+export LC_ALL=C
+printf '%s\n' "$current" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'
+arch=$(dpkg --print-architecture)
+case "$arch" in amd64|arm64) ;; *) exit 1 ;; esac
+keyring=/etc/apt/keyrings/nginx-archive-keyring.gpg
+test -s "$keyring"
+test -f /opt/headers-more/config
+command -v dpkg-source >/dev/null
+command -v xz >/dev/null
+
+# Include packaging-only fixes when the upstream version did not change.
+installed=$current
+if [ -f /opt/ysnp/nginx/package-version ]; then
+  revision=$(cat /opt/ysnp/nginx/package-version)
+else
+  revision=$(dpkg-query -W -f='${Version}' nginx)
 fi
+case "$revision" in "$current"-*) installed=$revision ;; esac
+
+# Read only nginx.org stable, with private lists, status, caches and logs.
+# Disable system apt.conf.d hooks before APT reads its normal configuration.
+mkdir -p state/lists/partial cache/archives/partial log
+: >state/status
+export APT_CONFIG="$work/apt.conf"
+cat >"$APT_CONFIG" <<EOF
+Dir::Etc::parts "-";
+Dir::Etc::main "-";
+Dir::Etc::sourcelist "$work/nginx.list";
+Dir::Etc::sourceparts "-";
+Dir::State "$work/state";
+Dir::State::status "$work/state/status";
+Dir::Cache "$work/cache";
+Dir::Log "$work/log";
+APT::Sandbox::User "root";
+APT::Update::Error-Mode "any";
+Acquire::Languages "none";
+Acquire::Retries "1";
+Acquire::https::Timeout "30";
+EOF
+cat >nginx.list <<EOF
+deb [arch=$arch signed-by=$keyring] https://nginx.org/packages/debian/ trixie nginx
+deb-src [signed-by=$keyring] https://nginx.org/packages/debian/ trixie nginx
+EOF
+apt-get update
+apt-cache --all-versions show "nginx:$arch" >packages
+versions=$(awk '/^Version: [0-9]+\.[0-9]+\.[0-9]+-[a-zA-Z0-9.+~]+$/ { print $2 }' packages)
+test -n "$versions"
+best=
+for version in $versions; do
+  upstream=${version%%-*}
+  [ "${upstream%.*}" = "${current%.*}" ] || continue
+  if [ "$installed" = "$current" ]; then
+    dpkg --compare-versions "$upstream" gt "$current" || continue
+  else
+    dpkg --compare-versions "$version" gt "$installed" || continue
+  fi
+  if [ -z "$best" ] || dpkg --compare-versions "$version" gt "$best"; then best=$version; fi
+done
+if [ -z "$best" ]; then
+  trap - 0
+  exit 10
+fi
+
+# APT checks both downloads against the signed indexes. Extract only, never
+# install the package or execute its maintainer scripts.
+apt-get download "nginx:$arch=$best"
+set -- ./nginx_*.deb
+test "$#" -eq 1
+test "$(dpkg-deb -f "$1" Package)" = nginx
+test "$(dpkg-deb -f "$1" Architecture)" = "$arch"
+test "$(dpkg-deb -f "$1" Version)" = "$best"
+dpkg-deb -x "$1" package
+mkdir "$dest/bin"
+install -m 0755 package/usr/sbin/nginx "$dest/bin/nginx"
+test "$("$dest/bin/nginx" -v 2>&1)" = "nginx version: nginx/${best%%-*}"
+
+apt-get source --download-only --only-source "nginx=$best"
+set -- ./nginx_*.dsc
+test "$#" -eq 1
+grep -Fxq 'Source: nginx' "$1"
+grep -Fxq "Version: $best" "$1"
+dpkg-source --require-strong-checksums -x "$1" src
+module=ngx_http_headers_more_filter_module.so
 cd src
-case "$part" in
-  ruby)
-    LDFLAGS="-Wl,-rpath,$dest/lib" ./configure --prefix="$dest" --disable-install-doc --disable-yjit --enable-shared optflags=-O1 debugflags=-g0
-    make -j1
-    make install
-    "$dest/bin/ruby" -ropenssl -rfiddle -rzlib -rpsych -rbundler -rsocket -rerb -e 'abort unless RUBY_VERSION == ARGV.first' "$version"
-    ;;
-  nginx)
-    module=/opt/headers-more
-    if [ -d "$work/headers-more" ]; then module="$work/headers-more"; fi
-    ./configure --prefix=/etc/nginx --conf-path=/etc/nginx/nginx.conf --error-log-path=stderr \
-      --with-compat --with-threads --with-http_ssl_module --with-http_v2_module \
-      --with-http_stub_status_module --with-http_auth_request_module --with-http_realip_module \
-      --with-http_gzip_static_module --with-stream --with-stream_ssl_module \
-      --with-stream_realip_module --with-stream_ssl_preread_module --add-dynamic-module="$module"
-    make -j1
-    mkdir "$dest/bin"
-    cp objs/nginx "$dest/bin/"
-    cp objs/ngx_http_headers_more_filter_module.so "$dest/"
-    "$dest/bin/nginx" -v 2>&1 | grep -F "nginx/$version"
-    sed "s|^[[:space:]]*load_module .*ngx_http_headers_more_filter_module.so;|load_module $dest/ngx_http_headers_more_filter_module.so;|" \
-      /data/nginx/nginx.conf >"$work/check.conf"
-    "$dest/bin/nginx" -e stderr -t -p /data/nginx/ -c "$work/check.conf"
-    ;;
-  *) exit 1 ;;
-esac
+./configure --with-compat --with-http_ssl_module --add-dynamic-module=/opt/headers-more
+make -j1 modules
+install -m 0644 "objs/$module" "$dest/$module"
+
+sed "s|^[[:space:]]*load_module [^;]*ngx_http_headers_more_filter_module\.so;|load_module $dest/$module;|" \
+  /data/nginx/nginx.conf >"$work/check.conf"
+grep -Fxq "load_module $dest/$module;" "$work/check.conf"
+"$dest/bin/nginx" -e stderr -t -p /data/nginx/ -c "$work/check.conf"
+printf '%s\n' "$best" >"$dest/package-version"
+trap - 0

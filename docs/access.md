@@ -72,7 +72,7 @@ Use **Security** to manage rules or view them inside an assigned host or stream.
 
 The worker saves nonempty hourly aggregates roughly once a minute. Only time, scope ID, counts and bytes enter traffic history. A crash can lose the current unflushed interval. Diagnostics and history expire by their aggregation timestamps.
 
-The switch in **Settings → Nginx** controls access logging globally. A service can further restrict it under **General**. Disabling logging stops new detail collection after the configuration reload. Previously recorded events age out of the memory ring or disappear on restart. Sign-in protection and administrative audit events have separate retention. See [monitoring](monitoring.md).
+Monitoring and recent access events remain active in RAM. To retain individual events across restarts, enable **Persist access logs** in both **Settings → Nginx** and the host or stream's **General** tab. Both switches default to off. Turning either switch off stops new writes for that service. Saved events expire after the configured retention period, 30 days by default. See [saving access events](monitoring.md#saving-access-events) for write load and privacy considerations.
 
 ## Dynamic data
 

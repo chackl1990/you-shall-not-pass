@@ -2,6 +2,7 @@
 
 require_relative 'runtime_directory'
 require_relative 'store'
+require_relative 'access_archive'
 
 module RamEvents
   extend self
@@ -24,8 +25,12 @@ module RamEvents
 
   def directives(text)
     clean = normalize('advanced'=>text)['advanced'].to_s
-    if clean.lines.any? { |line| line.split('#',2).first.to_s.match?(/\baccess_log\b/i) }
-      raise ArgumentError, 'Use the access log switch instead of an access_log directive'
+    active = RuntimeDirectory.without_comments(clean)
+    if RuntimeDirectory::TEMP_DIRECTIVE.match?(active)
+      raise ArgumentError, 'NGINX temporary paths are managed by the gateway and must stay on tmpfs'
+    end
+    if active.match?(/\baccess_log\b/i)
+      raise ArgumentError, 'Access logging is managed by the gateway for monitoring. Remove the access_log directive.'
     end
     clean
   end
@@ -55,6 +60,8 @@ module RamEvents
 
   attr_reader :root
   def active? = !!@root
+  # A legacy opt-out still suppresses peer details until explicitly enabled.
+  def details?(row) = row['access_log'] != false || row['persist_access_log'] == true
   def global? = @logging != false
   def logging=(value)
     @logging = value
@@ -66,6 +73,7 @@ module RamEvents
       @ring[@index] = row
       @index = (@index + 1) % CAPACITY
     end
+    AccessArchive.append(row) if AccessArchive.enabled?
   end
 
   def recent

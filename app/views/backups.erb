@@ -1,7 +1,13 @@
 <% raise Management::Forbidden unless @user['admin']
    policy = Backups.policy
    snapshots = @snapshots %>
-<% unless snapshots %>
+<% if BackupRestore.pending?(Store.data) %>
+  <div class="alert alert-warning d-block" data-restarting role="status">
+    <strong>Snapshot verified. Restarting Docker to restore it.</strong>
+    The console will reconnect. Sign in with an account from the snapshot and check the result in Logs → Changes.
+    If your management address changed, open the address from the snapshot.
+  </div>
+<% elsif !snapshots %>
   <div class="alert alert-danger d-block" role="alert">
     <strong>Backup storage unavailable</strong>
     <p class="mb-1">Check that <code>/data/backups</code> is a writable directory owned by the container user (UID <%= Process.euid %>). It must support mode 0700 and cannot be a symbolic link.</p>
@@ -14,7 +20,7 @@
       <div class="card-body">
         <h2 class="card-title">Local snapshots</h2>
         <p>Save the current configuration, database, certificates and provider scripts while the proxy runs. Restoring a snapshot signs everyone out.</p>
-        <p class="text-secondary">Snapshots in <code>/data/backups</code> contain private keys. Keep an encrypted copy off this server. Restore from the host into an empty volume with <code>bin/backup</code>.</p>
+        <p class="text-secondary">Snapshots in <code>/data/backups</code> contain private keys. Keep an encrypted copy off this server. <% if Maintenance.enabled? %>Restore replaces the active configuration and restarts the container.<% else %>For offline recovery, use <code>bin/backup</code> with an empty volume.<% end %></p>
         <form method="post" action="/backups">
           <%= csrf_field %>
           <button type="submit" class="btn btn-primary" name="action" value="create">Create snapshot</button>
@@ -79,6 +85,9 @@
                   <%= csrf_field %>
                   <input type="hidden" name="backup_id" value="<%= h item[:name] %>">
                   <button type="submit" class="btn btn-sm btn-outline-secondary" name="action" value="verify">Verify</button>
+                  <% if Maintenance.enabled? %>
+                    <a class="btn btn-sm btn-outline-warning" href="/backups?restore=<%= h item[:name] %>">Restore</a>
+                  <% end %>
                   <button type="submit" class="btn btn-sm btn-outline-danger" data-confirm="Permanently delete this snapshot?" name="action" value="delete">Delete</button>
                 </form>
               </td>

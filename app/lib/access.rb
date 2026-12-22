@@ -297,8 +297,11 @@ module Access
 
   def recent_log(kind, user, scope: '', ip: '', result: '')
     return Logbook.errors(user) if kind == 'errors'
-    raise ArgumentError, 'Unknown log' unless %w[access login_logs audit].include?(kind)
+    raise ArgumentError, 'Unknown log' unless %w[access saved_access login_logs audit].include?(kind)
     labels = scope_labels(user)
+    if kind == 'saved_access'
+      return AccessArchive.recent(user, labels.keys, scope: scope, ip: ip)
+    end
     if kind == 'access'
       return http_log.lazy.select { |row| user['admin'] || labels.key?(row['scope']) }
                  .select { |row| scope.empty? || scope == row['scope'] }

@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1
 ARG BASE_IMAGE=base
-FROM ruby:trixie AS ruby
+ARG RUBY_IMAGE=ruby:trixie
+FROM ${RUBY_IMAGE} AS ruby
 
 FROM nginx:stable-trixie AS runtime
 COPY --from=ruby /usr/local/ /usr/local/
@@ -19,7 +20,7 @@ ENV LANG=C.UTF-8 YSNP_CONTAINER=1 DATA=/data TZ=Europe/Vienna \
 # Native extensions are compiled at first boot, including bcrypt, nio4r and Puma.
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     ca-certificates libseccomp2 openssl tzdata libffi8 libgmp10 libreadline8t64 libyaml-0-2 \
-    build-essential pkg-config libssl-dev libyaml-dev zlib1g-dev libffi-dev libgmp-dev libpcre2-dev \
+    build-essential dpkg-dev xz-utils pkg-config libssl-dev libyaml-dev zlib1g-dev libffi-dev libgmp-dev libpcre2-dev \
     && rm -rf /var/lib/apt/lists/* \
     && ldconfig && install -d -m 0700 /data \
     && ruby -rfiddle -ropenssl -rpsych -rzlib -e 'puts RUBY_DESCRIPTION'

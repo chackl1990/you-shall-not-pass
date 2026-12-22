@@ -22,11 +22,11 @@ Under **Settings → Nginx**, configure the access log read interval from 1 to 6
 
 The runtime batches NGINX events into a private directory on the container's `/tmp` tmpfs. Startup refuses a disk-backed /tmp. Each worker buffers 32 KiB for up to 500 ms. The sampler reopens the input after 2 MiB or 60 seconds and unlinks the previous name. Short-lived open descriptors catch late writes. Temporary proxy and request body buffers share the 64 MiB limit. Increase the mount size for large buffered requests. A full mount can cause missing measurements and failed requests. No disk fallback is used.
 
-Under **Settings → Nginx** and **Hosts / Streams → General**, turn off access logs to omit peer IP and method. Both switches default on. The transient HTTP event still carries a numeric scope, timestamp, duration, status and byte count. Paths, hostnames, query strings and headers are excluded. Imported `access_log off;` disables the switch for the whole service, including when specified on one location. Use the switches for new configurations. Only hourly summaries enter SQLite. The last 2,048 detail events stay in a shared RAM ring. TCP/UDP admission records enter that ring directly. Login security, audit and categorized diagnostics are separate.
+NGINX keeps producing monitoring events in RAM even when **Persist access logs** is off. Dashboard and Prometheus counters continue updating. SQLite stores hourly traffic totals independently of [individual access events](#saving-access-events).
 
 Only administrators see global resources. CPU is measured in units of one logical CPU (100% per core). NGINX RSS sums the master and worker resident sizes and can count shared pages more than once. Container figures use Linux cgroup v2 including page cache. Missing sources display a dash. The stream relay measures successful socket writes, not wire overhead. Upstream is toward the target and downstream is toward the client. A UDP association is active until closed or idle for 60 seconds.
 
-Process CPU readings use Linux per-process CPU clocks across all threads, with `/proc` ticks as a fallback. The dashboard displays two decimal places. One fully used core equals 100%. NGINX includes the master and workers. Summed resident memory (RSS) can count shared pages more than once. Process metrics are sampled independently of access logs and remain available during a failed NGINX status probe while kernel samples are fresh.
+Process CPU readings use Linux per-process CPU clocks across all threads, with `/proc` ticks as a fallback. The dashboard displays two decimal places. One fully used core equals 100%. NGINX runs one master and two workers (`worker_processes 2`). The master manages configuration and workers handle connections. During a reload, older workers can stay alive to finish active requests. The process counters include the master and workers. Summed resident memory (RSS) can count shared pages more than once. Process metrics are sampled independently of access logs and remain available during a failed NGINX status probe while kernel samples are fresh.
 
 Additional series use the `youshallnotpass_` prefix.
 
@@ -40,6 +40,21 @@ Additional series use the `youshallnotpass_` prefix.
 | `tcp_active`, `udp_active` | Current connections and associations |
 | `tcp_opened_total`, `tcp_rejected_total`, `udp_opened_total`, `udp_rejected_total` | Opened flows and rejected admissions |
 | `tcp_upstream_bytes_total`, `tcp_downstream_bytes_total`, `udp_upstream_bytes_total`, `udp_downstream_bytes_total` | Cumulative forwarded bytes. Use rate over a range for throughput. |
+
+## Saving access events
+
+**Logs → Nginx access** shows recent events from a shared buffer of up to 2,048 entries in RAM. Restarting Ruby clears this buffer. **Logs → Saved access** shows individual events retained in `/data/gate.sqlite` across restarts.
+
+**Write load and disk space.** Saving individual events increases disk writes and database size in proportion to traffic. Busy services can generate substantial write load even with batching. Enable persistence only where you need history. [Backups](backup.md) include saved peer IP addresses.
+
+Both **Persist access logs** switches default to off. An existing `access_log=true` setting leaves persistence off on upgrade. To save events for a service, enable and save both settings.
+
+1. Enable **Persist access logs** under **Settings → Nginx**.
+2. Open the host or stream, select **General** and enable **Persist access logs** there.
+
+Saving begins with the next full second after enabling both switches. The collector does not copy older events from the RAM buffer. Legacy settings that disabled RAM details continue to hide IP and method until persistence is enabled. The collector writes at the configured read interval or after 4,096 queued events. A separate writer can queue up to 65,536 events. If the queue fills or SQLite fails, the management log reports skipped events. Pending events can be lost on a crash. Each saved record contains the service type and ID, timestamp, peer IP, method or protocol, status and byte count. The peer IP may belong to a reverse proxy. Stream records include TCP and UDP admission decisions. Raw log lines, request paths, query strings, headers and bodies stay out of the database.
+
+Turning either switch off stops saving new events for the service. Existing records expire according to the configured retention period, 30 days by default. Sign-ins, audit events and grouped NGINX errors are handled separately.
 
 ## Scrape the management endpoint
 
@@ -110,7 +125,7 @@ The endpoint returns [Prometheus text format 0.0.4](https://prometheus.io/docs/i
 | `nginx_http_requests_total` | Counter | Requests across all NGINX listeners |
 | `youshallnotpass_update_available` | Gauge | 1 when the stored check reports an available app update, including one staged for restart. 0 when current, unchecked or the check failed. Scraping never contacts GitHub. |
 | `youshallnotpass_last_sample_timestamp_seconds` | Gauge | Unix time of the latest probe attempt |
-| `youshallnotpass_access_log_up` | Gauge | Log available and collector caught up |
+| `youshallnotpass_access_log_up` | Gauge | RAM log available and collector caught up, regardless of persistence |
 | `youshallnotpass_http_requests_total` | Counter | Logged service requests |
 | `youshallnotpass_http_response_bytes_total` | Counter | Logged service response body bytes |
 | `youshallnotpass_http_client_errors_total`, `youshallnotpass_http_server_errors_total` | Counters | 4xx and 5xx service responses |

@@ -11,7 +11,7 @@ These checkboxes track implementation. The [compatibility matrix](docs/npm-featu
 - [x] **Diagnostics** · Text logs with optional auto-scroll, scoped access events and separate diagnostics for response buffering, configured open-file limits and exhausted worker slots.
 - [x] **[Certificate requests](docs/certificates.md)** · Persistent ACME pause and resume, request log, DNS wait status, editable 60-second default timeout and changes during an active wait.
 - [x] **[Application delivery](docs/updates.md)** · Default `./app:/app` mount, GitHub source selection, exact-commit test requirement, automatic `rubytest` on main and manually dispatched `dockerbuild`.
-- [x] **Container maintenance controls** · Separate Ruby, NGINX and container restarts, saved configuration startup, background gem staging, restart notifications and manually prepared temporary Ruby or NGINX patches. End-to-end container verification remains below.
+- [x] **Container maintenance controls** · Separate Ruby, NGINX and container restarts, saved configuration startup, background gem staging, restart notifications and manual NGINX updates via APT and Ruby image replacement instructions. End-to-end container verification remains below.
 
 ## Verified locally
 
@@ -30,13 +30,13 @@ These checkboxes track implementation. The [compatibility matrix](docs/npm-featu
 - **Streams** support TCP, UDP or both, optional TCP TLS termination and browser-maintained IP grants. Revocation affects active flows. All devices sharing the authorized source IP can use the grant.
 - **[Certificates](docs/certificates.md)** support self-signed and internal issuance, PEM inspection and replacement, ZIP export, HTTP-01, [25 of 90 DNS integrations](docs/npm-feature-matrix.md#dns-integrations-90), renewal and ACME revocation.
 - **[SQLite migration](docs/migration.md)** includes preview, staged imports, saved review reports, disabled services, warnings for conflicts and masked credentials, linked access lists, explicit default-site adoption and certificate replacement plans.
-- **Operations** include scoped sign-in, audit and access logs, categorized Nginx errors, log rotation, [live NGINX monitoring and Prometheus](docs/monitoring.md), HTTP activity over 24 hours or seven days, manual and scheduled [backups](docs/backup.md), checksum verification and offline restore.
+- **Operations** include scoped sign-in records, text logs with optional access history, categorized Nginx errors, log rotation, [live NGINX monitoring and Prometheus](docs/monitoring.md), HTTP activity over 24 hours or seven days, manual and scheduled [backups](docs/backup.md), checksum verification, console restore with password confirmation and rollback, and offline recovery.
 - **[Management API](docs/api.md)** includes native endpoints and handlers for all 70 method and path pairs in the reference inventory. Isolated tests cover selected workflows and security boundaries. Full client compatibility remains open.
 
 ## Remaining deployment checks
 
 - [ ] Exercise the Docker restart policy after staging an application update and after a normal GUI restart on amd64 and arm64. Verify session invalidation, recovery after network loss and reuse of the mounted gem cache.
-- [ ] Build and activate verified temporary Ruby and Nginx releases inside disposable containers. Verify failed startup rollback, resource usage and replacement by a refreshed image. No automatic runtime patching.
+- [ ] Test signed NGINX package staging and rebuilding from a newer Ruby image in disposable containers on both architectures. Verify failed startup rollback, resource usage and replacement by a refreshed image. No automatic runtime patching.
 - [ ] Verify Grafana queries after the status-label change and validate access restrictions on host display names in the deployment.
 
 ## Work before production

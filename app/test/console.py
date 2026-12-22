@@ -72,7 +72,10 @@ def smoke(token):
         page.set_viewport_size({"width":360, "height":820})
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
         page.set_viewport_size({"width":1280, "height":820})
-        assert "Temporary fix only" in page.locator("main").inner_text()
+        assert "Prepare NGINX update via APT" in page.locator("main").inner_text()
+        page.get_by_text("Emergency steps on the Docker host").click()
+        assert "RUBY_IMAGE=ruby:" in page.locator("main").inner_text()
+        assert not page.locator("#patch-sha").count()
         page.select_option("#update-source", "custom")
         assert page.is_visible("#update-tag")
         page.select_option("#update-source", "main")
@@ -105,6 +108,7 @@ def smoke(token):
         check("/certificates")
         page.locator("details summary").filter(has_text="DNS request log").click()
         log = page.locator("#certificate-events").inner_text()
+        assert page.locator("pre#certificate-events").evaluate("el => getComputedStyle(el).overflowY === 'scroll'")
         assert "DNS-01" in log and "Request skipped" in log and "test-only-private" not in page.content()
         assert page.input_value("#renewal-divisor") == "4"
         assert page.locator("#renewal-divisor option").count() == 31
@@ -120,10 +124,11 @@ def smoke(token):
         for path in ["config","logs","locks","backups","settings","logs?log=access"]:
             check("/" + path)
         page.uncheck("#log-follow")
-        for log in ["errors", "ruby_management", "ruby_public"]:
+        for log in ["access", "saved_access", "audit", "errors", "ruby_management", "ruby_public"]:
             check("/logs?log=" + log)
             assert not page.is_checked("#log-follow")
             assert page.locator("pre#log-text").is_visible()
+            assert page.locator("#log-text").evaluate("el => getComputedStyle(el).overflowY === 'scroll'")
             assert token not in page.content()
         assert "Renderer ready" in page.locator("#log-text").inner_text()
         page.locator("#log-status").filter(has_text="Updated").wait_for(timeout=9000)
@@ -223,11 +228,19 @@ def smoke(token):
             "ID", "Name", "Status", "Domains / Sources", "Host type", "Authentication", "Delete"
         ]
         assert row.locator("button").all_inner_texts() == ["Delete"]
-        assert row.get_by_role("link", name="Private service").count() == 1
+        site = row.get_by_role("link", name="Private service", exact=True)
+        assert site.get_attribute("href") == "https://localhost:18091"
+        with context.expect_page() as opened:
+            site.click()
+        visitor = opened.value
+        visitor.wait_for_url("https://localhost:18091/_gate/login")
+        assert visitor.evaluate("window.opener === null && document.referrer === ''")
+        visitor.close()
+        assert page.url == BASE + "/hosts?saved=1"
         assert row.locator("td").all_inner_texts()[3:6] == ["localhost\nsecond.example.org", "Redirection", "GUI login"]
         page.locator("[data-filter]").fill("second.example.org")
         assert row.is_visible()
-        row.locator("td").first.click()
+        row.locator("td").nth(2).click()
         page.locator("#f-name").wait_for()
         assert page.locator("#record-editor").get_by_text("Domains / Sources", exact=True).is_visible()
         editor_top = page.locator("#record-editor").bounding_box()["y"]
@@ -244,13 +257,21 @@ def smoke(token):
         page.get_by_role("tab", name="General").click()
         page.fill("#f-name","Renamed")
         save("/hosts")
-        page.get_by_role("link", name="Renamed", exact=True).press("Enter")
+        page.get_by_role("link", name=re.compile("^Edit host ID ")).first.press("Enter")
         revision = page.locator(".revision-row").first
         revision.wait_for()
         assert revision.bounding_box()["height"] <= 36
         revision.locator("summary").click()
         assert revision.get_by_role("button", name="Restore version").is_visible()
         revision.locator("summary").click()
+        page.get_by_role("tab", name="Access", exact=True).click()
+        page.get_by_role("link", name="View logs").click()
+        page.wait_for_url(re.compile(r".+/logs\?log=access&scope=hosts:\d+"))
+        assert page.locator("[name=scope]").input_value().startswith("hosts:")
+        assert page.locator("pre#log-text").is_visible()
+        assert not page.is_checked("#log-follow")
+        page.get_by_role("link", name="Sign-ins").click()
+        assert page.locator("table").is_visible() and not page.locator("#log-text").count()
         check("/")
         if os.getenv("SCREENSHOTS"):
             page.screenshot(path="../overview.png")

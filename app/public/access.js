@@ -59,21 +59,38 @@
 })();
 
 (() => {
-  const box = document.getElementById('log-text');
-  if (!box) return;
   const follow = document.getElementById('log-follow');
+  const box = follow && document.getElementById(follow.getAttribute('aria-controls'));
+  if (!box) return;
+  // The control still works for the current page if browser storage is blocked.
+  try { follow.checked = localStorage.getItem('log-follow') !== 'off'; } catch {}
+  const scroll = () => { if (follow.checked) box.scrollTop = box.scrollHeight; };
+  follow.addEventListener('change', () => {
+    try { localStorage.setItem('log-follow', follow.checked ? 'on' : 'off'); } catch {}
+    scroll();
+  });
+  scroll();
+  // The certificate log starts collapsed and refreshes only on request.
+  box.closest('details')?.addEventListener('toggle', scroll);
+  const reload = document.getElementById('certificate-log-refresh');
+  if (reload) {
+    try {
+      const top = sessionStorage.getItem('certificate-log-top');
+      sessionStorage.removeItem('certificate-log-top');
+      if (!follow.checked && top !== null) box.scrollTop = Number(top);
+    } catch {}
+    reload.addEventListener('click', () => {
+      if (!follow.checked) {
+        try { sessionStorage.setItem('certificate-log-top', String(box.scrollTop)); } catch {}
+      }
+    });
+    return;
+  }
   const status = document.getElementById('log-status');
   const url = new URL(location.href);
   url.searchParams.set('format', 'lines');
   const delay = Number(box.dataset.interval) * 1000;
   const fmt = new Intl.DateTimeFormat(undefined, {dateStyle:'short', timeStyle:'medium'});
-  follow.checked = localStorage.getItem('log-follow') !== 'off';
-  const scroll = () => { if (follow.checked) box.scrollTop = box.scrollHeight; };
-  follow.addEventListener('change', () => {
-    localStorage.setItem('log-follow', follow.checked ? 'on' : 'off');
-    scroll();
-  });
-  scroll();
   async function refresh() {
     try {
       if (document.hidden) return;

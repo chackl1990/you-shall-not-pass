@@ -44,6 +44,13 @@ def smoke(token):
         for path in ["hosts","streams","users","user_lists","lists","certificates"]:
             check("/" + path)
             check("/" + path + "/new")
+        check("/updates")
+        assert page.locator("#update-source option").count() == 4
+        page.select_option("#update-source", "custom")
+        assert page.is_visible("#update-tag")
+        page.select_option("#update-source", "main")
+        assert not page.is_visible("#update-tag")
+        assert "docker compose restart gate" in page.locator("main").inner_text()
         check("/certificates")
         switch = page.locator("#acme-enabled")
         assert not switch.is_checked()

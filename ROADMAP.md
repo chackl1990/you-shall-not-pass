@@ -4,7 +4,7 @@ The first stable release depends on the [NPM v2.17.1 acceptance matrix](docs/npm
 
 ## Available for evaluation
 
-- **Management** runs on Puma behind Nginx, with local Tabler assets, HTTPS setup and form login, separate management roles, TOTP and recovery. Public responses suppress common server identifiers. Administrators can check locally supplied revisions.
+- **Management** runs on Puma behind Nginx, with local Tabler assets, HTTPS setup and form login, separate management roles, TOTP and recovery. Public responses suppress common server identifiers. Administrators can check GitHub for releases and tested main commits and prepare application updates for a container restart.
 - **[HTTP routing](docs/proxy.md)** covers reverse proxies, redirects, 404 hosts, default pages, TLS, visual and JSON [location editing](docs/locations.md), per-prefix access, administrator directives, revisions and tested reloads with rollback.
 - **[Access](docs/access.md)** includes local and LDAPS application lists, independent Basic credentials, GUI login, named TOTP, OTP exemptions, IP and network rules, DNS, countries, feeds, global blocks, Cloudflare peer filtering and lock management.
 - **Streams** support TCP, UDP or both, optional TCP TLS termination and browser-maintained IP grants. Revocation affects active flows. All devices sharing the authorized source IP can use the grant.

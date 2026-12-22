@@ -1,1 +1,8 @@
-dockerbuild/compose.volume.yaml
+# Optional Docker-managed storage. Use consistently for this installation.
+services:
+  gate:
+    volumes:
+      - data:/data
+
+volumes:
+  data:

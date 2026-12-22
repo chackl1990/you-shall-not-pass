@@ -187,3 +187,18 @@ function askAction(message, action = 'Continue', danger = false) {
     new_key:['totp']
   });
 })();
+
+(() => {
+  if (document.querySelector('[data-update-busy]')) {
+    setTimeout(() => window.location.reload(), 2500);
+  }
+  const source = document.querySelector('#update-source');
+  if (!source) return;
+  const syncTag = () => {
+    const custom = source.value === 'custom';
+    document.querySelector('#release-tag').hidden = !custom;
+    document.querySelector('#update-tag').required = custom;
+  };
+  source.addEventListener('change', syncTag);
+  syncTag();
+})();

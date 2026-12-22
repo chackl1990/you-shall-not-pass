@@ -12,6 +12,10 @@ module ApiRoutes
         revision = ENV[key].to_s
         revision if revision.match?(/\A[a-zA-Z0-9._+-]{1,128}\z/) && revision != 'unknown'
       end
+      state = Updates.state
+      if state['checked']
+        return json({current:Updates.running, latest:state['sha'], update_available:state['sha'] && state['available']})
+      end
       return json({current:current,latest:latest,update_available:current && latest && current != latest})
     end
     if path == '/api/schema' && @req.get?

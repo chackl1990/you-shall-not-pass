@@ -1,0 +1,178 @@
+# frozen_string_literal: true
+
+require_relative 'helper'
+require_relative '../lib/app'
+require 'rack/mock'
+
+class UpdatesTest < GateTest
+  SHA = 'b' * 40
+  TREE = 'c' * 40
+  APP = 'd' * 40
+
+  def setup
+    super
+    @root = File.join(@tmp, 'app')
+    Dir.mkdir(@root)
+    @files = UpdateFiles.new(@root)
+    @body = UpdateFiles::REQUIRED.to_h { |path| [path, path == '.ruby-version' ? RUBY_VERSION : "new #{path}"] }
+    @manifest = @body.transform_values { |bytes| @files.digest(bytes) }
+    @entries = @manifest.map { |path, sha| {'path'=>path,'type'=>'blob','mode'=>'100644','sha'=>sha,'size'=>@body[path].bytesize} }
+    @tree = {'tree'=>@entries, 'truncated'=>false}
+    @github = GithubUpdates.new
+    @api = {
+      'releases/latest'=>{'tag_name'=>'v1'},
+      'releases/tags/v2'=>{'tag_name'=>'v2'},
+      'releases?per_page=100'=>[
+        {'tag_name'=>'v4','prerelease'=>true,'draft'=>true,'published_at'=>'2026-03-01T00:00:00Z'},
+        {'tag_name'=>'v3','prerelease'=>true,'published_at'=>'2026-02-01T00:00:00Z'},
+        {'tag_name'=>'v2','prerelease'=>true,'published_at'=>'2026-01-01T00:00:00Z'}],
+      "git/commits/#{SHA}"=>{'tree'=>{'sha'=>TREE}},
+      "git/trees/#{TREE}"=>{'tree'=>[{'path'=>'app','type'=>'tree','sha'=>APP}]},
+      "git/trees/#{APP}?recursive=1"=>@tree
+    }
+    %w[tags/v1 tags/v2 tags/v3 heads/main].each do |ref|
+      @api["git/ref/#{ref}"] = {'object'=>{'type'=>'commit','sha'=>SHA}}
+    end
+    @fixture = ->(path) { @api.fetch(path) }
+  end
+
+  def test_sources_and_annotated_tag
+    @api['git/ref/tags/v1'] = {'object'=>{'type'=>'tag','sha'=>TREE}}
+    @api["git/tags/#{TREE}"] = {'object'=>{'type'=>'commit','sha'=>SHA}}
+    @github.stub(:api,@fixture) do
+      %w[latest custom preview].zip(%w[v1 v2 v3]).each do |source, expected|
+        assert_equal [expected, SHA, @tree], @github.resolve(source,'v2')
+      end
+      @api['releases/tags/v2']['draft'] = true
+      assert_raises(GithubUpdates::Unavailable) { @github.resolve('custom','v2') }
+    end
+  end
+
+  def test_main_requires_successful_ruby_step_on_exact_head
+    step = {'name'=>GithubUpdates::STEPS['test'], 'conclusion'=>'failure'}
+    job = {'name'=>'test','head_sha'=>SHA,'steps'=>[step]}
+    run = {'id'=>7, 'head_branch'=>'main','head_sha'=>SHA,'head_repository'=>{'full_name'=>GithubUpdates::REPO}}
+    @api["actions/workflows/ci.yml/runs?branch=main&event=workflow_dispatch&head_sha=#{SHA}&per_page=10"] = {'workflow_runs'=>[run]}
+    @api['actions/runs/7/jobs?filter=latest'] = {'jobs'=>[job]}
+    @github.stub(:api,@fixture) do
+      assert_raises(GithubUpdates::Unavailable) { @github.resolve('main',nil) }
+      step['conclusion'] = 'success'
+      job['head_sha'] = TREE
+      refute @github.tested?(SHA)
+      job['head_sha'] = SHA
+      assert_equal ['main',SHA,@tree], @github.resolve('main',nil)
+      step['name'] = 'Unrelated tests'
+      refute @github.tested?(SHA)
+      job['name'] = 'publish'
+      step['name'] = GithubUpdates::STEPS['publish']
+      assert @github.tested?(SHA)
+      run['head_repository']['full_name'] = 'fork/untrusted'
+      refute @github.tested?(SHA)
+    end
+  end
+
+  def test_check_does_not_install_and_changed_target_needs_confirmation
+    assert_equal 86_400, Updates::INTERVAL
+    @github.stub(:api,@fixture) do
+      row = Updates.perform(Updates.state, github:@github, files:@files)
+      assert row['available']
+      assert_equal SHA, row['sha']
+      assert_nil @files.pending
+      row = Updates.perform(row.merge('sha'=>TREE), stage:true, github:@github, files:@files)
+      refute row['available']
+      assert_includes row['error'], 'target changed'
+      assert_nil @files.pending
+    end
+  end
+
+  def test_stage_verify_and_activate_only_app_files
+    FileUtils.mkdir_p(["#{@root}/gems","#{@root}/lib"])
+    File.write("#{@root}/gems/keep",'keep')
+    File.write("#{@root}/lib/portal_templates.rb",'old')
+    File.write("#{@root}/Gemfile",'old')
+    @files.stage(SHA, @manifest) { |path| @body.fetch(path) }
+    assert_equal 'old', File.read("#{@root}/Gemfile")
+    assert_equal SHA, @files.pending['sha']
+    File.write("#{@root}/.ysnp-next/Gemfile",'tampered')
+    assert_raises(UpdateFiles::Invalid) { @files.activate }
+    assert_equal 'old', File.read("#{@root}/Gemfile")
+    File.write("#{@root}/.ysnp-next/Gemfile",@body['Gemfile'])
+    @files.activate
+    assert @files.current?(@manifest)
+    assert_equal SHA, @files.installed['sha']
+    assert_nil @files.pending
+    assert_equal 'keep', File.read("#{@root}/gems/keep")
+    refute File.exist?("#{@root}/lib/portal_templates.rb")
+    @files.activate
+    assert_equal @body['Gemfile'], File.read("#{@root}/Gemfile")
+  end
+
+  def test_no_partial_download_or_unsafe_paths
+    ['../data/key','/app/bin/start','lib/../gems/oops','gems/test','lib/portal_templates.rb'].each do |name|
+      assert_raises(UpdateFiles::Invalid) { @files.validate(@manifest.merge(name=>SHA)) }
+    end
+    assert_raises(UpdateFiles::Invalid) { @files.manifest(@tree.merge('truncated'=>true)) }
+    @entries[0]['mode'] = '120000'
+    assert_raises(UpdateFiles::Invalid) { @files.manifest(@tree) }
+    assert_raises(UpdateFiles::Invalid) { @files.stage(SHA,@manifest) { 'corrupt' } }
+    assert_raises(IOError) { @files.stage(SHA,@manifest) { |p| raise IOError if p == 'lib/app.rb'; @body.fetch(p) } }
+    assert_empty Dir.children(@root)
+    File.symlink(@tmp, "#{@root}/lib")
+    assert_raises(UpdateFiles::Invalid) { @files.stage(SHA,@manifest) { |p| @body.fetch(p) } }
+    assert_nil @files.pending
+  end
+
+  def test_background_check_and_single_download
+    user = {'admin'=>true, 'username'=>'operator'}
+    @github.stub(:api,@fixture) do
+      GithubUpdates.stub(:new,@github) do
+        UpdateFiles.stub(:new,@files) do
+          Updates.submit({'action'=>'check','source'=>'custom','tag'=>'v2'},user).value
+          assert_equal SHA, Updates.state['sha']
+          assert_equal 'custom', Updates.state['source']
+          paths = []
+          fetch = lambda do |_http, path, _limit|
+            prefix = "/#{GithubUpdates::REPO}/#{SHA}/app/"
+            assert path.start_with?(prefix)
+            paths << path.delete_prefix(prefix)
+            @body.fetch(paths.last)
+          end
+          offline = ->(host, &block) { assert_equal 'raw.githubusercontent.com', host; block.call(nil) }
+          @github.stub(:connect,offline) do
+            @github.stub(:request,fetch) do
+              Updates.submit({'action'=>'stage','sha'=>SHA},user).value
+            end
+          end
+          assert_equal @body.keys.sort, paths.sort
+          assert_equal SHA, @files.pending['sha']
+          assert_raises(ArgumentError) { Updates.submit({'action'=>'stage','sha'=>SHA},user) }
+          refute Updates.busy?
+          @files.activate
+          Updates.automatic
+          refute Updates.state['available']
+          assert_equal SHA, Updates.running
+        end
+      end
+    end
+  end
+
+  def test_only_admin_with_csrf_can_change_source
+    Gate.setup
+    admin = Store.save('users', 'username'=>'owner','enabled'=>true,'admin'=>true)
+    manager = Store.save('users', 'username'=>'manager','enabled'=>true)
+    Store.save('hosts','manager_ids'=>[manager['id']])
+    app = Rack::MockRequest.new(App.new)
+    request = lambda do |actor, method, params|
+      token = Identity.issue('admin', Store.settings, actor)
+      app.request(method,'https://gate.test/updates','HTTP_X_GATE_SCOPE'=>'admin','HTTP_X_GATE_IP'=>'192.0.2.1',
+                  'HTTP_COOKIE'=>"__Host-s_#{Identity.digest('admin')[0,12]}=#{token}; __Host-csrf=#{'a'*64}",params:params)
+    end
+    assert_equal 403, request.call(manager,'GET',{}).status
+    assert_equal 403, request.call(admin,'POST',{}).status
+    form = {'_csrf'=>'a'*64, 'action'=>'check', 'source'=>'custom', 'tag'=>'../../x'}
+    assert_equal 403, request.call(manager,'POST',form).status
+    assert_equal 422, request.call(admin,'POST',form).status
+    assert_equal 'latest', Updates.state['source']
+    assert_includes request.call(admin,'GET',{}).body, 'docker compose restart gate'
+  end
+end

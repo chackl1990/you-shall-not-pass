@@ -1,0 +1,70 @@
+<% state = Updates.state
+   pending = UpdateFiles.new.pending
+   busy = Updates.busy?
+   source = state['source'] %>
+<div class="row g-3">
+  <div class="col-lg-7">
+    <section class="card">
+      <div class="card-header">
+        <h2 class="card-title">Update check</h2>
+        <% status, tone = if pending then ['Restart required','orange']
+                          elsif busy then ['Working…','blue']
+                          elsif state['error'] then ['Check failed','red']
+                          elsif state['available'] then ['Changes available','blue']
+                          elsif state['sha'] then ['Up to date','green']
+                          else ['Not checked yet','secondary'] end %>
+        <span class="ms-auto badge bg-<%= tone %>-lt"><%= status %></span>
+      </div>
+      <div class="card-body">
+        <p>Checks GitHub at startup and every 24 hours. Downloading an update requires administrator confirmation.</p>
+        <dl class="row mb-2">
+          <dt class="col-4">Installed</dt><dd class="col-8 text-break"><code><%= h Updates.running %></code></dd>
+          <dt class="col-4">Last check</dt><dd class="col-8"><% if state['checked'] %><time data-time="<%= state['checked'] %>"><%= Time.at(state['checked']).utc %></time><% else %>—<% end %></dd>
+          <% if state['sha'] %>
+            <dt class="col-4">Target</dt><dd class="col-8 text-break"><%= h state['label'] %> · <code><%= h state['sha'][0,12] %></code></dd>
+          <% end %>
+        </dl>
+        <% if pending %>
+          <div class="alert alert-warning d-block mb-0"><strong>Restart the Docker container to activate this update.</strong>
+            <div class="mt-1">Ready to install · <code><%= h pending['sha'][0,12] %></code></div>
+          </div>
+        <% elsif busy %>
+          <div class="d-flex align-items-center gap-2" data-update-busy role="status"><span class="spinner-border spinner-border-sm"></span>Verifying application files…</div>
+        <% else %>
+          <% if state['error'] %><div class="alert alert-warning" role="alert"><%= h state['error'] %></div><% end %>
+          <form method="post" action="/updates">
+            <%= csrf_field %>
+            <label for="update-source" class="form-label">Update source</label>
+            <select class="form-select" name="source" id="update-source">
+              <% Updates::SOURCES.each do |key, label| %>
+                <option value="<%= key %>" <%= 'selected' if source == key %>><%= label %></option>
+              <% end %>
+            </select>
+            <div class="mt-2" id="release-tag" <%= 'hidden' unless source == 'custom' %>>
+              <label for="update-tag" class="form-label">Published release tag</label>
+              <input name="tag" id="update-tag" value="<%= h state['tag'] %>" placeholder="v1.2.3" class="form-control" maxlength="128">
+            </div>
+            <button type="submit" class="btn btn-primary mt-3" name="action" value="check">Save and check now</button>
+          </form>
+          <% if state['available'] %>
+            <form method="post" action="/updates" class="border-top pt-3 mt-3">
+              <%= csrf_field %>
+              <input type="hidden" name="sha" value="<%= h state['sha'] %>">
+              <p>Local edits to managed application files will be overwritten. Back up your changes before continuing.</p>
+              <button type="submit" name="action" value="stage" class="btn btn-warning" data-confirm="Prepare commit <%= h state['sha'][0,12] %>? Restart the Docker container afterwards to replace the application files.">Prepare update</button>
+            </form>
+          <% end %>
+        <% end %>
+      </div>
+    </section>
+  </div>
+  <div class="col-lg-5">
+    <section class="card"><div class="card-body">
+      <h2 class="card-title">Docker restart required</h2>
+      <p>Only <code>/app</code> files from <strong>chackl1990/you-shall-not-pass</strong> are updated. The Docker image, Compose files, <code>/data</code> and the gem cache stay in place.</p>
+      <p>After the download completes, run this command on the Docker host. Active connections will close.</p>
+      <pre><code>docker compose restart gate</code></pre>
+      <p class="text-secondary mb-0">Use a writable <code>./app:/app</code> mount to keep updates when recreating the container. A restart may require internet access for new gems.</p>
+    </div></section>
+  </div>
+</div>

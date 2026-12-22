@@ -13,10 +13,14 @@ Self-hosted NGINX reverse proxy with a Ruby dashboard, automatic HTTPS, LDAP, TO
 ## Repository layout
 
 - [app/](app/) contains the Ruby application, dependencies manifest, templates, local Tabler assets and tests.
-- [dockerbuild/](dockerbuild/) contains the Dockerfile, Compose configurations, module builder and container tests. The Compose links at the repository root keep existing commands and relative data paths working. Run Compose from the repository root.
+- [dockerbuild/](dockerbuild/) contains the Dockerfile, module builder and container tests. The Compose files live at the repository root. Run Compose there to preserve the relative data paths.
 - [docs/](docs/) contains operator and developer guides.
 
 The first start needs access to RubyGems and time to compile native extensions. The production configuration persists only the gem directory under `./app/gems` alongside the existing `./data` mount. Use a separate trusted checkout for development. Keep the executable gem cache private and separate between CPU architectures.
+
+## Application updates
+
+Open **Operations → Updates** as an administrator. GitHub checks run at startup and every 24 hours. Select a release or a tested main commit and confirm the download. **Restart the Docker container after preparation completes** with `docker compose restart gate`. See [application updates](docs/updates.md) for persistence, source rules and recovery.
 
 ## Updating an existing installation
 

@@ -37,3 +37,5 @@ app/backups/
 app/snapshot/
 app/gems/
 app/vendor/
+
+app/.ysnp-*

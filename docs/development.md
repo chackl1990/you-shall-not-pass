@@ -41,7 +41,7 @@ volumes:
 
 From the repository root run `docker compose up -d --force-recreate --no-build --pull never gate` once with your existing Compose settings. Check the data mapping first. Do not initialize a new account if a previously configured instance unexpectedly shows setup.
 
-The application directory includes the Gemfile, lockfile, scripts, providers, catalog, Nginx relay, templates, tests and static assets. The mount hides the image's compiled portal templates. The portal compiles the source templates in memory at startup before installing its filesystem restrictions. Only the dependency cache under app/gems needs write access. The default production Compose file continues to run the application included in the image.
+The application directory includes the Gemfile, lockfile, scripts, providers, catalog, Nginx relay, templates, tests and static assets. The mount hides the image's compiled portal templates. The portal compiles the source templates in memory at startup before installing its filesystem restrictions. Running the service requires write access to app/gems. Preparing and activating [application updates](updates.md) also requires write access to app/. The default production Compose file continues to run the application included in the image.
 
 ## Gem installation
 
@@ -49,4 +49,4 @@ The Nginx-based image copies /usr/local from Ruby 4.0.10. On startup Ruby checks
 
 The development override uses one writable application mount. For a read-only checkout, create app/gems first and mount a separate writable volume at /app/gems. Preserve the existing /data mount. Older images using /usr/local/bundle still use their preinstalled dependencies. Build or pull the new image once to enable startup installation.
 
-Run Docker commands at the repository root through the Compose links. To build explicitly, run `docker build -f dockerbuild/Dockerfile -t you-shall-not-pass:local .`. For local Ruby and browser tests, change to app/ first.
+Run Docker commands at the repository root using the Compose files. To build explicitly, run `docker build -f dockerbuild/Dockerfile -t you-shall-not-pass:local .`. For local Ruby and browser tests, change to app/ first.

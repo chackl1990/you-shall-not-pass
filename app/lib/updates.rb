@@ -1,0 +1,199 @@
+# frozen_string_literal: true
+
+require 'net/http'
+require 'timeout'
+require 'time'
+require_relative 'update_files'
+
+class GithubUpdates
+  class Unavailable < StandardError; end
+  REPO = 'chackl1990/you-shall-not-pass'
+  TAG = /\A[A-Za-z0-9][A-Za-z0-9._+-]{0,127}\z/
+  STEPS = { 'test'=>'Run Ruby tests in the container runtime',
+            'publish'=>'Prepare base and test before publishing' }.freeze
+
+  def request(http, path, limit)
+    req = Net::HTTP::Get.new(path)
+    req['User-Agent'] = 'YouShallNotPass-Update'
+    req['Accept'] = 'application/vnd.github+json' if http.address == 'api.github.com'
+    body = ''.b
+    http.request(req) do |response|
+      case response.code
+      when '200' then nil
+      when '404' then raise Unavailable, 'No matching published release or application files found.'
+      when '403','429' then raise Unavailable, 'GitHub limited or denied access. Try again later.'
+      else raise Unavailable, "GitHub returned HTTP #{response.code}."
+      end
+      response.read_body do |part|
+        raise UpdateFiles::Invalid if body.bytesize + part.bytesize > limit
+        body << part
+      end
+    end
+    body
+  end
+
+  def connect(host, &block)
+    http = Net::HTTP.new(host, 443, nil)
+    http.use_ssl = true
+    http.open_timeout = 5
+    http.read_timeout = 12
+    http.start(&block)
+  end
+
+  def api(path)
+    connect('api.github.com') do |http|
+      JSON.parse(request(http, "/repos/#{REPO}/#{path}", 8 * 1024 * 1024))
+    end
+  end
+
+  def tested?(sha)
+    runs = api("actions/workflows/ci.yml/runs?branch=main&event=workflow_dispatch&head_sha=#{sha}&per_page=10")
+    runs.fetch('workflow_runs').any? do |run|
+      next unless run['head_sha'] == sha && run['head_branch'] == 'main' &&
+                  run.dig('head_repository','full_name') == REPO && run['id'].is_a?(Integer)
+      api("actions/runs/#{run['id']}/jobs?filter=latest").fetch('jobs').any? do |job|
+        name = STEPS[job['name']]
+        name && job['head_sha'] == sha && job.fetch('steps', []).any? do |step|
+          step['name'] == name && step['conclusion'] == 'success'
+        end
+      end
+    end
+  end
+
+  def release(source, tag)
+    row = case source
+          when 'latest' then api('releases/latest')
+          when 'custom' then api("releases/tags/#{URI.encode_www_form_component(tag)}")
+          when 'preview'
+            api('releases?per_page=100').select { |r| r['prerelease'] && !r['draft'] }
+              .max_by { |r| Time.iso8601(r.fetch('published_at')) }
+          end
+    raise Unavailable, 'No matching published release found.' unless row && !row['draft'] &&
+      (source != 'latest' || !row['prerelease']) && (source != 'custom' || tag == row['tag_name'])
+    raise UpdateFiles::Invalid unless TAG.match?(row['tag_name'].to_s)
+    row['tag_name']
+  end
+
+  def resolve(source, tag)
+    main = source == 'main'
+    label = main ? 'main' : release(source, tag)
+    ref = main ? 'heads/main' : "tags/#{URI.encode_www_form_component(label)}"
+    object = api("git/ref/#{ref}").fetch('object')
+    4.times do
+      break unless object['type'] == 'tag' && UpdateFiles::SHA.match?(object['sha'].to_s)
+      object = api("git/tags/#{object['sha']}").fetch('object')
+    end
+    sha = object['sha']
+    raise UpdateFiles::Invalid unless object['type'] == 'commit' && UpdateFiles::SHA.match?(sha.to_s)
+    if main && !tested?(sha)
+      raise Unavailable, "No successful Ruby test step for current main (#{sha[0,12]})."
+    end
+    tree = api("git/commits/#{sha}").dig('tree','sha')
+    raise UpdateFiles::Invalid unless UpdateFiles::SHA.match?(tree.to_s)
+    root = api("git/trees/#{tree}")
+    app = root.fetch('tree').find { |f| f['path'] == 'app' && f['type'] == 'tree' }
+    raise Unavailable, 'This revision has no compatible app directory.' unless app && UpdateFiles::SHA.match?(app['sha'].to_s)
+    [label, sha, api("git/trees/#{app['sha']}?recursive=1")]
+  end
+
+  def download(files, sha, manifest)
+    connect('raw.githubusercontent.com') do |http|
+      files.stage(sha, manifest) { |path| request(http, "/#{REPO}/#{sha}/app/#{path}", UpdateFiles::MAX) }
+    end
+  end
+end
+
+module Updates
+  extend self
+  SOURCES = {'latest'=>'Latest Release', 'preview'=>'Latest Pre-Release',
+             'custom'=>'Custom Release', 'main'=>'Current main commit with passing Ruby tests'}.freeze
+  INTERVAL = 86_400
+  LOCK = Mutex.new
+
+  def state
+    Store.all('updates').first || {'source'=>'latest'}
+  end
+
+  def running
+    checked = state
+    return checked['sha'] if checked['sha'] && !checked['available']
+    installed = UpdateFiles.new.installed['sha']
+    return installed if installed
+    return 'Local checkout' unless File.file?(File.join(__dir__, 'portal_templates.rb'))
+    ENV['GATE_REVISION'] || 'Local build'
+  end
+
+  def busy? = LOCK.synchronize { !!@busy }
+
+  def reserve
+    LOCK.synchronize do
+      return false if @busy
+      @busy = true
+    end
+  end
+
+  def release
+    LOCK.synchronize { @busy = false }
+  end
+
+  def submit(params, user)
+    raise Management::Forbidden unless user['admin']
+    action = params['action']
+    raise ArgumentError, 'Invalid action.' unless %w[check stage].include?(action)
+    raise ArgumentError, 'An update task is already running.' unless reserve
+    begin
+      raise ArgumentError, 'Restart the container to activate the pending update.' if UpdateFiles.new.pending
+      row = state
+      if action == 'check'
+        source = params['source']
+        tag = source == 'custom' ? params['tag'].to_s.strip : ''
+        raise ArgumentError, 'Choose an update source.' unless SOURCES.key?(source)
+        raise ArgumentError, 'Enter a release tag such as v1.2.3.' if source == 'custom' && !GithubUpdates::TAG.match?(tag)
+        row = Store.save('updates', {'id'=>row['id'], 'source'=>source, 'tag'=>tag})
+      else
+        raise ArgumentError, 'Check for updates again.' unless row['available'] && row['sha'] == params['sha']
+      end
+      Management.audit(user, action == 'stage' ? "Requested app update #{row['sha']}" : "Checked #{row['source']} updates", 'admin')
+      task = Thread.new do
+        perform(row, stage: action == 'stage')
+      ensure
+        release
+      end
+    ensure
+      release unless task
+    end
+  end
+
+  def automatic
+    return unless reserve
+    begin
+      perform(state) unless UpdateFiles.new.pending
+    ensure
+      release
+    end
+  end
+
+  def perform(row, stage: false, github: GithubUpdates.new, files: UpdateFiles.new)
+    next_row = row.merge('checked'=>Time.now.to_i, 'error'=>nil, 'sha'=>nil, 'label'=>nil, 'available'=>false)
+    begin
+      Timeout.timeout(stage ? 300 : 60) do
+        label, sha, tree = github.resolve(row['source'], row['tag'])
+        raise GithubUpdates::Unavailable, 'The target changed. Check again before installing.' if stage && sha != row['sha']
+        manifest = files.manifest(tree)
+        available = !files.current?(manifest)
+        github.download(files, sha, manifest) if stage && available
+        next_row.merge!('label'=>label, 'sha'=>sha, 'available'=>available)
+      end
+    rescue GithubUpdates::Unavailable => e
+      next_row['error'] = e.message
+    rescue UpdateFiles::Invalid
+      next_row['error'] = 'Incompatible application, unsafe path, Ruby version mismatch or failed integrity check.'
+    rescue Errno::EROFS, Errno::EACCES, Errno::ENOSPC
+      next_row['error'] = 'Check write access and available space under /app.'
+    rescue StandardError => e
+      warn "Update check failed (#{e.class})"
+      next_row['error'] = 'Could not verify the update. Check GitHub access and try again.'
+    end
+    Store.save('updates', next_row)
+  end
+end

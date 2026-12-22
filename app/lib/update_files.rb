@@ -1,0 +1,139 @@
+# frozen_string_literal: true
+
+# Also runs before Bundler on container startup. Never use a path from the
+# database or an extracted archive as a filesystem destination.
+require 'digest/sha1'
+require 'fileutils'
+require 'json'
+require 'tmpdir'
+
+class UpdateFiles
+  class Invalid < StandardError; end
+  SHA = /\A[0-9a-f]{40}\z/
+  REQUIRED = %w[.ruby-version Gemfile Gemfile.lock bin/start bin/init-data bin/healthcheck
+                lib/app.rb lib/portal.rb public/tabler.min.css public/tabler.min.js views/layout.erb].freeze
+  DIRECTORY = %r{\A(?:bin|catalog|lib|nginx|providers|public|test|views)(?:/[a-zA-Z0-9_][a-zA-Z0-9_.-]*)+\z}
+  FILES = %w[.ruby-version Gemfile Gemfile.lock Tabler-LICENSE].freeze
+  MAX = 8 * 1024 * 1024
+
+  def initialize(root = File.expand_path('..', __dir__))
+    @root = root
+    @next = File.join(root, '.ysnp-next')
+    @installed = File.join(root, '.ysnp-installed')
+  end
+
+  def pending
+    return unless File.directory?(@next)
+    raise Invalid if File.symlink?(@next)
+    JSON.parse(File.read(File.join(@next, 'manifest.json')))
+  end
+
+  def installed
+    File.file?(@installed) ? JSON.parse(File.read(@installed)) : {}
+  end
+
+  def valid_path?(path)
+    path.is_a?(String) && path.bytesize <= 240 && path != 'lib/portal_templates.rb' &&
+      (FILES.include?(path) || DIRECTORY.match?(path))
+  end
+
+  def validate(files)
+    raise Invalid unless files.is_a?(Hash) && files.size <= 1500 && (REQUIRED - files.keys).empty?
+    files.each do |path, sha|
+      raise Invalid unless valid_path?(path) && SHA.match?(sha.to_s)
+    end
+    files
+  end
+
+  def manifest(tree)
+    raise Invalid unless tree['truncated'] == false
+    files = {}
+    total = 0
+    tree.fetch('tree').each do |entry|
+      next if entry['type'] == 'tree' && entry['mode'] == '040000'
+      size = entry['size']
+      raise Invalid unless entry['type'] == 'blob' && %w[100644 100755].include?(entry['mode']) &&
+                           size.is_a?(Integer) && size.between?(0, MAX) && (total += size) <= 32 * 1024 * 1024
+      raise Invalid if files.key?(entry['path'])
+      files[entry['path']] = entry['sha']
+    end
+    validate(files)
+  end
+
+  def location(dir, path)
+    raise Invalid unless valid_path?(path)
+    path.split('/').each do |part|
+      dir = File.join(dir, part)
+      raise Invalid if File.symlink?(dir)
+    end
+    dir
+  end
+
+  def digest(bytes)
+    Digest::SHA1.hexdigest("blob #{bytes.bytesize}\0".b + bytes.b)
+  end
+
+  def matches?(dir, path, sha)
+    file = location(dir, path)
+    File.file?(file) && File.size(file) <= MAX && digest(File.binread(file)) == sha
+  end
+
+  def current?(files)
+    files.all? { |path, sha| matches?(@root, path, sha) } &&
+      (installed.fetch('files', {}).keys - files.keys).empty?
+  end
+
+  def stage(sha, files)
+    raise Invalid unless SHA.match?(sha) && !File.exist?(@next) && !File.symlink?(@next)
+    validate(files)
+    tmp = Dir.mktmpdir('.ysnp-download-', @root)
+    begin
+      files.each do |path, hash|
+        target = location(tmp, path)
+        FileUtils.mkdir_p(File.dirname(target))
+        bytes = matches?(@root, path, hash) ? File.binread(location(@root, path)) : yield(path)
+        raise Invalid unless bytes.bytesize <= MAX && digest(bytes) == hash
+        File.binwrite(target, bytes)
+      end
+      raise Invalid unless File.read(File.join(tmp,'.ruby-version')).strip == RUBY_VERSION
+      File.write(File.join(tmp, 'manifest.json'), JSON.generate('sha'=>sha, 'files'=>files))
+      File.rename(tmp, @next)
+    ensure
+      FileUtils.remove_entry(tmp) if File.directory?(tmp)
+    end
+  end
+
+  # Keep the complete verified staging directory until all replacements are
+  # done. Interrupted copies can be repeated before opening any listener.
+  def activate
+    plan = pending
+    return unless plan
+    files = validate(plan.fetch('files'))
+    raise Invalid unless SHA.match?(plan.fetch('sha'))
+    stale = installed.fetch('files', {}).keys - files.keys
+    stale.each { |path| location(@root, path) }
+    files.each do |path, hash|
+      location(@root, path)
+      raise Invalid unless matches?(@next, path, hash)
+    end
+    files.each do |path, hash|
+      next if matches?(@root, path, hash)
+      target = location(@root, path)
+      FileUtils.mkdir_p(File.dirname(target))
+      swap = File.join(@next, '.swap')
+      FileUtils.rm_f(swap)
+      FileUtils.copy_file(location(@next, path), swap)
+      File.rename(swap, target)
+    end
+    stale.each { |path| FileUtils.rm_f(location(@root, path)) }
+    FileUtils.rm_f(File.join(@root,'lib/portal_templates.rb'))
+    FileUtils.rm_f(File.join(@next, '.revision'))
+    File.write(File.join(@next, '.revision'), JSON.generate(plan), mode: 'wx')
+    File.rename(File.join(@next, '.revision'), @installed)
+    done = Dir.mktmpdir('.ysnp-applied-', @root)
+    File.rename(@next, done)
+    FileUtils.remove_entry(done)
+  end
+end
+
+UpdateFiles.new.activate if $PROGRAM_NAME == __FILE__

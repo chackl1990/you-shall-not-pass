@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative 'updates'
 require_relative 'backups'
 require_relative 'import_review'
 
@@ -50,6 +51,7 @@ module Admin
                      ['/backups','Backups','M3 5h18v6H3z M3 13h18v6H3z M6 8h1 M6 16h1'],
                      ['/migration','NPM import','M12 3v12 M7 10l5 5 5-5 M4 16v5h16v-5'],
                      ['/config','Nginx','M8 6l-6 6 6 6 M16 6l6 6-6 6 M14 3l-4 18'],
+                     ['/updates','Updates','M3 12a9 9 0 1 1 3 6.7 M3 5v7h7 M12 7v9 M8 12l4 4 4-4'],
                      ['/settings','Settings','M4 6h16 M4 12h16 M4 18h16 M9 4v4 M16 10v4 M7 16v4']]
     }
     links['Access'].select! { |url,*| url == '/locks' } unless @user['admin']
@@ -84,6 +86,13 @@ module Admin
       raise Management::Forbidden unless @scope_filter.to_s.empty? || Management.scoped?(@user,@scope_filter)
       return render('logs','Logs')
     when '/locks' then return render('locks','Security') if @req.get?
+    when '/updates'
+      raise Management::Forbidden unless @user['admin']
+      if @req.post?
+        Updates.submit(@params, @user)
+        return redirect('/updates')
+      end
+      return render('updates','Updates')
     when '/backups'
       raise Management::Forbidden unless @user['admin']
       if @req.post?

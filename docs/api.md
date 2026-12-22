@@ -109,9 +109,9 @@ GET /api/logs/tail?type=host&host_type=proxy&host_id=12&channel=error&lines=50
 
 Host logs expose sanitized access summaries. The error channel selects HTTP statuses of 400 and higher. Administrators may also request `type=system` for audit events or `type=letsencrypt` for current ACME status. These sources use projected fields. Raw Nginx diagnostics and external Certbot logs remain unavailable. Up to 1,000 matching lines can be selected in the bounded source window. Use `search` for case-insensitive text filtering within these summaries. Host, user, access list and certificate collections support a `query` filter.
 
-### Local revisions and read-only manager preview
+### Application revisions and read-only manager preview
 
-An administrator can request `GET /api/version/check`. The response compares the installed `GATE_REVISION` with an operator-provided `GATE_LATEST_REVISION`. No external lookup occurs. A different configured revision is reported as an available update. Without both values the result is unknown (`null`). The endpoint never exposes revisions anonymously.
+An administrator can request `GET /api/version/check`. The response reports the installed revision, the last verified update target and whether application files differ. A failed check returns null for the target and comparison. Before the first check the endpoint uses the operator-supplied GATE_REVISION and GATE_LATEST_REVISION values. The endpoint never starts a download or a new check. See [application updates](updates.md).
 
 Manager preview defaults to disabled. Set `GATE_MANAGER_PREVIEW=1` to enable `POST /api/users/{id}/login` for administrators. Require an authenticated administrative bearer token and send a fresh password using the `X-Confirm-Password` header. Protect this header from logging. The target must be an enabled non-administrator assigned to a service. Issuance is audited. The resulting read-only bearer can read the manager's own profile, reports, visible services and scoped logs. It cannot change resources, mint or renew tokens, authenticate to an application or enter the management GUI. It expires within five minutes and depends on the client IP, enabled preview mode, current assignments and a live, unchanged parent token. Rotating or deleting the parent invalidates the preview.
 

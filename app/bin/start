@@ -64,6 +64,7 @@ def worker(name, wait: -> { sleep 60 }, &task)
 end
 
 worker('Logs') { Logbook.tick(nginx) }
+worker('Updates', wait: -> { sleep Updates::INTERVAL }) { Updates.automatic } unless ENV['YSNP_DISABLE_UPDATE_CHECK'] == '1'
 worker('Backups') { Backups.tick }
 worker('Feeds') { Feeds.tick }
 worker('Certificates', wait: Certificates.method(:wait_for_work)) do

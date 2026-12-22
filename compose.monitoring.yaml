@@ -1,1 +1,10 @@
-dockerbuild/compose.monitoring.yaml
+# Mount the scraper credential without publishing any additional ports.
+services:
+  gate:
+    environment:
+      YSNP_METRICS_TOKEN_FILE: /run/secrets/metrics_token
+    secrets:
+      - metrics_token
+secrets:
+  metrics_token:
+    file: ${YSNP_METRICS_TOKEN_PATH:?Set YSNP_METRICS_TOKEN_PATH to a private file outside the repository}

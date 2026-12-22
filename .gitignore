@@ -28,3 +28,5 @@ __pycache__/
 /app/backups/
 /app/snapshot/
 /app/gems/
+
+/app/.ysnp-*

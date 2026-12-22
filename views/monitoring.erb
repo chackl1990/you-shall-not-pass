@@ -10,7 +10,7 @@
         <p>Prometheus can read <code>GET /metrics</code> over the management HTTPS listener using a dedicated bearer token. A browser session and API tokens cannot authorize a scrape.</p>
         <ol class="ps-3 mb-0">
           <li class="mb-2">Generate a random token outside the repository. For example, run <code>umask 077</code> and then <code>openssl rand -hex 32 &gt; metrics_token</code> in a private directory.</li>
-          <li class="mb-2">Mount the same regular file read-only at <code>/run/secrets/metrics_token</code> in both containers. Give each service read access. The gateway runs as UID 10001. Override its path with <code>YSNP_METRICS_TOKEN_FILE</code> if needed.</li>
+          <li class="mb-2">Mount the same regular file read-only at <code>/run/secrets/metrics_token</code> in both containers. Give each service read access. The gateway runs as UID 0. Override its path with <code>YSNP_METRICS_TOKEN_FILE</code> if needed.</li>
           <li>Use an internal management address with a trusted certificate. Keep the listener private. Configure the scrape job and verify the target is up.</li>
         </ol>
       </div>

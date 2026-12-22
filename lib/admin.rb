@@ -52,6 +52,14 @@ module Admin
   def admin_routes
     case @path
     when '/' then return render('dashboard','Overview')
+    when '/certificates/requests'
+      raise Management::Forbidden unless @user['admin']
+      return json({error:'Method not allowed'},405) unless @req.post?
+      value = @params.fetch('enabled', '0')
+      raise ArgumentError unless %w[0 1].include?(value)
+      Certificates.set_requests(value == '1')
+      Management.audit(@user, value == '1' ? 'Enabled ACME requests' : 'Paused ACME requests', 'admin')
+      return redirect('/certificates?saved=1')
     when '/monitoring'
       raise Management::Forbidden unless @req.get? && @user['admin']
       @metrics_enabled = !Monitoring.token.nil?

@@ -28,6 +28,7 @@ class CertificateLifecycleTest < GateTest
   end
 
   def simulated_acme
+    Certificates.set_requests(true)
     row = Certificates.issue('type' => 'acme', 'domains' => 'example.org', 'email' => 'cert@example.org',
                              'staging' => true, 'terms' => true)
     pem, private_key = pair

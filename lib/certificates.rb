@@ -8,6 +8,7 @@ require 'json'
 require 'net/http'
 require_relative 'store'
 require_relative 'certificate_lifecycle'
+require_relative 'acme_requests'
 
 module Certificates
   extend self
@@ -35,6 +36,13 @@ module Certificates
     # Providers are executable, trusted operator-supplied code. Never require a request parameter.
     [File.expand_path('../providers/dns', __dir__), File.join(Store.data, 'providers/dns')].each do |base|
       Dir.glob(File.join(base, '*.rb')).sort.each { |file| require file }
+    end
+    unless Store.settings.key?('acme_enabled')
+      # Preserve automatic renewal for existing installations on upgrade.
+      active = Store.all('certificates').any? do |row|
+        row['type'] == 'acme' && row['expires_at'] && !INACTIVE.include?(row['status'])
+      end
+      set_requests(active)
     end
     ensure_management
   end
@@ -88,7 +96,7 @@ module Certificates
     case row['type']
     when 'acme'
       configure_acme(row, options)
-      return Store.save('certificates', row)
+      return queue_request(row)
     when 'self_signed', 'internal'
       cert, key = generate(domains, internal: row['type'] == 'internal')
       chain = cert.to_pem
@@ -116,7 +124,13 @@ module Certificates
       changed = ensure_management
       Store.all('certificates').each do |row|
         next if row['type'] == 'import' || INACTIVE.include?(row['status'])
-        next if row['next_attempt'].to_i > Time.now.to_i
+        if row['type'] == 'acme'
+          next unless due_acme?(row)
+          row = start_request(row)
+          next unless row
+        elsif row['next_attempt'].to_i > Time.now.to_i
+          next
+        end
         next if row['status'] == 'ready' && row['renew_at'].to_i > Time.now.to_i
         begin
           chain, key = if row['type'] == 'acme'
@@ -125,7 +139,10 @@ module Certificates
                          leaf, local_key = generate(row['domains'], internal: row['type'] == 'internal')
                          [leaf.to_pem, local_key]
                        end
-          changed = true if install(row, chain, key)
+          if install(row, chain, key)
+            changed = true
+            request_event(row, 'Certificate installed.') if row['type'] == 'acme'
+          end
         rescue StandardError => e
           # Never copy server responses, API keys or provider exceptions to records/logs.
           failures = row['failures'].to_i + 1
@@ -135,7 +152,13 @@ module Certificates
             next unless current?(row)
             Store.save('certificates', row.merge('status' => 'error', 'error' => error,
                                                  'failures' => failures, 'next_attempt' => Time.now.to_i + delay))
+            if row['type'] == 'acme'
+              http = e.message[/\ADNS provider returned HTTP [0-9]{3}\z/] if e.is_a?(OrderError)
+              request_event(row, "#{http || 'Order failed'}. Retry scheduled in #{delay}s.")
+            end
           end
+        ensure
+          @active_order_id = nil
         end
       end
       changed
@@ -334,7 +357,7 @@ module Certificates
     request.authorizations.each do |auth|
       next if auth.status == 'valid'
       if provider
-        dns_challenge(auth, provider, row.fetch('propagation'))
+        dns_challenge(auth, provider, row.fetch('propagation'), row)
       else
         http_challenge(auth)
       end
@@ -369,15 +392,33 @@ module Certificates
     FileUtils.rm_f(file) if file
   end
 
-  def dns_challenge(auth, provider, propagation)
+  def dns_challenge(auth, provider, propagation, row = nil)
     challenge = auth.dns
     raise OrderError, 'Missing DNS-01 challenge' unless challenge
+    domain = auth.domain.to_s
+    label = NAME.match?(domain) ? "_acme-challenge.#{domain}" : 'challenge record'
+    request_event(row, "Creating TXT record for #{label}.") if row
     record = provider.create_txt("#{challenge.record_name}.#{auth.domain}", challenge.record_content)
+    request_event(row, "TXT record created. Waiting #{propagation}s for propagation.") if row
     sleep propagation
+    request_event(row, 'Requesting DNS validation.') if row
     challenge.request_validation
     poll(challenge, 'valid')
+    request_event(row, 'DNS validation passed.') if row
+  rescue StandardError
+    request_event(row, record ? 'DNS validation failed.' : 'DNS TXT creation failed.') if row
+    raise
   ensure
-    provider.delete_txt(record) if record
+    if record
+      request_event(row, 'Removing TXT record.') if row
+      begin
+        provider.delete_txt(record)
+      rescue StandardError
+        request_event(row, 'TXT cleanup failed. Check the DNS zone.') if row
+        raise
+      end
+      request_event(row, 'TXT record removed.') if row
+    end
   end
 
   class DNSProvider

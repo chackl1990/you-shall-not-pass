@@ -1,10 +1,6 @@
 # Optional Docker-managed storage. Use consistently for this installation.
 services:
-  init-data:
-    volumes:
-      - data:/data
   gate:
-    user: "10001:10001"
     volumes:
       - data:/data
 

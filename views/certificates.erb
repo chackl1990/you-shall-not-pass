@@ -92,7 +92,7 @@
             <input class="form-check-input" type="checkbox" name="terms" value="1" id="acme-terms">
             <span class="form-check-label">I accept the <a href="https://letsencrypt.org/repository/" rel="noopener noreferrer" target="_blank">Let's Encrypt Subscriber Agreement</a>.</span>
           </label>
-          <div class="form-hint">The background worker will process your request and renew the certificate.</div>
+          <div class="form-hint"><%= Certificates.requests_enabled? ? 'The background worker will process your request and renew the certificate.' : "Let's Encrypt requests are paused. This order will be queued until you switch them on under Certificates." %></div>
         </div>
       </div>
     </section>

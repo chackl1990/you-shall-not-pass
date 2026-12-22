@@ -1,18 +1,14 @@
 #!/bin/sh
-# One-shot Compose service. Never launch application code as root.
 set -eu
+umask 077
+[ "$(id -u):$(id -g)" = 0:0 ] || { echo 'Expected container user 0:0' >&2; exit 1; }
 [ -d /data ] && [ ! -L /data ] || exit 1
-owner=$(stat -c '%u' /data)
-if [ "$owner" != 0 ]; then
-  # The application checks write access under its own identity.
-  exit 0
+if [ "$(stat -c %u /data)" = 0 ]; then
+  first=$(find /data -mindepth 1 -maxdepth 1 -print -quit)
+  if [ -z "$first" ]; then chmod 0700 /data; fi
 fi
-cd /data
-# Include dotfiles and fail closed on directory read errors.
-first=$(find . -mindepth 1 -maxdepth 1 -print -quit)
-if [ -n "$first" ]; then
-  echo 'Existing root-owned /data detected. Check the mount and restore a private backup as the service user.' >&2
-  exit 1
+# Older installations require an owner-only backup directory.
+if [ -d /data/backups ] && [ ! -L /data/backups ] && [ "$(stat -c %u /data/backups)" = 10001 ]; then
+  chown -h 0:0 /data/backups
 fi
-chmod 0700 .
-chown 10001:10001 .
+exec "$@"

@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Exercise the Compose initializer against a disposable bind mount.
 set -euo pipefail
 export YSNP_IMAGE=${1:?expected a local test image}
 dir=$(mktemp -d)
@@ -10,17 +9,14 @@ cleanup() {
   sudo rm -rf -- "$dir"
 }
 trap cleanup EXIT
-init() {
-  "${compose[@]}" run --rm --no-deps init-data
-}
 sudo install -d -m 0755 "$dir/data"
-sudo touch "$dir/data/.existing"
-if init; then echo 'Accepted populated root-owned data' >&2; exit 1; fi
-[[ $(stat -c '%u:%a' "$dir/data") == 0:755 ]]
-sudo rm "$dir/data/.existing"
-init
-[[ $(stat -c '%u:%g:%a' "$dir/data") == 10001:10001:700 ]]
-sudo touch "$dir/data/.existing"
-init
-[[ $(sudo stat -c '%u' "$dir/data/.existing") == 0 ]]
-"${compose[@]}" run --rm --no-deps gate sh -ec 'test "$(id -u)" = 10001 && touch /data/test'
+run() {
+  "${compose[@]}" run --rm --no-deps gate sh -ec 'test "$(id -u):$(id -g)" = 0:0 && touch /data/test'
+}
+run
+[[ $(stat -c '%u:%g:%a' "$dir/data") == 0:0:700 ]]
+sudo install -d -m 0700 -o 10001 -g 10001 "$dir/data/backups"
+sudo chown 10001:10001 "$dir/data" "$dir/data/test"
+run
+[[ $(sudo stat -c '%u' "$dir/data/test") == 10001 ]]
+[[ $(sudo stat -c '%u' "$dir/data/backups") == 0 ]]

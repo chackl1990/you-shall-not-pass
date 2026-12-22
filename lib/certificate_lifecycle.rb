@@ -101,7 +101,7 @@ module Certificates
       row = certificate!(id)
       raise ArgumentError, 'Imported certificates require replacement' if row['type'] == 'import'
       ensure_active!(row)
-      Store.save('certificates', row.merge('status' => 'pending', 'error' => nil, 'next_attempt' => 0, 'failures' => 0))
+      queue_request(row.merge('status' => 'pending', 'error' => nil, 'next_attempt' => 0, 'failures' => 0))
     end
   end
 
@@ -113,6 +113,7 @@ module Certificates
     raise ArgumentError, 'Invalid revocation reason' unless REVOCATION_REASONS.map(&:to_s).include?(reason.to_s)
     raise ArgumentError, 'Revocation requires its own transaction' if Store.db.in_transaction?
     result = lock('renewal', nonblocking: true) do
+      raise ArgumentError, "Let's Encrypt requests are switched off. Enable them before revoking." unless requests_enabled?
       record, leaf = reserve_revocation(id, reason.to_i)
       next record if record['status'] == 'revoked'
       begin

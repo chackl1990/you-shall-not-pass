@@ -50,7 +50,7 @@ stopping = false
 %w[INT TERM].each { |signal| Signal.trap(signal) { stopping = true } }
 relay = Thread.new { relay_engine.run }
 
-def worker(name, &task)
+def worker(name, wait: -> { sleep 60 }, &task)
   Thread.new do
     loop do
       begin
@@ -58,7 +58,7 @@ def worker(name, &task)
       rescue StandardError => e
         warn "#{name} failed (#{e.class})"
       end
-      sleep 60
+      wait.call
     end
   end
 end
@@ -66,7 +66,7 @@ end
 worker('Logs') { Logbook.tick(nginx) }
 worker('Backups') { Backups.tick }
 worker('Feeds') { Feeds.tick }
-worker('Certificates') do
+worker('Certificates', wait: Certificates.method(:wait_for_work)) do
   if Certificates.tick
     Store.db.transaction(mode: :immediate) { Proxy.apply }
   end

@@ -44,6 +44,27 @@ def smoke(token):
         for path in ["hosts","streams","users","user_lists","lists","certificates"]:
             check("/" + path)
             check("/" + path + "/new")
+        check("/certificates")
+        switch = page.locator("#acme-enabled")
+        assert not switch.is_checked()
+        for enabled in (True, False):
+            with page.expect_navigation():
+                switch.click()
+            check("/certificates")
+            assert switch.is_checked() == enabled
+        check("/certificates/new")
+        page.select_option("#certificate-type", "acme")
+        page.fill("#certificate-domains", "*.site.example.org")
+        page.fill("#acme-email", "admin@example.org")
+        page.select_option("#dns-provider", "cloudflare")
+        page.fill('[data-provider="cloudflare"] [data-credential="api_token"]', "test-only-private")
+        page.check("#acme-terms")
+        page.click("#new-cert button[type=submit]")
+        page.wait_for_url(BASE + "/certificates?saved=1")
+        page.get_by_text("Queued", exact=True).wait_for()
+        page.locator("details summary").filter(has_text="DNS request log").click()
+        log = page.locator("#certificate-events").inner_text()
+        assert "DNS-01" in log and "Request skipped" in log and "test-only-private" not in page.content()
         for path in ["config","logs","locks","migration","settings","logs?log=access"]:
             check("/" + path)
         check("/users/new")

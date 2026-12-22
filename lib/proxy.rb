@@ -476,6 +476,7 @@ module Proxy
     <<~NGINX
       load_module #{safe_file(ENV.fetch('NGINX_HEADERS_MODULE', '/usr/lib/nginx/modules/ngx_http_headers_more_filter_module.so'))};
       #{stream_config(streams)}
+      #{'user root root;' if Process.euid.zero? && ENV['YSNP_CONTAINER'] == '1'}
       worker_processes 2;
       pid #{dir}/nginx.pid;
       error_log stderr warn;

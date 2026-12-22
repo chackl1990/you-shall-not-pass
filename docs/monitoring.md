@@ -44,7 +44,7 @@ The optional endpoint is **HTTPS GET /metrics on the management listener**, norm
 umask 077
 openssl rand -hex 32 > metrics_token
 export YSNP_METRICS_TOKEN_PATH="$PWD/metrics_token"
-sudo chown 10001:10001 "$YSNP_METRICS_TOKEN_PATH"
+sudo chown 0:0 "$YSNP_METRICS_TOKEN_PATH"
 ```
 
 3. From the project directory include the optional Compose override. Preserve your existing project name and any other overrides. Keep the host path in your deployment configuration for future recreation.

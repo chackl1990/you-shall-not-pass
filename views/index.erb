@@ -1,3 +1,40 @@
+<% if @kind == 'certificates'
+     enabled = Certificates.requests_enabled?
+     queued = @items.count { |item| item['deferred'] }
+     events = Certificates.request_log
+%>
+  <div class="card mb-3">
+    <form method="post" action="/certificates/requests" class="card-body">
+      <%= csrf_field %>
+      <label class="form-check form-switch mb-1">
+        <input id="acme-enabled" class="form-check-input" type="checkbox" role="switch" name="enabled" value="1" <%= 'checked' if enabled %>>
+        <span class="form-check-label fw-bold">Let's Encrypt requests</span>
+      </label>
+      <div class="text-secondary small" aria-live="polite">
+        <% if enabled %>
+          Enabled for production and staging. Switching off pauses new orders and renewals. An order already in progress can finish.
+        <% else %>
+          <span class="badge bg-orange-lt">Paused</span> <%= queued %> queued. Switching on starts all queued orders and due renewals in sequence.
+          While paused, certificates can expire. Revocation is unavailable.
+        <% end %>
+      </div>
+      <noscript><button class="btn btn-primary mt-2">Save changes</button></noscript>
+    </form>
+    <details class="card-footer" <%= 'open' if @params['log'] == '1' %>>
+      <summary class="fw-semibold">ACME &amp; DNS request log · <%= events.size %> events</summary>
+      <div class="mt-2 overflow-auto" id="certificate-events">
+        <% if events.empty? %><p class="text-secondary">No requests yet.</p><% end %>
+        <% events.each do |event| %>
+          <div class="border-top py-2 small text-break">
+            <time class="text-secondary" data-time="<%= event['at'] %>"></time>
+            · #<%= h event['certificate_id'] %> · <%= h event['message'] %>
+          </div>
+        <% end %>
+      </div>
+      <a class="btn btn-sm mt-2" href="/certificates?log=1">Refresh log</a>
+    </details>
+  </div>
+<% end %>
 <% if @kind == 'users' %><p>These accounts control the management console. For applications, create a <a href="/user_lists">user list</a>.</p><% end %>
 <% if @kind == 'user_lists' %><p>Keep local and LDAP accounts in separate lists. Assign one or more lists under the Login tab of a host or stream.</p><% end %>
 <% if @kind == 'lists' %><p>Build reusable address, network, DNS, country, feed or combined lists. Apply them to services or the <a href="/settings">global blocklist</a>.</p><% end %>
@@ -33,7 +70,7 @@
           <% if r['expires_at'] %><br>Expires <time data-time="<%= r['expires_at'] %>"></time><% end %>
           <% if r['error'] %><br><span class="text-danger"><%= h r['error'] %></span><% end %>
         </td>
-        <td><span class="badge bg-<%= r['enabled']==false || r['status']=='error' ? 'secondary' : 'green' %>-lt"><%= h(r['status'] || (r['enabled']==false ? 'Disabled' : 'Active')) %></span></td>
+        <td><span class="badge bg-<%= r['enabled']==false || r['status']=='error' ? 'secondary' : 'green' %>-lt"><%= h(r['deferred'] ? 'Queued' : r['status'] || (r['enabled']==false ? 'Disabled' : 'Active')) %></span></td>
         <td><div class="d-flex justify-content-end gap-2">
         <% if @kind=='certificates' %><a class="btn btn-sm" href="<%= url %>">Manage</a><% else %><a class="btn btn-sm" href="<%= url %>"><%= @kind=='user_lists' ? 'Manage members' : 'Edit' %></a><% end %>
         <% if @user['admin'] %>

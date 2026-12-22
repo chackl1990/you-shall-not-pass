@@ -27,12 +27,9 @@ FROM ruby AS base
 ENV YSNP_CONTAINER=1 DATA=/data TZ=Europe/Vienna \
     NGINX_STREAM_MODULE=/usr/lib/nginx/modules/ngx_stream_module.so
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    ca-certificates nginx libnginx-mod-http-headers-more-filter libnginx-mod-stream libcap2-bin libseccomp2 openssl tzdata \
+    ca-certificates nginx libnginx-mod-http-headers-more-filter libnginx-mod-stream libseccomp2 openssl tzdata \
     && rm -rf /var/lib/apt/lists/* \
-    && groupadd --gid 10001 gate && useradd --uid 10001 --gid gate --no-create-home --home-dir /data gate \
-    && install -d -o gate -g gate -m 0700 /data \
-    && setcap cap_net_bind_service=ep /usr/sbin/nginx \
-    && setcap cap_net_bind_service=ep "$(readlink -f "$(command -v ruby)")"
+    && install -d -m 0700 /data
 COPY --from=build /usr/local/bundle /usr/local/bundle
 COPY --from=build /app/public/ public/
 
@@ -43,7 +40,8 @@ ARG GATE_REVISION=development
 ENV GATE_REVISION=$GATE_REVISION
 COPY . .
 RUN ruby --disable=all bin/compile_portal > lib/portal_templates.rb
-USER 10001:10001
+USER 0:0
+ENTRYPOINT ["/bin/sh", "/app/bin/init-data"]
 VOLUME ["/data"]
 EXPOSE 80 81 443
 STOPSIGNAL SIGTERM

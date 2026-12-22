@@ -42,3 +42,5 @@ details>summary{cursor:pointer}
   .navbar-vertical nav{max-height:calc(100dvh - 5rem);overflow-y:auto}
 }
 @media(max-width:600px){.card-header{display:flex;flex-wrap:wrap}.card-header input[type=search]{max-width:55%}.card-header-tabs{margin-bottom:0}.page-wrapper header .small{display:none}}
+
+#certificate-events { max-height: 20rem; }

@@ -5,6 +5,67 @@ require_relative '../lib/app'
 require 'rack/mock'
 
 class CertificatesTest < GateTest
+  def test_paused_orders_survive_restart_and_resume_once_without_leaking_credentials
+    options = {'type'=>'acme', 'email'=>'admin@example.org', 'terms'=>true}
+    refute Certificates.requests_enabled?
+    dns = Certificates.issue(options.merge('domains'=>'*.example.org', 'dns_provider'=>'cloudflare',
+                                           'dns_credentials'=>{'api_token'=>'never-print-me'}))
+    http = Certificates.issue(options.merge('domains'=>'www.example.org', 'staging'=>true))
+    Store.setup(@tmp)
+    Certificates.setup
+    refute Certificates.requests_enabled?
+    calls = []
+    Certificates.stub(:order, ->(row) { calls << row['id']; raise 'never-print-me' }) do
+      2.times { Certificates.tick }
+      assert_empty calls
+      assert_equal 2, Certificates.request_log.size
+      assert_match(/DNS-01 .*cloudflare.*Request skipped.*switched off/, Certificates.request_log.last['message'])
+      assert Store.get('certificates', dns['id'])['deferred']
+      Certificates::WAKE.clear
+      Certificates.set_requests(true)
+      assert Certificates::WAKE.pop(true)
+      2.times { Certificates.tick }
+      assert_equal [dns['id'], http['id']], calls
+      refute Store.get('certificates', dns['id'])['deferred']
+      refute_includes JSON.generate(Certificates.request_log), 'never-print-me'
+    end
+  end
+
+  def test_dns_log_shows_cleanup_but_never_txt_contents
+    row = {'id'=>5, 'dns_provider'=>'cloudflare', 'domains'=>['*.example.org']}
+    challenge = Struct.new(:record_content, :record_name, :status).new('do-not-print', '_acme-challenge', 'valid')
+    def challenge.request_validation = true
+    auth = Struct.new(:domain, :dns).new('example.org', challenge)
+    provider = Minitest::Mock.new
+    provider.expect(:create_txt, 3, ['_acme-challenge.example.org', 'do-not-print'])
+    provider.expect(:delete_txt, true, [3])
+    output, = capture_io { Certificates.send(:dns_challenge, auth, provider, 0, row) }
+    provider.verify
+    assert_includes output, 'TXT record removed'
+    assert_includes output, '_acme-challenge.example.org'
+    refute_includes output, 'do-not-print'
+    refute_includes JSON.generate(Certificates.request_log), 'do-not-print'
+    capture_io { 101.times { |i| Certificates.send(:request_event, row, "event #{i}") } }
+    assert_equal 100, Store.all('certificate_events').size
+    assert_includes Certificates.request_log.last['message'], 'event 1'
+  end
+
+  def test_paused_renewal_keeps_active_pair_and_local_renewal_running
+    Certificates.set_requests(true)
+    row = Certificates.issue('type'=>'acme', 'email'=>'admin@example.org', 'domains'=>'example.org', 'terms'=>true)
+    cert, key = Certificates.send(:generate, ['example.org'])
+    Certificates.stub(:order, [cert.to_pem, key]) { assert Certificates.tick }
+    Certificates.set_requests(false)
+    assert_raises(ArgumentError) { Certificates.revoke(row['id']) }
+    Certificates.renew(row['id'])
+    assert Store.get('certificates', row['id'])['deferred']
+    local = Certificates.issue('type'=>'internal', 'domains'=>'internal.example.org')
+    Certificates.renew(local['id'])
+    Certificates.stub(:order, ->(*) { flunk 'network while paused' }) { assert Certificates.tick }
+    assert_equal cert.serial, read_pair(row['id']).first.serial
+    assert_equal 'ready', Store.get('certificates', local['id'])['status']
+  end
+
   def read_pair(id)
     chain, key = Certificates.paths(id)
     [OpenSSL::X509::Certificate.new(File.read(chain)), OpenSSL::PKey.read(File.read(key))]
@@ -69,6 +130,7 @@ class CertificatesTest < GateTest
   end
 
   def test_dns_options_stored_encrypted_and_http_wildcards_rejected
+    Certificates.set_requests(true)
     options = { 'type' => 'acme', 'domains' => ['*.example.org'], 'email' => 'admin@example.org', 'terms' => true }
     assert_raises(ArgumentError) { Certificates.issue(options) }
     assert_raises(ArgumentError) { Certificates.issue(options.merge('dns_provider' => '../../test')) }
@@ -105,6 +167,7 @@ class CertificatesTest < GateTest
   end
 
   def test_successful_acme_exchange_with_local_ca
+    Certificates.set_requests(true)
     require 'acme-client'
     ca, signing_key = Certificates.send(:authority)
     row = Certificates.issue('type' => 'acme', 'domains' => 'example.org', 'email' => 'admin@example.org',

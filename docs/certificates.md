@@ -4,6 +4,14 @@
 
 The administration listener uses a self-signed P-256 certificate covering localhost, loopback and the configured management name. Compare its SHA-256 fingerprint with the one in the container log over a trusted channel before entering setup credentials. Assign a trusted certificate and restrict the administrative listener to a trusted network before opening access.
 
+## Pause and resume Let's Encrypt
+
+The **Let's Encrypt requests** switch at the top of **Certificates** saves immediately and persists across restarts. New installations start paused. On the first upgrade, installations with an existing issued ACME certificate keep automatic renewal enabled. Check this switch before testing. Both staging and production, HTTP-01 and DNS-01, and orders from the API follow the same setting.
+
+While paused, new requests and due renewals stay queued. An order already underway can finish, including DNS cleanup. Existing certificates remain usable until expiry. Revocations are blocked and must be requested explicitly after resuming. Local issuance and PEM uploads remain available. Switching on wakes the worker to process all queued requests sequentially, including queued retries. Review the queue first to avoid unnecessary production orders.
+
+Open **ACME & DNS request log** and use **Refresh log** to see the last 100 events. These also appear in the container output. Logs show the domain, validation method, provider, staging or production, pauses, TXT creation, propagation wait, validation and cleanup. The log excludes DNS credentials, TXT contents and raw provider responses. Restrict access to container logs because they include domain names.
+
 ## Add a certificate
 
 Use an administrator account. Enter a comma- or whitespace-separated list of names. International names must be supplied in ASCII (Punycode) form.

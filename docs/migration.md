@@ -7,7 +7,7 @@ Use an administrator account and a **trusted, offline SQLite snapshot**. The ref
 1. Set up the gateway on a separate test host or isolated ports. Match the container time zone to the source for NPM’s local audit timestamps. Create and verify a [backup](backup.md) of the destination, including its master key. Keep an encrypted copy outside the volume.
 2. Stop NPM before copying the source, or use SQLite’s backup operation and capture matching certificate files. A nonempty WAL is rejected. Never discard a live WAL to bypass this check.
 3. Stage the files below outside the repository and Docker build context. The source can contain plaintext passwords, provider credentials and private keys. Leave `keys.json`, Certbot accounts and hooks on the original installation.
-4. Add `- ../snapshot:/migration:ro` under the application service’s Compose `volumes` alongside its existing writable data volume. Recreate the container with `docker compose up -d`. Restrict read access to the application user (normally UID 10001). Set `NPM_DIR` only if changing the snapshot root inside the container.
+4. Add `- ../snapshot:/migration:ro` under the application service’s Compose `volumes` alongside its existing writable data volume. Recreate the container with `docker compose up -d`. Restrict read access to the application user (normally UID 0). Set `NPM_DIR` only if changing the snapshot root inside the container.
 
 | Path relative to the snapshot root | Contents |
 | --- | --- |

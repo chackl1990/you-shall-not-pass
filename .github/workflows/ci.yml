@@ -35,7 +35,7 @@ jobs:
           YSNP_METRICS_TOKEN_PATH="$RUNNER_TEMP/metrics_token" docker compose -f compose.yaml -f compose.monitoring.yaml config --quiet
           docker build --tag gate:test .
       - run: bash test/docker_init.sh gate:test
-      - name: Run Ruby tests in the non-root runtime
+      - name: Run Ruby tests in the container runtime
         run: |
           docker run --rm gate:test bundle exec ruby -Itest -e 'Dir["test/*_test.rb"].sort.each { |f| require_relative f }'
       - name: Verify AMD64 startup over HTTPS

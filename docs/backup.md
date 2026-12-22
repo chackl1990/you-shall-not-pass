@@ -41,7 +41,7 @@ Use the identifier shown under **Snapshot directory**. With the default bind mou
 
 ```sh
 docker compose stop gate
-sudo install -d -m 0700 -o 10001 -g 10001 ./data-recovered
+sudo install -d -m 0700 -o 0 -g 0 ./data-recovered
 docker compose run --rm --no-deps -v "$PWD/data:/previous:ro" -v "$PWD/data-recovered:/data" gate \
   bundle exec ruby bin/backup restore /previous/backups/SNAPSHOT_DIRECTORY
 ```
@@ -60,10 +60,10 @@ which only the operator can alter the snapshot or data.
 
 Run in the project directory with the local image already built. Choose a
 fresh directory name for each snapshot. On standard Linux Docker the image
-runs as UID and GID 10001. Adjust host ownership if using user namespaces.
+runs as UID and GID 0. Adjust host ownership if using user namespaces.
 
 ```sh
-sudo install -d -m 0700 -o 10001 -g 10001 "$PWD/backups"
+sudo install -d -m 0700 -o 0 -g 0 "$PWD/backups"
 docker compose stop gate
 docker compose run --rm --no-deps -v "$PWD/backups:/backups" gate \
   bundle exec ruby bin/backup create /backups/before-change
@@ -83,7 +83,7 @@ Use the same image version as the original installation. Keep the previous servi
 
 ```sh
 docker compose stop gate
-sudo install -d -m 0700 -o 10001 -g 10001 ./data-recovered
+sudo install -d -m 0700 -o 0 -g 0 ./data-recovered
 docker compose run --rm --no-deps -v "$PWD/data-recovered:/data" \
   -v "$PWD/backups:/backups:ro" gate \
   bundle exec ruby bin/backup restore /backups/before-change

@@ -1,5 +1,8 @@
 (() => {
 
+  document.querySelector('#acme-enabled')?.addEventListener('change', event => {
+    event.target.form.requestSubmit();
+  });
   const root = document.documentElement;
   const theme = document.querySelector('#theme');
   const pref = localStorage.getItem('nrg-mode');

@@ -31,9 +31,7 @@ docker compose logs gate
 4. Assign a trusted certificate in **Settings → Management**. The initial server timezone is Europe/Vienna unless overridden by TZ. The browser suggests its own time zone during setup and renders log times locally.
 5. For a first private application, follow the example below. To stage existing services, use [NPM import](docs/migration.md).
 
-Compose uses the same image twice. The short-lived `init-data` service runs without networking, with a read-only root filesystem and only the CHOWN capability. It sets an empty root-owned `./data` to mode 0700 and UID/GID 10001, then exits. An exited initializer with code 0 is normal. The application starts only after successful initialization. Ruby, Nginx, the health check and normal exec sessions run as the unprivileged service account. Plain `docker run` bypasses Compose initialization and needs an already writable mount.
-
-Existing non-root directories keep their ownership and permissions. If you previously used `sh bin/compose` with a different non-root owner, continue using that wrapper or set `YSNP_USER` to the same numeric UID and GID. A populated root-owned directory stops initialization, including when it contains only hidden files. Verify your mount and backup before restoring as the service user. No recursive permission changes are made.
+The container runs as UID and GID 0 throughout its lifetime, including Ruby, Nginx and the health check. Only mount trusted data and DNS provider scripts. They can execute as root inside the container. The entrypoint protects a new empty data directory with mode 0700. On upgrade it transfers ownership of the old UID 10001 backup directory itself to root. It never recursively changes stored files. Back up before upgrading as new root-owned files may require a permissions review before a downgrade.
 
 For a fresh install from a root shell, Docker can manage a named volume instead. Use `docker compose -f compose.yaml -f compose.volume.yaml up -d --build` and keep those same two files for subsequent operations. Do not switch storage modes on an existing installation without migrating the data first.
 
@@ -60,7 +58,7 @@ docker compose up -d --no-build --pull never
 ## Protect a host
 
 1. Under **User lists**, create a local list. Select **Add member** and set a password. For [LDAP](docs/ldap.md), choose LDAP over TLS and add only permitted usernames. Management users are separate and have no implicit application access.
-2. Under **Certificates**, issue or import a certificate covering the service hostname. Test ACME with staging before production.
+2. Under **Certificates**, issue or import a certificate covering the service hostname. New installations start with **Let's Encrypt requests** paused. Check the queue before enabling requests and use staging for tests.
 3. Under **Hosts**, create a proxy host, enter the domain and destination, and select the certificate. For a service in another container, join a shared Docker network and enter the upstream service name. Loopback points to the proxy container itself.
 4. In **Login**, select GUI login + TOTP and the user lists allowed to sign in. The first successful password check prompts for authenticator enrollment.
 5. To skip only the code on a trusted network, create an IP or network list under **Access lists**. Assign it under **Login → Skip OTP only**. Password and membership still apply. In TOTP-only mode this exception removes the sole credential.

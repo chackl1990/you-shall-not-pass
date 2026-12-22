@@ -24,6 +24,21 @@ class ConsoleTest < GateTest
                  'HTTP_X_GATE_IP'=>ip,'HTTP_COOKIE'=>cookie,params:params)
   end
 
+  def test_only_admin_with_csrf_can_toggle_acme
+    path = '/certificates/requests'
+    token = Identity.issue('admin', Store.settings, @owner)
+    params = {'enabled'=>'1'}
+    assert_equal 403, request('POST', path, token:token, params:params.dup).status
+    admin = Store.save('users', 'username'=>'admin', 'admin'=>true, 'enabled'=>true)
+    token = Identity.issue('admin', Store.settings, admin)
+    assert_equal 403, request('POST', path, token:token, csrf:false, params:params.dup).status
+    refute Certificates.requests_enabled?
+    assert_equal 303, request('POST', path, token:token, params:params.dup).status
+    assert Certificates.requests_enabled?
+    assert_equal 303, request('POST', path, token:token).status
+    refute Certificates.requests_enabled?
+  end
+
   def test_management_head_preserves_redirect_and_drops_body
     response = request('HEAD','/')
     assert_equal 303, response.status

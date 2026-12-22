@@ -1,17 +1,4 @@
 #!/bin/sh
-# Compatibility for installations created under a different non-root UID.
 set -eu
 cd "$(dirname "$0")/.."
-if [ -L data ]; then
-  echo 'Expected a local data directory, not a link.' >&2
-  exit 1
-fi
-if [ -d data ]; then
-  owner=$(stat -c '%u:%g' data)
-  case "$owner" in
-    0:*) ;; # Compose initializes an empty root-owned mount.
-    *:0) echo 'Refusing a root group for the application.' >&2; exit 1 ;;
-    *) export YSNP_USER="$owner" ;;
-  esac
-fi
 exec docker compose "$@"

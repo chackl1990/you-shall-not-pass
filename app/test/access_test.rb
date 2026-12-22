@@ -132,6 +132,24 @@ class AccessTest < GateTest
     assert_equal peer, Access.client_ip(peer, IP)
   end
 
+  def test_cloudflare_requirement_precedes_host_lists_and_or_login
+    peer = '192.0.2.10'
+    Feeds.update('cloudflare', ['192.0.2.0/24'], 3600)
+    visitor = Access.client_ip(peer, nil, IP, cloudflare: true)
+    assert_equal peer, Access.client_ip(peer, nil, nil, cloudflare: true)
+    office = list('ip', IP)['id']
+    host = {'cloudflare_only'=>true, 'allow_ids'=>[office], 'default_rule'=>'deny'}
+    assert_equal :deny, decide(host, visitor)
+    assert_equal :allow, decide(host, visitor, peer: peer)
+    host.merge!('deny_ids'=>[office], 'conflict'=>'deny', 'login'=>'gui')
+    assert_equal :deny, decide(host, visitor, peer: peer)
+    host['logic'] = 'or'
+    assert_equal :login, decide(host, visitor, peer: peer)
+    assert_equal :deny, decide(host, visitor)
+    host['conflict'] = 'allow'
+    assert_equal :allow, decide(host, visitor, peer: peer)
+  end
+
   def test_dns_last_known_good_until_grace
     dns = list('dns', 'home.Example.org')
     host = { 'allow_ids' => [dns['id']], 'default_rule' => 'deny' }

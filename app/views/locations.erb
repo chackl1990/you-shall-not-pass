@@ -62,21 +62,28 @@
         </div>
         <div class="loc-override mt-3" hidden>
           <div class="row g-3">
-            <label class="col-md-4">
-              <span class="form-label">Default rule</span>
-              <select data-policy="default_rule" class="form-select"><option value="allow">Default allow</option><option value="deny">Default deny</option></select>
-            </label>
-            <label class="col-md-4">
-              <span class="form-label">If conflict</span>
-              <select data-policy="conflict" class="form-select"><option value="deny">Deny wins</option><option value="allow">Allow wins</option></select>
-            </label>
-            <label class="col-md-4 loc-basic">
+            <% {'default_rule'=>'Default rule', 'conflict'=>'If conflict'}.each do |key, title| %>
+              <div class="col-12">
+                <fieldset class="rule-pair">
+                  <legend class="form-label"><%= title %></legend>
+                  <% %w[deny allow].each do |rule| %>
+                    <label class="rule-<%= rule %>">
+                      <input type="radio" data-policy="<%= key %>" value="<%= rule %>">
+                      <%= rule_caption(rule, key == 'conflict' ? ' wins' : '') %>
+                    </label>
+                  <% end %>
+                </fieldset>
+              </div>
+            <% end %>
+            <label class="col-12 loc-basic">
               <span class="form-label">Network and login</span>
-              <select data-policy="logic" class="form-select"><option value="and">AND · both</option><option value="or">OR · either</option></select>
+              <select data-policy="logic" class="form-select"><option value="and">AND · Network and login</option><option value="or">OR · Network or login</option></select>
+              <span class="form-hint"><strong>AND</strong> requires a permitted IP and a login. <strong>OR</strong> lets permitted IPs in directly. Other clients can sign in, even on this path’s <%= rule_caption('deny') %> list.</span>
             </label>
             <% [['deny_ids', 'Deny lists', lists], ['allow_ids', 'Allow lists', lists], ['user_list_ids', 'Application user lists', accounts]].each do |key, label, rows| %>
-              <div class="col-md-4 <%= 'loc-basic' if key == 'user_list_ids' %>">
-                <span class="form-label <%= 'required' if key == 'user_list_ids' %>"><%= label %></span>
+              <% effect = key == 'user_list_ids' ? nil : key.delete_suffix('_ids') %>
+              <div class="col-12 <%= effect ? "rule-#{effect}" : 'loc-basic' %>">
+                <span class="form-label <%= 'required' unless effect %>"><%= effect ? rule_caption(effect, ' lists') : label %></span>
                 <select aria-label="<%= label %>" multiple size="4" class="form-select" data-policy="<%= key %>">
                   <% rows.each do |list| %>
                     <option value="<%= h list['id'] %>" <%= 'disabled' unless list['enabled'] == true %>><%= h list['name'] %><%= ' · Disabled' unless list['enabled'] == true %></option>
@@ -92,7 +99,7 @@
               <div class="form-hint">Enable header forwarding only for a trusted upstream.</div>
             </div>
           </div>
-          <div class="alert alert-warning mt-3 mb-0 loc-public" hidden>Default allow with OR can let visitors access this path without signing in.</div>
+          <div class="alert alert-warning mt-3 mb-0 loc-public" hidden><div>Default <%= rule_caption('allow') %> with OR lets unmatched IPs access this path without signing in.</div></div>
         </div>
         <div class="mt-3 form-hint loc-origin" hidden></div>
         <details class="mt-3 loc-directives">

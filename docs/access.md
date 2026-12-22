@@ -16,6 +16,12 @@ Existing combined lists remain editable. They match any enabled child list and c
 
 A disabled list matches nothing. Changes apply to all assignments. Review the global blocklist and incoming associations before disabling or editing a list.
 
+## Reading the Access tab
+
+Hosts, streams and individual paths use a red **❌ Deny** and a green **✅ Allow**. The filled radio button marks the selected action. Matching list panels use the same accents. **Default rule** applies when neither list matches. **If conflict** applies when both match.
+
+With authentication enabled, **AND** requires a permitted address and a successful login unless a login exception applies. **OR** lets permitted addresses through without a login. Other addresses can still sign in, including those on the service’s Deny list. Global blocks and hard locks remain in effect.
+
 ## Evaluation order
 
 1. A global blocklist match denies access, even to administrators and whitelisted addresses. Test a new list before assigning it here. Keep a local recovery path outside the web interface.
@@ -32,6 +38,12 @@ A disabled list matches nothing. Changes apply to all assignments. Review the gl
 | Yes | Yes | Conflict rule, initially Deny wins |
 
 **OR with Default Allow may admit everyone without login.** For a private LAN bypass, choose Default Deny, add the LAN under Allow and use OR, or keep AND and explicitly assign a bypass list. Never depend on OR to enforce both requirements.
+
+### Require Cloudflare connection
+
+When this switch is on, NGINX must see a direct peer in the current Cloudflare ranges. A visitor connecting directly to the origin gets blocked even with an Allow match or a valid login. Cloudflare traffic still follows the host rules. Both lists evaluate the visitor address from `CF-Connecting-IP`. If this header is missing, they evaluate the Cloudflare peer address. An unavailable or expired Cloudflare range list blocks access until it recovers.
+
+For example, with Default Deny and an Allow list for your office, office clients can pass the network check through Cloudflare. A direct connection from the office remains blocked. Use AND if you want all other addresses denied even with a valid password.
 
 Only trusted peers may supply the client IP. The forwarded chain is traversed from right to left until the first untrusted hop. Configure the edge proxy to overwrite public forwarding headers. A directly connected untrusted sender cannot change its address by supplying these headers.
 

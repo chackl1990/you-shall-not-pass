@@ -55,6 +55,28 @@ def exercise():
 
         page.route("**/*", serve)
         page.goto("https://console.test/hosts/new")
+        page.get_by_role("tab", name="Access", exact=True).click()
+        default = page.locator("#f-default_rule")
+        conflict = page.locator("#f-conflict")
+        cloudflare = page.get_by_role("checkbox", name="Require Cloudflare connection")
+        assert cloudflare.bounding_box()["y"] < default.bounding_box()["y"]
+        assert "CF-Connecting-IP" in page.locator("#cloudflare-rule-hint").inner_text()
+        assert default.get_by_role("radio", name="Allow", exact=True).is_checked()
+        assert conflict.get_by_role("radio", name="Deny wins", exact=True).is_checked()
+        page.select_option("#f-logic", "or")
+        assert page.locator("#or-warning").is_visible()
+        default.get_by_role("radio", name="Deny", exact=True).check()
+        assert page.locator("#or-warning").is_hidden()
+        for theme in ["light", "dark"]:
+            page.evaluate("theme => document.documentElement.setAttribute('data-bs-theme',theme)", theme)
+            for effect, channel in [("allow", 1), ("deny", 0)]:
+                panel = page.locator(f"#f-{effect}_ids + .choices")
+                panel.get_by_role("checkbox", name="LAN").check()
+                ink = default.locator(f".rule-caption.rule-{effect}")
+                assert ink.evaluate("el => Number(getComputedStyle(el).fontWeight) >= 700")
+                for target, attribute in [(ink, "color"), (panel, "borderLeftColor")]:
+                    colors = target.evaluate("(el, key) => getComputedStyle(el)[key].slice(4,-1).split(',').map(Number)", attribute)
+                    assert colors[channel] == max(colors) and colors[0] != colors[1]
         page.locator("button[data-bs-toggle=tab]").filter(has_text="Advanced").click()
         raw = page.locator("#f-locations")
         initial = json.loads(raw.input_value())
@@ -68,6 +90,11 @@ def exercise():
         page.locator("[data-policy=logic]").select_option("or")
         assert "api_acl_id" not in json.loads(raw.input_value())[0]["access"]
         assert page.locator(".loc-public").is_visible()
+        page.locator("[data-policy=default_rule][value=deny]").check()
+        page.locator("[data-policy=conflict][value=allow]").check()
+        assert page.locator(".loc-public").is_hidden()
+        policy = json.loads(raw.input_value())[0]["access"]
+        assert policy["default_rule"] == "deny" and policy["conflict"] == "allow"
         page.locator("#location-add").click()
         other = page.locator(".loc-item").nth(1)
         other.locator("[data-loc=path]").fill("/api/")
@@ -75,6 +102,9 @@ def exercise():
         other.locator("[data-loc=target]").fill("api/v2/")
         other.locator("[data-loc=port]").fill("443")
         other.locator("[data-loc=mode]").select_option("basic")
+        assert other.locator("[data-policy=default_rule][value=allow]").is_checked()
+        assert page.locator(".loc-item").first.locator("[data-policy=default_rule][value=deny]").is_checked()
+        assert default.locator("input[value=deny]").is_checked()
         page.get_by_role("button", name="Save changes").click()
         assert "user list" in page.locator("#location-issue").inner_text()
         other.locator("[data-policy=user_list_ids] + .choices").get_by_role("checkbox", name="Staff").check()

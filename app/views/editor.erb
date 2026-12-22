@@ -23,10 +23,10 @@
          ['tcp','TCP',:check,true],['udp','UDP',:check],['stream_tls','Terminate TLS on TCP port',:check],
          ['auth_domain','Authorization hostname · e.g. play.example.org'],['certificate_id','TLS certificate',certs],['timeout','Browser timeout in seconds',:number,30]]
      end
-     sections['Access'] = [['default_rule','Default rule',{'allow'=>'Default allow','deny'=>'Default deny'}],
-       ['conflict','If conflict',{'deny'=>'Deny wins','allow'=>'Allow wins'}],['deny_ids','Deny lists',lists],['allow_ids','Allow lists',lists],
-       ['logic','Combine network and login',{'and'=>'AND · satisfy both','or'=>'OR · satisfy either'}],['bypass_ids','Skip login for permitted clients on these lists',lists]]
-     sections['Access'] << ['cloudflare_only','Require Cloudflare connection',:check] if web
+     sections['Access'] = [['default_rule','Default rule',:rule,'allow'],
+       ['conflict','If conflict',:rule,'deny'],['deny_ids','Deny lists',lists],['allow_ids','Allow lists',lists],
+       ['logic','Combine network and login',{'and'=>'AND · Network and login','or'=>'OR · Network or login'}],['bypass_ids','Skip login for permitted clients on these lists',lists]]
+     sections['Access'].unshift(['cloudflare_only','Require Cloudflare connection',:check]) if web
      sections['Login'] = [['login','Authentication',Admin::LOGIN_METHODS],
        ['user_list_ids','Application user lists',opts.call(Store.all('user_lists'))],
        ['otp_bypass_ids','Skip OTP only · IP and network lists',opts.call(Store.all('lists').select { |l| %w[ip network].include?(l['type']) })],['new_key','Create a named TOTP-only key']]
@@ -85,7 +85,7 @@
     <% sections.each_with_index do |(section,fields),i| %>
       <section id="panel-<%= i %>" class="tab-pane <%= 'active show' if i.zero? %>">
       <% case section
-         when 'Access' %><p class="text-secondary">Global blocks, Cloudflare restrictions and hard locks always apply. Without authentication, only network rules decide access.</p>
+         when 'Access' %><p class="text-secondary">Global blocks and hard locks always apply. Without authentication, only network rules decide access.</p>
       <% when 'Authentication source' %><p><strong>Authentication source</strong> · <%= r['id'] ? (r['type']=='ldap' ? 'LDAP over TLS' : 'Local passwords') : 'Choose once when creating this list' %></p><p class="text-secondary">Local passwords are stored here. LDAP checks passwords against your directory over TLS. Only listed members can sign in to assigned services. Management accounts are separate.</p>
       <% when 'Login' %><p class="alert alert-warning">An OTP exception retains the password on GUI logins. In TOTP-only mode it skips the only sign-in check for matching addresses.</p><p class="text-secondary">Leave authentication off for public access. A TOTP-only key identifies the key, not the person. The setup code appears once after saving.</p>
         <% Array(r['totp_keys']).each_with_index do |key,n| %><label class="form-check"><input class="form-check-input" name="remove_keys[]" value="<%= n %>" type="checkbox">Remove <%= h key['name'] %></label><% end %>
@@ -97,8 +97,9 @@
       <div class="row g-3">
         <% fields.each do |key,label,mode,default|
              value = r.fetch(key,default)
-             multiple = key.end_with?('_ids') %>
-          <div class="<%= mode==:area ? 'col-12' : 'col-md-6' %><%= ' switch-field' if mode==:check %>">
+             multiple = key.end_with?('_ids')
+             effect = %w[allow_ids deny_ids].include?(key) ? key.delete_suffix('_ids') : nil %>
+          <div class="<%= mode==:area ? 'col-12' : 'col-md-6' %><%= ' switch-field' if mode==:check %><%= " rule-#{effect}" if effect %>">
           <% if key == 'domains' %>
             <fieldset class="border rounded p-3">
               <legend class="float-none w-auto px-1 fs-4 mb-0"><%= label %></legend>
@@ -137,17 +138,36 @@
             </fieldset>
           <% elsif key=='locations' %>
             <%= partial('locations') %>
+          <% elsif mode == :rule %>
+            <fieldset id="f-<%= key %>" class="rule-pair">
+              <legend class="form-label"><%= label %></legend>
+              <% %w[deny allow].each do |rule| %>
+                <label class="rule-<%= rule %>">
+                  <input type="radio" name="<%= key %>" value="<%= rule %>" <%= 'checked' if value == rule %>>
+                  <%= rule_caption(rule, key == 'conflict' ? ' wins' : '') %>
+                </label>
+              <% end %>
+            </fieldset>
           <% elsif mode == :check %>
-            <label class="form-check form-switch mb-0"><input class="form-check-input" type="checkbox" name="<%= key %>" value="1" <%= 'checked' if value %>><span class="form-check-label"><%= label %></span></label>
+            <label class="form-check form-switch mb-0"><input class="form-check-input" type="checkbox" name="<%= key %>" value="1" <%= 'checked' if value %> <%= 'aria-describedby="cloudflare-rule-hint"' if key == 'cloudflare_only' %>><span class="form-check-label"><%= label %></span></label>
+            <% if key == 'cloudflare_only' %>
+              <div id="cloudflare-rule-hint" class="form-hint">
+                When enabled, only Cloudflare can connect directly to NGINX. An <%= rule_caption('allow') %> match cannot bypass this check.
+                The lists below then check the visitor IP from <code>CF-Connecting-IP</code>. If that header is missing, they check the Cloudflare peer IP.
+              </div>
+            <% end %>
           <% else %>
-            <label class="form-label" for="f-<%= key %>"><%= label %></label>
+            <label class="form-label" for="f-<%= key %>"><%= effect ? rule_caption(effect, ' lists') : label %></label>
             <% if mode.is_a?(Hash) || mode.is_a?(Array) %>
-              <select id="f-<%= key %>" class="form-select" name="<%= key %><%= '[]' if multiple %>" <%= 'multiple size="5"' if multiple %>>
+              <select id="f-<%= key %>" class="form-select" <%= %(aria-label="#{label}") if effect %> name="<%= key %><%= '[]' if multiple %>" <%= 'multiple size="5"' if multiple %>>
                 <% mode.each do |v,text| %><option value="<%= h v %>" <%= 'selected' if Array(value).map(&:to_s).include?(v.to_s) %>><%= h(text || v) %></option><% end %>
               </select>
               <% if key == 'logic' %>
-                <div class="form-hint"><strong>AND</strong> requires network permission and a valid login unless an exemption applies. <strong>OR</strong> lets permitted addresses in directly. Other addresses can still sign in, even on a deny list.</div>
-                <div class="text-danger small" id="or-warning" hidden>Default allow with OR can make this service public.</div>
+                <div class="form-hint">
+                  <div><strong>AND</strong> requires a permitted IP and a successful login unless a login exception applies.</div>
+                  <div><strong>OR</strong> lets permitted IPs in without a login. Other clients can sign in, even on this service’s <%= rule_caption('deny') %> list.</div>
+                </div>
+                <div class="alert alert-warning mt-2 mb-0" id="or-warning" hidden><div>Default <%= rule_caption('allow') %> with OR lets unmatched IPs in without signing in.</div></div>
               <% end %>
             <% elsif mode==:area %>
               <textarea class="form-control font-monospace" id="f-<%= key %>" name="<%= key %>" spellcheck="false" rows="<%= %w[advanced advanced_http locations].include?(key) ? 8 : 3 %>"><%= h(key=='locations' ? JSON.pretty_generate(value || []) : Array(value).join("\n")) %></textarea>
@@ -183,12 +203,14 @@
   <div class="tab-content"><section id="panel-protection" class="tab-pane"><%= partial('locks') %></section></div>
   <% if admin %>
     <% Store.recent('revisions',200).select { |rev| rev['scope']==@scope_filter }.first(10).each do |rev| %>
-    <details class="card card-body mt-3"><summary>Previous version · <time data-time="<%= rev['at'] %>"></time></summary>
+    <details class="revision-row"><summary>Previous version · <time data-time="<%= rev['at'] %>"></time></summary>
       <% prior = JSON.parse(Store.decrypt(rev['snapshot'])) %>
-      <table class="table"><thead><tr><th>Setting</th><th>Previous</th><th>Current</th></tr></thead><tbody>
+      <div class="table-responsive">
+      <table class="table mb-0"><thead><tr><th>Setting</th><th>Previous</th><th>Current</th></tr></thead><tbody>
       <% (Admin::FIELDS[@kind]).each do |k|; next if prior[k]==r[k] %><tr><td><%= h k %></td><td><pre><%= h prior[k] %></pre></td><td><pre><%= h r[k] %></pre></td></tr><% end %>
       </tbody></table>
-      <form method="post" action="/<%= @kind %>/<%= r['id'] %>/rollback"><%= csrf_field %><input type="hidden" name="revision" value="<%= rev['id'] %>"><button class="btn" data-confirm="Restore this version, including access assignments and keys?">Restore version</button></form>
+      </div>
+      <form class="px-3 py-2" method="post" action="/<%= @kind %>/<%= r['id'] %>/rollback"><%= csrf_field %><input type="hidden" name="revision" value="<%= rev['id'] %>"><button class="btn" data-confirm="Restore this version, including access assignments and keys?">Restore version</button></form>
     </details>
     <% end %>
   <% end %>

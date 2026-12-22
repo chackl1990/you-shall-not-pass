@@ -112,7 +112,7 @@ function askAction(message, action = 'Continue', danger = false) {
   const rule = document.getElementById('f-default_rule');
   if (logic && rule) {
     const update = () => {
-      document.getElementById('or-warning').hidden = logic.value !== 'or' || rule.value !== 'allow';
+      document.getElementById('or-warning').hidden = logic.value !== 'or' || !rule.querySelector('input[value=allow]:checked');
     };
     [logic, rule].forEach(field => field.addEventListener('change', update));
     update();

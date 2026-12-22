@@ -36,6 +36,11 @@ module Admin
   HOST_TYPES = {'proxy'=>'Proxy host','redirect'=>'Redirection','dead'=>'404 host'}.freeze
   LOGIN_METHODS = {'none'=>'No authentication','basic'=>'Basic authentication','gui'=>'GUI login','gui_totp'=>'GUI login + TOTP','totp'=>'TOTP only'}.freeze
   LIST_TYPES = {'addresses'=>'IP / Networks & Ranges / DNS', 'country'=>'Countries', 'feed'=>'IP feeds'}.freeze
+  def rule_caption(rule, suffix = '')
+    name, icon = rule == 'allow' ? ['Allow', '✅'] : ['Deny', '❌']
+    %(<strong class="rule-caption rule-#{name.downcase}"><span aria-hidden="true">#{icon}</span> #{name}#{h suffix}</strong>)
+  end
+
   def list_type_label(type)
     type == 'combined' ? 'Combined list (legacy)' : LIST_TYPES.fetch(type, LIST_TYPES['addresses'])
   end

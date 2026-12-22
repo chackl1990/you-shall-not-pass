@@ -245,7 +245,12 @@ def smoke(token):
         page.fill("#f-name","Renamed")
         save("/hosts")
         page.get_by_role("link", name="Renamed", exact=True).press("Enter")
-        page.get_by_text("Previous version",exact=False).first.wait_for()
+        revision = page.locator(".revision-row").first
+        revision.wait_for()
+        assert revision.bounding_box()["height"] <= 36
+        revision.locator("summary").click()
+        assert revision.get_by_role("button", name="Restore version").is_visible()
+        revision.locator("summary").click()
         check("/")
         if os.getenv("SCREENSHOTS"):
             page.screenshot(path="../overview.png")

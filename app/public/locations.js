@@ -13,7 +13,7 @@
   const hostType = document.getElementById('f-type');
   const policies = {
     inherit: 'Reuse host access, sign-in and exceptions.',
-    blocked: 'Deny access to this prefix. Review imported restrictions before unblocking.',
+    blocked: 'Block access to this prefix. Review imported restrictions before unblocking.',
     none: 'Replace host sign-in and network rules. Visitors will not be prompted for a password.',
     basic: 'Replace host sign-in and network rules. Select one or more application user lists.'
   };
@@ -118,6 +118,8 @@
         }
         for (const option of input.options) option.selected = value.includes(Number(option.value));
         choiceList(input);
+      } else if (input.type === 'radio') {
+        input.checked = value === input.value;
       } else if (input.type === 'checkbox') {
         input.checked = value;
       } else {
@@ -140,7 +142,9 @@
     mask(origin, !origin.textContent);
   }
 
+  let nextGroup = 0;
   function renderRow(route, expanded = false) {
+    const group = 'location-' + nextGroup++ + '-';
     const row = template.content.firstElementChild.cloneNode(true);
     row.open = expanded;
     row.querySelector('.loc-directives').open = !!route.advanced;
@@ -162,6 +166,7 @@
       });
     }
     for (const input of row.querySelectorAll('[data-policy]')) {
+      if (input.type === 'radio') input.name = group + input.dataset.policy;
       input.addEventListener('input', () => {
         const value = input.multiple ? [...input.selectedOptions].map(o => Number(o.value))
           : input.type === 'checkbox' ? input.checked : input.value;

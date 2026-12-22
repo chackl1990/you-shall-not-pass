@@ -105,6 +105,8 @@ class LogbookTest < GateTest
     port = TCPServer.open('127.0.0.1', 0) { |s| s.addr[1] }
     config = File.join(Logbook.directory, 'rotation.conf')
     File.write(config, <<~NGINX)
+      # Match the container worker identity when reopening the private log.
+      #{'user root root;' if Process.euid.zero? && ENV['YSNP_CONTAINER'] == '1'}
       worker_processes 1;
       pid worker.pid;
       error_log stderr warn;

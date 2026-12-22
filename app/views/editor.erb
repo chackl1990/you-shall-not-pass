@@ -13,7 +13,7 @@
      sections['General'] = [['name','Service name'],['enabled','Enabled',:check],['access_log','Access log · RAM only',:check,true]]
      if web
        sections['General'] += [['type','Host type',{'proxy'=>'Proxy host','redirect'=>'Redirection','dead'=>'404 host'}],
-         ['domains','Domains · one per line',:area],['scheme','Upstream protocol',%w[http https]],['target','Forward hostname or IP'],
+         ['domains','Domains',:area],['scheme','Upstream protocol',%w[http https]],['target','Forward hostname or IP'],
          ['port','Forward port',:number,80],['websockets','WebSocket upgrade',:check],['cache','Cache assets',:check],
          ['block_exploits','Block common exploits',:check],['redirect_url','Redirect destination'],['redirect_code','HTTP status',%w[301 302 303 307 308]],
          ['preserve_path','Preserve path and query',:check]]
@@ -52,7 +52,7 @@
        ['timezone','Server time zone',Admin::SERVER_ZONES,'Europe/Vienna'],['retention','Login and audit log retention in days',:number,30]]
      sections['Network'] = [['global_ids','Global blocklist · overrides every exemption',lists],
        ['trusted_proxies','Trusted reverse proxies',:area],['dns_grace','DNS failure grace in seconds',:number,300],['geoip_url','Country MMDB update URL']]
-     sections['Nginx'] = [['access_log','Enable access logs · RAM only',:check,true],['default_site','Unmatched requests',%w[404 444 welcome redirect html]],['default_redirect_url','Default redirect URL'],['default_html','Default site HTML',:area],['advanced_http','HTTP directives',:area]]
+     sections['Nginx'] = [['access_log','Enable access logs · RAM only',:check,true],['log_interval','Read Nginx access logs every (seconds, 1–60)',:number,15],['default_site','Unmatched requests',%w[404 444 welcome redirect html]],['default_redirect_url','Default redirect URL'],['default_html','Default site HTML',:area],['advanced_http','HTTP directives',:area]]
    end %>
 <% if r['npm_reset_required'] %><div class="alert alert-warning">The source password was missing or looked like a placeholder. Set a new password before enabling this account.</div><% end %>
 <% if r['npm_origin'] && !r['enabled'] %><div class="alert alert-warning">Imported from <%= h r['npm_origin'] %>. Review all access rules and directives before enabling.</div><% end %>
@@ -97,7 +97,21 @@
              value = r.fetch(key,default)
              multiple = key.end_with?('_ids') %>
           <div class="<%= mode==:area ? 'col-12' : 'col-md-6' %><%= ' switch-field' if mode==:check %>">
-          <% if key == 'trusted_proxies' %>
+          <% if key == 'domains' %>
+            <fieldset class="border rounded p-3">
+              <legend class="float-none w-auto px-1 fs-4 mb-0">Domains</legend>
+              <div data-domains>
+                <% (Array(value).empty? ? [''] : Array(value)).each_with_index do |entry, i| %>
+                  <div class="input-group mb-2">
+                    <input class="form-control font-monospace" name="domains[]" <%= 'id="f-domains"' if i.zero? %> value="<%= h entry %>" aria-label="Domain" placeholder="app.example.org" autocomplete="off" spellcheck="false">
+                    <button class="btn btn-outline-secondary" type="button" data-remove-domain>Remove</button>
+                  </div>
+                <% end %>
+              </div>
+              <button class="btn btn-sm" type="button" data-add-domain>+ Add domain</button>
+              <span class="text-secondary small ms-2">Wildcards such as *.example.org are supported.</span>
+            </fieldset>
+          <% elsif key == 'trusted_proxies' %>
             <fieldset class="border rounded p-3" id="trusted-proxies">
               <legend class="float-none w-auto px-1 fs-4 mb-0">Trusted reverse proxies</legend>
               <div class="d-flex flex-wrap gap-3 mb-2 align-items-center">
@@ -138,7 +152,7 @@
             <% elsif mode==:secret %>
               <input id="f-<%= key %>" type="password" class="form-control" autocomplete="new-password" minlength="10" name="<%= key %>" data-secret disabled <%= 'required' unless r['id'] %>>
             <% else %>
-              <input id="f-<%= key %>" type="<%= mode==:number ? 'number' : 'text' %>" class="form-control" name="<%= key %>" value="<%= h value %>" <%= 'readonly' if key=='username' && r['id'] %>>
+              <input id="f-<%= key %>" <%= 'min="1" max="60" required' if key=='log_interval' %> type="<%= mode==:number ? 'number' : 'text' %>" class="form-control" name="<%= key %>" value="<%= h value %>" <%= 'readonly' if key=='username' && r['id'] %>>
             <% end %>
           <% end %>
           </div>
@@ -177,7 +191,7 @@
 <a class="ms-auto btn btn-primary" href="/members/new?list_id=<%= r['id'] %>">Add member</a></div>
 <div class="table-responsive"><table class="table table-vcenter card-table"><thead><tr><th>Username</th><th>Status</th><th>Require OTP</th><th></th></tr></thead><tbody>
 <% Store.all('members').select { |u| u['list_id']==r['id'] }.each do |m| %>
-<tr><td><a href="/members/<%= m['id'] %>"><%= h m['username'] %></a></td><td><%= m['npm_reset_required'] ? 'Reset required' : m['enabled'] ? 'Enabled' : 'Disabled' %></td><td><%= m['totp_required'] ? 'Yes' : 'No' %></td>
+<tr data-edit="/members/<%= m['id'] %>"><td><a href="/members/<%= m['id'] %>"><%= h m['username'] %></a></td><td><%= m['npm_reset_required'] ? 'Reset required' : m['enabled'] ? 'Enabled' : 'Disabled' %></td><td><%= m['totp_required'] ? 'Yes' : 'No' %></td>
 <td><form method="post" action="/members/<%= m['id'] %>/delete"><%= csrf_field %><button class="btn btn-sm btn-outline-danger" data-confirm="Remove this member from this list?">Remove</button></form></td></tr>
 <% end %></tbody></table></div></div>
 <% end %>

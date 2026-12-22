@@ -7,7 +7,7 @@ require_relative 'live_traffic'
 require_relative 'resource_stats'
 
 # One process samples Nginx independently of dashboard visitors and scrapers.
-# Only the fixed allowlist below is exposed, without per-resource labels.
+# Only the fixed allowlist below is exposed, with numeric IDs for configured HTTP hosts.
 class Monitoring
   SECRET_FILE = '/run/secrets/metrics_token'
   TOKEN = /\A[A-Za-z0-9_-]{32,128}\z/
@@ -74,7 +74,8 @@ class Monitoring
     @sampled_at = 0
   end
 
-  def start(nginx, streams)
+  def start(nginx, streams, portal_pid)
+    @portal_pid = portal_pid
     @pid, @streams, @resources = nginx, streams, ResourceStats.new
     Thread.new do
       loop do
@@ -82,7 +83,7 @@ class Monitoring
         begin
           sample
         rescue StandardError => e
-          warn "Monitoring sample failed (#{e.class})"
+          Logbook.management "Monitoring sample failed (#{e.class})"
         end
         elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
         sleep [1 - elapsed, 0.1].max
@@ -93,12 +94,23 @@ class Monitoring
   def sample(now: Time.now.to_i)
     status = @status.read
     @guard.synchronize { @sampled_at, @nginx = now, status }
-    @traffic.tick(now: now)
-    if @pid
-      @system = @resources.sample(@pid)
-      @protocols = @streams.sample
-      RamEvents.rotate(@pid, now)
+    interval = Logbook.log_interval
+    if !@read_at || now < @read_at || now - @read_at >= interval || @interval != interval
+      @interval = interval
+      @read_at = now
+      caught_up = @traffic.tick(now: now, interval: interval, hosts: Logbook.host_ids)
+      # Nginx can still be opening the log on the very first probe.
+      @read_at = nil unless caught_up
+      RamEvents.rotate(@pid, now) if @pid && caught_up
     end
+    if @pid
+      @system = @resources.sample(@pid, public_pid: @portal_pid)
+      @protocols = @streams.sample
+    end
+  end
+
+  def finish_logs
+    @traffic.tick(now: Time.now.to_i, interval: Logbook.log_interval, hosts: Logbook.host_ids)
   end
 
   def latest(now)
@@ -133,9 +145,16 @@ class Monitoring
     end
     write.call('youshallnotpass_last_sample_timestamp_seconds', :gauge,
                'Unix timestamp of the most recent probe attempt.', at)
-    ready = @traffic.snapshot(scopes: [], now: now)
+    ready = (now - at).between?(0, 4) && @traffic.snapshot(scopes: [], now: now)
     write.call('youshallnotpass_access_log_up', :gauge, 'Whether service log samples are current.', ready ? 1 : 0)
     if ready
+      name = 'youshallnotpass_host_http_responses_total'
+      output << "# HELP #{name} Logged HTTP responses by configured host ID and status class.\n# TYPE #{name} counter\n"
+      @traffic.host_counts.each do |id, counts|
+        counts.each_with_index do |count, i|
+          output << "#{name}{host_id=\"#{id}\",status_class=\"#{i + 1}xx\"} #{count}\n"
+        end
+      end
       totals = @traffic.totals
       TRAFFIC.each do |field, (suffix, help)|
         write.call("youshallnotpass_#{suffix}", :counter, help, totals.fetch(field))

@@ -17,23 +17,29 @@ class ResourceStats
     nil
   end
 
-  def sample(pid, now: Process.clock_gettime(Process::CLOCK_MONOTONIC))
+  def sample(pid, public_pid: nil, now: Process.clock_gettime(Process::CLOCK_MONOTONIC))
     result = {}
+    groups = {ruby_management: [Process.pid], ruby_public: [public_pid].compact}
     if pid
       children = read("#{@proc}/#{pid}/task/#{pid}/children").to_s.split.grep(/\A\d+\z/)
-      rows = [pid, *children].filter_map do |id|
+      groups[:nginx] = [pid, *children]
+    end
+    current = {}
+    groups.each do |group, ids|
+      rss = delta = nil
+      ids.each do |id|
         data = read("#{@proc}/#{id}/stat")&.rpartition(') ')&.last&.split
         next unless data && data.length >= 22
-        ["#{id}:#{data[19]}", (data[11].to_i + data[12].to_i).fdiv(HZ), data[21].to_i * PAGE]
+        key = "#{id}:#{data[19]}"
+        cpu = current[key] = (data[11].to_i + data[12].to_i).fdiv(HZ)
+        rss = rss.to_i + data[21].to_i * PAGE
+        delta = delta.to_f + [cpu - @previous.fetch(key, cpu), 0].max
       end
-      unless rows.empty?
-        result[:nginx_rss_bytes] = rows.sum(&:last)
-        diff = rows.sum { |id,t,_| [t - @previous.fetch(id,t),0].max }
-        result[:nginx_cpu_percent] = (100 * diff / (now - @last)).round(2) if @last && now > @last
-        @previous = rows.to_h { |id,t,_| [id,t] }
-        @last = now
-      end
+      next unless rss
+      result[:"#{group}_rss_bytes"] = rss
+      result[:"#{group}_cpu_percent"] = (100 * delta / (now - @last)).round(2) if @last && now > @last
     end
+    @previous, @last = current, now
     if (usec = read("#{@cg}/cpu.stat")&.[](/^usage_usec (\d+)/,1))
       cpu = usec.to_i / 1e6
       if @cpu && cpu >= @cpu && now > @stamp

@@ -580,6 +580,7 @@ module Proxy
         install(dir, bootstrap).tap do
           RamEvents.logging = Store.settings.fetch('access_log',true)
           Logbook.refresh_servers
+          Logbook.event('ruby_management', bootstrap ? 'Nginx configuration prepared' : 'Nginx configuration applied')
         end
       end
     end

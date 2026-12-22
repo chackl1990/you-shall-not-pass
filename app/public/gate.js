@@ -73,19 +73,39 @@ function askAction(message, action = 'Continue', danger = false) {
 
 (() => {
   document.querySelectorAll('select[multiple]').forEach(choiceList);
-  const proxies = document.querySelector('[data-proxies]');
-  if (proxies) {
-    const blank = proxies.lastElementChild.cloneNode(true);
-    document.querySelector('[data-add-proxy]').addEventListener('click', () => {
+  const editor = document.querySelector('#record-editor');
+  if (editor) {
+    editor.showModal();
+    editor.addEventListener('cancel', event => {
+      event.preventDefault();
+      editor.querySelector('.btn-close').click();
+    });
+  }
+  document.addEventListener('click', event => {
+    const row = event.target.closest('tr[data-edit]');
+    if (!row || event.target.closest('a,button,form,input,select,label,summary') ||
+        event.defaultPrevented || !window.getSelection().isCollapsed) return;
+    location.assign(row.dataset.edit);
+  });
+  for (const [selector, item] of [['[data-proxies]', 'proxy'], ['[data-domains]', 'domain']]) {
+    const list = document.querySelector(selector);
+    if (!list) continue;
+    const blank = list.lastElementChild.cloneNode(true);
+    const field = blank.querySelector('input');
+    field.removeAttribute('id');
+    field.defaultValue = '';
+    field.value = '';
+    document.querySelector('[data-add-' + item + ']').addEventListener('click', () => {
       const row = blank.cloneNode(true);
-      proxies.append(row);
+      list.append(row);
       row.querySelector('input').focus();
     });
-    proxies.addEventListener('click', event => {
-      if (!event.target.closest('[data-remove-proxy]')) return;
+    list.addEventListener('click', event => {
+      if (!event.target.closest('[data-remove-' + item + ']')) return;
       const row = event.target.closest('.input-group');
-      if (proxies.childElementCount > 1) row.remove();
+      if (list.childElementCount > 1) row.remove();
       else row.querySelector('input').value = '';
+      if (item === 'domain') list.querySelector('input').id = 'f-domains';
     });
   }
   const logic = document.getElementById('f-logic');

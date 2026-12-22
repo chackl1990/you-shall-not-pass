@@ -9,7 +9,7 @@
   <script src="/_gate/auth.js" defer></script>
   <script src="/_gate/form.js" defer></script>
   <% else %>
-  <title><%= h @title %> · YouShallNotPass</title>
+  <title><%= h(@editor_title || @title) %> · YouShallNotPass</title>
   <link rel="icon" type="image/svg+xml" href="/_gate/icon.svg">
   <link rel="stylesheet" href="/_gate/tabler.min.css">
   <link rel="stylesheet" href="/_gate/gate.css">
@@ -78,6 +78,15 @@
       </div></div>
       <% if @params['saved'] %><div class="alert alert-success">Changes saved.</div><% end %>
       <%= @content %>
+      <% if @editor %>
+        <dialog id="record-editor" aria-labelledby="editor-title">
+          <div class="editor-heading">
+            <h2 class="h3 mb-0 text-break" id="editor-title"><%= h @editor_title %></h2>
+            <a class="btn-close ms-auto" href="<%= h @return_url %>" aria-label="Close editor"></a>
+          </div>
+          <%= @editor %>
+        </dialog>
+      <% end %>
     </main>
     <footer class="footer mt-auto"><div class="container-xl d-flex justify-content-between"><span>YouShallNotPass · Private preview</span><span id="timezone"></span></div></footer>
   </div>

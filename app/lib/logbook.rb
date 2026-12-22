@@ -95,19 +95,27 @@ module Logbook
       primary_key %i[at scope]
     end
     RamEvents.reset
+    refresh_servers
   end
 
   # Only map known server names to internal IDs. Never persist header values.
+  def log_interval = @log_interval || 15
+  def host_ids = @host_ids || []
+
   def refresh_servers
+    ids = []
     servers = {}
     %w[hosts streams].each do |kind|
       Store.all(kind).each do |item|
+        ids << Integer(item.fetch('id')) if kind == 'hosts'
         next unless item.fetch('enabled', true)
         names = kind == 'hosts' ? Array(item['domains']) : [item['auth_domain']]
         names.each { |name| servers[name.downcase] = "#{kind}:#{item['id']}" unless name.to_s.empty? }
       end
     end
     @servers = servers.freeze
+    @host_ids = ids.freeze
+    @log_interval = Integer(Store.settings.fetch('log_interval', 15)).clamp(1, 60)
   end
 
   # Keep the existing SQLite grouping key compatible with historical data.
@@ -153,6 +161,43 @@ module Logbook
       category, scope, detail, phase = r[:category].split('|')
       r.transform_keys(&:to_s).merge('category'=>category, 'scope'=>scope, 'detail'=>detail,
                                     'phase'=>phase, 'hint'=>HINTS[category])
+    end
+  end
+
+  # Only explicit diagnostics may enter the UI. stdout contains the setup
+  # token, and the renderer's output pipe carries private HTML frames.
+  PROCESS_LOGS = {'ruby_management'=>[], 'ruby_public'=>[]}.freeze
+  PROCESS_LOCK = Mutex.new
+
+  def event(source, message)
+    PROCESS_LOCK.synchronize do
+      rows = PROCESS_LOGS.fetch(source)
+      rows.shift if rows.size >= 500
+      rows << [Time.now.to_i, message[0, 512].gsub(/[[:cntrl:]]/, ' ')]
+    end
+  end
+
+  def management(message)
+    event('ruby_management', message)
+    warn message
+  end
+
+  def text(kind, user, scope: '', ip: '')
+    if PROCESS_LOGS.key?(kind)
+      raise Management::Forbidden unless user['admin'] == true
+      return PROCESS_LOCK.synchronize { PROCESS_LOGS.fetch(kind).dup }
+    end
+    raise Management::Forbidden if kind == 'errors' && user['admin'] != true
+    raise ArgumentError unless %w[errors access].include?(kind)
+    labels = Access.scope_labels(user)
+    Access.recent_log(kind, user, scope: scope, ip: ip).reverse.map do |row|
+      service = labels[row['scope']] || row['scope']
+      fields = if kind == 'access'
+                 [service, row['ip'], row['method'], row['status'], Logbook.bytes(row['bytes'])]
+               else
+                 [row['severity'], service, row['category'], row['phase'], row['detail'], row['hint'], "×#{row['occurrences']}"]
+               end
+      [row['at'], fields.compact.join('  ').gsub(/[[:cntrl:]]/, ' ')]
     end
   end
 

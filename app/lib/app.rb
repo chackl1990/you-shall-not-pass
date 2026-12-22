@@ -40,6 +40,7 @@ class App
     end
     result
   rescue SyntaxError => e
+    Logbook.event('ruby_management', 'Template compilation failed')
     warn "Template compilation failed: #{e.backtrace.first}"
     json({error:'Request failed'},500)
   end
@@ -48,7 +49,7 @@ class App
     now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     return if @challenge_warning && now - @challenge_warning < 60
     @challenge_warning = now
-    warn "Ruby: management form challenge failed (HTTP #{status}). Check the browser origin and cookies."
+    Logbook.management "Ruby: management form challenge failed (HTTP #{status}). Check the browser origin and cookies."
   end
 
   def handle(env)
@@ -132,9 +133,10 @@ class App
     cause = e.wrapped_exception
     return denied if cause.is_a?(Management::Forbidden)
     return error_page(cause.message) if @user && @user['admin'] && cause.is_a?(ArgumentError)
-    warn "Request failed: #{cause.class}"
+    Logbook.management "Request failed: #{cause.class}"
     json({error:'Request failed'},500)
   rescue StandardError => e
+    Logbook.event('ruby_management', "Request failed: #{e.class}")
     warn "Request failed: #{e.class} at #{e.backtrace.first(3).join(' ')}"
     json({error:'Request failed'},500)
   end
@@ -197,6 +199,14 @@ class App
     end
     @title = title
     @content = partial(name)
+    if %w[editor lists certificates certificate_detail].include?(name) && @kind != 'settings'
+      @editor = @content
+      @editor_title = @title
+      @return_url = @parent ? "/user_lists/#{@parent['id']}" : "/#{@kind}"
+      @title = NAMES.fetch(@kind)
+      @items = visible(@kind) unless @parent
+      @content = @parent ? '' : partial('index')
+    end
     [200, HEADERS.merge('content-type'=>'text/html; charset=utf-8'),[partial('layout')]]
   end
 

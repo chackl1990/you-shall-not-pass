@@ -100,7 +100,7 @@ def smoke(token):
             data = response.json()
             assert data["at"] and data["nginx"]["up"] is True and data["nginx"]["active"] >= 1
             traffic = data["traffic"]
-            assert traffic["window_seconds"] == 10
+            assert traffic["window_seconds"] == 15
             for key in ("requests_per_second", "bytes_per_second", "client_errors", "server_errors"):
                 assert traffic[key] >= 0, key
             assert traffic["average_ms"] is None or traffic["average_ms"] >= 0
@@ -124,7 +124,7 @@ def smoke(token):
         count = 4
         for index in range(count):
             assert local_get(18090, f"/missing-{index}", DOMAIN)[0] == 404
-        while time.monotonic() - start < 7:
+        while time.monotonic() - start < 32:
             current = live()
             new_nginx, new_service = scrape(rotated)
             assert new_nginx >= nginx and new_service >= service
@@ -135,11 +135,14 @@ def smoke(token):
             time.sleep(0.2)
         else:
             raise AssertionError(f"Monitoring lagged: {current}, service requests={service}")
-        assert time.monotonic() - start < 7
+        assert time.monotonic() - start < 32
         assert current["server_errors"] == 0
         assert current["average_ms"] is not None
         info = context.request.get(BASE+"/monitoring/live").json()
-        assert info["system"]["nginx_rss_bytes"] > 0
+        for key in ["nginx", "ruby_management", "ruby_public"]:
+            assert info["system"][key + "_rss_bytes"] > 0
+            assert info["system"][key + "_cpu_percent"] >= 0
+        assert 'status_class="4xx"} 4' in anonymous.get(BASE + "/metrics", headers={"Authorization": f"Bearer {rotated}"}).text()
         assert info["protocols"]["udp"]["active"] == 0
         assert info["protocols"]["tcp"]["active"] == 0
         page.goto(BASE + "/hosts")

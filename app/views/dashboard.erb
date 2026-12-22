@@ -25,7 +25,7 @@
     </h2>
     <span class="monitor-badge" id="monitor-state" role="status" aria-atomic="true">Connecting</span>
     <div class="monitor-context">
-      <span><%= @user['admin'] ? 'All services' : 'Assigned services' %> · <span data-metric="window">10</span>s window</span>
+      <span><%= @user['admin'] ? 'All services' : 'Assigned services' %> · <span data-metric="window"><%= [Logbook.log_interval, LiveTraffic::WINDOW].max %></span>s window</span>
       <time id="monitor-time" hidden></time>
       <% if @user['admin'] %>
         <a href="/monitoring" class="monitor-setup">Prometheus
@@ -79,10 +79,10 @@
   </div>
   <% if @user['admin'] %>
     <div class="monitor-resources">
-      <% %w[Container Nginx TCP UDP].each do |label| %>
+      <% %w[Container Nginx Ruby-Management Ruby-Public TCP UDP].each do |label| %>
         <div>
           <strong><%= label %></strong>
-          <span data-resource="<%= label.downcase %>">—</span>
+          <span data-resource="<%= label.downcase.tr('-', '_') %>">—</span>
         </div>
       <% end %>
     </div>

@@ -38,13 +38,14 @@ else
 end
 monitor = Monitoring.current
 http = server.run
+Logbook.event('ruby_management', "Puma ready · PID #{Process.pid}")
 puts 'Ruby: management and isolated portal started. HTTPS on container port 81.'
-warn 'Management hostname restriction active. Requests to other names receive HTTP 421.' unless Store.settings['management_domain'].to_s.empty?
+Logbook.management 'Management hostname restriction active. Requests to other names receive HTTP 421.' unless Store.settings['management_domain'].to_s.empty?
 error_reader, error_writer = IO.pipe
 nginx = spawn('nginx', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf', '-g', 'daemon off;', err: error_writer)
 error_writer.close
 relay_engine = Relay.new { |id, ip| Gate.stream_allowed?(id, ip) }
-monitor.start(nginx, relay_engine.stats)
+monitor.start(nginx, relay_engine.stats, portal.pid)
 error_thread = Thread.new { Logbook.consume(error_reader) }
 stopping = false
 %w[INT TERM].each { |signal| Signal.trap(signal) { stopping = true } }
@@ -56,7 +57,7 @@ def worker(name, wait: -> { sleep 60 }, &task)
       begin
         task.call
       rescue StandardError => e
-        warn "#{name} failed (#{e.class})"
+        Logbook.management "#{name} failed (#{e.class})"
       end
       wait.call
     end
@@ -95,6 +96,7 @@ ensure
     Process.waitpid(nginx)
   end
   error_thread.join(2)
+  monitor.finish_logs
   Logbook.tick
   server.stop(true)
 end

@@ -2,7 +2,7 @@
 
 ## Forms and selections
 
-The console uses compact cards and a responsive two-column grid. Switches align with the controls beside them and stack on narrow screens. Use the label or the switch to change a setting. Save the form to apply changes unless the control explicitly saves immediately, such as **Certificates → Let's Encrypt requests**.
+The main area is at most 1,000 pixels wide. Select a record row or its edit link to open a 660-pixel editor with one setting per row. The editor fits smaller screens. Close it with Escape or the close button. Links and action buttons inside a row retain their own actions. Under **Hosts → General → Domains**, use **Add domain** and **Remove** to maintain the list. Use the label or the switch to change a setting. Save the form to apply changes unless the control explicitly saves immediately, such as **Certificates → Let's Encrypt requests**.
 
 Every multi-selection has a search field above the options and a checkbox on the left. Type part of a name to filter the list. Clearing the search restores all rows. Filtering never clears a selection. Check the selected count before saving. This applies to managers, access lists, user lists, login exceptions, OTP exceptions, the global blocklist and custom locations.
 
@@ -36,6 +36,12 @@ In **User lists**, choose the authentication source when creating a list. Local 
 Setup suggests the browser's time zone. Under **Settings → Management → Server time zone**, select an installed IANA zone and save. The console displays event times in the browser's zone. Stored timestamps remain UTC.
 
 Administrators can follow **Prometheus** on the overview. The setup page at `/monitoring` shows the full scrape URL for the current address. Use a management address reachable by the scraper. The `/metrics` endpoint allows keyless reads by default. A configured scrape secret requires a dedicated bearer token. See [monitoring setup](monitoring.md).
+
+## Text logs
+
+Open **Logs** for Nginx access and error text. Managers can filter access events for assigned services. Only administrators see Nginx errors, **Ruby-Management** and **Ruby-Public**. The Ruby views keep the latest 500 selected events per process in memory. Management records configuration changes, certificate tasks and failures. Public records renderer startup, page renders and communication failures at the private pipe boundary. Neither view mirrors raw console output or form contents.
+
+The newest entries appear at the bottom. Turn off **Auto-scroll** to keep your reading position during refreshes. The browser remembers this setting across log tabs. Access events refresh on the interval set under **Settings → Nginx**, Ruby events every five seconds and grouped Nginx diagnostics every minute.
 
 ## Trusted reverse proxies
 

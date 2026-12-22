@@ -14,6 +14,7 @@ class MonitoringTest < GateTest
     @manager = Store.save('users', 'username'=>'owner', 'enabled'=>true)
     @owned = Store.save('hosts', 'name'=>'private.site', 'manager_ids'=>[@manager['id']], 'enabled'=>true)
     @other = Store.save('streams', 'name'=>'other.site', 'enabled'=>true)
+    Logbook.refresh_servers
     @app = Rack::MockRequest.new(App.new)
     @now = Time.now.to_i
     FileUtils.mkdir_p(Logbook.directory)
@@ -80,7 +81,7 @@ class MonitoringTest < GateTest
     assert_equal Monitoring::TYPE,result['content-type']
     assert_equal 'no-store',result['cache-control']
     assert_nil result['set-cookie']
-    refute_match(/192\.0|private\.site|other\.site|operator|owner|\{/,result.body)
+    refute_match(/192\.0|private\.site|other\.site|operator|owner/,result.body)
     refute_includes result.body,@password
     assert_includes result.body,"nginx_http_requests_total 42\n"
     assert_includes result.body,"youshallnotpass_http_requests_total 2\n"
@@ -131,13 +132,46 @@ class MonitoringTest < GateTest
     refute info.key?('nginx')
     assert_equal 1,info.dig('traffic','client_errors')
     assert_equal 0,info.dig('traffic','server_errors')
-    assert_equal 0.1,info.dig('traffic','requests_per_second')
+    assert_equal 1.0 / 15,info.dig('traffic','requests_per_second')
     rest = JSON.parse(request('/monitoring/live',user:@admin).body)
     assert_equal 8,rest.dig('nginx','active')
     assert_equal 1,rest.dig('traffic','server_errors')
-    assert_equal 2,rest.dig('traffic','bytes_per_second')
+    assert_equal 20.0 / 15,rest.dig('traffic','bytes_per_second')
     Store.save('hosts',@owned.merge('manager_ids'=>[]))
     assert_equal 403,request('/monitoring/live',user:@manager).status
+  end
+
+  def test_batched_counts_cover_every_class_and_host
+    idle = Store.save('hosts', 'enabled'=>false, 'name'=>'idle.example')
+    Logbook.refresh_servers
+    [101, 200, 307, 401, 599].each { |code| add("hosts:#{@owned['id']}", code) }
+    @monitor.sample(now:@now+14)
+    assert_includes @monitor.prometheus(now:@now+14), "youshallnotpass_http_requests_total 2\n"
+    @monitor.sample(now:@now+15)
+    text = @monitor.prometheus(now:@now+15)
+    assert_includes text, "youshallnotpass_http_requests_total 7\n"
+    assert_equal 10, text.lines.grep(/^youshallnotpass_host_http_responses_total/).size
+    [1,1,1,2,1].each_with_index do |count, index|
+      [@owned, idle].each do |host|
+        assert_includes text, "youshallnotpass_host_http_responses_total{host_id=\"#{host['id']}\",status_class=\"#{index+1}xx\"} #{host == idle ? 0 : count}\n"
+      end
+    end
+    refute_includes text, 'idle.example'
+    Store.save('settings', Store.settings.merge('log_interval'=>3))
+    Logbook.refresh_servers
+    @monitor.sample(now:@now+16)
+    assert_equal 10, @monitor.dashboard(@admin,now:@now+16)[:traffic][:window_seconds]
+    [0,61].each { |i| assert_raises(ArgumentError) { Access.validate_settings!('log_interval'=>i) } }
+  end
+
+  def test_private_process_logs
+    %w[ruby_management ruby_public].each do |kind|
+      Logbook.event(kind, 'Test event')
+      url = "/logs?log=#{kind}&format=lines"
+      assert_equal 403, request(url,user:@manager).status
+      assert_equal 'Test event', JSON.parse(request(url,user:@admin).body).last.last
+    end
+    assert_equal 403, request('/logs?log=errors&format=lines',user:@manager).status
   end
 
   def test_missing_and_stale_probes_never_fabricate_zero_traffic

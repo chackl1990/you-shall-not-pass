@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative 'logbook'
+
 module Certificates
   # Coalesce wakeups even when a certificate is currently being issued.
   WAKE = SizedQueue.new(1)
@@ -93,6 +95,7 @@ module Certificates
       cutoff = events.reverse_order(:id).limit(1, 100).get(:id)
       events.where { id <= cutoff }.delete if cutoff
     end
+    Logbook.event('ruby_management', "Certificate ##{row['id']} · #{summary}")
     puts "Certificate ##{row['id']} · #{summary}"
   rescue Sequel::DatabaseError, IOError
     warn 'Certificate event logging unavailable'

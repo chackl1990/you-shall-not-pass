@@ -17,13 +17,13 @@ module Admin
     'user_lists'=>%w[name enabled type ldap_host ldap_port ldap_dn],
     'members'=>%w[list_id username name enabled email totp_required force_change],
     'lists'=>%w[name type entries list_ids enabled url format column interval description],
-    'settings'=>%w[access_log timezone management_domain management_certificate_id global_ids trusted_proxies dns_grace geoip_url retention advanced_http default_site default_redirect_url default_html],
+    'settings'=>%w[access_log timezone management_domain management_certificate_id global_ids trusted_proxies log_interval dns_grace geoip_url retention advanced_http default_site default_redirect_url default_html],
     'locks'=>%w[rule type scope expires_at]
   }.freeze
   BOOLEAN = %w[access_log enabled websockets cache block_exploits forward_auth preserve_path force_ssl http2 hsts
                hsts_subdomains cloudflare_only tcp udp stream_tls admin totp_required force_change].freeze
   NUMBERS = %w[port ldap_port list_id incoming_port timeout redirect_code certificate_id management_certificate_id
-               dns_grace retention expires_at interval].freeze
+               dns_grace log_interval retention expires_at interval].freeze
 
   # Include aliases from the installed tzdata so saved and browser zones survive edits.
   SERVER_ZONES = Dir.glob('**/*', base: '/usr/share/zoneinfo').select do |name|
@@ -84,6 +84,9 @@ module Admin
     when '/logs'
       @scope_filter = @params['scope']
       raise Management::Forbidden unless @scope_filter.to_s.empty? || Management.scoped?(@user,@scope_filter)
+      if @params['format'] == 'lines'
+        return json(Logbook.text(@params['log'], @user, scope: @scope_filter.to_s, ip: @params['ip'].to_s.strip))
+      end
       return render('logs','Logs')
     when '/locks' then return render('locks','Security') if @req.get?
     when '/updates'
@@ -191,9 +194,9 @@ module Admin
                     elsif NUMBERS.include?(key)
                       next if value.to_s.empty? && !key.end_with?('certificate_id')
                       value.to_s.empty? ? nil : Integer(value,10)
-                    elsif key == 'trusted_proxies'
+                    elsif %w[trusted_proxies domains].include?(key)
                       Array(value).flat_map { |entry| entry.to_s.split(/[\s,]+/) }.reject(&:empty?).uniq
-                    elsif %w[domains entries].include?(key)
+                    elsif key == 'entries'
                       value.to_s.split(/[\s,]+/).reject(&:empty?).uniq
                     elsif key == 'locations'
                       JSON.parse(value.to_s.empty? ? '[]' : value)

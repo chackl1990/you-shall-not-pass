@@ -32,6 +32,8 @@ begin
     abort 'Unexpected metrics response' unless result.code == '200' && result.content_type == 'text/plain'
     if result.body.lines.include?("nginx_up 1\n") && result.body.lines.include?("youshallnotpass_access_log_up 1\n")
       abort 'Missing resource metrics' unless result.body.include?('youshallnotpass_nginx_rss_bytes ') &&
+                                              result.body.include?('youshallnotpass_ruby_management_rss_bytes ') &&
+                                              result.body.include?('youshallnotpass_ruby_public_rss_bytes ') &&
                                               result.body.include?('youshallnotpass_tcp_active ') &&
                                               result.body.include?('youshallnotpass_udp_active ')
       abort 'Access log on persistent volume' if File.exist?('/data/nginx/access.log')

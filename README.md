@@ -16,7 +16,7 @@ Self-hosted NGINX reverse proxy with a Ruby dashboard, automatic HTTPS, LDAP, TO
 - [dockerbuild/](dockerbuild/) contains the Dockerfile, module builder and container tests. The Compose files live at the repository root. Run Compose there to preserve the relative data paths.
 - [docs/](docs/) contains operator and developer guides.
 
-The first start needs access to RubyGems and time to compile native extensions. The production configuration persists only the gem directory under `./app/gems` alongside the existing `./data` mount. Use a separate trusted checkout for development. Keep the executable gem cache private and separate between CPU architectures.
+The first start needs access to RubyGems and time to compile native extensions. Compose mounts `./app:/app` and `./data:/data` by default. Keep a complete, trusted checkout on the Docker host. The mounted files take precedence over the code in the image. When switching from the old gems-only mount, run `docker compose up -d --no-build --force-recreate gate` once with your existing image. After application changes run `docker compose restart gate`. Use a separate trusted checkout for development. Keep the executable gem cache private and separate between CPU architectures.
 
 ## Application updates
 
@@ -89,7 +89,7 @@ Use the supplied Compose file on upgrade and recreate the container. A writable 
 
 ## Monitor NGINX
 
-Open **Overview** for live HTTP rates, latency and errors. The panel updates every two seconds. Administrators also see NGINX connection states. Prometheus can read aggregate [metrics](docs/monitoring.md) at HTTPS `/metrics` on the management port without a key by default. Restrict network access to this port. A dedicated bearer token is optional.
+Open **Overview** for live HTTP rates, latency and errors. The panel updates every two seconds. Administrators also see NGINX connection states. Prometheus can read aggregate and per-host [metrics](docs/monitoring.md) at HTTPS `/metrics` on the management port without a key by default. Restrict network access to this port. A dedicated bearer token is optional.
 
 ## Operator guides
 

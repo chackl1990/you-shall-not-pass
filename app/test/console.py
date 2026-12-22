@@ -41,9 +41,13 @@ def smoke(token):
             page.set_viewport_size({"width":width, "height":820})
             assert brand.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
             assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        assert page.locator("main").bounding_box()["width"] <= 1000
         for path in ["hosts","streams","users","user_lists","lists","certificates"]:
             check("/" + path)
             check("/" + path + "/new")
+            assert page.locator("#record-editor:modal").is_visible()
+            page.keyboard.press("Escape")
+            page.wait_for_url(BASE + "/" + path)
         check("/updates")
         assert page.locator("#update-source option").count() == 4
         page.select_option("#update-source", "custom")
@@ -74,7 +78,21 @@ def smoke(token):
         assert "DNS-01" in log and "Request skipped" in log and "test-only-private" not in page.content()
         for path in ["config","logs","locks","backups","settings","logs?log=access"]:
             check("/" + path)
+        page.uncheck("#log-follow")
+        for log in ["errors", "ruby_management", "ruby_public"]:
+            check("/logs?log=" + log)
+            assert not page.is_checked("#log-follow")
+            assert page.locator("pre#log-text").is_visible()
+            assert token not in page.content()
+        assert "Renderer ready" in page.locator("#log-text").inner_text()
+        page.locator("#log-status").filter(has_text="Updated").wait_for(timeout=9000)
+        assert not page.is_checked("#log-follow")
         check("/settings")
+        assert page.input_value("#f-log_interval") == "15"
+        page.get_by_role("tab", name="Nginx").click()
+        page.fill("#f-log_interval", "2")
+        save("/settings")
+        assert page.input_value("#f-log_interval") == "2"
         assert context.request.get(BASE + "/metrics").status == 200
         page.select_option("#f-timezone", "Europe/Berlin")
         save("/settings")
@@ -130,7 +148,8 @@ def smoke(token):
         check("/hosts/new")
         port = page.locator("#f-port").bounding_box()
         toggle = page.locator("[name=websockets]").bounding_box()
-        assert abs(port["y"] + port["height"]/2 - toggle["y"] - toggle["height"]/2) < 3, (port,toggle)
+        assert toggle["y"] >= port["y"] + port["height"]
+        assert page.locator("#record-editor:modal").bounding_box()["width"] <= 660
         page.get_by_role("tab", name="Managers").click()
         selection = page.locator("#f-manager_ids + .choices")
         selection.get_by_role("searchbox").fill("MANAG")
@@ -142,14 +161,19 @@ def smoke(token):
         page.get_by_role("tab", name="General").click()
         page.fill("#f-name","Private service")
         page.fill("#f-domains","localhost")
+        page.click("[data-add-domain]")
+        page.locator("[data-domains] input").last.fill("second.example.org")
+        page.click("[data-add-domain]")
+        page.locator("[data-remove-domain]").last.click()
         page.select_option("#f-type","redirect")
         page.fill("#f-redirect_url","https://127.0.0.1:18444")
         page.get_by_role("tab", name="Login").click()
         page.select_option("#f-login","gui")
         page.locator("#f-user_list_ids + .choices").get_by_role("checkbox", name="Staff", exact=True).check()
         save("/hosts")
-        page.get_by_text("Edit", exact=True).first.click()
+        page.get_by_text("Private service", exact=True).click()
         page.locator("#f-name").wait_for()
+        assert page.locator("[data-domains] input").nth(1).input_value() == "second.example.org"
         page.get_by_role("tab", name="Sign-in protection").click()
         page.locator("#panel-protection [name=rule]").wait_for()
         assert not page.locator("#f-name").is_visible()

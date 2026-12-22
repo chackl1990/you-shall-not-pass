@@ -9,9 +9,12 @@ cleanup() {
   sudo rm -rf -- "$dir"
 }
 trap cleanup EXIT
+# Compose resolves the full application mount relative to the test project.
+git archive HEAD app | tar -x -C "$dir"
+touch "$dir/app/.mount-test"
 sudo install -d -m 0755 "$dir/data"
 run() {
-  "${compose[@]}" run --rm --no-deps gate sh -ec 'test "$(id -u):$(id -g)" = 0:0 && touch /data/test'
+  "${compose[@]}" run --rm --no-deps gate sh -ec 'test "$(id -u):$(id -g)" = 0:0 && test -f /app/.mount-test && touch /data/test'
 }
 run
 [[ $(stat -c '%u:%g:%a' "$dir/data") == 0:0:700 ]]

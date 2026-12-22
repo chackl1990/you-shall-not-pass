@@ -57,3 +57,41 @@
     bar.addEventListener('click', show)
   })
 })();
+
+(() => {
+  const box = document.getElementById('log-text');
+  if (!box) return;
+  const follow = document.getElementById('log-follow');
+  const status = document.getElementById('log-status');
+  const url = new URL(location.href);
+  url.searchParams.set('format', 'lines');
+  const delay = Number(box.dataset.interval) * 1000;
+  const fmt = new Intl.DateTimeFormat(undefined, {dateStyle:'short', timeStyle:'medium'});
+  follow.checked = localStorage.getItem('log-follow') !== 'off';
+  const scroll = () => { if (follow.checked) box.scrollTop = box.scrollHeight; };
+  follow.addEventListener('change', () => {
+    localStorage.setItem('log-follow', follow.checked ? 'on' : 'off');
+    scroll();
+  });
+  scroll();
+  async function refresh() {
+    try {
+      if (document.hidden) return;
+      const response = await fetch(url, {redirect:'error', cache:'no-store'});
+      if (!response.ok) throw new Error();
+      const lines = await response.json();
+      const text = lines.map(([at, msg]) => fmt.format(at * 1000) + '  ' + msg).join('\n') || 'No matching records.';
+      if (box.textContent !== text) {
+        const top = box.scrollTop;
+        box.textContent = text;
+        box.scrollTop = follow.checked ? box.scrollHeight : top;
+      }
+      status.textContent = lines.length + ' entries · Updated ' + new Date().toLocaleTimeString();
+    } catch {
+      status.textContent = 'Refresh failed. Retrying…';
+    } finally {
+      setTimeout(refresh, delay);
+    }
+  }
+  setTimeout(refresh, delay);
+})();

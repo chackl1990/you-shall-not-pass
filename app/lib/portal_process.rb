@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'rbconfig'
+require_relative 'logbook'
 
 # A single bounded exchange per HTML page. Checks, API calls, static assets
 # and stream heartbeats never queue behind rendering.
@@ -37,6 +38,7 @@ class PortalProcess
     @wait = Process.detach(@pid)
     raise 'Portal startup failed' unless @receive.gets(12) == "ready\n"
     @send.timeout = @receive.timeout = 3
+    Logbook.event('ruby_public', "Renderer ready · PID #{@pid}")
   rescue StandardError
     input&.close
     output&.close
@@ -67,6 +69,7 @@ class PortalProcess
         raise IOError unless html && html.bytesize == size
         html.force_encoding('UTF-8')
       rescue StandardError
+        Logbook.event('ruby_public', 'Renderer communication failed')
         @receive.close # Never reuse a desynchronized response stream.
         raise
       end
@@ -85,6 +88,7 @@ module PortalResponse
       e: @auth_error, c: name == 'stream' && @resource['tcp'], u: name == 'stream' && @resource['udp'], q: @qr
     }.select { |_, enabled| enabled }.keys.join
     html = (@portal || PortalProcess.default).page(name, stage, flags)
+    Logbook.event('ruby_public', "Rendered #{name} page")
     # Substitute once, after IPC. Never interpret returned HTML as Ruby.
     values = {'csrf'=>@csrf, 'title'=>@auth_title, 'error'=>@auth_error, 'username'=>account&.fetch('username'),
               'secret'=>@secret, 'continue'=>@continue_path, 'ip'=>@ip, 'name'=>@resource['name'],

@@ -22,7 +22,7 @@ services:
       - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
     volumes:
       - ./data:/data
-      - ./app/gems:/app/gems
+      - ./app:/app
     environment:
       TZ: ${TZ:-Europe/Vienna}
     stop_grace_period: 30s

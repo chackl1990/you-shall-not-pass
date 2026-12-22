@@ -117,6 +117,7 @@ module Access
   def validate_settings!(settings)
     Array(settings['trusted_proxies']).each { |value| range(value) unless dns?(value) }
     Feeds.url(settings['geoip_url']) unless settings['geoip_url'].to_s.empty?
+    raise ArgumentError, 'Log interval must be 1–60 seconds' unless Integer(settings.fetch('log_interval', 15)).between?(1, 60)
     raise ArgumentError, 'DNS grace outside 0–86400s' unless Integer(settings.fetch('dns_grace', 300)).between?(0, 86_400)
     raise ArgumentError, 'Retention outside 1–365 days' unless Integer(settings.fetch('retention', 30)).between?(1, 365)
     settings

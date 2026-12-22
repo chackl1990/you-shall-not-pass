@@ -79,6 +79,9 @@ class LiveTraffic
     @events = events
     @path = Logbook.active
     @guard = Mutex.new
+    @host_counts = {}
+    @window = WINDOW
+    @interval = 1
     @totals = EMPTY.dup
     @buckets = {}
     @tails = []
@@ -95,19 +98,30 @@ class LiveTraffic
     end
   end
 
-  def tick(now:)
+  def host_counts
+    @guard.synchronize { @host_counts.transform_values(&:dup) }
+  end
+
+  def tick(now:, interval: 1, hosts: nil)
     @guard.synchronize do
       return if @closed
+      @interval = interval
+      @window = [WINDOW, interval].max
+      if hosts
+        @host_counts = hosts.to_h { |id| [id, @host_counts[id] || Array.new(5, 0)] }
+      end
       active = active_tail(cold: false)
-      @buckets.delete_if { |at, _| !at.between?(now - WINDOW, now) }
+      @buckets.delete_if { |at, _| !at.between?(now - @window, now) }
       caught_up = !active.nil?
       @tails.delete_if do |tail|
         tail.retired_at ||= now unless tail == active
-        if tail.retired_at && now - tail.retired_at >= WINDOW
+        if tail.retired_at && now - tail.retired_at >= @window + interval - 1
           tail.close
           next true
         end
-        caught_up = false unless tail.consume { |line| record(line, now) }
+        # Drain a batch in bounded chunks without allocating a full log file.
+        drained = [interval, 32].min.times.any? { tail.consume { |line| record(line, now) } }
+        caught_up = false unless drained
         false
       rescue IOError, SystemCallError
         tail.close
@@ -122,13 +136,13 @@ class LiveTraffic
 
   def snapshot(scopes:, now:)
     @guard.synchronize do
-      return unless @last_tick && now.between?(@last_tick, @last_tick + STALE_AFTER)
+      return unless @last_tick && now.between?(@last_tick, @last_tick + @interval - 1 + STALE_AFTER)
       now = @last_tick # Never include seconds that were incomplete at sampling.
-      return if @overflow_at && @overflow_at >= now - WINDOW
+      return if @overflow_at && @overflow_at >= now - @window
       result = EMPTY.dup
       allowed = scopes.uniq
       @buckets.each do |at, bucket|
-        next unless at >= now - WINDOW && at < now
+        next unless at >= now - @window && at < now
         allowed.each do |scope|
           sample = bucket[scope]
           sample&.each { |key, value| result[key] += value }
@@ -136,11 +150,11 @@ class LiveTraffic
       end
       n = result[:timed_requests]
       {
-        requests_per_second: result[:requests].fdiv(WINDOW),
-        bytes_per_second: result[:bytes].fdiv(WINDOW),
+        requests_per_second: result[:requests].fdiv(@window),
+        bytes_per_second: result[:bytes].fdiv(@window),
         client_errors: result[:client_errors], server_errors: result[:server_errors],
         average_ms: n.positive? ? (result[:duration_seconds] * 1000 / n).round(3) : nil,
-        window_seconds: WINDOW
+        window_seconds: @window
       }
     end
   end
@@ -175,8 +189,11 @@ class LiveTraffic
     RamEvents.record(row, at) if @events
     return unless SCOPE.match?(scope)
     duration = nil unless duration.is_a?(Numeric) && duration.finite? && duration.between?(0, 2**53)
+    if scope.start_with?('hosts:') && (counts = @host_counts[scope[6..].to_i])
+      counts[status / 100 - 1] += 1
+    end
     add(@totals, status, bytes, duration)
-    return if at < now - WINDOW
+    return if at < now - @window
     bucket = @buckets[at] ||= {}
     if bucket.length >= MAX_SCOPES_PER_SECOND && !bucket.key?(scope)
       @overflow_at = [at, @overflow_at || at].max

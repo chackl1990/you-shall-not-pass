@@ -1,11 +1,13 @@
-<% labels = { 'login_logs'=>'Sign-ins', 'access'=>'HTTP access', 'audit'=>'Changes' }
-   labels['errors'] = 'Nginx errors' if @user['admin']
+<% labels = { 'login_logs'=>'Sign-ins', 'access'=>'Nginx access', 'audit'=>'Changes' }
+   labels.merge!('errors'=>'Nginx errors', 'ruby_management'=>'Ruby-Management', 'ruby_public'=>'Ruby-Public') if @user['admin']
    kind = labels.key?(@params['log']) ? @params['log'] : 'login_logs'
    scope = (@scope_filter || @params['scope']).to_s
    ip = @params['ip'].to_s.strip
    result = @params['result'].to_s
    scopes = Access.scope_labels(@user)
-   records = Access.recent_log(kind, @user, scope: scope, ip: ip, result: result)
+   text_view = %w[access errors ruby_management ruby_public].include?(kind)
+   lines = Logbook.text(kind, @user, scope: scope, ip: ip) if text_view
+   records = text_view ? [] : Access.recent_log(kind, @user, scope: scope, ip: ip, result: result)
    pages = [(records.size + 9) / 10, 1].max
    page = @params['page'].to_i.clamp(1, pages)
    link = -> (delta) { '/logs?' + Rack::Utils.build_query('log'=>kind,'scope'=>scope,'ip'=>ip,'result'=>result,'page'=>page+delta) } %>
@@ -20,9 +22,9 @@
     </ul>
   </div>
   <div class="card-body">
+    <% if kind != 'errors' && !Logbook::PROCESS_LOGS.key?(kind) %>
     <form method="get" action="/logs" class="row g-2 align-items-end" id="log-filters">
       <input type="hidden" name="log" value="<%= kind %>">
-      <% unless kind == 'errors' %>
       <label class="col-md-4">
         <span class="form-label">Scope</span>
         <select name="scope" class="form-select">
@@ -32,7 +34,6 @@
           <% end %>
         </select>
       </label>
-      <% end %>
       <% if %w[login_logs access].include?(kind) %>
         <label class="col-md-3">
           <span class="form-label"><%= kind=='access' ? 'Peer' : 'Client' %> IP</span>
@@ -54,6 +55,7 @@
         <a class="btn" href="<%= h link.call(0) %>">Refresh</a>
       </div>
     </form>
+    <% end %>
     <% if kind == 'login_logs' %>
       <div class="mt-3 d-flex align-items-center gap-3">
         <span class="text-secondary">Your IP · <code><%= h @ip %></code></span>
@@ -67,15 +69,25 @@
     <% elsif kind == 'errors' %>
       <div class="form-hint">Grouped by minute and service when identified. Raw request data is discarded. Updated about once a minute.</div>
     <% end %>
+    <% if text_view %>
+      <div class="d-flex align-items-center gap-2 mt-2">
+        <small class="text-secondary" id="log-status" role="status">Last 500 entries · oldest first</small>
+        <label class="form-check form-switch mb-0 ms-auto">
+          <input class="form-check-input" id="log-follow" type="checkbox" checked>
+          <span class="form-check-label">Auto-scroll</span>
+        </label>
+      </div>
+      <pre id="log-text" tabindex="0" aria-label="<%= h labels[kind] %>" data-interval="<%= kind == 'access' ? Logbook.log_interval : kind == 'errors' ? 60 : 5 %>"><% lines.each do |at, message| %><time data-time="<%= at %>"><%= Time.at(at).utc %></time>  <%= h message %>
+<% end %><%= 'No matching records.' if lines.empty? %></pre>
+    <% end %>
   </div>
+  <% unless text_view %>
   <div class="table-responsive">
     <table class="table table-vcenter card-table">
       <thead><tr>
-        <th>Time</th><% unless kind == 'errors' %><th>Scope</th><% end %>
+        <th>Time</th><th>Scope</th>
         <% case kind
            when 'login_logs' %><th>Client IP</th><th>Result</th><th>Current rule</th><th></th>
-        <% when 'access' %><th>Peer IP</th><th>Method</th><th>Body sent</th><th>Status</th>
-        <% when 'errors' %><th>Severity</th><th>Service</th><th>Diagnostic</th><th>Occurrences</th>
         <% when 'audit' %><th>Actor</th><th>Action</th>
         <% end %>
       </tr></thead>
@@ -83,7 +95,7 @@
         <% records.slice((page-1)*10,10).each do |row| %>
           <tr>
             <td><time data-time="<%= row['at'].to_i %>"><%= Time.at(row['at'].to_i).utc %></time></td>
-            <% unless kind == 'errors' %><td><%= h(scopes[row['scope']] || row['scope']) %></td><% end %>
+            <td><%= h(scopes[row['scope']] || row['scope']) %></td>
             <% case kind
                when 'login_logs' %>
               <td><code><%= h row['ip'] %></code> <%= '· You' if row['ip'] == @ip %></td>
@@ -104,20 +116,6 @@
                   </form>
                 <% else %><a href="/locks">Manage locks</a><% end %>
               </td>
-            <% when 'access' %>
-              <td><code><%= h row['ip'] %></code></td>
-              <td><%= h row['method'] %></td>
-              <td><%= h Logbook.bytes(row['bytes']) %></td>
-              <td><%= h row['status'] %></td>
-            <% when 'errors' %>
-              <td><span class="badge <%= row['severity'] == 'warn' ? 'bg-yellow-lt' : 'bg-red-lt' %>"><%= h row['severity'] %></span></td>
-              <td class="text-wrap"><%= h(scopes[row['scope']] || (row['scope'].to_s.empty? ? 'Unassigned' : row['scope'])) %></td>
-              <td class="text-wrap">
-                <strong><%= h row['category'] %></strong>
-                <div><%= h [row['phase'], row['detail']].compact.reject(&:empty?).join(' · ') %></div>
-                <% if row['hint'] %><div class="text-secondary small"><%= h row['hint'] %></div><% end %>
-              </td>
-              <td><%= h row['occurrences'] %></td>
             <% when 'audit' %>
               <td><%= h row['actor'] %></td><td><%= h row['action'] %></td>
             <% end %>
@@ -133,5 +131,6 @@
     <% if page > 1 %><a class="btn btn-sm" href="<%= h link.call(-1) %>">Previous</a><% end %>
     <% if page < pages %><a class="btn btn-sm" href="<%= h link.call(1) %>">Next</a><% end %>
   </div>
+  <% end %>
 </section>
 <script defer src="/_gate/access.js"></script>

@@ -41,7 +41,7 @@ volumes:
 
 From the repository root run `docker compose up -d --force-recreate --no-build --pull never gate` once with your existing Compose settings. Check the data mapping first. Do not initialize a new account if a previously configured instance unexpectedly shows setup.
 
-The application directory includes the Gemfile, lockfile, scripts, providers, catalog, Nginx relay, templates, tests and static assets. The mount hides the image's compiled portal templates. The portal compiles the source templates in memory at startup before installing its filesystem restrictions. Running the service requires write access to app/gems. Preparing and activating [application updates](updates.md) also requires write access to app/. The default production Compose file continues to run the application included in the image.
+The application directory includes the Gemfile, lockfile, scripts, providers, catalog, Nginx relay, templates, tests and static assets. The mount hides the image's compiled portal templates. The portal compiles the source templates in memory at startup before installing its filesystem restrictions. Running the service requires write access to app/gems. Preparing and activating [application updates](updates.md) also requires write access to app/. The default compose.yaml also mounts the entire checkout's app directory. Recreate an existing container once with `docker compose up -d --no-build --force-recreate gate`. Subsequent source changes need only a restart. Pulling an image alone does not replace mounted code. GUI updates write into the local checkout, so check `git status` before pulling from Git.
 
 ## Gem installation
 

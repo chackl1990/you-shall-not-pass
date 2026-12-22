@@ -62,9 +62,9 @@
         node.title = 'Opened ' + stats.opened_total + ' · Rejected ' + stats.rejected_total;
       } else {
         const cpu = system[key + '_cpu_percent'];
-        const ram = key === 'nginx' ? system.nginx_rss_bytes : system.container_memory_bytes;
+        const ram = key === 'container' ? system.container_memory_bytes : system[key + '_rss_bytes'];
         node.textContent = valid(ram) || valid(cpu) ?
-          (valid(cpu) ? number.format(cpu) + '% CPU' : '— CPU') + ' · ' + volume(ram) + (key === 'nginx' ? ' RSS' : ' RAM') : '—';
+          (valid(cpu) ? number.format(cpu) + '% CPU' : '— CPU') + ' · ' + volume(ram) + (key === 'container' ? ' RAM' : ' RSS') : '—';
       }
       if (!available) node.removeAttribute('title');
     }

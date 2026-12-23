@@ -7,7 +7,7 @@ A self-hosted NGINX reverse proxy with a Ruby web console for HTTP hosts, TCP an
 >
 > **For personal use, homelabs and small businesses, I recommend [NGINX Proxy Manager](https://nginxproxymanager.com/).** YouShallNotPass makes the same basic job more complex. A mistake in an IP, network or DNS rule can expose a private service or lock you out of the console.
 
-[Installation](#installation) · [Screenshots](#screenshots) · [Protect a host](#protect-a-host) · [Migrate from NPM](#migrate-from-nginx-proxy-manager) · [Recovery](#recover-console-access) · [Uninstall](#uninstall) · [Guides](#operator-guides) · [License](#license)
+[Installation](#installation) · [Architecture](#architecture) · [Screenshots](#screenshots) · [Protect a host](#protect-a-host) · [Migrate from NPM](#migrate-from-nginx-proxy-manager) · [Recovery](#recover-console-access) · [Uninstall](#uninstall) · [Guides](#operator-guides) · [License](#license)
 
 **License** · [MIT-based license with additional mandatory use restrictions](LICENSE). Read the [prohibited uses](#license) before installation or redistribution.
 
@@ -23,6 +23,12 @@ I wanted to grant access to an office whose IP changes with DynDNS, authorize a 
 I also kept pasting the same directives into the **Advanced** field. I turned those into switches and value fields for redirects, buffering, timeouts and request body buffers. Prometheus and the dashboard let me see what the proxy is doing.
 
 Over the Christmas holidays, those small decisions became an AI-assisted project to build a new reverse proxy with its own web console. I wanted to bring my existing configuration along, so I wrote an importer for NPM’s SQLite database. [Compatibility with NPM 2.17.1](docs/npm-feature-matrix.md) is still a work in progress.
+
+## Architecture
+
+[![YouShallNotPass network paths and Docker processes](docs/architecture.svg)](docs/architecture.svg)
+
+[Process communication and data boundaries](docs/architecture.md) · The diagram shows an example firewall policy. Restrict ports 81 and 82 to trusted networks.
 
 ## Screenshots
 

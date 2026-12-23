@@ -1,5 +1,11 @@
 # Architecture and data boundaries
 
+[![Internet, firewall, Docker processes, HTTP hosts and TCP or UDP destinations](architecture.svg)](architecture.svg)
+
+Solid arrows show the direction in which connections are initiated. Responses travel back along the same paths. Dashed arrows show communication between processes. The firewall rules are a deployment example. The supplied Compose file publishes ports 81 and 82 on the host. Restrict console and metrics access at the firewall and publish only the stream ports you need.
+
+NGINX sends access checks to Ruby-Management. Ruby-Public renders the portal template on request. For authenticated streams, the browser keeps a source IP grant alive over HTTPS. Stream payloads go through Ruby-Relay directly to the destination. When TCP TLS termination is enabled, the relay instead connects to a private NGINX stream socket and NGINX forwards the decrypted TCP connection.
+
 ## Runtime
 
 The [Dockerfile](../dockerbuild/Dockerfile) copies /usr/local from `ruby:trixie` into Nginx stable on Debian Trixie. A temporary stage compiles the headers-more filter using the matching Nginx package source. Stream support is built into this Nginx binary. Startup runs [prepare-gems](../app/bin/prepare-gems) under an exclusive cache lock before the application starts. The cache at /app/gems holds executable code and must be trusted.
@@ -8,7 +14,7 @@ The [Dockerfile](../dockerbuild/Dockerfile) copies /usr/local from `ruby:trixie`
 
 For the managed gem cache, the installer validates [the active library paths](updates.md) before launching Ruby-Management with `--disable=all`. The boot process passes the lock, NGINX child and diagnostic pipe across exec to [bin/start](../app/bin/start). It prepares the schema, default certificate and runtime sockets. An unchanged configuration reuses the running NGINX workers. A changed configuration goes through the normal validation and reload checks. Compatible gem updates start in the background after the services come up. [Service controls](updates.md#service-controls) can replace either runtime independently. An Nginx master and threaded Puma server share the container. The optional Ruby-Relay process owns stream ports. Separate threads schedule certificate work, feed refresh, backups and log retention. The supervisor exits if a critical server stops. Use one replica per data directory. Two long-lived Ruby processes divide management and portal rendering. The Puma process alone owns form challenges, login concurrency controls and boot-bound sessions.
 
-Ruby-Public waits on a pipe. Ruby-Management sends the page type, step and flags only when rendering a portal page and substitutes sensitive values after rendering. There is no periodic configuration sync. NGINX sends access subrequests directly to management and reloads validated configuration on changes. Docker checks process presence in `/proc` every 30 seconds. Monitoring separately samples NGINX status every three seconds while enabled.
+Ruby-Public waits on a pipe. Ruby-Management sends the page type, step and flags only when rendering a portal page and substitutes sensitive values after rendering. There is no periodic configuration sync. NGINX sends access subrequests directly to management and reloads validated configuration on changes. The Docker health check is disabled. Monitoring separately samples NGINX status every three seconds while enabled.
 
 ### Host and stream portal
 

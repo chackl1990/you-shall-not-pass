@@ -71,6 +71,7 @@ Dir.mktmpdir('compare-http-') do |dir|
   add.call('redirect','https',302,'target.example.test',true,true)
   add.call('dead','https',302,'target.example.test',false,true)
   refdir="#{dir}/ref"; gatedir=Proxy.directory
+  RuntimeDirectory.prepare_nginx(Store.data)
   FileUtils.mkdir_p([refdir,"#{refdir}/logs","#{refdir}/nginx/custom","#{gatedir}/empty"])
   force=File.read("#{ROOT}/docker/rootfs/etc/nginx/conf.d/include/force-ssl.conf")
   ref = tasks.map do |type,record|

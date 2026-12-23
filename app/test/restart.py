@@ -92,7 +92,7 @@ def exercise(folder):
     data = folder / 'data'
     data.mkdir()
     # Enable the Docker-only controls in the disposable service process.
-    # No changes to authentication, CSRF, NGINX, signals or the restart paths.
+    # No changes to authentication, CSRF, Angie, signals or the restart paths.
     shim = folder / 'controls.rb'
     shim.write_text('module Maintenance; def self.enabled? = !!@supervised; end\n')
     env = dict(os.environ, DATA=str(data), YSNP_DISABLE_GEM_UPDATE='1',
@@ -187,7 +187,7 @@ def exercise(folder):
 
                 old_master, old_portal = pid(), portal()
                 assert old_master and old_portal
-                # A renderer crash must not terminate management, NGINX or this session.
+                # A renderer crash must not terminate management, Angie or this session.
                 os.kill(int(old_portal), signal.SIGKILL)
                 eventually(lambda: portal() and portal() != old_portal)
                 eventually(lambda: 'Ruby-Public restarted.' in path.read_text())
@@ -218,7 +218,7 @@ def exercise(folder):
                 eventually(lambda: ready(2))
                 assert not (app / '.ysnp-next').exists()
                 assert json.loads((app / '.ysnp-installed').read_text())['sha'] == REVISION
-                assert workers() == old_workers, 'Unexpected NGINX reload on Ruby restart'
+                assert workers() == old_workers, 'Unexpected Angie reload on Ruby restart'
                 assert pid() == new_master and portal() and portal() != old_portal
                 with (data / '.offline.lock').open() as lock:
                     try:
@@ -259,4 +259,4 @@ def exercise(folder):
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory() as folder:
         exercise(Path(folder))
-    print('PASS saved configuration, NGINX replacement, Ruby-only application update, session and lock isolation, Docker exit and restore')
+    print('PASS saved configuration, Angie replacement, Ruby-only application update, session and lock isolation, Docker exit and restore')

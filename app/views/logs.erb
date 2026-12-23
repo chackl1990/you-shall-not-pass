@@ -1,5 +1,5 @@
 <% labels = { 'login_logs'=>'Sign-ins', 'access'=>'Access', 'audit'=>'Changes' }
-   labels.merge!('errors'=>'Nginx errors', 'ruby_management'=>'Ruby-Management', 'ruby_public'=>'Ruby-Public', 'ruby_relay'=>'Ruby-Relay', 'acme'=>'ACME') if @user['admin']
+   labels.merge!('errors'=>'Angie errors', 'ruby_management'=>'Ruby-Management', 'ruby_public'=>'Ruby-Public', 'ruby_relay'=>'Ruby-Relay', 'acme'=>'ACME') if @user['admin']
    LogFiles::NETWORK_LOGS.each { |kind, (_, label)| labels[kind] = label } if @user['admin']
    requested = @params['log'] == 'saved_access' ? 'access' : @params['log']
    kind = labels.key?(requested) ? requested : 'login_logs'
@@ -107,15 +107,15 @@
       <div class="form-hint">UTC · <code>/data/logs/<%= h LogFiles::SOURCES.fetch(kind) %>.log</code> · One line per event. Loading history pauses live refresh.</div>
     <% end %>
     <% if kind == 'errors' %>
-      <div class="form-hint">Each line starts with UTC. The NGINX message follows the summary and can include its own local timestamp.
+      <div class="form-hint">Each line starts with UTC. The Angie message follows the summary and can include its own local timestamp.
         Use the process and connection IDs to match events. Client addresses may belong to a proxy. Sensitive fields are redacted.</div>
     <% end %>
     <% if (source = LogFiles::NETWORK_LOGS[kind]) %>
       <div class="form-hint">Persistence is <%= LogFiles.persist?(Store.settings, source.first) ? 'on' : 'off' %>.
         <a href="/monitoring">Change under Monitoring</a>. ZZ means private or unknown.
         <% if kind == 'tls_rejected' %>
-          NGINX rejected the connection before HTTP. Check that the client sends a server name (SNI)
-          matching an enabled HTTPS host. NGINX reports missing and unrecognized names together.
+          Angie rejected the connection before HTTP. Check that the client sends a server name (SNI)
+          matching an enabled HTTPS host. Angie reports missing and unrecognized names together.
         <% end %>
       </div>
     <% end %>

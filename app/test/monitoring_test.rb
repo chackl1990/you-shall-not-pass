@@ -98,7 +98,7 @@ class MonitoringTest < GateTest
         result = request('/', user:user)
         assert_equal 200, result.status
         refute_includes result.body, '/_gate/monitoring.js'
-        refute_includes result.body, 'Nginx · HTTP history'
+        refute_includes result.body, 'Angie · HTTP history'
         assert_includes result.body, 'Monitoring is off'
       end
     end

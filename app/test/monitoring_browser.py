@@ -74,7 +74,7 @@ def smoke(token):
         limited.close()
 
         # Only the following browser requests are simulated, to cover idle,
-        # stale and unavailable samples without stopping the actual Nginx.
+        # stale and unavailable samples without stopping the actual Angie.
         samples = []
         pending = []
         mode = "live"
@@ -138,9 +138,9 @@ def smoke(token):
             page.locator(f'#http-history a[href="/?period={period}"]').click()
             page.wait_for_url(BASE + '/?period=' + period)
             assert abs(page.evaluate('window.scrollY') - top) <= 1
-            assert page.locator('#usage-heading').inner_text() == 'Nginx · HTTP history without Management Console'
+            assert page.locator('#usage-heading').inner_text() == 'Angie · HTTP history without Management Console'
             for chart in ('HTTP history by host', 'HTTP traffic by host Sent', 'HTTP traffic by host Received'):
-                region = page.get_by_role('region', name='Nginx · ' + chart, exact=True)
+                region = page.get_by_role('region', name='Angie · ' + chart, exact=True)
                 assert region.is_visible()
                 assert region.locator('a[href^="/hosts/"], .status-dot').count() == 0
             assert panel.locator('.monitor-resources .trend[d*="L"]').count() == 4
@@ -195,7 +195,7 @@ def smoke(token):
         assert not page.locator('#monitoring, #usage-heading').count()
         assert "dashboard-test" not in page.locator("body").inner_text()
         assert not errors, errors
-        print("PASS live Nginx status, manager isolation, rate chart, stale samples, retry, pause and session expiry")
+        print("PASS live Angie status, manager isolation, rate chart, stale samples, retry, pause and session expiry")
         browser.close()
 
 

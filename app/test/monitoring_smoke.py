@@ -1,4 +1,4 @@
-"""Live Nginx monitoring smoke test. Run python test/monitoring_smoke.py as for browser.py."""
+"""Live Angie monitoring smoke test. Run python test/monitoring_smoke.py as for browser.py."""
 import os
 import gzip
 from datetime import datetime, timedelta, timezone
@@ -51,7 +51,7 @@ def expect_silent_close(path, host):
         local_get(18090, path, host)
     except RemoteDisconnected:
         return
-    raise AssertionError("Expected NGINX to close the connection without an HTTP response")
+    raise AssertionError("Expected Angie to close the connection without an HTTP response")
 
 
 def smoke(token):
@@ -225,7 +225,7 @@ def smoke(token):
         page.locator("#country-rows tr").wait_for()
         assert page.locator("#country-rows td").all_text_contents() == ["Unknown or private","2","1","4","0"]
         assert page.locator("#country-rows td").first.get_attribute("title") == "ZZ"
-        assert "Nginx · Responses by host" in page.locator("#monitoring").inner_text()
+        assert "Angie · Responses by host" in page.locator("#monitoring").inner_text()
         page.goto(BASE + "/hosts")
         page.locator("tr[data-edit] .record-id").first.click()
         assert not page.locator("input[name=persist_access_log]").is_checked()
@@ -255,7 +255,7 @@ def smoke(token):
         page.get_by_role("button", name="Save changes").click()
         page.wait_for_url(BASE + "/hosts?saved=1")
         page.goto(BASE + "/settings")
-        page.get_by_role("tab", name="Nginx").click()
+        page.get_by_role("tab", name="Angie").click()
         monitoring = page.locator("#monitoring-enabled")
         assert not page.locator("input[name=monitoring_enabled]").count() and not switch.count()
         page.locator("#f-geoip_url").evaluate("el => el.value = ''")
@@ -397,7 +397,7 @@ def smoke(token):
             time.sleep(0.2)
         assert len(saved) == 3 and lines[0] in saved, saved
         assert scrape(rotated)[1] == resumed + 1
-        # Reserve a port without listening so NGINX itself generates the 502.
+        # Reserve a port without listening so Angie itself generates the 502.
         with socket.socket() as offline:
             offline.bind(("127.0.0.1", 0))
             page.goto(BASE + "/hosts/new")

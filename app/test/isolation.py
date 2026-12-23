@@ -27,7 +27,7 @@ def smoke(token):
             assert "Access denied" in tab.get_by_role("alert").inner_text()
             assert tab.locator("[data-retry-after]").get_attribute("data-retry-after") == "5"
             assert tab.locator("button[type=submit]").is_disabled()
-            assert not re.search(r"YouShallNotPass|nginx|ruby|puma|tabler|Department|operator", tab.content(), re.I)
+            assert not re.search(r"YouShallNotPass|nginx|angie|ruby|puma|tabler|Department|operator", tab.content(), re.I)
 
         page.goto(BASE + "/")
         page.fill("#token", token)

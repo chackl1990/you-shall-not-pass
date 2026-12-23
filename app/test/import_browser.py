@@ -84,7 +84,22 @@ def smoke(token):
         page.wait_for_url(BASE + "/migration?saved=1")
         page.goto(BASE + "/settings")
         assert page.input_value("#f-default_site") == "444"
-        print("PASS import preview, DNS plans, certificate downloads, scoped TLS assignment and default site")
+        page.goto(BASE + "/hosts")
+        host = page.locator("tr[data-edit]").filter(has_text="deep.app.example.test")
+        host.locator(".record-id").click()
+        page.check("input[name=review_import]")
+        page.check("input[name=enabled]")
+        page.get_by_role("tab", name="Access", exact=True).click()
+        page.check("input[name=cloudflare_only]")
+        page.get_by_role("tab", name="TLS", exact=True).click()
+        assert page.input_value("#f-certificate_id") == ""
+        page.get_by_role("button", name="Save changes").click()
+        page.wait_for_url(BASE + "/hosts?saved=1")
+        assert host.locator("td").nth(2).inner_text() == "Active"
+        host.locator(".record-id").click()
+        assert page.locator("input[name=review_import]").count() == 0
+        assert page.is_checked("input[name=cloudflare_only]")
+        print("PASS import preview, DNS plans, certificate downloads, scoped TLS assignment, default site and Cloudflare-only activation")
         browser.close()
 
 

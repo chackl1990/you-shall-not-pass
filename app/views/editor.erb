@@ -69,7 +69,14 @@
   <div class="alert alert-warning m-3 d-block">
     <strong>Review this import before enabling it.</strong>
     <% if r['npm_certificate_id'] %>
-      <p class="mb-1">Assign a certificate covering this service. Source certificate ID <%= h r['npm_certificate_id'] %>.</p>
+      <p class="mb-1">Source certificate ID <%= h r['npm_certificate_id'] %>.
+        <% if web %>
+          Assign a matching certificate or enable <strong>Access → Require Cloudflare connection</strong> and select <strong>TLS → Default self-signed certificate</strong>.
+          Cloudflare Full (strict) requires a trusted certificate matching the hostname.
+        <% else %>
+          Assign a certificate covering this service.
+        <% end %>
+      </p>
       <% if r['npm_tls_mismatch'] %><p class="mb-1">The original certificate names did not cover every hostname.</p><% end %>
     <% end %>
     <% Array(r['npm_review_reasons']).each do |reason| %><div><%= h reason %></div><% end %>

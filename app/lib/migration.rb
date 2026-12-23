@@ -227,7 +227,7 @@ class Migration
           @warnings << "Certificate ##{id} rejected. Check expiry, names and key pair."
         end
       else
-        @warnings << "Certificate ##{id} missing. Attach a valid certificate before activating its services."
+        @warnings << "Certificate ##{id} missing. Assign a matching certificate unless the host requires a Cloudflare connection and uses the default certificate option."
       end
       next if info['available'] && !le
       @plans[id] = save('certificate_plans', info.except('references').merge('source'=>@fingerprint))

@@ -130,6 +130,65 @@ class ImportReviewTest < GateTest
     assert_includes a['advanced'],'http_cf_connecting_ip'
   end
 
+  def assert_host_rejected(input, reason = /Assign a valid certificate/)
+    error = assert_raises(ArgumentError, Sequel::DatabaseError) { Management.save('hosts', input, @owner) }
+    assert_match reason, error.message
+  end
+
+  def test_cloudflare_only_import_can_be_reviewed_and_enabled_without_a_certificate
+    Migration.import
+    host = Store.all('hosts').last
+    change = {'id'=>host['id'], 'enabled'=>true, 'review_import'=>true}
+    Proxy.stub(:apply,true) do
+      # The imported certificate plan uses Cloudflare DNS even on ordinary hosts.
+      assert_host_rejected(change.dup)
+      assert_host_rejected(change.merge('cloudflare_only'=>'false'))
+      assert_host_rejected(change.merge('cloudflare_only'=>true).except('review_import'), /Complete the import review/)
+      saved = Management.save('hosts', change.merge('cloudflare_only'=>true), @owner)
+      assert saved['enabled']
+      refute saved['migration_blocked']
+      assert_nil saved['certificate_id']
+      assert_equal 6, saved['npm_certificate_id']
+      refute Proxy.requires_https?(saved)
+      scope = "hosts:#{host['id']}"
+      Feeds.update('cloudflare', ['192.0.2.0/24'], 3600)
+      assert_equal :deny, Access.check(saved, '203.0.113.1', scope:scope)
+      assert_equal :allow, Access.check(saved, '203.0.113.1', scope:scope, peer:'192.0.2.1')
+      assert_host_rejected({'id'=>host['id'], 'cloudflare_only'=>false})
+      assert Store.get('hosts',host['id'])['cloudflare_only']
+      cert = Certificates.issue('type'=>'self_signed','domains'=>host['domains'])
+      updated = Management.save('hosts', {'id'=>host['id'], 'cloudflare_only'=>false,
+                                            'certificate_id'=>cert['id']}, @owner)
+      refute updated['cloudflare_only']
+    end
+  end
+
+  def test_cloudflare_exception_keeps_admin_review_tls_and_certificate_checks
+    @db.execute('UPDATE proxy_host SET advanced_config=? WHERE id=5',
+                ['if ($http_cf_connecting_ip = "") { return 403; }'])
+    Migration.import
+    host = Store.all('hosts').first
+    manager = Store.save('users', 'enabled'=>true, 'admin'=>false, 'username'=>'manager')
+    Store.save('hosts',host.merge('manager_ids'=>[manager['id']]))
+    review = {'id'=>host['id'], 'review_import'=>true}
+    other = Certificates.issue('type'=>'self_signed','domains'=>['wrong.example.test'])
+    Proxy.stub(:apply,true) do
+      assert_raises(Management::Forbidden) { Management.save('hosts',review.dup,manager) }
+      assert_host_rejected(review.merge('certificate_id'=>other['id']))
+      reviewed = Management.save('hosts',review,@owner)
+      refute reviewed['enabled']
+      refute reviewed['migration_blocked']
+      active = Management.save('hosts',{'id'=>host['id'], 'enabled'=>true},@owner)
+      assert active['cloudflare_only']
+      assert_equal 'basic', active['login']
+      assert_includes Proxy.server(active, active['domains'].first), Certificates.fallback_paths.first
+      assert_host_rejected({'id'=>host['id'], 'certificate_id'=>other['id']})
+      assert_raises(ArgumentError) do
+        Management.validate_resource!('streams', {'enabled'=>true,'npm_certificate_id'=>6,'cloudflare_only'=>true})
+      end
+    end
+  end
+
   def test_cloudflare_zone_lookup_and_exact_cleanup
     provider=Certificates::Cloudflare.new('api_token'=>'example')
     assert Certificates::Cloudflare.new('api_token'=>'example','zone_id'=>'').send(:automatic?)

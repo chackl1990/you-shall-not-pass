@@ -77,7 +77,7 @@ module Management
     if row['enabled'] && row['migration_blocked']
       raise ArgumentError, 'Complete the import review before enabling this service.'
     end
-    if row['enabled'] && row['npm_certificate_id'] && !suitable_certificate?(row, row['certificate_id'])
+    if row['enabled'] && !import_tls_ready?(kind, row)
       raise ArgumentError, 'Assign a valid certificate covering the imported service.'
     end
     if kind == 'hosts'
@@ -90,6 +90,14 @@ module Management
     else
       raise ArgumentError, 'Choose a timeout between 5 and 3600 seconds' unless row.fetch('timeout',30).to_i.between?(5,3600)
     end
+  end
+
+  # Keep the source ID so removing the Cloudflare restriction restores the
+  # coverage requirement. An explicitly assigned certificate must still match.
+  def import_tls_ready?(kind, row)
+    return true unless row['npm_certificate_id']
+    return true if kind == 'hosts' && row['cloudflare_only'] == true && row['certificate_id'].nil?
+    suitable_certificate?(row, row['certificate_id'])
   end
 
   def suitable_certificate?(row, id)
@@ -116,7 +124,7 @@ module Management
         # Review can only be cleared explicitly in an administrator's editor.
         row['migration_blocked'] = old['migration_blocked'] || row['migration_blocked']
         if review && row['migration_blocked']
-          if row['npm_certificate_id'] && !suitable_certificate?(row, row['certificate_id'])
+          unless import_tls_ready?(kind, row)
             raise ArgumentError, 'Assign a valid certificate before completing the import review.'
           end
           row['migration_blocked'] = false

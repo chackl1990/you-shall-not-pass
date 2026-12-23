@@ -118,15 +118,19 @@ module LogFiles
     return scope unless match
     kind, id = match.captures
     item = Store.get(kind, id)
-    return scope unless item
+    item ? service_label(kind, item) : scope
+  end
+
+  def service_label(kind, item)
+    id = item.fetch('id')
     name = item['name'].to_s
     name = (kind == 'hosts' ? Array(item['domains']).first : item['auth_domain']).to_s if name.strip.empty?
     name = name.gsub(/[[:space:][:cntrl:]]+/, ' ').strip
-    return scope if name.empty?
+    return "#{kind}:#{id}" if name.empty?
     "#{name} [#{kind == 'hosts' ? 'Host' : 'Stream'} #{id}]"
   end
 
-  def change_scope(label)
+  def service_scope(label)
     suffix = / \[(Host|Stream) ([1-9]\d*)\]\z/.match(label)
     suffix ? "#{suffix[1] == 'Host' ? 'hosts' : 'streams'}:#{suffix[2]}" : label
   end

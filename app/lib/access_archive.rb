@@ -357,7 +357,7 @@ module AccessArchive
       next unless line.valid_encoding?
       if kind == 'audit'
         stamp, label, actor, action = line.chomp.split('  ', 4)
-        service = LogFiles.change_scope(label)
+        service = LogFiles.service_scope(label)
         next unless scope.empty? || service == scope
         if permitted
           next unless permitted.key?(service)

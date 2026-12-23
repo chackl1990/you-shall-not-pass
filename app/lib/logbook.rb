@@ -180,7 +180,8 @@ module Logbook
           saved_scopes << "#{kind}:#{item['id']}"
         end
         names = kind == 'hosts' ? Array(item['domains']) : [item['auth_domain']]
-        names.each { |name| servers[name.partition('/').first.downcase] = "#{kind}:#{item['id']}" unless name.to_s.empty? }
+        label = LogFiles.service_label(kind, item).freeze
+        names.each { |name| servers[name.partition('/').first.downcase] = label unless name.to_s.empty? }
       end
     end
     @servers = servers.freeze
@@ -253,9 +254,9 @@ module Logbook
       end
       category, detail, phase = labels
       server = line[/, server: ([a-z0-9_.*-]{1,253})(?:,|\s|$)/i, 1]
-      scope = server && @servers[server.downcase]
+      service = server && @servers[server.downcase]
       hint = HINTS[category]
-      fields = [header[1], scope, category, detail, phase, hint].map { |field| field || '-' }
+      fields = [header[1], service, category, detail, phase, hint].map { |field| field || '-' }
       LogFiles.write('errors', fields.join('  '))
     end
   ensure
@@ -267,7 +268,7 @@ module Logbook
     AccessArchive.current('errors', user).reverse_each.filter_map do |_, line|
       stamp, severity, scope, category, detail, phase, hint = line.chomp.split('  ', 7)
       next unless hint
-      {'at'=>Time.iso8601(stamp).to_i, 'severity'=>severity, 'scope'=>scope == '-' ? nil : scope,
+      {'at'=>Time.iso8601(stamp).to_i, 'severity'=>severity, 'scope'=>scope == '-' ? nil : LogFiles.service_scope(scope),
        'category'=>category, 'detail'=>detail, 'phase'=>phase, 'hint'=>hint, 'occurrences'=>1}
     end
   end

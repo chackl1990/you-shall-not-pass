@@ -617,6 +617,23 @@ class LogbookTest < GateTest
     refute_match(/secret|192\.0|backend\.test|unknown\.test/, File.read(LogFiles.active('errors')))
   end
 
+  def test_size_errors_preserve_configured_names_across_renames_without_database_queries
+    message = "nginx: [error] client intended to send too large body: 2000000 bytes, server: uploads.test, request: private\n"
+    ['File  server', 'New uploads'].each do |name|
+      Store.save('hosts', @host.merge('name'=>name, 'domains'=>['uploads.test/path']))
+      Logbook.refresh_servers
+      Store.stub(:get, ->(*) { flunk 'Diagnostic performed a record lookup' }) do
+        Logbook.consume(StringIO.new(message))
+      end
+    end
+    lines = Logbook.text('errors', @admin).map(&:last)
+    ['File server', 'New uploads'].each_with_index do |name, index|
+      assert_includes lines[index], "  error  #{name} [Host #{@host['id']}]  Request exceeds size limit  Body larger than client_max_body_size"
+    end
+    refute_match(/uploads\.test|private/, lines.join)
+    assert_equal [@scope, @scope], Logbook.errors(@admin).map { |row| row['scope'] }
+  end
+
   def test_upstream_socket_diagnostics_distinguish_the_management_process_without_storing_paths
     Logbook.consume(StringIO.new(<<~LOG))
       nginx: [crit] connect() to unix:#{Store.data}/run/management.sock failed (2: No such file or directory) while connecting to upstream

@@ -30,7 +30,11 @@ class ResourceStats
     result = {}
     groups = {ruby_management: [Process.pid], ruby_public: [public_pid].compact}
     groups[:ruby_relay] = [relay_pid] if relay_pid
-    if pid
+    remote = @proc == '/proc' && defined?(Supervisor) && Supervisor.connected? && Isolation.states[:management]
+    stats = Supervisor.metrics(public_pid, relay_pid) if remote
+    if pid && remote
+      groups[:nginx] = [pid, *(stats || {}).filter_map { |child, data| child if data.first.to_i == pid }]
+    elsif pid
       children = read("#{@proc}/#{pid}/task/#{pid}/children").to_s.split.grep(/\A\d+\z/)
       groups[:nginx] = [pid, *children]
     end
@@ -38,12 +42,18 @@ class ResourceStats
     groups.each do |group, ids|
       rss = delta = nil
       ids.each do |id|
-        data = read("#{@proc}/#{id}/stat")&.rpartition(') ')&.last&.split
-        next unless data && data.length >= 22
+        if remote
+          next unless stats && stats[id]
+          _, user, kernel, start, pages = stats[id]
+        else
+          data = read("#{@proc}/#{id}/stat")&.rpartition(') ')&.last&.split
+          next unless data && data.length >= 22
+          user, kernel, start, pages = data.values_at(11, 12, 19, 21)
+        end
         precise = process_seconds(id)
-        key = "#{id}:#{data[19]}:#{precise ? 'clock' : 'ticks'}"
-        cpu = current[key] = precise || (data[11].to_i + data[12].to_i).fdiv(HZ)
-        rss = rss.to_i + data[21].to_i * PAGE
+        key = "#{id}:#{start}:#{precise ? 'clock' : 'ticks'}"
+        cpu = current[key] = precise || (user.to_i + kernel.to_i).fdiv(HZ)
+        rss = rss.to_i + pages.to_i * PAGE
         delta = delta.to_f + [cpu - @previous.fetch(key, cpu), 0].max
       end
       next unless rss

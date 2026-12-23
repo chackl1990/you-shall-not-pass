@@ -23,14 +23,20 @@ module Certificates
     File.join(Store.data, 'certificates')
   end
 
+  # NGINX may read this subtree only. Keep the CA, ACME account secrets,
+  # locks and unpublished or retired keypairs outside the shared directory.
+  def live_directory
+    File.join(directory, 'live')
+  end
+
   def pair_directory(id)
-    return File.join(directory, 'management') if id.nil?
+    return File.join(live_directory, 'management') if id.nil?
     id = Integer(id)
-    return File.join(directory, 'fallback') if id.zero?
+    return File.join(live_directory, 'fallback') if id.zero?
     row = Store.get('certificates', id)
     name = row && (row['name'].to_s.empty? ? Array(row['domains']).first : row['name'])
     slug = name.to_s.gsub('*', 'wildcard').gsub(/[^a-zA-Z0-9._-]+/, '-').sub(/\A[.-]+/, '')[0, 120]
-    File.join(directory, "#{slug.empty? ? 'certificate' : slug}--#{id}")
+    File.join(live_directory, "#{slug.empty? ? 'certificate' : slug}--#{id}")
   end
 
   def paths(id)
@@ -41,7 +47,8 @@ module Certificates
   def fallback_paths = paths(0)
 
   def setup
-    FileUtils.mkdir_p(directory, mode: 0o700)
+    raise 'Unsafe certificate directory' if File.symlink?(directory) || File.symlink?(live_directory)
+    FileUtils.mkdir_p(live_directory, mode: 0o700)
     FileUtils.mkdir_p(challenge_dir, mode: 0o755)
     # Providers are executable, trusted operator-supplied code. Never require a request parameter.
     [File.expand_path('../providers/dns', __dir__), File.join(Store.data, 'providers/dns')].each do |base|
@@ -357,15 +364,28 @@ module Certificates
     end
   end
 
-  # Keep old paths usable until NGINX accepts the regenerated configuration.
-  # Only links created by the previous publisher are eligible for migration.
+  # The previous named layout used the same parent as private account data.
+  # Move complete pairs atomically. Never expose unrelated files or links.
+  # Old numbered links are retired only after the new configuration loads.
   def migrate_pairs
     @legacy_pairs = {}
-    return false unless File.directory?(File.join(directory, '.versions'))
+    moved = false
     raise 'Unsafe certificate archive' if File.symlink?(File.join(directory, '.versions'))
     [nil, 0, *Store.all('certificates').map { |row| row.fetch('id') }].each do |id|
       label = id ? Integer(id).to_s : 'management'
       old = File.join(directory, label)
+      target = pair_directory(id)
+      previous = File.join(directory, File.basename(target))
+      raise 'Unexpected certificate link' if File.symlink?(target) || (previous != old && File.symlink?(previous))
+      if !File.symlink?(previous) && File.directory?(previous)
+        raise 'Certificate migration conflict' if File.exist?(target)
+        names = %w[fullchain.pem privkey.pem]
+        unless Dir.children(previous).sort == names && names.all? { |name| File.lstat(File.join(previous, name)).file? }
+          raise 'Unsafe certificate directory'
+        end
+        File.rename(previous, target)
+        moved = true
+      end
       next unless File.symlink?(old)
       relative = File.readlink(old)
       raise 'Unexpected certificate link' unless relative.match?(%r{\A\.versions/#{label}/[0-9a-f]{32}\z})
@@ -374,9 +394,8 @@ module Certificates
       pem, key = %w[fullchain.pem privkey.pem].map do |name|
         File.open(File.join(src, name), File::RDONLY | File::NOFOLLOW, &:read)
       end
-      target = pair_directory(id)
-      if target == old || !File.exist?(target)
-        publish(id, pem, OpenSSL::PKey.read(key), legacy: target == old)
+      if !File.exist?(target)
+        publish(id, pem, OpenSSL::PKey.read(key))
       else
         raise 'Certificate migration conflict' if File.symlink?(target) ||
           paths(id).any? { |file| File.symlink?(file) } ||
@@ -385,7 +404,7 @@ module Certificates
       end
       @legacy_pairs[old] = relative
     end
-    !@legacy_pairs.empty?
+    moved || !@legacy_pairs.empty?
   end
 
   def finish_migration
@@ -406,9 +425,9 @@ module Certificates
     raise SystemCallError.new('Certificate directory exchange', Fiddle.last_error) unless swap.call(-100, left, -100, right, 2).zero?
   end
 
-  def publish(id, fullchain, key, legacy: false)
+  def publish(id, fullchain, key)
     target = pair_directory(id)
-    raise 'Unexpected certificate link' if File.symlink?(target) && !legacy
+    raise 'Unexpected certificate link' if File.symlink?(target)
     staging = File.join(directory, ".new-#{SecureRandom.hex(16)}")
     Dir.mkdir(staging, 0o700)
     begin

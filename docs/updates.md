@@ -59,17 +59,19 @@ The supplied Compose file uses `restart: unless-stopped`. The GUI cannot inspect
 
 ## Landlock and gem installation
 
+**Upgrading a previous deployment.** Make a [backup](backup.md) first. The first upgrade from the previous process layout replaces the old NGINX master and may briefly interrupt traffic. Use a container restart to load the new supervisor and all service profiles. No new mounts or host ownership changes are required. The PID and NGINX sockets move to `/data/nginx-run/`, and [live certificate paths](certificates.md) gain a `live/` component. Review custom directives that read other files.
+
 The Docker host supplies the kernel for both Alpine and Debian deployments. An image change alone cannot enable [Landlock](https://docs.kernel.org/userspace-api/landlock.html). The gateway checks the kernel ABI and tests an actual denial in a temporary process. It requires ABI 3 or newer for file truncation protection. Check the same image and container policy before first boot, even with an empty gem cache.
 
 ```sh
 docker compose run --rm --no-deps --entrypoint ruby gate --disable=all bin/ysnp isolation
 ```
 
-The check exits successfully only if enforcement works. Once running, use **Settings → Security** to review the reported state for Ruby-Public, Ruby-Relay and the installer. An idle process has no active filter to report. Seccomp for Ruby-Public is independent.
+The check exits successfully only if enforcement works. Once running, use **Settings → Security** to review the reported state for NGINX, Ruby-Management, Ruby-Public, Ruby-Relay, the gem installer and the update worker. See [process permissions](architecture.md#filesystem-access) for the read and write boundaries. An idle process has no active filter to report. Seccomp for Ruby-Public is independent.
 
 | Mode | When the probe succeeds | When the probe fails |
 | --- | --- | --- |
-| **Protected** (default) | Apply each process profile | Run with a usable cache, allow registry metadata checks only and block installation. First boot stops if dependencies are missing. |
+| **Protected** (default) | Apply each process profile | Existing services and app or runtime jobs can run without Landlock. Allow gem metadata checks only and block gem installation. First boot stops if dependencies are missing. |
 | **Strict** | Apply each process profile | Stop startup before launching a saved NGINX configuration. |
 | **Compatibility** | Apply each process profile | Permit installation and service operation without Landlock. Gem code has the container's root access to application data. |
 

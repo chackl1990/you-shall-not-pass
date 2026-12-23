@@ -116,6 +116,10 @@ class Monitoring
         value = file.binmode.read(132).to_s.chomp
         value if TOKEN.match?(value)
       end
+    rescue Errno::EACCES
+      # An atomic secret rotation can replace the inode in a Landlock rule.
+      # Never grant all of /run/secrets or /tmp to support this case.
+      Supervisor.rotated_token if Supervisor.connected? && Isolation.states[:management]
     rescue SystemCallError, IOError, ArgumentError
       nil
     end
@@ -293,7 +297,7 @@ class Monitoring
     write.call('youshallnotpass_landlock_available', :gauge, 'Whether the boot enforcement probe succeeded.', Isolation.available? ? 1 : 0)
     write.call('youshallnotpass_landlock_abi', :gauge, 'Landlock ABI reported at boot, zero if unavailable.', Isolation.abi)
     output << "# HELP youshallnotpass_landlock_enabled Landlock enforced by this running process. Idle processes are omitted.\n# TYPE youshallnotpass_landlock_enabled gauge\n"
-    %i[public relay gems].each do |process|
+    %i[management nginx public relay gems updater].each do |process|
       enforced = Isolation.states[process]
       output << %(youshallnotpass_landlock_enabled{process="#{process}"} #{enforced ? 1 : 0}\n) unless enforced.nil?
     end

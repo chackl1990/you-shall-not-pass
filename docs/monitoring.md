@@ -328,13 +328,15 @@ A response buffered to a temporary file can complete successfully. Check free sp
 
 ## Isolation status
 
+When Management runs under Landlock, the supervisor reads process counters for the known service tree. It passes numeric counters through the private control socket. The exporter never needs general access to `/proc`. Sampling stops with monitoring. A busy maintenance channel may cause a process sample to be omitted.
+
 The following gauges use boot results and child status messages. A scrape performs no kernel probe. They are available only when monitoring is on.
 
 | Metric | Meaning |
 | --- | --- |
 | `youshallnotpass_landlock_available` | 1 when the enforcement probe at boot passed. |
 | `youshallnotpass_landlock_abi` | Reported kernel ABI, or 0 if unavailable. |
-| `youshallnotpass_landlock_enabled{process="public"}` | 1 when the child confirms enforcement, 0 when running without it. The same gauge reports `relay` and `gems`. Idle processes are omitted. |
+| `youshallnotpass_landlock_enabled{process="public"}` | 1 when the child confirms enforcement, 0 when running without it. The same gauge reports `nginx`, `management`, `relay`, `updater` and `gems`. Idle processes are omitted. |
 | `youshallnotpass_public_seccomp_enabled` | 1 when Ruby-Public reports its seccomp filter active. |
 
 For the selected mode and installation restrictions see [Landlock and gem installation](updates.md#landlock-and-gem-installation).

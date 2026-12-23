@@ -4,6 +4,7 @@ require 'json'
 require_relative '../nginx/relay'
 require_relative '../lib/isolation'
 
+Isolation.drop_caps!(:relay) if Isolation::PRCTL
 Isolation.restrict!(:relay) if ARGV.include?('--landlock')
 
 # No management application, database, keys or session data in this process.

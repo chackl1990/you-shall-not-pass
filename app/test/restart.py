@@ -105,7 +105,7 @@ def exercise(folder):
         env.pop("NRG_CHECK_PORT")
     env['BUNDLE_GEMFILE'] = str(Path(env.get('BUNDLE_GEMFILE', app / 'Gemfile')).resolve())
     path = folder / 'service.log'
-    master = data / 'nginx/nginx.pid'
+    master = data / 'nginx-run/nginx.pid'
     marker = data / 'run/certificate-check'
 
     def pid():
@@ -114,8 +114,10 @@ def exercise(folder):
     def portal():
         for proc in Path('/proc').glob('[0-9]*'):
             try:
-                if int((proc / 'stat').read_text().split(') ')[1].split()[1]) == service.pid and \
-                        b'/bin/portal' in (proc / 'cmdline').read_bytes():
+                if b'/bin/portal' not in (proc / 'cmdline').read_bytes():
+                    continue
+                parent = int((proc / 'stat').read_text().split(') ')[1].split()[1])
+                if int(Path(f'/proc/{parent}/stat').read_text().split(') ')[1].split()[1]) == service.pid:
                     return proc.name
             except (OSError, ValueError):
                 continue
@@ -125,7 +127,7 @@ def exercise(folder):
         boot_env = env.copy()
         listener, client = setup_sockets(boot_env, app)
         with path.open('wb') as out:
-            service = subprocess.Popen(['ruby', 'bin/boot'], cwd=app, env=boot_env, stdin=listener,
+            service = subprocess.Popen(['/bin/sh', 'bin/supervise', 'ruby'], cwd=app, env=boot_env, stdin=listener,
                                        stdout=out, stderr=out, start_new_session=True)
         try:
             def ready(count=1):

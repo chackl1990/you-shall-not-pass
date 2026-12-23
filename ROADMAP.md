@@ -41,7 +41,7 @@ These checkboxes track implementation. The [compatibility matrix](docs/npm-featu
 - [x] Separate sign-in queues and configurable retry delays without sleeping Ruby workers.
 - [x] Per-service URL retention controls and literal redaction terms for new log events.
 - [x] Revision checks for TCP and UDP, versioned TLS endpoints and rechecks of active stream permissions.
-- [x] [Landlock profiles](docs/updates.md#landlock-and-gem-installation), boot policy, process reporting and an installation block when isolation is unavailable.
+- [x] [Landlock profiles](docs/architecture.md#filesystem-access) for NGINX, management, public, relay, gem installation and update jobs. A trusted supervisor owns the NGINX master and application activation. Protected mode blocks new gem installation when isolation is unavailable.
 
 ## Planned Gem safeguards
 

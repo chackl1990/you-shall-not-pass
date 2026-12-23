@@ -27,8 +27,32 @@ class CertificatesTest < GateTest
     assert_empty Dir.children(Certificates.directory).select { |name| File.symlink?(File.join(Certificates.directory, name)) }
     pairs.each { |number, data| assert_equal data, Certificates.paths(number).map { |file| File.binread(file) } }
     same = Certificates.issue('name'=>'../../*.example.org', 'type'=>'self_signed', 'domains'=>['*.example.org'])
-    assert_equal Certificates.directory, File.dirname(Certificates.pair_directory(same['id']))
+    assert_equal Certificates.live_directory, File.dirname(Certificates.pair_directory(same['id']))
     refute_equal Certificates.paths(id), Certificates.paths(same['id'])
+  end
+
+  def test_moves_only_named_pairs_into_the_live_tree_and_keeps_account_data_private
+    row = Certificates.issue('type'=>'internal', 'domains'=>['test.example.org'])
+    ids = [nil, 0, row['id']]
+    data = ids.map { |id| Certificates.paths(id).map { |file| File.binread(file) } }
+    ids.each do |id|
+      path = Certificates.pair_directory(id)
+      File.rename(path, File.join(Certificates.directory, File.basename(path)))
+    end
+    File.write(File.join(Certificates.directory, 'account-test.json'), 'private')
+    assert Certificates.setup
+    refute Certificates.setup
+    assert_equal data, ids.map { |id| Certificates.paths(id).map { |file| File.binread(file) } }
+    assert_equal ['fallback', 'management', "test.example.org--#{row['id']}"], Dir.children(Certificates.live_directory).sort
+    %w[account-test.json ca.json].each { |name| assert File.file?(File.join(Certificates.directory, name)) }
+  end
+
+  def test_unrelated_data_is_never_migrated_with_a_pair
+    previous = File.join(Certificates.directory, 'management')
+    File.rename(Certificates.pair_directory(nil), previous)
+    File.write(File.join(previous, 'secret'), 'private')
+    assert_raises(RuntimeError) { Certificates.setup }
+    refute File.exist?(Certificates.pair_directory(nil))
   end
 
   def test_automatic_selection_requires_coverage_and_prefers_wildcard

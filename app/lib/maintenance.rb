@@ -2,6 +2,7 @@
 
 require_relative 'gem_paths'
 require_relative 'isolation'
+require_relative 'supervisor'
 require_relative 'updates'
 require_relative 'runtime_patch'
 
@@ -84,15 +85,8 @@ module Maintenance
   def gem_task(mode)
     @building = true
     @progress = mode == '--check' ? 'Checking compatible gem versions.' : 'Preparing compatible gems in the background.'
-    # Do not let bundle exec inject the running Gemfile into the installer.
-    env = Isolation.installer_env.merge('GEM_HOME'=>GEM_DIR)
-    reader, writer = IO.pipe
-    pid = Process.spawn(env.merge('YSNP_GEM_REPORT'=>'3'), RbConfig.ruby, '--disable=all',
-                        File.expand_path('../bin/prepare-gems', __dir__), mode,
-                        3=>writer, unsetenv_others: true, close_others: true, in: File::NULL)
-    writer.close
-    Isolation.report(:gems, reader.read(1) == '1')
-    ok = Process.wait2(pid).last.success?
+    command = mode == '--check' ? 'gems-check' : 'gems-update'
+    ok = Supervisor.request(command) { |on| Isolation.report(:gems, on) } == 'ok'
     @progress = ok ? gem_status : 'Gem update failed. Running dependencies unchanged.'
     Logbook.event('ruby_management', @progress)
     ok
@@ -101,8 +95,6 @@ module Maintenance
     Logbook.management "#{@progress} (#{e.class})"
     false
   ensure
-    reader&.close
-    writer&.close
     Isolation.report(:gems, nil)
     @building = false
   end
@@ -217,7 +209,7 @@ module Maintenance
         target = TARGETS.fetch(action)
         if target == 'ruby'
           begin
-            UpdateFiles.new.verify_pending
+            UpdateFiles.new.verify_pending(discard: false)
           rescue UpdateFiles::Invalid, JSON::ParserError, KeyError, TypeError, SystemCallError
             raise ArgumentError, 'Staged update failed verification. Ruby is still running. Check the update files.'
           end

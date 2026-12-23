@@ -5,15 +5,18 @@ require 'fileutils'
 require 'io/nonblock'
 require 'rbconfig'
 require_relative 'runtime_directory'
+require_relative 'nginx_isolation'
 
 # The service process owns the master even across exec. Never signal a PID
 # from a saved volume during startup, or pass descriptors to the portal.
 class NginxService
   attr_reader :pid
+  def error_reader = @reader
 
   def initialize
     @data = File.expand_path(ENV.fetch('DATA', '/data'))
     @dir = File.join(@data, 'nginx')
+    @runtime = RuntimeDirectory.nginx(@data)
     @config = File.join(@dir, 'nginx.conf')
     FileUtils.mkdir_p(@data)
     path = File.join(@data, '.offline.lock')
@@ -26,6 +29,15 @@ class NginxService
       abort 'Nginx exited during startup' unless @pid.positive? && alive?
       @reader = IO.for_fd(Integer(ENV.delete('YSNP_ERROR_FD')), 'r')
       @reader.close_on_exec = true
+      # A Ruby-only upgrade can inherit an older, unrestricted master.
+      # Never adopt it as an isolated service based on the new boot probe.
+      inherited = ENV.delete('YSNP_NGINX_ISOLATED')
+      if %w[1 0].include?(inherited) && File.file?("#{@runtime}/nginx.pid")
+        @isolated = inherited == '1'
+        Isolation.report(:nginx, @isolated)
+      else
+        stop
+      end
     end
     at_exit do
       stop
@@ -40,13 +52,15 @@ class NginxService
     return unless File.file?(@config) && !File.symlink?(@config)
     config = File.read(@config)
     root = RuntimeDirectory.events
-    return unless RuntimeDirectory.managed_buffers?(config, root) && RuntimeDirectory.managed_logs?(config, root, @dir)
+    return unless RuntimeDirectory.managed_buffers?(config, root) && RuntimeDirectory.managed_logs?(config, root, @runtime)
+    RuntimeDirectory.prepare_nginx(@data)
     # Stale sockets may remain in /data after an unclean container stop.
     sockets = %w[app management public checks].map { |name| "#{@data}/run/#{name}.sock" }
-    [*Dir.glob("#{@dir}/tls-*.sock"), "#{@dir}/status.sock", *sockets].each do |socket|
+    [*Dir.glob("#{@runtime}/tls-*.sock"), "#{@runtime}/status.sock", *sockets].each do |socket|
       File.unlink(socket) if File.socket?(socket)
     end
-    unless system('nginx', '-t', '-e', 'stderr', '-p', "#{@dir}/", '-c', @config, out: File::NULL, err: File::NULL)
+    unless system(*NginxIsolation.command(@data), '-t', '-e', 'stderr', '-p', "#{@dir}/", '-c', @config,
+                  unsetenv_others: true, out: File::NULL, err: File::NULL)
       warn 'Saved NGINX configuration unavailable. Waiting for configuration generation.'
       return
     end
@@ -56,13 +70,25 @@ class NginxService
 
   def launch
     @reader, writer = IO.pipe
-    @pid = spawn('nginx', '-e', 'stderr', '-p', "#{@dir}/", '-c', 'nginx.conf', '-g', 'daemon off;', err: writer)
-    # spawn makes stderr blocking. Set O_NONBLOCK afterwards on the shared
-    # pipe description so a paused reader or Ruby exec cannot stall NGINX.
+    reader, confirm = IO.pipe
+    cmd = NginxIsolation.command(@data, confirmation: confirm)
+    @pid = spawn(*cmd, '-e', 'stderr', '-p', "#{@dir}/", '-c', 'nginx.conf', '-g', 'daemon off;',
+                 confirm => confirm, err: writer, unsetenv_others: true)
+    confirm.close
+    # Both spawn and the launcher's exec make stderr blocking. Wait for
+    # close-on-exec before setting O_NONBLOCK on the shared description.
+    state = reader.read(2)
     writer.nonblock = true
+    raise 'NGINX isolation launch failed' unless state == cmd.first.fetch('YSNP_REQUIRE_ISOLATION')
+    @isolated = state == '1'
+    Isolation.report(:nginx, @isolated)
   ensure
+    reader&.close
+    confirm&.close
     writer&.close
   end
+
+  def isolated? = !!@isolated
 
   def capture_errors
     return if @errors&.alive? || !@reader || @reader.closed?
@@ -111,6 +137,7 @@ class NginxService
     if @pid
       env['YSNP_MASTER_PID'] = @pid.to_s
       env['YSNP_ERROR_FD'] = @reader.fileno.to_s
+      env['YSNP_NGINX_ISOLATED'] = isolated? ? '1' : '0'
       options[@reader.fileno] = @reader
     end
     exec(env, *command, options)
@@ -119,7 +146,7 @@ class NginxService
   def ready?
     60.times do
       return false unless alive?
-      return true if File.read("#{@dir}/nginx.pid").strip == @pid.to_s && NginxStatus.read
+      return true if File.read("#{@runtime}/nginx.pid").strip == @pid.to_s && NginxStatus.read
       sleep 0.05
     rescue Errno::ENOENT
       sleep 0.05
@@ -152,7 +179,7 @@ class NginxService
       launch
       capture_errors if monitor
       raise 'NGINX did not return after restart' unless ready?
-      FileUtils.rm_f("#{RuntimePatch::ROOT}/nginx.trial") if activate
+      RuntimePatch.confirm_nginx if activate
       monitor&.pid = @pid
     ensure
       FileUtils.rm_f(candidate) if candidate
@@ -180,6 +207,11 @@ class NginxService
       ruby = RbConfig.ruby
     end
     env['PATH'] = [File.dirname(ruby), *env.fetch('PATH').split(':')].uniq.join(':')
-    handoff(env, ruby, 'bin/boot', *ARGV)
+    if File.file?('bin/supervise')
+      handoff(env, '/bin/sh', 'bin/supervise', ruby, *ARGV)
+    else
+      # An explicitly selected older release can predate the small launcher.
+      handoff(env, ruby, 'bin/boot', *ARGV)
+    end
   end
 end

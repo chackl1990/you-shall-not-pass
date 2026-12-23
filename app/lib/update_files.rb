@@ -20,7 +20,8 @@ class UpdateFiles
   RECEIPT = '.ysnp-installed'
   MAX = 8 * 1024 * 1024
 
-  def initialize(root = File.expand_path('..', __dir__))
+  def initialize(root = File.expand_path('..', __dir__), staging: nil)
+    @staging = staging
     @root = root
     @next = File.join(root, '.ysnp-next')
     @installed = File.join(root, RECEIPT)
@@ -144,7 +145,9 @@ class UpdateFiles
     raise Invalid unless SHA.match?(sha) && !File.exist?(@next) && !File.symlink?(@next)
     validate(files)
     source = snapshot
-    tmp = Dir.mktmpdir('.ysnp-download-', @root)
+    # A supervised worker can write only inside the private scratch directory.
+    # Its parent publishes the result after the worker exits successfully.
+    tmp = @staging || Dir.mktmpdir('.ysnp-download-', @root)
     begin
       files.each do |path, hash|
         target = location(tmp, path)
@@ -155,9 +158,9 @@ class UpdateFiles
       end
       raise Invalid unless compatible_ruby?(File.read(File.join(tmp,'.ruby-version')).strip)
       File.write(File.join(tmp, 'manifest.json'), JSON.generate('sha'=>sha, 'files'=>files, 'source'=>source))
-      File.rename(tmp, @next)
+      File.rename(tmp, @next) unless @staging
     ensure
-      FileUtils.remove_entry(tmp) if File.directory?(tmp)
+      FileUtils.remove_entry(tmp) if !@staging && File.directory?(tmp)
     end
   end
 
@@ -196,7 +199,7 @@ class UpdateFiles
   private :verify_source, :set_aside
 
   # Check before stopping the running Ruby processes, and again at activation.
-  def verify_pending
+  def verify_pending(discard: true)
     plan = pending
     return unless plan
     files = validate(plan.fetch('files'))
@@ -210,7 +213,7 @@ class UpdateFiles
     raise Invalid unless compatible_ruby?(File.read(File.join(@next, '.ruby-version')).strip)
     [plan, files, stale, live]
   rescue LocalChange
-    set_aside
+    set_aside if discard
   end
 
   # Keep the complete verified staging directory until all replacements are

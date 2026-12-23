@@ -71,7 +71,7 @@ class GithubUpdates
     row['tag_name']
   end
 
-  def resolve(source, tag)
+  def reference(source, tag)
     main = source == 'main'
     label = main ? 'main' : release(source, tag)
     ref = main ? 'heads/main' : "tags/#{URI.encode_www_form_component(label)}"
@@ -82,6 +82,16 @@ class GithubUpdates
     end
     sha = object['sha']
     raise UpdateFiles::Invalid unless object['type'] == 'commit' && UpdateFiles::SHA.match?(sha.to_s)
+    [label, sha]
+  end
+
+  def resolve(source, tag)
+    label, sha = reference(source, tag)
+    [label, sha, tested_tree(sha)]
+  end
+
+  def tested_tree(sha)
+    raise UpdateFiles::Invalid unless UpdateFiles::SHA.match?(sha)
     unless tested?(sha)
       raise Unavailable, "A successful rubytest run on main is required for #{sha[0,12]}."
     end
@@ -90,7 +100,7 @@ class GithubUpdates
     root = api("git/trees/#{tree}")
     app = root.fetch('tree').find { |f| f['path'] == 'app' && f['type'] == 'tree' }
     raise Unavailable, 'This revision has no compatible app directory.' unless app && UpdateFiles::SHA.match?(app['sha'].to_s)
-    [label, sha, api("git/trees/#{app['sha']}?recursive=1")]
+    api("git/trees/#{app['sha']}?recursive=1")
   end
 
   def download(files, sha, manifest)
@@ -230,13 +240,28 @@ module Updates
   def perform(row, stage: false, github: GithubUpdates.new, files: UpdateFiles.new)
     next_row = row.merge('checked'=>Time.now.to_i, 'error'=>nil, 'sha'=>nil, 'label'=>nil, 'available'=>false)
     begin
-      Timeout.timeout(stage ? 300 : 60) do
-        label, sha, tree = github.resolve(row['source'], row['tag'])
-        raise GithubUpdates::Unavailable, 'The target changed. Check again before installing.' if stage && sha != row['sha']
-        manifest = files.manifest(tree)
-        available = !files.current?(manifest)
-        github.download(files, sha, manifest) if stage && available
-        next_row.merge!('label'=>label, 'sha'=>sha, 'available'=>available)
+      if stage && defined?(Supervisor) && Supervisor.connected?
+        # Resolve the selected release again here. Only its immutable SHA
+        # crosses the boundary. The worker verifies CI and the tree itself.
+        label, sha = Timeout.timeout(60) { github.reference(row['source'], row['tag']) }
+        raise GithubUpdates::Unavailable, 'The target changed. Check again before installing.' unless sha == row['sha']
+        begin
+          status = Supervisor.request("app-stage #{sha}") { |on| Isolation.report(:updater, on) }
+          raise UpdateFiles::Invalid if status == 'unsafe'
+          raise IOError unless status == 'ok'
+        ensure
+          Isolation.report(:updater, nil)
+        end
+        next_row.merge!('label'=>label, 'sha'=>sha, 'available'=>true)
+      else
+        Timeout.timeout(stage ? 300 : 60) do
+          label, sha, tree = github.resolve(row['source'], row['tag'])
+          raise GithubUpdates::Unavailable, 'The target changed. Check again before installing.' if stage && sha != row['sha']
+          manifest = files.manifest(tree)
+          available = !files.current?(manifest)
+          github.download(files, sha, manifest) if stage && available
+          next_row.merge!('label'=>label, 'sha'=>sha, 'available'=>available)
+        end
       end
     rescue GithubUpdates::Unavailable => e
       next_row['error'] = e.message

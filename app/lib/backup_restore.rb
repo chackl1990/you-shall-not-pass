@@ -7,7 +7,7 @@ require_relative 'backup_snapshot'
 module BackupRestore
   extend self
   CONTENT = %w[master.key certificates country.mmdb country.ipdeny providers gate.sqlite].freeze
-  MANAGED = (CONTENT + BackupSnapshot::SQLITE_FILES + %w[nginx acme run]).uniq.freeze
+  MANAGED = (CONTENT + BackupSnapshot::SQLITE_FILES + %w[nginx nginx-run acme run]).uniq.freeze
 
   def path(data) = File.join(data, '.ysnp-restore')
   def pending?(data) = File.exist?(path(data)) || File.symlink?(path(data))

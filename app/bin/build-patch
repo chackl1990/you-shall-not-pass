@@ -106,9 +106,25 @@ cd src
 make -j1 modules
 install -m 0644 "objs/$module" "$dest/$module"
 
-sed "s|^[[:space:]]*load_module [^;]*ngx_http_headers_more_filter_module\.so;|load_module $dest/$module;|" \
-  /data/nginx/nginx.conf >"$work/check.conf"
-grep -Fxq "load_module $dest/$module;" "$work/check.conf"
-"$dest/bin/nginx" -e stderr -t -p /data/nginx/ -c "$work/check.conf"
+# Exercise the binary/module pair without opening production configuration,
+# certificates or logs. A restart validates the actual config before switching.
+cat >"$work/check.conf" <<EOF
+load_module $dest/$module;
+user root root;
+pid $work/check.pid;
+error_log stderr;
+events {}
+stream {}
+http {
+  access_log off;
+  client_body_temp_path $work/body;
+  proxy_temp_path $work/proxy;
+  fastcgi_temp_path $work/fastcgi;
+  uwsgi_temp_path $work/uwsgi;
+  scgi_temp_path $work/scgi;
+  more_clear_headers Server;
+}
+EOF
+"$dest/bin/nginx" -e stderr -t -p "$work/" -c "$work/check.conf"
 printf '%s\n' "$best" >"$dest/package-version"
 trap - 0

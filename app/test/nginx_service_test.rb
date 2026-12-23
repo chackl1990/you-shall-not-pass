@@ -25,9 +25,10 @@ class NginxServiceTest < GateTest
 
   def test_pause_interrupts_only_the_consumer_and_resume_discards_stale_lines
     writer = nil
-    fake = lambda do |*_, err:|
+    fake = lambda do |env, *_, err:, **options|
       err.nonblock = false # As on spawn with stderr redirection.
       writer = err.dup
+      options.keys.grep(IO).first.syswrite(env.fetch('YSNP_REQUIRE_ISOLATION'))
       nil
     end
     @service.stub(:spawn, fake) { @service.launch }
@@ -55,7 +56,7 @@ class NginxServiceTest < GateTest
   def disabled_config
     <<~NGINX
       worker_processes 1;
-      pid #{Proxy.directory}/nginx.pid;
+      pid #{Proxy.runtime}/nginx.pid;
       error_log stderr emerg;
       events {}
       http {
@@ -89,6 +90,7 @@ class NginxServiceTest < GateTest
     refute accepts_warm_start?(active.sub('error_log stderr info;', 'error_log /data/leak info;'))
     assert accepts_warm_start?(active)
     assert accepts_warm_start?(disabled)
+    refute accepts_warm_start?(active.sub("#{Proxy.runtime}/nginx.pid", "#{Proxy.directory}/nginx.pid"))
     refute accepts_warm_start?(disabled.sub('access_log off;', '# access_log off;'))
     refute accepts_warm_start?(active.sub("#{@root}/access.log", '/data/access.log'))
     refute accepts_warm_start?(disabled.sub('server {', 'server { access_log /data/leak;'))

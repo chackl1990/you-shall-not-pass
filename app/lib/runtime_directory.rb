@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'tmpdir'
+require 'fileutils'
 
 # Used before Bundler as well as by the running service. Only a private,
 # owner-controlled directory on the container tmpfs can receive request data.
@@ -9,6 +10,19 @@ module RuntimeDirectory
 
   BUFFER_PATHS = {'client_body'=>'body', 'proxy'=>'proxy', 'fastcgi'=>'fastcgi', 'uwsgi'=>'uwsgi', 'scgi'=>'scgi'}.freeze
   TEMP_DIRECTIVE = /\b(?:client_body|proxy|fastcgi|uwsgi|scgi)_temp_path\b/i
+
+  # PID files and Unix listener names have to be created and removed by
+  # NGINX. Do not grant those permissions in the configuration directory.
+  def nginx(data)
+    File.join(data, 'nginx-run')
+  end
+
+  def prepare_nginx(data)
+    path = nginx(data)
+    FileUtils.mkdir_p(path, mode: 0o700)
+    raise 'Unsafe NGINX runtime directory' unless File.realpath(path) == File.expand_path(path)
+    path
+  end
 
   # NGINX starts a comment only at a token boundary. Consume quoted values
   # (which can span lines), escapes and unquoted words before the next '#'.
@@ -36,7 +50,7 @@ module RuntimeDirectory
 
   # A private status server always has access_log off, even when monitoring
   # is on. Require an explicit policy on http itself before a warm start.
-  def managed_logs?(config, root, dir, monitoring: nil)
+  def managed_logs?(config, root, runtime, monitoring: nil)
     scope = []
     words = []
     pid = errors = access = nil
@@ -51,7 +65,7 @@ module RuntimeDirectory
           # An external snippet could change a destination since validation.
           return false
         when 'pid'
-          pid = scope.empty? && words == ['pid', "#{dir}/nginx.pid"]
+          pid = scope.empty? && words == ['pid', "#{runtime}/nginx.pid"]
         when 'error_log'
           if scope.empty?
             return false unless errors.nil? && words[0, 2] == %w[error_log stderr] &&
@@ -81,6 +95,16 @@ module RuntimeDirectory
       words.clear
     end
     pid && !access.nil? && errors == access && (monitoring.nil? || monitoring == access)
+  end
+
+  # The supervisor owns this directory for the lifetime of the NGINX
+  # master, including Ruby restarts. Never delete it from a web child.
+  def inherit(root)
+    parent = ENV['YSNP_CONTAINER'] ? '/tmp' : Dir.tmpdir
+    raise 'Invalid event directory' unless root && File.dirname(root) == parent &&
+      File.basename(root).match?(/\Aysnp-[a-zA-Z0-9_-]+\z/) && File.realpath(root) == root &&
+      File.directory?(root) && File.owned?(root) && (File.stat(root).mode & 0o077).zero?
+    @events = root
   end
 
   def events

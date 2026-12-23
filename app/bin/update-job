@@ -1,0 +1,10 @@
+# frozen_string_literal: true
+
+require_relative '../lib/update_worker'
+
+begin
+  UpdateWorker.run(*ARGV)
+rescue StandardError, LoadError => e
+  warn "Update worker failed (#{e.class})"
+  exit 1
+end

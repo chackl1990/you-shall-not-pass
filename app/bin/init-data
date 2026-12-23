@@ -27,7 +27,7 @@ fi
 # Only the service command owns listeners. One-off CLI commands stay offline.
 if [ "$1" = bundle ] && [ "${2:-}" = exec ] && [ "${3:-}" = ruby ] && [ "${4:-}" = bin/start ]; then
   shift 4
-  exec ruby /app/bin/boot "$@"
+  exec /bin/sh /app/bin/supervise ruby "$@"
 fi
 # Older published images already provide a complete system bundle.
 if [ "${GEM_HOME:-}" = /app/gems ]; then

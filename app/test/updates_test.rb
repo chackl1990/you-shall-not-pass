@@ -153,6 +153,33 @@ class UpdatesTest < GateTest
     assert_equal @body['Gemfile'], File.read("#{@root}/Gemfile")
   end
 
+  def test_supervised_download_sends_only_current_pinned_commit
+    calls = []
+    stage = lambda do |command, &report|
+      calls << command
+      report.call(true)
+      assert_equal true, Isolation.states[:updater]
+      'ok'
+    end
+    row = Updates.state.merge('sha'=>SHA)
+    Supervisor.stub(:connected?, true) do
+      Supervisor.stub(:request, stage) do
+        @github.stub(:api, @fixture) do
+          @github.stub(:download, ->(*) { flunk 'Management attempted a download' }) do
+            result = Updates.perform(row, stage: true, github: @github, files: @files)
+            assert result['available']
+            assert_nil result['error']
+            result = Updates.perform(row.merge('sha'=>TREE), stage: true, github: @github, files: @files)
+            assert_includes result['error'], 'target changed'
+          end
+        end
+      end
+    end
+    assert_equal ["app-stage #{SHA}"], calls
+    assert_nil Isolation.states[:updater]
+    assert_nil @files.pending
+  end
+
   def test_no_partial_download_or_unsafe_paths
     ['../data/key','/app/bin/start','lib/../gems/oops','gems/test','lib/portal_templates.rb'].each do |name|
       assert_raises(UpdateFiles::Invalid) { @files.validate(@manifest.merge(name=>SHA)) }

@@ -19,6 +19,7 @@ home = File.expand_path('gems')
 abort 'Expected GEM_HOME in the application directory' unless ENV['GEM_HOME'] == home
 FileUtils.mkdir_p(home, mode: 0o700)
 abort 'Invalid gem cache' unless File.realpath(home) == home
+Isolation.drop_caps!(:gems)
 Isolation.start!
 abort 'Landlock isolation failed.' if ENV['YSNP_REQUIRE_ISOLATION'] == '1' && !Isolation.available?
 blocked = Isolation.blocked?

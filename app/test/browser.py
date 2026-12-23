@@ -204,7 +204,7 @@ def run():
         log = Path(folder) / "process.log"
         listener, client = setup_sockets(env)
         with log.open("wb") as out:
-            server = subprocess.Popen(["bundle", "exec", "ruby", "bin/start"],
+            server = subprocess.Popen(["/bin/sh", "bin/supervise", "ruby"],
                                       env=env, stdin=listener, stdout=out, stderr=out, start_new_session=True)
         try:
             for _ in range(150):

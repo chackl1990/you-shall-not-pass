@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+# Some Linux Ruby builds touch the entire initial stack. Limit only the
+# supervisor interpreter at exec. bin/boot restores the caller's soft limit
+# before starting NGINX, worker interpreters or the compiler.
+runtime=$1
+shift
+stack=$(ulimit -S -s)
+case "$stack" in
+  ''|*[!0-9]*) ;;
+  *) if [ "$stack" -gt 1024 ]; then
+       export YSNP_ORIGINAL_STACK_KB="$stack"
+       ulimit -S -s 1024
+     fi ;;
+esac
+exec "$runtime" --disable=all bin/boot "$@"

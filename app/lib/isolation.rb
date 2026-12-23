@@ -121,14 +121,54 @@ module Isolation
     end
   end
 
+  # Children may only relinquish capabilities. no_new_privs prevents a
+  # subsequent exec as uid 0 from recovering the parent's permitted set.
+  # Keep DAC_OVERRIDE for a manager serving a bind owned by another UID.
+  CAP_MASKS = {nginx: (1 << 10) | (1 << 6), management: (1 << 10) | (1 << 1),
+               relay: 1 << 10, public: 0, updater: 0, gems: 0}.freeze
+
+  def bind_override?(role)
+    roots = case role
+            when :nginx then %w[/data /data/nginx /data/nginx-run /data/certificates /data/certificates/live /data/acme]
+            when :updater, :gems then %w[/app /app/gems]
+            else return false
+            end
+    # Retain this capability only for externally owned mounts. Never change
+    # bind ownership or permissions to make a subprocess start.
+    roots.any? { |root| File.directory?(root) && !File.owned?(root) }
+  end
+
+  def drop_caps!(role)
+    mask = CAP_MASKS.fetch(role)
+    mask |= (1 << 1) if Process.euid.zero? && bind_override?(role)
+    return false unless PRCTL
+    get, set = PRCTL == 157 ? [125, 126] : [90, 91]
+    # Linux capability v3, pid=0, two sets of effective/permitted/inheritable.
+    syscall(PRCTL, 38, 1, 0, 0, 0)
+    with_struct([0x20080522, 0].pack('L2')) do |header|
+      data = "\0" * 24
+      with_struct(data) { |ptr| syscall(get, header, ptr) }
+      effective, permitted = data.unpack('L2')
+      reduced = [mask & effective, mask & permitted, 0, 0, 0, 0].pack('L6')
+      with_struct(reduced) { |ptr| syscall(set, header, ptr) }
+    end
+    true
+  end
+
   def restrict!(profile, home = nil)
+    paths = []
+    rules(profile, home) { |path, rights| paths << [path, rights] }
+    apply_profile!(profile, paths)
+  end
+
+  def apply_profile!(profile, paths)
     version = kernel_abi
     raise 'Landlock ABI 3 or newer required' if version < 3
     mask = FS_MASK
     mask |= (1 << 15) if version >= 5 # device ioctls
     fd = with_struct([mask].pack('Q!')) { |ptr| syscall(CREATE, ptr, 8, 0) }
     begin
-      rules(profile, home) { |path, rights| add(fd, path, rights) }
+      paths.each { |path, rights| add(fd, path, rights) }
       syscall(PRCTL, 38, 1, 0, 0, 0) # PR_SET_NO_NEW_PRIVS
       syscall(RESTRICT, fd, version >= 8 ? (1 << 3) : 0)
     ensure
@@ -138,16 +178,16 @@ module Isolation
       File.open('/proc/self/status', 'r', &:close)
       raise 'Landlock did not deny a restricted file'
     rescue Errno::EACCES
-      true
+      report(profile, true)
     end
   end
 
   # Verify enforcement in a disposable process before starting even a
-  # previously configured NGINX master. Never restrict Management itself.
-  def start!
+  # previously configured NGINX master. Management installs its own profile in the child.
+  def start!(inherited: ENV['YSNP_MASTER_PID'] || ENV['YSNP_REQUIRE_ISOLATION'])
     @requested = overridden? ? validate(ENV['YSNP_LANDLOCK_MODE']) : configured
     # A Ruby-only re-exec must leave the Docker restart requirement intact.
-    @mode = ENV['YSNP_MASTER_PID'] && ENV['YSNP_BOOT_POLICY'] ? validate(ENV['YSNP_BOOT_POLICY']) : @requested
+    @mode = inherited && ENV['YSNP_BOOT_POLICY'] ? validate(ENV['YSNP_BOOT_POLICY']) : @requested
     @abi = kernel_abi
     @available = false
     @reason = nil

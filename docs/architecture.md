@@ -1,10 +1,10 @@
 # Architecture and data boundaries
 
-[![Internet and LAN traffic through NGINX, host and stream routes, and the three Landlock profiles inside Docker](architecture.svg)](architecture.svg)
+[![Network routes, supervisor, process ownership and Landlock file permissions inside Docker](architecture.svg)](architecture.svg)
 
-Solid arrows trace web requests and stream traffic. Responses travel back along the same paths. Dashed arrows trace internal requests, decisions and notifications. Ruby-Management reads NGINX status through `status.sock`. To reload a configuration, it checks the file with `nginx -t`, sends the NGINX master a `HUP` signal and verifies the active revision through `status.sock`.
+In the upper diagram, solid arrows trace web requests and stream traffic. Responses travel back along the same paths. Dashed arrows show internal requests, decisions and notifications. Ruby-Management checks each configuration with `nginx -t`. After a reload, it verifies the active revision through `status.sock`.
 
-Green locks mark the two long-running services with Landlock profiles. The lower panel also shows the temporary gem installer. These profiles apply when the kernel enforces Landlock. Check **Settings → Security** for the current status. NGINX and Ruby-Management retain access to their files under `/data`. Once installed, gems run with the permissions of the process that loads them.
+The lower diagram shows which process starts each service or job. The supervisor and Ruby-Management exchange commands over a private socket pair. Green locks mark services with [Landlock profiles](#filesystem-access). Check **Settings → Security** for the actual status on your host.
 
 In this example, only Internet traffic crosses the edge firewall. Trusted LAN clients connect directly to NGINX for the console, API and metrics. The supplied Compose file publishes ports 81 and 82 on the host. Restrict those ports to trusted clients and forward only public web and required stream ports at the network edge.
 
@@ -20,15 +20,35 @@ In this example, only Internet traffic crosses the edge firewall. Trusted LAN cl
 
 ## Runtime
 
-The [Dockerfile](../dockerbuild/Dockerfile) copies /usr/local from `ruby:trixie` into Nginx stable on Debian Trixie. A temporary stage compiles the headers-more filter using the matching Nginx package source. Stream support is built into this Nginx binary. Startup runs [prepare-gems](../app/bin/prepare-gems) under an exclusive cache lock before the application starts. The cache at /app/gems holds executable code and must be trusted.
+The [Dockerfile](../dockerbuild/Dockerfile) copies `/usr/local` from `ruby:trixie` into NGINX stable on Debian Trixie. A temporary stage compiles the headers-more filter for the matching NGINX package. The NGINX binary includes stream support.
 
-[bin/boot](../app/bin/boot) acquires the exclusive storage lock, checks the RAM buffer location and runs `nginx -t` on the previous generated configuration. When available, NGINX starts with this configuration before Bundler verification. Requests that require an access check fail closed until the decision service is ready. On first installation or when validation fails, the application generates and validates a fresh configuration first.
+### Startup and supervision
 
-For the managed gem cache, the installer validates [the active library paths](updates.md) before launching Ruby-Management with `--disable=all`. The boot process passes the lock, NGINX child and diagnostic pipe across exec to [bin/start](../app/bin/start). It prepares the schema, default certificate and runtime sockets. An unchanged configuration reuses the running NGINX workers. A changed configuration goes through the normal validation and reload checks. After the services come up, a background check lists compatible gems. Only a manual update installs newly released versions. [Service controls](updates.md#service-controls) can replace either runtime independently. An Nginx master and threaded Puma server share the container. The optional Ruby-Relay process owns stream ports. Separate threads schedule certificate work, feed refresh, backups and log retention. The supervisor exits if a critical server stops. Use one replica per data directory.
+1. [bin/boot](../app/bin/boot) acquires the exclusive data lock and runs the [Landlock probe](updates.md#landlock-and-gem-installation). Use one replica per data directory.
+2. On warm startup, the gateway checks the RAM buffer paths and validates the saved configuration with `nginx -t`. An eligible configuration lets NGINX start before gem verification. Requests requiring authorization fail closed until the decision service is ready. A pending restore skips warm startup.
+3. [prepare-gems](../app/bin/prepare-gems) checks the managed cache under an exclusive lock, installs missing locked dependencies and validates the active library paths. Automatic update checks report newer versions. Installing those versions requires an administrator action.
+4. The supervisor starts [Ruby-Management](../app/bin/start) with `--disable=all` for the managed bundle. Ruby-Management initializes SQLite, certificates and private listeners. It generates a fresh configuration if needed and starts the threaded Puma server, Ruby-Public and the optional relay.
 
-The [Landlock boot probe](updates.md#landlock-and-gem-installation) runs before warm startup. Ruby-Public loads its templates before restricting filesystem access and creating workers. Ruby-Relay receives its routes over an inherited channel and can read system resolver files and libraries. The gem subprocess uses a minimal environment, reads the dependency manifests, validation code and toolchain, and writes under `/app/gems` plus the null device. Management retains access to the data volume. These are process-level restrictions within a shared container. See [remaining risks](../SECURITY.md#isolation-and-remaining-risks).
+The supervisor holds the data lock and tracks the NGINX master. It has no web listener and waits for work without polling. Ruby-Management can request a fixed set of maintenance actions over a private socket pair. For an app update, the [update job](../app/lib/update_job.rb) accepts a commit ID and the worker verifies the tested revision before downloading. The supervisor selects the staging directory and activates prepared app files after Ruby-Management exits. A [Ruby restart](updates.md#service-controls) can keep the NGINX master running.
 
-NGINX reloads validated configuration on changes. Monitoring separately samples NGINX status every three seconds while enabled.
+### Filesystem access
+
+These are the main file permissions when Landlock is enforced. They apply inside the existing container and require no manual permission changes to the `./app` and `./data` bind mounts. System libraries, DNS resolver files and devices such as `/dev/null` are allowed where needed.
+
+| Process | Access while running |
+| --- | --- |
+| NGINX master and workers | Read generated configuration, default HTML, TLS key pairs in `/data/certificates/live` and HTTP-01 challenges. Write PID and socket files under `/data/nginx-run` and temporary logs and buffers in a private tmpfs directory. No access to SQLite, `master.key`, ACME accounts or backups. |
+| Ruby-Management | Read `/app` and the optional `/migration` source. Read and write `/data`, including the database, encryption key, certificates, logs and backups. Read system counters and use temporary event files for monitoring. |
+| Ruby-Public | Load forms and assets first, then serve them from memory. No further file opens. A separate seccomp filter restricts system calls. |
+| Ruby-Relay | Read resolver settings and system libraries. Receive routes and access decisions over private channels. |
+| Gem installer | Read dependency manifests, validation code and build tools. Write to `/app/gems` and `/dev/null`. |
+| Application and runtime update workers | Read the files needed for the selected job and prepare changes in private staging directories. No access to `/data`. |
+
+The [NGINX launcher](../app/lib/nginx_isolation.rb) applies the profile before configuration testing and startup. Workers inherit the master’s profile, including permission to read live private keys. Configuration and certificate directories remain readable across atomic file replacements. Custom directives that require files outside this profile can fail validation or fail when serving a request.
+
+**Trust boundary.** The supervisor retains write access for activation. Ruby-Management can read application secrets. Installed gems and [DNS provider scripts](certificates.md) run with the permissions of the process that loads them. Keep the application mount, cache and provider code under operator control. See [remaining risks](../SECURITY.md#isolation-and-remaining-risks).
+
+### Local operations
 
 The [operator command](../app/bin/ysnp) runs a fixed set of local tools. Recovery, backup and migration take the same exclusive data lock as the service. Before the first management account exists, `ruby bin/ysnp setup-token` talks directly to Ruby-Management over the owner-only Unix socket `/data/run/setup.sock`. NGINX has no route to this socket. Ruby-Management issues a new token only on request, keeps the verifier and 10-minute deadline in memory and closes the socket on successful [setup](auth.md).
 
@@ -44,7 +64,7 @@ NGINX uses three private Unix sockets under `/data/run`. Each has a separate rol
 | `public.sock` | Ruby-Public, SCGI | Serve host and stream sign-in pages, forms and assets, including browser requests to keep a stream grant active. |
 | `management.sock` | Ruby-Management, HTTP via Puma | Handle the console, API, metrics and private health probes. |
 
-The supervisor launches [Ruby-Public](../app/bin/portal) with a fresh Ruby interpreter and `--disable=all`. It passes in the bound `public.sock` listener and private socket pairs for communicating with Ruby-Management. The portal has no published TCP port or SQLite connection. Restart Ruby after an application update to activate the new listeners and regenerate the NGINX configuration.
+Ruby-Management launches [Ruby-Public](../app/bin/portal) with a fresh Ruby interpreter and `--disable=all`. It passes in the bound `public.sock` listener and private socket pairs for communicating with Ruby-Management. The portal has no published TCP port or SQLite connection. Restart Ruby after an application update to activate the new listeners and regenerate the NGINX configuration.
 
 Portal workers wait for connections and each uses a dedicated channel for decisions. Both ends block on I/O while idle. Ordinary host access checks skip this exchange. SQLite reuses prepared queries and indexes locks by scope. Each check reads current policy, including global blocks and session revocations. No access decision is cached.
 
@@ -52,7 +72,7 @@ Ruby-Public loads its templates and public assets before accepting traffic. A fi
 
 Native deployments require the filter. The ARM64 QEMU smoke test in [docker_smoke.sh](../dockerbuild/test/docker_smoke.sh) uses a test-only startup flag to skip the guest filter. The same emulated test permits Compatibility mode for first installation. Never use the emulation flag in a deployment.
 
-The supervisor monitors Ruby-Public and restarts it after an exit. While the portal is unavailable, users cannot complete a new portal sign-in. Existing host sessions and network rules still go through `checks.sock`. A failed access check denies the request. NGINX never retries a portal request against Puma. If Ruby-Management or another critical service exits, the supplied Compose restart policy handles container recovery.
+Ruby-Management monitors Ruby-Public and restarts it after an exit. While the portal is unavailable, users cannot complete a new portal sign-in. Existing host sessions and network rules still go through `checks.sock`. A failed access check denies the request. NGINX never retries a portal request against Puma. If Ruby-Management or another critical service exits, the supplied Compose restart policy handles container recovery.
 
 ### On-demand stream process
 
@@ -76,17 +96,19 @@ Startup checks, process supervision, NGINX reload validation and optional status
 | --- | --- |
 | /data/gate.sqlite | Sequel storage with SQLite WAL and indexed record kinds |
 | /data/master.key | Installation encryption key. Loss prevents recovery of encrypted values |
-| /data/nginx | Generated configuration, PID and private sockets |
+| /data/nginx | Generated configuration and default HTML |
+| /data/nginx-run | Master PID, `status.sock` and route-specific `tls-*.sock` listeners |
 | /tmp | Bounded tmpfs for request buffers and transient event data |
 | /data/backups | Owner-only [online snapshots](backup.md) with a copy of the installation key. Protect the volume as a secret. |
 | /data/run | Private sockets for access checks, sign-in portals, Puma and first-time setup |
-| /data/certificates | Named TLS key pair directories, local authority and ACME state |
+| /data/certificates/live | Named TLS key pair directories, including management and fallback certificates |
+| /data/certificates | Local CA and ACME account state outside the live key directory |
 | /data/acme | HTTP-01 challenges |
 | /data/providers/dns | Operator-installed Ruby extensions |
 | /data/country.mmdb | Optional country database |
 | /migration | Optional read-only source snapshot |
 
-The operating system account can read private keys. Encryption at rest for selected values protects a database copied without the key. An attacker with access to the full volume can obtain both. Preserve file permissions and encrypt off-host backups.
+The service migrates existing named certificate pairs into `/data/certificates/live` at startup. Update any external certificate paths after checking the new directory. The operating system account can read private keys. Encryption at rest for selected values protects a database copied without the key. An attacker with access to the full volume can obtain both. Preserve file permissions and encrypt off-host backups.
 
 ## Request path
 

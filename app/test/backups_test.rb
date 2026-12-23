@@ -34,6 +34,8 @@ class BackupsTest < GateTest
   def test_online_snapshot_preserves_data_and_revokes_only_copied_sessions
     token = Identity.issue('admin', Store.settings, @admin, remember: true)
     before = File.read(Certificates.paths(nil).first)
+    runtime = RuntimeDirectory.prepare_nginx(Store.data)
+    File.write(File.join(runtime, 'nginx.pid'), '123')
     LogFiles.write('ruby_management', 'Before backup')
     action('create')
     first = Backups.entries.first.fetch(:name)
@@ -47,7 +49,7 @@ class BackupsTest < GateTest
     assert_equal 0o600, File.stat(snapshot).mode & 0o777
     Zip::File.open(snapshot) do |zip|
       assert zip.find_entry('files/gate.sqlite')
-      refute zip.any? { |entry| entry.name.start_with?('files/logs/', 'files/backups/') }
+      refute zip.any? { |entry| entry.name.start_with?('files/logs/', 'files/backups/', 'files/nginx-run/') }
     end
     Dir.mktmpdir do |dest|
       out, status = Open3.capture2e({ 'DATA' => dest }, RbConfig.ruby, File.expand_path('../bin/backup', __dir__),
@@ -57,7 +59,7 @@ class BackupsTest < GateTest
         assert_equal 0, db.get_first_value('SELECT count(*) FROM identities')
         assert_equal 'before', JSON.parse(db.get_first_value("SELECT payload FROM records WHERE kind='hosts'")).fetch('name')
       end
-      assert_equal before, File.read(File.join(dest, 'certificates/management/fullchain.pem'))
+      assert_equal before, File.read(File.join(dest, 'certificates/live/management/fullchain.pem'))
     end
     assert Identity.session('admin', Store.settings, token)
   end

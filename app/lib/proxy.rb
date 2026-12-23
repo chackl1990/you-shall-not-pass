@@ -11,6 +11,7 @@ require 'time'
 require_relative 'store'
 require_relative 'logbook'
 require_relative 'location_policy'
+require_relative 'nginx_isolation'
 
 # Only administrator-authored advanced sections are allowed to contain raw
 # Nginx directives. Everything else is rendered from validated scalar values.
@@ -133,6 +134,10 @@ module Proxy
     safe_file(File.join(Store.data, 'nginx'))
   end
 
+  def runtime
+    safe_file(RuntimeDirectory.nginx(Store.data))
+  end
+
   def http_port
     port(ENV.fetch('NRG_HTTP_PORT', '80'))
   end
@@ -179,7 +184,7 @@ module Proxy
     # committed relay route connect to a different candidate upstream.
     route = [Integer(stream.fetch('id')), *StreamControl.route(stream)]
     version = Digest::SHA256.hexdigest(JSON.generate(route))[0, 24]
-    "#{directory}/tls-#{version}.sock"
+    "#{runtime}/tls-#{version}.sock"
   end
 
   def stream_config(streams, monitoring: true)
@@ -961,13 +966,12 @@ module Proxy
       raise ConfigError, 'Duplicate domain'
     end
     advanced_http = RamEvents.directives(settings['advanced_http'])
-    dir = directory
     config = <<~NGINX
       load_module #{safe_file(ENV.fetch('NGINX_HEADERS_MODULE', '/usr/lib/nginx/modules/ngx_http_headers_more_filter_module.so'))};
       #{stream_config(streams, monitoring: monitoring)}
       #{'user root root;' if Process.euid.zero? && ENV['YSNP_CONTAINER'] == '1'}
       worker_processes 2;
-      pid #{dir}/nginx.pid;
+      pid #{runtime}/nginx.pid;
       error_log stderr #{monitoring ? 'warn' : 'emerg'};
       events { worker_connections 2048; }
       http {
@@ -1014,7 +1018,7 @@ module Proxy
         map $uri $asset_age { default off; ~*\\.(css|js|gif|png|jpg|jpeg|webp|svg|ico|woff2?)$ 30m; }
         upstream gate { server #{listener('NRG_PUMA_PORT', "#{Store.data}/run/management.sock")}; }
         server {
-          listen #{listener('NRG_STATUS_PORT', "#{dir}/status.sock")};
+          listen #{listener('NRG_STATUS_PORT', "#{runtime}/status.sock")};
           access_log off;
           location = /stub_status { stub_status; }
           location = /health {
@@ -1047,20 +1051,22 @@ module Proxy
       }
     NGINX
     # Custom server/location directives must not re-enable a log with no reader.
-    unless monitoring || RuntimeDirectory.managed_logs?(config, events_dir, dir, monitoring: false)
+    unless monitoring || RuntimeDirectory.managed_logs?(config, events_dir, runtime, monitoring: false)
       raise ConfigError, 'Remove custom log directives and external includes before disabling monitoring.'
     end
     config
   end
 
   def validate(file, binary: 'nginx')
-    log, result = Open3.capture2e(binary, '-e', 'stderr', '-t', '-p', "#{directory}/", '-c', file)
+    RuntimeDirectory.prepare_nginx(Store.data)
+    cmd = NginxIsolation.command(Store.data, binary)
+    log, result = Open3.capture2e(*cmd, '-e', 'stderr', '-t', '-p', "#{directory}/", '-c', file, unsetenv_others: true)
     raise ConfigError, log.lines.first(5).join unless result.success? && !log.include?('conflicting server name')
   end
 
   def status_address
     return Addrinfo.tcp('127.0.0.1', port(ENV['NRG_STATUS_PORT'])) if ENV['NRG_STATUS_PORT']
-    Addrinfo.unix("#{directory}/status.sock")
+    Addrinfo.unix("#{runtime}/status.sock")
   end
 
   def serving?(version)
@@ -1098,7 +1104,7 @@ module Proxy
     begin
       if bootstrap
         # A SIGKILL can leave unbound Unix socket paths in the persistent volume.
-        [*Dir.glob("#{dir}/tls-*.sock"), "#{dir}/status.sock"].each do |socket|
+        [*Dir.glob("#{runtime}/tls-*.sock"), "#{runtime}/status.sock"].each do |socket|
           File.unlink(socket) if File.socket?(socket)
         end
       end
@@ -1117,7 +1123,7 @@ module Proxy
       File.rename(temp, file)
       return true if bootstrap
       begin
-        pid = Integer(File.read("#{dir}/nginx.pid").strip, 10)
+        pid = Integer(File.read("#{runtime}/nginx.pid").strip, 10)
         raise ConfigError, 'Invalid Nginx PID' unless pid.positive?
         Process.kill('HUP', pid)
         50.times do

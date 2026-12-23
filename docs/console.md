@@ -62,7 +62,7 @@ In **User lists**, choose the authentication source when creating a list. Local 
 
 Open **Settings → Security** as an administrator. **Login delay** is measured in whole seconds from 2 to 60. The default is 5. The same delay applies to Basic and form failures. [Sign-in protection](auth.md) explains the scope per source IP and service.
 
-**Landlock enforcement** shows the active mode and ABI, each process's last reported state and the separate Ruby-Public seccomp status. An idle relay or installer has no active sandbox to report. Restart the container from **Updates → Restart Docker** to apply a saved mode. A container override takes precedence over the selector. Review [the fallback behavior](updates.md#landlock-and-gem-installation) before selecting Strict or Compatibility.
+**Landlock enforcement** shows the active mode and ABI, each process's last reported state and the separate Ruby-Public seccomp status. Review the NGINX and Ruby-Management rows in addition to Ruby-Public. An idle relay, gem installer or update worker has no active sandbox to report. The trusted supervisor remains outside the service profiles. Restart the container from **Updates → Restart Docker** to apply a saved mode. A container override takes precedence over the selector. Review [the fallback behavior](updates.md#landlock-and-gem-installation) before selecting Strict or Compatibility.
 
 **Additional URL redaction terms** accepts up to 32 literal terms, one per line. Built-in terms remain active. Choose a [URL policy](monitoring.md#choosing-how-much-of-a-url-to-save) on each host or stream. Only subsequent log writes use the new settings.
 

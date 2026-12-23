@@ -3,17 +3,23 @@
 # No application dependencies are needed to bring back the previous listeners.
 require_relative '../lib/nginx_service'
 require_relative '../lib/isolation'
+require_relative '../lib/service_supervisor'
 
+if (stack = ENV.delete('YSNP_ORIGINAL_STACK_KB'))
+  Process.setrlimit(:STACK, Integer(stack) * 1024, Process.getrlimit(:STACK).last)
+end
 $stdout.sync = true
 File.umask(0o077)
 service = NginxService.new
-Isolation.start!
+Isolation.start!(inherited: service.pid)
 ENV['YSNP_BOOT_POLICY'] = Isolation.mode
 service.warm_start unless service.pid
 if ENV['GEM_HOME'] == File.expand_path('../gems', __dir__)
   system(Isolation.installer_env, RbConfig.ruby, '--disable=all', 'bin/prepare-gems', '--boot',
          unsetenv_others: true, close_others: true, exception: true)
   ENV['BUNDLE_GEMFILE'] = File.expand_path('../gems/.runtime/Gemfile', __dir__)
-  service.handoff(ENV.to_h, RbConfig.ruby, '--disable=all', 'bin/start', *ARGV)
+  flags = ['--disable=all']
+else
+  flags = ['-rbundler/setup']
 end
-service.handoff(ENV.to_h, RbConfig.ruby, '-rbundler/setup', 'bin/start', *ARGV)
+exit ServiceSupervisor.new(service).run(RbConfig.ruby, *flags, 'bin/start', *ARGV)

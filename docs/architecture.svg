@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1760" height="1430" viewBox="0 0 1760 1430" role="img" aria-labelledby="title description">
-  <title id="title">YouShallNotPass · Network, processes and Landlock</title>
-  <desc id="description">Internet traffic enters through a firewall. NGINX checks access with Ruby-Management over checks.sock and forwards approved requests directly to web hosts. Only sign-in portals use Ruby-Public, which asks Management to verify credentials. Trusted LAN clients reach the console, API and metrics through NGINX. Ruby-Relay checks stream access with Management and sends data to stream targets. For optional TCP TLS termination, Relay sends the encrypted connection to NGINX and NGINX forwards plain TCP. When Linux Landlock is enforced, Ruby-Public, Ruby-Relay and the gem installer cannot open files under /data. Management and NGINX run outside these profiles.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1760" height="1688" viewBox="0 0 1760 1688" role="img" aria-labelledby="title description">
+  <title id="title">YouShallNotPass · Network, supervisor and Landlock</title>
+  <desc id="description">Internet traffic enters through a firewall. NGINX checks access with Ruby-Management over checks.sock and forwards approved requests directly to web hosts. Only sign-in portals use Ruby-Public, which asks Management to verify credentials. Trusted LAN clients reach the console, API and metrics through NGINX. Ruby-Relay checks stream access with Management and sends data to stream targets. For optional TCP TLS termination, Relay sends the encrypted connection to NGINX and NGINX forwards plain TCP. The trusted supervisor owns the data lock and starts NGINX, Ruby-Management and temporary update jobs. Management starts Ruby-Public and the optional relay. The lower diagram describes filesystem permissions when Linux Landlock is enforced.</desc>
   <defs>
     <style>
       text { font-family: "DejaVu Sans", Arial, sans-serif; fill: #113743 }
@@ -19,9 +19,10 @@
     <marker id="arrow-rpc" markerWidth="4" markerHeight="4" viewBox="0 0 10 10" refX="9" refY="5" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#674498"/></marker>
     <marker id="arrow-stream" markerWidth="4" markerHeight="4" viewBox="0 0 10 10" refX="9" refY="5" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#225fbd"/></marker>
     <marker id="arrow-tls" markerWidth="4" markerHeight="4" viewBox="0 0 10 10" refX="9" refY="5" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#a45307"/></marker>
+    <marker id="arrow-start" markerWidth="4" markerHeight="4" viewBox="0 0 10 10" refX="9" refY="5" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#405e6d"/></marker>
   </defs>
   <g id="canvas">
-    <rect x="0" y="0" width="1760" height="1430" rx="0" fill="#f8fafc" stroke="none" stroke-width="2"/>
+    <rect x="0" y="0" width="1760" height="1688" rx="0" fill="#f8fafc" stroke="none" stroke-width="2"/>
     <rect x="0" y="0" width="1760" height="105" rx="0" fill="#103945" stroke="none" stroke-width="2"/>
     <g transform="translate(24 14) scale(.60)">
       <rect x="1" y="1" width="126" height="126" rx="26" fill="#073943" stroke="#22606a" stroke-width="2"/>
@@ -91,6 +92,9 @@
     <path d="M3 22h9C22 22 20 9 30 9h10M12 22c10 0 8 13 18 13h10M34 3l6 6-6 6m0 14 6 6-6 6" transform="translate(456 213)" fill="none" stroke="#00796c" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
     <text x="515" y="245" class="heading" style="fill:#00796c" text-anchor="start">NGINX</text>
     <text x="653" y="244" class="body" style="fill:#405e6d" text-anchor="start">HTTP, HTTPS and WebSockets</text>
+    <rect x="1150" y="218" width="151" height="35" rx="9" fill="#daf3e7" stroke="none" stroke-width="2"/>
+    <path d="M2 9H18V22H2ZM5 9V6a5 5 0 0 1 10 0v3M10 14v3" transform="translate(1162 224)" fill="none" stroke="#126443" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="1190" y="242" class="label" style="fill:#126443" text-anchor="start">Landlock</text>
     <text x="462" y="286" class="body" style="fill:#405e6d" text-anchor="start">Forwards approved requests, including app logins, directly to hosts.</text>
     <text x="462" y="319" class="body" style="fill:#405e6d" text-anchor="start">An optional console hostname on port 443 serves the web UI only.</text>
   </g>
@@ -113,7 +117,7 @@
     <path d="M455 489V349" class="wire rpc" stroke="#674498" marker-end="url(#arrow-rpc)"/>
     <text x="470" y="394" class="socket" style="fill:#674498" text-anchor="start">status.sock</text>
     <text x="470" y="423" class="note" style="fill:#405e6d" text-anchor="start">Status query</text>
-    <text x="470" y="452" class="note" style="fill:#405e6d" text-anchor="start">HUP to reload</text>
+    <text x="470" y="452" class="note" style="fill:#405e6d" text-anchor="start">Revision check</text>
     <path d="M616 349V489" class="wire rpc" stroke="#674498" marker-end="url(#arrow-rpc)"/>
     <text x="631" y="394" class="socket" style="fill:#674498" text-anchor="start">checks.sock</text>
     <text x="631" y="423" class="note" style="fill:#405e6d" text-anchor="start">SCGI · Access check</text>
@@ -130,8 +134,11 @@
   <g id="management">
     <rect x="433" y="491" width="507" height="183" rx="16" fill="#fff" stroke="#c2d5dd" stroke-width="2"/>
     <rect x="434" y="508" width="6" height="149" rx="3" fill="#674498" stroke="none" stroke-width="2"/>
-    <path d="M22 2 40 9v12q0 12-18 22Q4 33 4 21V9ZM13 21l6 6 12-13" transform="translate(457 510)" fill="none" stroke="#674498" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
-    <text x="518" y="541" class="heading" style="fill:#674498" text-anchor="start">Ruby-Management</text>
+    <path d="M22 2 40 9v12q0 12-18 22Q4 33 4 21V9ZM13 21l6 6 12-13" transform="translate(453 510)" fill="none" stroke="#674498" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="509" y="541" class="name" style="fill:#674498" text-anchor="start">Ruby-Management</text>
+    <rect x="772" y="515" width="151" height="35" rx="9" fill="#daf3e7" stroke="none" stroke-width="2"/>
+    <path d="M2 9H18V22H2ZM5 9V6a5 5 0 0 1 10 0v3M10 14v3" transform="translate(784 521)" fill="none" stroke="#126443" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="812" y="539" class="label" style="fill:#126443" text-anchor="start">Landlock</text>
     <text x="460" y="583" class="body" style="fill:#405e6d" text-anchor="start">Checks IP rules, locks and Basic auth.</text>
     <text x="460" y="616" class="body" style="fill:#405e6d" text-anchor="start">Verifies sessions, passwords and TOTP.</text>
     <text x="460" y="649" class="body" style="fill:#405e6d" text-anchor="start">Stores sessions and stream grants in SQLite.</text>
@@ -198,30 +205,63 @@
     <text x="845" y="1041" class="label" style="fill:#113743" text-anchor="start">Stream access is shared by source IP</text>
     <text x="845" y="1070" class="body" style="fill:#405e6d" text-anchor="start">Keep the tab open. Other clients with the same IP can also use the stream.</text>
   </g>
-  <g id="landlock">
-    <rect x="20" y="1115" width="1720" height="294" rx="18" fill="#eaf6ef" stroke="#a5d6be" stroke-width="2"/>
+  <g id="supervision">
+    <rect x="20" y="1115" width="1720" height="552" rx="18" fill="#eaf6ef" stroke="#a5d6be" stroke-width="2"/>
     <path d="M22 2 40 9v12q0 12-18 22Q4 33 4 21V9ZM13 21l6 6 12-13" transform="translate(44 1136)" fill="none" stroke="#126443" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
-    <text x="105" y="1167" class="heading" style="fill:#126443" text-anchor="start">Linux Landlock</text>
-    <text x="356" y="1165" class="body" style="fill:#113743" text-anchor="start">When enforced, these three processes cannot open files in /data.</text>
+    <text x="105" y="1167" class="heading" style="fill:#126443" text-anchor="start">Process supervision and Linux Landlock</text>
+    <text x="753" y="1165" class="body" style="fill:#113743" text-anchor="start">File access when profiles are enforced</text>
     <text x="1709" y="1165" class="label" style="fill:#126443" text-anchor="end">Settings → Security</text>
-    <rect x="41" y="1193" width="488" height="150" rx="16" fill="#fff" stroke="#c2d5dd" stroke-width="2"/>
-    <rect x="42" y="1210" width="6" height="116" rx="3" fill="#126443" stroke="none" stroke-width="2"/>
-    <text x="66" y="1230" class="name" style="fill:#126443" text-anchor="start">Ruby-Public</text>
-    <text x="66" y="1263" class="body" style="fill:#405e6d" text-anchor="start">Loads portal templates before lockdown.</text>
-    <text x="66" y="1292" class="body" style="fill:#405e6d" text-anchor="start">Cannot open more files after startup.</text>
-    <text x="66" y="1321" class="body" style="fill:#405e6d" text-anchor="start">Seccomp also limits system calls.</text>
-    <rect x="548" y="1193" width="513" height="150" rx="16" fill="#fff" stroke="#c2d5dd" stroke-width="2"/>
-    <rect x="549" y="1210" width="6" height="116" rx="3" fill="#126443" stroke="none" stroke-width="2"/>
-    <text x="573" y="1230" class="name" style="fill:#126443" text-anchor="start">Ruby-Relay</text>
-    <text x="573" y="1263" class="body" style="fill:#405e6d" text-anchor="start">Reads DNS settings and system libraries.</text>
-    <text x="573" y="1292" class="body" style="fill:#405e6d" text-anchor="start">Receives routes via a private channel.</text>
-    <text x="573" y="1321" class="body" style="fill:#405e6d" text-anchor="start">Uses no application files after startup.</text>
-    <rect x="1080" y="1193" width="639" height="150" rx="16" fill="#fff" stroke="#c2d5dd" stroke-width="2"/>
-    <rect x="1081" y="1210" width="6" height="116" rx="3" fill="#126443" stroke="none" stroke-width="2"/>
-    <text x="1105" y="1230" class="name" style="fill:#126443" text-anchor="start">Gem installer</text>
-    <text x="1105" y="1263" class="body" style="fill:#405e6d" text-anchor="start">Runs at setup or on a manual update.</text>
-    <text x="1105" y="1292" class="body" style="fill:#405e6d" text-anchor="start">Reads manifests, validation code and build tools.</text>
-    <text x="1105" y="1321" class="body" style="fill:#405e6d" text-anchor="start">Writes only under /app/gems and to /dev/null.</text>
-    <text x="50" y="1384" class="body" style="fill:#113743" text-anchor="start">Ruby-Management and NGINX run outside these profiles. Installed gems run with the permissions of the process that loads them.</text>
+    <rect x="42" y="1193" width="478" height="174" rx="16" fill="#fff" stroke="#c2d5dd" stroke-width="2"/>
+    <rect x="43" y="1210" width="6" height="140" rx="3" fill="#126443" stroke="none" stroke-width="2"/>
+    <text x="65" y="1230" class="name" style="fill:#126443" text-anchor="start">NGINX master and workers</text>
+    <text x="65" y="1264" class="body" style="fill:#405e6d" text-anchor="start">Read config, live TLS keys and challenges.</text>
+    <text x="65" y="1293" class="body" style="fill:#405e6d" text-anchor="start">Write PID and sockets to /data/nginx-run.</text>
+    <text x="65" y="1322" class="body" style="fill:#405e6d" text-anchor="start">Use private tmpfs for logs and buffers.</text>
+    <text x="65" y="1351" class="body" style="fill:#405e6d" text-anchor="start">No database or ACME account access.</text>
+    <rect x="620" y="1193" width="520" height="174" rx="16" fill="#103945" stroke="none" stroke-width="2"/>
+    <text x="644" y="1230" class="name" style="fill:#fff" text-anchor="start">Supervisor</text>
+    <text x="1116" y="1229" class="tag" style="fill:#b9dfdc" text-anchor="end">TRUSTED</text>
+    <text x="644" y="1264" class="body" style="fill:#e0f6f3" text-anchor="start">Holds the data lock and tracks NGINX.</text>
+    <text x="644" y="1293" class="body" style="fill:#e0f6f3" text-anchor="start">Accepts fixed commands on a private socket.</text>
+    <text x="644" y="1322" class="body" style="fill:#e0f6f3" text-anchor="start">Applies app updates after Management exits.</text>
+    <text x="644" y="1351" class="body" style="fill:#e0f6f3" text-anchor="start">Has write access to /app and no web port.</text>
+    <rect x="1240" y="1193" width="478" height="174" rx="16" fill="#fff" stroke="#c2d5dd" stroke-width="2"/>
+    <rect x="1241" y="1210" width="6" height="140" rx="3" fill="#126443" stroke="none" stroke-width="2"/>
+    <text x="1263" y="1230" class="name" style="fill:#126443" text-anchor="start">Temporary update jobs</text>
+    <text x="1263" y="1264" class="body" style="fill:#405e6d" text-anchor="start">The gem installer writes to /app/gems.</text>
+    <text x="1263" y="1293" class="body" style="fill:#405e6d" text-anchor="start">App and runtime jobs prepare files in</text>
+    <text x="1263" y="1322" class="body" style="fill:#405e6d" text-anchor="start">separate staging directories.</text>
+    <text x="1263" y="1351" class="body" style="fill:#405e6d" text-anchor="start">These jobs cannot read /data.</text>
+    <rect x="42" y="1444" width="478" height="153" rx="16" fill="#fff" stroke="#c2d5dd" stroke-width="2"/>
+    <rect x="43" y="1461" width="6" height="119" rx="3" fill="#126443" stroke="none" stroke-width="2"/>
+    <text x="65" y="1481" class="name" style="fill:#126443" text-anchor="start">Ruby-Public</text>
+    <text x="65" y="1515" class="body" style="fill:#405e6d" text-anchor="start">Loads templates before confinement.</text>
+    <text x="65" y="1544" class="body" style="fill:#405e6d" text-anchor="start">Cannot open more files after startup.</text>
+    <text x="65" y="1573" class="body" style="fill:#405e6d" text-anchor="start">Seccomp also limits system calls.</text>
+    <rect x="620" y="1444" width="520" height="153" rx="16" fill="#fff" stroke="#c2d5dd" stroke-width="2"/>
+    <rect x="621" y="1461" width="6" height="119" rx="3" fill="#126443" stroke="none" stroke-width="2"/>
+    <text x="643" y="1481" class="name" style="fill:#126443" text-anchor="start">Ruby-Management</text>
+    <text x="643" y="1515" class="body" style="fill:#405e6d" text-anchor="start">Read-only access to /app and /migration.</text>
+    <text x="643" y="1544" class="body" style="fill:#405e6d" text-anchor="start">Reads and writes /data, including SQLite.</text>
+    <text x="643" y="1573" class="body" style="fill:#405e6d" text-anchor="start">Reads system counters for monitoring.</text>
+    <rect x="1240" y="1444" width="478" height="153" rx="16" fill="#fff" stroke="#c2d5dd" stroke-width="2"/>
+    <rect x="1241" y="1461" width="6" height="119" rx="3" fill="#126443" stroke="none" stroke-width="2"/>
+    <text x="1263" y="1481" class="name" style="fill:#126443" text-anchor="start">Ruby-Relay</text>
+    <text x="1263" y="1515" class="body" style="fill:#405e6d" text-anchor="start">Runs only for enabled streams.</text>
+    <text x="1263" y="1544" class="body" style="fill:#405e6d" text-anchor="start">Reads DNS settings and system libraries.</text>
+    <text x="1263" y="1573" class="body" style="fill:#405e6d" text-anchor="start">Receives routes via a private channel.</text>
+    <path d="M620 1287h-98" class="wire start" stroke="#405e6d" marker-end="url(#arrow-start)"/>
+    <text x="571.0" y="1273" class="note" style="fill:#405e6d" text-anchor="middle">Starts</text>
+    <path d="M1140 1287h98" class="wire start" stroke="#405e6d" marker-end="url(#arrow-start)"/>
+    <text x="1189.0" y="1273" class="note" style="fill:#405e6d" text-anchor="middle">Starts</text>
+    <path d="M620 1525h-98" class="wire start" stroke="#405e6d" marker-end="url(#arrow-start)"/>
+    <text x="571.0" y="1511" class="note" style="fill:#405e6d" text-anchor="middle">Starts</text>
+    <path d="M1140 1525h98" class="wire start" stroke="#405e6d" marker-end="url(#arrow-start)"/>
+    <text x="1189.0" y="1511" class="note" style="fill:#405e6d" text-anchor="middle">Starts</text>
+    <path d="M692 1367V1442" class="wire start" stroke="#405e6d" marker-end="url(#arrow-start)"/>
+    <text x="707" y="1413" class="note" style="fill:#405e6d" text-anchor="start">Starts</text>
+    <path d="M1094 1444V1369" class="wire rpc" stroke="#674498" marker-end="url(#arrow-rpc)"/>
+    <text x="1079" y="1413" class="note" style="fill:#674498" text-anchor="end">Private socket pair</text>
+    <text x="49" y="1640" class="body" style="fill:#113743" text-anchor="start">Installed gems run with the permissions of the process that loads them. The supervisor runs outside the service profiles.</text>
   </g>
 </svg>

@@ -53,6 +53,7 @@ ready = Queue.new
 Digest::SHA256.hexdigest('scope')
 JSON.parse(JSON.generate({'ready'=>true}))
 isolate = ARGV.delete('--landlock')
+Isolation.drop_caps!(:public) if Isolation::PRCTL
 Isolation.restrict!(:public) if isolate
 workers = Array.new(PortalProtocol::WORKERS) do |index|
   channel = IO.for_fd(index + 4, 'r+')

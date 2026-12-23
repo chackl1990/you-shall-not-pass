@@ -260,6 +260,8 @@
             <% elsif mode==:area %>
               <% if key == 'advanced' %>
                 <p class="form-hint mb-1">Inserted inside this host's <code>server { … }</code> block. For one path, use Custom locations. Raw directives can override access controls.</p>
+              <% elsif %w[advanced_http locations].include?(key) %>
+                <p class="form-hint mb-1">Review custom NGINX directives as privileged configuration. They can override access controls. A syntax check cannot verify your access policy.</p>
               <% elsif key == 'access_log_redact_terms' %>
                 <p class="form-hint mb-1">Add up to 32 literal terms, one per line. Use 1–64 letters (A–Z), digits, dots, underscores or hyphens. Matching ignores case and can include part of a word.</p>
                 <p class="form-hint mb-1">Adding <code>ticket</code> turns <code>/ticket/123</code> into <code>/ticket/[redacted]</code>. Built-in terms stay active. Changes apply to new entries across all services.</p>

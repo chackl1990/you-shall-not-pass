@@ -15,21 +15,47 @@ class RuntimePatch
   def self.pending? = PARTS.any? { |part| prepared?(part) }
   def self.active? = PARTS.any? { |part| File.symlink?("#{ROOT}/#{part}") }
 
+  def self.supervised? = defined?(Supervisor) && Supervisor.connected?
+
   def self.confirm
     return if @confirmed || ENV['YSNP_CONTAINER'] != '1'
-    PARTS.each { |part| FileUtils.rm_f("#{ROOT}/#{part}.trial") }
+    confirm_trials(PARTS, 'patch-confirm')
     @confirmed = true
   end
 
+  def self.confirm_nginx
+    confirm_trials(['nginx'], 'patch-nginx-confirm')
+  end
+
+  def self.confirm_trials(parts, command)
+    return unless parts.any? { |part| File.exist?("#{ROOT}/#{part}.trial") }
+    if supervised?
+      raise IOError unless Supervisor.request(command) == 'ok'
+    else
+      parts.each { |part| FileUtils.rm_f("#{ROOT}/#{part}.trial") }
+    end
+  end
+
   def self.activate_nginx
-    system('sh', 'bin/activate-runtime', 'nginx', exception: true)
+    if supervised?
+      raise IOError unless Supervisor.request('patch-nginx-activate') == 'ok'
+    else
+      system('sh', 'bin/activate-runtime', 'nginx', exception: true)
+    end
     ENV['PATH'] = ["#{ROOT}/nginx/bin", *ENV.fetch('PATH').split(':')].uniq.join(':')
     ENV['NGINX_HEADERS_MODULE'] = "#{ROOT}/nginx/ngx_http_headers_more_filter_module.so"
     @nginx_version = nil
   end
 
   def self.nginx_version
-    @nginx_version ||= Open3.capture2e('nginx', '-v').first[%r{nginx/(\d+\.\d+\.\d+)}, 1]
+    @nginx_version ||= begin
+      binary = 'nginx'
+      if ENV['YSNP_CONTAINER']
+        active = "#{ROOT}/nginx/bin/nginx"
+        binary = File.executable?(active) ? active : '/usr/sbin/nginx'
+      end
+      Open3.capture2e(binary, '-v').first[%r{nginx/(\d+\.\d+\.\d+)}, 1]
+    end
   rescue SystemCallError
     nil
   end
@@ -44,37 +70,51 @@ class RuntimePatch
   end
 
   def check
-    if @component == 'ruby'
-      require_relative 'ruby_registry'
-      begin
-        RubyRegistry.new.fetch(nil, check_only: true)
-      rescue RubyRegistry::Current
-        raise Current
-      end
-    else
-      FileUtils.mkdir_p(self.class::ROOT, mode: 0o700)
-      Dir.mktmpdir('check-', self.class::ROOT) { |work| prepare_nginx(work, work, mode: 'check') }
-    end
+    return remote('check') if self.class.supervised?
+    return prepare(nil) if @component == 'ruby'
+    FileUtils.mkdir_p(self.class::ROOT, mode: 0o700)
+    Dir.mktmpdir('check-', self.class::ROOT) { |work| prepare(work) }
   end
 
   def build
+    return remote(@force ? 'force' : 'build') if self.class.supervised?
     root = self.class::ROOT
     FileUtils.mkdir_p(root, mode: 0o700)
     target = Dir.mktmpdir("#{@component}-", root)
-    Dir.mktmpdir('build-', root) do |work|
-      if @component == 'ruby'
-        prepare_ruby(work, target)
-      else
-        prepare_nginx(work, target)
-      end
-    end
+    Dir.mktmpdir('build-', root) { |work| prepare(work, target) }
     File.symlink(target, "#{root}/#{@component}.next")
     staged = true
   ensure
     FileUtils.remove_entry_secure(target) if target && !staged
   end
 
+  # Under the supervisor these are the only writable directories. The
+  # worker never publishes a runtime or writes through its active symlink.
+  def prepare(work, target = nil)
+    if @component == 'nginx'
+      target ? prepare_nginx(work, target) : prepare_nginx(work, work, mode: 'check')
+    elsif target
+      prepare_ruby(work, target)
+    else
+      require_relative 'ruby_registry'
+      begin
+        RubyRegistry.new.fetch(nil, check_only: true)
+      rescue RubyRegistry::Current
+        raise Current
+      end
+    end
+  end
+
   private
+
+  def remote(action)
+    result = Supervisor.request("patch-#{@component}-#{action}") { |on| Isolation.report(:updater, on) }
+    raise Current if result == 'current'
+    raise IOError unless result == 'ok'
+    true
+  ensure
+    Isolation.report(:updater, nil)
+  end
 
   def prepare_nginx(work, target, mode: @force ? 'force' : 'update')
     env = {'PATH'=>'/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin', 'HOME'=>work,

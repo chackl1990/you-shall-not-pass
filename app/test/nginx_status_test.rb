@@ -67,7 +67,7 @@ class NginxStatusTest < GateTest
     ENV['NRG_STATUS_PORT'] = 'not-a-port'
     assert_nil NginxStatus.read
     ENV.delete('NRG_STATUS_PORT')
-    assert_equal "#{Proxy.directory}/status.sock", Proxy.status_address.unix_path
+    assert_equal "#{Proxy.runtime}/status.sock", Proxy.status_address.unix_path
     assert_nil NginxStatus.read
   end
 

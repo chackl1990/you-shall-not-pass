@@ -1,7 +1,17 @@
 # frozen_string_literal: true
 
 require_relative '../lib/isolation'
+require_relative '../lib/supervisor'
+Supervisor.attach!
+unless Supervisor.connected?
+  require 'rbconfig'
+  exec '/bin/sh', 'bin/supervise', RbConfig.ruby, *ARGV
+end
 Isolation.start!
+require_relative '../lib/management_isolation'
+abort 'Inconsistent isolation mode' unless Isolation.available? == (ENV.delete('YSNP_REQUIRE_ISOLATION') == '1')
+RuntimeDirectory.inherit(ENV.delete('YSNP_EVENTS'))
+ManagementIsolation.install!
 
 if !defined?(Bundler) && ENV['GEM_HOME'] == File.expand_path('../gems', __dir__)
   require_relative '../lib/gem_paths'
@@ -21,7 +31,8 @@ FileUtils.mkdir_p(data)
 unless File.writable?(data)
   abort "Data directory is not writable. Grant UID #{Process.uid} write access to the /data mount."
 end
-service = NginxService.new
+require_relative '../lib/managed_nginx'
+service = ManagedNginx.new
 restore = BackupRestore.activate(File.expand_path(data))
 Store.setup(data)
 RamEvents.start
@@ -141,7 +152,6 @@ begin
   end
 ensure
   reexec = !stopping && !$! && Maintenance.restart_target == 'ruby'
-  service.stop unless reexec
   relay_engine.stop
   relay.join(2)
   server.stop(true)
@@ -150,7 +160,6 @@ ensure
     checks.stop
     portal.stop
     # Retain the data lock and NGINX master across application activation.
-    UpdateFiles.new.activate
-    service.restart_ruby
+    raise IOError unless Supervisor.request('restart-ruby') == 'ok'
   end
 end

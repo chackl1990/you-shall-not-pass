@@ -26,13 +26,15 @@ Over the Christmas holidays, those small decisions became an AI-assisted project
 
 ## Architecture
 
-[![Web and stream traffic through the Docker container and Landlock restrictions for Ruby-Public, Ruby-Relay and the gem installer](docs/architecture.svg)](docs/architecture.svg)
+[![Network traffic, supervisor, service processes and Landlock file permissions inside the Docker container](docs/architecture.svg)](docs/architecture.svg)
 
 [Open the full-size SVG](docs/architecture.svg) · [Follow a request through the container](docs/architecture.md#request-path)
 
 NGINX asks **Ruby-Management** to check network rules and sessions directly through `checks.sock`, even for hosts with sign-in disabled. The check omits the application URL and request body. For host and stream sign-in pages, NGINX connects to **Ruby-Public** through `public.sock`. Ruby-Public asks Ruby-Management to verify credentials over private channels. The browser connection stays at NGINX. **Ruby-Relay** forwards permitted TCP and UDP traffic for enabled streams.
 
-The green locks show where **Linux Landlock** restricts file access. When enforced, Ruby-Public, Ruby-Relay and the gem installer cannot open files under `/data`. NGINX and Ruby-Management run outside these profiles. Check **Settings → Security** for the [actual isolation status](docs/updates.md#landlock-and-gem-installation).
+The lower diagram shows how the **supervisor** starts NGINX, Ruby-Management and temporary update jobs. It accepts fixed commands over a private socket pair. Ruby-Management starts Ruby-Public and the optional relay.
+
+When **Linux Landlock** is enforced, Ruby-Management can read application files and write to `/data`. NGINX can read the live TLS keys but cannot open the database or the installation key. The supervisor retains the rights needed to activate updates. See the [file permissions for each process](docs/architecture.md#filesystem-access) and check **Settings → Security** for the actual status.
 
 In this example only Internet traffic crosses the edge firewall. Trusted LAN clients connect directly to NGINX for the console and API (HTTPS on port 81) and Prometheus (HTTP on port 82). NGINX forwards these requests to Ruby-Management. Keep both ports restricted to trusted networks. See [process communication and data boundaries](docs/architecture.md).
 

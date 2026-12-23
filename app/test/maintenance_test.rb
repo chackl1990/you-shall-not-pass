@@ -227,6 +227,49 @@ class MaintenanceTest < GateTest
     Maintenance.instance_variable_set(:@progress,nil)
   end
 
+  def test_supervised_updates_only_send_fixed_actions_and_report_the_active_filter
+    calls = []
+    check = lambda do |command, &report|
+      calls << command
+      name = command.start_with?('gems-') ? :gems : :updater
+      report.call(true)
+      assert_equal true, Isolation.states[name]
+      command == 'patch-ruby-check' ? 'current' : 'ok'
+    end
+    Supervisor.stub(:connected?, true) do
+      Supervisor.stub(:request, check) do
+        RuntimePatch.stub(:nginx_version, '1.30.0') do
+          assert_raises(RuntimePatch::Current) { RuntimePatch.new('ruby').check }
+          assert RuntimePatch.new('nginx').check
+          assert RuntimePatch.new('ruby').build
+          assert RuntimePatch.new('nginx', force: true).build
+        end
+        Maintenance.stub(:gem_status, 'ok') do
+          assert Maintenance.check_gems
+          assert Maintenance.update_gems
+        end
+      end
+    end
+    assert_equal %w[patch-ruby-check patch-nginx-check patch-ruby-build patch-nginx-force
+                    gems-check gems-update], calls
+    assert_nil Isolation.states[:updater]
+    assert_nil Isolation.states[:gems]
+  ensure
+    Maintenance.instance_variable_set(:@progress, nil)
+  end
+
+  def test_supervisor_failure_never_falls_back_to_management_builds
+    Supervisor.stub(:connected?, true) do
+      Supervisor.stub(:request, ->(*) { raise IOError }) do
+        patch = RuntimePatch.new('ruby')
+        patch.stub(:prepare, ->(*) { flunk 'Management attempted a local build' }) do
+          assert_raises(IOError) { patch.build }
+          assert_raises(IOError) { patch.check }
+        end
+      end
+    end
+  end
+
   def test_offline_nginx_package_selection_and_verification_failure
     script = File.read(File.expand_path('../bin/build-patch', __dir__))
     File.write(File.join(@tmp, 'keyring'), 'fixture')

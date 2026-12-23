@@ -80,7 +80,7 @@ Under **Hosts** or **Streams**, open a service to change **General → Persist a
 
 For traffic without an assigned host, administrators can enable **Persist Unassigned HTTP logs** and **Persist TLS rejected logs** independently under **Monitoring**. Both default to on, including after an upgrade if no choice was saved. Explicit off settings are preserved. Each writes direct peer IPs and country codes to disk, which can increase write load. Only new events are saved. Open the corresponding **Logs** tab or click its column heading in the dashboard country table.
 
-**Unassigned HTTP** records UTC time, the incoming scheme (`http` or `https`), the label `unassigned-http`, country code, peer IP, method, status and response bytes. **TLS rejected** records UTC observation time, event type, country code, peer IP and the reason for the rejection. Neither file stores incoming hostnames, raw handshake messages or query strings.
+**Unassigned HTTP** records UTC time, the incoming protocol (`http`, `https`, `http2` or `http3`), the label `unassigned-http`, country code, peer IP, method, status and response bytes. **TLS rejected** records UTC observation time, event type, country code, peer IP and the reason for the rejection. Neither file stores incoming hostnames, raw handshake messages or query strings.
 
 ```text
 2026-12-23T03:05:21Z TLS rejected ZZ 192.0.2.15  No matching HTTPS host (SNI missing or unrecognized)
@@ -105,16 +105,18 @@ The default HTTPS listener rejected the connection before an HTTP request existe
 
 Files appear when an event is written. Each diagnostic has its own line. NGINX errors show the configured name and stable ID when the server matches a known host or stream. Older ID-only lines stay unchanged. New proxy hosts use a 100 MiB request body limit. For existing hosts, open [Advanced → client_max_body_size](proxy.md) to set the limit. With the switch off, NGINX inherits the configured limit (1 MiB by default). The `client_body_buffer_size` setting controls buffering only. The GUI reads these text files directly, including the ACME panel on **Certificates**. The process files contain selected application diagnostics. Raw console output can contain setup secrets. Changes are recorded after a successful transaction. Host and stream entries preserve the name at the time of the change, followed by a stable identifier such as `example.org [Host 39]`. Scope filters also match older ID-only entries. Managers only see changes on assigned services, with other operators anonymized. Sign-ins remain in a separate table.
 
-For HTTP requests, the field immediately after the UTC timestamp is `http` or `https`. It describes the connection to NGINX, even if the upstream uses another protocol or URL logging is off. Raw TCP and UDP traffic and rejected TLS handshakes have no HTTP scheme. Older lines remain readable without this field.
+The field immediately after the UTC timestamp shows the protocol received by NGINX. Plain HTTP uses `http`, HTTPS over HTTP/1.x uses `https`, HTTP/2 uses `http2` and HTTP/3 uses `http3`. A CDN such as Cloudflare can use a different protocol to reach NGINX than the visitor used to reach the CDN. The field is independent of the upstream protocol and URL logging. Saved URLs keep their original `http://` or `https://` scheme. Raw TCP and UDP traffic and rejected TLS handshakes have no HTTP scheme. Older lines remain readable without this field.
 
-The remaining host and stream access fields are the hostname from the log folder without its ID, two-letter country code, IP address, method or relay protocol, status, bytes, an optional error source and an optional HTTP URL. The writer uses the local country database and cached IP results. A lookup never sends the address to an external service. Private or unknown addresses and a missing database produce `ZZ`. The console preserves the original text of older lines, including IP-first entries and lines with internal service IDs. For a host with **Require Cloudflare connection**, the access check supplies the visitor IP after verifying the Cloudflare peer. Requests without a verified visitor address use the direct peer IP. TCP and UDP events have no URL.
+The remaining host and stream access fields are the hostname from the log folder without its ID, two-letter country code, IP address, method or relay protocol, status, bytes, an optional error source, an optional block reason and an optional HTTP URL. The writer uses the local country database and cached IP results. A lookup never sends the address to an external service. Private or unknown addresses and a missing database produce `ZZ`. The console preserves the original text of older lines, including IP-first entries and lines with internal service IDs. For a host with **Require Cloudflare connection**, the access check supplies the visitor IP after verifying the Cloudflare peer. Requests without a verified visitor address use the direct peer IP. TCP and UDP events have no URL.
 
 New HTTP 4xx and 5xx entries include the source after the byte count. `access-denied` means the access check returned 401 or 403. `upstream` means the upstream returned response headers. `nginx` covers local responses, client disconnects and gateway failures without complete upstream headers. Older entries remain unchanged.
 
 ```text
 2026-12-23T03:05:19Z http unassigned-http CN 192.0.2.14 GET 499 0 nginx
 2026-12-23T03:05:20Z https example.org AT 192.0.2.15 GET 403 9 upstream https://example.org/
-2026-12-23T18:54:08Z https mail.example.org ZZ 10.100.0.254 GET 301 162 https://mail.example.org/
+2026-12-23T18:54:08Z http2 mail.example.org ZZ 10.100.0.254 GET 301 162 https://mail.example.org/
+2026-12-23T18:54:09Z http3 mail.example.org ZZ 10.100.0.254 GET 444 0 access-denied reason=deny_list https://mail.example.org/
+2026-12-23T18:54:10Z http unassigned-http ZZ 192.0.2.14 GET 444 0 nginx reason=unassigned_host
 ```
 
 ### Choosing how much of a URL to save
@@ -136,9 +138,11 @@ Matching is case-insensitive. Built-in terms cover `token`, `password`, `secret`
 
 ### Searching access logs
 
-Under **Logs → Access**, combine country codes, URL fragments and HTTP status codes in **Search**. Separate terms with a space to require all of them. Use `|` between alternatives. The scope and IP filters apply to every alternative, including during live refresh and when loading older entries. Hover over the information icon for examples.
+Under **Logs → Access**, combine protocols, country codes, URL fragments and HTTP status codes in **Search**. Separate terms with a space to require all of them. Use `|` between alternatives. The scope and IP filters apply to every alternative, including during live refresh and when loading older entries. Hover over the information icon for examples.
 
 - `AT /api 5xx` finds Austrian requests whose saved URL contains `/api` and whose status is 500–599. The forms `5XX` and `5**` work the same way.
+- `-favicon` excludes lines containing that text, ignoring case. `-url:js` restricts the exclusion to the URL. Country codes, status patterns and protocols still match their own fields, so `-DE -5xx -http3` excludes all three.
+- `http3 -favicon | http2 -404` applies each exclusion only to its own alternative. Use the same exclusion on both sides of `|` to apply it to both groups.
 - `DE 404 | AT 403` finds German requests with status 404 or Austrian requests with status 403.
 - `url:js` looks for the fragment `js` in the saved URL. Use this prefix when a fragment looks like a country code or status.
 
@@ -246,6 +250,7 @@ The endpoint returns [Prometheus text format 0.0.4](https://prometheus.io/docs/i
 | `youshallnotpass_unassigned_http_requests_total` | Counter | Requests logged by the NGINX default site |
 | `youshallnotpass_unassigned_http_responses_total` | Counter | Default site responses split by `status_class` (1xx through 5xx) |
 | `youshallnotpass_unassigned_http_response_bytes_total` | Counter | Response body bytes logged by the default site |
+| `youshallnotpass_http_blocked_requests_total` | Counter | [Gateway blocks](#blocked-http-requests) by scope, reason and status |
 | `youshallnotpass_http_requests_total` | Counter | Logged service requests |
 | `youshallnotpass_http_request_bytes_total` | Counter | Logged service request bytes including headers and body |
 | `youshallnotpass_http_response_bytes_total` | Counter | Logged service response body bytes |
@@ -299,6 +304,16 @@ Service counters reset at process startup and when monitoring resumes. The colle
 The access log reader recognizes the exact JSON format generated by YouShallNotPass and extracts the fields needed for counters and the RAM log directly. Escaped values, alternate field order and older formats use the JSON parser. Both paths apply the same limits and skip incomplete lines until they are complete. Hourly aggregates are written in batches of up to 128 rows. IP addresses, methods and URLs stay out of those aggregates.
 
 The NGINX error reader caches up to 128 diagnostic fingerprints and their classifications in memory. Repeated errors reuse the classification. The reader resolves the host and severity for each line. The cache holds no raw messages or request fields.
+
+## Blocked HTTP requests
+
+When monitoring is enabled, `youshallnotpass_http_blocked_requests_total` counts [gateway decisions](access.md#blocked-connections) independently of file persistence. Only observed combinations appear. The labels are `reason`, `status` (444 or 403) and `scope`. Host and stream scopes include `host_id` and `host_name` or `stream_id` and `stream_name`. The other scopes are `default`, `admin` and `metrics`. IP addresses, URLs and access list names never appear in these labels.
+
+```promql
+sum by (scope, reason, status) (increase(youshallnotpass_http_blocked_requests_total[5m]))
+```
+
+With persistence enabled, saved host, stream portal and unassigned HTTP lines include `reason=…` after the source. The console and metrics endpoint do not create access files. Upstream 403 responses, ordinary authentication failures and TLS rejections before HTTP do not increment this counter. The internal access check can still report 403 in Ruby-Management when the final NGINX result is 444.
 
 ## Investigating HTTP 403 responses
 

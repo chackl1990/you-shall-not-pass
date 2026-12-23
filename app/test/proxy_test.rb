@@ -78,7 +78,7 @@ class ProxyTest < GateTest
     end
     stream_port = TCPServer.open('127.0.0.1', 0) { |s| s.addr[1] }
     Store.save('streams', 'incoming_port'=>stream_port, 'tcp'=>true, 'port'=>6543, 'target'=>'127.0.0.1',
-                          'login'=>'gui', 'auth_domain'=>'portal.test', 'access_log_url'=>'domain')
+                          'login'=>'gui', 'enabled'=>true, 'auth_domain'=>'portal.test', 'access_log_url'=>'domain')
     cases = [
       ['sanitized', '/photos/view?key=private', '/photos/view'],
       ['portal', '/private?private', ''],
@@ -129,6 +129,7 @@ class ProxyTest < GateTest
   end
 
   def test_cloudflare_visitor_forwarding_and_error_sources
+    Store.save('settings', Store.settings.merge('blocked_response'=>'403'))
     @checks = AccessListener.new
     target = TCPServer.new('127.0.0.1', 0)
     host = Store.save('hosts', proxy_record.merge('login'=>'none', 'force_ssl'=>true,
@@ -251,7 +252,8 @@ class ProxyTest < GateTest
       assert_includes config, 'auth_request_set $console_ip $upstream_http_x_gate_client;'
       locations = Proxy.management_locations(console)
       assert_equal 3, locations.scan('auth_request /_nrg/check;').size
-      assert_equal 3, locations.scan('proxy_set_header X-Gate-IP $console_ip;').size
+      assert_equal 3, locations.scan('try_files /_never_exists @console;').size
+      assert_equal 1, locations.scan('proxy_set_header X-Gate-IP $console_ip;').size
       assert_equal 2, locations.scan('client_max_body_size 32k;').size
       refute_includes config, "set $gate_log_scope hosts:#{console['id']};"
       assert_nil LocationPolicy.resolve(console, nil)
@@ -424,6 +426,7 @@ class ProxyTest < GateTest
   end
 
   def test_real_nginx_reloads_and_authorizes_before_redirecting
+    Store.save('settings', Store.settings.merge('blocked_response'=>'403'))
     skip 'nginx required' unless system('nginx', '-v', out: File::NULL, err: File::NULL)
     Store.save('hosts', proxy_record.merge('cache'=>true, 'locations'=>[{'path'=>'/media', 'target'=>'127.0.0.1/files', 'port'=>8888}]))
     list = Store.save('user_lists', 'name'=>'Visitors', 'type'=>'local', 'enabled'=>true)
@@ -650,7 +653,7 @@ class ProxyTest < GateTest
 
   def test_nginx_public_basic_and_gui_boundaries
     skip 'nginx required' unless system('nginx', '-v', out: File::NULL, err: File::NULL)
-    Store.save('settings', Store.settings.merge('login_delay'=>2))
+    Store.save('settings', Store.settings.merge('login_delay'=>2, 'blocked_response'=>'403', 'default_site'=>'404'))
     start_public
     target = TCPServer.new('127.0.0.1', 0)
     app = upload = nil
@@ -808,6 +811,7 @@ class ProxyTest < GateTest
   end
 
   def test_custom_locations_real_nginx_overrides_and_stale_configuration
+    Store.save('settings', Store.settings.merge('blocked_response'=>'403'))
     skip 'nginx required' unless system('nginx', '-v', out: File::NULL, err: File::NULL)
     start_public
     target = TCPServer.new('127.0.0.1', 0)

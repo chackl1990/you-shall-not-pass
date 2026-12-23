@@ -56,7 +56,7 @@
         </label>
       <% end %>
       <% if access_view
-           help = "Search by country code (DE), URL fragment (/api) or status (404, 5xx, 5XX or 5**). Spaces mean AND. | means OR. Try DE /api 5xx | US 404. Use url:js for short URL fragments." %>
+           help = "Search by protocol (http, https, http2, http3), country code (DE), URL fragment (/api) or status (404, 5xx, 5XX or 5**). Spaces mean AND. | means OR. Use -word to exclude matching lines within one group. Try http3 -favicon | US -5xx. Use url:js for short URL fragments." %>
         <div class="col-md">
           <div class="form-label">
             <label for="log-search">Search</label>

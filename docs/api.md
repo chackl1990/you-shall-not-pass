@@ -41,6 +41,8 @@ Send a JSON object up to 1 MiB. Certificate validation and upload also accept mu
 }
 ```
 
+The native host and stream endpoints accept the boolean `http3`. The default is `true`, including for older records without a saved choice. Send `{"http3":false}` in a partial PUT to turn it off for one HTTPS host or stream sign-in page. The setting does not affect the TCP or UDP stream itself.
+
 On `POST /api/v1/hosts`, omit `certificate_id` or send `null` to match all source domains automatically. A matching wildcard takes priority over an exact certificate. An explicit certificate ID takes precedence. If there is no match, the ID stays empty. On update, omitting the ID preserves the assignment and sending `null` clears it.
 
 Check the intended `allow_ids`, `user_list_ids` and `certificate_id` before activation. Use `otp_bypass_ids` for network lists exempt from the second factor and `bypass_ids` for full login exemptions. User list summaries expose only ID, name, type and enabled status. Configure HTTPS for authenticated services. A partial PUT preserves unspecified values. Do not send the record ID as a body field. Configure advanced Nginx fragments, secrets and enrollment via the management UI.

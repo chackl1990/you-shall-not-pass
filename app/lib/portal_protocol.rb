@@ -33,6 +33,11 @@ module PortalProtocol
     extra = data.keys - BASE
     return op == 'global' && extra.empty? && !data['session'] if scope == 'global'
     return false unless /\A(?:hosts|streams):[1-9]\d{0,18}\z/.match?(scope)
+    if op == 'redirect'
+      return false if data['session']
+      return true if extra.empty?
+      return scope.start_with?('hosts:') && extra == ['selector'] && /\A[a-f0-9]{64}\.\d{1,9}\z/.match?(data['selector'])
+    end
     if op == 'check'
       return false unless scope.start_with?('hosts:') && (extra - %w[selector basic tls]).empty?
       return false unless %w[0 1].include?(data['tls'])

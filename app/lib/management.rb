@@ -12,6 +12,7 @@ module Management
   extend self
   Forbidden = Class.new(StandardError)
   RESOURCES = %w[hosts streams].freeze
+  DEFAULT_SITES = %w[block 444 403 404 welcome redirect html].freeze
   KINDS = %w[hosts streams users user_lists members lists locks settings certificates].freeze
   REFERENCES = {
     'lists'=>%w[allow_ids deny_ids bypass_ids otp_bypass_ids list_ids global_ids metrics_allow_ids],
@@ -225,6 +226,8 @@ module Management
         raise ArgumentError, 'Landlock mode is set by the container.' if mode && Isolation.overridden?
         delay = row.fetch('login_delay', 5)
         raise ArgumentError, 'Login delay must be 2–60 seconds.' unless delay.is_a?(Integer) && (2..60).cover?(delay)
+        raise ArgumentError, 'Choose 444 or 403 for blocked connections.' unless %w[444 403].include?(row.fetch('blocked_response', '444'))
+        raise ArgumentError, 'Choose a response for unmatched requests.' unless DEFAULT_SITES.include?(row.fetch('default_site', 'block'))
         Access.validate_settings!(row)
         AccessURL.markers(row)
         if row.values_at('geoip_source', 'geoip_url') != old.values_at('geoip_source', 'geoip_url')

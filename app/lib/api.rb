@@ -109,7 +109,7 @@ module ApiRoutes
   }.freeze
   TEXT = %w[name type scheme target redirect_url auth_domain login default_rule conflict logic path].freeze
   NUMBERS = %w[port acme_port incoming_port timeout redirect_code certificate_id].freeze
-  FLAGS = %w[enabled proxy_redirect proxy_buffering acme_passthrough tcp udp stream_tls websockets cache block_exploits forward_auth force_ssl http2 hsts
+  FLAGS = %w[enabled proxy_redirect proxy_buffering acme_passthrough tcp udp stream_tls websockets cache block_exploits forward_auth force_ssl http2 http3 hsts
              hsts_subdomains preserve_path cloudflare_only].freeze
   IDS = %w[allow_ids deny_ids bypass_ids otp_bypass_ids user_list_ids manager_ids].freeze
   PUBLIC_FIELDS = (TEXT + NUMBERS + FLAGS + IDS + %w[domains locations]).freeze
@@ -444,6 +444,7 @@ module ApiRoutes
     if row['locations']
       row['locations'] = row['locations'].map { |l| l.slice('scheme','target','path','port') }
     end
+    row['http3'] = record.fetch('http3', true) unless type
     return row unless type
     output = {'id'=>row['id'], 'meta'=>{}}
     NPM_MAP.fetch(type).each { |key, field| output[key] = row[field] if row.key?(field) }

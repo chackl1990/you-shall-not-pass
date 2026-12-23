@@ -10,6 +10,7 @@ require_relative 'admin'
 require_relative 'api'
 require_relative 'monitoring'
 require_relative 'portal_process'
+require_relative 'request_block'
 
 class App
   include AuthRoutes
@@ -65,7 +66,8 @@ class App
     if @scope == 'metrics'
       return [404, HEADERS.dup, []] unless @path == '/metrics' && Store.monitoring?
       return denied unless @req.scheme == 'http' && @req.get? && @req.query_string.empty?
-      return denied if Access.check(nil, env.fetch('HTTP_X_GATE_IP'), scope: 'admin', metrics: true) == :deny
+      decision = Access.check(nil, env.fetch('HTTP_X_GATE_IP'), scope: 'admin', metrics: true) { |reason| return policy_denial(reason) }
+      return denied unless decision == :allow
       return denied unless Monitoring.authorized?(env['HTTP_AUTHORIZATION'])
       monitor = Monitoring.current
       return [503, HEADERS.dup, []] unless monitor
@@ -75,7 +77,8 @@ class App
     @resource = Store.settings
     @peer = env.fetch('HTTP_X_GATE_IP')
     @ip = Access.client_ip(@peer,env['HTTP_X_FORWARDED_FOR'],env['HTTP_X_REAL_IP'])
-    return denied if Access.check(nil,@ip,scope:'admin',peer:@peer) == :deny
+    decision = Access.check(nil, @ip, scope:'admin', peer:@peer, settings:@resource) { |reason| return policy_denial(reason) }
+    return denied unless decision == :allow
     return denied unless @req.ssl?
     if @scope == 'admin' && @path == '/monitoring/live'
       return [404, HEADERS.dup, []] unless Store.monitoring?
@@ -161,6 +164,13 @@ class App
   def redirect(path) = [303,HEADERS.merge('location'=>path),[]]
   def json(data,status=200) = [status,HEADERS.merge('content-type'=>'application/json'),[JSON.generate(data)]]
   def denied = json({error:'Access denied'},403)
+
+  def policy_denial(reason)
+    return denied unless @req.get_header('HTTP_X_GATE_BLOCKS') == '1'
+    headers = RequestBlock.headers(reason)
+    return denied if headers.empty?
+    [RequestBlock::INTERNAL, HEADERS.merge(headers), []]
+  end
 
   def partial(name)
     ERB.new(File.read(File.join(ROOT,'views',"#{name}.erb"), encoding: Encoding::UTF_8),trim_mode:'-').result(binding)

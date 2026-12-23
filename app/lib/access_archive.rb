@@ -2,6 +2,7 @@
 
 require_relative 'store'
 require_relative 'access_url'
+require_relative 'request_block'
 
 require 'time'
 require 'zlib'
@@ -18,11 +19,11 @@ module AccessArchive
   FILE_NAME = /\A\d{4}-\d\d-\d\d(?:-(hosts|streams)-([1-9]\d{0,18}))?(?:-legacy-[a-f0-9]{64})?(?:-part-\d+)?\.log(?:\.gz)?\z/
   # Older files put the country after the IP, or have no country at all.
   STAMP = /\A(?<stamp>\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)/
-  SCHEME_PREFIX = {'http'=>' http', 'https'=>' https'}.freeze
-  SERVICE_PREFIX = /#{STAMP}(?: (?<scheme>https?))? (?<label>[a-zA-Z0-9][a-zA-Z0-9._-]{0,119})/
+  SCHEME_PREFIX = %w[http https http2 http3].to_h { |name| [name, " #{name}".freeze] }.freeze
+  SERVICE_PREFIX = /#{STAMP}(?: (?<scheme>http[s23]?))? (?<label>[a-zA-Z0-9][a-zA-Z0-9._-]{0,119})/
   IP = /(?<ip>[a-fA-F0-9.:]{2,45})/
   EVENT_FIELDS = /(?<method>[A-Z]{2,12}) (?<status>\d{1,3}) (?<bytes>\d{1,20})/
-  SOURCE = /(?: (?:upstream|access-denied|nginx))?/
+  SOURCE = /(?: (?:upstream|access-denied|nginx))?(?: reason=(?<block>#{Regexp.union(RequestBlock::REASONS)}))?/
   ENDING = /(?: (?<url>#{AccessURL::URL}))?\n\z/
   LINE = /#{SERVICE_PREFIX} (?<country>[A-Z]{2}) #{IP} #{EVENT_FIELDS}#{SOURCE}#{ENDING}/
   IP_FIRST_LINE = /#{SERVICE_PREFIX} #{IP} (?:(?:[🇦-🇿]{2}|🌐) )?(?<country>[A-Z]{2}) #{EVENT_FIELDS}#{SOURCE}#{ENDING}/
@@ -38,42 +39,61 @@ module AccessArchive
       raise ArgumentError, "Search accepts up to #{MAX_LENGTH} characters." if query.length > MAX_LENGTH
       @groups = query.downcase.split('|').map(&:split).reject(&:empty?)
       raise ArgumentError, "Search accepts up to #{MAX_TERMS} terms." if @groups.sum(&:size) > MAX_TERMS
-      @groups.each do |group|
-        group.map! do |term|
-          case term
-          when /\A[a-z]{2}\z/ then [:country, term.upcase]
-          when /\A\d{3}\z/ then [:status, term]
-          when /\A\d(?:xx|\*\*)\z/ then [:status, term[0]]
-          else [:url, term.delete_prefix('url:')]
-          end
-        end
-      end
-      # Skip parsing unlikely lines on sparse searches. Pick a required term
-      # from each alternative. Only a parsed, authorized row can match below.
-      @candidate = Regexp.union(@groups.map do |group|
-        field, term = group.find { |key, _| key == :status } || group.first
+      @groups.each { |group| group.map! { |word| parse(word) } }
+      # A negative-only alternative can match any line. Otherwise use
+      # one required positive term per alternative before parsing the row.
+      candidates = @groups.map do |group|
+        positive = group.reject(&:last)
+        return if positive.empty?
+        field, term = positive.find { |key, _| key == :status } || positive.first
         case field
         when :status then term.length == 1 ? / #{term}\d\d \d/ : / #{term} \d/
-        when :country then " #{term} "
+        when :country, :protocol then " #{term} "
         when :url then /#{Regexp.escape(term)}/i
         end
-      end)
+      end
+      @candidate = Regexp.union(candidates)
     end
 
     def match?(row)
       country = status = url = nil
       @groups.any? do |group|
-        group.all? do |field, term|
-          case field
-          when :country
-            row.regexp != LEGACY_LINE && (country ||= row[:country]) == term
-          when :status
-            status ||= row[:status]
-            status.length == 3 && status.start_with?(term)
-          when :url
-            url ||= row[:url]&.downcase
-            url && !term.empty? && url.include?(term)
-          end
+        group.all? do |field, term, exclude|
+          found = case field
+                  when :protocol
+                    row.regexp != LEGACY_LINE && row[:scheme] == term
+                  when :country
+                    row.regexp != LEGACY_LINE && (country ||= row[:country]) == term
+                  when :status
+                    status ||= row[:status]
+                    status.length == 3 && status.start_with?(term)
+                  when :line
+                    term.match?(row.string)
+                  when :url
+                    url ||= row[:url]&.downcase
+                    url && !term.empty? && url.include?(term)
+                  end
+          exclude ? !found : found
+        end
+      end
+    end
+
+    private
+
+    def parse(word)
+      exclude = word.start_with?('-')
+      term = word.delete_prefix('-')
+      raise ArgumentError, 'Enter a term after the minus sign.' if term.empty?
+      case term
+      when 'http', 'https', 'http2', 'http3' then [:protocol, term, exclude]
+      when /\A[a-z]{2}\z/ then [:country, term.upcase, exclude]
+      when /\A\d{3}\z/ then [:status, term, exclude]
+      when /\A\d(?:xx|\*\*)\z/ then [:status, term[0], exclude]
+      else
+        if exclude && !term.start_with?('url:')
+          [:line, /#{Regexp.escape(term)}/i, true]
+        else
+          [:url, term.delete_prefix('url:'), exclude]
         end
       end
     end
@@ -218,8 +238,9 @@ module AccessArchive
         country = Logbook.countries.access_code(ip)
       end
       source = row['source'] unless legacy
+      reason = row['block'] unless legacy
       protocol = SCHEME_PREFIX[row['scheme']] unless legacy
-      line = "#{stamp}#{protocol} #{label}#{" #{country}" if country} #{ip} #{row['method']} #{row['status']} #{row['bytes']}#{" #{source}" if source}#{" #{row['url']}" if row['url']}\n"
+      line = "#{stamp}#{protocol} #{label}#{" #{country}" if country} #{ip} #{row['method']} #{row['status']} #{row['bytes']}#{" #{source}" if source}#{" reason=#{reason}" if reason}#{" #{row['url']}" if row['url']}\n"
       raise ArgumentError unless pattern.match?(line)
       services = buffers[day] ||= {}
       (services[scope] ||= +''.b) << line
@@ -326,12 +347,13 @@ module AccessArchive
   def reader(scope, ip, service, allowed, raw, path, filter)
     folder = File.basename(File.dirname(path))
     label = folder.partition('-#').first if service && LogFiles::SERVICE.match?(folder)
+    candidate = filter&.candidate
     last_stamp = at = nil
     lambda do |line|
       next unless ip.empty? || line.include?(ip)
       line.force_encoding(Encoding::UTF_8)
       next unless line.valid_encoding?
-      next if filter && !filter.candidate.match?(line)
+      next if candidate && !candidate.match?(line)
       if label && (match = LINE.match(line) || IP_FIRST_LINE.match(line))
         next unless match[:label] == label
         key = service
@@ -357,6 +379,7 @@ module AccessArchive
       next [at, line] if raw
       {'at'=>at, 'scope'=>key, 'ip'=>match[:ip], 'method'=>match[:method],
        'scheme'=>(match[:scheme] unless match.regexp == LEGACY_LINE),
+       'block'=>(match[:block] unless match.regexp == LEGACY_LINE),
        'status'=>match[:status].to_i, 'bytes'=>match[:bytes].to_i, 'url'=>match[:url]}.compact
     end
   end

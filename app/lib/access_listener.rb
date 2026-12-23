@@ -50,7 +50,7 @@ class AccessListener
 
   class Worker
     include Scgi
-    FIELDS = %w[CONTENT_LENGTH SCGI GATE_SCOPE GATE_CHECK GATE_IP GATE_LOCATION SCHEME
+    FIELDS = %w[CONTENT_LENGTH SCGI GATE_SCOPE GATE_CHECK GATE_IP GATE_LOCATION GATE_REDIRECT SCHEME
                 XFF REAL_IP CF_IP COOKIE AUTHORIZATION BASIC_PROMPT].freeze
     EMPTY = {
       200=>"Status: 200 OK\r\nContent-Length: 0\r\n\r\n",
@@ -96,10 +96,17 @@ class AccessListener
         data['op'] = 'global'
         return PortalPolicy.new.call(data, access: true)
       end
-      data['op'] = 'check'
-      data['tls'] = fields['SCHEME'] == 'https' ? '1' : '0'
       selector = fields['GATE_LOCATION']
       data['selector'] = selector unless selector.to_s.empty?
+      if fields['GATE_REDIRECT'] == '1'
+        data['op'] = 'redirect'
+        policy = PortalPolicy.new
+        status, headers = policy.call(data, access: true)
+        headers['x-gate-visitor'] = policy.verified_visitor if policy.verified_visitor
+        return [status, headers]
+      end
+      data['op'] = 'check'
+      data['tls'] = fields['SCHEME'] == 'https' ? '1' : '0'
       if data['tls'] == '1' && (basic = fields['AUTHORIZATION'].to_s[/\ABasic ([A-Za-z0-9+\/=]{1,2048})\z/i, 1])
         data['basic'] = basic
       end

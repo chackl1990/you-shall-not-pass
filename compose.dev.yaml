@@ -7,6 +7,7 @@ services:
     ports: !override
       - "28080:80"
       - "28443:443"
+      - "28443:443/udp"
       - "28081:81"
       - "28082:82"
     environment:

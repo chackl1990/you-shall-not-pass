@@ -1,0 +1,245 @@
+# frozen_string_literal: true
+
+require_relative 'helper'
+require_relative '../lib/app'
+require_relative 'portal_client'
+require 'puma'
+require 'timeout'
+
+# A 444 must be an empty connection on the wire, never an HTTP 444 reply.
+# Read NGINX's own access log so that the tests cover internal redirects too.
+class BlockResponseTest < GateTest
+  include PortalClient
+  PORTS = %w[NRG_STATUS_PORT NRG_HTTP_PORT NRG_HTTPS_PORT NRG_ADMIN_PORT NRG_METRICS_PORT].freeze
+  ENV_KEYS = (PORTS + %w[NRG_PUMA_PORT NRG_IPV6]).freeze
+  LOOPBACK = '127.0.0.1'
+
+  def setup
+    @old_env = ENV.to_h.slice(*ENV_KEYS)
+    super
+    skip 'NGINX required' unless system('nginx', '-v', out: File::NULL, err: File::NULL)
+    Gate.setup
+    ENV['NRG_IPV6'] = '0'
+    reserved = PORTS.map { TCPServer.new(LOOPBACK, 0) }
+    PORTS.zip(reserved).each { |key, socket| ENV[key] = socket.local_address.ip_port.to_s }
+    start_public
+    @puma = Puma::Server.new(App.new, nil, min_threads:0, max_threads:2)
+    @puma.add_tcp_listener(LOOPBACK, 0)
+    ENV['NRG_PUMA_PORT'] = @puma.connected_ports.first.to_s
+    @puma.run
+    @target = TCPServer.new(LOOPBACK, 0)
+    @requests = Queue.new
+    @backend = Thread.new do
+      loop do
+        peer = @target.accept
+        @requests << peer.gets("\r\n\r\n").lines.first
+        # A regular upstream cannot supply the private policy decision.
+        peer.write("HTTP/1.1 403 Forbidden\r\nX-Gate-Block: global_block\r\nContent-Length: 8\r\nConnection: close\r\n\r\nUpstream")
+      ensure
+        peer&.close
+      end
+    end
+    @scopes = {'admin'=>'admin', 'metrics'=>'metrics'}
+    @events = []
+    @list = Store.save('lists', 'name'=>'Local', 'type'=>'ip', 'enabled'=>true, 'entries'=>[LOOPBACK]).fetch('id')
+    Feeds.update('cloudflare', ['192.0.2.0/24'], 3600)
+    host('deny', 'deny_ids'=>[@list])
+    host('upgrade', 'force_ssl'=>true, 'default_rule'=>'deny',
+         'locations'=>[{'path'=>'/public', 'target'=>LOOPBACK, 'port'=>@target.addr[1], 'access'=>{'login'=>'none'}}])
+    host('locked')
+    Store.save('locks', 'scope'=>@scopes.fetch('locked'), 'type'=>'hard', 'rule'=>LOOPBACK)
+    host('edge', 'cloudflare_only'=>true)
+    host('restricted', 'default_rule'=>'deny')
+    host('gui', 'login'=>'gui')
+    Store.save('locks', 'scope'=>@scopes.fetch('gui'), 'type'=>'soft', 'rule'=>LOOPBACK)
+    host('basic', 'login'=>'basic')
+    host('blocked', 'login'=>'gui', 'deny_ids'=>[@list])
+    host('app', 'acme_passthrough'=>true, 'acme_port'=>@target.addr[1],
+         'locations'=>[{'path'=>'/private', 'target'=>LOOPBACK, 'port'=>@target.addr[1],
+                        'access'=>{'login'=>'none', 'deny_ids'=>[@list]}}])
+    stream = Store.save('streams', 'enabled'=>true, 'login'=>'gui', 'auth_domain'=>'stream.test',
+                        'incoming_port'=>TCPServer.open(LOOPBACK, 0) { |s| s.addr[1] }, 'tcp'=>true,
+                        'target'=>LOOPBACK, 'port'=>@target.addr[1], 'deny_ids'=>[@list])
+    @scopes['stream'] = "streams:#{stream['id']}"
+  ensure
+    reserved&.each(&:close)
+  end
+
+  def teardown
+    @backend&.kill&.join
+    @target&.close
+    @puma&.stop(true)
+    ENV_KEYS.each { |key| ENV[key] = @old_env[key] }
+    super
+  end
+
+  def host(name, options = {})
+    row = Store.save('hosts', {'enabled'=>true, 'domains'=>["#{name}.test"], 'type'=>'proxy',
+                               'login'=>'none', 'target'=>LOOPBACK, 'port'=>@target.addr[1]}.merge(options))
+    @scopes[name] = "hosts:#{row['id']}"
+  end
+
+  def exchange(name, path, sni, connection: 'close')
+    port = case name
+           when 'admin' then Proxy.admin_port
+           when 'metrics' then Proxy.metrics_port
+           else sni ? Proxy.https_port : Proxy.http_port
+           end
+    Socket.tcp(LOOPBACK, port) do |socket|
+      io = socket
+      if sni
+        # A silent TLS close may omit close_notify. Check all application
+        # bytes rather than accepting a failed handshake as a valid denial.
+        context = OpenSSL::SSL::SSLContext.new
+        context.options |= OpenSSL::SSL::OP_IGNORE_UNEXPECTED_EOF
+        io = OpenSSL::SSL::SSLSocket.new(socket, context)
+        io.hostname = "#{sni}.test"
+        io.connect
+      end
+      io.write("GET #{path} HTTP/1.1\r\nHost: #{name}.test\r\nConnection: #{connection}\r\n\r\n")
+      io.read
+    ensure
+      io.close if sni
+    end
+  end
+
+  def expect_response(name, status, reason = '', path: '/', sni: nil)
+    wire = exchange(name, path, sni)
+    if status == 444
+      assert_empty wire, "#{name}#{path} should close silently"
+    else
+      assert_match(/\AHTTP\/1\.1 #{status} /, wire, "#{name}#{path}")
+      refute_match(/^X-Gate-/i, wire)
+      refute_includes wire, reason unless reason.empty?
+    end
+    @events << [@scopes.fetch(name, 'default'), sni ? 'https' : 'http', status, reason]
+    wire
+  end
+
+  def with_nginx
+    Proxy.apply(bootstrap:true)
+    pid = spawn('nginx', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf', '-g', 'daemon off;')
+    Timeout.timeout(10) do
+      version = File.read("#{Proxy.directory}/nginx.conf")[/return 200 "([a-f0-9]{24})"/, 1]
+      sleep(0.01) until Proxy.serving?(version)
+      yield
+    end
+  ensure
+    if pid
+      Process.kill('TERM', pid)
+      Process.wait(pid)
+    end
+  end
+
+  def exercise(status)
+    with_nginx do
+      expect_response('unknown', status, 'unassigned_host')
+      expect_response('unknown', status, 'unassigned_host', sni:'gui')
+      expect_response('deny', status, 'deny_list')
+      expect_response('app', status, 'deny_list', path:'/private/file')
+      expect_response('restricted', status, 'default_deny')
+      expect_response('upgrade', status, 'default_deny')
+      expect_response('upgrade', 301, path:'/public/file')
+      expect_response('locked', status, 'hard_lock')
+      expect_response('edge', status, 'cloudflare_required')
+      expect_response('blocked', status, 'deny_list')
+      expect_response('stream', status, 'deny_list')
+      expect_response('stream', status, 'deny_list', sni:'stream')
+      expect_response('gui', 308)
+      expect_response('blocked', status, 'deny_list', sni:'blocked')
+      expect_response('blocked', status, 'deny_list', sni:'blocked', path:'/_gate/login')
+      expect_response('stream', status, 'deny_list', sni:'stream', path:'/_gate/login')
+      assert_match(/^WWW-Authenticate: Basic /i, expect_response('basic', 401, sni:'basic'))
+      assert_includes expect_response('gui', 303, sni:'gui'), '/_gate/login'
+      assert_includes expect_response('app', 403, path:'/backend'), 'Upstream'
+      # Missing scrape credentials are a regular 403, excluded from access events.
+      assert_match(/\AHTTP\/1\.1 403 /, exchange('metrics', '/metrics', nil))
+      Store.save('settings', Store.settings.merge('global_ids'=>[@list]))
+      expect_response('gui', status, 'global_block')
+      expect_response('app', status, 'global_block', path:'/.well-known/acme-challenge/test')
+      expect_response('unknown', status, 'global_block')
+      expect_response('admin', status, 'global_block', path:'/login', sni:'admin')
+      expect_response('metrics', status, 'global_block', path:'/metrics')
+      assert_equal 1, @requests.size
+      assert_equal "GET /backend HTTP/1.1\r\n", @requests.pop
+    end
+    actual = File.foreach(Logbook.active).map do |line|
+      assert_match LiveTraffic::NGINX_LINE, line
+      event = JSON.parse(line)
+      if event['block'] == 'unassigned_host'
+        assert_equal 'nginx', event['source']
+      elsif !event['block'].to_s.empty?
+        assert_equal 'access-denied', event['source']
+      elsif event['status'] == 403
+        assert_equal 'upstream', event['source']
+      end
+      [*event.values_at('scope', 'scheme', 'status'), event['block'].to_s]
+    end
+    assert_equal @events.tally, actual.tally
+  end
+
+  def test_keep_alive_requests_close_even_when_monitoring_is_off
+    Store.save('settings', Store.settings.merge('monitoring_enabled'=>false))
+    with_nginx do
+      assert_empty exchange('unknown', '/', nil, connection:'keep-alive')
+      assert_empty exchange('deny', '/', nil, connection:'keep-alive')
+      assert_empty exchange('blocked', '/_gate/login', 'blocked', connection:'keep-alive')
+    end
+    refute File.exist?(Logbook.active)
+  end
+
+  def test_https_transport_selection_by_name
+    host('tcp', 'force_ssl'=>true, 'http3'=>false, 'http2'=>true)
+    host('quic', 'force_ssl'=>true)
+    Proxy.stub(:http3_supported?, false) do
+      config = Proxy.preview
+      refute_match(/listen .* quic|http3 on|add_header Alt-Svc/, config)
+      assert_includes config, "listen #{Proxy.https_port} ssl;"
+    end
+    skip 'NGINX with HTTP/3 required' unless Proxy.http3_supported?
+    config = Proxy.preview
+    assert_equal 1, config.scan(/listen \d+ quic reuseport/).size
+    assert_includes config, 'http3 off;'
+    assert_includes config, 'http2 on;'
+    with_nginx do
+      assert_match(/^Alt-Svc: h3=":443"; ma=3600/i, exchange('quic', '/', 'quic'))
+      refute_match(/^Alt-Svc:/i, exchange('tcp', '/', 'tcp'))
+      refute_match(/^Alt-Svc:/i, exchange('quic', '/', nil))
+      refute_match(/^Alt-Svc:/i, exchange('admin', '/', 'admin'))
+      next unless system('curl', '-V', out: File::NULL) && `curl -V`.include?('HTTP3')
+      port = Proxy.https_port
+      fetch = lambda do |name, *extra|
+        Open3.capture3('curl', '-ksS', '--http3-only', '--noproxy', '*', '--max-time', '2',
+                       '--resolve', "#{name}.test:#{port}:127.0.0.1", '-D', '-', '-w', 'version=%{http_version}',
+                       *extra, "https://#{name}.test:#{port}/")
+      end
+      response, error, result = fetch.call('quic')
+      assert result.success?, error
+      assert_match(/HTTP\/3 403/, response)
+      assert_includes response, 'Upstream'
+      assert_includes response, 'version=3'
+      assert_includes response.downcase, %(alt-svc: h3=":#{port}"; ma=3600)
+      refute_includes fetch.call('tcp').first, 'Upstream'
+      refute_includes fetch.call('quic', '-H', 'Host: tcp.test').first, 'Upstream'
+      assert_equal 3, @requests.size
+      h2, error, result = Open3.capture3('curl', '-ksS', '--http2', '--noproxy', '*', '--max-time', '2',
+                                         '--resolve', "tcp.test:#{port}:127.0.0.1", '-w', 'version=%{http_version}',
+                                         "https://tcp.test:#{port}/")
+      assert result.success?, error
+      assert_includes h2, 'version=2'
+      logs = File.readlines(Logbook.active).map { |line| JSON.parse(line) }
+      assert_equal %w[http http2 http3 https], logs.map { |row| row['scheme'] }.uniq.sort
+      assert logs.any? { |row| row['scheme'] == 'http3' && row['url'].start_with?('https://quic.test') }
+      assert logs.any? { |row| row['scheme'] == 'http2' && row['url'].start_with?('https://tcp.test') }
+    end
+  end
+
+  def test_default_closes_without_http_response
+    exercise(444)
+  end
+
+  def test_forbidden_mode_preserves_denial_reasons
+    Store.save('settings', Store.settings.merge('blocked_response'=>'403', 'default_site'=>'block'))
+    exercise(403)
+  end
+end

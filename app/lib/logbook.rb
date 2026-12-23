@@ -128,7 +128,7 @@ module Logbook
       @denials.delete(key)
       @denials[key] = now + 60
     end
-    event('ruby_management', "Access check 403 · #{scope} · #{label}")
+    event('ruby_management', "Internal SCGI · Access check 403 · #{scope} · #{label}")
   rescue StandardError
     # Logging must never change a decision.
     nil
@@ -167,6 +167,8 @@ module Logbook
   def metric_label(value) = value.to_s.gsub(/["\\\n]/) { |c| c == "\n" ? '\n' : "\\#{c}" }.freeze
   def host_names = @host_names || {}
   def host_ids = host_names.keys
+  SYSTEM_SCOPES = %w[admin metrics default].to_h { |scope| [scope, %(scope="#{scope}").freeze] }.freeze
+  def block_labels = @block_labels || SYSTEM_SCOPES
 
   def refresh_servers(startup: false)
     settings = Store.settings
@@ -176,12 +178,15 @@ module Logbook
       saved_scopes << scope if monitoring && LogFiles.persist?(settings, key)
     end
     labels = {}
+    block_labels = SYSTEM_SCOPES.dup
     servers = {}
     %w[hosts streams].each do |kind|
       Store.all(kind).each do |item|
-        if kind == 'hosts'
-          labels[Integer(item.fetch('id'))] = metric_label(item['name'])
-        end
+        id = Integer(item.fetch('id'))
+        name = metric_label(item['name'])
+        labels[id] = name if kind == 'hosts'
+        type = kind == 'hosts' ? 'host' : 'stream'
+        block_labels["#{kind}:#{id}"] = %(scope="#{type}",#{type}_id="#{id}",#{type}_name="#{name}").freeze
         next unless item.fetch('enabled', true)
         if monitoring && LogFiles.persist?(item)
           saved_scopes << "#{kind}:#{item['id']}"
@@ -193,6 +198,7 @@ module Logbook
     end
     @servers = servers.freeze
     @host_names = labels.freeze
+    @block_labels = block_labels.freeze
     @log_interval = Integer(settings.fetch('log_interval', 15)).clamp(1, 60)
     RamEvents.logging = monitoring && (settings['access_log'] != false || !saved_scopes.empty?)
     AccessArchive.configure(saved_scopes, startup: startup)

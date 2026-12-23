@@ -3,6 +3,7 @@
 require_relative 'scgi'
 require_relative 'portal'
 require_relative 'portal_protocol'
+require_relative 'request_block'
 
 # Only the isolated portal handles the browser form, assets and HTML.
 class PublicPortal
@@ -31,7 +32,15 @@ class PublicPortal
     raise Invalid if size > AuthForm::LIMIT
     body = client.read(size)
     raise Invalid unless body && body.bytesize == size
-    respond(client, *dispatch(fields, body), head:fields['METHOD'] == 'HEAD')
+    status, headers, response = dispatch(fields, body)
+    if status == 403 && headers.key?(RequestBlock::HEADER)
+      if fields['GATE_BLOCKS'] == '1'
+        status = RequestBlock::INTERNAL
+      else
+        headers.delete(RequestBlock::HEADER)
+      end
+    end
+    respond(client, status, headers, response, head:fields['METHOD'] == 'HEAD')
   rescue Invalid, KeyError, ArgumentError
     respond(client, 403, {}, '')
   rescue ChannelLost
@@ -73,9 +82,10 @@ class PublicPortal
     if ASSETS.key?(name)
       raise Invalid if method == 'POST'
       data['op'] = name == 'stream.js' ? 'stream_asset' : 'asset'
-      status = decide(data).first
+      status, headers = decide(data)
+      return [status, headers, ''] unless status == 200
       type = name.end_with?('.css') ? 'text/css' : 'text/javascript'
-      return [status, {'content-type'=>type}, status == 200 ? ASSETS.fetch(name) : '']
+      return [status, {'content-type'=>type}, ASSETS.fetch(name)]
     end
     raise Invalid unless PortalProtocol::ACTIONS.key?(name)
     csrf_prefix = outer ? '__Host-nrg_access=' : '__Host-csrf='

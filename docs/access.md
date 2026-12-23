@@ -39,6 +39,22 @@ With authentication enabled, **AND** requires a permitted address and a successf
 
 **OR with Default Allow may admit everyone without login.** For a private LAN bypass, choose Default Deny, add the LAN under Allow and use OR, or keep AND and explicitly assign a bypass list. Never depend on OR to enforce both requirements.
 
+### Blocked connections
+
+**Settings → Security → Blocked connection handling** controls what happens after a final HTTP access denial. It leaves the evaluation order, sign-in challenges and upstream responses unchanged. In OR mode a failed network check can still lead to sign-in.
+
+- **Close connection without response (444)** is the default. [NGINX records 444](https://nginx.org/en/docs/http/ngx_http_rewrite_module.html#return) internally and sends no HTTP status line. Over HTTPS the TLS handshake has already completed. With HTTP/2 or HTTP/3 the client may see a stream error. Cloudflare may return [error 520](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-520/).
+- **Return Forbidden (403)** gives clients an explicit HTTP error. The reason stays in the gateway's [access logs and metrics](monitoring.md#blocked-http-requests).
+
+| Reason | Decision |
+| --- | --- |
+| `global_block` | A global blocklist matched. |
+| `hard_lock` | An active hard lock applies. |
+| `cloudflare_required` | The gateway could not verify the required Cloudflare peer. |
+| `deny_list` | A matching Deny list determined the network denial. |
+| `default_deny` | No list matched and the default rule denied access. |
+| `unassigned_host` | The [default site](proxy.md#http) handled an unmatched HTTP request with 444 or 403. |
+
 ### Require Cloudflare connection
 
 When this switch is on, NGINX must see a direct peer in the current Cloudflare ranges. A visitor connecting directly to the origin gets blocked even with an Allow match or a valid login. Cloudflare traffic still follows the host rules. Both lists evaluate the visitor address from `CF-Connecting-IP`. If this header is missing, they evaluate the Cloudflare peer address. On proxied requests the verified visitor address replaces both `X-Forwarded-For` and `X-Real-IP`. Access logs and host error country counters use that same address. An unavailable or expired Cloudflare range list blocks access until it recovers.
@@ -49,7 +65,9 @@ Only trusted peers may supply the client IP. The forwarded chain is traversed fr
 
 ### Global checks through Cloudflare
 
-The default site, HTTP-to-HTTPS redirects and HTTP-01 challenges use global rules before serving content or forwarding a challenge to a device. With a global blocklist or active global hard lock, the gateway verifies the direct peer against Cloudflare's published ranges before using `CF-Connecting-IP`. Both the verified edge and the visitor must pass the global checks. A whitelist cannot override a global blocklist. Other peers and requests without the header follow the usual trusted proxy rules.
+The default site and HTTP-01 challenges use global rules, including when a device receives the challenge. HTTP-to-HTTPS redirects and the root of a stream sign-in page also enforce the service's network rules, hard locks and Cloudflare requirement.
+
+With a global blocklist or active global hard lock, the gateway verifies the direct peer against Cloudflare's published ranges before using `CF-Connecting-IP`. Both the verified edge and the visitor must pass the global checks. A whitelist cannot override a global blocklist. Other peers and requests without the header follow the usual trusted proxy rules.
 
 These global rules also enable background refresh of Cloudflare ranges when no service has **Require Cloudflare connection** selected. The gateway uses the local snapshot during requests. If a global check needs the Cloudflare ranges and the snapshot is missing or expired, it denies the request until the refresh succeeds. This can briefly affect requests with Cloudflare metadata just after enabling a global rule.
 

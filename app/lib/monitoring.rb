@@ -335,6 +335,16 @@ class Monitoring
           output << "#{name}{host_id=\"#{id}\",host_name=\"#{label}\",status_class=\"#{STATUS_CLASSES.fetch(i)}\"} #{count}\n"
         end
       end
+      name = 'youshallnotpass_http_blocked_requests_total'
+      output << "# HELP #{name} HTTP requests blocked by the gateway by scope, reason and NGINX status.\n# TYPE #{name} counter\n"
+      labels = Logbook.block_labels
+      @traffic.blocked_counts.each do |scope, counters|
+        label = labels[scope]
+        next unless label
+        counters.each do |(code, reason), count|
+          output << %(#{name}{#{label},reason="#{reason}",status="#{code}"} #{count}\n)
+        end
+      end
       totals = @traffic.totals
       TRAFFIC.each do |field, (suffix, help)|
         write.call("youshallnotpass_#{suffix}", :counter, help, totals.fetch(field))

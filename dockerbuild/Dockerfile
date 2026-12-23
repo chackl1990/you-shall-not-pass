@@ -26,8 +26,9 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     && ruby -rfiddle -ropenssl -rpsych -rzlib -e 'puts RUBY_DESCRIPTION'
 COPY --from=headers /headers-more /opt/headers-more
 COPY --from=headers /ngx_http_headers_more_filter_module.so /usr/lib/nginx/modules/
+# Check the stream, HTTP/3 and headers-more modules together before caching this base.
 RUN printf '%s\n' 'load_module /usr/lib/nginx/modules/ngx_http_headers_more_filter_module.so;' \
-    'events {}' 'stream {}' 'http { more_clear_headers Server; }' >/tmp/check.conf \
+    'events {}' 'stream {}' 'http { http3 on; more_clear_headers Server; }' >/tmp/check.conf \
     && nginx -t -c /tmp/check.conf && rm /tmp/check.conf
 
 FROM ${BASE_IMAGE} AS app
@@ -40,7 +41,7 @@ RUN ruby --disable=all bin/compile_portal > lib/portal_templates.rb
 USER 0:0
 ENTRYPOINT ["/bin/sh", "/app/bin/init-data"]
 VOLUME ["/data"]
-EXPOSE 80 81 82 443
+EXPOSE 80 81 82 443 443/udp
 STOPSIGNAL SIGTERM
 HEALTHCHECK NONE
 CMD ["bundle", "exec", "ruby", "bin/start"]

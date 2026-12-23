@@ -304,6 +304,17 @@ class LogbookTest < GateTest
     assert_equal [first], search.call('url:js')
     assert_equal [second], search.call('url:502')
     assert_equal [legacy], search.call('legacy 500')
+    assert_equal [second, third, legacy], search.call('-API')
+    assert_equal [third], search.call('DE -upstream')
+    assert_equal [second, third], search.call('-5XX')
+    assert_equal [first, legacy], search.call('-us -2**')
+    assert_equal [second, third, legacy], search.call('-url:js')
+    assert_equal [first, third, legacy], search.call('-url:502')
+    assert_equal [first, second], search.call('DE -200 | US -502')
+    assert_equal [first, third], search.call('-example | 502')
+    assert_equal [first, second, third, legacy], search.call('-.*')
+    assert_empty search.call('-GET')
+    assert_raises(ArgumentError) { search.call('-') }
     %w[ZZ 503 .* upstream].each { |term| assert_empty search.call(term) }
     assert_empty search.call('US 502 | DE 404')
     assert_raises(ArgumentError) { search.call('a' * 257) }
@@ -577,6 +588,12 @@ class LogbookTest < GateTest
     AccessArchive.flush
     expected = "#{stamp} https mail.example.org ZZ 10.100.0.254 GET 301 162 https://mail.example.org/\n"
     assert_equal expected, File.read(access_files.first)
+    %w[http2 http3].each do |transport|
+      sample = raw.sub('"scheme":"https"', %("scheme":"#{transport}"))
+      assert_match LiveTraffic::NGINX_LINE, sample
+      @meter.send(:record, sample, @now)
+      expected << "#{stamp} #{transport} mail.example.org ZZ 10.100.0.254 GET 301 162 https://mail.example.org/\n"
+    end
     Store.save('hosts', @host.merge('domains'=>['mail.example.org'], 'access_log_url'=>'disabled'))
     AccessArchive.configure([@scope], startup: true)
     @meter.send(:record, JSON.generate(JSON.parse(line).merge('scheme'=>'http')), @now)
@@ -584,7 +601,9 @@ class LogbookTest < GateTest
     expected << "#{stamp} http mail.example.org ZZ 192.0.2.1 GET 200 42\n"
     assert_equal expected, File.read(access_files.first)
     assert_equal expected, Logbook.text('access', @manager, search:'ZZ 3xx | 200').map(&:last).join
-    assert_equal %w[http https], Access.recent_log('saved_access', @manager).map { |r| r['scheme'] }.sort
+    assert_equal expected.lines.values_at(0,1,3), Logbook.text('access', @manager, search:'-http3').map(&:last)
+    assert_equal expected.lines[2], Logbook.text('access', @manager, search:'HTTP3 ZZ 3xx').map(&:last).join
+    assert_equal %w[http http2 http3 https], Access.recent_log('saved_access', @manager).map { |r| r['scheme'] }.sort
   end
 
   def test_error_source_and_visitor_country_survive_fast_parser_and_archive_filter

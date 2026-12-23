@@ -11,7 +11,7 @@ import ssl
 import shutil
 import tempfile
 import time
-from http.client import HTTPConnection
+from http.client import HTTPConnection, RemoteDisconnected
 from pathlib import Path
 
 import browser as harness
@@ -44,6 +44,14 @@ def metric(text, name):
     values = re.findall(r"^" + re.escape(name) + r"(?:\{[^\n]*\})?[ \t]+(\S+)", text, re.M)
     assert values, f"Missing {name}"
     return sum(map(float, values))
+
+
+def expect_silent_close(path, host):
+    try:
+        local_get(18090, path, host)
+    except RemoteDisconnected:
+        return
+    raise AssertionError("Expected NGINX to close the connection without an HTTP response")
 
 
 def smoke(token):
@@ -165,7 +173,7 @@ def smoke(token):
                 except ssl.SSLError as exc:
                     assert "UNRECOGNIZED_NAME" in exc.reason
         count = 4
-        assert local_get(18090, "/unknown", "unassigned.example.test")[0] == 404
+        expect_silent_close("/unknown", "unassigned.example.test")
         for index in range(count):
             assert local_get(18090, f"/missing-{index}", DOMAIN)[0] == 404
         while time.monotonic() - start < 32:
@@ -186,6 +194,7 @@ def smoke(token):
         info = context.request.get(BASE+"/monitoring/live").json()
         metrics_text = anonymous.get("http://127.0.0.1:18092/metrics", headers={"Authorization": f"Bearer {rotated}"}).text()
         assert metric(metrics_text, "youshallnotpass_unassigned_http_requests_total") == 1
+        assert 'youshallnotpass_http_blocked_requests_total{scope="default",reason="unassigned_host",status="444"} 1' in metrics_text
         assert 'youshallnotpass_unassigned_http_responses_total{status_class="Client-Error (4xx)"} 1' in metrics_text
         assert "unassigned.example.test" not in metrics_text
         assert metric(metrics_text, "youshallnotpass_tls_handshakes_rejected_total") == 2
@@ -291,7 +300,7 @@ def smoke(token):
         examples.hover()
         page.get_by_role('tooltip').filter(has_text='Spaces mean AND').wait_for()
         search = page.locator('#log-search')
-        query = 'zz /FOLDER 4XX | US 5**'
+        query = 'http zz 4XX -challenge | US 5**'
         search.fill(query)
         search.press('Enter')
         page.wait_for_url('**/logs?*search=*')
@@ -427,14 +436,14 @@ def smoke(token):
         page.click("#monitoring-collection button")
         page.wait_for_url(BASE + "/monitoring?saved=1")
         time.sleep(1.1)
-        assert local_get(18090, "/?token=hidden", "unknown.example.test")[0] == 404
+        expect_silent_close("/?token=hidden", "unknown.example.test")
         with socket.create_connection(("127.0.0.1", 18091), timeout=3) as sock:
             try:
                 tls.wrap_socket(sock, server_hostname="unknown.example.test")
                 raise AssertionError("Unexpected TLS handshake")
             except ssl.SSLError as exc:
                 assert "UNRECOGNIZED_NAME" in exc.reason
-        for kind, filename, expected in (("default", "unassigned-http", "ZZ 127.0.0.1 GET 404"),
+        for kind, filename, expected in (("default", "unassigned-http", "ZZ 127.0.0.1 GET 444 0 nginx reason=unassigned_host"),
                                          ("tls_rejected", "tls-rejected", "TLS rejected ZZ 127.0.0.1  No matching HTTPS host (SNI missing or unrecognized)")):
             page.goto(BASE + "/logs?log=" + kind)
             log = page.locator("#log-text")

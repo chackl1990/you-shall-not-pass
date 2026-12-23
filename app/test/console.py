@@ -145,12 +145,16 @@ def smoke(token):
         check("/settings")
         assert page.input_value("#f-log_interval") == "15"
         page.get_by_role("tab", name="Security", exact=True).click()
+        blocked = page.get_by_label("Blocked connection handling", exact=True)
+        assert blocked.input_value() == "444"
+        blocked.select_option("403")
         assert page.get_by_role("heading", name="Filesystem isolation").is_visible()
         for service in ("Ruby-Management", "NGINX", "Ruby-Public"):
             row = page.get_by_role("cell", name=service, exact=True).locator("..")
             assert row.locator("td").nth(1).inner_text() in ("Enforced", "Unprotected")
         assert page.input_value("#f-login_delay") == "5"
         page.get_by_role("tab", name="Nginx").click()
+        assert page.input_value("#f-default_site") == "block"
         assert page.input_value("#f-stream_check_interval") == "3"
         assert page.input_value("#f-geoip_source") == "ipdeny"
         page.get_by_role("tab", name="Network").click()
@@ -159,6 +163,8 @@ def smoke(token):
         page.fill("#f-stream_check_interval", "0,75")
         page.fill("#f-log_interval", "2")
         save("/settings")
+        assert page.input_value("#f-blocked_response") == "403"
+        assert page.input_value("#f-default_site") == "block"
         assert page.input_value("#f-log_interval") == "2"
         assert page.input_value("#f-geoip_source") == "paused"
         assert page.input_value("#f-stream_check_interval") == "0.75"
@@ -278,7 +284,7 @@ def smoke(token):
             page.wait_for_url(BASE + "/certificates?saved=1")
         check("/hosts/new")
         page.fill("#f-domains", "test.device.example.org/path")
-        for name in ("websockets", "block_exploits", "force_ssl"):
+        for name in ("websockets", "block_exploits", "force_ssl", "http3"):
             assert page.locator(f"[name={name}]").is_checked(), name
         for name in ("proxy_redirect", "proxy_buffering", "acme_passthrough"):
             assert not page.locator(f"[name={name}]").is_checked(), name
@@ -294,6 +300,7 @@ def smoke(token):
         assert cert.input_value() == exact
         cert.select_option("auto")
         page.wait_for_function("id => document.querySelector('#f-certificate_id').value === id", arg=wildcard)
+        page.uncheck("[name=http3]")
         page.check("[name=acme_passthrough]")
         assert page.locator("#f-acme_port").is_visible()
         assert page.input_value("#f-acme_port") == "80"
@@ -366,6 +373,7 @@ def smoke(token):
         page.locator("#f-name").wait_for()
         assert page.locator("#record-editor").get_by_text("Domains / Sources", exact=True).is_visible()
         assert page.input_value("#f-client_max_body_size") == "125m"
+        assert not page.locator("[name=http3]").is_checked()
         editor_top = page.locator("#record-editor").bounding_box()["y"]
         assert page.locator("[data-domains] input").nth(1).input_value() == "second.example.org"
         assert page.input_value("#f-certificate_id") == ""

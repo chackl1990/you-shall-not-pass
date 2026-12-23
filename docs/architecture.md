@@ -10,17 +10,21 @@ In this example, only Internet traffic crosses the edge firewall. Trusted LAN cl
 
 | Incoming traffic | Route inside the container |
 | --- | --- |
-| HTTP and HTTPS applications on 80 and 443 | NGINX checks access directly with Ruby-Management over `checks.sock`. NGINX forwards permitted requests to the configured host. |
-| Host and stream sign-in pages on 443 | NGINX sends portal requests to Ruby-Public over `public.sock`. Ruby-Public asks Ruby-Management to verify sign-ins over private socket pairs and returns the response to NGINX. |
-| Console and API on 81, metrics on 82 | NGINX sends these requests directly to Puma in Ruby-Management, including the console login. |
+| HTTP applications on 80/TCP and HTTPS applications on 443/TCP and 443/UDP | NGINX checks access directly with Ruby-Management over `checks.sock`. NGINX forwards permitted requests to the configured host. |
+| Host and stream sign-in pages on 443/TCP and 443/UDP | NGINX sends portal requests to Ruby-Public over `public.sock`. Ruby-Public asks Ruby-Management to verify sign-ins over private socket pairs and returns the response to NGINX. |
+| Console and API on 81/TCP, metrics on 82/TCP | NGINX sends these requests directly to Puma in Ruby-Management, including the console login. |
 | Optional [management console host](proxy.md#local-management-console) on 443 | NGINX first checks the host policy over `checks.sock`. Only approved UI requests go to Puma. The console checks its own session. |
 | Published TCP and UDP stream ports | Ruby-Relay asks Ruby-Management for access and forwards permitted traffic to the stream target. Optional TCP TLS termination adds a hop through NGINX. |
 
-**The public HTTP connection ends at NGINX.** Even before a user signs in, Ruby-Management can receive a structured policy check or a credential verification request over a private channel. Ruby-Public cannot forward a public HTTP request to an arbitrary management route.
+**The public HTTP connection ends at NGINX.** For HTTP/3, NGINX terminates QUIC on UDP port 443. HTTPS hosts and stream sign-in pages use the same access checks and upstreams over either transport. Only the separate stream data ports go to Ruby-Relay.
+
+**Hosts → TLS → HTTP/3** defaults to on for new and existing HTTPS hosts. NGINX advertises the public HTTPS port in `Alt-Svc`, so both TCP and UDP must reach the same external port.
+
+Even before a user signs in, Ruby-Management can receive a structured policy check or a credential verification request over a private channel. Ruby-Public cannot forward a public HTTP request to an arbitrary management route.
 
 ## Runtime
 
-The [Dockerfile](../dockerbuild/Dockerfile) copies `/usr/local` from `ruby:trixie` into NGINX stable on Debian Trixie. A temporary stage compiles the headers-more filter for the matching NGINX package. The NGINX binary includes stream support.
+The [Dockerfile](../dockerbuild/Dockerfile) copies `/usr/local` from `ruby:trixie` into NGINX stable on Debian Trixie. A temporary stage compiles the headers-more filter for the matching NGINX package. The base image build runs `nginx -t` with the HTTP/3, stream and headers-more directives.
 
 ### Startup and supervision
 

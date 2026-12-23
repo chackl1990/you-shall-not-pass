@@ -75,14 +75,21 @@ See the [SQLite import preview](#preview-and-review) for the migration screen.
 
 Use Git, Docker Engine and Docker Compose v2 on Linux. Build from a trusted checkout. The local build needs no private registry credentials. The first start needs internet access to install Ruby gems and time to compile native extensions.
 
-The default [compose.yaml](compose.yaml) publishes these TCP ports on **all host interfaces**. Restrict access to ports 81 and 82 before starting. Keep the console on a dedicated management hostname or IP.
+The default [compose.yaml](compose.yaml) publishes these ports on **all host interfaces**. Restrict access to ports 81 and 82 before starting. Keep the console on a dedicated management hostname or IP.
 
 | Host port | Protocol | Purpose |
 | --- | --- | --- |
-| 80 | HTTP | Proxied sites, redirects and ACME HTTP-01 challenges |
-| 443 | HTTPS | TLS sites and stream sign-in pages |
-| **81** | **HTTPS only** | **Management console** at `https://SERVER-IP:81` |
-| 82 | HTTP only | Prometheus at `http://SERVER-IP:82/metrics` on a trusted network |
+| 80/TCP | HTTP | Proxied sites, redirects and ACME HTTP-01 challenges |
+| 443/TCP | HTTPS | TLS sites and stream sign-in pages |
+| 443/UDP | HTTPS over QUIC (HTTP/3) | The same TLS sites and stream sign-in pages |
+| **81/TCP** | **HTTPS only** | **Management console** at `https://SERVER-IP:81` |
+| 82/TCP | HTTP only | Prometheus at `http://SERVER-IP:82/metrics` on a trusted network |
+
+**HTTP/3 is on by default for new and existing HTTPS hosts.** To disable it for one host, open **Hosts**, select the host and clear **TLS → HTTP/3**. Stream sign-in pages also support HTTP/3. Stream forwarding uses separate ports.
+
+Allow both TCP and UDP on port 443 through the firewall and any port forwarding. Keep the external port the same for both protocols. Browsers can still use HTTPS over TCP when UDP is unavailable.
+
+On an existing Compose installation, add `"443:443/udp"` alongside the TCP mapping and recreate the container with `docker compose up -d --force-recreate gate`. This briefly interrupts traffic. Updating `/app` alone cannot publish a Docker port.
 
 If NPM already uses these ports, use a second machine or change the **left side** of each conflicting mapping before launch. For example, `"8181:81"` moves the console to `https://SERVER-IP:8181`. Give each installation its own data directory. Publish each additional stream port explicitly for TCP, UDP or both.
 
@@ -418,7 +425,7 @@ docker compose build gate
 docker run --rm you-shall-not-pass:local bundle exec ruby -Itest -e 'Dir["test/*_test.rb"].sort.each { |f| require_relative f }'
 ```
 
-For local development use Linux with libseccomp2, Ruby 4.0.10, Bundler 4, NGINX with SCGI, auth_request, stub_status, headers-more and stream support. The checkout includes Tabler 1.8.5 in `app/public/`. With Chromium and Python Playwright available, run the browser checks **sequentially** in an isolated environment. They share test ports and temporarily ignore self-signed TLS for the disposable installation.
+For local development use Linux with libseccomp2, Ruby 4.0.10, Bundler 4, NGINX with SCGI, auth_request, stub_status, HTTP/3, headers-more and stream support. The checkout includes Tabler 1.8.5 in `app/public/`. With Chromium and Python Playwright available, run the browser checks **sequentially** in an isolated environment. They share test ports and temporarily ignore self-signed TLS for the disposable installation.
 
 ```sh
 cd app

@@ -15,14 +15,14 @@ class LiveTraffic
   # JSON tokens here. Older configs, escaped fields and other layouts go
   # through the regular JSON parser below.
   NGINX_LINE = /
-    \A\{"scope":"(admin|default|(?:hosts|streams):[1-9]\d{0,18})",
+    \A\{"scope":"(admin|metrics|default|(?:hosts|streams):[1-9]\d{0,18})",
     "ip":"([0-9a-fA-F.:]{2,45})?",
     "time":"(\d{10})\.\d{3}",
     "method":"([A-Z]{1,16})?",
     "bytes":(0|[1-9]\d{0,15}),
     "duration":((?:0|[1-9]\d{0,11})\.\d{3}),
     "status":([1-5]\d{2})(?:,"url":"([^"\\]+)?")?(?:,"gateway":([01]))?(?:,"received":(0|[1-9]\d{0,15}))?(?:,"source":"(upstream|access-denied|nginx)?")?
-    (?:,"scheme":"(https?)")?\}\n\z
+    (?:,"scheme":"(http[s23]?)")?(?:,"block":"([a-z_]{1,32})?")?\}\n\z
   /x
   RESPONSE_FIELDS = {requests:0, info:0, success:0, redirect:0, client_errors:0, server_errors:0, received:0, bytes:0}.freeze
   MAX_NUMBER = 2**53
@@ -102,6 +102,8 @@ class LiveTraffic
     @guard = Mutex.new
     @host_counts = {}
     @counts_by_scope = {}
+    @blocked = {}
+    @block_labels = Logbook.block_labels
     @window = WINDOW
     @interval = 1
     @unassigned = RESPONSE_FIELDS.dup
@@ -125,11 +127,19 @@ class LiveTraffic
     @guard.synchronize { @host_counts.transform_values(&:dup) }
   end
 
+  def blocked_counts
+    @guard.synchronize { @blocked.transform_values(&:dup) }
+  end
+
   def tick(now:, interval: 1, hosts: nil)
     @guard.synchronize do
       return if @closed
       @interval = interval
       @window = [WINDOW, interval].max
+      unless @block_labels.equal?(Logbook.block_labels)
+        @block_labels = Logbook.block_labels
+        @blocked.delete_if { |scope, _| !@block_labels.key?(scope) }
+      end
       if hosts
         @host_counts = hosts.to_h { |id| [id, @host_counts[id] || Array.new(5, 0)] }
         @counts_by_scope = @host_counts.transform_keys { |id| "hosts:#{id}" }
@@ -224,7 +234,9 @@ class LiveTraffic
       scope = $1
       scope = +''.b << scope if scope.bytesize > 20
       status = $7.to_i
-      RamEvents.http(scope, at, status, bytes, $2, $4, $8, received, $11, $12) if @events
+      blocked = count_block(scope, status, $11, $13) if $13
+      return if scope == 'metrics'
+      RamEvents.http(scope, at, status, bytes, $2, $4, $8, received, $11, $12, blocked) if @events
       tally(scope, at, status, bytes, $6.to_f, now, $2, $9 == '1', received) unless scope == 'admin'
       return
     end
@@ -240,12 +252,24 @@ class LiveTraffic
     return if at > now + 1
     received = row.fetch('received', 0)
     return unless received.is_a?(Integer) && received.between?(0, MAX_NUMBER)
+    count_block(scope, status, row['source'], row['block']) if row['block']
     RamEvents.record(row, at) if @events
     return unless scope == 'default' || SCOPE.match?(scope)
     duration = nil unless duration.is_a?(Numeric) && duration.finite? && duration.between?(0, MAX_NUMBER)
     tally(scope, at, status, bytes, duration, now, row['ip'], row['gateway'] == 1, received)
   rescue JSON::ParserError, ArgumentError, RangeError
     nil
+  end
+
+  # Count independently of client details and persistence. Restrict key
+  # space to configured services, system scopes and fixed policy outcomes.
+  def count_block(scope, status, source, reason)
+    key = RamEvents.block_key(scope, status, source, reason)
+    if key && @block_labels.key?(scope)
+      bucket = @blocked[scope] ||= Hash.new(0)
+      bucket[key] += 1
+    end
+    key
   end
 
   def tally(scope, at, status, bytes, duration, now, peer, gateway_failure, received)

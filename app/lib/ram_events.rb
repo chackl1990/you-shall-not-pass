@@ -85,17 +85,33 @@ module RamEvents
     @guard.synchronize { @ring.rotate(@index).reverse.compact }
   end
 
+  # Intern the few valid pairs once. Never expose a raw log value as a label
+  # or infer a block from an ordinary backend 403.
+  BLOCK_KEYS = [403, 444].to_h do |status|
+    [status, RequestBlock::REASONS.to_h { |reason| [reason, [status, reason].freeze] }.freeze]
+  end.freeze
+
+  def block_key(scope, status, source, reason)
+    if reason == 'unassigned_host'
+      return unless scope == 'default' && source == 'nginx'
+    else
+      return unless source == 'access-denied'
+    end
+    BLOCK_KEYS[status]&.[](reason)
+  end
+
   def record(row, at)
     scope = row['scope']
     return unless Logbook::SCOPE.match?(scope.to_s)
     ip = row['ip']
     ip = nil unless ip.is_a?(String) && ip.match?(/\A[0-9a-fA-F.:]{2,45}\z/)
-    http(scope, at, row['status'], row['bytes'], ip, row['method'], row['url'], row.fetch('received', 0), row['source'], row['scheme'])
+    blocked = block_key(scope, row['status'], row['source'], row['block']) if row['block']
+    http(scope, at, row['status'], row['bytes'], ip, row['method'], row['url'], row.fetch('received', 0), row['source'], row['scheme'], blocked)
   end
 
   # Call only with validated scalar fields. Nginx also emits anonymous
   # counter-only rows when access details have been disabled.
-  def http(scope, at, status, bytes, ip, method, url = nil, received = 0, source = nil, scheme = nil)
+  def http(scope, at, status, bytes, ip, method, url = nil, received = 0, source = nil, scheme = nil, blocked = nil)
     return unless Store.monitoring?
     if scope == 'admin' && status == 421 && (!@last_misdirected || at >= @last_misdirected + 60)
       @last_misdirected = at
@@ -106,9 +122,10 @@ module RamEvents
       ip = +''.b << ip if ip.bytesize > 20
       event = {'at'=>at, 'scope'=>scope, 'status'=>status, 'bytes'=>bytes,
            'ip'=>ip, 'method'=>Logbook::METHODS.include?(method) ? method : 'OTHER'}
-      # Use the client-side NGINX scheme even when URL storage is disabled.
-      event['scheme'] = scheme if scheme == 'http' || scheme == 'https'
+      # Keep the incoming protocol even when URL storage is disabled.
+      event['scheme'] = scheme if AccessArchive::SCHEME_PREFIX.key?(scheme)
       event['source'] = source if status >= 400 && %w[upstream access-denied nginx].include?(source)
+      event['block'] = blocked.last if blocked
       event['url'] = url if url && !url.eql?('')
       push(event)
     end

@@ -1,6 +1,6 @@
 # Test a checkout with the published image
 
-Use a trusted checkout on a Linux Docker host with Compose 2.24.4 or newer for the port override. The container runs the local code as root. Restrict access to the test ports at the firewall before starting. The default development ports are HTTP 28080, HTTPS 28443 and management HTTPS 28081. Change the left side in compose.dev.yaml if needed.
+Use a trusted checkout on a Linux Docker host with Compose 2.24.4 or newer for the port override. The container runs the local code as root. Restrict access to the test ports at the firewall before starting. The default development ports are HTTP 28080/TCP, HTTPS 28443/TCP and 28443/UDP, management HTTPS 28081/TCP and metrics HTTP 28082/TCP. Keep the same external port on both HTTPS mappings when editing `compose.dev.yaml`.
 
 Run these commands from the repository root in a dedicated shell. Authenticate Docker to ghcr.io with package read access first. Use a matching release image if your checkout needs a specific version.
 
@@ -16,6 +16,26 @@ docker compose logs gate
 The development metrics endpoint is `http://SERVER-IP:28082/metrics`. Restrict it to a trusted network.
 
 Open https://SERVER-IP:28081 and follow the first-run instructions in the README. Keep the setup token private. This instance starts with a separate ./data-dev directory. Never point two instances at the same data. The original /tmp RAM mount remains in effect.
+
+## Check HTTP/3
+
+The development override maps both TCP and UDP port 28443 to container port 443. Recreate an existing development container after changing its port mappings. Check the published ports and the NGINX build first.
+
+```sh
+docker compose port --protocol udp gate 443
+docker compose exec -T gate nginx -V 2>&1 | grep -- --with-http_v3_module
+```
+
+Use the DNS name of a configured HTTPS host or stream sign-in page with a trusted certificate. For a host, check **Hosts → TLS → HTTP/3**. The box is checked by default for both new and existing HTTPS hosts.
+
+Replace `app.example.org` in the following commands. The first request checks that `Alt-Svc` advertises port 28443. The second requires a curl build with HTTP/3 and prints `3` on success.
+
+```sh
+curl -sSI https://app.example.org:28443/ | grep -i '^alt-svc:'
+curl --http3-only -sS -o /dev/null -w '%{http_version}\n' https://app.example.org:28443/
+```
+
+If HTTPS over TCP works but HTTP/3 fails, check UDP port 28443 on the firewall, NAT and Docker host. The management and metrics ports remain TCP-only.
 
 ## Edit and test
 

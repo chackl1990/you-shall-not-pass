@@ -32,8 +32,8 @@ module ApiRoutes
     if @req.put? && path.end_with?('/default-site')
       body = api_fields!(api_payload,%w[value meta])
       meta = api_fields!(body.fetch('meta',{}),%w[redirect html])
-      value = body.fetch('value',row.fetch('default_site','404'))
-      raise ArgumentError unless %w[congratulations welcome 404 444 html redirect].include?(value)
+      value = body.fetch('value',row.fetch('default_site','block'))
+      raise ArgumentError unless value == 'congratulations' || Management::DEFAULT_SITES.include?(value)
       update = {'id'=>row['id'], 'default_site'=>value == 'congratulations' ? 'welcome' : value}
       meta.each do |key,val|
         raise ArgumentError unless val.is_a?(String)
@@ -43,7 +43,8 @@ module ApiRoutes
     elsif !@req.get?
       return api_error(405)
     end
-    value = row.fetch('default_site','404')
+    value = row.fetch('default_site','block')
+    value = RequestBlock.status(row) if value == 'block'
     result = {id:'default-site', value:value == 'welcome' ? 'congratulations' : value,
               name:'Default site', meta:{}}
     result[:meta][:html] = row['default_html'] if value == 'html'

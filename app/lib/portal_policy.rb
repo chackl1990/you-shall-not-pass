@@ -3,6 +3,7 @@
 require_relative 'auth_routes'
 require_relative 'gate'
 require_relative 'portal_protocol'
+require_relative 'request_block'
 
 # Management owns policy and credentials. This object cannot dispatch to
 # Rack, the console, the API, setup, metrics or the template engine.
@@ -25,21 +26,22 @@ class PortalPolicy
     @scope = data['scope'] if data.is_a?(Hash)
     return denied(:invalid_metadata) unless PortalProtocol.valid?(data)
     # The inherited form channels cannot issue NGINX access checks or vice versa.
-    return denied(:wrong_channel) unless access == %w[check global].include?(data['op'])
+    return denied(:wrong_channel) unless access == %w[check global redirect].include?(data['op'])
     op = data.fetch('op')
     peer = data.fetch('peer')
-    if op == 'global'
+    if op == 'global' || op == 'redirect'
       decision = Access.check_global(peer, data['xff'], data['real'], data['cf']) { |reason| return denied(reason) }
-      return decision == :allow ? [204, {}, nil] : denied
+      return denied unless decision == :allow
+      return [204, {}, nil] if op == 'global'
     end
     kind, id = @scope.split(':')
     @resource = Store.get(kind, id)
     return denied(:host_inactive) unless @resource && @resource['enabled']
-    if op == 'check'
+    if op == 'check' || (op == 'redirect' && data['selector'])
       return denied(:import_pending) if @resource['migration_blocked']
       @resource = LocationPolicy.resolve(@resource, data['selector']) { |reason| return denied(reason) }
       return denied(:invalid_location) unless @resource
-    else
+    elsif op != 'redirect'
       return denied unless Proxy.login?(@resource)
     end
     @ip = if @resource['cloudflare_only']
@@ -49,6 +51,8 @@ class PortalPolicy
           end
     decision = Access.check(@resource, @ip, scope:@scope, peer:peer) { |reason| return denied(reason) }
     return denied unless %i[allow login].include?(decision)
+    # Redirects are fixed by NGINX and never authorize a backend or a login.
+    return [204, {}, nil] if op == 'redirect'
     return [200, {}, nil] if op == 'asset'
     return approved if op == 'check' && decision == :allow
     @token = data['session']
@@ -79,7 +83,7 @@ class PortalPolicy
   def authorized? = ticket && ticket[:step] == 'active'
   def denied(reason = nil)
     Logbook.access_denied(@scope, reason) if @access && reason
-    [403, {}, nil]
+    [403, RequestBlock.headers(reason), nil]
   end
   def redirect(path) = [303, {'location'=>path}, nil]
   def json(data, status=200) = [status, {}, {'data'=>data}]

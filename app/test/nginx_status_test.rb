@@ -76,6 +76,8 @@ class NginxStatusTest < GateTest
     @checks = AccessListener.new
     public_worker = PortalProcess.new(public_socket: File.join(Store.data, 'run', 'public.sock'))
     management = TCPServer.new('127.0.0.1', Integer(ENV.fetch('NRG_PUMA_PORT')))
+    # Exercise a visible public response, even with silent drops as the default.
+    Store.save('settings', Store.settings.merge('default_site'=>'404'))
     version = SecureRandom.hex(12)
     text = Proxy.preview(version: version).gsub(/listen (\d+)(?= |;)/, 'listen 127.0.0.1:\1')
     assert_equal 1, text.scan('location = /stub_status').size

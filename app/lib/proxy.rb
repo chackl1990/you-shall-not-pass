@@ -12,6 +12,7 @@ require_relative 'store'
 require_relative 'logbook'
 require_relative 'location_policy'
 require_relative 'nginx_isolation'
+require_relative 'request_block'
 
 # Only administrator-authored advanced sections are allowed to contain raw
 # Nginx directives. Everything else is rendered from validated scalar values.
@@ -30,7 +31,7 @@ module Proxy
   }.freeze
 
   def new_host
-    {'force_ssl'=>true, 'websockets'=>true, 'block_exploits'=>true,
+    {'force_ssl'=>true, 'http3'=>true, 'websockets'=>true, 'block_exploits'=>true,
      'proxy_redirect'=>false, 'proxy_buffering'=>false,
      'tuning'=>TUNING.transform_values { |value| {'enabled'=>true, 'value'=>value} }}
   end
@@ -154,6 +155,47 @@ module Proxy
     port(ENV.fetch('NRG_METRICS_PORT', '82'))
   end
 
+  # The packaged module is static. Probe the selected binary only once,
+  # including after a runtime patch changes its real path. Older images
+  # can still serve HTTPS over TCP until the container is replaced.
+  def http3_supported?
+    cmd = NginxIsolation.command(Store.data)
+    binary = cmd.last
+    return @http3_enabled if @http3_binary == binary
+    output, status = Open3.capture2e(*cmd, '-V', unsetenv_others: true)
+    return false unless status.success?
+    version = output[%r{nginx/(\d+\.\d+\.\d+)}, 1].to_s.split('.').map(&:to_i)
+    @request_port = (version <=> [1, 29, 3]) >= 0
+    @http3_enabled = output.split.include?('--with-http_v3_module')
+    @http3_binary = binary
+    @http3_enabled
+  rescue SystemCallError
+    false
+  end
+
+  # Older NGINX versions can leave $http_host empty for HTTP/3 :authority.
+  # Use only NGINX's own host and port, never a forwarded port or Origin.
+  def authority_map(quic)
+    fallback = if quic && @request_port
+                 '$host$is_request_port$request_port'
+               elsif quic && https_port != 443
+                 "$host:#{https_port}"
+               else
+                 '$host'
+               end
+    <<~NGINX
+      map $server_protocol $gate_h3_authority {
+        default "";
+        "HTTP/3.0" #{fallback};
+        "HTTP/3" #{fallback};
+      }
+      map $http_host $gate_authority {
+        default $http_host;
+        "" $gate_h3_authority;
+      }
+    NGINX
+  end
+
   def validate_streams(streams)
     ports = [http_port, https_port, admin_port, metrics_port]
     raise ConfigError, 'HTTP, HTTPS, management and metrics ports must differ' unless ports.uniq.size == ports.size
@@ -262,6 +304,7 @@ module Proxy
         proxy_set_header Host $host;
         proxy_ignore_headers X-Accel-Redirect;
         proxy_hide_header Set-Cookie;
+        proxy_hide_header Alt-Svc;
         proxy_redirect off;
       }
     NGINX
@@ -271,8 +314,10 @@ module Proxy
   # already verified the client through auth_request, including Cloudflare.
   def management_backend(console: false)
     <<~NGINX
+      #{private_policy('proxy')}
+      proxy_set_header X-Gate-Blocks 1;
       proxy_http_version 1.1;
-      proxy_set_header Host $http_host;
+      proxy_set_header Host $gate_authority;
       proxy_set_header X-Gate-Scope admin;
       proxy_set_header X-Gate-IP #{console ? '$console_ip' : '$realip_remote_addr'};
       #{'proxy_set_header X-Forwarded-For ""; proxy_set_header X-Real-IP ""; proxy_set_header Authorization "";' if console}
@@ -280,7 +325,7 @@ module Proxy
       proxy_set_header X-Gate-Original $request_uri;
       proxy_set_header X-Gate-Check "";
       proxy_set_header X-Forwarded-Proto $scheme;
-      proxy_set_header X-Forwarded-Host $http_host;
+      proxy_set_header X-Forwarded-Host $gate_authority;
       proxy_set_header Forwarded "";
       proxy_set_header Upgrade $http_upgrade;
       proxy_set_header Connection $connection_upgrade;
@@ -294,20 +339,24 @@ module Proxy
   def management_locations(item = nil)
     policy = "#{access(item)}\nauth_request_set $console_ip $upstream_http_x_gate_client;" if item
     backend = management_backend(console: !!item)
-    %w[/ /login /_gate/].map do |prefix|
+    locations = %w[/ /login /_gate/].map do |prefix|
       <<~NGINX
         location #{prefix} {
           #{'client_max_body_size 32k; client_body_buffer_size 32k;' unless prefix == '/'}
           #{policy}
-          #{backend}
+          #{item ? "root #{directory}/empty; try_files /_never_exists @console;" : backend}
         }
       NGINX
     end.join
+    # Keep console sign-in redirects and application errors out of the
+    # outer portal's auth_request error handlers.
+    locations << "location @console {\n#{backend}}\n" if item
+    locations
   end
 
   # Separate the bodyless Management check from Public browser requests.
   # Checks omit the original method, URI and body, including large uploads.
-  def scgi_backend(scope, check: false, selector: nil, basic: false, cookie: '$gate_check_cookie')
+  def scgi_backend(scope, check: false, redirect: false, selector: nil, basic: false, cookie: '$gate_check_cookie')
     unless scope.match?(/\A(?:hosts|streams):[1-9][0-9]*\z/) || (scope == 'global' && check)
       raise ConfigError, 'Invalid public scope'
     end
@@ -325,16 +374,19 @@ module Proxy
     }
     params['COOKIE'] = cookie if scope != 'global' && cookie
     if check
+      params['GATE_REDIRECT'] = '1' if redirect
       if basic
         params['AUTHORIZATION'] = '$http_authorization'
         params['BASIC_PROMPT'] = '1'
       end
     else
-      params.merge!('METHOD'=>'$request_method', 'PATH_INFO'=>'$uri', 'HAS_QUERY'=>'$is_args', 'HOST'=>'$http_host',
+      params['GATE_BLOCKS'] = '1'
+      params.merge!('METHOD'=>'$request_method', 'PATH_INFO'=>'$uri', 'HAS_QUERY'=>'$is_args', 'HOST'=>'$gate_authority',
                     'ORIGIN'=>'$http_origin', 'CSRF'=>'$http_x_csrf_token', 'CONTENT_TYPE'=>'$content_type')
     end
     <<~NGINX
       #{check ? 'scgi_pass_request_body off;' : 'client_max_body_size 32k; client_body_buffer_size 32k;'}
+      #{private_policy('scgi') unless check}
       scgi_pass_request_headers off;
       scgi_ignore_headers X-Accel-Redirect;
       scgi_buffering off;
@@ -348,17 +400,31 @@ module Proxy
     NGINX
   end
 
+  # Intercept this status only on our own main-request sockets. Do not
+  # intercept backend responses or normal login errors and redirects.
+  def private_policy(protocol)
+    <<~NGINX
+      #{protocol}_hide_header X-Gate-Block;
+      #{protocol}_intercept_errors on;
+      error_page #{RequestBlock::INTERNAL} = @gate_blocked;
+      error_page 400 414 505 /_nrg/request-error;
+      error_page 413 502 504 @generic_error;
+      error_page 494 495 496 497 =400 @generic_error;
+    NGINX
+  end
+
   # Defining any error_page in a location cancels nginx inheritance.
   # Include explicit fallbacks beside per-host authorization overrides.
   # A request-line error can precede URI parsing. Nginx cannot enter a
   # named location with an empty URI, so give these errors a fixed URI.
   def errors(except: [])
-    statuses = [401, 402, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413,
+    statuses = [401, 402, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413,
                 415, 416, 417, 421, 422, 423, 424, 425, 426, 428, 429, 431, 451,
                 500, 501, 502, 503, 504, 506, 507, 508]
     <<~NGINX
       error_page 301 302 303 307 308 @generic_redirect;
       error_page 400 414 505 /_nrg/request-error;
+      #{'error_page 403 = @gate_forbidden;' unless except.include?(403)}
       error_page #{(statuses - except).join(' ')} @generic_error;
       error_page 494 495 496 497 =400 @generic_error;
     NGINX
@@ -370,6 +436,17 @@ module Proxy
       location = /_nrg/request-error { internal; default_type text/plain; return 200 'Request failed'; }
       location @generic_redirect { default_type text/plain; return 200 'Redirect'; }
       location @generic_error { default_type text/plain; return 200 'Request failed'; }
+      location @gate_forbidden {
+        if ($gate_close) { return 444; }
+        default_type text/plain;
+        return 403 'Request failed';
+      }
+      location @gate_blocked {
+        set $gate_block $upstream_http_x_gate_block;
+        if ($gate_close) { return 444; }
+        default_type text/plain;
+        return 403 'Request failed';
+      }
     NGINX
   end
 
@@ -378,7 +455,7 @@ module Proxy
       server {
         #{listen(metrics_port, 'default_server')}
         #{privacy}
-        access_log off;
+        set $gate_log_scope metrics;
         location = /metrics {
           if ($request_uri != /metrics) { return 403; }
           if ($request_method != GET) { return 403; }
@@ -386,11 +463,13 @@ module Proxy
           proxy_pass_request_body off;
           proxy_set_header Content-Length "";
           proxy_set_header X-Gate-Scope metrics;
+          #{private_policy('proxy')}
+          proxy_set_header X-Gate-Blocks 1;
           proxy_set_header X-Gate-IP $realip_remote_addr;
           proxy_set_header Authorization $http_authorization;
           proxy_pass http://gate/metrics;
         }
-        location / { return 404; }
+        location / { access_log off; return 404; }
       }
     NGINX
   end
@@ -418,9 +497,12 @@ module Proxy
   end
 
   def default_site(settings)
-    action = case settings.fetch('default_site', '404')
+    choice = settings.fetch('default_site', 'block')
+    action = case choice
              when '404' then 'return 404;'
-             when '444' then 'return 444;'
+             when 'block', '444', '403'
+               status = choice == 'block' ? RequestBlock.status(settings) : choice
+               "set $gate_block unassigned_host; return #{status};"
              when 'redirect'
                redirect('redirect_code'=>302, 'redirect_url'=>settings['default_redirect_url'])
              when 'html'
@@ -440,19 +522,36 @@ module Proxy
 
   # Native return runs in the rewrite phase before access checks. Keep policy
   # enforcement ahead of even the default and redirect-only responses.
-  def guarded_response(action)
-    <<~NGINX
-      location = /_nrg/check {
-        internal;
-        #{scgi_backend('global', check: true)}
-      }
-      location / {
-        auth_request /_nrg/check;
-        root #{directory}/empty;
-        try_files /_never_exists @reply;
-      }
-      location @reply { #{action} }
-    NGINX
+  def guarded_response(action, scope: nil, item: nil, prefixes: [''])
+    # An explicit location can replace a host's network rules. Let NGINX
+    # select the same path on the upgrade request as on the HTTPS request.
+    matches = {'/'=>nil}
+    routes = item['locations'] if item && item['type'] == 'proxy'
+    if routes&.any? { |route| route['access'] }
+      routes.each_with_index do |route, index|
+        selector = LocationPolicy.selector(item, index + 1)
+        mappings(route, prefixes).each { |path, _| matches[path] = selector }
+      end
+    end
+    config = matches.group_by { |_, selector| selector }.map.with_index do |(selector, paths), index|
+      uri = index.zero? ? '/_nrg/check' : "/_nrg/check/#{index}"
+      check = <<~NGINX
+        location = #{uri} {
+          internal;
+          #{scgi_backend(scope || 'global', check: true, redirect: !!scope, selector: selector, cookie: nil)}
+        }
+      NGINX
+      check + paths.map do |path, _|
+        <<~NGINX
+          location #{path} {
+            auth_request #{uri};
+            root #{directory}/empty;
+            try_files /_never_exists @reply;
+          }
+        NGINX
+      end.join
+    end.join
+    config << "location @reply { #{action} }\n"
   end
 
   def portal(scope, prefix: '/_gate', cookie: '$http_cookie')
@@ -507,6 +606,7 @@ module Proxy
       }
       location @login { return 303 /_access/login; }
       location @denied {
+        if ($gate_close) { return 444; }
         #{basic_prompt}
         if ($gate_redirect = change) { return 303 /_access/login; }
         return 403;
@@ -536,6 +636,7 @@ module Proxy
       #{errors(except: gui ? [401, 403] : [403])}
       auth_request_set $gate_visitor $upstream_http_x_gate_visitor;
       auth_request_set $gate_auth_status $upstream_status;
+      auth_request_set $gate_block $upstream_http_x_gate_block;
       auth_request_set $backend_cookie $gate_clean_cookie;
       auth_request_set $gate_redirect $upstream_http_x_gate_redirect;
       #{gui ? 'error_page 401 = @login;' : ''}
@@ -544,7 +645,7 @@ module Proxy
         elsif basic
           'error_page 403 = @basic_denied;'
         else
-          'error_page 403 @generic_error;'
+          'error_page 403 = @gate_forbidden;'
         end}
     NGINX
   end
@@ -628,6 +729,10 @@ module Proxy
           proxy_set_header X-Gate-Check "";
           proxy_set_header X-Gate-Location "";
           proxy_set_header X-Gate-Visitor "";
+          proxy_set_header X-Gate-Block "";
+          proxy_set_header X-Gate-Blocks "";
+          proxy_hide_header X-Gate-Block;
+          proxy_hide_header Alt-Svc;
           proxy_set_header Authorization #{effective['forward_auth'] ? '$http_authorization' : '""'};
           proxy_ignore_headers X-Accel-Redirect;
           proxy_ssl_server_name on;
@@ -711,7 +816,19 @@ module Proxy
     nil
   end
 
-  def server(item, names, stream: false, prefixes: [''])
+  # Keep exact names in the QUIC virtual host table even when disabled,
+  # so a wildcard cannot claim their traffic. Also reject cross-authority
+  # requests that reuse an existing HTTP/3 connection.
+  def http3_listener(item)
+    config = listen(https_port, 'quic')
+    if item.fetch('http3', true)
+      config << "http3 on;\nadd_header Alt-Svc $gate_alt_svc always;\n"
+    else
+      config << "http3 off;\nif ($http3) { return 421; }\n"
+    end
+  end
+
+  def server(item, names, stream: false, prefixes: [''], quic: false)
     id = Integer(item['id'])
     scope = "#{stream ? 'streams' : 'hosts'}:#{id}"
     console = !stream && item['type'] == 'management'
@@ -726,14 +843,14 @@ module Proxy
       if ($args ~* "(union.+select|base64_decode|proc/self/environ|(%3c|<)script|=\.\./|=https?://)") { return 403; }
       if ($uri ~* "/(\.env|\.git|\.svn)(/|$)") { return 403; }
     NGINX
-    plain = <<~NGINX
+    plain = <<~NGINX if force
       server {
         #{listen(http_port)}
         set $gate_log_scope #{console ? 'admin' : scope};
         server_name #{names};
         #{privacy}
         #{challenge(item)}
-        #{guarded_response("return #{upgrade_code} https://$host#{secure_port}$request_uri;")}
+        #{guarded_response("return #{upgrade_code} https://$host#{secure_port}$request_uri;", scope: scope, item: item, prefixes: prefixes)}
       }
     NGINX
     config = <<~NGINX
@@ -744,6 +861,7 @@ module Proxy
         #{privacy}
         #{challenge(force ? nil : item)}
         #{listen(https_port, 'ssl') if secure}
+        #{http3_listener(item) if secure && quic}
         #{tls(item['certificate_id']) if secure}
         #{'http2 on;' if secure && item['http2']}
         #{"add_header Strict-Transport-Security \"max-age=31536000#{'; includeSubDomains' if item['hsts_subdomains']}\" always;" if hsts}
@@ -752,7 +870,7 @@ module Proxy
         #{login?(item) ? portal(scope) : 'location ^~ /_gate/ { return 404; }' unless console}
     NGINX
     if stream
-      config << guarded_response('return 303 /_gate/stream;')
+      config << guarded_response('return 303 /_gate/stream;', scope: scope)
     elsif console
       config << console_locations(item, scope)
     else
@@ -763,10 +881,12 @@ module Proxy
         }
         location @login { return 303 /_gate/login; }
         location @basic_denied {
+          if ($gate_close) { return 444; }
           #{basic_prompt}
           return 403;
         }
         location @denied {
+          if ($gate_close) { return 444; }
           #{basic_prompt}
           if ($gate_redirect = change) { return 303 /_gate/login; }
           return 403;
@@ -879,10 +999,25 @@ module Proxy
       url_field = ',"url":"$event_url"'
     end
     <<~NGINX
+        # Select the incoming protocol once in NGINX. Keep $scheme for
+        # URLs, access checks and forwarded headers.
+        map $server_protocol $event_protocol {
+          "HTTP/2.0" http2;
+          "HTTP/2" http2;
+          "HTTP/3.0" http3;
+          "HTTP/3" http3;
+          default $scheme;
+        }
+        map $gate_block $event_block {
+          default "";
+          #{RequestBlock::REASONS.map { |name| "#{name} #{name};" }.join(' ')}
+        }
+        map $event_block $block_event { "" 0; default 1; }
         map "$gate_log_scope:$uri" $event_needed {
           default 1;
           "admin:/metrics" 0;
-          "admin:/monitoring/live" 0;
+          "admin:/monitoring/live" $block_event;
+          "metrics:/metrics" $block_event;
         }
         map $gate_log_scope $event_details {
           default #{log_all ? 1 : 0};
@@ -913,8 +1048,15 @@ module Proxy
           403 access-denied;
           default $response_source;
         }
+        map $event_block $block_source {
+          "" $checked_source;
+          unassigned_host nginx;
+          default access-denied;
+        }
         map $status $error_source {
           default "";
+          403 $block_source;
+          444 $block_source;
           200 "";
           204 "";
           301 "";
@@ -923,7 +1065,7 @@ module Proxy
           499 nginx;
           ~^[45] $checked_source;
         }
-        #{url_maps}log_format safe escape=json '{"scope":"$gate_log_scope","ip":"$event_ip","time":"$msec","method":"$event_method","bytes":$body_bytes_sent,"duration":$request_time,"status":$status#{url_field},"gateway":$gateway_failure,"received":$request_length,"source":"$error_source","scheme":"$scheme"}';
+        #{url_maps}log_format safe escape=json '{"scope":"$gate_log_scope","ip":"$event_ip","time":"$msec","method":"$event_method","bytes":$body_bytes_sent,"duration":$request_time,"status":$status#{url_field},"gateway":$gateway_failure,"received":$request_length,"source":"$error_source","scheme":"$event_protocol","block":"$event_block"}';
         access_log #{events_dir}/access.log safe#{RamEvents.active? ? ' buffer=32k flush=500ms' : ''} if=$event_needed;
     NGINX
   end
@@ -939,13 +1081,16 @@ module Proxy
     servers = []
     streams = Store.all('streams').select { |s| s.fetch('enabled', true) }
     validate_streams(streams)
-    streams.select { |s| login?(s) }.each do |stream|
+    portals = streams.select { |s| login?(s) }
+    hosts = Store.all('hosts').select { |item| item.fetch('enabled', true) }
+    quic = (portals.any? { |s| s.fetch('http3', true) } ||
+            hosts.any? { |h| h.fetch('http3', true) && (h['certificate_id'] || requires_https?(h)) }) && http3_supported?
+    portals.each do |stream|
       name = host(stream['auth_domain'])
       domains << name
-      servers << server(stream, name, stream: true)
+      servers << server(stream, name, stream: true, quic: quic)
     end
-    Store.all('hosts').each do |item|
-      next unless item.fetch('enabled', true)
+    hosts.each do |item|
       if item['type'] == 'management'
         name = validate_console!(item)
         unless restricted.empty? || restricted == name
@@ -959,7 +1104,7 @@ module Proxy
       end
       domains.concat(groups.keys)
       groups.keys.group_by { |name| groups[name] }.each do |prefixes, names|
-        servers << server(item, names.join(' '), prefixes: prefixes)
+        servers << server(item, names.join(' '), prefixes: prefixes, quic: quic)
       end
     end
     if domains.uniq.size != domains.size || streams.any? { |s| login?(s) && host(s['auth_domain']) == restricted }
@@ -987,13 +1132,29 @@ module Proxy
         uwsgi_temp_path #{events_dir}/uwsgi;
         scgi_temp_path #{events_dir}/scgi;
         map_hash_bucket_size 128;
-        map "$host|$http_host" $forward_host {
+        #{authority_map(quic)}
+        map "$host|$gate_authority" $forward_host {
           "~*^(?<gate_name>[^|]+)\\|\\k<gate_name>(?<gate_port>:[0-9]+)$" "$host$gate_port";
           default $host;
+        }
+        # Advertise the external port even with Docker port mappings.
+        map $forward_host $gate_h3_port {
+          "~:(?<gate_external_port>[0-9]{1,5})$" $gate_external_port;
+          default 443;
+        }
+        map $scheme $gate_alt_svc {
+          https 'h3=":$gate_h3_port"; ma=3600';
+          default "";
+        }
+        map $request $gate_block { default ""; }
+        map $gate_block $gate_close {
+          default 0;
+          #{RequestBlock::POLICY.map { |name| "#{name} 1;" }.join(' ') if RequestBlock.status(settings) == '444'}
         }
         # Locations with their own auth_request_set do not inherit these bindings.
         auth_request_set $gate_visitor $upstream_http_x_gate_visitor;
         auth_request_set $gate_auth_status $upstream_status;
+        auth_request_set $gate_block $upstream_http_x_gate_block;
         map $gate_visitor $gate_client_ip {
           "" $realip_remote_addr;
           default $gate_visitor;
@@ -1039,10 +1200,11 @@ module Proxy
         }
         server {
           #{listen(https_port, 'ssl default_server')}
+          #{listen(https_port, 'quic reuseport default_server') if quic}
           #{privacy}
           #{'error_log stderr info;' if monitoring}
           ssl_reject_handshake on;
-          return 404;
+          #{default_site(settings)}
         }
         #{advanced_http}
         #{management(settings)}

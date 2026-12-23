@@ -8,7 +8,7 @@ require_relative 'import_review'
 module Admin
   NAMES = {'hosts'=>'Hosts','streams'=>'Streams','users'=>'Management users','user_lists'=>'User lists','members'=>'List members',
            'lists'=>'Access lists','locks'=>'Security','settings'=>'Settings','certificates'=>'Certificates'}.freeze
-  COMMON = %w[name enabled persist_access_log access_log_url access_log_paths target port certificate_id default_rule conflict allow_ids deny_ids bypass_ids
+  COMMON = %w[name enabled persist_access_log access_log_url access_log_paths target port certificate_id http3 default_rule conflict allow_ids deny_ids bypass_ids
               logic login user_list_ids otp_bypass_ids manager_ids].freeze
   FIELDS = {
     'hosts'=>COMMON + %w[type domains scheme websockets cache block_exploits proxy_redirect proxy_buffering acme_passthrough acme_port forward_auth advanced locations
@@ -18,10 +18,10 @@ module Admin
     'user_lists'=>%w[name enabled type ldap_host ldap_port ldap_dn],
     'members'=>%w[list_id username name enabled email totp_required force_change],
     'lists'=>%w[name type entries list_ids enabled url format column interval description],
-    'settings'=>%w[login_delay landlock_mode timezone management_domain management_certificate_id global_ids trusted_proxies log_interval access_log_redact_terms stream_check_interval dns_grace geoip_source geoip_url retention advanced_http default_site default_redirect_url default_html],
+    'settings'=>%w[blocked_response login_delay landlock_mode timezone management_domain management_certificate_id global_ids trusted_proxies log_interval access_log_redact_terms stream_check_interval dns_grace geoip_source geoip_url retention advanced_http default_site default_redirect_url default_html],
     'locks'=>%w[rule type scope expires_at]
   }.freeze
-  BOOLEAN = %w[persist_access_log enabled websockets cache block_exploits proxy_redirect proxy_buffering acme_passthrough forward_auth preserve_path force_ssl http2 hsts
+  BOOLEAN = %w[persist_access_log enabled websockets cache block_exploits proxy_redirect proxy_buffering acme_passthrough forward_auth preserve_path force_ssl http2 http3 hsts
                hsts_subdomains cloudflare_only tcp udp stream_tls admin totp_required force_change].freeze
   NUMBERS = %w[port acme_port ldap_port list_id incoming_port timeout redirect_code certificate_id management_certificate_id
                dns_grace login_delay log_interval retention expires_at interval].freeze
@@ -35,6 +35,10 @@ module Admin
 
   HOST_TYPES = {'proxy'=>'Proxy host','redirect'=>'Redirection','dead'=>'404 host','management'=>'Management console'}.freeze
   LOGIN_METHODS = {'none'=>'No authentication','basic'=>'Basic authentication','gui'=>'GUI login','gui_totp'=>'GUI login + TOTP','totp'=>'TOTP only'}.freeze
+  BLOCKED_RESPONSES = {'444'=>'Close connection without response (444)', '403'=>'Return Forbidden (403)'}.freeze
+  UNMATCHED_RESPONSES = {'block'=>'Follow Security → Blocked connection handling (default)',
+                         **BLOCKED_RESPONSES, '404'=>'Return Not Found (404)', 'welcome'=>'Welcome page',
+                         'redirect'=>'Redirect', 'html'=>'Custom HTML'}.freeze
   LIST_TYPES = {'addresses'=>'IP / Networks & Ranges / DNS', 'country'=>'Countries', 'feed'=>'IP feeds'}.freeze
   def rule_caption(rule, suffix = '')
     name, icon = rule == 'allow' ? ['Allow', '✅'] : ['Deny', '❌']

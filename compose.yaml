@@ -14,6 +14,7 @@ services:
     ports:
       - "80:80"
       - "443:443"
+      - "443:443/udp"
       - "81:81"
       # HTTP only. Restrict this port to the monitoring network.
       - "82:82"

@@ -88,6 +88,10 @@ class ApiTest < GateTest
       api('GET', "nginx/dead-hosts/#{id}",expect:404)
       api('POST',"nginx/proxy-hosts/#{id}/disable")
       refute api('GET',"v1/hosts/#{id}")['enabled']
+      assert_equal true, api('GET',"v1/hosts/#{id}")['http3']
+      api('PUT', "v1/hosts/#{id}", {'http3'=>'false'}, expect:422)
+      assert_equal false, api('PUT',"v1/hosts/#{id}",{'http3'=>false})['http3']
+      assert_equal false, api('GET',"v1/hosts/#{id}")['http3']
       api('PUT', "nginx/proxy-hosts/#{id}", {'access_list_id'=>123}, expect:422)
       api('PUT', "v1/hosts/#{id}", {'advanced'=>'invalid'}, expect:422)
       api('PUT', "v1/hosts/#{id}", {'enabled'=>'false'}, expect:422)
@@ -176,10 +180,17 @@ class ApiTest < GateTest
     assert_equal 'OK', api('GET','')['status']
     assert_includes api('GET','schema')['paths'].keys,'/nginx/access-lists'
     assert api('GET','version/check').key?('current')
-    assert_equal '404', api('GET','settings').first['value']
+    assert_equal '444', api('GET','settings').first['value']
     Proxy.stub(:apply,true) do
+      Management.save('settings', {'id'=>1, 'blocked_response'=>'403'}, @user)
+      assert_equal '403', api('GET','settings/default-site')['value']
+      assert_equal '403', api('PUT','settings/default-site',{'meta'=>{}})['value']
+      assert_equal 'block', Store.settings['default_site']
       api('PUT','settings/default-site',{'value'=>'444'})
       assert_equal '444', api('GET','settings/default-site')['value']
+      assert_equal '404', api('PUT','settings/default-site',{'value'=>'404'})['value']
+      assert_equal '403', api('PUT','settings/default-site',{'value'=>'block'})['value']
+      api('PUT','settings/default-site',{'value'=>'500'},expect:422)
       api('PUT','settings/default-site',{'value'=>'redirect','meta'=>{'advanced'=>'unsafe'}},expect:422)
     end
   end

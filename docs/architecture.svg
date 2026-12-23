@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1760" height="1688" viewBox="0 0 1760 1688" role="img" aria-labelledby="title description">
   <title id="title">YouShallNotPass · Network, supervisor and Landlock</title>
-  <desc id="description">Internet traffic enters through a firewall. NGINX checks access with Ruby-Management over checks.sock and forwards approved requests directly to web hosts. Only sign-in portals use Ruby-Public, which asks Management to verify credentials. Trusted LAN clients reach the console, API and metrics through NGINX. Ruby-Relay checks stream access with Management and sends data to stream targets. For optional TCP TLS termination, Relay sends the encrypted connection to NGINX and NGINX forwards plain TCP. The trusted supervisor owns the data lock and starts NGINX, Ruby-Management and temporary update jobs. Management starts Ruby-Public and the optional relay. The lower diagram describes filesystem permissions when Linux Landlock is enforced.</desc>
+  <desc id="description">Internet traffic reaches NGINX through the firewall on TCP ports 80 and 443 and UDP port 443. NGINX terminates HTTP/3 over QUIC for HTTPS hosts and stream sign-in pages. NGINX checks access with Ruby-Management over checks.sock and forwards approved requests directly to web hosts. Only sign-in portals use Ruby-Public, which asks Management to verify credentials. Trusted LAN clients reach the console and API over TCP port 81 and metrics over TCP port 82 through NGINX. Ruby-Relay checks stream access with Management and sends data to stream targets. For optional TCP TLS termination, Relay sends the encrypted connection to NGINX and NGINX forwards plain TCP. The trusted supervisor owns the data lock and starts NGINX, Ruby-Management and temporary update jobs. Management starts Ruby-Public and the optional relay. The lower diagram describes filesystem permissions when Linux Landlock is enforced.</desc>
   <defs>
     <style>
       text { font-family: "DejaVu Sans", Arial, sans-serif; fill: #113743 }
@@ -75,8 +75,8 @@
     <rect x="220" y="192" width="149" height="765" rx="17" fill="#e1ebf0" stroke="#c7d9e1" stroke-width="2"/>
     <text x="294" y="231" class="name" style="fill:#113743" text-anchor="middle">Firewall</text>
     <rect x="228" y="248" width="133" height="72" rx="10" fill="#fff" stroke="none" stroke-width="2"/>
-    <text x="294" y="280" class="label" style="fill:#00796c" text-anchor="middle">80 / 443</text>
-    <text x="294" y="306" class="note" style="fill:#405e6d" text-anchor="middle">HTTP / HTTPS</text>
+    <text x="294" y="280" class="note" style="font-weight:700;fill:#00796c" text-anchor="middle">TCP 80, 443</text>
+    <text x="294" y="306" class="note" style="font-weight:700;fill:#00796c" text-anchor="middle">UDP 443</text>
     <path d="M187 284H226" class="wire web" stroke="#00796c" marker-end="url(#arrow-web)"/>
     <path d="M361 284H431" class="wire web" stroke="#00796c" marker-end="url(#arrow-web)"/>
     <rect x="228" y="840" width="133" height="72" rx="10" fill="#fff" stroke="none" stroke-width="2"/>
@@ -91,22 +91,22 @@
     <rect x="434" y="208" width="6" height="122" rx="3" fill="#00796c" stroke="none" stroke-width="2"/>
     <path d="M3 22h9C22 22 20 9 30 9h10M12 22c10 0 8 13 18 13h10M34 3l6 6-6 6m0 14 6 6-6 6" transform="translate(456 213)" fill="none" stroke="#00796c" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
     <text x="515" y="245" class="heading" style="fill:#00796c" text-anchor="start">NGINX</text>
-    <text x="653" y="244" class="body" style="fill:#405e6d" text-anchor="start">HTTP, HTTPS and WebSockets</text>
+    <text x="653" y="244" class="body" style="fill:#405e6d" text-anchor="start">HTTP/1.1, HTTP/2, HTTP/3 and WebSockets</text>
     <rect x="1150" y="218" width="151" height="35" rx="9" fill="#daf3e7" stroke="none" stroke-width="2"/>
     <path d="M2 9H18V22H2ZM5 9V6a5 5 0 0 1 10 0v3M10 14v3" transform="translate(1162 224)" fill="none" stroke="#126443" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
     <text x="1190" y="242" class="label" style="fill:#126443" text-anchor="start">Landlock</text>
-    <text x="462" y="286" class="body" style="fill:#405e6d" text-anchor="start">Forwards approved requests, including app logins, directly to hosts.</text>
+    <text x="462" y="286" class="body" style="fill:#405e6d" text-anchor="start">Terminates QUIC on UDP 443 for HTTPS hosts and stream sign-in pages.</text>
     <text x="462" y="319" class="body" style="fill:#405e6d" text-anchor="start">An optional console hostname on port 443 serves the web UI only.</text>
   </g>
   <g id="lan-services">
     <rect x="1497" y="193" width="241" height="172" rx="16" fill="#fff" stroke="#c2d5dd" stroke-width="2"/>
     <text x="1617" y="229" class="name" style="fill:#113743" text-anchor="middle">Trusted LAN</text>
-    <text x="1617" y="264" class="label" style="fill:#00796c" text-anchor="middle">HTTPS · 81</text>
+    <text x="1617" y="264" class="label" style="fill:#00796c" text-anchor="middle">HTTPS · 81/TCP</text>
     <text x="1617" y="289" class="note" style="fill:#405e6d" text-anchor="middle">Console and API</text>
-    <text x="1617" y="324" class="label" style="fill:#00796c" text-anchor="middle">HTTP · 82</text>
+    <text x="1617" y="324" class="label" style="fill:#00796c" text-anchor="middle">HTTP · 82/TCP</text>
     <text x="1617" y="348" class="note" style="fill:#405e6d" text-anchor="middle">Prometheus /metrics</text>
     <path d="M1497 256H1327" class="wire web" stroke="#00796c" marker-end="url(#arrow-web)"/>
-    <text x="1437" y="241" class="note" style="fill:#00796c" text-anchor="middle">81 / 82</text>
+    <text x="1437" y="241" class="note" style="fill:#00796c" text-anchor="middle">TCP 81 / 82</text>
     <rect x="1497" y="448" width="241" height="155" rx="16" fill="#fff" stroke="#c2d5dd" stroke-width="2"/>
     <path d="M2 3H42V17H2ZM2 26H42V40H2ZM9 10h2m-2 23h2m13-23h10M24 33h10" transform="translate(1595 469)" fill="none" stroke="#00796c" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
     <text x="1617" y="552" class="heading" style="fill:#113743" text-anchor="middle">Hosts</text>

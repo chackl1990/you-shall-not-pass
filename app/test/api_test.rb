@@ -92,6 +92,22 @@ class ApiTest < GateTest
     end
   end
 
+  def test_new_native_hosts_use_wildcard_unless_a_certificate_is_selected
+    @token = login.fetch('token')
+    exact = Certificates.issue('type'=>'self_signed','domains'=>['web.example.test'])
+    wildcard = Certificates.issue('type'=>'self_signed','domains'=>['*.example.test'])
+    body = {'type'=>'dead', 'domains'=>['web.example.test']}
+    Proxy.stub(:apply, true) do
+      [body, body.merge('certificate_id'=>nil)].each do |input|
+        created = api('POST','v1/hosts',input,expect:201)
+        assert_equal wildcard['id'], created['certificate_id']
+        assert_nil api('PUT',"v1/hosts/#{created['id']}",{'certificate_id'=>nil})['certificate_id']
+      end
+      chosen = api('POST','v1/hosts',body.merge('certificate_id'=>exact['id']),expect:201)
+      assert_equal exact['id'], chosen['certificate_id']
+    end
+  end
+
   def test_native_lists_and_redacted_user_directories
     @token = login.fetch('token')
     list = api('POST','v1/lists', {'name'=>'private','type'=>'ip','entries'=>['192.0.2.1']}, expect:201)

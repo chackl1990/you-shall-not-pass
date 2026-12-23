@@ -278,6 +278,16 @@ def smoke(token):
             assert not page.locator(f"[name={name}]").is_checked(), name
         page.get_by_role("tab", name="TLS", exact=True).click()
         page.wait_for_function("""() => document.querySelector('#f-certificate_id option:checked').textContent.includes('*.device.example.org')""", timeout=5000)
+        cert = page.locator("#f-certificate_id")
+        wildcard = cert.input_value()
+        assert wildcard.isdigit()
+        exact = cert.select_option(label="test.device.example.org")[0]
+        page.get_by_role("tab", name="General").click()
+        page.fill("#f-domains", "other.device.example.org")
+        page.get_by_role("tab", name="TLS", exact=True).click()
+        assert cert.input_value() == exact
+        cert.select_option("auto")
+        page.wait_for_function("id => document.querySelector('#f-certificate_id').value === id", arg=wildcard)
         page.check("[name=acme_passthrough]")
         assert page.locator("#f-acme_port").is_visible()
         assert page.input_value("#f-acme_port") == "80"
@@ -344,6 +354,7 @@ def smoke(token):
         assert page.locator("#record-editor").get_by_text("Domains / Sources", exact=True).is_visible()
         editor_top = page.locator("#record-editor").bounding_box()["y"]
         assert page.locator("[data-domains] input").nth(1).input_value() == "second.example.org"
+        assert page.input_value("#f-certificate_id") == ""
         page.get_by_role("tab", name="Sign-in protection").click()
         page.locator("#panel-protection [name=rule]").wait_for()
         assert not page.locator("#f-name").is_visible()
@@ -404,7 +415,15 @@ def smoke(token):
         page.locator("#f-deny_ids + .choices").get_by_role("checkbox", name="Local IP", exact=True).check()
         save("/hosts")
         assert page.goto(portal + "/").status == 403
-        print("PASS console, user and host creation, revision, protected redirect, network denial")
+        # Save directly from General, without waiting for a TLS preview.
+        check("/hosts/new")
+        page.fill("#f-name", "Wildcard match")
+        page.select_option("#f-type", "dead")
+        page.fill("#f-domains", "test.device.example.org")
+        save("/hosts")
+        page.locator("tr[data-edit]").filter(has_text="Wildcard match").locator(".record-id").click()
+        assert page.input_value("#f-certificate_id") == wildcard
+        print("PASS console, host creation, wildcard selection, revision, protected redirect, network denial")
         browser.close()
 
 

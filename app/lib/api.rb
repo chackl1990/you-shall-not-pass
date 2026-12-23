@@ -356,7 +356,7 @@ module ApiRoutes
       attrs['forward_auth'] = true if type == 'proxy'
       if !type && kind == 'hosts'
         attrs = Proxy.new_host.merge(attrs)
-        attrs['certificate_id'] = Certificates.preferred(attrs['domains']) unless attrs.key?('certificate_id')
+        attrs['certificate_id'] ||= Certificates.preferred(attrs['domains'])
       end
     end
     if current && current['api_acl_id']

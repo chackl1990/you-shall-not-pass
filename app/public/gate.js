@@ -112,19 +112,23 @@ function askAction(message, action = 'Continue', danger = false) {
   const automatic = cert?.querySelector('option[value="auto"]');
   if (automatic) {
     const domains = document.querySelector('[data-domains]');
-    let last, revision = 0;
+    const hint = document.getElementById('certificate-hint');
+    const originalHint = hint.textContent;
+    let auto = cert.value === 'auto', last, revision = 0;
+    const reset = () => {
+      revision++;
+      last = null;
+      if (auto) cert.value = 'auto';
+      hint.textContent = auto ? originalHint : 'Manual selection. Choose Automatic to match the domains again.';
+    };
     const preview = async () => {
-      if (!cert.offsetWidth || cert.value !== 'auto') return;
+      if (!auto) return;
       const names = [...domains.querySelectorAll('input')].map(field => field.value.trim()).filter(Boolean);
       const key = JSON.stringify(names);
-      if (key === last) return;
+      if (!names.length || key === last) return;
       last = key;
       const current = ++revision;
-      if (!names.length) {
-        automatic.textContent = 'Automatic · Enter a domain first';
-        return;
-      }
-      automatic.textContent = 'Automatic · Checking certificates…';
+      hint.textContent = 'Checking certificates…';
       const body = new URLSearchParams({_csrf: cert.form.elements._csrf.value});
       names.forEach(value => body.append('domains[]', value));
       try {
@@ -133,15 +137,31 @@ function askAction(message, action = 'Continue', danger = false) {
         const {id} = await response.json();
         if (revision !== current) return;
         const match = id && [...cert.options].find(option => option.value === String(id));
-        automatic.textContent = 'Automatic · ' + (match ? match.textContent : 'Default self-signed certificate');
+        cert.value = match ? match.value : 'auto';
+        hint.textContent = match ? 'Selected automatically for all domains. Matching wildcard certificates take priority.'
+          : id ? 'The certificate list changed. The match will be checked on save.'
+          : 'No matching certificate. Automatic will use the default self-signed certificate.';
       } catch {
         if (revision !== current) return;
         last = null;
-        automatic.textContent = 'Automatic · Check on save';
+        hint.textContent = 'Automatic selection will be checked on save.';
       }
     };
-    document.addEventListener('shown.bs.tab', preview);
-    cert.addEventListener('change', preview);
+    domains.addEventListener('input', reset);
+    domains.addEventListener('change', preview);
+    domains.addEventListener('click', event => {
+      if (event.target.closest('[data-remove-domain]')) { reset(); preview(); }
+    });
+    document.addEventListener('shown.bs.tab', () => { if (cert.offsetWidth) preview(); });
+    cert.addEventListener('change', () => {
+      auto = cert.value === 'auto';
+      reset();
+      if (auto) preview();
+    });
+    // Revalidate the automatic choice against the submitted names and current certificates.
+    cert.form.addEventListener('formdata', event => {
+      if (auto) event.formData.set(cert.name, 'auto');
+    });
   }
   for (const row of document.querySelectorAll('.proxy-tuning')) {
     const toggle = row.querySelector('[type=checkbox]');

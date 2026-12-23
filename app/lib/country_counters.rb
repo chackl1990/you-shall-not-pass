@@ -2,7 +2,7 @@
 
 require_relative 'feeds'
 
-# Aggregate direct peer countries only. No request headers, remote lookups
+# Aggregate verified visitor or direct peer countries. No request headers, remote lookups
 # or per-peer series. The same reader serves the error pipe and HTTP sampler.
 class CountryCounters
   EVENTS = %i[tls_rejected unassigned_http host_4xx host_5xx].freeze
@@ -44,7 +44,7 @@ class CountryCounters
     cached = @guard.synchronize { @metrics if @snapshot.equal?(rows) }
     return cached if cached
     name = 'youshallnotpass_country_events_total'
-    text = +"# HELP #{name} Rejected TLS, unassigned HTTP and configured host errors by peer country.\n# TYPE #{name} counter\n"
+    text = +"# HELP #{name} Rejected TLS, unassigned HTTP and configured host errors by logged IP country.\n# TYPE #{name} counter\n"
     rows.each do |code, counts|
       counts.each do |event, count|
         text << %(#{name}{country="#{code}",event="#{event}"} #{count}\n)

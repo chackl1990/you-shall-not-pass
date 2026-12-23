@@ -19,7 +19,7 @@ module AccessArchive
   VALID_URL = /\A#{URL}\z/
   # Both orders use the same capture positions for filtering and API output.
   SERVICE_PREFIX = /\A(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) ([a-zA-Z0-9][a-zA-Z0-9._-]{0,119})/
-  EVENT_FIELDS = /([A-Z]{2,12}) (\d{1,3}) (\d{1,20})(?: (#{URL}))?\n\z/
+  EVENT_FIELDS = /([A-Z]{2,12}) (\d{1,3}) (\d{1,20})(?: (?:upstream|access-denied|nginx))?(?: (#{URL}))?\n\z/
   LINE = /#{SERVICE_PREFIX} [A-Z]{2} ([a-fA-F0-9.:]{2,45}) #{EVENT_FIELDS}/
   IP_FIRST_LINE = /#{SERVICE_PREFIX} ([a-fA-F0-9.:]{2,45}) (?:(?:[🇦-🇿]{2}|🌐) )?[A-Z]{2} #{EVENT_FIELDS}/
   LEGACY_LINE = /\A(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) ((?:hosts|streams):[1-9]\d{0,18}) ([a-fA-F0-9.:]{2,45}) ([A-Z]{2,12}) (\d{1,3}) (\d{1,20})(?: (#{URL}))?\n\z/
@@ -154,7 +154,8 @@ module AccessArchive
         label = scope == 'default' ? 'unassigned-http' : names[scope]&.last || scope.partition(':').first
         country = Logbook.countries.access_code(ip)
       end
-      line = "#{stamp} #{label}#{" #{country}" if country} #{ip} #{row['method']} #{row['status']} #{row['bytes']}#{" #{row['url']}" if row['url']}\n"
+      source = row['source'] unless legacy
+      line = "#{stamp} #{label}#{" #{country}" if country} #{ip} #{row['method']} #{row['status']} #{row['bytes']}#{" #{source}" if source}#{" #{row['url']}" if row['url']}\n"
       raise ArgumentError unless pattern.match?(line)
       services = buffers[day] ||= {}
       (services[scope] ||= +''.b) << line

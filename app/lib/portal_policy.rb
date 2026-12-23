@@ -17,7 +17,10 @@ class PortalPolicy
     def ssl? = true
   end
 
+  attr_reader :verified_visitor
+
   def call(data, access: false)
+    @verified_visitor = nil
     @access = access
     @scope = data['scope'] if data.is_a?(Hash)
     return denied(:invalid_metadata) unless PortalProtocol.valid?(data)
@@ -41,7 +44,7 @@ class PortalPolicy
       return denied unless Proxy.login?(@resource)
     end
     @ip = if @resource['cloudflare_only']
-            Access.client_ip(peer, nil, data['cf'], cloudflare:true)
+            Access.client_ip(peer, nil, data['cf'], cloudflare:true) { |ip| @verified_visitor = ip }
           else
             Access.client_ip(peer, data['xff'], data['real'])
           end

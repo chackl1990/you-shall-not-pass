@@ -41,7 +41,7 @@ With authentication enabled, **AND** requires a permitted address and a successf
 
 ### Require Cloudflare connection
 
-When this switch is on, NGINX must see a direct peer in the current Cloudflare ranges. A visitor connecting directly to the origin gets blocked even with an Allow match or a valid login. Cloudflare traffic still follows the host rules. Both lists evaluate the visitor address from `CF-Connecting-IP`. If this header is missing, they evaluate the Cloudflare peer address. An unavailable or expired Cloudflare range list blocks access until it recovers.
+When this switch is on, NGINX must see a direct peer in the current Cloudflare ranges. A visitor connecting directly to the origin gets blocked even with an Allow match or a valid login. Cloudflare traffic still follows the host rules. Both lists evaluate the visitor address from `CF-Connecting-IP`. If this header is missing, they evaluate the Cloudflare peer address. On proxied requests the verified visitor address replaces both `X-Forwarded-For` and `X-Real-IP`. Access logs and host error country counters use that same address. An unavailable or expired Cloudflare range list blocks access until it recovers.
 
 For example, with Default Deny and an Allow list for your office, office clients can pass the network check through Cloudflare. A direct connection from the office remains blocked. Use AND if you want all other addresses denied even with a valid password.
 

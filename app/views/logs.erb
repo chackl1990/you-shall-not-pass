@@ -48,7 +48,7 @@
       </label>
       <% if access_view || kind == 'login_logs' %>
         <label class="col-md-3">
-          <span class="form-label"><%= access_view ? 'Peer' : 'Client' %> IP</span>
+          <span class="form-label"><%= access_view ? 'Logged' : 'Client' %> IP</span>
           <input class="form-control" name="ip" value="<%= h ip %>" placeholder="Filter by address">
         </label>
       <% end %>
@@ -80,7 +80,8 @@
       <div class="form-hint">
         Showing original UTC lines from per-service daily <code>/data/logs/hosts/</code> and <code>/data/logs/streams/</code> files.
         <% unless Store.monitoring? %><strong>Monitoring is off. New writes and live refresh are paused.</strong><% end %>
-        Country codes refer to the logged peer IP. ZZ means private or unknown.
+        Country codes use the verified Cloudflare visitor IP when available, otherwise the direct peer IP. ZZ means private or unknown.
+        HTTP errors show <code>upstream</code> for a response from the destination, <code>access-denied</code> for a rejected access check or <code>nginx</code> for a local error.
         <% if Feeds.source('geoip').get(:version) == 'db-ip' %><a href="https://db-ip.com/" target="_blank" rel="noreferrer">IP Geolocation by DB-IP</a><% end %>
         To save events, enable <strong>Persist access logs</strong> in the host or stream's General tab.
         Live view shows today's UTC files. Load previous days from <code>.log.gz</code> archives in batches of up to 500 lines. Reading history pauses live refresh.

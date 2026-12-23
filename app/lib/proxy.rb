@@ -490,6 +490,8 @@ module Proxy
       auth_request #{uri};
       recursive_error_pages on;
       #{errors(except: gui ? [401, 403] : [403])}
+      auth_request_set $gate_visitor $upstream_http_x_gate_visitor;
+      auth_request_set $gate_auth_status $upstream_status;
       auth_request_set $backend_cookie $gate_clean_cookie;
       auth_request_set $gate_redirect $upstream_http_x_gate_redirect;
       #{gui ? 'error_page 401 = @login;' : ''}
@@ -562,8 +564,8 @@ module Proxy
           proxy_set_header X-Forwarded-Host $forward_host;
           proxy_set_header X-Forwarded-Proto $scheme;
           proxy_set_header X-Forwarded-Scheme $scheme;
-          proxy_set_header X-Forwarded-For $realip_remote_addr;
-          proxy_set_header X-Real-IP $realip_remote_addr;
+          proxy_set_header X-Forwarded-For $gate_client_ip;
+          proxy_set_header X-Real-IP $gate_client_ip;
           proxy_set_header Forwarded "";
           proxy_set_header Upgrade #{upgrade ? '$http_upgrade' : '""'};
           proxy_set_header Connection #{upgrade ? '$connection_upgrade' : '""'};
@@ -573,6 +575,7 @@ module Proxy
           proxy_set_header X-Gate-Original "";
           proxy_set_header X-Gate-Check "";
           proxy_set_header X-Gate-Location "";
+          proxy_set_header X-Gate-Visitor "";
           proxy_set_header Authorization #{effective['forward_auth'] ? '$http_authorization' : '""'};
           proxy_ignore_headers X-Accel-Redirect;
           proxy_ssl_server_name on;
@@ -786,7 +789,7 @@ module Proxy
           default #{log_all ? 1 : 0};
           #{overrides.join(" ")}
         }
-        map $event_details $event_ip { default ""; 1 $realip_remote_addr; }
+        map $event_details $event_ip { default ""; 1 $gate_client_ip; }
         map $event_details $event_method { default ""; 1 $request_method; }
         # Only inspect upstream timings for gateway errors. A dash for the
         # final attempt means NGINX received no complete response headers.
@@ -799,7 +802,29 @@ module Proxy
           502 $missing_headers;
           504 $missing_headers;
         }
-        #{url_maps}log_format safe escape=json '{"scope":"$gate_log_scope","ip":"$event_ip","time":"$msec","method":"$event_method","bytes":$body_bytes_sent,"duration":$request_time,"status":$status#{url_field},"gateway":$gateway_failure,"received":$request_length}';
+        # Only evaluate the response source on errors. A local gateway
+        # failure has no complete upstream headers, even with a 502 status.
+        map $upstream_header_time $response_source {
+          default upstream;
+          "" nginx;
+          ~-$ nginx;
+        }
+        map $gate_auth_status $checked_source {
+          401 access-denied;
+          403 access-denied;
+          default $response_source;
+        }
+        map $status $error_source {
+          default "";
+          200 "";
+          204 "";
+          301 "";
+          302 "";
+          304 "";
+          499 nginx;
+          ~^[45] $checked_source;
+        }
+        #{url_maps}log_format safe escape=json '{"scope":"$gate_log_scope","ip":"$event_ip","time":"$msec","method":"$event_method","bytes":$body_bytes_sent,"duration":$request_time,"status":$status#{url_field},"gateway":$gateway_failure,"received":$request_length,"source":"$error_source"}';
         access_log #{events_dir}/access.log safe#{RamEvents.active? ? ' buffer=32k flush=500ms' : ''} if=$event_needed;
     NGINX
   end
@@ -867,6 +892,13 @@ module Proxy
         map "$host|$http_host" $forward_host {
           "~*^(?<gate_name>[^|]+)\\|\\k<gate_name>(?<gate_port>:[0-9]+)$" "$host$gate_port";
           default $host;
+        }
+        # Locations with their own auth_request_set do not inherit these bindings.
+        auth_request_set $gate_visitor $upstream_http_x_gate_visitor;
+        auth_request_set $gate_auth_status $upstream_status;
+        map $gate_visitor $gate_client_ip {
+          "" $realip_remote_addr;
+          default $gate_visitor;
         }
         map $scheme $x_forwarded_scheme { default $scheme; }
         map $scheme $x_forwarded_proto { default $scheme; }

@@ -196,14 +196,14 @@
                 <% unless Store.monitoring? %><strong>Monitoring is off. Saving is paused.</strong><% end %>
               </div>
               <div class="form-hint text-warning-emphasis" id="persist-warning">
-                <strong>High disk write load.</strong> Busy services can generate large files. Saved lines include peer IP addresses and HTTP URLs without query strings. Paths may contain sensitive data.
+                <strong>High disk write load.</strong> Busy services can generate large files. Saved lines include IP addresses (including verified Cloudflare visitors) and HTTP URLs without query strings. Paths may contain sensitive data.
               </div>
             <% elsif key == 'forward_auth' %>
               <div class="form-hint">Enable this for apps such as Portainer that use an Authorization header after sign-in. Only forward credentials to a trusted destination. This also forwards Basic credentials used for host sign-in.</div>
             <% elsif key == 'cloudflare_only' %>
               <div id="cloudflare-rule-hint" class="form-hint">
                 When enabled, only Cloudflare can connect directly to NGINX. An <%= rule_caption('allow') %> match cannot bypass this check.
-                The lists below then check the visitor IP from <code>CF-Connecting-IP</code>. If that header is missing, they check the Cloudflare peer IP.
+                The lists below then check the visitor IP from <code>CF-Connecting-IP</code>. The proxy also uses this verified address for X-Forwarded-For, X-Real-IP, access logs and country lookup. If the header is missing, the Cloudflare peer IP is used.
               </div>
             <% end %>
           <% else %>

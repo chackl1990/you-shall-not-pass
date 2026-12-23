@@ -63,6 +63,68 @@ class ProxyTest < GateTest
       'enabled' => true, 'login' => 'basic', 'http2' => true, 'websockets' => true, 'block_exploits' => true }
   end
 
+  def test_cloudflare_visitor_forwarding_and_error_sources
+    @checks = AccessListener.new
+    target = TCPServer.new('127.0.0.1', 0)
+    host = Store.save('hosts', proxy_record.merge('login'=>'none', 'force_ssl'=>true,
+      'cloudflare_only'=>true, 'port'=>target.local_address.ip_port, 'persist_access_log'=>true))
+    Proxy.apply(bootstrap:true)
+    pid = spawn('nginx', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf', '-g', 'daemon off;')
+    requests = Queue.new
+    backend = Thread.new do
+      loop do
+        peer = target.accept
+        requests << peer.gets("\r\n\r\n")
+        peer.write("HTTP/1.1 403 Forbidden\r\nContent-Length: 14\r\nConnection: close\r\n\r\nRequest failed")
+      ensure
+        peer&.close
+      end
+    end
+    Timeout.timeout(10) do
+      version = File.read("#{Proxy.directory}/nginx.conf")[/return 200 "([a-f0-9]{24})"/, 1]
+      sleep(0.01) until Proxy.serving?(version)
+      client = Net::HTTP.new('app.example.test', Proxy.https_port, nil)
+      client.ipaddr = '127.0.0.1'
+      client.use_ssl = true
+      client.verify_mode = OpenSSL::SSL::VERIFY_NONE
+      headers = {'X-Real-IP'=>'192.0.2.10', 'X-Forwarded-For'=>'192.0.2.11', 'X-Gate-Visitor'=>'192.0.2.12'}
+      client.start do |http|
+        Feeds.update('cloudflare', ['192.0.2.0/24'], 3600)
+        assert_equal '403', http.get('/', headers.merge('CF-Connecting-IP'=>'198.51.100.1')).code
+        assert requests.empty?
+        Feeds.update('cloudflare', ['127.0.0.1/32'], 3600)
+        ['198.51.100.2', '2001:db8::1', nil].each do |ip|
+          fields = ip ? headers.merge('CF-Connecting-IP'=>ip) : headers
+          assert_equal '403', http.get('/', fields).code
+          request = requests.pop
+          refute_match(/^X-Gate-Visitor:/i, request)
+          %w[X-Real-IP X-Forwarded-For].each do |name|
+            assert_equal [ip || '127.0.0.1'], request.scan(/^#{name}: ([^\r]+)\r$/i).flatten
+          end
+        end
+        assert_equal '403', http.get('/.env', headers).code
+        assert requests.empty?
+        backend.kill.join
+        target.close
+        assert_equal '502', http.get('/', headers.merge('CF-Connecting-IP'=>'198.51.100.3')).code
+      end
+      rows = File.foreach("#{Proxy.directory}/access.log").filter_map do |line|
+        event = JSON.parse(line)
+        event.values_at('ip', 'source') if event['scope'] == "hosts:#{host['id']}"
+      end
+      assert_equal [['127.0.0.1','access-denied'], ['198.51.100.2','upstream'],
+                    ['2001:db8::1','upstream'], ['127.0.0.1','upstream'], ['127.0.0.1','nginx'],
+                    ['198.51.100.3','nginx']], rows
+    end
+  ensure
+    backend&.kill&.join
+    target&.close
+    if pid
+      Process.kill('TERM', pid)
+      Process.wait(pid)
+    end
+  end
+
   def test_generated_proxy_settings
     item = Proxy.new_host
     config = Proxy.proxy_settings(item, {})

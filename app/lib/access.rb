@@ -192,12 +192,17 @@ module Access
     current = address(peer)
     chain = xff.to_s.strip.empty? ? real.to_s : xff.to_s
     return current.to_s if chain.empty?
+    if cloudflare
+      # CF-Connecting-IP is a single address, never a forwarded chain.
+      return current.to_s unless Feeds.cloudflare?(current)
+      visitor = address(chain).to_s
+      yield visitor if block_given?
+      return visitor
+    end
     trusted = Array(Store.settings['trusted_proxies'])
-    cloud = cloudflare && Feeds.cloudflare?(current)
     chain.split(',', -1).reverse_each do |hop|
-      break unless cloud || trusted.any? { |rule| matches?(rule, current) }
+      break unless trusted.any? { |rule| matches?(rule, current) }
       current = address(hop.strip)
-      cloud = false
     end
     current.to_s
   end

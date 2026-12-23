@@ -104,7 +104,10 @@ class AccessListener
         data['basic'] = basic
       end
       cookies = parse_cookies(fields, data) unless fields['COOKIE'].to_s.empty?
-      status, headers = PortalPolicy.new.call(data, access: true)
+      policy = PortalPolicy.new
+      status, headers = policy.call(data, access: true)
+      # Keep the verified address for logging even when a host rule denies access.
+      headers['x-gate-visitor'] = policy.verified_visitor if policy.verified_visitor
       if status == 200 && cookies
         cookies.reject! { |part| part.match?(/\A(?:__Host-(?:csrf=|s_[a-f0-9]{12}=|nrg_)|nrg_)/i) }
         headers['x-gate-cookie'] = cookies.join('; ') unless cookies.empty?

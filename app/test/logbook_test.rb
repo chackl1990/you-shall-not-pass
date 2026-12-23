@@ -466,6 +466,24 @@ class LogbookTest < GateTest
     assert_equal 'ZZ', counters.access_code('::1')
   end
 
+  def test_error_source_and_visitor_country_survive_fast_parser_and_archive_filter
+    country_fixture('AT')
+    Logbook.countries.check_database
+    AccessArchive.configure([@scope], startup: true)
+    ip = '8.42.1.1'
+    url = 'https://example.org/'
+    expected = %w[upstream access-denied nginx].map do |source|
+      raw = %({"scope":"#{@scope}","ip":"#{ip}","time":"#{@now}.000","method":"GET","bytes":14,"duration":0.001,"status":403,"url":"#{url}","gateway":0,"received":10,"source":"#{source}"}\n)
+      assert_match LiveTraffic::NGINX_LINE, raw
+      @meter.send(:record, raw, @now)
+      "#{Time.at(@now).utc.iso8601} Managed AT #{ip} GET 403 14 #{source} #{url}\n"
+    end.join
+    AccessArchive.flush
+    assert_equal expected, File.read(access_files.first)
+    assert_equal expected, Logbook.text('access', @manager, scope: @scope, ip: ip).map(&:last).join
+    assert_equal [url] * 3, Access.recent_log('saved_access', @manager, ip: ip).map { |r| r['url'] }
+  end
+
   def test_country_counts_cache_local_lookups_and_refresh_after_database_replacement
     counters = Logbook.countries
     counters.record(:host_4xx, '8.42.1.1')

@@ -39,6 +39,13 @@ module Store
         index %i[kind id]
         index %i[kind updated]
       end
+      # Reuse the two hot query plans, never their results. Each decision
+      # sees current policy and revocations, including in transactions.
+      payloads = db[:records].select(:payload)
+      # Always exhaust SQLite's cursor. A prepared :first can keep a WAL
+      # snapshot open on this connection after another thread commits.
+      @record = payloads.where(kind: :$kind, id: :$id).prepare(:select, :record_by_id)
+      @records = payloads.where(kind: :$kind).order(:id).prepare(:select, :records_by_kind)
       save('settings', {'name'=>'Settings', 'timezone'=>ENV.fetch('TZ', 'Europe/Vienna'),
                         'global_ids'=>[], 'trusted_proxies'=>[]}) unless get('settings', 1)
       raise 'Invalid master key' unless decrypt(settings.fetch('check', encrypt('gate'))) == 'gate'
@@ -87,7 +94,7 @@ module Store
     end
 
     def all(kind)
-      db[:records].where(kind: kind).order(:id).select_map(:payload).map { |s| JSON.parse(s) }
+      @records.call(kind:kind.to_s.encode(Encoding::UTF_8)).map { |row| JSON.parse(row[:payload]) }
     end
 
     def recent(kind, limit = 500)
@@ -96,7 +103,7 @@ module Store
 
     def get(kind, id)
       return unless id
-      s = db[:records].where(kind: kind, id: Integer(id)).get(:payload)
+      s = @record.call(kind:kind.to_s.encode(Encoding::UTF_8), id:Integer(id)).first&.fetch(:payload)
       JSON.parse(s) if s
     end
 

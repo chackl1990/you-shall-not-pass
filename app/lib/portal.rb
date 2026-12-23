@@ -2,8 +2,8 @@
 
 require_relative 'portal_pages'
 
-# This file and the four form templates are the only application code compiled
-# by the child. No Rack request, database, config, cookies or actual values.
+# Render fixed templates with opaque placeholders. PublicPortal escapes
+# dynamic values once, after receiving the policy decision.
 class Portal
   include PortalPages
   STAGES = %w[login verify change changed account basic recovery].freeze
@@ -39,7 +39,7 @@ class Portal
   def current_user = @user
   def local_password?(_) = @local
   def basic_host? = @basic
-  # Templates receive fixed placeholders only. The parent escapes values.
+  # Templates receive fixed placeholders only. PublicPortal escapes values.
   def h(value) = value.to_s
   def csrf_field = '<input type="hidden" name="_csrf" value="@@csrf@@">'
 

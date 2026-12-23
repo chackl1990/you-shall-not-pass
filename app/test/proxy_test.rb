@@ -2,7 +2,6 @@
 
 require_relative 'helper'
 require_relative '../lib/app'
-require 'puma'
 require_relative '../lib/proxy'
 require_relative '../nginx/relay'
 require_relative '../lib/relay_process'
@@ -10,7 +9,7 @@ require 'net/http'
 require 'timeout'
 
 class ProxyTest < GateTest
-  PORTS = %w[NRG_PUMA_PORT NRG_STATUS_PORT NRG_HTTP_PORT NRG_HTTPS_PORT NRG_ADMIN_PORT NRG_METRICS_PORT].freeze
+  PORTS = %w[NRG_PUMA_PORT NRG_PUBLIC_PORT NRG_STATUS_PORT NRG_HTTP_PORT NRG_HTTPS_PORT NRG_ADMIN_PORT NRG_METRICS_PORT].freeze
 
   def setup
     @old_env = ENV.to_h.slice(*PORTS, 'NRG_IPV6')
@@ -19,6 +18,7 @@ class ProxyTest < GateTest
     sockets = PORTS.map { TCPServer.new('127.0.0.1', 0) }
     PORTS.zip(sockets).each { |key, socket| ENV[key] = socket.local_address.ip_port.to_s }
     sockets.each(&:close)
+    ENV.delete('NRG_PUBLIC_PORT') if ENV['YSNP_CONTAINER']
     ENV['NRG_IPV6'] = '0'
   end
 
@@ -37,6 +37,7 @@ class ProxyTest < GateTest
   end
 
   def teardown
+    @public&.stop
     (PORTS + ['NRG_IPV6']).each { |key| ENV[key] = @old_env[key] }
     super
   end
@@ -45,6 +46,10 @@ class ProxyTest < GateTest
     %w[Server X-Powered-By X-AspNet-Version Via].each { |header| assert_nil response[header] }
     refute_match(/nginx|puma|ruby|tabler/i, response.body.to_s)
     response
+  end
+
+  def start_public
+    @public = PortalProcess.new(public_socket: File.join(Store.data, 'run', 'public.sock'))
   end
 
   def proxy_record
@@ -101,6 +106,26 @@ class ProxyTest < GateTest
     assert_raises(ArgumentError) { Proxy.validate_streams([]) }
   end
 
+  def test_public_routes_use_private_socket_and_never_grant_admin_scope
+    ENV.delete('NRG_PUMA_PORT')
+    ENV.delete('NRG_PUBLIC_PORT')
+    host = Store.save('hosts', proxy_record)
+    stream = Store.save('streams', 'auth_domain'=>'stream.example.test', 'login'=>'gui',
+                        'tcp'=>true, 'incoming_port'=>27777, 'port'=>2222, 'target'=>'127.0.0.1')
+    config = Proxy.preview
+    assert_includes config, "scgi_pass unix:#{Store.data}/run/public.sock;"
+    assert_includes config, "upstream gate { server unix:#{Store.data}/run/management.sock; }"
+    refute_includes config, "/run/app.sock"
+    assert_includes config, "scgi_param GATE_SCOPE hosts:#{host['id']};"
+    assert_includes config, "scgi_param GATE_SCOPE streams:#{stream['id']};"
+    assert_includes config, 'scgi_param GATE_SCOPE global;'
+    refute_includes config, 'scgi_param GATE_SCOPE admin;'
+    refute_includes config, 'proxy_pass http://gate/_gate/check;'
+    assert_equal 1, config.scan('proxy_pass http://gate;').size
+    assert_includes config, 'proxy_pass http://gate/metrics;'
+    assert_equal config.scan('scgi_pass unix:').size, config.scan('scgi_pass_request_headers off;').size
+  end
+
   def test_domains_and_ports_must_be_unambiguous
     Store.save('hosts', proxy_record)
     Store.save('hosts', proxy_record.merge('domains'=>['APP.example.test']))
@@ -142,9 +167,7 @@ class ProxyTest < GateTest
 
   def test_large_proxied_response_to_a_paused_reader_does_not_spill
     skip 'nginx required' unless system('nginx', '-v', out: File::NULL, err: File::NULL)
-    puma = Puma::Server.new(App.new, nil, min_threads: 1, max_threads: 2)
-    puma.add_tcp_listener('127.0.0.1', Integer(ENV['NRG_PUMA_PORT']))
-    puma.run
+    start_public
     target = TCPServer.new('127.0.0.1', 0)
     Store.save('hosts', proxy_record.merge('login'=>'none', 'port'=>target.local_address.ip_port))
     Proxy.apply(bootstrap: true)
@@ -183,40 +206,74 @@ class ProxyTest < GateTest
       Process.kill('TERM', pid)
       Process.wait(pid)
     end
-    puma&.stop(true)
   end
 
   def test_real_nginx_reloads_and_authorizes_before_redirecting
     skip 'nginx required' unless system('nginx', '-v', out: File::NULL, err: File::NULL)
     Store.save('hosts', proxy_record.merge('cache'=>true, 'locations'=>[{'path'=>'/media', 'target'=>'127.0.0.1/files', 'port'=>8888}]))
-    Store.save('hosts', proxy_record.merge('domains'=>['dead.example.test'], 'type'=>'dead', 'login'=>'gui'))
+    list = Store.save('user_lists', 'name'=>'Visitors', 'type'=>'local', 'enabled'=>true)
+    member = Store.save('members', 'list_id'=>list['id'], 'enabled'=>true, 'username'=>'sample')
+    dead = Store.save('hosts', proxy_record.merge('domains'=>['dead.example.test'], 'type'=>'dead',
+                                                 'login'=>'gui', 'user_list_ids'=>[list['id']]))
     redirect = Store.save('hosts', proxy_record.merge('domains'=>['redirect.example.test'], 'type'=>'redirect',
                                                       'login'=>'none', 'redirect_url'=>'https://target.test/'))
     Store.save('streams', {'tcp'=>true, 'incoming_port'=>27777, 'port'=>2222, 'target'=>'127.0.0.1',
-                           'login'=>'gui', 'auth_domain'=>'stream.example.test'})
+                           'login'=>'gui', 'auth_domain'=>'stream.example.test', 'enabled'=>true})
+    start_public
     Proxy.apply(bootstrap: true)
-    server = TCPServer.new('127.0.0.1', ENV['NRG_PUMA_PORT'].to_i)
-    pid = spawn('nginx', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf', '-g', 'daemon off;')
+    # No public access check or portal page may connect to management HTTP.
+    management = TCPServer.new('127.0.0.1', ENV['NRG_PUMA_PORT'].to_i)
+    # This fixture deliberately triggers oversized bodies and missing upstreams.
+    pid = spawn('nginx', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf',
+                '-g', 'daemon off;', err: "#{Proxy.directory}/test-stderr.log")
     Timeout.timeout(10) do
       version = File.read("#{Proxy.directory}/nginx.conf")[/return 200 "([a-f0-9]{24})"/, 1]
       sleep(0.01) until Proxy.serving?(version)
       Proxy.apply
       plain = Net::HTTP.new('127.0.0.1', Proxy.http_port, nil)
       assert_equal '404', private_response(plain.get('/_gate/auth.js', 'Host'=>'redirect.example.test')).code
-      [403, 200].each do |status|
-        answer = Thread.new do
-          client = server.accept
-          headers = +''
-          headers << client.readpartial(4096) until headers.include?("\r\n\r\n")
-          client.write("HTTP/1.1 #{status} Example\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-          client.close
-          headers
-        end
-        http = Net::HTTP.new('127.0.0.1', Proxy.http_port, nil)
-        response = private_response(http.get('/original', 'Host'=>'redirect.example.test'))
-        assert_includes answer.value, "X-Gate-Scope: hosts:#{redirect['id']}"
-        assert_equal(status == 403 ? '403' : '301', response.code)
+      %w[deny allow].each do |rule|
+        Store.save('hosts', redirect.merge('default_rule'=>rule))
+        response = private_response(plain.get('/original', 'Host'=>'redirect.example.test'))
+        assert_equal(rule == 'deny' ? '403' : '301', response.code)
       end
+      tls = %w[dead stream].map do |host|
+        client = Net::HTTP.new("#{host}.example.test", Proxy.https_port, nil)
+        client.ipaddr = '127.0.0.1'
+        client.use_ssl = true
+        client.verify_mode = OpenSSL::SSL::VERIFY_NONE
+        page = client.get('/_gate/login', 'X-Gate-Scope'=>'admin', 'X-Gate-Check'=>'1')
+        assert_equal '200', page.code
+        assert_includes page.body, 'id="password"'
+        refute_includes page.body, 'Initial setup'
+        assert_equal '200', client.get('/_gate/auth.js').code
+        csrf = page['Set-Cookie'][/__Host-csrf=([a-f0-9]{64})/, 1]
+        refute_nil csrf
+        headers = {'Cookie'=>"__Host-csrf=#{csrf}", 'X-CSRF-Token'=>csrf,
+                   'Content-Type'=>'application/x-www-form-urlencoded', 'Origin'=>'https://other.example.test'}
+        form = 'operation=%2F_gate%2Flogin'
+        assert_equal '403', client.post('/_gate/challenge', form, headers).code
+        headers['Origin'] = "https://#{host}.example.test:#{Proxy.https_port}"
+        challenge = client.post('/_gate/challenge', form, headers)
+        assert_equal '200', challenge.code
+        assert_equal %w[id public_key], JSON.parse(challenge.body).keys.sort
+        assert_equal '413', client.post('/_gate/login', 'x' * 40_960).code
+        client
+      end
+      scope = "hosts:#{dead['id']}"
+      session = Identity.issue(scope, dead, member)
+      cookie = {'Cookie'=>"__Host-s_#{Identity.digest(scope)[0,12]}=#{session}"}
+      assert_equal '303', tls.first.get('/').code
+      assert_equal '404', tls.first.get('/', cookie).code
+      assert_nil IO.select([management], [], [], 0)
+      @public.stop
+      @public = nil
+      # Even a valid session cannot bypass a missing public process.
+      [tls.first.get('/', cookie), tls.last.get('/_gate/login'),
+       plain.get('/original', 'Host'=>'redirect.example.test')].each do |response|
+        assert_includes %w[403 500 502 503], private_response(response).code
+      end
+      assert_nil IO.select([management], [], [], 0)
       entry = File.foreach("#{Proxy.directory}/access.log").map { |line| JSON.parse(line) }.find { |r| r['scope'] == "hosts:#{redirect['id']}" }
       assert_equal "hosts:#{redirect['id']}", entry.fetch('scope')
       assert_kind_of Integer, entry.fetch('bytes')
@@ -228,7 +285,7 @@ class ProxyTest < GateTest
       assert_equal before, File.read(file)
     end
   ensure
-    server&.close
+    management&.close
     if pid
       Process.kill('TERM', pid)
       Process.wait(pid)
@@ -237,9 +294,7 @@ class ProxyTest < GateTest
 
   def test_only_http01_reaches_the_challenge_destination
     skip 'nginx required' unless system('nginx', '-v', out: File::NULL, err: File::NULL)
-    puma = Puma::Server.new(App.new, nil, min_threads: 1, max_threads: 2)
-    puma.add_tcp_listener('127.0.0.1', Integer(ENV['NRG_PUMA_PORT']))
-    puma.run
+    start_public
     listeners = %w[application challenge].to_h { |name| [name, TCPServer.new('127.0.0.1', 0)] }
     requests = Queue.new
     workers = listeners.map do |name, server|
@@ -312,15 +367,13 @@ class ProxyTest < GateTest
       Process.kill('TERM', pid)
       Process.wait(pid)
     end
-    puma&.stop(true)
   end
 
-  def test_nginx_puma_basic_and_gui_boundaries
+  def test_nginx_public_basic_and_gui_boundaries
     skip 'nginx required' unless system('nginx', '-v', out: File::NULL, err: File::NULL)
-    puma = Puma::Server.new(App.new, nil, min_threads: 1, max_threads: 2)
-    puma.add_tcp_listener('127.0.0.1', Integer(ENV['NRG_PUMA_PORT']))
-    puma.run
+    start_public
     target = TCPServer.new('127.0.0.1', 0)
+    app = upload = nil
     password = SecureRandom.hex(16)
     list = Store.save('user_lists', 'name'=>'Visitors', 'type'=>'local', 'enabled'=>true)
     Store.save('members', 'list_id'=>list['id'], 'enabled'=>true, 'username'=>'sample', 'password_hash'=>Identity.password_hash(password))
@@ -360,6 +413,27 @@ class ProxyTest < GateTest
       end
       refute_match(/Authorization|__Host-s_/, app.value)
       assert_includes app.value, 'Cookie: safe=yes'
+
+      # Portal body limits and body-free auth subrequests must not truncate uploads.
+      payload = 'x' * 40_960
+      upload = Thread.new do
+        peer = target.accept
+        peer.gets("\r\n\r\n")
+        data = peer.read(payload.bytesize)
+        peer.write("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+        data
+      ensure
+        peer&.close
+      end
+      client = Net::HTTP.new('basic.example.test', Proxy.https_port, nil)
+      client.ipaddr = '127.0.0.1'
+      client.use_ssl = true
+      client.verify_mode = OpenSSL::SSL::VERIFY_NONE
+      request = Net::HTTP::Post.new('/upload')
+      request.basic_auth('sample', password)
+      request.body = payload
+      assert_equal '204', client.request(request).code
+      assert payload == upload.value, 'Proxied upload was modified or truncated'
 
       wrong_scheme = Net::HTTP.new('127.0.0.1', Proxy.admin_port, nil)
       assert_equal '400', private_response(wrong_scheme.get('/')).code
@@ -411,19 +485,18 @@ class ProxyTest < GateTest
       assert_equal '403', http.get('/', 'Host'=>'gui.example.test').code
     end
   ensure
+    app&.kill&.join
+    upload&.kill&.join
     target&.close
     if pid
       Process.kill('TERM', pid)
       Process.wait(pid)
     end
-    puma&.stop(true)
   end
 
   def test_custom_locations_real_nginx_overrides_and_stale_configuration
     skip 'nginx required' unless system('nginx', '-v', out: File::NULL, err: File::NULL)
-    puma = Puma::Server.new(App.new, nil, min_threads: 1, max_threads: 2)
-    puma.add_tcp_listener('127.0.0.1', Integer(ENV['NRG_PUMA_PORT']))
-    puma.run
+    start_public
     target = TCPServer.new('127.0.0.1', 0)
     credentials = SecureRandom.hex(16)
     visitors = Store.save('user_lists', 'name'=>'Visitors', 'type'=>'local', 'enabled'=>true)
@@ -518,7 +591,6 @@ class ProxyTest < GateTest
       Process.kill('TERM', pid)
       Process.wait(pid)
     end
-    puma&.stop(true)
   end
 
   def test_stream_tls_uses_private_socket_and_requires_a_certificate

@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 abort unless (ENV.keys - %w[LANG RUBYLIB LD_LIBRARY_PATH]).empty?
-require_relative '../lib/portal'
+require_relative '../lib/public_portal'
 require 'fiddle'
 
 # Preload templates and encoding support before sealing the process.
@@ -26,7 +26,7 @@ module Sandbox
     abort if filter.null?
     # SCMP_FLTATR_CTL_TSYNC includes Ruby runtime helper threads.
     abort unless seccomp_attr_set(filter, 4, 1).zero?
-    %w[read write readv writev close fstat lseek poll ppoll select pselect6
+    %w[read write readv writev close fstat lseek accept accept4 getsockopt fcntl epoll_wait epoll_pwait epoll_ctl poll ppoll select pselect6
        brk mmap mprotect madvise mremap munmap futex sched_yield
        rt_sigaction rt_sigprocmask rt_sigreturn sigaltstack clock_gettime
        gettimeofday getpid gettid getrandom exit exit_group].each do |name|
@@ -44,26 +44,47 @@ module Sandbox
   end
 end
 
-Sandbox.install unless ARGV == ['--emulated-smoke']
-# A template failure belongs to this request. A broken pipe or malformed
-# protocol still terminates the renderer so management can replace it.
-def render_page(page)
-  page.html
-rescue StandardError, SyntaxError
-  ''
+# Start all threads before TSYNC. No worker can accept until the syscall
+# filter is effective on every thread. No worker creates or connects a socket.
+listener = Socket.for_fd(3)
+accept_lock = Mutex.new
+ready = Queue.new
+Digest::SHA256.hexdigest('scope')
+JSON.parse(JSON.generate({'ready'=>true}))
+workers = Array.new(PortalProtocol::WORKERS) do |index|
+  channel = IO.for_fd(index + 4, 'r+')
+  channel.sync = true
+  # Block for this channel's decision. A slow LDAP lookup must not kill
+  # unrelated workers. Closing the management end wakes the blocked read.
+  portal = PublicPortal.new(channel)
+  Thread.new do
+    ready.pop
+    loop do
+      begin
+        client = accept_lock.synchronize { listener.accept.first }
+        begin
+          portal.serve(client)
+        rescue IOError, SystemCallError
+          # The requesting NGINX worker disconnected during the response.
+          next
+        end
+      rescue Errno::ECONNABORTED
+        next
+      ensure
+        client&.close
+        client = nil
+      end
+    end
+  rescue StandardError
+    exit! 1
+  end
 end
-
+Sandbox.install unless ARGV == ['--emulated-smoke']
+workers.size.times { ready << true }
 STDOUT.sync = true
 puts 'ready'
-while (line = STDIN.gets(96))
-  if line == "health\n"
-    # Check a fresh render here. Only the result crosses the pipe.
-    html = render_page(Portal.new('auth', 'login', ''))
-    STDOUT.write(html.include?('id="password"') && html.include?('@@csrf@@') ? '1' : '0')
-    next
-  end
-  abort unless line.match?(/\A[a-z_]+ [a-z-]+ [sbltoecuq]*\n\z/)
-  page, stage, flags = line.split
-  html = render_page(Portal.new(page, stage, flags.to_s))
-  STDOUT.write([html.bytesize].pack('N'), html)
+while STDIN.gets(12) == "health\n"
+  html = Portal.new('auth', 'login', '').html
+  STDOUT.write(workers.all?(&:alive?) && html.include?('id="password"') && html.include?('@@csrf@@') ? '1' : '0')
 end
+exit! 0

@@ -1,13 +1,13 @@
 # frozen_string_literal: true
 
 require_relative 'helper'
-require_relative '../lib/certificates'
+require_relative '../lib/app'
 require_relative '../lib/nginx_status'
 require 'net/http'
 require 'timeout'
 
 class NginxStatusTest < GateTest
-  PORTS = %w[NRG_PUMA_PORT NRG_STATUS_PORT NRG_HTTP_PORT NRG_HTTPS_PORT NRG_ADMIN_PORT NRG_METRICS_PORT].freeze
+  PORTS = %w[NRG_PUMA_PORT NRG_PUBLIC_PORT NRG_STATUS_PORT NRG_HTTP_PORT NRG_HTTPS_PORT NRG_ADMIN_PORT NRG_METRICS_PORT].freeze
   STUB = "Active connections: 5 \nserver accepts handled requests\n 98 97 120 \nReading: 1 Writing: 1 Waiting: 3 \n"
 
   def setup
@@ -16,6 +16,7 @@ class NginxStatusTest < GateTest
     sockets = PORTS.map { TCPServer.new('127.0.0.1', 0) }
     PORTS.zip(sockets).each { |key, socket| ENV[key] = socket.local_address.ip_port.to_s }
     sockets.each(&:close)
+    ENV.delete('NRG_PUBLIC_PORT') if ENV['YSNP_CONTAINER']
     ENV['NRG_IPV6'] = '0'
   end
 
@@ -67,17 +68,8 @@ class NginxStatusTest < GateTest
 
   def test_real_private_listener_and_public_duration
     skip 'nginx required' unless system('nginx', '-v', out: File::NULL, err: File::NULL)
-    # Keep every fixture listener on loopback. Simulate an authorized public
-    # request with a minimal application that grants the default-site subrequest.
-    backend = TCPServer.new('127.0.0.1', Integer(ENV.fetch('NRG_PUMA_PORT')))
-    app = Thread.new do
-      client = backend.accept
-      request = client.gets("\r\n\r\n")
-      client.write("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
-      request
-    ensure
-      client&.close
-    end
+    public_worker = PortalProcess.new(public_socket: File.join(Store.data, 'run', 'public.sock'))
+    management = TCPServer.new('127.0.0.1', Integer(ENV.fetch('NRG_PUMA_PORT')))
     version = SecureRandom.hex(12)
     text = Proxy.preview(version: version).gsub(/listen (\d+)(?= |;)/, 'listen 127.0.0.1:\1')
     assert_equal 1, text.scan('location = /stub_status').size
@@ -97,7 +89,7 @@ class NginxStatusTest < GateTest
       response = Net::HTTP.new('127.0.0.1', Proxy.http_port, nil).get('/stub_status')
       assert_equal '404', response.code
       refute_includes response.body, 'Active connections'
-      assert_includes app.value, 'GET /_gate/check'
+      assert_nil IO.select([management], [], [], 0)
       assert_operator NginxStatus.read[:requests], :>, first[:requests]
       assert Proxy.serving?(version)
 
@@ -111,8 +103,8 @@ class NginxStatusTest < GateTest
       assert_operator duration, :>=, 0
     end
   ensure
-    app&.kill&.join
-    backend&.close
+    public_worker&.stop
+    management&.close
     if pid
       Process.kill('TERM', pid)
       Process.wait(pid)

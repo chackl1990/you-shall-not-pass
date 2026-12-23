@@ -117,9 +117,9 @@ class RuntimePatch
       require './nginx/relay'
       require 'puma'
       require 'fiddle'
-      worker = PortalProcess.new
+      worker = PortalProcess.new(public_socket: File.join(ENV.fetch('DATA'), 'portal.sock'))
       begin
-        abort unless worker.page('auth', 'login', '').include?('@@csrf@@')
+        abort unless worker.healthy?
       ensure
         worker.stop
       end

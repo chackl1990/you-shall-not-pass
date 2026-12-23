@@ -139,7 +139,7 @@ def smoke(token):
             assert page.locator("pre#log-text").is_visible()
             assert page.locator("#log-text").evaluate("el => getComputedStyle(el).overflowY === 'scroll'")
             assert token not in page.content()
-        assert "Renderer ready" in page.locator("#log-text").inner_text()
+        assert "Portal ready" in page.locator("#log-text").inner_text()
         page.locator("#log-status").filter(has_text="Updated").wait_for(timeout=9000)
         assert not page.is_checked("#log-follow")
         check("/settings")

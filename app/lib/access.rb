@@ -14,6 +14,15 @@ module Access
   def setup
     Feeds.setup
     Logbook.setup
+    # Keep locks for other hosts out of the hot path, even when automatic
+    # lockouts have accumulated. Only lock records occupy this index.
+    Store.db.run(<<~SQL)
+      CREATE INDEX IF NOT EXISTS locks_by_scope
+      ON records(kind, json_extract(payload, '$.scope')) WHERE kind = 'locks'
+    SQL
+    @locks = Store.db[:records].select(:payload).where(kind:'locks')
+                  .where(Sequel.function(:json_extract, :payload, '$.scope') => ['global', :$scope])
+                  .prepare(:select, :locks_by_scope)
     Store.db.create_table?(:failed_attempts) do
       String :scope, null: false
       String :ip, null: false
@@ -181,9 +190,10 @@ module Access
   # Walk from the TCP peer inward. Untrusted peers cannot choose the visitor address.
   def client_ip(peer, xff = nil, real = nil, cloudflare: false)
     current = address(peer)
+    chain = xff.to_s.strip.empty? ? real.to_s : xff.to_s
+    return current.to_s if chain.empty?
     trusted = Array(Store.settings['trusted_proxies'])
     cloud = cloudflare && Feeds.cloudflare?(current)
-    chain = xff.to_s.strip.empty? ? real.to_s : xff.to_s
     chain.split(',', -1).reverse_each do |hop|
       break unless cloud || trusted.any? { |rule| matches?(rule, current) }
       current = address(hop.strip)
@@ -193,14 +203,28 @@ module Access
   end
 
   def lock(scope, ip)
-    visitor = address(ip)
-    matches = Store.all('locks').filter_map do |row|
-      next unless [scope, 'global'].include?(row['scope'])
-      next if row['expires_at'].to_i.positive? && row['expires_at'].to_i <= Time.now.to_i
-      row['type'] if matches?(row['rule'], visitor)
-    end
-    %w[white hard soft].find { |kind| matches.include?(kind) }&.to_sym
+    lock_for(scope, address(ip))
   end
+
+  def lock_for(scope, visitor)
+    rows = @locks.call(scope:scope.to_s.encode(Encoding::UTF_8))
+    return if rows.empty?
+    now = Time.now.to_i
+    result = nil
+    rows.each do |record|
+      row = JSON.parse(record[:payload])
+      expires = row['expires_at'].to_i
+      next if expires.positive? && expires <= now
+      next unless matches?(row['rule'], visitor)
+      case row['type']
+      when 'white' then result = :white
+      when 'hard' then result = :hard unless result == :white
+      when 'soft' then result ||= :soft
+      end
+    end
+    result
+  end
+  private :lock_for
 
   # SQLite's immediate transaction serializes successful resets and failed attempts.
   def attempt(scope, ip, success, setup: false)
@@ -292,7 +316,7 @@ module Access
     return :deny if matcher.any?(settings['global_ids'])
     return :deny if metrics && !metrics_allowed?(settings.fetch('metrics_allow_ids', []), visitor)
     return :deny if host && host['cloudflare_only'] && !Feeds.cloudflare?(address(peer))
-    state = lock(scope, ip)
+    state = lock_for(scope, visitor)
     return :deny if state == :hard
     return :allow unless host
 

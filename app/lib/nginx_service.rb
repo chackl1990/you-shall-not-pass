@@ -42,7 +42,7 @@ class NginxService
     root = RuntimeDirectory.events
     return unless RuntimeDirectory.managed_buffers?(config, root) && managed_logs?(config, root)
     # Stale sockets may remain in /data after an unclean container stop.
-    [*Dir.glob("#{@dir}/tls-*.sock"), "#{@dir}/status.sock", "#{@data}/run/app.sock"].each do |socket|
+    [*Dir.glob("#{@dir}/tls-*.sock"), "#{@dir}/status.sock", "#{@data}/run/app.sock", "#{@data}/run/management.sock", "#{@data}/run/public.sock"].each do |socket|
       File.unlink(socket) if File.socket?(socket)
     end
     unless system('nginx', '-t', '-e', 'stderr', '-p', "#{@dir}/", '-c', @config, out: File::NULL, err: File::NULL)

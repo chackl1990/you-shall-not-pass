@@ -60,7 +60,7 @@ Administrators can open **Operations → Monitoring** to copy the generated key 
 
 ## Text logs
 
-**Logs** reads the [files in `/data/logs`](monitoring.md#saving-access-events). Managers can filter access and change events for assigned services. Only administrators see Nginx errors, ACME and the three Ruby process logs. Management records configuration tasks and failures. Public records renderer startup, page renders and communication failures. Relay records starts, stops and failures when streams are configured. The text views preserve UTC times and individual lines. The GUI does not combine duplicate events.
+**Logs** reads the [files in `/data/logs`](monitoring.md#saving-access-events). Managers can filter access and change events for assigned services. Only administrators see Nginx errors, ACME and the three Ruby process logs. Management records configuration tasks and failures. The Ruby-Public log covers portal startup and communication failures. Relay records starts, stops and failures when streams are configured. The text views preserve UTC times and individual lines. The GUI does not combine duplicate events.
 
 The newest entries appear at the bottom. Turn off **Auto-scroll** to keep your reading position during refreshes. The browser remembers this setting across log tabs. Access events refresh on the interval set under **Settings → Nginx**, other text logs every five seconds.
 

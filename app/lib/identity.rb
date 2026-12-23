@@ -49,6 +49,7 @@ module Identity
       Integer :expires, index: true
     end
     identities.exclude(boot: nil).exclude(boot: BOOT).delete # previous short sessions
+    @session_query = identities.where(verifier: :$verifier, scope: :$scope).prepare(:select, :session_by_token)
     cleanup
   end
 
@@ -88,11 +89,11 @@ module Identity
     Store.get('user_lists', id) if id.is_a?(Integer)
   end
 
-  def permitted?(scope, resource, user)
+  def permitted?(scope, resource, user, list: nil)
     return manager?(user) if scope == 'admin'
     return false unless user && user['enabled'] && resource['enabled']
     return false unless Array(resource['user_list_ids']).include?(user['list_id'])
-    list = member_list(user)
+    list ||= member_list(user)
     list && list['enabled'] && %w[local ldap].include?(list['type'])
   end
 
@@ -108,8 +109,9 @@ module Identity
     # Every candidate belongs to exactly one list. A directory entry must bind
     # successfully even if a stale local verifier is present after a conversion.
     candidates = Store.all('members').select do |member|
-      next false unless member['username'] == username && permitted?(scope, resource, member)
+      next false unless member['username'] == username
       list = member_list(member)
+      next false unless list && permitted?(scope, resource, member, list:list)
       case list&.dig('type')
       when 'local' then matches?(member['password_hash'], password)
       when 'ldap'
@@ -180,19 +182,19 @@ module Identity
     identities.where(uid: Integer(uid)).delete
   end
 
-  def destroy(token)
-    identities.where(verifier: digest(token)).delete
+  def destroy(token, scope:)
+    identities.where(verifier: digest(token), scope:scope).delete
   end
 
   # Invalidate on credentials or policy change even when sessions were not
   # explicitly revoked, e.g. after changing assignments through the API.
-  def fingerprint(scope, resource, user)
+  def fingerprint(scope, resource, user, list: nil)
     user_fields = user&.values_at('username', 'password_hash', 'totp_secret', 'totp_required', 'force_change', 'admin')
     if scope != 'admin'
       # An exemption is evaluated on every request. A session issued without a
       # factor cannot be transferred to a client subject to that factor.
       policy = [resource['skip_otp'] == true, resource.values_at('login', 'totp_keys', 'domains',
-                'auth_domain', 'user_list_ids'), member_list(user)]
+                'auth_domain', 'user_list_ids'), list || member_list(user)]
       policy << resource['network_grant_ip'] if scope.start_with?('streams:') && resource['network_grant_ip']
     end
     digest(JSON.generate([scope, policy, user_fields]))
@@ -214,17 +216,18 @@ module Identity
   end
 
   def validate_session(scope,resource,verifier)
-    row = identities[verifier: verifier, scope: scope]
+    row = @session_query.call(verifier:verifier.to_s.encode(Encoding::UTF_8), scope:scope.to_s.encode(Encoding::UTF_8)).first
     now = Time.now.to_i
     return unless row && row[:expires] > now && [nil, BOOT].include?(row[:boot])
     if row[:uid]
       user = Store.get(scope == 'admin' ? 'users' : 'members', row[:uid])
-      return unless permitted?(scope, resource, user)
+      list = member_list(user) unless scope == 'admin'
+      return unless permitted?(scope, resource, user, list:list)
     else
       return if scope == 'admin' || !resource['enabled']
       return unless resource['login'] == 'totp' || (scope.start_with?('streams:') && resource['network_grant_ip'])
     end
-    return unless same?(row[:fingerprint], fingerprint(scope, resource, user))
+    return unless same?(row[:fingerprint], fingerprint(scope, resource, user, list:list))
     if !row[:boot] && row[:step] == 'active' && row[:expires] < now + REMEMBER - 3600
       identities.where(verifier: row[:verifier]).update(expires: now + REMEMBER)
     end

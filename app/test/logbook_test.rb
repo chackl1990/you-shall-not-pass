@@ -547,17 +547,19 @@ class LogbookTest < GateTest
 
   def test_upstream_socket_diagnostics_distinguish_the_management_process_without_storing_paths
     Logbook.consume(StringIO.new(<<~LOG))
-      nginx: [crit] connect() to unix:#{Store.data}/run/app.sock failed (2: No such file or directory) while connecting to upstream
+      nginx: [crit] connect() to unix:#{Store.data}/run/management.sock failed (2: No such file or directory) while connecting to upstream
       nginx: [error] connect() to unix:#{Store.data}/run/app.sock failed (111: Connection refused) while connecting to upstream
+      nginx: [crit] connect() to unix:#{Store.data}/run/public.sock failed (2: No such file or directory) while connecting to upstream
       nginx: [crit] connect() to unix:/private/other.sock failed (2: No such file or directory) while connecting to upstream
       nginx: [error] connect() to 192.0.2.1:8080 failed (111: Connection refused) while connecting to upstream, request: "GET unix:#{Store.data}/run/app.sock"
     LOG
     Logbook.tick
     rows = Logbook.errors(@admin)
     assert_equal 2, rows.count { |row| row['category'] == 'Ruby-Management unavailable' }
+    assert_equal 1, rows.count { |row| row['category'] == 'Ruby-Public unavailable' }
     assert_equal 1, rows.count { |row| row['category'] == 'Upstream socket unavailable' }
     assert_equal 1, rows.count { |row| row['category'] == 'Upstream unavailable' }
-    refute_match(/private|app[.]sock|192[.]0|other[.]sock/, File.read(LogFiles.active('errors')))
+    refute_match(/private|(?:management|public|app)[.]sock|192[.]0|other[.]sock/, File.read(LogFiles.active('errors')))
   end
 
   def test_diagnostic_cache_never_shares_service_or_severity_between_lines

@@ -28,7 +28,9 @@ Over the Christmas holidays, those small decisions became an AI-assisted project
 
 [![YouShallNotPass network paths and Docker processes](docs/architecture.svg)](docs/architecture.svg)
 
-[Process communication and data boundaries](docs/architecture.md) · The diagram shows an example firewall policy. Restrict ports 81 and 82 to trusted networks.
+NGINX sends host and stream sign-in requests and access checks to **Ruby-Public** over a private SCGI socket. Ruby-Public asks **Ruby-Management** for decisions using a limited set of internal messages. The public HTTP connection stays at NGINX. **Ruby-Relay** handles TCP and UDP traffic for enabled streams.
+
+In this example only Internet traffic crosses the edge firewall. Trusted LAN clients connect directly to NGINX for the console and API (HTTPS on port 81) and Prometheus (HTTP on port 82). NGINX forwards these requests to Ruby-Management. Keep both ports restricted to trusted networks. See [process communication and data boundaries](docs/architecture.md).
 
 ## Screenshots
 
@@ -359,7 +361,7 @@ docker compose build gate
 docker run --rm you-shall-not-pass:local bundle exec ruby -Itest -e 'Dir["test/*_test.rb"].sort.each { |f| require_relative f }'
 ```
 
-For local development use Linux with libseccomp2, Ruby 4.0.10, Bundler 4, Nginx with auth_request, stub_status, headers-more and stream support. The checkout includes Tabler 1.8.5 in `app/public/`. With Chromium and Python Playwright available, run the browser checks **sequentially** in an isolated environment. They share test ports and temporarily ignore self-signed TLS for the disposable installation.
+For local development use Linux with libseccomp2, Ruby 4.0.10, Bundler 4, NGINX with SCGI, auth_request, stub_status, headers-more and stream support. The checkout includes Tabler 1.8.5 in `app/public/`. With Chromium and Python Playwright available, run the browser checks **sequentially** in an isolated environment. They share test ports and temporarily ignore self-signed TLS for the disposable installation.
 
 ```sh
 cd app

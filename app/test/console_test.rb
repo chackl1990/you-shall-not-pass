@@ -1,8 +1,11 @@
 require_relative 'helper'
 require_relative '../lib/app'
+require_relative 'portal_client'
 require 'rack/mock'
 
 class ConsoleTest < GateTest
+  include PortalClient
+
   IP = '192.0.2.1'
 
   def setup
@@ -18,10 +21,24 @@ class ConsoleTest < GateTest
   end
 
   def request(verb,path,scope: 'admin',token:nil,ip: IP,params:{},csrf:true)
+    if scope != 'admin'
+      return portal_request(verb, path, scope:scope, token:token, ip:ip, params:params, csrf:csrf)
+    end
     cookie = "__Host-s_#{Identity.digest(scope)[0,12]}=#{token}; __Host-csrf=#{'a'*64}"
     params['_csrf']='a'*64 if csrf && verb=='POST'
     @app.request(verb,"https://portal.test#{path}",'HTTP_X_GATE_SCOPE'=>scope,
                  'HTTP_X_GATE_IP'=>ip,'HTTP_COOKIE'=>cookie,params:params)
+  end
+
+  def test_management_listener_rejects_public_scopes_and_checks
+    host = Store.save('hosts', 'enabled'=>true, 'login'=>'gui')
+    [@scope, "hosts:#{host['id']}", 'global'].each do |scope|
+      env = {'HTTP_X_GATE_SCOPE'=>scope, 'HTTP_X_GATE_IP'=>IP}
+      assert_equal 403, @app.get('https://portal.test/_gate/login', env).status
+      assert_equal 403, @app.get('https://portal.test/_gate/check', env.merge('HTTP_X_GATE_CHECK'=>'1')).status
+    end
+    env = {'HTTP_X_GATE_SCOPE'=>'admin', 'HTTP_X_GATE_IP'=>IP, 'HTTP_X_GATE_CHECK'=>'1'}
+    assert_equal 403, @app.get('https://portal.test/_gate/check', env).status
   end
 
   def test_dashboard_after_login_renders_utf8_traffic
@@ -286,12 +303,10 @@ class ConsoleTest < GateTest
     host = Store.save('hosts', @service.except('id').merge('login'=>'gui_totp','otp_bypass_ids'=>[list['id']]))
     scope = "hosts:#{host['id']}"
     token = Identity.issue(scope,host.merge('skip_otp'=>true),@member)
-    header = "__Host-s_#{Identity.digest(scope)[0,12]}=#{token}"
-    call = ->(ip, cookie) { @app.get('https://portal.test/_gate/check', 'HTTP_X_GATE_SCOPE'=>scope,
-      'HTTP_X_GATE_CHECK'=>'1', 'HTTP_X_GATE_IP'=>ip, 'HTTP_COOKIE'=>cookie) }
-    assert_equal 401, call.call(IP, '').status
-    assert_equal 200, call.call(IP,header).status
-    assert_equal 401, call.call('192.0.2.15',header).status
+    call = ->(ip, session) { portal_request('GET','/_gate/check',scope:scope,check:true,ip:ip,token:session) }
+    assert_equal 401, call.call(IP, nil).status
+    assert_equal 200, call.call(IP, token).status
+    assert_equal 401, call.call('192.0.2.15', token).status
   end
 
   def test_network_exception_requires_a_live_tab_on_a_protected_stream

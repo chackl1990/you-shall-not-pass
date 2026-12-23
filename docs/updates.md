@@ -34,7 +34,7 @@ A red dot next to **Updates** means a restart is required. The panel at the top 
 
 | Button | Activates | Effect |
 | --- | --- | --- |
-| **Restart Ruby** | Prepared application files, gems or a Ruby patch | Restarts management, the public renderer and any active stream relay. Sessions end, stream grants and relay connections close, and authorization pauses briefly. The NGINX master stays up. |
+| **Restart Ruby** | Prepared application files, gems or a Ruby patch | Restarts Ruby-Management, Ruby-Public and any active stream relay. Sessions end, stream grants and relay connections close, and authorization pauses briefly. The NGINX master stays up. |
 | **Restart NGINX** | An NGINX patch | Validates the configuration before replacing the master and workers. HTTP connections and NGINX TLS streams can close. Ruby, its sessions and its relay keep running. |
 | **Restart Docker** | All prepared changes | Stops the entire gateway and relies on Docker to restart the same container. All connections close and sessions end. |
 
@@ -55,7 +55,7 @@ The supplied Compose file uses `restart: unless-stopped`. The GUI cannot inspect
 
 The installer keeps the running versions available while it checks the new set. It records pending versions in `/app/gems/.runtime/pending.lock` and validates them again before activation. Changes to the application's dependency files reset the baseline to `/app/Gemfile.lock`.
 
-At startup the existing Bundler verification step records the exact library search order and native extension directories. A fresh interpreter checks the result with `--disable=all` before activation. Only the active set supplies `/app/gems/.runtime/load-paths`. A staged update leaves the live paths unchanged. Ruby-Management loads RubyGems APIs for its dependencies and runs without Bundler. Ruby-Public and Ruby-Relay receive only their respective Fiddle and JSON paths. Development setups outside the managed gem directory retain Bundler startup.
+At startup the existing Bundler verification step records the exact library search order and native extension directories. A fresh interpreter checks the result with `--disable=all` before activation. Only the active set supplies `/app/gems/.runtime/load-paths`. A staged update leaves the live paths unchanged. Ruby-Management loads RubyGems APIs for its dependencies and runs without Bundler. Ruby-Public and Ruby-Relay each receive the library paths needed for their own startup. Development setups outside the managed gem directory retain Bundler startup.
 
 Startup also restores missing versions required by `/app/Gemfile.lock` for commands run outside the entrypoint. Cleanup removes only unused versions in `/app/gems` and preserves those needed by either lockfile. If the running set works but restoring the checkout dependencies fails, startup can continue and cleanup waits for a successful repair. Keep each installation's gem cache private.
 
@@ -79,7 +79,7 @@ An administrator must request each patch and confirm the restart. Preparation ne
 ### Ruby from the official Docker image
 
 1. Acknowledge the warning and select **Prepare Ruby update from Docker Hub**. On Ruby 4.0 the gateway checks the [official Ruby image](https://hub.docker.com/_/ruby) tagged `ruby:4.0-trixie`. It accepts only a newer patch in the running series for Linux AMD64 or ARM64. The same version reports **✅ Up to date**. Ruby has no forced reinstall.
-2. The gateway verifies the selected image metadata and layer digests, extracts only files under `/usr/local` from the Ruby layers and tests the interpreter with the installed gems, management code and public renderer. Docker Hub rate limits, an unfamiliar image layout or a failed compatibility check can prevent preparation. The running interpreter stays active.
+2. The gateway verifies the selected image metadata and layer digests, extracts only files under `/usr/local` from the Ruby layers and tests the interpreter with the installed gems, management code and public portal. Docker Hub rate limits, an unfamiliar image layout or a failed compatibility check can prevent preparation. The running interpreter stays active.
 3. When prompted, select **Restart Ruby**. Sign in again, confirm the Ruby version and test a protected host. If Docker Hub has yet to publish the required fix, follow the vendor's mitigation guidance.
 
 ## Replace the container image

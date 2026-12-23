@@ -59,6 +59,7 @@ module Logbook
     'File or socket permission error' => 'Check directory ownership, mount permissions and socket access.',
     'File or socket missing' => 'Check mounted files and running upstream processes.',
     'Ruby-Management unavailable' => 'Check Ruby-Management startup and restart times. If this continues, check Puma and its socket.',
+    'Ruby-Public unavailable' => 'Check Ruby-Public startup and restart times and its Unix socket.',
     'Upstream socket unavailable' => 'Check the upstream service and its Unix socket inside the container.',
     'Open-file configuration' => 'Check the container nofile limit against worker_connections and recreate the container after changing Compose.',
     'Connection capacity' => 'A worker ran out of connection slots. Check concurrent clients and upstream connections.',
@@ -163,8 +164,10 @@ module Logbook
     end
     phase = diagnostic_label(PHASES, message)
     if phase == 'Connecting to upstream' && message.start_with?('connect() to unix:')
-      if message.start_with?("connect() to unix:#{Store.data}/run/app.sock failed ")
+      if message.start_with?("connect() to unix:#{Store.data}/run/management.sock failed ", "connect() to unix:#{Store.data}/run/app.sock failed ")
         category = 'Ruby-Management unavailable'
+      elsif message.start_with?("connect() to unix:#{Store.data}/run/public.sock failed ")
+        category = 'Ruby-Public unavailable'
       else
         category = 'Upstream socket unavailable'
       end

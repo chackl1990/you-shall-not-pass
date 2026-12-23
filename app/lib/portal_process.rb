@@ -1,30 +1,24 @@
 # frozen_string_literal: true
 
-require_relative 'gem_paths'
 require 'rbconfig'
+require 'socket'
+require_relative 'gem_paths'
 require_relative 'logbook'
+require_relative 'portal_policy'
 
-# A single bounded exchange per HTML page. Checks, API calls, static assets
-# and stream heartbeats never queue behind rendering.
+# The supervisor binds the socket before launching a fresh interpreter. Each
+# fixed worker gets a dedicated private channel with one outstanding decision.
 class PortalProcess
   attr_reader :pid
-  class Unavailable < IOError; end
 
-  # Embedded Rack callers use the same process boundary as bin/start.
-  START = Mutex.new
-  def self.default
-    START.synchronize do
-      @default ||= new.tap { |worker| at_exit { worker.stop } }
-    end
-  end
-
-  def initialize
+  def initialize(public_socket:)
     @mutex = Mutex.new
+    @path = public_socket
+    @port = ENV['NRG_PUBLIC_PORT']
+    raise ArgumentError if ENV['YSNP_CONTAINER'] && @port
     launch
   end
 
-  # Only the management supervisor replaces a renderer. Requests never retry
-  # an exchange or consume a response left over from an earlier process.
   def recover(now: Process.clock_gettime(Process::CLOCK_MONOTONIC))
     return if alive? || (@retry_at && now < @retry_at)
     @mutex.synchronize do
@@ -42,119 +36,93 @@ class PortalProcess
     nil
   end
 
+  def listener
+    return TCPServer.new('127.0.0.1', Integer(@port)) if @port
+    File.unlink(@path) if File.socket?(@path)
+    server = UNIXServer.new(@path)
+    File.chmod(0o600, @path)
+    server
+  end
+
   def launch
+    server = listener
     input, @send = IO.pipe
     @receive, output = IO.pipe
     @send.timeout = @receive.timeout = 15
+    pairs = Array.new(PortalProtocol::WORKERS) { UNIXSocket.pair }
     env = {'LANG'=>'C.UTF-8'}
-    # Local source builds may use a relocatable Ruby installation.
     if !ENV['YSNP_CONTAINER']
       env.merge!(ENV.to_h.slice('RUBYLIB', 'LD_LIBRARY_PATH'))
     elsif RbConfig.ruby.start_with?('/opt/ysnp/ruby')
-      # Only the interpreter's own library path crosses into the renderer.
       env['LD_LIBRARY_PATH'] = File.expand_path('../lib', File.dirname(RbConfig.ruby))
     end
-    # Ruby 4 ships Fiddle as a bundled gem. Pass just its Ruby and native
-    # library directories, leaving RubyGems and Bundler disabled in the child.
     args = [RbConfig.ruby, '--disable=all']
-    GemPaths.child('fiddle').each { |dir| args.push('-I', dir) }
+    %w[fiddle json].each { |gem| GemPaths.child(gem).each { |dir| args.push('-I', dir) } }
     args << File.expand_path('../bin/portal', __dir__)
     args << '--emulated-smoke' if ARGV == ['--emulated-smoke'] && RUBY_PLATFORM.start_with?('aarch64')
-    @pid = Process.spawn(env, *args, unsetenv_others: true, close_others: true,
-                        rlimit_stack: [1_048_576, 1_048_576],
-                        in: input, out: output, err: File::NULL, chdir: '/')
-    input.close
-    output.close
+    fds = {3=>server}
+    pairs.each_with_index { |(_, child), i| fds[i+4] = child }
+    @pid = Process.spawn(env, *args, fds.merge(unsetenv_others:true, close_others:true,
+                        rlimit_stack:[1_048_576, 1_048_576],
+                        in:input, out:output, err:File::NULL, chdir:'/'))
     @wait = Process.detach(@pid)
+    output.close
+    pairs.each { |_, child| child.close }
     raise 'Portal startup failed' unless @receive.gets(12) == "ready\n"
     @send.timeout = @receive.timeout = 3
-    Logbook.event('ruby_public', "Renderer ready · PID #{@pid}")
+    @channels = pairs.map(&:first)
+    @threads = @channels.map { |io| Thread.new { decisions(io) } }
+    Logbook.event('ruby_public', "Portal ready · PID #{@pid}")
   rescue StandardError
-    input&.close
-    output&.close
+    pairs&.each { |parent, child| parent.close; child.close }
     stop
     raise
+  ensure
+    input&.close
+    output&.close
+    server&.close
   end
 
-  private :launch
+  def decisions(io)
+    Thread.current.name = 'portal-policy'
+    io.sync = true
+    loop do
+      data = PortalProtocol.read(io, PortalProtocol::REQUEST_LIMIT)
+      result = PortalPolicy.new.call(data)
+      PortalProtocol.write(io, result, PortalProtocol::RESPONSE_LIMIT)
+    end
+  rescue IOError, SystemCallError, JSON::ParserError
+    # Closing one channel invalidates that child. No retries of submissions.
+    nil
+  ensure
+    io.close
+  end
 
-  def alive? = @wait&.alive? && !@receive.closed?
+  private :launch, :decisions, :listener
+
+  def alive? = @wait&.alive? && !@receive.closed? && @threads&.all?(&:alive?)
 
   def stop
     @send&.close
     @receive&.close
-    return unless @wait && !@wait.join(1)
-    Process.kill('KILL', @pid)
-    @wait.join
-  rescue Errno::ESRCH
+    @channels&.each(&:close)
+    @threads&.each { |thread| thread.join(0.1) }
+    if @wait && !@wait.join(1)
+      Process.kill('KILL', @pid)
+      @wait.join
+    end
+    File.unlink(@path) if !@port && File.socket?(@path)
+  rescue Errno::ESRCH, Errno::ENOENT
     nil
   end
 
   def healthy?
-    exchange("health\n") do
-      case @receive.read(1)
-      when '1' then true
-      when '0' then false
-      else raise IOError
-      end
+    @mutex.synchronize do
+      return false unless alive?
+      @send.write("health\n")
+      @receive.read(1) == '1'
     end
   rescue IOError, SystemCallError
     false
-  end
-
-  def page(name, stage, flags)
-    html = exchange("#{name} #{stage} #{flags}\n") do
-      size = @receive.read(4)&.unpack1('N')
-      next nil if size == 0 # Complete error frame. The channel is still synchronized.
-      raise IOError unless size && size.between?(1, 32_768)
-      html = @receive.read(size)
-      raise IOError unless html && html.bytesize == size
-      html.force_encoding('UTF-8')
-    end
-    html || raise(IOError)
-  rescue IOError, SystemCallError
-    raise Unavailable
-  end
-
-  private
-
-  def exchange(request)
-    @mutex.synchronize do
-      raise IOError unless alive?
-      begin
-        @send.write(request)
-        yield
-      rescue StandardError
-        Logbook.event('ruby_public', 'Renderer communication failed')
-        @receive.close # Never reuse a desynchronized response stream.
-        raise
-      end
-    end
-  end
-end
-
-module PortalResponse
-  def portal_html(name)
-    stage = name == 'auth' ? @stage.to_s : '-'
-    account = current_user if stage == 'account'
-    flags = {
-      s: stage == 'login' && @scope.start_with?('streams:'), b: stage == 'change' && basic_host?,
-      l: account && local_password?(account),
-      t: account && !account['totp_secret'].to_s.empty?, o: stage == 'login' && @resource['login'] == 'totp',
-      e: @auth_error, c: name == 'stream' && @resource['tcp'], u: name == 'stream' && @resource['udp'], q: @qr
-    }.select { |_, enabled| enabled }.keys.join
-    html = (@portal || PortalProcess.default).page(name, stage, flags)
-    Logbook.event('ruby_public', "Rendered #{name} page")
-    # Substitute once, after IPC. Never interpret returned HTML as Ruby.
-    values = {'csrf'=>@csrf, 'title'=>@auth_title, 'error'=>@auth_error, 'username'=>account&.fetch('username'),
-              'secret'=>@secret, 'continue'=>@continue_path, 'ip'=>@ip, 'name'=>@resource['name'],
-              'port'=>@resource['incoming_port'], 'timeout'=>@resource.fetch('timeout',30)}
-    html.gsub(/@@([a-z]+)@@/) do
-      case (key = Regexp.last_match(1))
-      when 'qr' then @qr.to_s
-      when 'codes' then Array(@recovery).map { |code| h(code) }.join('</li><li class="text-break">')
-      else h(values.fetch(key))
-      end
-    end
   end
 end

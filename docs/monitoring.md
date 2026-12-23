@@ -6,7 +6,7 @@ Authentication, security records, stream authorization checks and startup checks
 
 **Overview → Live traffic** is available after sign-in. The panel refreshes every ten seconds while the overview is visible. The 60-second chart builds up in the browser. The independent hourly history below it updates every minute. Neither view needs a running Prometheus server.
 
-**Nginx · Responses by host** lists the response count, all five HTTP classes and body bytes for each visible host in the current sampled window. The aggregate rate includes stream sign-in pages. Management requests are excluded from both. Nginx connection states include all listeners. Ruby-Management handles the console, access decisions, background jobs and TCP/UDP forwarding. Ruby-Public renders the public sign-in pages.
+**Nginx · Responses by host** lists the response count, all five HTTP classes and body bytes for each visible host in the current sampled window. The aggregate rate includes stream sign-in pages. Management requests are excluded from both. Nginx connection states include all listeners. Ruby-Management handles the console, access decisions and background jobs. Ruby-Public handles SCGI access checks and public sign-in pages. Ruby-Relay handles TCP and UDP forwarding for enabled streams.
 
 ## What the numbers mean
 
@@ -45,7 +45,7 @@ Additional series use the `youshallnotpass_` prefix.
 | Suffix | Reading |
 | --- | --- |
 | `ruby_management_cpu_percent`, `ruby_management_rss_bytes` | Puma and management workers |
-| `ruby_public_cpu_percent`, `ruby_public_rss_bytes` | Isolated public page renderer |
+| `ruby_public_cpu_percent`, `ruby_public_rss_bytes` | Public SCGI requests, access checks and portal rendering |
 | `ruby_relay_cpu_percent`, `ruby_relay_rss_bytes` | TCP/UDP forwarding process while running |
 | `nginx_cpu_percent`, `nginx_rss_bytes` | NGINX process group |
 | `container_cpu_percent`, `container_cpu_seconds_total` | CPU consumption and cumulative seconds |

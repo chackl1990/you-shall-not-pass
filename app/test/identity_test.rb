@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'helper'
-require_relative '../lib/auth_routes'
+require_relative '../lib/portal_policy'
 require_relative '../lib/directory'
 
 class IdentityTest < GateTest
@@ -163,28 +163,32 @@ class IdentityTest < GateTest
   end
 
   def test_native_basic_auth_and_forced_change
-    app = Class.new do
-      include AuthRoutes
-      attr_reader :force_change
-      def initialize(env, host, scope)
-        @resource, @scope, @ip = host, scope, '192.0.2.1'
-        @req = Rack::Request.new(env)
-      end
+    policy = Class.new(PortalPolicy) do
       def login_delay = nil
     end
-    env = Rack::MockRequest.env_for("https://example.test/")
-    host = @host.merge('login'=>'basic')
-    refute app.new(env, host, @scope).authorized?
-    env['HTTP_AUTHORIZATION'] = "Basic #{Base64.strict_encode64("operator:#{PASSWORD}")}"
-    assert app.new(env, host, @scope).authorized?
+    Store.save('hosts', @host.merge('login'=>'basic'))
+    request = {'scope'=>@scope, 'op'=>'check', 'peer'=>'192.0.2.1', 'tls'=>'1'}
+    assert_equal 401, policy.new.call(request).first
+    request['basic'] = Base64.strict_encode64("operator:#{PASSWORD}")
+    assert_equal 200, policy.new.call(request).first
     Store.save('members', @user.merge('force_change'=>true))
-    login = app.new(env, host, @scope)
-    refute login.authorized?
-    assert login.force_change
+    status, headers = policy.new.call(request)
+    assert_equal 403, status
+    assert_equal 'change', headers['x-gate-redirect']
     Store.save('locks', 'type'=>'soft', 'scope'=>@scope, 'rule'=>'192.0.2.1')
-    locked = app.new(env, host, @scope)
-    refute locked.authorized?
-    refute locked.force_change
+    status, headers = policy.new.call(request)
+    refute_equal 200, status
+    refute headers['x-gate-redirect']
+  end
+
+  def test_policy_reader_sees_revocations_committed_by_another_connection
+    Store.db.synchronize do
+      assert Store.get('members'.b, @user['id'])['enabled']
+      Thread.new { Store.save('members', @user.merge('enabled'=>false)) }.value
+      refute Store.all('members'.b).first['enabled']
+      refute Store.get('members', @user['id'])['enabled']
+      assert Store.save('members', @user)['enabled']
+    end
   end
 
   private

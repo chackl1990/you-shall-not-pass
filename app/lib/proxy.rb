@@ -221,7 +221,7 @@ module Proxy
     local = <<~NGINX
       location = /_nrg/global {
         internal;
-        #{backend('admin', check: true)}
+        #{public_backend('global', check: true)}
       }
       location ^~ /.well-known/acme-challenge/ {
         auth_request /_nrg/global;
@@ -253,23 +253,60 @@ module Proxy
     NGINX
   end
 
-  def backend(scope, check: false, selector: nil)
-    raise ConfigError, 'Invalid gate scope' unless scope.match?(/\A(?:admin|(?:hosts|streams):[0-9]+)\z/)
+  # Only the management virtual host can proxy an HTTP request to Puma.
+  def management_backend
     <<~NGINX
       proxy_http_version 1.1;
       proxy_set_header Host $http_host;
-      proxy_set_header X-Gate-Scope #{scope};
+      proxy_set_header X-Gate-Scope admin;
       proxy_set_header X-Gate-IP $realip_remote_addr;
-      proxy_set_header X-Gate-Location #{selector || '""'};
+      proxy_set_header X-Gate-Location "";
       proxy_set_header X-Gate-Original $request_uri;
-      proxy_set_header X-Gate-Check #{check ? '1' : '""'};
+      proxy_set_header X-Gate-Check "";
       proxy_set_header X-Forwarded-Proto $scheme;
       proxy_set_header X-Forwarded-Host $http_host;
       proxy_set_header Forwarded "";
-      proxy_set_header Upgrade #{check ? '""' : '$http_upgrade'};
-      proxy_set_header Connection #{check ? '""' : '$connection_upgrade'};
-      #{check ? 'proxy_method GET; proxy_pass_request_body off; proxy_set_header Content-Length "";' : ''}
-      proxy_pass http://gate#{check ? '/_gate/check' : ''};
+      proxy_set_header Upgrade $http_upgrade;
+      proxy_set_header Connection $connection_upgrade;
+      proxy_pass http://gate;
+    NGINX
+  end
+
+  # Public receives an explicit SCGI field set, never arbitrary client headers.
+  # Checks omit the original method, URI and body, including large uploads.
+  def public_backend(scope, check: false, selector: nil, basic: false)
+    unless scope.match?(/\A(?:hosts|streams):[1-9][0-9]*\z/) || (scope == 'global' && check)
+      raise ConfigError, 'Invalid public scope'
+    end
+    if ENV['YSNP_CONTAINER'] && ENV['NRG_PUBLIC_PORT']
+      raise ConfigError, 'The public socket must be private inside the container'
+    end
+    params = {
+      'SCGI'=>'1', 'GATE_SCOPE'=>scope, 'GATE_CHECK'=>check ? '1' : '0',
+      'GATE_IP'=>'$realip_remote_addr', 'GATE_LOCATION'=>selector || '""',
+      'SCHEME'=>'$scheme', 'XFF'=>'$http_x_forwarded_for', 'REAL_IP'=>'$http_x_real_ip',
+      'CF_IP'=>'$http_cf_connecting_ip'
+    }
+    params['COOKIE'] = '$http_cookie' unless scope == 'global'
+    if check
+      params.merge!('METHOD'=>'GET', 'PATH_INFO'=>'/_gate/check')
+      params['AUTHORIZATION'] = '$http_authorization' if basic
+    else
+      params.merge!('METHOD'=>'$request_method', 'PATH_INFO'=>'$uri', 'HOST'=>'$http_host',
+                    'ORIGIN'=>'$http_origin', 'CSRF'=>'$http_x_csrf_token', 'CONTENT_TYPE'=>'$content_type')
+    end
+    <<~NGINX
+      #{check ? 'scgi_pass_request_body off;' : 'client_max_body_size 32k; client_body_buffer_size 32k;'}
+      scgi_pass_request_headers off;
+      scgi_ignore_headers X-Accel-Redirect;
+      scgi_buffering off;
+      scgi_buffer_size 16k;
+      scgi_buffers 4 16k;
+      scgi_cache off;
+      scgi_store off;
+      scgi_next_upstream off;
+      #{params.map { |key, value| "scgi_param #{key} #{value};" }.join("\n      ")}
+      scgi_pass #{listener('NRG_PUBLIC_PORT', "#{Store.data}/run/public.sock")};
     NGINX
   end
 
@@ -328,7 +365,7 @@ module Proxy
         client_max_body_size 100m;
         location = /metrics { return 404; }
         location / {
-          #{backend('admin')}
+          #{management_backend}
         }
       }
     NGINX
@@ -367,7 +404,7 @@ module Proxy
     <<~NGINX
       location = /_nrg/check {
         internal;
-        #{backend('admin', check: true)}
+        #{public_backend('global', check: true)}
       }
       location / {
         auth_request /_nrg/check;
@@ -381,7 +418,7 @@ module Proxy
   def portal(scope)
     <<~NGINX
       location ^~ /_gate/ {
-        #{backend(scope)}
+        #{public_backend(scope)}
       }
     NGINX
   end
@@ -453,7 +490,7 @@ module Proxy
     check = <<~NGINX
       location = #{uri} {
         internal;
-        #{backend(scope, check: true, selector: selector)}
+        #{public_backend(scope, check: true, selector: selector, basic: effective['login'] == 'basic')}
       }
     NGINX
     check + mappings(route, prefixes).map do |match, target|
@@ -605,7 +642,7 @@ module Proxy
       config << <<~NGINX
         location = /_nrg/check {
           internal;
-          #{backend(scope, check: true)}
+          #{public_backend(scope, check: true, basic: item['login'] == 'basic')}
         }
         location @login { return 303 /_gate/login; }
         location @denied {
@@ -760,7 +797,7 @@ module Proxy
         ssl_protocols TLSv1.2 TLSv1.3;
         map $http_upgrade $connection_upgrade { default upgrade; '' close; }
         map $uri $asset_age { default off; ~*\\.(css|js|gif|png|jpg|jpeg|webp|svg|ico|woff2?)$ 30m; }
-        upstream gate { server #{listener('NRG_PUMA_PORT', "#{Store.data}/run/app.sock")}; }
+        upstream gate { server #{listener('NRG_PUMA_PORT', "#{Store.data}/run/management.sock")}; }
         server {
           listen #{listener('NRG_STATUS_PORT', "#{dir}/status.sock")};
           access_log off;

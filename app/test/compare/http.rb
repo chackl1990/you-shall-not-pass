@@ -2,7 +2,6 @@
 # Requires a trusted local NPM v2.17.1 checkout. Only the Liquid tags used by
 # these fixtures are implemented. Unsupported expressions abort the comparison.
 require_relative '../../lib/app'
-require 'puma'
 require 'net/http'
 require 'tmpdir'
 require 'timeout'
@@ -38,10 +37,12 @@ def render(file,h)
   result
 end
 Dir.mktmpdir('compare-http-') do |dir|
-  used=%w[app status ahttp ahttps bhttp bhttps management].to_h { |name| [name,TCPServer.new('127.0.0.1',0)] }
+  used=%w[app public status ahttp ahttps bhttp bhttps management metrics].to_h { |name| [name,TCPServer.new('127.0.0.1',0)] }
   ports=used.transform_values { |s| s.local_address.ip_port }
   used.each_value(&:close)
-  ENV.update('NRG_PUMA_PORT'=>ports['app'].to_s, 'NRG_STATUS_PORT'=>ports['status'].to_s,'NRG_IPV6'=>'0')
+  ENV.update('NRG_PUMA_PORT'=>ports['app'].to_s, 'NRG_PUBLIC_PORT'=>ports['public'].to_s,
+             'NRG_STATUS_PORT'=>ports['status'].to_s, 'NRG_IPV6'=>'0')
+  ENV.delete('NRG_PUBLIC_PORT') if ENV['YSNP_CONTAINER']
   Store.setup(dir)
   [Gate,Identity,Access,Certificates].each(&:setup)
   cert = Certificates.issue('type'=>'self_signed','domains'=>['*.example.test'])
@@ -91,10 +92,9 @@ Dir.mktmpdir('compare-http-') do |dir|
   NGINX
   pids=[]
   begin
-    app=Puma::Server.new(App.new,nil,min_threads:1,max_threads:4)
-    app.add_tcp_listener('127.0.0.1',ports['app']); app.run
+    public_worker = PortalProcess.new(public_socket: File.join(Store.data, 'run', 'public.sock'))
     [['a',refdir,conf],['b',gatedir,Proxy.preview]].each do |prefix,path,text|
-      text=text.gsub(/listen (80|443|81)(?=\s|;)/) { "listen 127.0.0.1:#{ports.fetch({'80'=>"#{prefix}http",'443'=>"#{prefix}https",'81'=>'management'}[$1])}"}
+      text=text.gsub(/listen (80|443|81|82)(?=\s|;)/) { "listen 127.0.0.1:#{ports.fetch({'80'=>"#{prefix}http",'443'=>"#{prefix}https",'81'=>'management','82'=>'metrics'}[$1])}"}
       raise 'Non-loopback listener' if text.gsub(/#.*$/, "").scan(/listen (\S+)/).flatten.any? { |s| !s.start_with?('127.0.0.1:') }
       File.write("#{path}/nginx.conf",text)
       nginx=['nginx','-e','stderr','-p',"#{path}/",'-c','nginx.conf']
@@ -128,7 +128,7 @@ Dir.mktmpdir('compare-http-') do |dir|
       Process.kill('TERM',pid) rescue nil
       Process.wait(pid)
     end
-    app&.stop(true)
+    public_worker&.stop
     Store.db.disconnect
   end
 end

@@ -20,17 +20,16 @@ end
 service = NginxService.new
 ruby_restart = ENV.delete('YSNP_RUBY_RESTART')
 restore = BackupRestore.activate(File.expand_path(data))
-portal = PortalProcess.new
-at_exit { portal.stop }
 Store.setup(data)
 RamEvents.start
 ENV['TZ'] = Store.settings.fetch('timezone','Europe/Vienna')
 Access.setup
-Logbook.event('ruby_public', "Renderer ready · PID #{portal.pid}")
 Gate.setup
 Identity.setup
 management_renewed = Certificates.setup
 Store.db[:leases].delete
+portal = PortalProcess.new(public_socket: File.join(Store.data, 'run', 'public.sock'))
+at_exit { portal.stop }
 if service.pid
   abort 'NGINX did not start with the previous configuration' unless service.ready?
   Proxy.apply(reuse: !management_renewed)
@@ -47,7 +46,7 @@ server = Puma::Server.new(App.new(portal: portal), nil, min_threads: 2, max_thre
 if ENV['NRG_PUMA_PORT']
   server.add_tcp_listener('127.0.0.1', Integer(ENV.fetch('NRG_PUMA_PORT')))
 else
-  socket = "#{Store.data}/run/app.sock"
+  socket = "#{Store.data}/run/management.sock"
   FileUtils.rm_f(socket)
   server.add_unix_listener(socket)
 end

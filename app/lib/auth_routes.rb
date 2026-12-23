@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
 require 'rack'
-require 'rack/auth/basic'
 require_relative 'identity'
 require_relative 'access'
 
@@ -45,15 +44,6 @@ module AuthRoutes
 
   def local_password?(user)
     @scope == 'admin' || Identity.member_list(user)&.dig('type') == 'local'
-  end
-
-  def authorized?
-    return false unless @req.ssl?
-    return !!(ticket && ticket[:step] == 'active') unless basic_host?
-
-    auth = Rack::Auth::Basic::Request.new(@req.env)
-    return false unless auth.provided? && auth.basic?
-    limited_auth(false) { basic_sign_in(*auth.credentials) }
   end
 
   def basic_sign_in(name = nil, password = nil)
@@ -116,7 +106,7 @@ module AuthRoutes
     when login_path then login_route
     when '/_gate/logout'
       return json({error: 'POST required'}, 405) unless @req.post?
-      Identity.destroy(auth_token)
+      Identity.destroy(auth_token, scope:@scope)
       response = redirect(login_path)
       Rack::Utils.delete_cookie_header!(response[1], auth_cookie, path: '/', secure: true)
       response
@@ -145,7 +135,7 @@ module AuthRoutes
   end
 
   def issue_login(user, step: 'active', pending: nil, remember: false)
-    Identity.destroy(auth_token) if auth_token
+    Identity.destroy(auth_token, scope:@scope) if auth_token
     token = Identity.issue(@scope, @resource, user, remember: remember, step: step, pending: pending)
     path = case step
            when 'active' then '/'

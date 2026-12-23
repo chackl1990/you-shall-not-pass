@@ -47,6 +47,17 @@ class AccessTest < GateTest
     assert_equal :login, decide({ 'login' => 'basic' })
   end
 
+  def test_lock_lookup_uses_current_scope_and_immediate_changes
+    lock('white', IP, 'streams:2')
+    lock('soft')
+    global = lock('hard', IP, 'global')
+    assert_equal :hard, Access.lock(SCOPE.b, IP)
+    assert_equal :white, Access.lock('streams:2', IP)
+    Store.save('locks', global.merge('expires_at'=>Time.now.to_i - 1))
+    assert_equal :soft, Access.lock(SCOPE, IP)
+    assert_nil Access.lock('hosts:3', IP)
+  end
+
   def test_rule_conflicts_and_explicit_exemptions
     allow = list('ip', IP)['id']
     deny = list('network', '203.0.113.8/29')['id']

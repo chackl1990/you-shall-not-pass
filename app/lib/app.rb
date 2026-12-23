@@ -12,7 +12,6 @@ require_relative 'monitoring'
 require_relative 'portal_process'
 
 class App
-  include PortalResponse
   include AuthRoutes
   include Admin
   include ApiRoutes
@@ -57,9 +56,10 @@ class App
   end
 
   def handle(env)
+    @scope = env.fetch('HTTP_X_GATE_SCOPE','')
+    return denied unless (@scope == 'admin' && env['HTTP_X_GATE_CHECK'].to_s.empty?) || @scope == 'metrics'
     @req = Rack::Request.new(env)
     @path = @req.path_info
-    @scope = env.fetch('HTTP_X_GATE_SCOPE','')
     @standalone = true
     if @scope == 'metrics'
       return [404, HEADERS.dup, []] unless @path == '/metrics' && Store.monitoring?
@@ -71,34 +71,10 @@ class App
       return [200, HEADERS.merge('content-type'=>Monitoring::TYPE), [monitor.prometheus]]
     end
     return [404, HEADERS.dup, []] if @scope == 'admin' && @path == '/metrics'
-    if @scope == 'admin'
-      @resource = Store.settings
-    elsif /\A(hosts|streams):(\d+)\z/ =~ @scope
-      @resource = Store.get($1,$2)
-      return denied unless @resource && @resource['enabled']
-    else
-      return denied
-    end
-    if @scope.start_with?('hosts:') && env['HTTP_X_GATE_CHECK'] == '1' && @path == '/_gate/check'
-      @resource = LocationPolicy.resolve(@resource, env['HTTP_X_GATE_LOCATION'])
-      return denied unless @resource
-    end
-    peer = env.fetch('HTTP_X_GATE_IP')
-    @peer = peer if @scope == 'admin'
-    @ip = if @resource['cloudflare_only']
-            Access.client_ip(peer,nil,env['HTTP_CF_CONNECTING_IP'],cloudflare:true)
-          else
-            Access.client_ip(peer,env['HTTP_X_FORWARDED_FOR'],env['HTTP_X_REAL_IP'])
-          end
-    @decision = Access.check(@scope == 'admin' ? nil : @resource,@ip,scope:@scope,peer:peer)
-    return denied if @decision == :deny
-    if @scope.start_with?('streams:')
-      @resource = Gate.stream_context(@resource, @ip, @decision)
-    elsif @scope != 'admin'
-      @resource['skip_otp'] = Access.skip_otp?(@resource,@ip)
-    end
-    return [204,{},[]] if @scope == 'admin' && env['HTTP_X_GATE_CHECK'] == '1' && @path == '/_gate/check'
-    return check if env['HTTP_X_GATE_CHECK'] == '1' && @path == '/_gate/check' && @scope.start_with?('hosts:')
+    @resource = Store.settings
+    @peer = env.fetch('HTTP_X_GATE_IP')
+    @ip = Access.client_ip(@peer,env['HTTP_X_FORWARDED_FOR'],env['HTTP_X_REAL_IP'])
+    return denied if Access.check(nil,@ip,scope:'admin',peer:@peer) == :deny
     return denied unless @req.ssl?
     if @scope == 'admin' && @path == '/monitoring/live'
       return [404, HEADERS.dup, []] unless Store.monitoring?
@@ -132,9 +108,6 @@ class App
     response = dispatch
     Rack::Utils.set_cookie_header!(response[1],csrf_key,value:@csrf,secure:true,httponly:true,same_site: :strict,path:'/') if create
     response
-  rescue PortalProcess::Unavailable
-    Logbook.event('ruby_public', 'Login page unavailable')
-    json({error:'Request failed'},503)
   rescue Management::Forbidden
     denied
   rescue ArgumentError, JSON::ParserError, Rack::BadRequest => e
@@ -155,43 +128,17 @@ class App
   def asset_allowed?(file)
     return true if PUBLIC_ASSETS.include?(file)
     return manager?(current_user) if @scope == 'admin' && ASSETS.include?(file)
-    file == 'stream.js' && @scope.start_with?('streams:') && authorized?
+    false
   end
 
   def dispatch
     result = auth_routes
     return result if result
-    return stream_page if @scope.start_with?('streams:') && @path == '/_gate/stream'
     return denied unless @scope == 'admin'
     return redirect(login_path) unless manager?(current_user)
     @user = current_user
     @standalone = false
     admin_routes
-  end
-
-  def check
-    if @decision == :login && !authorized?
-      return [403,{'x-gate-redirect'=>'change'},[]] if @force_change
-      return [401,{'www-authenticate'=>'Basic realm="Restricted", charset="UTF-8"'},[]] if basic_host?
-      return [401,{},[]]
-    end
-    cookies = @req.get_header('HTTP_COOKIE').to_s.split(/[;,]/).map(&:strip)
-    cookies.reject! { |part| part.match?(/\A(?:__Host-(?:csrf=|s_[a-f0-9]{12}=|nrg_)|nrg_)/i) }
-    [200,{'x-gate-cookie'=>cookies.join('; ')},[]]
-  end
-
-  def stream_page
-    if @resource['network_grant_ip'] && !authorized?
-      return render('confirm_stream','Access') if @req.get?
-      return denied unless @params['action'] == 'confirm'
-      return issue_login(nil)
-    end
-    return redirect(login_path) unless authorized?
-    if @req.post?
-      Gate.touch(@resource,@ip,@params['token'],@params['action'],session:ticket.fetch(:verifier))
-      return json({active:@params['action']!='stop'})
-    end
-    render('stream','Stream access')
   end
 
   def h(value) = Rack::Utils.escape_html(value.to_s)
@@ -205,9 +152,6 @@ class App
   end
 
   def render(name,title)
-    if @scope && @scope != 'admin'
-      return [200, HEADERS.merge('content-type'=>'text/html; charset=utf-8'),[portal_html(name)]]
-    end
     @title = title
     @content = partial(name)
     if %w[editor lists certificates certificate_detail].include?(name) && @kind != 'settings'

@@ -56,7 +56,7 @@
             <span class="form-label">Optional feed catalog</span>
             <select class="form-select" id="feed-catalog">
               <option value="">Custom source</option>
-              <% Feeds.catalog.each do |item| %>
+              <% Feeds.catalog.sort_by { |item| item['name'].to_s.downcase }.each do |item| %>
                 <option value="<%= h item['url'] %>" data-format="<%= h item['format'] %>" data-column="<%= h item['column'] %>"><%= h item['name'] %></option>
               <% end %>
             </select>
@@ -100,7 +100,7 @@
       </div>
     <% end %>
     <% if r['id'] %>
-      <p class="mt-3 mb-0 text-secondary">Direct assignments · <%= h used.map { |row| row['name'] }.join(', ') %>
+      <p class="mt-3 mb-0 text-secondary">Direct assignments · <%= h used.map { |row| row['name'] }.sort_by { |name| name.to_s.downcase }.join(', ') %>
         <%= ' · Global blocklist' if Array(Store.settings['global_ids']).include?(r['id']) %></p>
     <% end %>
   </div>

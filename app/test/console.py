@@ -437,7 +437,25 @@ def smoke(token):
         save("/hosts")
         page.locator("tr[data-edit]").filter(has_text="Wildcard match").locator(".record-id").click()
         assert page.input_value("#f-certificate_id") == wildcard
-        print("PASS console, host creation, wildcard selection, revision, protected redirect, network denial")
+        for name in ("alpha 10", "Alpha 2"):
+            check("/hosts/new")
+            page.fill("#f-name", name)
+            page.select_option("#f-type", "dead")
+            page.fill("#f-domains", name.split()[1] + ".sort.example.org")
+            save("/hosts")
+        names = page.locator("tr[data-edit] td:nth-child(2) strong")
+        assert names.all_inner_texts()[:2] == ["Alpha 2", "alpha 10"]
+        page.fill("[data-filter]", "alpha")
+        page.click('button[title="Sort by Name"]')
+        assert names.all_inner_texts()[-2:] == ["alpha 10", "Alpha 2"]
+        assert page.locator("th[aria-sort=descending]").inner_text().lower() == "name"
+        assert page.locator("tr[data-edit]:visible").count() == 2
+        page.locator('button[title="Sort by ID"]').press("Enter")
+        ids = list(map(int, page.locator("tr[data-edit] td.record-id").all_text_contents()))
+        assert ids == sorted(ids)
+        page.locator("tr[data-edit]:visible").last.locator("td").nth(2).click()
+        assert page.input_value("#f-name") == "Alpha 2"
+        print("PASS console, host creation, sorting, wildcard selection, revision, protected redirect, network denial")
         browser.close()
 
 

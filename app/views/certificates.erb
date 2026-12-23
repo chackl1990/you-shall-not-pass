@@ -51,7 +51,7 @@
           <label for="dns-provider" class="form-label">Validation</label>
           <select class="form-select" name="dns_provider" id="dns-provider">
             <option value="">HTTP-01 · public port 80</option>
-            <% Certificates.providers.each do |slug, provider| %>
+            <% Certificates.providers.sort_by { |_, provider| provider['name'].to_s.downcase }.each do |slug, provider| %>
               <option value="<%= h(slug) %>" <%= 'selected' if @plan&.dig('dns_provider')==slug %>>DNS-01 · <%= h(provider['name']) %></option>
             <% end %>
           </select>

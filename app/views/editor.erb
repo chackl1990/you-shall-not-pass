@@ -6,7 +6,7 @@
    opts = ->(items) { items.to_h { |o| [o['id'], o['username'] || o['name']] } }
    users_opt = opts.call(users)
    lists = opts.call(Store.all('lists'))
-   certs = {''=>'Default self-signed certificate'}.merge(opts.call(Store.all('certificates').select { |c| c['status']=='ready' }))
+   certs = {''=>'Default self-signed certificate'}.merge(opts.call(Store.all('certificates').select { |c| c['status']=='ready' }.sort_by { |c| c['name'].to_s.downcase }))
    certs = {'auto'=>'Automatic · Match domains'}.merge(certs) if web && !r['id']
    local_password = @kind=='users' || (@kind=='members' && @parent['type']=='local')
    hints = {'cloudflare_only'=>'cloudflare-rule-hint',
@@ -292,7 +292,7 @@
 <% if @kind=='user_lists' && r['id'] %>
 <div class="card mt-3"><div class="card-header"><h2 class="card-title">Members · <%= h r['type'] %></h2>
 <a class="ms-auto btn btn-primary" href="/members/new?list_id=<%= r['id'] %>">Add member</a></div>
-<div class="table-responsive"><table class="table table-vcenter card-table"><thead><tr><th class="record-id">ID</th><th>Username</th><th>Status</th><th>Require OTP</th><th></th></tr></thead><tbody>
+<div class="table-responsive"><table data-sort-by="1" class="table table-vcenter card-table"><thead><tr><th class="record-id">ID</th><th>Username</th><th>Status</th><th>Require OTP</th><th></th></tr></thead><tbody>
 <% Store.all('members').select { |u| u['list_id']==r['id'] }.each do |m| %>
 <tr data-edit="/members/<%= m['id'] %>"><td class="record-id"><%= h m['id'] %></td><td><a href="/members/<%= m['id'] %>"><%= h m['username'] %></a></td><td><%= m['npm_reset_required'] ? 'Reset required' : m['enabled'] ? 'Enabled' : 'Disabled' %></td><td><%= m['totp_required'] ? 'Yes' : 'No' %></td>
 <td><form method="post" action="/members/<%= m['id'] %>/delete"><%= csrf_field %><button class="btn btn-sm btn-outline-danger" data-confirm="Remove this member from this list?">Remove</button></form></td></tr>

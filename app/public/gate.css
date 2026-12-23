@@ -148,3 +148,9 @@ pre.log-window{
 .proxy-tuning .form-check-label{overflow-wrap:anywhere;font-size:.81rem}
 .proxy-tuning .form-control{min-width:0}
 .proxy-tuning:has(input:not(:checked)[type=checkbox]) .form-control{color:var(--tblr-secondary);background:var(--tblr-bg-surface-secondary)}
+
+.column-sort{background:none;border:0;padding:0;color:inherit;font:inherit;letter-spacing:inherit;text-transform:inherit;white-space:nowrap;cursor:pointer}
+.column-sort::after{content:"↕";display:inline-block;margin-left:.3rem;opacity:.65}
+.column-sort:hover,th[aria-sort] .column-sort{color:var(--tblr-primary)}
+th[aria-sort=ascending] .column-sort::after{content:"↑";opacity:1}
+th[aria-sort=descending] .column-sort::after{content:"↓";opacity:1}

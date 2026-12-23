@@ -13,7 +13,7 @@
     <% if cert['expires_at'] %><dt>Expires</dt><dd><time data-time="<%= cert['expires_at'] %>"></time></dd><% end %>
     <% if cert['type']!='import' && cert['renew_at'] %><dt>Renewal due</dt><dd><time data-time="<%= cert['renew_at'] %>"></time></dd><% end %>
     <% if cert['sha256'] %><dt>SHA-256</dt><dd class="text-break"><code><%= h cert['sha256'] %></code></dd><% end %>
-    <dt>Assignments</dt><dd><% if assigned.empty? %>None<% else %><% assigned.each do |href,name| %><a class="d-block" href="<%= h href %>"><%= h name %></a><% end %><% end %></dd>
+    <dt>Assignments</dt><dd><% if assigned.empty? %>None<% else %><% assigned.sort_by { |_, name| name.to_s.downcase }.each do |href,name| %><a class="d-block" href="<%= h href %>"><%= h name %></a><% end %><% end %></dd>
   </dl>
   <% unless cert['dns_provider'].to_s.empty? %>
     <form method="post" action="<%= url %>/timeout" class="my-3">

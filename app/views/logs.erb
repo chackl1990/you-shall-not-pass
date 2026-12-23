@@ -6,7 +6,7 @@
    scope = (@scope_filter || @params['scope']).to_s
    ip = @params['ip'].to_s.strip
    result = @params['result'].to_s
-   scopes = Access.scope_labels(@user)
+   scopes = Access.scope_labels(@user).sort_by { |id, label| [id.include?(':') ? 1 : 0, label.downcase] }.to_h
    text_view = kind != 'login_logs'
    access_view = kind == 'access'
    if text_view
@@ -113,7 +113,7 @@
   </div>
   <% if kind == 'login_logs' %>
   <div class="table-responsive">
-    <table class="table table-vcenter card-table">
+    <table data-sort-by="0" data-descending class="table table-vcenter card-table">
       <thead><tr>
         <th>Time</th><th>Scope</th><th>Client IP</th><th>Result</th><th>Current rule</th><th></th>
       </tr></thead>

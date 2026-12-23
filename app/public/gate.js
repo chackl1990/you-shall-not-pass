@@ -1,3 +1,51 @@
+const recordOrder = new Intl.Collator('en', {numeric:true, sensitivity:'base'});
+
+// Move intact rows so filtering, dialogs and form state survive a sort.
+for (const table of document.querySelectorAll('table[data-sort-by]')) {
+  const body = table.tBodies[0];
+  const headings = table.tHead.rows[0].cells;
+  let active = headings[Number(table.dataset.sortBy)];
+  let descending = table.hasAttribute('data-descending');
+  function sortRows() {
+    const column = active.cellIndex;
+    const items = [];
+    for (const row of body.rows) {
+      if (row.hasAttribute('data-sort-fixed') || row.cells.length !== headings.length) continue;
+      const cell = row.cells[column];
+      const key = cell.dataset.sortValue ?? cell.firstElementChild?.dataset.time ?? cell.textContent.trim();
+      items.push({row, key});
+    }
+    const ordered = [...items].sort((a,b) => recordOrder.compare(a.key, b.key) * (descending ? -1 : 1));
+    if (ordered.some((item, index) => items[index] !== item)) {
+      const fragment = document.createDocumentFragment();
+      for (const item of ordered) fragment.append(item.row);
+      body.append(fragment);
+    }
+    active.setAttribute('aria-sort', descending ? 'descending' : 'ascending');
+  }
+  for (const heading of headings) {
+    const label = heading.textContent.trim();
+    if (!label || heading.hasAttribute('data-no-sort')) continue;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'column-sort';
+    button.title = 'Sort by ' + label;
+    if (heading.querySelector('a')) button.setAttribute('aria-label', button.title);
+    else button.append(...heading.childNodes);
+    heading.append(button);
+    button.addEventListener('click', () => {
+      descending = active === heading && !descending;
+      active.removeAttribute('aria-sort');
+      active = heading;
+      sortRows();
+    });
+  }
+  table.addEventListener('rows-updated', event => {
+    if (!event.detail || active.cellIndex >= event.detail.firstChanged) sortRows();
+  });
+  sortRows();
+}
+
 // The select stays the form's source of truth, including for location JSON.
 function choiceList(select) {
   const panel = document.createElement('div');
@@ -32,7 +80,7 @@ function choiceList(select) {
     status.textContent = !rows.childElementCount ? 'No entries available' :
       (matches ? matches + ' shown' : 'No matches') + ' · ' + count + ' selected';
   };
-  for (const option of select.options) {
+  for (const option of [...select.options].sort((a, b) => recordOrder.compare(a.text, b.text))) {
     const row = document.createElement('label');
     const box = document.createElement('input');
     box.className = 'form-check-input';
@@ -414,13 +462,16 @@ function askAction(message, action = 'Continue', danger = false) {
       const response = await fetch('/certificates/status', {cache:'no-store', redirect:'error'});
       if (!response.ok) return;
       const statuses = await response.json();
+      let changed = false;
       for (const badge of badges) {
         const value = statuses[badge.dataset.certStatus];
         if (!value || value === badge.textContent) continue;
+        changed = true;
         badge.textContent = value;
         if (badge.classList.contains('badge')) badge.className = 'badge bg-' +
           (value === 'ready' ? 'green' : value === 'error' ? 'red' : 'orange') + '-lt';
       }
+      if (changed) document.querySelector('table[data-sort-by]')?.dispatchEvent(new CustomEvent('rows-updated', {detail:{firstChanged:3}}));
     } catch { /* Retry without interrupting an open form. */ }
     finally { setTimeout(check, 5000); }
   }

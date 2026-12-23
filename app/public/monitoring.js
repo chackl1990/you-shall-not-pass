@@ -112,16 +112,19 @@
       cell.className = 'text-center text-secondary';
       cell.textContent = countries ? 'No events recorded' : 'No current sample';
     }
-    for (const [code, counts] of rows.sort(([a], [b]) => countryName(a).localeCompare(countryName(b), 'en'))) {
+    for (const [code, counts] of rows) {
       const row = body.insertRow();
       const label = row.insertCell();
       label.className = 'text-start';
       label.textContent = countryName(code);
       label.title = code;
       for (const field of ['tls_rejected', 'unassigned_http', 'host_4xx', 'host_5xx']) {
-        row.insertCell().textContent = number.format(counts[field]);
+        const cell = row.insertCell();
+        cell.dataset.sortValue = counts[field];
+        cell.textContent = number.format(counts[field]);
       }
     }
+    body.closest('table').dispatchEvent(new Event('rows-updated'));
   }
   countryPanel?.addEventListener('toggle', showCountries);
 
@@ -163,8 +166,10 @@
         const value = sample?.[key];
         const text = !valid(value) ? '—' : ['received','bytes'].includes(key) ? volume(value) : number.format(value);
         if (cell.textContent !== text) cell.textContent = text;
+        if (cell.dataset.sortValue !== String(value ?? '')) cell.dataset.sortValue = value ?? '';
       }
     }
+    hostRows[0]?.closest('table').dispatchEvent(new CustomEvent('rows-updated', {detail:{firstChanged:2}}));
   }
 
   function clearTraffic(mode, message) {

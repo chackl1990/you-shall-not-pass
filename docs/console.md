@@ -6,6 +6,8 @@ The live **Nginx · HTTP traffic** panel shows the current sample. Below it, **N
 
 ## Forms and selections
 
+Record tables and checkbox lists open in alphabetical order, with numbers sorted naturally (Host 2 before Host 10). Select a column heading to sort, then select it again to reverse the order. The arrow shows the current direction. Sorting leaves filters and assignments intact. On the dashboard, Unassigned stays at the top and live updates keep the selected order. Sign-ins open newest first and sort within the current page. Text logs keep their original order.
+
 Record tables show the local ID in the first column. Use the host ID to match Grafana series. Migration tables label source identifiers separately from local IDs.
 
 The record editor stays 3% of the viewport height from the top as you switch tabs. The main area is at most 1,000 pixels wide. Select a record row to open a 660-pixel editor with one setting per row. The editor fits smaller screens. Close it with Escape or the close button. Links and action buttons inside a row retain their own actions. Under **Hosts → General → Domains / Sources**, use **Add domain** and **Remove** to maintain the list. Use the label or the switch to change a setting. Save the form to apply changes unless the control explicitly saves immediately, such as **Certificates → Let's Encrypt requests**.

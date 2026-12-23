@@ -9,7 +9,7 @@
    report_id = @report['id']
    services = Array(@report['services'])
    inventory = Array(@report['inventory'])
-   ready_certs = Store.all('certificates').select { |c| c['status']=='ready' && !c['staging'] } %>
+   ready_certs = Store.all('certificates').select { |c| c['status']=='ready' && !c['staging'] }.sort_by { |c| c['name'].to_s.downcase } %>
 <section class="card card-body mb-3">
   <h2><%= report_id ? 'Import review' : 'Preview' %></h2>
   <p>Last source migration · <code class="text-break"><%= h @report['schema'] %></code></p>
@@ -34,8 +34,8 @@
 <section class="card mb-3">
   <div class="card-header"><h2 class="card-title">1 · Certificates</h2></div>
   <p class="card-body mb-0">Recreate ACME orders with fresh credentials or import PEM files. Assignment applies only to matching, disabled services without an assigned certificate.</p>
-  <div class="table-responsive"><table class="table table-vcenter card-table">
-    <thead><tr><th class="record-id">Source ID</th><th>Provider</th><th>Names</th><th>Services</th><th>At import</th><th>Replacement</th></tr></thead><tbody>
+  <div class="table-responsive"><table data-sort-by="2" class="table table-vcenter card-table">
+    <thead><tr><th class="record-id">Source ID</th><th>Provider</th><th>Names</th><th>Services</th><th>At import</th><th data-no-sort>Replacement</th></tr></thead><tbody>
     <% inventory.each do |c| %><tr>
       <td class="record-id"><%= h c['number'] %></td>
       <td><%= h(c['dns_provider'] || c['provider']) %><br><span class="text-secondary"><%= h c['expiry'] %></span></td>
@@ -63,14 +63,14 @@
   <div class="card-header"><h2 class="card-title">2 · Service checklist</h2>
     <input type="search" data-filter class="form-control ms-auto w-auto" aria-label="Filter services" placeholder="Filter services">
   </div>
-  <div class="table-responsive"><table class="table table-vcenter card-table">
+  <div class="table-responsive"><table data-sort-by="1" class="table table-vcenter card-table">
     <thead><tr><th class="record-id">Source ID</th><th>Service</th><th>Source status</th><th>Login</th><th>Source TLS ID</th><th>Review</th><th>Current status</th></tr></thead><tbody>
     <% services.each do |r|
          source, legacy_id = r['origin'].to_s.split(' #', 2)
          item = report_id && r['id'] && Store.get(r['kind'],r['id']) %>
     <tr data-row>
       <td class="record-id"><%= h(r['source_id'] || legacy_id) %></td>
-      <td><% if item %><a href="/<%= h r['kind'] %>/<%= r['id'] %>"><%= h r['name'] %></a><% else %><%= h r['name'] %><% end %>
+      <td data-sort-value="<%= h r['name'] %>"><% if item %><a href="/<%= h r['kind'] %>/<%= r['id'] %>"><%= h r['name'] %></a><% else %><%= h r['name'] %><% end %>
         <div class="small text-secondary"><%= h source %> · <%= r['locations'] %> locations</div></td>
       <td><%= r['active'] ? 'Enabled' : 'Disabled' %></td><td><%= h r['login'] %></td>
       <td><%= h(r['certificate'] || '—') %>

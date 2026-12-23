@@ -122,6 +122,10 @@ def smoke(token):
         names = page.locator("#country-rows td:first-child")
         assert names.all_text_contents() == ["Austria", "Germany", "Switzerland"]
         assert names.last.get_attribute("title") == "CH"
+        page.locator('#country-events button[title="Sort by Unassigned HTTP"]').click()
+        assert names.all_text_contents() == ["Switzerland", "Germany", "Austria"]
+        assert page.locator('#country-events a[href="/logs?log=default"]').is_visible()
+        page.locator('#country-events button[title="Sort by Unassigned HTTP"]').click()
         assert page.locator("#country-rows td:nth-child(3)").all_text_contents() == ["3", "2", "1"]
         page.locator("#country-events summary").click()
         for protocol in ('tcp', 'udp'):

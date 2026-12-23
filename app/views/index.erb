@@ -71,7 +71,7 @@
   </div>
   <div class="table-responsive">
     <% hosts = @kind == 'hosts' %>
-    <table class="table table-vcenter card-table">
+    <table data-sort-by="1" class="table table-vcenter card-table">
     <thead><tr>
       <th scope="col" class="record-id">ID</th><th scope="col" class="record-name">Name</th>
       <% if hosts %>
@@ -80,7 +80,7 @@
       <% else %>
         <th scope="col">Details</th><th scope="col">Status</th>
       <% end %>
-      <% if @user['admin'] %><th scope="col" class="text-end"><%= hosts ? 'Delete' : 'Actions' %></th><% end %>
+      <% if @user['admin'] %><th scope="col" data-no-sort class="text-end"><%= hosts ? 'Delete' : 'Actions' %></th><% end %>
     </tr></thead>
     <tbody>
     <% @items.each do |r|
@@ -98,7 +98,7 @@
         <td class="record-id">
           <% if hosts %><a class="text-reset" href="<%= url %>" aria-label="Edit host ID <%= h r['id'] %>"><%= h r['id'] %></a><% else %><%= h r['id'] %><% end %>
         </td>
-        <td class="text-break">
+        <td class="text-break" data-sort-value="<%= h label %>">
           <% if public_url %>
             <strong><a href="<%= h public_url %>" target="_blank" rel="noopener noreferrer" title="Open <%= h public_url %> in a new tab"><%= h label %></a></strong>
           <% elsif hosts %>

@@ -68,13 +68,13 @@
         <span class="ms-auto text-secondary">Verify compares files with their saved checksums.</span>
       </div>
       <div class="table-responsive">
-        <table class="table table-vcenter card-table">
+        <table data-sort-by="1" class="table table-vcenter card-table">
           <thead><tr><th>Created</th><th>Backup file or directory</th><th>Type</th><th></th></tr></thead>
           <tbody>
           <% snapshots.each do |item| %>
             <tr>
               <td><time data-time="<%= item[:created] %>"><%= Time.at(item[:created]).utc %></time></td>
-              <td><code><%= h item[:name] %></code>
+              <td data-sort-value="<%= h item[:name] %>"><code><%= h item[:name] %></code>
                 <% if policy['verified'] == item[:name] %>
                   <div class="text-secondary small">Last checked <time data-time="<%= policy['verified_at'] %>"><%= Time.at(policy['verified_at']).utc %></time></div>
                 <% end %>

@@ -140,6 +140,26 @@ class ProxyTest < GateTest
     assert_equal 'proxy_read_timeout 60s;', Proxy.proxy_settings({}, {})
   end
 
+  def test_upload_limit_is_configurable_and_preserves_inherited_and_custom_limits
+    host = Proxy.new_host
+    limit = host['tuning'].fetch('client_max_body_size')
+    assert_equal '100m', limit['value']
+    assert_includes Proxy.proxy_settings(host, {}), 'client_max_body_size 100m;'
+    limit['enabled'] = false
+    refute_includes Proxy.proxy_settings(host, {}), 'client_max_body_size'
+    limit['enabled'] = true
+    limit['value'] = '2g'
+    assert_includes Proxy.proxy_settings(host, {}), 'client_max_body_size 2g;'
+    refute_includes Proxy.proxy_settings(host, 'advanced'=>'client_max_body_size 8m;'), 'client_max_body_size'
+    refute_includes Proxy.proxy_settings(host.merge('advanced'=>'client_max_body_size 9m;'), {}), 'client_max_body_size'
+    ['30s', '100m; return 200', '-1', ''].each do |value|
+      limit['value'] = value
+      assert_raises(Proxy::ConfigError) { Proxy.proxy_settings(host, {}) }
+    end
+    host['tuning'].delete('client_max_body_size')
+    refute_includes Proxy.proxy_settings(host, {}), 'client_max_body_size'
+  end
+
   def test_management_host_is_an_explicit_admin_only_destination
     admin = Store.save('users', 'enabled'=>true, 'admin'=>true, 'username'=>'operator')
     manager = Store.save('users', 'enabled'=>true, 'username'=>'manager')
@@ -552,7 +572,7 @@ class ProxyTest < GateTest
     list = Store.save('user_lists', 'name'=>'Visitors', 'type'=>'local', 'enabled'=>true)
     Store.save('members', 'list_id'=>list['id'], 'enabled'=>true, 'username'=>'sample', 'password_hash'=>Identity.password_hash(password))
     %w[basic gui].each do |login|
-      Store.save('hosts', proxy_record.merge('domains'=>["#{login}.example.test"], 'login'=>login,
+      Store.save('hosts', proxy_record.merge('tuning'=>Proxy.new_host['tuning'], 'domains'=>["#{login}.example.test"], 'login'=>login,
                                              'port'=>target.local_address.ip_port, 'user_list_ids'=>[list['id']]))
     end
     Store.save('hosts', proxy_record.merge(Proxy.new_host).merge('domains'=>['device.example.test/sub'],
@@ -589,7 +609,8 @@ class ProxyTest < GateTest
       assert_includes app.value, 'Cookie: safe=yes'
 
       # Portal body limits and body-free auth subrequests must not truncate uploads.
-      payload = 'x' * 40_960
+      # Larger than the NGINX default 1 MiB, below the configured proxy limit.
+      payload = 'x' * (2 * 1024 * 1024)
       upload = Thread.new do
         peer = target.accept
         peer.gets("\r\n\r\n")

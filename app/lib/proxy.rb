@@ -24,7 +24,8 @@ module Proxy
 
   TUNING = {
     'proxy_connect_timeout'=>'3600s', 'proxy_read_timeout'=>'3600s',
-    'proxy_send_timeout'=>'3600s', 'send_timeout'=>'3600s', 'client_body_buffer_size'=>'10m'
+    'proxy_send_timeout'=>'3600s', 'send_timeout'=>'3600s',
+    'client_body_buffer_size'=>'10m', 'client_max_body_size'=>'100m'
   }.freeze
 
   def new_host
@@ -36,7 +37,11 @@ module Proxy
   def validate_tuning!(options)
     raise ConfigError, 'Invalid proxy settings' unless options.is_a?(Hash) && (options.keys - TUNING.keys).empty?
     options.each do |key, entry|
-      format = key == 'client_body_buffer_size' ? /\A[0-9]{1,9}[kKmM]?\z/ : /\A[0-9]{1,9}(?:ms|s|m|h|d)?\z/
+      format = case key
+               when 'client_max_body_size' then /\A[0-9]{1,9}[kKmMgG]?\z/
+               when 'client_body_buffer_size' then /\A[0-9]{1,9}[kKmM]?\z/
+               else /\A[0-9]{1,9}(?:ms|s|m|h|d)?\z/
+               end
       unless entry.is_a?(Hash) && [true,false].include?(entry['enabled']) && entry['value'].is_a?(String) &&
              format.match?(entry['value'])
         raise ConfigError, "Invalid #{key}. Use a value such as #{TUNING.fetch(key)}."
@@ -551,6 +556,8 @@ module Proxy
     check = <<~NGINX
       location = #{uri} {
         internal;
+        # Only the public location enforces upload size. This check receives no body.
+        client_max_body_size 0;
         #{scgi_backend(scope, check: true, selector: selector, basic: effective['login'] == 'basic')}
       }
     NGINX

@@ -300,7 +300,14 @@ def smoke(token):
         assert page.input_value("#f-acme_port") == "80"
         page.uncheck("[name=acme_passthrough]")
         page.get_by_role("tab", name="Advanced").click()
-        assert page.locator(".proxy-tuning input:checked").count() == 5
+        assert page.locator(".proxy-tuning input:checked").count() == 6
+        limit = page.locator(".proxy-tuning:has(#f-client_body_buffer_size) + .proxy-tuning #f-client_max_body_size")
+        assert limit.input_value() == "100m"
+        body_switch = page.locator('input[name="tuning[client_max_body_size][enabled]"]')
+        body_switch.uncheck()
+        assert not limit.is_editable()
+        body_switch.check()
+        limit.fill("125m")
         assert page.input_value("#f-client_body_buffer_size") == "10m"
         assert page.input_value("#f-proxy_read_timeout") == "3600s"
         page.get_by_role("tab", name="General").click()
@@ -352,6 +359,7 @@ def smoke(token):
         row.locator("td").nth(2).click()
         page.locator("#f-name").wait_for()
         assert page.locator("#record-editor").get_by_text("Domains / Sources", exact=True).is_visible()
+        assert page.input_value("#f-client_max_body_size") == "125m"
         editor_top = page.locator("#record-editor").bounding_box()["y"]
         assert page.locator("[data-domains] input").nth(1).input_value() == "second.example.org"
         assert page.input_value("#f-certificate_id") == ""

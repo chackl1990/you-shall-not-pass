@@ -170,6 +170,8 @@
                 </div>
               <% end %>
               <p class="form-hint">Use time units such as 30s or 5m. Buffer sizes accept bytes, k or m. Large buffers can increase memory use during concurrent uploads.</p>
+              <p class="form-hint"><strong>client_max_body_size</strong> limits the entire request body. Use bytes, k, m or g. New hosts use 100m. Turning it off inherits the NGINX limit (normally 1m). A value of 0 removes the limit.</p>
+              <p class="form-hint">Large uploads can fill the default 64 MiB tmpfs. To stream uploads to the destination, add <code>proxy_request_buffering off;</code> under Server directives.</p>
             </div>
           <% elsif key=='locations' %>
             <%= partial('locations') %>

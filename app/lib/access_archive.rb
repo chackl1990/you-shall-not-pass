@@ -355,13 +355,14 @@ module AccessArchive
       line.force_encoding(Encoding::UTF_8)
       next unless line.valid_encoding?
       if kind == 'audit'
-        stamp, service, actor, action = line.chomp.split('  ', 4)
+        stamp, label, actor, action = line.chomp.split('  ', 4)
+        service = LogFiles.change_scope(label)
         next unless scope.empty? || service == scope
         if permitted
           next unless permitted.key?(service)
           actor = actor == user['username'] ? 'You' : 'Another operator'
           action = 'Configuration change' unless %w[Created Updated Deleted].include?(action)
-          line = "#{stamp}  #{service}  #{actor}  #{action}\n"
+          line = "#{stamp}  #{label}  #{actor}  #{action}\n"
         end
       end
       [0, line]

@@ -254,6 +254,27 @@ class LogbookTest < GateTest
     assert_equal paths.size, Dir[File.join(@tmp, 'logs', '*', '*.log')].size
   end
 
+  def test_changes_keep_service_names_and_filter_by_stable_id
+    actor = @admin.merge('username'=>'private')
+    Management.audit(actor, 'Reviewed NPM import', @scope)
+    Store.save('hosts', @host.merge('name'=>'Renamed  site'))
+    Management.audit(actor, 'Updated', @scope)
+    stream = Store.save('streams', 'name'=>'Renamed site')
+    Management.audit(actor, 'Created', "streams:#{stream['id']}")
+    LogFiles.write('audit', "#{@scope}  private  Legacy")
+    lines = Logbook.text('audit', @manager).map(&:last).join
+    assert_includes lines, "Managed [Host #{@host['id']}]  Another operator"
+    refute_includes lines, 'Stream'
+    assert_includes File.read(LogFiles.active('audit')), "Renamed site [Stream #{stream['id']}]"
+    Proxy.stub(:apply, true) { Management.delete('hosts', @host['id'], actor) }
+    lines = Logbook.text('audit', @admin, scope: @scope).map(&:last)
+    assert_equal 4, lines.size
+    assert_includes lines.join, "Managed [Host #{@host['id']}]  private  Reviewed NPM import"
+    assert_includes lines.join, "Renamed site [Host #{@host['id']}]  private  Deleted"
+    assert_includes lines.join, "#{@scope}  private  Legacy"
+    assert_empty Logbook.text('audit', @manager)
+  end
+
   def test_changes_read_only_committed_file_rows_and_protect_manager_identity
     Store.db.transaction do
       Store.save('audit', 'at'=>@now, 'scope'=>@scope, 'actor'=>'private', 'action'=>'Created')

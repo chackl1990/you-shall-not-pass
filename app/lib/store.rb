@@ -114,7 +114,10 @@ module Store
         record = hash.merge('id'=>id)
         count = table.where(kind: kind, id: id).update(payload: JSON.generate(record), updated: Time.now.to_i)
         raise ArgumentError, "Missing #{kind} record" unless count == 1
-        db.after_commit { LogFiles.change(record) } if kind == 'audit'
+        if kind == 'audit'
+          label = LogFiles.change_label(record['scope'])
+          db.after_commit { LogFiles.change(record, label) }
+        end
         if kind == 'settings'
           enabled = record.fetch('monitoring_enabled', true)
           db.after_commit { @monitoring_enabled = enabled }

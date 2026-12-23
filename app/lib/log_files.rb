@@ -112,7 +112,26 @@ module LogFiles
     end
   end
 
-  def change(row)
+  # Capture the name inside the transaction. IDs keep scope checks stable across renames.
+  def change_label(scope)
+    match = /\A(hosts|streams):([1-9]\d*)\z/.match(scope)
+    return scope unless match
+    kind, id = match.captures
+    item = Store.get(kind, id)
+    return scope unless item
+    name = item['name'].to_s
+    name = (kind == 'hosts' ? Array(item['domains']).first : item['auth_domain']).to_s if name.strip.empty?
+    name = name.gsub(/[[:space:][:cntrl:]]+/, ' ').strip
+    return scope if name.empty?
+    "#{name} [#{kind == 'hosts' ? 'Host' : 'Stream'} #{id}]"
+  end
+
+  def change_scope(label)
+    suffix = / \[(Host|Stream) ([1-9]\d*)\]\z/.match(label)
+    suffix ? "#{suffix[1] == 'Host' ? 'hosts' : 'streams'}:#{suffix[2]}" : label
+  end
+
+  def change(row, label)
     actor = row['actor'].to_s
     action = row['action'].to_s
     if row['npm_audit_id']
@@ -121,7 +140,7 @@ module LogFiles
       actor = "Source ID #{source}  User ID #{user}  #{actor.sub(/ #\d+\z/, '')}"
       action = action.sub(/ #\d+\z/, '')
     end
-    write('audit', "#{row['scope']}  #{actor}  #{action}", at: row.fetch('at', Time.now.to_i))
+    write('audit', "#{label}  #{actor}  #{action}", at: row.fetch('at', Time.now.to_i))
   end
 
   # Yield only validated paths. A client never supplies a filesystem path.

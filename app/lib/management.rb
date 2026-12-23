@@ -247,13 +247,13 @@ module Management
         end
       end
       Certificates.purge(id) if kind == 'certificates'
+      audit(user, 'Deleted', "#{kind}:#{id}")
       Store.delete(kind,id)
       if %w[users members].include?(kind)
         admin_left! if kind == 'users'
         Identity.revoke(id)
       end
       Gate.clear_leases(id) if kind == 'streams'
-      audit(user, 'Deleted', "#{kind}:#{id}")
       Proxy.apply if RESOURCES.include?(kind)
     end
   end

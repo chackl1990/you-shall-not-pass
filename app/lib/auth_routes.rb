@@ -7,6 +7,12 @@ require_relative 'access'
 module AuthRoutes
   # Reserve capacity for policy checks and normal requests while throttling.
   SIGN_IN_SLOTS = SizedQueue.new(6)
+  CHALLENGE_SLOTS = SizedQueue.new(2)
+  CHALLENGE_BURST = 12
+  CHALLENGE_WINDOW = 5.0
+  CHALLENGE_CLIENT_LIMIT = 4096
+  CHALLENGE_CLIENTS = {}
+  CHALLENGE_LOCK = Mutex.new
 
   def limited_auth(overload)
     begin
@@ -18,6 +24,32 @@ module AuthRoutes
       yield
     ensure
       SIGN_IN_SLOTS.pop
+    end
+  end
+
+  def limited_challenge(overload)
+    begin
+      CHALLENGE_SLOTS.push(true, true)
+    rescue ThreadError
+      return overload
+    end
+    begin
+      yield
+    ensure
+      CHALLENGE_SLOTS.pop
+    end
+  end
+
+  # Keep the unauthenticated crypto and database path bounded per trusted
+  # client address. The fixed-size map also bounds the limiter's own memory.
+  def challenge_allowed?(ip)
+    now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    CHALLENGE_LOCK.synchronize do
+      window, count = CHALLENGE_CLIENTS.delete(ip) || [now, 0]
+      window, count = now, 0 if now - window >= CHALLENGE_WINDOW
+      CHALLENGE_CLIENTS[ip] = [window, count + 1]
+      CHALLENGE_CLIENTS.shift while CHALLENGE_CLIENTS.size > CHALLENGE_CLIENT_LIMIT
+      count < CHALLENGE_BURST
     end
   end
 
@@ -76,10 +108,16 @@ module AuthRoutes
   def login_path = @scope == 'admin' ? '/login' : '/_gate/login'
 
   def auth_routes
-    if @req.post? && (@path == login_path || @path.match?(%r{\A/_gate/(?:setup|verify|change|account)\z}))
+    challenge = @path == '/_gate/challenge' || (@scope == 'admin' && @path == '/login/challenge')
+    if @req.post? && (challenge || @path == login_path || @path.match?(%r{\A/_gate/(?:setup|verify|change|account)\z}))
       busy = json({error: 'Sign-in busy. Try again shortly.'}, 429)
       busy[1]['retry-after'] = '5'
-      limited_auth(busy) { dispatch_auth }
+      return busy if challenge && !challenge_allowed?(@ip)
+      if challenge
+        limited_challenge(busy) { limited_auth(busy) { dispatch_auth } }
+      else
+        limited_auth(busy) { dispatch_auth }
+      end
     else
       dispatch_auth
     end

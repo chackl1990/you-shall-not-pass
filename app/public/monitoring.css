@@ -56,7 +56,7 @@
 .monitor-history,.monitor dl,.monitor dd {margin:0}
 .monitor-history svg {display:block;width:100%;height:3rem;overflow:visible}
 .monitor-scale {display:flex;justify-content:space-between;font-size:.69rem}
-.monitor-metrics {display:grid;grid-template-columns:1.3fr 1.2fr 1fr 1fr;align-items:center}
+.monitor-metrics {display:grid;grid-template-columns:1.3fr 1.3fr 1.2fr .8fr .8fr;align-items:center}
 .monitor-metrics div {padding-left:clamp(.65rem,2cqw,2rem);border-left:1px solid var(--tblr-border-color)}
 .monitor-metrics dd {margin-top:.25rem;font-size:1.25rem;font-weight:600;line-height:1.4;white-space:nowrap;letter-spacing:-.025em}
 .monitor-metrics small {font-weight:500;letter-spacing:normal}
@@ -76,7 +76,7 @@
 @container (max-width:820px) {
   .monitor-data {grid-template-columns:1fr;gap:1rem}
   .monitor-metrics div:first-child {padding-left:0;border-left:0}
-  .monitor-metrics {grid-template-columns:repeat(4,1fr)}
+  .monitor-metrics {grid-template-columns:repeat(5,1fr)}
 }
 @container (max-width:570px) {
   .monitor-top,.monitor-engine {padding-inline:1rem;gap:.6rem}

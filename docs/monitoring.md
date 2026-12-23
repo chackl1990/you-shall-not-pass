@@ -28,6 +28,10 @@ The runtime batches NGINX events into a private directory on the container's `/t
 
 With monitoring enabled, NGINX keeps producing events in RAM even when **Persist access logs** is off. Dashboard and Prometheus counters continue updating. SQLite stores hourly traffic totals independently of [individual access events](#saving-access-events).
 
+**Nginx · HTTP history without Management Console** covers HTTP requests to assigned hosts and stream sign-in portals. It excludes management traffic, internal probes, unmatched requests and raw relay transfers. **Inbound** measures the NGINX request length (request line, headers and body) per second. **Received** shows the corresponding total in MiB for 24 hours or 7 days. Existing history retains its original totals and contributes zero received bytes before the new log format takes effect. **Outbound** and **Sent** measure response body bytes. These measurements exclude TLS overhead.
+
+The same period selector updates **HTTP history by host** (requests, 4xx and 5xx) and **HTTP traffic by host** (received and sent). Both tables use the same hourly records as the summary. Each chart scales independently. Hover over a bar for its UTC interval and amount. Managers see only their assigned hosts. Stream portals are included only in the summary.
+
 Only administrators see global resources. CPU is measured in units of one logical CPU (100% per core). NGINX RSS sums the master and worker resident sizes and can count shared pages more than once. Container figures use Linux cgroup v2 including page cache. Missing sources display a dash. The stream relay measures successful socket writes, not wire overhead. Upstream is toward the target and downstream is toward the client. A UDP association is active until closed or idle for 60 seconds.
 
 The administrator dashboard shows TCP and UDP traffic in each direction with cumulative bytes and 60-second rate graphs. The browser computes average bytes per second from successive relay samples, starting with the reported rate. Switching between 24 hours and 7 days updates only the HTTP history panel and keeps the live charts and scroll position.
@@ -54,6 +58,10 @@ Additional series use the `youshallnotpass_` prefix.
 
 Under **Hosts** or **Streams**, open the service and enable **General → Persist access logs**. This defaults to off. The service setting alone controls storage while monitoring runs. On upgrade, existing per-service choices take effect even if the former global storage switch was off. Disabling monitoring pauses all collection and preserves those choices.
 
+For traffic without an assigned host, administrators can enable **Persist Unassigned HTTP logs** and **Persist TLS rejected logs** independently under **Monitoring**. Both default to off. Each writes direct peer IPs and country codes to disk, which can increase write load. Only new events are saved. Open the corresponding **Logs** tab or click its column heading in the dashboard country table.
+
+**Unassigned HTTP** records UTC time, the label `unassigned-http`, peer IP, country, method, status and response bytes. **TLS rejected** records the UTC observation time, event type, peer IP and country. No HTTP request exists at that stage. Neither file stores incoming hostnames, raw handshake messages or query strings.
+
 **Logs → Access** and **View logs** read the same files in `/data/logs/` (`./data/logs/` with the default mount). Each service gets its own directory on its first saved event. The folder and file prefix use the first domain without the path, or the stream authorization domain, with the service name as fallback. Unsafe filename characters are replaced and a wildcard becomes `wildcard.`. The numeric ID preserves access control across renames.
 
 | View | Example active file under `/data/logs/` |
@@ -61,6 +69,8 @@ Under **Hosts** or **Streams**, open the service and enable **General → Persis
 | Host access | `hosts/example.org-#7/example.org-#7-2026-12-22.log` |
 | Stream access | `streams/db.example.org-#8/db.example.org-#8-2026-12-22.log` |
 | ACME | `acme/acme.log` |
+| Unassigned HTTP | `nginx/unassigned-http.log` |
+| TLS rejected | `nginx/tls-rejected.log` |
 | Nginx errors | `nginx/error.log` |
 | Ruby-Management | `ruby-management/ruby-management.log` |
 | Ruby-Public | `ruby-public/ruby-public.log` |
@@ -69,7 +79,7 @@ Under **Hosts** or **Streams**, open the service and enable **General → Persis
 
 Files appear when an event is written. Each diagnostic has its own line. The GUI reads these text files directly, including the ACME panel on **Certificates**. The process files contain selected application diagnostics. Raw console output can contain setup secrets. Changes are recorded after a successful transaction. Managers only see changes on assigned services, with other operators anonymized. Sign-ins remain in a separate table.
 
-New access lines contain UTC time, the hostname from the log folder without its ID, peer IP, two-letter country code, method or relay protocol, status, bytes and an optional HTTP URL. The writer uses the local country database and cached IP results. A lookup never sends the address to an external service. Private or unknown addresses and a missing database produce `ZZ`. Older lines with internal service IDs remain readable verbatim. The peer may be a reverse proxy. NGINX records the original path before internal rewrites. It omits query strings, headers and bodies, masks ACME challenge tokens and redacts some sensitive or unsupported paths. Paths can still contain private information. TCP and UDP events have no URL.
+Host and stream access lines contain UTC time, the hostname from the log folder without its ID, peer IP, two-letter country code, method or relay protocol, status, bytes and an optional HTTP URL. The writer uses the local country database and cached IP results. A lookup never sends the address to an external service. Private or unknown addresses and a missing database produce `ZZ`. Older lines with internal service IDs remain readable verbatim. The peer may be a reverse proxy. NGINX records the original path before internal rewrites. It omits query strings, headers and bodies, masks ACME challenge tokens and redacts some sensitive or unsupported paths. Paths can still contain private information. TCP and UDP events have no URL.
 
 ```text
 2026-12-22T13:45:36Z example.org 192.0.2.14 ZZ GET 200 1024 https://example.org/folder/file
@@ -178,6 +188,7 @@ The endpoint returns [Prometheus text format 0.0.4](https://prometheus.io/docs/i
 | `youshallnotpass_unassigned_http_responses_total` | Counter | Default site responses split by `status_class` (1xx through 5xx) |
 | `youshallnotpass_unassigned_http_response_bytes_total` | Counter | Response body bytes logged by the default site |
 | `youshallnotpass_http_requests_total` | Counter | Logged service requests |
+| `youshallnotpass_http_request_bytes_total` | Counter | Logged service request bytes including headers and body |
 | `youshallnotpass_http_response_bytes_total` | Counter | Logged service response body bytes |
 | `youshallnotpass_http_client_errors_total`, `youshallnotpass_http_server_errors_total` | Counters | 4xx and 5xx service responses |
 | `youshallnotpass_http_request_duration_seconds_total`, `youshallnotpass_http_timed_requests_total` | Counters | Sum and sample count of measured service durations |
@@ -186,14 +197,14 @@ Certificate gauges use `certificate_id` and `certificate_name` for each record i
 
 **TLS handshakes rejected** on the administrator dashboard is a cumulative count since Ruby-Management started. With monitoring enabled, only the default HTTPS server logs at `info` level to the existing nonblocking pipe. The reader counts explicit `ssl_reject_handshake` events such as missing or unrecognized SNI. It discards the raw message and unrelated informational events. There are no IP or hostname labels, database writes or extra polling jobs. Other TLS failures and client disconnects are excluded. Under heavy load a full pipe can drop events. Monitoring pauses collection while disabled. To graph rejections over five minutes use `increase(youshallnotpass_tls_handshakes_rejected_total[5m])`.
 
-Expand **Nginx · Requests and TLS rejections by country** on the administrator dashboard. Totals start with Ruby-Management. The `country` label contains a two-letter code. `ZZ` means unknown, private, missing peer details or unavailable database. Behind a reverse proxy the country can be that of the proxy. The lookup uses the transport peer and ignores client-supplied headers. The default [country source](access.md) is IPdeny, checked every six hours for IPv4 and IPv6 updates. Previously counted events retain their original code.
+Expand **Nginx · Requests and TLS rejections by country** on the administrator dashboard. Totals start with Ruby-Management. The dashboard shows English country names. Hover over a name to see the two-letter code used in the Prometheus `country` label. **Unassigned HTTP** counts requests handled by the NGINX default site across all response codes, for example when no configured hostname matches. **Host 5xx** and the `host_5xx` country metric exclude NGINX gateway errors (502 or 504 with no complete response headers from the final upstream attempt). This includes connection failures and timeouts. A backend that returns its own 502 or 504 still counts. Host totals and access logs retain both cases. The country identifies the requesting peer. `ZZ` means unknown, private, missing peer details or unavailable database. Behind a reverse proxy the country can be that of the proxy. The lookup uses the transport peer and ignores client-supplied headers. The default [country source](access.md) is IPdeny, checked every six hours for IPv4 and IPv6 updates. Previously counted events retain their original code.
 
 | `event` | Counted once for |
 | --- | --- |
 | `tls_rejected` | An explicit handshake rejection on the default HTTPS listener |
 | `unassigned_http` | Any request on the default HTTP site, including its 404 responses |
 | `host_4xx` | A configured host returning a client error |
-| `host_5xx` | A configured host returning a server error |
+| `host_5xx` | A configured host returning a server error, excluding NGINX 502/504 failures before upstream headers |
 
 Management, stream sign-in pages and successful assigned requests are excluded. The service uses the existing log readers and maintenance cycle. The first relevant event opens the database. Files up to 16 MiB are read into memory, larger files stay file-backed. A shared RAM cache holds up to 2,048 address and network entries. An IPv4 /24 or IPv6 /64 is reused only when covered by a single database result. Disabling monitoring clears the lookup cache. The counters never store addresses on disk or export them as labels.
 

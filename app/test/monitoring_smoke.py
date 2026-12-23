@@ -6,6 +6,7 @@ import json
 import re
 import secrets
 import socket
+import threading
 import ssl
 import shutil
 import tempfile
@@ -170,6 +171,7 @@ def smoke(token):
             raise AssertionError(f"Monitoring lagged: {current}, service requests={service}")
         assert time.monotonic() - start < 32
         assert current["server_errors"] == 0
+        assert current["received_per_second"] > 0
         assert current["average_ms"] is not None
         info = context.request.get(BASE+"/monitoring/live").json()
         metrics_text = anonymous.get("http://127.0.0.1:18092/metrics", headers={"Authorization": f"Bearer {rotated}"}).text()
@@ -183,6 +185,7 @@ def smoke(token):
         for event, value in expected_counts.items():
             assert f'youshallnotpass_country_events_total{{country="ZZ",event="{event}"}} {value}' in metrics_text
         assert info["hosts"]["default"]["requests"] == 1
+        assert info["hosts"]["default"]["received"] > 0
         for key in ["nginx", "ruby_management", "ruby_public"]:
             for suffix in ["cpu_percent", "rss_bytes"]:
                 name = f"youshallnotpass_{key}_{suffix}"
@@ -201,7 +204,8 @@ def smoke(token):
         assert unassigned.locator("td").last.get_attribute("data-field") == "bytes"
         page.locator("#country-events summary").click()
         page.locator("#country-rows tr").wait_for()
-        assert page.locator("#country-rows td").all_text_contents() == ["ZZ","2","1","4","0"]
+        assert page.locator("#country-rows td").all_text_contents() == ["Unknown or private","2","1","4","0"]
+        assert page.locator("#country-rows td").first.get_attribute("title") == "ZZ"
         assert "Nginx · Responses by host" in page.locator("#monitoring").inner_text()
         page.goto(BASE + "/hosts")
         page.locator("tr[data-edit] .record-id").first.click()
@@ -337,6 +341,60 @@ def smoke(token):
             time.sleep(0.2)
         assert len(saved) == 3 and lines[0] in saved, saved
         assert scrape(rotated)[1] == resumed + 1
+        # Reserve a port without listening so NGINX itself generates the 502.
+        with socket.socket() as offline:
+            offline.bind(("127.0.0.1", 0))
+            page.goto(BASE + "/hosts/new")
+            page.fill("#f-name", "Offline backend")
+            page.fill("#f-domains", "offline.example.test")
+            page.fill("#f-target", "127.0.0.1")
+            page.fill("#f-port", str(offline.getsockname()[1]))
+            page.get_by_role("tab", name="TLS", exact=True).click()
+            page.uncheck("[name=force_ssl]")
+            page.get_by_role("button", name="Save changes").click()
+            page.wait_for_url(BASE + "/hosts?saved=1")
+            assert local_get(18090, "/", "offline.example.test")[0] == 502
+            # The same status returned by an actual backend must still count.
+            offline.listen()
+            offline.settimeout(4)
+            def respond():
+                with offline.accept()[0] as client:
+                    client.settimeout(3)
+                    client.recv(4096)
+                    client.sendall(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            worker = threading.Thread(target=respond)
+            worker.start()
+            assert local_get(18090, "/", "offline.example.test")[0] == 502
+            worker.join()
+        page.goto(BASE + "/")
+        page.locator("#country-events summary").click()
+        page.locator("#country-rows td:last-child").filter(has_text=re.compile("^1$")).wait_for(timeout=22000)
+        metrics_text = anonymous.get("http://127.0.0.1:18092/metrics", headers=headers).text()
+        assert 'youshallnotpass_country_events_total{country="ZZ",event="host_5xx"} 1' in metrics_text
+        assert 'host_name="Offline backend",status_class="Server-Error (5xx)"} 2' in metrics_text
+        page.goto(BASE + "/monitoring")
+        for key in ("persist_tls_rejected", "persist_unassigned_http"):
+            field = page.locator(f'input[type=checkbox][name="{key}"]')
+            assert not field.is_checked()
+            field.check()
+        page.click("#monitoring-collection button")
+        page.wait_for_url(BASE + "/monitoring?saved=1")
+        time.sleep(1.1)
+        assert local_get(18090, "/?token=hidden", "unknown.example.test")[0] == 404
+        with socket.create_connection(("127.0.0.1", 18091), timeout=3) as sock:
+            try:
+                tls.wrap_socket(sock, server_hostname="unknown.example.test")
+                raise AssertionError("Unexpected TLS handshake")
+            except ssl.SSLError as exc:
+                assert "UNRECOGNIZED_NAME" in exc.reason
+        for kind, filename, expected in (("default", "unassigned-http", "127.0.0.1 ZZ GET 404"),
+                                         ("tls_rejected", "tls-rejected", "TLS rejected 127.0.0.1 ZZ")):
+            page.goto(BASE + "/logs?log=" + kind)
+            log = page.locator("#log-text")
+            log.filter(has_text=expected).wait_for()
+            contents = (config.parent.parent / "logs" / "nginx" / (filename + ".log")).read_text()
+            assert log.text_content() == contents
+            assert len(contents.splitlines()) == 1 and "hidden" not in contents and "unknown.example" not in contents
         browser.close()
         print("PASS exporter authentication, rotation, privacy, live counters, access logs and monitoring toggle")
 

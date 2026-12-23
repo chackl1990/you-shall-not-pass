@@ -88,7 +88,16 @@
     return number.format(bytes / 1024**i) + ' ' + ['B','KiB','MiB','GiB','TiB'][i];
   }
   const countryPanel = panel.querySelector('#country-events');
-  let countries, displayed;
+  const countryNames = new Map([['ZZ', 'Unknown or private']]);
+  let countries, displayed, regions;
+  function countryName(code) {
+    if (countryNames.has(code)) return countryNames.get(code);
+    if (!/^[A-Z]{2}$/.test(code) || !Intl.DisplayNames) return code;
+    regions ||= new Intl.DisplayNames('en', {type: 'region', fallback: 'none'});
+    const name = regions.of(code) || code;
+    countryNames.set(code, name);
+    return name;
+  }
   function showCountries() {
     if (!countryPanel?.open) return;
     const rows = Object.entries(countries || {});
@@ -103,11 +112,12 @@
       cell.className = 'text-center text-secondary';
       cell.textContent = countries ? 'No events recorded' : 'No current sample';
     }
-    for (const [code, counts] of rows.sort(([a], [b]) => a.localeCompare(b))) {
+    for (const [code, counts] of rows.sort(([a], [b]) => countryName(a).localeCompare(countryName(b), 'en'))) {
       const row = body.insertRow();
       const label = row.insertCell();
       label.className = 'text-start';
-      label.textContent = code;
+      label.textContent = countryName(code);
+      label.title = code;
       for (const field of ['tls_rejected', 'unassigned_http', 'host_4xx', 'host_5xx']) {
         row.insertCell().textContent = number.format(counts[field]);
       }
@@ -151,7 +161,7 @@
       for (const cell of row.querySelectorAll('[data-field]')) {
         const key = cell.dataset.field;
         const value = sample?.[key];
-        const text = !valid(value) ? '—' : key === 'bytes' ? volume(value) : number.format(value);
+        const text = !valid(value) ? '—' : ['received','bytes'].includes(key) ? volume(value) : number.format(value);
         if (cell.textContent !== text) cell.textContent = text;
       }
     }
@@ -160,8 +170,8 @@
   function clearTraffic(mode, message) {
     updateHosts();
     status(mode, message);
-    for (const key of ['rate','bytes','latency','client','server']) metric(key, null);
-    fields.unit.textContent = 'B/s';
+    for (const key of ['rate','received','bytes','latency','client','server']) metric(key, null);
+    fields['received-unit'].textContent = fields.unit.textContent = 'B/s';
     fields.client.classList.remove('has-count');
     fields.server.classList.remove('has-count');
     trend.removeAttribute('d');
@@ -223,7 +233,7 @@
     time.dateTime = new Date(stamp).toISOString();
     time.textContent = clock.format(stamp);
     time.title = 'Last sample';
-    if (!traffic || !['requests_per_second','bytes_per_second','client_errors','server_errors','window_seconds']
+    if (!traffic || !['requests_per_second','received_per_second','bytes_per_second','client_errors','server_errors','window_seconds']
         .every(key => valid(traffic[key])) || traffic.window_seconds <= 0 ||
         !(traffic.average_ms === null || valid(traffic.average_ms))) {
       clearTraffic('stale', 'Traffic unavailable · Retrying');
@@ -239,14 +249,16 @@
     fields.server.classList.toggle('has-count', traffic.server_errors > 0);
     metric('latency', traffic.average_ms);
     const units = ['B/s','KiB/s','MiB/s','GiB/s','TiB/s'];
-    let bytes = traffic.bytes_per_second;
-    let unit = 0;
-    while (bytes >= 1024 && unit < units.length - 1) {
-      bytes /= 1024;
-      unit++;
+    for (const key of ['received', 'bytes']) {
+      let bytes = traffic[key + '_per_second'];
+      let unit = 0;
+      while (bytes >= 1024 && unit < units.length - 1) {
+        bytes /= 1024;
+        unit++;
+      }
+      metric(key, bytes);
+      fields[key === 'bytes' ? 'unit' : 'received-unit'].textContent = units[unit];
     }
-    metric('bytes', bytes);
-    fields.unit.textContent = units[unit];
     plotRate(at, traffic.requests_per_second);
   }
 

@@ -101,7 +101,10 @@ class NginxStatusTest < GateTest
       assert_operator NginxStatus.read[:requests], :>, first[:requests]
       assert Proxy.serving?(version)
 
-      entries = File.readlines("#{Proxy.directory}/access.log")
+      # NGINX may finish logging just after the client receives the response.
+      path = "#{Proxy.directory}/access.log"
+      sleep(0.01) until File.size?(path)
+      entries = File.readlines(path)
       assert_equal 1, entries.size
       duration = JSON.parse(entries.first).fetch('duration')
       assert_kind_of Numeric, duration

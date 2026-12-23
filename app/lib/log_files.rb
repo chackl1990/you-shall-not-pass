@@ -8,7 +8,12 @@ require 'zlib'
 # renderer frames, request headers or NGINX stderr into a persistent log.
 module LogFiles
   extend self
+  NETWORK_LOGS = {
+    'default'=>['persist_unassigned_http', 'Unassigned HTTP'],
+    'tls_rejected'=>['persist_tls_rejected', 'TLS rejected']
+  }.freeze
   SOURCES = {
+    'default'=>'nginx/unassigned-http', 'tls_rejected'=>'nginx/tls-rejected',
     'errors'=>'nginx/error', 'acme'=>'acme/acme', 'audit'=>'changes/changes',
     'ruby_management'=>'ruby-management/ruby-management',
     'ruby_public'=>'ruby-public/ruby-public', 'ruby_relay'=>'ruby-relay/ruby-relay'
@@ -82,15 +87,19 @@ module LogFiles
     day = now.strftime('%F')
     stamp = at == now.to_i ? now.iso8601 : Time.at(at).utc.iso8601
     text = message.to_s.encode('UTF-8', invalid: :replace, undef: :replace).gsub(/[[:cntrl:]]/, ' ')
+    append_lines(kind, "#{stamp}  #{text[0, 2048]}\n", day)
+  rescue SystemCallError, IOError, ArgumentError, RangeError => e
+    warn "Unable to write #{kind} log (#{e.class})"
+  end
+
+  def append_lines(kind, lines, day)
     path = active(kind)
     LOCK.synchronize do
       directory(root, create: true)
       directory(File.dirname(path), create: true)
       seal(path, day)
-      open_log(path, write: true) { |io| io.write("#{stamp}  #{text[0, 2048]}\n") }
+      open_log(path, write: true) { |io| io.write(lines) }
     end
-  rescue SystemCallError, IOError, ArgumentError, RangeError => e
-    warn "Unable to write #{kind} log (#{e.class})"
   end
 
   def change(row)

@@ -1,5 +1,6 @@
 <% labels = { 'login_logs'=>'Sign-ins', 'access'=>'Access', 'audit'=>'Changes' }
    labels.merge!('errors'=>'Nginx errors', 'ruby_management'=>'Ruby-Management', 'ruby_public'=>'Ruby-Public', 'ruby_relay'=>'Ruby-Relay', 'acme'=>'ACME') if @user['admin']
+   LogFiles::NETWORK_LOGS.each { |kind, (_, label)| labels[kind] = label } if @user['admin']
    requested = @params['log'] == 'saved_access' ? 'access' : @params['log']
    kind = labels.key?(requested) ? requested : 'login_logs'
    scope = (@scope_filter || @params['scope']).to_s
@@ -88,6 +89,12 @@
       <div class="form-hint">Monitoring is off. Refresh manually to see available entries.</div>
     <% else %>
       <div class="form-hint">UTC · <code>/data/logs/<%= h LogFiles::SOURCES.fetch(kind) %>.log</code> · One line per event. Loading history pauses live refresh.</div>
+    <% end %>
+    <% if (source = LogFiles::NETWORK_LOGS[kind]) %>
+      <div class="form-hint">Persistence is <%= Store.settings[source.first] == true ? 'on' : 'off' %>.
+        <a href="/monitoring">Change under Monitoring</a>. ZZ means private or unknown.
+        <%= 'TLS rejections happen before HTTP, so there is no request URL or status.' if kind == 'tls_rejected' %>
+      </div>
     <% end %>
     <% if text_view %>
       <div class="d-flex align-items-center gap-2 mt-2">

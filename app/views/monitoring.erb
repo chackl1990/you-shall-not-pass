@@ -10,6 +10,18 @@
         <span class="form-check-label fw-bold">Enable monitoring</span>
       </label>
       <button type="submit" class="btn btn-primary btn-sm ms-auto">Save changes</button>
+      <% settings = Store.settings %>
+      <% LogFiles::NETWORK_LOGS.each do |kind, (key, label)| %>
+        <div class="d-flex align-items-center gap-2 w-100">
+          <input type="hidden" name="<%= key %>" value="0">
+          <label class="form-check form-switch mb-0">
+            <input class="form-check-input" type="checkbox" name="<%= key %>" value="1" <%= 'checked' if settings[key] == true %>>
+            <span class="form-check-label">Persist <%= label %> logs</span>
+          </label>
+          <a class="ms-auto" href="/logs?log=<%= kind %>">View logs</a>
+        </div>
+      <% end %>
+      <div class="form-hint text-warning-emphasis">These logs store peer IPs and country codes on disk. High traffic can cause heavy disk writes. Both are off by default.</div>
     </form>
     <div class="form-hint">Controls dashboard metrics, Prometheus and log collection. Switching it off pauses access log writes and keeps your key and storage preferences. Sign-ins are still recorded.</div>
     <% unless enabled %>

@@ -28,11 +28,36 @@ class ConsoleTest < GateTest
     admin = Store.save('users', 'username'=>'operator', 'admin'=>true, 'enabled'=>true)
     token = Identity.issue('admin', Store.settings, admin)
     Store.db[:http_hours].insert(at:Time.now.to_i / 3600 * 3600, scope:@scope,
-                                 requests:7, client_errors:2, server_errors:1, bytes:32)
+                                 requests:7, client_errors:2, server_errors:1, bytes:32, received:1572864)
     response = request('GET','/',token:token)
     assert_equal 200, response.status
     assert_includes response['content-type'], 'charset=utf-8'
+    assert_includes response.body, '1.50 MiB received'
     assert_includes response.body, '7 requests · 2 × 4xx · 1 × 5xx'
+  end
+
+  def test_host_history_and_traffic_follow_management_assignments
+    host = Store.save('hosts', 'name'=>'Visible <host>', 'manager_ids'=>[@owner['id']])
+    other = Store.save('hosts', 'name'=>'Hidden host')
+    token = Identity.issue('admin', Store.settings, @owner)
+    now = Time.now.to_i / 3600 * 3600
+    [host, other].each do |item|
+      [now, now - 3600].each do |at|
+        Store.db[:http_hours].insert(at:at, scope:"hosts:#{item['id']}", requests:3, client_errors:1,
+                                     server_errors:0, bytes:2048, received:1048576)
+      end
+    end
+    %w[day week].each do |period|
+      response = request('GET', "/monitoring/history?period=#{period}", token:token)
+      assert_equal 200, response.status
+      assert_includes response.body, 'Nginx · HTTP history without Management Console'
+      assert_equal 2, response.body.scan('Visible &lt;host&gt;').size
+      refute_includes response.body, 'Hidden host'
+      assert_includes response.body, 'class="text-nowrap">6</span>'
+      assert_includes response.body, '2.0 MiB'
+      assert_includes response.body, '4.0 KiB'
+      assert_includes response.body, 'HTTP traffic by host'
+    end
   end
 
   def test_sidebar_versions_for_managers_and_admins

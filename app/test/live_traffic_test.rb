@@ -41,7 +41,7 @@ class LiveTrafficTest < Minitest::Test
     start
     append(line[half..] + line(status: 401))
     3.times { @meter.tick(now: @now) }
-    assert_equal({ requests: 1, bytes: 42, client_errors: 1, server_errors: 0,
+    assert_equal({ requests: 1, bytes: 42, received: 0, client_errors: 1, server_errors: 0,
                    timed_requests: 1, duration_seconds: 0.125 }, @meter.totals)
     assert_equal 0.1, sample(@host)[:requests_per_second]
     assert_equal 1, Dir.children(@tmp).size
@@ -53,7 +53,7 @@ class LiveTrafficTest < Minitest::Test
            line(scope: @stream, bytes: 100, duration: 0.125) + line(scope: 'hosts:12', bytes: 999) +
            line(at: @now, status: 500))
     @meter.tick(now: @now)
-    assert_equal({ requests_per_second: 0.3, bytes_per_second: 18.4, client_errors: 1,
+    assert_equal({ requests_per_second: 0.3, bytes_per_second: 18.4, received_per_second: 0.0, client_errors: 1,
                    server_errors: 1, average_ms: 187.5, window_seconds: 10 },
                  sample(@host, @stream, @host))
     assert_equal 0.2, sample(@host)[:requests_per_second]
@@ -143,6 +143,25 @@ class LiveTrafficTest < Minitest::Test
 
   def nginx_line(scope: @host, at: @now - 1, code: 200, bytes: 42, duration: '0.125', ip: '192.0.2.1', method: 'GET')
     %Q({"scope":"#{scope}","ip":"#{ip}","time":"#{at}.123","method":"#{method}","bytes":#{bytes},"duration":#{duration},"status":#{code}}\n)
+  end
+
+  def test_gateway_failures_only_skip_country_counters
+    start
+    events = []
+    countries = Object.new
+    countries.define_singleton_method(:record) { |event, peer| events << [event, peer] }
+    rows = [502, 504].flat_map do |status|
+      [0, 1].map do |gateway|
+        row = nginx_line(code: status).sub('}', %Q(,"gateway":#{gateway}}))
+        assert LiveTraffic::NGINX_LINE.match?(row)
+        status == 502 ? row : row.sub('{"scope"', '{ "scope"')
+      end
+    end
+    append(rows.join + nginx_line(code: 500))
+    Logbook.stub(:countries, countries) { @meter.tick(now: @now, hosts: [2]) }
+    assert_equal [[:host_5xx, '192.0.2.1']] * 3, events
+    assert_equal 5, @meter.host_counts[2].last
+    assert_equal 5, @meter.totals[:server_errors]
   end
 
   def test_nginx_fast_path_matches_json_across_hosts_and_partial_reads

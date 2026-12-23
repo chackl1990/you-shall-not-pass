@@ -649,6 +649,7 @@ module Proxy
     return "error_log /dev/null emerg;\naccess_log off;" unless settings.fetch('monitoring_enabled', true)
     log_all = RamEvents.normalize(settings)['access_log'] != false
     overrides = []
+    overrides << '~^default$ 1;' if !log_all && settings['persist_unassigned_http'] == true
     destinations = []
     %w[hosts streams].each do |kind|
       Store.all(kind).each do |item|
@@ -686,7 +687,18 @@ module Proxy
         }
         map $event_details $event_ip { default ""; 1 $realip_remote_addr; }
         map $event_details $event_method { default ""; 1 $request_method; }
-        #{url_maps}log_format safe escape=json '{"scope":"$gate_log_scope","ip":"$event_ip","time":"$msec","method":"$event_method","bytes":$body_bytes_sent,"duration":$request_time,"status":$status#{url_field}}';
+        # Only inspect upstream timings for gateway errors. A dash for the
+        # final attempt means NGINX received no complete response headers.
+        map $upstream_header_time $missing_headers {
+          default 0;
+          ~-$ 1;
+        }
+        map $status $gateway_failure {
+          default 0;
+          502 $missing_headers;
+          504 $missing_headers;
+        }
+        #{url_maps}log_format safe escape=json '{"scope":"$gate_log_scope","ip":"$event_ip","time":"$msec","method":"$event_method","bytes":$body_bytes_sent,"duration":$request_time,"status":$status#{url_field},"gateway":$gateway_failure,"received":$request_length}';
         access_log #{events_dir}/access.log safe#{RamEvents.active? ? ' buffer=32k flush=500ms' : ''} if=$event_needed;
     NGINX
   end

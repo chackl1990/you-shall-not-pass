@@ -15,7 +15,7 @@ module Logbook
   extend self
   SCOPE = /\A(?:admin|default|(?:hosts|streams):[1-9]\d{0,18})\z/
   METHODS = %w[GET HEAD POST PUT DELETE OPTIONS CONNECT TRACE PATCH COPY LOCK MKCOL MOVE PROPFIND PROPPATCH UNLOCK].freeze
-  STATS = %i[requests client_errors server_errors bytes].freeze
+  STATS = %i[requests client_errors server_errors bytes received].freeze
   # Match only Nginx's diagnostic prefix, never user-controlled request text.
   DETAILS = {
     /connection refused/i => 'Connection refused',
@@ -99,8 +99,11 @@ module Logbook
     Store.db.create_table?(:http_hours) do
       Integer :at, null: false
       String :scope, null: false
-      STATS.each { |metric| Integer metric, null: false }
+      STATS.each { |metric| Integer metric, null: false, default: 0 }
       primary_key %i[at scope]
+    end
+    unless Store.db[:http_hours].columns.include?(:received)
+      Store.db.alter_table(:http_hours) { add_column :received, Integer, null: false, default: 0 }
     end
     AccessArchive.setup
     RamEvents.reset
@@ -117,6 +120,9 @@ module Logbook
     settings = Store.settings
     saved_scopes = []
     monitoring = settings.fetch('monitoring_enabled', true)
+    LogFiles::NETWORK_LOGS.each do |scope, (key, _)|
+      saved_scopes << scope if monitoring && settings[key] == true
+    end
     labels = {}
     servers = {}
     %w[hosts streams].each do |kind|
@@ -166,8 +172,7 @@ module Logbook
     [category, detail, phase]
   end
 
-  # Only NGINX's explicit ssl_reject_handshake event. Discard client details
-  # and unrelated info messages before the diagnostic cache or persistence.
+  # Only explicit ssl_reject_handshake events. Never forward raw messages.
   TLS_REJECTED = /\A\d{4}\/\d\d\/\d\d \d\d:\d\d:\d\d \[info\] \d+#\d+: \*\d+ handshake rejected while SSL handshaking(?:,|$)/
   attr_reader :countries
 
@@ -182,6 +187,9 @@ module Logbook
         if TLS_REJECTED.match?(line)
           peer = line[/, client: \[?([0-9a-fA-F:.]{2,45})\]?(?:,|$)/, 1]
           @countries.record(:tls_rejected, peer)
+          if peer && Store.monitoring? && AccessArchive.saving?('tls_rejected')
+            AccessArchive.append('scope'=>'tls_rejected', 'ip'=>peer, 'at'=>Time.now.to_i)
+          end
         end
         next
       end
@@ -241,7 +249,7 @@ module Logbook
   end
 
   def bucket(at, scope)
-    { at: at, scope: scope, requests: 0, bytes: 0, client_errors: 0, server_errors: 0 }
+    { at: at, scope: scope, requests: 0, bytes: 0, received: 0, client_errors: 0, server_errors: 0 }
   end
 
   # A final flush at shutdown may overlap the regular maintenance worker.
@@ -264,15 +272,30 @@ module Logbook
 
   # Only HTTP traffic for currently assigned services is included. This excludes
   # the management interface, health probes and unmatched default requests.
-  def history(user, days: 1, now: Time.now.to_i)
+  def history(user, days: 1, now: Time.now.to_i, hosts: nil)
     size, count = days == 7 ? [86_400, 7] : [3600, 24]
     first = (now / size - count + 1) * size
     groups = count.times.map { |i| bucket(first + size * i, nil) }
-    allowed = Access.scope_labels(user).keys.grep(/\A(?:hosts|streams):/)
+    labels = Access.scope_labels(user)
+    allowed = labels.keys.grep(/\A(?:hosts|streams):/)
+    if hosts
+      allowed.each do |scope|
+        next unless scope.start_with?('hosts:')
+        name = labels[scope].delete_suffix(" · #{scope}")
+        hosts[scope] = {name: name, totals: bucket(first, scope), series: Array.new(count)}
+      end
+    end
     dataset = Store.db[:http_hours].where(scope: allowed, at: first..now)
     dataset.each do |row|
-      totals = groups[(row[:at] - first) / size]
+      index = (row[:at] - first) / size
+      totals = groups[index]
       STATS.each { |key| totals[key] += row[key] }
+      next unless (host = hosts&.[](row[:scope]))
+      interval = host[:series][index] ||= bucket(totals[:at], row[:scope])
+      STATS.each do |key|
+        host[:totals][key] += row[key]
+        interval[key] += row[key]
+      end
     end
     groups
   end

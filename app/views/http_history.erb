@@ -1,9 +1,10 @@
 <% days = @params['period'] == 'week' ? 7 : 1
-     history = Logbook.history(@user, days: days)
+     host_history = {}
+     history = Logbook.history(@user, days: days, hosts: host_history)
      total = Logbook::STATS.to_h { |key| [key, history.sum { |row| row[key] }] }
      top = history.map { |row| row[:requests] }.max %>
   <div class="card-header d-flex flex-wrap gap-2">
-    <h2 class="card-title" id="usage-heading">Nginx · HTTP history</h2>
+    <h2 class="card-title" id="usage-heading">Nginx · HTTP history without Management Console</h2>
     <div class="ms-auto btn-group" aria-label="Time range">
       <a data-period href="/?period=day" class="btn btn-sm <%= 'active' if days == 1 %>" <%= 'aria-current="page"' if days == 1 %>>24 hours</a>
       <a data-period href="/?period=week" class="btn btn-sm <%= 'active' if days == 7 %>" <%= 'aria-current="page"' if days == 7 %>>7 days</a>
@@ -11,8 +12,8 @@
   </div>
   <div class="card-body">
     <div class="row g-2">
-      <% [['Requests',total[:requests]], ['Sent',Logbook.bytes(total[:bytes])], ['4xx responses',total[:client_errors]], ['5xx responses',total[:server_errors]]].each do |label,value| %>
-        <div class="col-6 col-md-3">
+      <% [['Requests',total[:requests]], ['Received',format('%.2f MiB', total[:received].fdiv(1024**2))], ['Sent',Logbook.bytes(total[:bytes])], ['4xx responses',total[:client_errors]], ['5xx responses',total[:server_errors]]].each do |label,value| %>
+        <div class="col-6 col-md">
           <div class="subheader"><%= label %></div>
           <div class="h2 mb-0 mt-1"><%= h value %></div>
         </div>
@@ -33,7 +34,7 @@
         <div class="d-flex align-items-stretch flex-fill position-relative border-bottom border-top" style="min-width:0">
           <% history.each do |row|
                ordinary = row[:requests] - row[:client_errors] - row[:server_errors]
-               message = "#{row[:requests]} requests · #{row[:client_errors]} × 4xx · #{row[:server_errors]} × 5xx · #{Logbook.bytes(row[:bytes])}"
+               message = "#{row[:requests]} requests · #{row[:client_errors]} × 4xx · #{row[:server_errors]} × 5xx · #{format('%.2f MiB', row[:received].fdiv(1024**2))} received · #{Logbook.bytes(row[:bytes])} sent"
                start = Time.at(row[:at]).utc.strftime('%Y-%m-%d %H:%M UTC') %>
             <button type="button" class="d-flex flex-column-reverse align-items-center border-0 p-0 bg-transparent" style="flex:1;min-width:0"
                     data-traffic="<%= row[:at] %>" data-report="<%= h message %>"
@@ -53,7 +54,61 @@
       <output class="d-block mt-3 small" id="traffic-report">Select a bar for interval details.</output>
     <% end %>
     <div class="mt-3 d-flex align-items-center gap-2 justify-content-between flex-wrap">
-      <span class="text-secondary small">Assigned services · <%= days == 1 ? 'Hourly totals' : 'UTC calendar days' %> · Includes current interval · Updated every minute</span>
+      <span class="text-secondary small">Assigned hosts and stream portals only · Excludes management and unassigned requests · <%= days == 1 ? 'Hourly totals' : 'UTC calendar days' %> · Includes current interval · Updated every minute</span>
       <a class="small" href="/logs?log=access">View HTTP log</a>
     </div>
   </div>
+  <% unless host_history.empty?
+       period = days == 1 ? '24 hours' : '7 days'
+       charts = [
+         ['HTTP history by host', [[:requests, 'Requests', 'blue']], [[:client_errors, '4xx'], [:server_errors, '5xx']]],
+         ['HTTP traffic by host', [[:received, 'Received', 'teal'], [:bytes, 'Sent', 'blue']], []]
+       ]
+       charts.each do |title, series, errors| %>
+    <div class="border-top p-3 pb-2 d-flex flex-wrap gap-2 align-items-center">
+      <h3 class="card-title mb-0">Nginx · <%= title %></h3>
+      <span class="ms-auto small text-secondary"><%= period %> · Each chart scales to its own peak</span>
+    </div>
+    <div class="table-responsive" style="max-height:22rem">
+      <table class="table table-vcenter card-table text-end" aria-label="<%= title %>">
+        <thead class="sticky-top">
+          <tr><th class="record-id">ID</th><th class="text-start">Host</th>
+            <% series.each do |_, label, _| %><th><%= label %></th><% end %>
+            <% errors.each do |_, label| %><th><%= label %></th><% end %>
+          </tr>
+        </thead>
+        <tbody>
+          <% host_history.each do |scope, host|
+               id = scope.delete_prefix('hosts:') %>
+            <tr>
+              <td class="record-id"><%= h id %></td>
+              <td class="text-start text-break"><a href="/hosts/<%= h id %>"><%= h host[:name] %></a></td>
+              <% series.each do |field, label, color|
+                   value = host[:totals][field]
+                   peak = host[:series].map { |point| point ? point[field] : 0 }.max
+                   display = field == :requests ? value : Logbook.bytes(value) %>
+                <td>
+                  <div class="d-flex justify-content-end align-items-center gap-2">
+                    <% if peak.positive? %>
+                      <svg width="96" height="28" viewBox="0 0 <%= history.size * 4 %> 28" preserveAspectRatio="none" class="text-<%= color %>" role="img" aria-label="<%= label %> over <%= period %>">
+                        <% host[:series].each_with_index do |point, i|
+                             next unless point && point[field].positive?
+                             height = [(point[field] * 28.0 / peak).round, 1].max %>
+                          <rect x="<%= i*4 %>" y="<%= 28-height %>" width="3" height="<%= height %>" fill="currentColor">
+                            <title><%= Time.at(point[:at]).utc.strftime(days == 1 ? '%F %H:00 UTC' : '%F UTC') %> · <%= label %> · <%= field == :requests ? point[field] : Logbook.bytes(point[field]) %></title>
+                          </rect>
+                        <% end %>
+                      </svg>
+                    <% end %>
+                    <span class="text-nowrap"><%= display %></span>
+                  </div>
+                </td>
+              <% end %>
+              <% errors.each do |field, _| %><td><%= host[:totals][field] %></td><% end %>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+  <% end
+     end %>

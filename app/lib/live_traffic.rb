@@ -21,14 +21,14 @@ class LiveTraffic
     "method":"([A-Z]{1,16})?",
     "bytes":(0|[1-9]\d{0,15}),
     "duration":((?:0|[1-9]\d{0,11})\.\d{3}),
-    "status":([1-5]\d{2})(?:,"url":"([^"\\]+)?")?\}\n\z
+    "status":([1-5]\d{2})(?:,"url":"([^"\\]+)?")?(?:,"gateway":([01]))?(?:,"received":(0|[1-9]\d{0,15}))?\}\n\z
   /x
-  RESPONSE_FIELDS = {requests:0, info:0, success:0, redirect:0, client_errors:0, server_errors:0, bytes:0}.freeze
+  RESPONSE_FIELDS = {requests:0, info:0, success:0, redirect:0, client_errors:0, server_errors:0, received:0, bytes:0}.freeze
   MAX_NUMBER = 2**53
   MAX_TAILS = 3
   MAX_SCOPES_PER_SECOND = 4096
   SCOPE = /\A(?:hosts|streams):[1-9][0-9]{0,18}\z/
-  EMPTY = { requests: 0, bytes: 0, client_errors: 0, server_errors: 0,
+  EMPTY = { requests: 0, bytes: 0, received: 0, client_errors: 0, server_errors: 0,
             timed_requests: 0, duration_seconds: 0.0 }.freeze
 
   # Retain an open descriptor across a rename to collect writes from old
@@ -185,6 +185,7 @@ class LiveTraffic
       n = result[:timed_requests]
       {
         requests_per_second: result[:requests].fdiv(@window),
+        received_per_second: result[:received].fdiv(@window),
         bytes_per_second: result[:bytes].fdiv(@window),
         client_errors: result[:client_errors], server_errors: result[:server_errors],
         average_ms: n.positive? ? (result[:duration_seconds] * 1000 / n).round(3) : nil,
@@ -212,6 +213,8 @@ class LiveTraffic
   def record(line, now)
     return unless line.start_with?('{')
     if NGINX_LINE =~ line
+      received = $10.to_i
+      return if received > MAX_NUMBER
       bytes = $5.to_i
       at = $3.to_i
       return if bytes > MAX_NUMBER || at > now + 1
@@ -220,8 +223,8 @@ class LiveTraffic
       scope = $1
       scope = +''.b << scope if scope.bytesize > 20
       status = $7.to_i
-      RamEvents.http(scope, at, status, bytes, $2, $4, $8) if @events
-      tally(scope, at, status, bytes, $6.to_f, now, $2) unless scope == 'admin'
+      RamEvents.http(scope, at, status, bytes, $2, $4, $8, received) if @events
+      tally(scope, at, status, bytes, $6.to_f, now, $2, $9 == '1', received) unless scope == 'admin'
       return
     end
 
@@ -234,28 +237,31 @@ class LiveTraffic
     at = time.match?(/\A[0-9]{10}\.[0-9]{3}\z/) ? time.to_i : Time.iso8601(time).to_i
     # Reading the private status socket and log can cross a second boundary.
     return if at > now + 1
+    received = row.fetch('received', 0)
+    return unless received.is_a?(Integer) && received.between?(0, MAX_NUMBER)
     RamEvents.record(row, at) if @events
     return unless scope == 'default' || SCOPE.match?(scope)
     duration = nil unless duration.is_a?(Numeric) && duration.finite? && duration.between?(0, MAX_NUMBER)
-    tally(scope, at, status, bytes, duration, now, row['ip'])
+    tally(scope, at, status, bytes, duration, now, row['ip'], row['gateway'] == 1, received)
   rescue JSON::ParserError, ArgumentError, RangeError
     nil
   end
 
-  def tally(scope, at, status, bytes, duration, now, peer)
+  def tally(scope, at, status, bytes, duration, now, peer, gateway_failure, received)
     index = status / 100 - 1
     if scope == 'default'
       Logbook.countries&.record(:unassigned_http, peer)
       @unassigned[:requests] += 1
+      @unassigned[:received] += received
       @unassigned[:bytes] += bytes
       @unassigned[CLASSES[index]] += 1
     else
-      if index >= 3 && scope.start_with?('hosts:')
+      if index >= 3 && !gateway_failure && scope.start_with?('hosts:')
         Logbook.countries&.record(index == 3 ? :host_4xx : :host_5xx, peer)
       end
       counts = @counts_by_scope[scope]
       counts[index] += 1 if counts
-      add(@totals, index, bytes, duration)
+      add(@totals, index, bytes, duration, received)
     end
     return if at < now - @window
     bucket = @buckets[at] ||= {}
@@ -264,15 +270,16 @@ class LiveTraffic
       return
     end
     sample = bucket[scope] ||= EMPTY.dup
-    add(sample, index, bytes, duration)
+    add(sample, index, bytes, duration, received)
     if index < 3
       field = CLASSES[index]
       sample[field] = sample.fetch(field, 0) + 1
     end
   end
 
-  def add(sample, index, bytes, duration)
+  def add(sample, index, bytes, duration, received)
     sample[:requests] += 1
+    sample[:received] += received
     sample[:bytes] += bytes
     sample[CLASSES[index]] += 1 if index >= 3
     return unless duration

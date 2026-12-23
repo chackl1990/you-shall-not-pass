@@ -68,6 +68,9 @@ def smoke(token):
         assert "nginx" not in limited.request.get(live).json()
         assert not other.locator('[data-host-scope="default"]').count()
         assert "default" not in limited.request.get(live).json()["hosts"]
+        for kind in ("default", "tls_rejected"):
+            for view in ("lines", "history"):
+                assert limited.request.get(BASE + f"/logs?log={kind}&format={view}").status == 403
         limited.close()
 
         # Only the following browser requests are simulated, to cover idle,
@@ -98,8 +101,10 @@ def smoke(token):
                            "ruby_management_rss_bytes": 75 * 1024**2, "ruby_public_rss_bytes": 15 * 1024**2},
                 "traffic": {
                     "window_seconds": 10, "requests_per_second": 2.5 * len(samples),
-                    "bytes_per_second": 4096, "client_errors": 1, "server_errors": 2, "average_ms": 24.5
+                    "received_per_second": 2097152, "bytes_per_second": 4096, "client_errors": 1, "server_errors": 2, "average_ms": 24.5
                 },
+                "countries": {code: {"tls_rejected": 0, "unassigned_http": count, "host_4xx": 0, "host_5xx": 0}
+                              for count, code in enumerate(("CH", "DE", "AT"), 1)},
                 "extra": "should-not-appear"
             }
             if mode == "down":
@@ -112,6 +117,13 @@ def smoke(token):
         page.locator('#monitor-trend[d*="L"]').wait_for(state="attached")
         assert panel.locator('.resource-history .trend[d*="L"]').count() == 10
         assert panel.locator('.monitor-resources .trend[d*="L"]').count() == 4
+        page.locator("#country-events summary").click()
+        page.locator("#country-rows tr").first.wait_for()
+        names = page.locator("#country-rows td:first-child")
+        assert names.all_text_contents() == ["Austria", "Germany", "Switzerland"]
+        assert names.last.get_attribute("title") == "CH"
+        assert page.locator("#country-rows td:nth-child(3)").all_text_contents() == ["3", "2", "1"]
+        page.locator("#country-events summary").click()
         for protocol in ('tcp', 'udp'):
             assert 'Total 20 KiB' in panel.locator(f'[data-protocol="{protocol}"][data-kind=upstream]').inner_text()
             assert 'Total 40 KiB' in panel.locator(f'[data-protocol="{protocol}"][data-kind=downstream]').inner_text()
@@ -122,11 +134,14 @@ def smoke(token):
             page.locator(f'#http-history a[href="/?period={period}"]').click()
             page.wait_for_url(BASE + '/?period=' + period)
             assert abs(page.evaluate('window.scrollY') - top) <= 1
+            assert page.locator('#usage-heading').inner_text() == 'Nginx · HTTP history without Management Console'
+            for chart in ('HTTP history by host', 'HTTP traffic by host'):
+                assert 'Local service' in page.get_by_role('table', name=chart).inner_text()
             assert panel.locator('.monitor-resources .trend[d*="L"]').count() == 4
         assert panel.locator("[data-relay]").is_visible()
         assert "22 MiB RSS" in panel.locator('[data-series="nginx_rss_bytes"]').inner_text()
         assert len(samples) >= 2 and samples[1] - samples[0] > 9.5
-        expected = {"unit": "KiB/s", "latency": "24.5", "server": "2", "active": "15"}
+        expected = {"received": "2", "received-unit": "MiB/s", "unit": "KiB/s", "latency": "24.5", "server": "2", "active": "15"}
         for field, text in expected.items():
             assert panel.locator(f'[data-metric="{field}"]').text_content() == text
         for name, cpu in {"nginx": "0.07", "ruby_management": "1.20", "ruby_public": "0.00"}.items():

@@ -39,7 +39,7 @@ class MonitoringTest < GateTest
   def add(scope,status)
     File.open(Logbook.active,'a') do |log|
       log.puts JSON.generate(scope:scope, time:Time.at(@now-1).utc.iso8601, ip:'192.0.2.9',
-                             status:status, bytes:10, duration:0.25, host:'private.site')
+                             status:status, bytes:10, received:100, duration:0.25, host:'private.site')
     end
   end
 
@@ -370,6 +370,7 @@ class MonitoringTest < GateTest
     assert_includes @monitor.prometheus, "youshallnotpass_tls_handshakes_rejected_total 0\n"
     assert_equal 1,rest.dig('traffic','server_errors')
     assert_equal 20.0 / 15,rest.dig('traffic','bytes_per_second')
+    assert_equal 200.0 / 15,rest.dig("traffic","received_per_second")
     Store.save('hosts',@owned.merge('manager_ids'=>[]))
     assert_equal 403,request('/monitoring/live',user:@manager).status
   end
@@ -435,7 +436,7 @@ class MonitoringTest < GateTest
     assert_includes text, "youshallnotpass_http_requests_total 2\n"
     data = @monitor.dashboard(@admin, now:@now)
     assert_equal 0, data[:traffic][:requests_per_second]
-    assert_equal [5,1,1,1,1,1,50], data[:hosts]['default'].values
+    assert_equal [5,1,1,1,1,1,500,50], data[:hosts]['default'].values
     refute @monitor.dashboard(@manager, now:@now)[:hosts].key?('default')
     @monitor.sample(now:@now+15)
     assert_equal 0, @monitor.dashboard(@admin, now:@now+15)[:hosts]['default'][:requests]

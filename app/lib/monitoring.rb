@@ -28,6 +28,7 @@ class Monitoring
   STATUS_CLASSES = ['Info (1xx)', 'Success (2xx)', 'Redirect (3xx)', 'Client-Error (4xx)', 'Server-Error (5xx)'].freeze
   TRAFFIC = {
     requests: ['http_requests_total', 'Logged HTTP responses for hosts and stream portals.'],
+    received: ['http_request_bytes_total', 'HTTP request bytes including headers and body for hosts and stream portals.'],
     bytes: ['http_response_bytes_total', 'Logged response body bytes for hosts and stream portals.'],
     client_errors: ['http_client_errors_total', 'Logged HTTP 4xx responses for hosts and stream portals.'],
     server_errors: ['http_server_errors_total', 'Logged HTTP 5xx responses for hosts and stream portals.'],

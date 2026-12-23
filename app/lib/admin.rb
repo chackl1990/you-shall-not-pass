@@ -125,7 +125,13 @@ module Admin
       return json({error:'Method not allowed'},405) unless @req.post?
       value = @req.POST['monitoring_enabled']
       raise ArgumentError, 'Choose whether to enable monitoring.' unless %w[0 1].include?(value)
-      Management.save('settings', {'id'=>1, 'monitoring_enabled'=>value == '1'}, @user)
+      changes = {'id'=>1, 'monitoring_enabled'=>value == '1'}
+      LogFiles::NETWORK_LOGS.each_value do |key, _|
+        next unless @req.POST.key?(key)
+        raise ArgumentError unless %w[0 1].include?(@req.POST[key])
+        changes[key] = @req.POST[key] == '1'
+      end
+      Management.save('settings', changes, @user)
       return redirect('/monitoring?saved=1')
     when '/monitoring'
       raise Management::Forbidden unless @user['admin']
@@ -159,7 +165,7 @@ module Admin
                                           cursor: @params['cursor'].to_s, kind: @params['log']))
       end
       if @params['format'] == 'lines'
-        if !Store.monitoring? && %w[errors access saved_access ruby_management ruby_public ruby_relay].include?(@params['log'])
+        if !Store.monitoring? && %w[errors access saved_access ruby_management ruby_public ruby_relay default tls_rejected].include?(@params['log'])
           raise Management::Forbidden unless @user['admin'] || %w[access saved_access].include?(@params['log'])
           return [204, App::HEADERS.dup, []]
         end

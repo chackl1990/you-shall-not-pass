@@ -62,6 +62,8 @@ module AccessArchive
 
   def enabled? = @since && !@since.empty?
 
+  def saving?(scope) = @since&.key?(scope)
+
   def append(row)
     since = @since[row['scope']]
     return unless since && row['at'] >= since
@@ -135,11 +137,17 @@ module AccessArchive
       end
       scope = row['scope']
       ip = row['ip']
+      if !legacy && scope == 'tls_rejected'
+        next unless /\A[0-9a-fA-F.:]{2,45}\z/.match?(ip)
+        services = buffers[day] ||= {}
+        (services[scope] ||= +''.b) << "#{stamp} TLS rejected #{ip} #{Logbook.countries.access_code(ip)}\n"
+        next
+      end
       if legacy
         label = scope
         country = nil
       else
-        label = names[scope]&.last || scope.partition(':').first
+        label = scope == 'default' ? 'unassigned-http' : names[scope]&.last || scope.partition(':').first
         country = Logbook.countries.access_code(ip)
       end
       line = "#{stamp} #{label} #{ip}#{" #{country}" if country} #{row['method']} #{row['status']} #{row['bytes']}#{" #{row['url']}" if row['url']}\n"
@@ -149,6 +157,10 @@ module AccessArchive
     end
     buffers.each do |day, services|
       services.each do |scope, buffer|
+        if root == @root && LogFiles::NETWORK_LOGS.key?(scope)
+          LogFiles.append_lines(scope, buffer, day)
+          next
+        end
         path = if root == @root
                  name = names[scope]&.first || scope.sub(':', '-#')
                  LogFiles.access_path(scope, name, day)

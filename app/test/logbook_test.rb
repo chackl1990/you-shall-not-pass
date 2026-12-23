@@ -30,7 +30,23 @@ class LogbookTest < GateTest
 
   def line(code = 200, scope: @scope, at: @now)
     JSON.generate(scope: scope, status: code, ip: '192.0.2.1', time: Time.at(at).utc.iso8601,
-                  bytes: 42, method: 'GET', uri: '/private', host: 'token.example') + "\n"
+                  received: 100, bytes: 42, method: 'GET', uri: '/private', host: 'token.example') + "\n"
+  end
+
+  def test_existing_history_keeps_totals_and_adds_received_without_management
+    Store.db.alter_table(:http_hours) { drop_column :received }
+    Store.db[:http_hours].insert(at: @now / 3600 * 3600, scope: @scope,
+                                 requests: 2, bytes: 42, client_errors: 0, server_errors: 0)
+    Logbook.setup
+    assert_equal 0, Logbook.history(@admin, now: @now).last[:received]
+    [@scope, 'admin', 'default'].each do |scope|
+      RamEvents.http(scope, @now, 200, 21, '127.0.0.1', 'POST', nil, 1_048_576)
+    end
+    Logbook.tick
+    [1, 7].each do |days|
+      row = Logbook.history(@admin, days: days, now: @now).last
+      assert_equal [3, 63, 1_048_576], row.values_at(:requests, :bytes, :received)
+    end
   end
 
   def test_summary_restarts_rotation_late_writes_and_manager_scope
@@ -39,7 +55,7 @@ class LogbookTest < GateTest
     2.times { @meter.tick(now:@now); Logbook.tick }
     summary = Logbook.history(@manager, now: @now)
     assert_equal 24, summary.size
-    assert_equal [3, 1, 1, 126], summary.last.values_at(*Logbook::STATS)
+    assert_equal [3, 1, 1, 126, 300], summary.last.values_at(*Logbook::STATS)
     assert_equal 4, Logbook.history(@admin, now: @now).last[:requests]
     assert_equal 7, Logbook.history(@manager, days: 7, now: @now).size
 
@@ -49,7 +65,7 @@ class LogbookTest < GateTest
     File.open(archive, 'a') { |io| io.write("true}\n" + line(404)) }
     @meter.tick(now:@now)
     Logbook.tick
-    assert_equal [5, 3, 1, 210], Logbook.history(@manager, now: @now).last.values_at(*Logbook::STATS)
+    assert_equal [5, 3, 1, 210, 500], Logbook.history(@manager, now: @now).last.values_at(*Logbook::STATS)
     assert_equal 5, Access.recent_log('access', @manager).size
     assert_empty Access.recent_log('access', @manager, scope: @other)
     Store.save('hosts', @host.merge('manager_ids' => []))
@@ -106,7 +122,7 @@ class LogbookTest < GateTest
     assert_equal 129, rows.size
     rows.each do |row|
       index = row[:scope].delete_prefix('hosts:').to_i - 1
-      assert_equal [2,1,1,2*index], row.values_at(*Logbook::STATS)
+      assert_equal [2,1,1,2*index,0], row.values_at(*Logbook::STATS)
     end
     assert_empty RamEvents.recent
     refute_includes rows.inspect, '192.0.2.1'
@@ -188,7 +204,7 @@ class LogbookTest < GateTest
   end
 
   def test_named_logs_are_exact_private_files_with_daily_rotation
-    paths = %w[acme/acme nginx/error ruby-management/ruby-management ruby-public/ruby-public
+    paths = %w[nginx/unassigned-http nginx/tls-rejected acme/acme nginx/error ruby-management/ruby-management ruby-public/ruby-public
                ruby-relay/ruby-relay changes/changes]
     yesterday = @now - 86_400
     date = Time.at(yesterday).utc.strftime('%F')
@@ -217,7 +233,7 @@ class LogbookTest < GateTest
     end
     AccessArchive.prune(@now)
     assert_empty Dir[File.join(@tmp, 'logs', '*', '*.gz')]
-    assert_equal 6, Dir[File.join(@tmp, 'logs', '*', '*.log')].size
+    assert_equal paths.size, Dir[File.join(@tmp, 'logs', '*', '*.log')].size
   end
 
   def test_changes_read_only_committed_file_rows_and_protect_manager_identity
@@ -466,7 +482,25 @@ class LogbookTest < GateTest
     refute_includes counters.metrics(counters.snapshot), 'bad'
   end
 
-  def test_only_explicit_tls_rejections_are_counted_and_never_saved
+  def test_network_logs_are_independent_and_admin_only
+    reject = "2026/12/22 01:02:03 [info] 24#24: *4 handshake rejected while SSL handshaking, client: 192.0.2.1, server: secret.test\n"
+    %w[default tls_rejected].each do |kind|
+      key = LogFiles::NETWORK_LOGS.fetch(kind).first
+      Store.save('settings', {'id'=>1, key=>true})
+      Logbook.refresh_servers(startup:true)
+      RamEvents.http('default', @now, 404, 42, '127.0.0.1', 'GET')
+      Logbook.consume(StringIO.new(reject))
+      AccessArchive.flush
+      assert_equal 1, Logbook.text(kind, @admin).size
+      assert_raises(Management::Forbidden) { Logbook.text(kind, @manager) }
+    end
+    assert_equal 1, Logbook.text('default', @admin).size
+    assert_includes File.read(LogFiles.active('default')), 'unassigned-http 127.0.0.1 ZZ GET 404 42'
+    assert_match(/ TLS rejected 192[.]0[.]2[.]1 ZZ$/, File.read(LogFiles.active('tls_rejected')))
+    refute_includes File.read(LogFiles.active('tls_rejected')), 'secret'
+  end
+
+  def test_only_explicit_tls_rejections_are_counted_by_default
     prefix = '2026/12/22 01:02:03 [info] 24#24: *4 '
     reject = 'handshake rejected while SSL handshaking, client: 192.0.2.1, server: 0.0.0.0:443'
     Logbook.consume(StringIO.new([

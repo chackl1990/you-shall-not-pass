@@ -90,12 +90,12 @@ module RamEvents
     return unless Logbook::SCOPE.match?(scope.to_s)
     ip = row['ip']
     ip = nil unless ip.is_a?(String) && ip.match?(/\A[0-9a-fA-F.:]{2,45}\z/)
-    http(scope, at, row['status'], row['bytes'], ip, row['method'], row['url'])
+    http(scope, at, row['status'], row['bytes'], ip, row['method'], row['url'], row.fetch('received', 0))
   end
 
   # Call only with validated scalar fields. Nginx also emits anonymous
   # counter-only rows when access details have been disabled.
-  def http(scope, at, status, bytes, ip, method, url = nil)
+  def http(scope, at, status, bytes, ip, method, url = nil, received = 0)
     return unless Store.monitoring?
     if scope == 'admin' && status == 421 && (!@last_misdirected || at >= @last_misdirected + 60)
       @last_misdirected = at
@@ -121,6 +121,7 @@ module RamEvents
         @buckets += 1
       end
       totals[:requests] += 1
+      totals[:received] += received
       totals[:bytes] += bytes
       totals[:client_errors] += 1 if status.between?(400,499)
       totals[:server_errors] += 1 if status >= 500

@@ -13,7 +13,7 @@
             'persist_access_log'=>'persist-hint persist-warning'}
    sections = {}
    if service
-     sections['General'] = [['name','Service name'],['enabled','Enabled',:check],['persist_access_log','Persist access logs',:check,false]]
+     sections['General'] = [['name','Service name'],['enabled','Enabled',:check],['persist_access_log','Persist access logs',:check,LogFiles.persist?(r)]]
      if web
        types = admin ? Admin::HOST_TYPES : Admin::HOST_TYPES.except('management')
        sections['General'] += [['type','Host type',types],

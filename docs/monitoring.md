@@ -76,9 +76,9 @@ Additional series use the `youshallnotpass_` prefix.
 
 ## Saving access events
 
-Under **Hosts** or **Streams**, open the service and enable **General → Persist access logs**. This defaults to off. The service setting alone controls storage while monitoring runs. On upgrade, existing per-service choices take effect even if the former global storage switch was off. Disabling monitoring pauses all collection and preserves those choices.
+Under **Hosts** or **Streams**, open a service to change **General → Persist access logs**. The switch defaults to on. After an update, records without a saved choice use the new default. Explicit off settings and imported `access_log off` settings remain off unless you enable storage for that service. The local management console has no per-host access archive. Disabling monitoring pauses all collection and preserves those choices.
 
-For traffic without an assigned host, administrators can enable **Persist Unassigned HTTP logs** and **Persist TLS rejected logs** independently under **Monitoring**. Both default to off. Each writes direct peer IPs and country codes to disk, which can increase write load. Only new events are saved. Open the corresponding **Logs** tab or click its column heading in the dashboard country table.
+For traffic without an assigned host, administrators can enable **Persist Unassigned HTTP logs** and **Persist TLS rejected logs** independently under **Monitoring**. Both default to on, including after an upgrade if no choice was saved. Explicit off settings are preserved. Each writes direct peer IPs and country codes to disk, which can increase write load. Only new events are saved. Open the corresponding **Logs** tab or click its column heading in the dashboard country table.
 
 **Unassigned HTTP** records UTC time, the label `unassigned-http`, peer IP, country, method, status and response bytes. **TLS rejected** records the UTC observation time, event type, peer IP and country. No HTTP request exists at that stage. Neither file stores incoming hostnames, raw handshake messages or query strings.
 

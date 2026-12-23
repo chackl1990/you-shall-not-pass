@@ -59,6 +59,8 @@ module Certificates
     ensure_management || migrated
   end
 
+  RENEWAL_DIVISORS = [2, 4, 8, 16, 32].freeze
+
   def renewal_divisor
     Store.settings.fetch('renewal_divisor', 4)
   end
@@ -70,8 +72,8 @@ module Certificates
   # Older records only stored expiry and the old renewal threshold. Read the
   # actual leaf once, since backdating and short-lived certificates vary.
   def recalculate_renewals(value = nil)
-    if value && !/\A(?:[2-9]|[12]\d|3[0-2])\z/.match?(value.to_s)
-      raise ArgumentError, 'Choose a renewal fraction between 1/32 and 1/2'
+    unless value.nil? || RENEWAL_DIVISORS.any? { |n| n.to_s == value.to_s }
+      raise ArgumentError, 'Choose a renewal threshold of 1/2, 1/4, 1/8, 1/16 or 1/32.'
     end
     Store.db.transaction(mode: :immediate) do
       Store.save('settings', Store.settings.merge('renewal_divisor'=>Integer(value))) if value

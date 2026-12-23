@@ -748,12 +748,14 @@ module Proxy
     return "error_log /dev/null emerg;\naccess_log off;" unless settings.fetch('monitoring_enabled', true)
     log_all = RamEvents.normalize(settings)['access_log'] != false
     overrides = []
-    overrides << '~^default$ 1;' if !log_all && settings['persist_unassigned_http'] == true
+    overrides << '~^default$ 1;' if !log_all && LogFiles.persist?(settings, 'persist_unassigned_http')
     destinations = []
     %w[hosts streams].each do |kind|
       Store.all(kind).each do |item|
-        destinations << %Q(#{kind}:#{item['id']} "$scheme://$forward_host$event_path";) if item['persist_access_log'] == true
-        details = log_all ? RamEvents.details?(RamEvents.normalize(item)) : item['persist_access_log'] == true
+        RamEvents.normalize(item)
+        persist = LogFiles.persist?(item)
+        destinations << %Q(#{kind}:#{item['id']} "$scheme://$forward_host$event_path";) if persist
+        details = persist || (log_all && item['access_log'] != false)
         overrides << "#{kind}:#{item['id']} #{details ? 1 : 0};" if details != log_all
       end
     end

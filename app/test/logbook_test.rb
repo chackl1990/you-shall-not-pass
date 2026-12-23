@@ -133,7 +133,8 @@ class LogbookTest < GateTest
 
   def test_archive_is_controlled_only_by_the_service_and_never_backfills
     settings = Store.settings.merge('access_log' => true)
-    service = @host.merge('access_log' => true)
+    service = Store.save('hosts', @host.merge('access_log' => true, 'persist_access_log' => false))
+    Store.save('hosts', Store.get('hosts', @other.split(':').last).merge('persist_access_log'=>false))
     [nil, true, false].each do |legacy|
       Store.save('settings', settings.merge('persist_access_log' => legacy))
       Logbook.refresh_servers
@@ -285,8 +286,7 @@ class LogbookTest < GateTest
 
   def test_saved_host_and_stream_events_obey_current_permissions_and_retention
     Store.save('settings', Store.settings.merge('retention' => 1))
-    Store.save('hosts', @host.merge('persist_access_log' => true))
-    stream = Store.save('streams', 'name' => 'TCP', 'persist_access_log' => true)
+    stream = Store.save('streams', 'name' => 'TCP')
     scope = "streams:#{stream['id']}"
     Logbook.refresh_servers
     at = Time.now.to_i + 2
@@ -482,11 +482,27 @@ class LogbookTest < GateTest
     refute_includes counters.metrics(counters.snapshot), 'bad'
   end
 
+  def test_log_defaults_respect_explicit_and_imported_opt_outs
+    legacy = Store.save('hosts', 'name'=>'Imported', 'access_log'=>false)
+    console = Store.save('hosts', 'name'=>'Console', 'type'=>'management')
+    stream = Store.save('streams', 'name'=>'Private', 'persist_access_log'=>false)
+    Logbook.refresh_servers
+    [@scope, 'default', 'tls_rejected'].each { |scope| assert AccessArchive.saving?(scope) }
+    [legacy, console].each { |host| refute AccessArchive.saving?("hosts:#{host['id']}") }
+    refute AccessArchive.saving?("streams:#{stream['id']}")
+    Store.save('hosts', legacy.merge('persist_access_log'=>true))
+    Store.save('settings', Store.settings.merge('persist_unassigned_http'=>false, 'persist_tls_rejected'=>false))
+    Logbook.refresh_servers
+    assert AccessArchive.saving?("hosts:#{legacy['id']}")
+    refute AccessArchive.saving?('default')
+    refute AccessArchive.saving?('tls_rejected')
+  end
+
   def test_network_logs_are_independent_and_admin_only
     reject = "2026/12/22 01:02:03 [info] 24#24: *4 handshake rejected while SSL handshaking, client: 192.0.2.1, server: secret.test\n"
     %w[default tls_rejected].each do |kind|
       key = LogFiles::NETWORK_LOGS.fetch(kind).first
-      Store.save('settings', {'id'=>1, key=>true})
+      Store.save('settings', Store.settings.merge('persist_unassigned_http'=>false, 'persist_tls_rejected'=>false, key=>true))
       Logbook.refresh_servers(startup:true)
       RamEvents.http('default', @now, 404, 42, '127.0.0.1', 'GET')
       Logbook.consume(StringIO.new(reject))

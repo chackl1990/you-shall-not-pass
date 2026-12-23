@@ -166,7 +166,7 @@ module Logbook
     saved_scopes = []
     monitoring = settings.fetch('monitoring_enabled', true)
     LogFiles::NETWORK_LOGS.each do |scope, (key, _)|
-      saved_scopes << scope if monitoring && settings[key] == true
+      saved_scopes << scope if monitoring && LogFiles.persist?(settings, key)
     end
     labels = {}
     servers = {}
@@ -176,7 +176,7 @@ module Logbook
           labels[Integer(item.fetch('id'))] = metric_label(item['name'])
         end
         next unless item.fetch('enabled', true)
-        if monitoring && item['persist_access_log'] == true
+        if monitoring && LogFiles.persist?(item)
           saved_scopes << "#{kind}:#{item['id']}"
         end
         names = kind == 'hosts' ? Array(item['domains']) : [item['auth_domain']]

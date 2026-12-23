@@ -22,6 +22,16 @@ module LogFiles
   DAY = /\d{4}-\d\d-\d\d/
   SERVICE = /\A[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}-#([1-9]\d{0,18})\z/
 
+  # Existing explicit choices win. Respect imported access_log off until
+  # the operator chooses to persist that service's events.
+  def persist?(row, key = 'persist_access_log')
+    if key == 'persist_access_log'
+      return false if row['type'] == 'management'
+      return row['access_log'] != false unless row.key?(key)
+    end
+    row.fetch(key, true) == true
+  end
+
   def root = File.join(Store.data, 'logs')
 
   def directory(path, create: false)

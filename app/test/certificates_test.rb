@@ -165,11 +165,11 @@ class CertificatesTest < GateTest
     current = Store.get('certificates',row['id'])
     assert_equal initial, current['valid_from']
     assert_equal Certificates.renewal_time(initial, row['expires_at']), current['renew_at']
-    [32, 7, 2].each do |divisor|
+    [32, 16, 8, 4, 2].each do |divisor|
       Certificates.recalculate_renewals(divisor.to_s)
       assert_equal row['expires_at'] - (row['expires_at'] - initial) / divisor, Store.get('certificates',row['id'])['renew_at']
     end
-    %w[0 1 33 2.5].each { |bad| assert_raises(ArgumentError) { Certificates.recalculate_renewals(bad) } }
+    %w[0 1 3 7 15 31 33 2.5].each { |bad| assert_raises(ArgumentError) { Certificates.recalculate_renewals(bad) } }
     assert_equal 2, Certificates.renewal_divisor
   end
 

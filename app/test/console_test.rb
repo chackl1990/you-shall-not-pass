@@ -183,6 +183,12 @@ class ConsoleTest < GateTest
       assert_equal 303, request('POST', path, token:token, params:{'renewal_divisor'=>'32'}).status
     end
     assert_equal 32, Certificates.renewal_divisor
+    Store.save('settings', Store.settings.merge('renewal_divisor'=>7))
+    assert_includes request('GET','/certificates',token:token).body, 'Current 1/7'
+    assert_equal 422, request('POST','/certificates/threshold',token:token,params:{'renewal_divisor'=>'3'}).status
+    assert_equal 7, Certificates.renewal_divisor
+    assert_equal 303, request('POST','/certificates/threshold',token:token,params:{'renewal_divisor'=>'16'}).status
+    assert_equal 16, Certificates.renewal_divisor
     assert_includes request('GET','/certificates',token:token).body, 'Manual certificate check queued'
   ensure
     Certificates::MANUAL_CHECK.clear

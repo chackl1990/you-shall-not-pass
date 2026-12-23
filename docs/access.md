@@ -72,7 +72,7 @@ Use **Security** to manage rules or view them inside an assigned host or stream.
 
 The worker saves nonempty hourly aggregates roughly once a minute. Only time, scope ID, counts and bytes enter traffic history. A crash can lose the current unflushed interval. Diagnostics and history expire by their aggregation timestamps.
 
-With monitoring enabled, select **General → Persist access logs** on a host or stream to retain its access events in daily text files. The setting is off by default. See [saving access events](monitoring.md#saving-access-events) for retention, write load and privacy.
+With monitoring enabled, select **General → Persist access logs** on a host or stream to retain its access events in daily text files. The setting is on by default. Existing explicit opt-outs are preserved. See [saving access events](monitoring.md#saving-access-events) for retention, write load and privacy.
 
 ## Dynamic data
 

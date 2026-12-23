@@ -120,7 +120,7 @@ def smoke(token):
         assert page.locator("pre#certificate-events").evaluate("el => getComputedStyle(el).overflowY === 'scroll'")
         assert "DNS-01" in log and "Request skipped" in log and "test-only-private" not in page.content()
         assert page.input_value("#renewal-divisor") == "4"
-        assert page.locator("#renewal-divisor option").count() == 31
+        assert page.locator("#renewal-divisor option").all_text_contents() == ["1/2", "1/4", "1/8", "1/16", "1/32"]
         page.select_option("#renewal-divisor", "8")
         page.get_by_role("button", name="Save threshold").click()
         page.wait_for_url(BASE + "/certificates?saved=1")

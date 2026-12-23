@@ -105,6 +105,7 @@ def exercise(folder):
     env['BUNDLE_GEMFILE'] = str(Path(env.get('BUNDLE_GEMFILE', app / 'Gemfile')).resolve())
     path = folder / 'service.log'
     master = data / 'nginx/nginx.pid'
+    marker = data / 'run/certificate-check'
 
     def pid():
         return int(master.read_text().strip()) if master.exists() and master.stat().st_size else None
@@ -131,6 +132,8 @@ def exercise(folder):
             eventually(ready)
             if boot == 1:
                 assert 'starting saved configuration' not in path.read_text()
+                eventually(marker.is_file)
+                scheduled = marker.stat().st_mtime_ns
                 continue
             if boot == 4:
                 # Never bring up pre-restore proxy rules during recovery.
@@ -225,6 +228,9 @@ def exercise(folder):
                 assert page.locator('.sidebar-versions dd').first.inner_text() == REVISION[:12]
                 assert not page.locator('[data-restart-required]').count()
                 assert pid() == new_master and workers() == old_workers
+                # Boot two and Restart Ruby both reuse the original hourly deadline.
+                assert marker.stat().st_mtime_ns == scheduled
+                assert 'Scheduled certificate check' not in path.read_text()
                 request('restart')
                 assert service.wait(timeout=12) == 0
                 assert not master.exists()

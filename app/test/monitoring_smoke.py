@@ -267,7 +267,7 @@ def smoke(token):
         archive, = (config.parent.parent / 'logs' / 'hosts').glob(f'{DOMAIN}-#*/{DOMAIN}-#*.log')
         content = archive.read_text()
         assert content == ''.join(line for _, line in lines)
-        assert f' {DOMAIN} 127.0.0.1 ZZ GET 404 ' in content
+        assert f' {DOMAIN} ZZ 127.0.0.1 GET 404 ' in content
         assert f'http://{DOMAIN}/folder/file' in content, content
         assert '/.well-known/acme-challenge/[redacted]' in content
         assert all(value not in content for value in ("demoToken", "private", ADMIN))
@@ -397,8 +397,8 @@ def smoke(token):
                 raise AssertionError("Unexpected TLS handshake")
             except ssl.SSLError as exc:
                 assert "UNRECOGNIZED_NAME" in exc.reason
-        for kind, filename, expected in (("default", "unassigned-http", "127.0.0.1 ZZ GET 404"),
-                                         ("tls_rejected", "tls-rejected", "TLS rejected 127.0.0.1 ZZ")):
+        for kind, filename, expected in (("default", "unassigned-http", "ZZ 127.0.0.1 GET 404"),
+                                         ("tls_rejected", "tls-rejected", "TLS rejected ZZ 127.0.0.1")):
             page.goto(BASE + "/logs?log=" + kind)
             log = page.locator("#log-text")
             log.filter(has_text=expected).wait_for()

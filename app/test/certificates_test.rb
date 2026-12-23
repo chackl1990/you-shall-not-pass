@@ -195,6 +195,38 @@ class CertificatesTest < GateTest
     Certificates::MANUAL_CHECK.clear
   end
 
+  def test_scheduled_check_survives_restarts_without_deferring_pending_work
+    Certificates::MANUAL_CHECK.clear
+    Certificates.instance_variable_set(:@next_check, nil)
+    capture_io do
+      Certificates.run_worker(now: 0)
+      marker = File.join(@tmp, 'run', 'certificate-check')
+      assert File.file?(marker)
+      restarted = Time.at(Time.now.to_i)
+      completed = restarted - 600
+      File.utime(completed, completed, marker)
+      row = Certificates.issue('type'=>'self_signed', 'domains'=>'test.example')
+      Certificates.renew(row['id'])
+      Certificates.instance_variable_set(:@next_check, nil)
+      Time.stub(:now, restarted) do
+        assert Certificates.run_worker(now: 12), 'A queued renewal should still run after restart'
+      end
+      assert_equal completed, File.mtime(marker)
+      assert_equal 1, Certificates.request_log.count { |entry| entry['message'].start_with?('Scheduled') }
+      Certificates.run_worker(now: 3011)
+      assert_equal 1, Certificates.request_log.count { |entry| entry['message'].start_with?('Scheduled') }
+      Certificates.run_worker(now: 3012)
+      assert_equal 2, Certificates.request_log.count { |entry| entry['message'].start_with?('Scheduled') }
+      # Downtime longer than one interval causes one catch-up, not a backlog.
+      Certificates.instance_variable_set(:@next_check, nil)
+      Time.stub(:now, File.mtime(marker) + 7200) { Certificates.run_worker(now: 1) }
+      assert_equal 3, Certificates.request_log.count { |entry| entry['message'].start_with?('Scheduled') }
+    end
+  ensure
+    Certificates.instance_variable_set(:@next_check, nil)
+    Certificates::MANUAL_CHECK.clear
+  end
+
   def test_local_ca_and_renew
     row = Certificates.issue('type' => 'internal', 'domains' => 'example.org, *.example.org')
     cert, key = read_pair(row['id'])

@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'fileutils'
 require_relative 'logbook'
 
 module Certificates
@@ -17,9 +18,22 @@ module Certificates
     # A pending check already covers this request.
   end
 
+  # Persist only the scheduled pass, independent of ACME log rotation.
+  # Convert elapsed wall time once on startup, then use the monotonic clock.
+  def schedule_marker = File.join(Store.data, 'run', 'certificate-check')
+
+  def remaining_interval
+    elapsed = Time.now - File.mtime(schedule_marker)
+    elapsed.between?(0, CHECK_INTERVAL) ? CHECK_INTERVAL - elapsed : 0
+  rescue Errno::ENOENT
+    0
+  end
+  private :schedule_marker, :remaining_interval
+
   def run_worker(now: Process.clock_gettime(Process::CLOCK_MONOTONIC))
     manual = !MANUAL_CHECK.empty?
-    scheduled = !@next_check || now >= @next_check
+    @next_check ||= now + remaining_interval
+    scheduled = now >= @next_check
     reason = manual ? 'Manual' : 'Scheduled' if manual || scheduled
     completed = false
     changed = tick(check: !!reason, reason: reason) do |retry_at|
@@ -28,7 +42,14 @@ module Certificates
     end
     if completed
       MANUAL_CHECK.clear if manual
-      @next_check = now + CHECK_INTERVAL if scheduled
+      if scheduled
+        @next_check = now + CHECK_INTERVAL
+        begin
+          FileUtils.touch(schedule_marker)
+        rescue SystemCallError => e
+          Logbook.management "Could not save the certificate check time (#{e.class}). A restart may repeat the check."
+        end
+      end
       @retry_worker = nil
     else
       @retry_worker = now + 5 # Revocation owns the renewal lock.

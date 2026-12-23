@@ -157,7 +157,7 @@ class LogbookTest < GateTest
     assert_equal 1, line_count
     path = access_files.first
     assert_equal 0o600, File.stat(path).mode & 0o777
-    assert_equal "#{Time.at(at).utc.iso8601} Managed 192.0.2.1 ZZ OTHER 200 42\n", File.read(path)
+    assert_equal "#{Time.at(at).utc.iso8601} Managed ZZ 192.0.2.1 OTHER 200 42\n", File.read(path)
     assert_equal 1, Logbook.text('access', @manager).size
     refute Store.db.table_exists?(:access_events)
     Store.save('hosts', service.merge('persist_access_log' => false))
@@ -177,7 +177,7 @@ class LogbookTest < GateTest
     assert_equal 2, access_files.size
     path = access_files.find { |name| name.include?("/hosts/Managed-##{@host['id']}/Managed-##{@host['id']}-") }
     raw = File.read(path)
-    assert_equal "#{Time.at(@now).utc.iso8601} Managed 192.0.2.1 ZZ GET 200 42 #{url}\n", raw
+    assert_equal "#{Time.at(@now).utc.iso8601} Managed ZZ 192.0.2.1 GET 200 42 #{url}\n", raw
     File.write(path, raw * 100 + raw.sub('Managed', 'Unassigned'))
     assert_equal raw * 100, Logbook.text('access', @manager, scope: @scope).map(&:last).join
     assert_equal 101, Logbook.text('access', @admin).size
@@ -190,6 +190,23 @@ class LogbookTest < GateTest
     end
     AccessArchive.prune(@now + 86_400)
     assert_empty access_files
+  end
+
+  def test_mixed_country_orders_preserve_original_lines_and_ip_filter
+    AccessArchive.configure([@scope], startup: true)
+    ip = '2001:db8::1'
+    RamEvents.record(JSON.parse(line).merge('ip'=>ip), @now)
+    AccessArchive.flush
+    path = access_files.first
+    current = File.read(path)
+    assert_includes current, "Managed ZZ #{ip} GET"
+    previous = current.sub("ZZ #{ip}", "#{ip} ZZ")
+    flagged = current.sub("ZZ #{ip}", "#{ip} 🌐 ZZ")
+    mixed = flagged + previous + current
+    File.write(path, mixed)
+    assert_equal mixed, Logbook.text('access', @manager, ip: ip).map(&:last).join
+    assert_empty Logbook.text('access', @manager, ip: 'ZZ')
+    assert_equal [ip] * 3, Access.recent_log('saved_access', @manager, ip: ip).map { |r| r['ip'] }
   end
 
   def test_previous_shared_files_move_to_legacy_and_are_checked_per_line
@@ -411,7 +428,7 @@ class LogbookTest < GateTest
     File.binwrite(Feeds.mmdb, nodes + "\0" * 16 + record + "\xab\xcd\xefMaxMind.com".b + metadata)
   end
 
-  def test_access_log_uses_configured_hostname_and_cached_flag_without_counting
+  def test_access_log_uses_configured_hostname_and_cached_country_without_counting
     country_fixture('AT')
     counters = Logbook.countries
     counters.check_database
@@ -420,7 +437,7 @@ class LogbookTest < GateTest
     ip = '8.42.1.1'
     2.times { RamEvents.record(JSON.parse(line).merge('ip'=>ip), @now) }
     AccessArchive.flush
-    expected = "#{Time.at(@now).utc.iso8601} example.org #{ip} AT GET 200 42\n"
+    expected = "#{Time.at(@now).utc.iso8601} example.org AT #{ip} GET 200 42\n"
     assert_equal expected * 2, File.read(access_files.first, encoding: 'UTF-8')
     assert_equal expected * 2, Logbook.text('access', @manager, scope: @scope, ip: ip).map(&:last).join
     assert_same counters.access_code(ip), counters.access_code(ip)
@@ -511,8 +528,8 @@ class LogbookTest < GateTest
       assert_raises(Management::Forbidden) { Logbook.text(kind, @manager) }
     end
     assert_equal 1, Logbook.text('default', @admin).size
-    assert_includes File.read(LogFiles.active('default')), 'unassigned-http 127.0.0.1 ZZ GET 404 42'
-    assert_match(/ TLS rejected 192[.]0[.]2[.]1 ZZ$/, File.read(LogFiles.active('tls_rejected')))
+    assert_includes File.read(LogFiles.active('default')), 'unassigned-http ZZ 127.0.0.1 GET 404 42'
+    assert_match(/ TLS rejected ZZ 192[.]0[.]2[.]1$/, File.read(LogFiles.active('tls_rejected')))
     refute_includes File.read(LogFiles.active('tls_rejected')), 'secret'
   end
 

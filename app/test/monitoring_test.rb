@@ -499,6 +499,39 @@ class MonitoringTest < GateTest
     Time.stub(:now, Time.at(@now + 3)) { assert_equal 1, @monitor.send(:next_delay) }
   end
 
+  def test_access_search_precedes_page_limit_and_respects_scope_and_ip_on_every_request
+    owned = "hosts:#{@owned['id']}"
+    other = "streams:#{@other['id']}"
+    AccessArchive.setup
+    AccessArchive.configure([owned, other], startup:true)
+    row = {'scope'=>owned, 'ip'=>'192.0.2.1', 'status'=>502, 'method'=>'GET', 'bytes'=>10, 'url'=>'https://private.site/api'}
+    [@now, @now - 86_400].each do |at|
+      event = row.merge('at'=>at)
+      AccessArchive.append(event)
+      AccessArchive.append(event.merge('scope'=>other))
+      AccessArchive.append(event.merge('ip'=>'192.0.2.2'))
+      501.times { AccessArchive.append(event.merge('status'=>200)) }
+    end
+    AccessArchive.flush
+    AccessArchive.rotate
+    url = '/logs?log=access&ip=192.0.2.1&search=ZZ+%2Fapi+5xx%7C404'
+    page = request(url, user:@manager)
+    assert_equal 200, page.status
+    assert_includes page.body, 'name="search" value="ZZ /api 5xx|404"'
+    assert_equal 1, page.body.scan('192.0.2.1 GET 502').size
+    refute_includes page.body, 'other.site'
+    current = JSON.parse(request("#{url}&format=lines", user:@manager).body)
+    assert_equal 1, current.size
+    assert_includes current.first.last, 'private.site ZZ 192.0.2.1 GET 502'
+    archive = JSON.parse(request("#{url}&format=history", user:@manager).body)
+    assert_equal [current.first.last.sub(Time.at(@now).utc.iso8601, Time.at(@now - 86_400).utc.iso8601)], archive['lines']
+    %w[lines history].each do |format|
+      assert_equal 403, request("#{url}&format=#{format}&scope=#{other}", user:@manager).status
+    end
+    assert_equal 422, request("/logs?log=access&search=#{'a' * 257}", user:@manager).status
+    refute_includes request('/logs?log=login_logs', user:@manager).body, 'id="log-search"'
+  end
+
   def test_private_process_logs
     %w[ruby_management ruby_public ruby_relay].each do |kind|
       Logbook.event(kind, 'Test event')

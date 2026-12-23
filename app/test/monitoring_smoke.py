@@ -287,6 +287,25 @@ def smoke(token):
         page.click('#log-live')
         assert page.locator('pre#log-text').text_content() == content
 
+        examples = page.get_by_role('button', name='Search examples')
+        examples.hover()
+        page.get_by_role('tooltip').filter(has_text='Spaces mean AND').wait_for()
+        search = page.locator('#log-search')
+        query = 'zz /FOLDER 4XX | US 5**'
+        search.fill(query)
+        search.press('Enter')
+        page.wait_for_url('**/logs?*search=*')
+        filtered = next(line for _, line in lines if '/folder/file' in line)
+        assert page.locator('#log-text').text_content() == filtered
+        page.locator('#log-status').filter(has_text='Updated').wait_for()
+        assert page.locator('#log-text').text_content() == filtered
+        page.click('#log-older')
+        page.locator('#log-status').filter(has_text=yesterday).wait_for()
+        assert page.locator('#log-text').text_content() == filtered.replace(content[:10], yesterday) + filtered
+        page.click('#log-live')
+        assert search.input_value() == query
+        assert page.locator('#log-text').text_content() == filtered
+
         raw_log = Path(re.search(r"access_log ([^; ]+/access.log) safe", config.read_text())[1])
         assert raw_log.is_file()
         old_log = raw_log.with_name("access.log.old")
@@ -416,7 +435,7 @@ def smoke(token):
             except ssl.SSLError as exc:
                 assert "UNRECOGNIZED_NAME" in exc.reason
         for kind, filename, expected in (("default", "unassigned-http", "ZZ 127.0.0.1 GET 404"),
-                                         ("tls_rejected", "tls-rejected", "TLS rejected ZZ 127.0.0.1")):
+                                         ("tls_rejected", "tls-rejected", "TLS rejected ZZ 127.0.0.1  No matching HTTPS host (SNI missing or unrecognized)")):
             page.goto(BASE + "/logs?log=" + kind)
             log = page.locator("#log-text")
             log.filter(has_text=expected).wait_for()

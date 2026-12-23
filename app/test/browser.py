@@ -27,6 +27,41 @@ def one_time_password(secret, offset):
     )
 
 
+def check_list_position(page):
+    page.goto(BASE + "/lists")
+    csrf = page.locator("input[name=_csrf]").first.input_value()
+    for i in range(25):
+        response = page.request.post(BASE + "/lists", max_redirects=0, form={
+            "_csrf": csrf, "name": f"Office {i}" if i else "Other", "type": "addresses",
+            "entries": f"192.0.2.{i + 1}", "enabled": "1"
+        })
+        assert response.status == 303
+    page.goto(BASE + "/lists")
+    page.fill("[data-filter]", "Office")
+    page.click('button[title="Sort by Name"]')
+    row = page.locator("tr[data-row]").filter(has_text="Office 12")
+    row.evaluate("el => el.scrollIntoView({block:'center', behavior:'instant'})")
+    assert page.evaluate("window.scrollY") > 0
+    top = row.bounding_box()["y"]
+    row.locator("a").click()
+    page.fill("#list-editor [name=name]", "Office 12 updated")
+    page.click("#list-editor button[type=submit]")
+    page.wait_for_url(BASE + "/lists?saved=1")
+    assert "Office 12 updated" in row.inner_text()
+    assert abs(row.bounding_box()["y"] - top) <= 1
+    row.locator("[data-confirm]").click()
+    page.click("#action-dialog [value=accept]")
+    row.wait_for(state="detached")
+    following = page.locator("tr[data-row]").filter(has_text="Office 11")
+    assert abs(following.bounding_box()["y"] - top) <= 1
+    assert page.input_value("[data-filter]") == "Office"
+    assert page.locator("tr[data-row]:visible").count() == 23
+    assert page.locator("th[aria-sort=descending]").inner_text().lower() == "name"
+    page.goto(BASE + "/lists")
+    assert page.input_value("[data-filter]") == "" and page.evaluate("window.scrollY") == 0
+    print("PASS list position, filter and sort after edit and deletion, fresh navigation")
+
+
 def smoke(token):
     with sync_playwright() as runtime:
         browser = runtime.chromium.launch(executable_path=shutil.which("chromium"))
@@ -125,6 +160,8 @@ def smoke(token):
         proxy.wait_for_url(site + "/login")
         assert visitor.request.get(site + "/", max_redirects=0).status == 303
         print("PASS management host, encrypted sign-in, TOTP, assets, private endpoints and logout")
+        check_list_position(page)
+        assert not errors, errors
         browser.close()
 
 

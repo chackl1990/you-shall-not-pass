@@ -68,13 +68,18 @@ class ConsoleTest < GateTest
       response = request('GET', "/monitoring/history?period=#{period}", token:token)
       assert_equal 200, response.status
       assert_includes response.body, 'Nginx · HTTP history without Management Console'
-      assert_equal 3, response.body.scan('Visible &lt;host&gt;</a>').size
+      assert_equal 1, response.body.scan('Visible &lt;host&gt;</a>').size
       refute_includes response.body, 'alpha hidden host'
       refute_match %r{</a>\s*<span class="text-secondary">}, response.body
       %w[requests sent received].each do |key|
         assert_equal (period == 'day' ? 24 : 7), response.body.scan(%(aria-controls="host-#{key}-report")).size
       end
-      sent, received = response.body.split('id="host-sent-heading"').last.split('id="host-received-heading"')
+      requests, sent, received = response.body.split(/id="host-(?:requests|sent|received)-heading"/).drop(1)
+      [requests, sent].each do |chart|
+        refute_includes chart, 'href="/hosts/'
+        assert_includes chart, 'data-detail="Visible &lt;host&gt; · '
+      end
+      assert_includes received, 'Visible &lt;host&gt;</a>'
       assert_includes sent, 'HTTP traffic by host Sent'
       assert_includes received, 'HTTP traffic by host Received'
       # The two samples share a UTC day except in the first hour after midnight.
@@ -90,7 +95,7 @@ class ConsoleTest < GateTest
     assert_equal 2, colors.uniq.size
     assert_equal colors.first(4), colors.last(4)
     assert_equal 12, colors.size
-    assert_equal ['alpha hidden host', 'Visible &lt;host&gt;'] * 3, body.scan(%r{</span>([^<]+)</a>}).flatten
+    assert_equal ['alpha hidden host', 'Visible &lt;host&gt;'], body.scan(%r{</span>([^<]+)</a>}).flatten
   end
 
   def test_sidebar_versions_for_managers_and_admins

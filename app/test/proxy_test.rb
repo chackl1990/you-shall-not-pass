@@ -277,28 +277,38 @@ class ProxyTest < GateTest
     Proxy.validate_streams([row, row.merge('tcp'=>false, 'udp'=>true)])
   end
 
-  def test_default_proxy_temp_limit_respects_only_explicit_http_overrides
+  def test_proxy_defaults_respect_only_explicit_http_overrides
     old_root = RamEvents.root
     skip 'nginx required' unless system('nginx', '-v', out: File::NULL, err: File::NULL)
     RamEvents.start
+    Store.save('hosts', proxy_record)
     custom = <<~NGINX
       # proxy_max_temp_file_size 8m;
+      # proxy_headers_hash_max_size 2048;
       map $host $custom_label { default "a; proxy_max_temp_file_size 2m;"; }
-      server { listen 127.0.0.1:#{Proxy.http_port}; server_name other.example.test; proxy_max_temp_file_size 1m; }
+      server { listen 127.0.0.1:#{Proxy.http_port}; server_name other.example.test; proxy_max_temp_file_size 1m; proxy_headers_hash_bucket_size 256; }
     NGINX
     Store.save('settings', Store.settings.merge('advanced_http'=>custom))
     Proxy.apply(bootstrap: true)
     config = File.read("#{Proxy.directory}/nginx.conf")
     assert_includes config, "proxy_temp_path #{RuntimeDirectory.events}/proxy;"
     assert_includes config, 'proxy_max_temp_file_size 0;'
+    assert_includes config, 'proxy_headers_hash_max_size 1024;'
+    assert_includes config, 'proxy_headers_hash_bucket_size 128;'
     assert_includes config, custom.strip
+    report, status = Open3.capture2e('nginx', '-e', 'stderr', '-t', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf')
+    assert status.success?, report
+    refute_includes report, 'could not build optimal proxy_headers_hash'
 
-    custom += "keepalive_timeout 12; proxy_max_temp_file_size 16m;"
+    custom += "keepalive_timeout 12; proxy_max_temp_file_size 16m; proxy_headers_hash_max_size 4096;"
     Store.save('settings', Store.settings.merge('advanced_http'=>custom))
     Proxy.apply(bootstrap: true)
     config = File.read("#{Proxy.directory}/nginx.conf")
     refute_includes config, 'proxy_max_temp_file_size 0;'
     assert_includes config, 'proxy_max_temp_file_size 16m;'
+    refute_includes config, 'proxy_headers_hash_max_size 1024;'
+    assert_includes config, 'proxy_headers_hash_max_size 4096;'
+    assert_includes config, 'proxy_headers_hash_bucket_size 128;'
     assert_includes config, "proxy_temp_path #{RuntimeDirectory.events}/proxy;"
   ensure
     RamEvents.instance_variable_set(:@root, old_root)
@@ -640,9 +650,19 @@ class ProxyTest < GateTest
       assert payload == upload.value, 'Proxied upload was modified or truncated'
 
       wrong_scheme = Net::HTTP.new('127.0.0.1', Proxy.admin_port, nil)
-      assert_equal '400', private_response(wrong_scheme.get('/')).code
+      error = private_response(wrong_scheme.get('/'))
+      assert_equal '400', error.code
+      assert_equal 'Request failed', error.body
       http = Net::HTTP.new('127.0.0.1', Proxy.http_port, nil)
       assert_equal '404', private_response(http.get('/')).code
+      assert_equal '404', private_response(http.get('/_nrg/request-error')).code
+      # Invalid request lines need the generic error even before a URI exists.
+      TCPSocket.open('127.0.0.1', Proxy.http_port) do |socket|
+        socket.write("GET\r\n\r\n")
+        status, body = socket.read.split("\r\n\r\n", 2)
+        assert_match(/\AHTTP\/1\.\d 400 /, status)
+        assert_equal 'Request failed', body
+      end
       challenge = '/.well-known/acme-challenge/test-token'
       File.write("#{Store.data}/acme#{challenge}", 'test-response')
       assert_equal 'test-response', http.get(challenge).body

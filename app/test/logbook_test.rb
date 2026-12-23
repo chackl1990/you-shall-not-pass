@@ -209,6 +209,31 @@ class LogbookTest < GateTest
     assert_equal [ip] * 3, Access.recent_log('saved_access', @manager, ip: ip).map { |r| r['ip'] }
   end
 
+  def test_access_search_matches_stored_fields_in_both_country_orders_and_legacy_lines
+    AccessArchive.configure([@scope], startup: true)
+    RamEvents.record(JSON.parse(line), @now)
+    AccessArchive.flush
+    prefix = "#{Time.at(@now).utc.iso8601} Managed"
+    first = "#{prefix} DE 192.0.2.1 GET 502 404 upstream https://example.test/Api/main.js\n"
+    second = "#{prefix} 192.0.2.2 🇺🇸 US GET 404 503 nginx https://example.test/de/502\n"
+    third = "#{prefix} 192.0.2.3 DE GET 200 502\n"
+    legacy = "#{Time.at(@now).utc.iso8601} #{@scope} 192.0.2.4 GET 500 42 https://example.test/legacy\n"
+    File.write(access_files.first, first + second + third + legacy)
+    search = ->(query) { Logbook.text('access', @manager, search: query).map(&:last) }
+    %w[5xx 5XX 5**].each { |term| assert_equal [first, legacy], search.call(term) }
+    assert_equal [first, third], search.call('de')
+    assert_equal [first, second], search.call(' DE  /api 5XX | us 404 ')
+    assert_equal [second, third], search.call('US|200')
+    assert_equal [first], search.call('502')
+    assert_equal [first], search.call('url:js')
+    assert_equal [second], search.call('url:502')
+    assert_equal [legacy], search.call('legacy 500')
+    %w[ZZ 503 .* upstream].each { |term| assert_empty search.call(term) }
+    assert_empty search.call('US 502 | DE 404')
+    assert_raises(ArgumentError) { search.call('a' * 257) }
+    assert_raises(ArgumentError) { search.call('US ' * 17) }
+  end
+
   def test_previous_shared_files_move_to_legacy_and_are_checked_per_line
     previous = File.join(@tmp, 'access-logs')
     Dir.mkdir(previous, 0o700)
@@ -568,7 +593,7 @@ class LogbookTest < GateTest
     end
     assert_equal 1, Logbook.text('default', @admin).size
     assert_includes File.read(LogFiles.active('default')), 'unassigned-http ZZ 127.0.0.1 GET 404 42'
-    assert_match(/ TLS rejected ZZ 192[.]0[.]2[.]1$/, File.read(LogFiles.active('tls_rejected')))
+    assert_match(/ TLS rejected ZZ 192[.]0[.]2[.]1  No matching HTTPS host \(SNI missing or unrecognized\)$/, File.read(LogFiles.active('tls_rejected')))
     refute_includes File.read(LogFiles.active('tls_rejected')), 'secret'
   end
 
@@ -617,6 +642,19 @@ class LogbookTest < GateTest
     assert_includes row['diagnostic'], prefix + ', client: 192.0.2.1, server: backend.test'
     assert_includes Logbook.errors(@admin).first['diagnostic'], 'failed, server: unknown.test'
     refute_match(/secret/, File.read(LogFiles.active('errors')))
+  end
+
+  def test_header_hash_and_empty_uri_have_specific_diagnostics
+    Logbook.consume(StringIO.new(<<~LOG))
+      2026/12/23 17:27:24 [warn] 16#16: could not build optimal proxy_headers_hash, you should increase either proxy_headers_hash_max_size: 512 or proxy_headers_hash_bucket_size: 64
+      2026/12/23 17:29:12 [error] 20#20: *68 empty URI in redirect to named location "@generic_error" while reading client request line, client: 192.0.2.45
+    LOG
+    warning, error = Logbook.text('errors', @admin).map(&:last)
+    assert_includes warning, 'Proxy header hash'
+    assert_includes warning, 'Check proxy_headers_hash_max_size'
+    assert_includes error, 'Empty request URI'
+    assert_includes error, 'Reading client request'
+    assert_includes error, 'Check the error_page handler'
   end
 
   def test_unknown_diagnostics_retain_each_worker_connection_and_native_message

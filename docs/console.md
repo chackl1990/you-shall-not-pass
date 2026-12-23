@@ -2,13 +2,13 @@
 
 ## Overview
 
-The live **Nginx · HTTP traffic** panel shows the current sample. Below it, **Nginx · HTTP history without Management Console** lets you switch between **24 hours** and **7 days**. The [three host charts](monitoring.md#http-history-by-host) separate request counts, sent bytes and received bytes. Their alphabetical legends show one colored dot and a link per host. Select a host name to edit it. Select a bar segment for its values or focus the bar to read the interval breakdown.
+The live **Nginx · HTTP traffic** panel shows the current sample. Below it, **Nginx · HTTP history without Management Console** lets you switch between **24 hours** and **7 days**. The [three host charts](monitoring.md#http-history-by-host) separate request counts, sent bytes and received bytes. The **Received** chart holds the shared alphabetical legend. Select a host name to edit it. Select a bar segment for its values or focus the bar to read the interval breakdown.
 
 ## Forms and selections
 
 Record tables and checkbox lists open in alphabetical order, with numbers sorted naturally (Host 2 before Host 10). Select a column heading to sort, then select it again to reverse the order. The arrow shows the current direction. Sorting leaves filters and assignments intact. On the dashboard, Unassigned stays at the top and live updates keep the selected order. Sign-ins open newest first and sort within the current page. Text logs keep their original order.
 
-Record tables show the local ID in the first column. Use the host ID to match Grafana series. Migration tables label source identifiers separately from local IDs.
+Record tables show the local ID in the first column. Use the host ID to match Grafana series. Migration tables label source identifiers separately from local IDs. After you save or delete a record, the console returns to the same part of the list.
 
 The record editor stays 3% of the viewport height from the top as you switch tabs. The main area is at most 1,000 pixels wide. Select a record row to open a 660-pixel editor with one setting per row. The editor fits smaller screens. Close it with Escape or the close button. Links and action buttons inside a row retain their own actions. Under **Hosts → General → Domains / Sources**, use **Add domain** and **Remove** to maintain the list. Use the label or the switch to change a setting. Save the form to apply changes unless the control explicitly saves immediately, such as **Certificates → Let's Encrypt requests**.
 
@@ -71,6 +71,8 @@ Administrators can open **Operations → Monitoring** to copy the generated key 
 **Logs** reads the [files in `/data/logs`](monitoring.md#saving-access-events). Managers can filter access and change events for assigned services. Only administrators see Nginx errors, ACME and the three Ruby process logs. Management records configuration tasks and failures. The Ruby-Public log covers portal startup and communication failures. Relay records starts, stops and failures when streams are configured. The text views preserve UTC times and individual lines. The GUI does not combine duplicate events.
 
 The newest entries appear at the bottom. Turn off **Auto-scroll** to keep your reading position during refreshes. The browser remembers this setting across log tabs. Access events refresh on the interval set under **Settings → Nginx**, other text logs every five seconds.
+
+In **Logs → Access**, [search by country, URL or status](monitoring.md#searching-access-logs). For example, `AT /api 5xx | DE 404` matches Austrian server errors under `/api` or German 404 responses. The info icon explains how to combine terms.
 
 ## Trusted reverse proxies
 

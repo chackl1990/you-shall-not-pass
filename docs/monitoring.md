@@ -42,7 +42,7 @@ Choose **24 hours** for the current hour and the previous 23 hours, labeled in b
 | Nginx · HTTP traffic by host Sent | Response body bytes sent by NGINX to clients | Bytes sent |
 | Nginx · HTTP traffic by host Received | Request bytes received by NGINX from clients | Bytes received |
 
-Each graph uses its own vertical scale. Compare the axis values when checking upload and download volumes. The legends show only a color and a host name, sorted alphabetically without regard to case. A host keeps its color across all three graphs and both periods. Select its name to open the host editor.
+Each graph uses its own vertical scale. Compare the axis values when checking upload and download volumes. The **Received** graph has one alphabetical legend for all three graphs. Each host keeps its color across both periods. Select its name to open the host editor.
 
 Hover over a segment or tap it to see that host’s values. Focus a bar with the keyboard to read the interval total and the contributing hosts. Managers see only their assigned hosts. Stream sign-in pages contribute to the summary only, so its totals can exceed the sum of the host bars. The three graphs share one history query and work with persistent access logs switched off.
 
@@ -80,7 +80,13 @@ Under **Hosts** or **Streams**, open a service to change **General → Persist a
 
 For traffic without an assigned host, administrators can enable **Persist Unassigned HTTP logs** and **Persist TLS rejected logs** independently under **Monitoring**. Both default to on, including after an upgrade if no choice was saved. Explicit off settings are preserved. Each writes direct peer IPs and country codes to disk, which can increase write load. Only new events are saved. Open the corresponding **Logs** tab or click its column heading in the dashboard country table.
 
-**Unassigned HTTP** records UTC time, the label `unassigned-http`, country code, peer IP, method, status and response bytes. **TLS rejected** records the UTC observation time, event type, country code and peer IP. No HTTP request exists at that stage. Neither file stores incoming hostnames, raw handshake messages or query strings.
+**Unassigned HTTP** records UTC time, the label `unassigned-http`, country code, peer IP, method, status and response bytes. **TLS rejected** records UTC observation time, event type, country code, peer IP and the reason for the rejection. Neither file stores incoming hostnames, raw handshake messages or query strings.
+
+```text
+2026-12-23T03:05:21Z TLS rejected ZZ 192.0.2.15  No matching HTTPS host (SNI missing or unrecognized)
+```
+
+The default HTTPS listener rejected the connection before an HTTP request existed. Check whether the client sent a TLS server name (SNI) that matches an enabled HTTPS host on this listener. NGINX emits the same event for a missing name and an unrecognized one. The server address in that diagnostic identifies the listener. It cannot tell you which name the client sent. Older entries keep their original format.
 
 **Logs → Access** and **View logs** read the same files in `/data/logs/` (`./data/logs/` with the default mount). Each service gets its own directory on its first saved event. The folder and file prefix use the first domain without the path, or the stream authorization domain, with the service name as fallback. Unsafe filename characters are replaced and a wildcard becomes `wildcard.`. The numeric ID preserves access control across renames.
 
@@ -109,7 +115,17 @@ New HTTP 4xx and 5xx entries include the source after the byte count. `access-de
 2026-12-22T13:45:36Z example.org ZZ 192.0.2.14 GET 200 1024 https://example.org/folder/file
 ```
 
-The console checks current permissions and the IP filter on each request. It preserves UTC timestamps, spacing and exact byte counts. The live view searches up to 4 MiB of today's logs and shows up to 500 matches. Disable **Auto-scroll** to keep your reading position.
+### Searching access logs
+
+Under **Logs → Access**, combine country codes, URL fragments and HTTP status codes in **Search**. Separate terms with a space to require all of them. Use `|` between alternatives. The scope and IP filters apply to every alternative, including during live refresh and when loading older entries. Hover over the information icon for examples.
+
+- `AT /api 5xx` finds Austrian requests whose saved URL contains `/api` and whose status is 500–599. The forms `5XX` and `5**` work the same way.
+- `DE 404 | AT 403` finds German requests with status 404 or Austrian requests with status 403.
+- `url:js` looks for the fragment `js` in the saved URL. Use this prefix when a fragment looks like a country code or status.
+
+Search accepts up to 16 terms and 256 characters. The console checks current permissions and filters on each request. It preserves UTC timestamps, spacing and exact byte counts. The live view searches up to 4 MiB of today's logs and shows up to 500 matches. Disable **Auto-scroll** to keep your reading position.
+
+### Rotation and retention
 
 Once a day after midnight UTC, the writer compresses the previous day with fast gzip compression. Startup catches up on missed rotations. The access files keep their date and gain `.gz`. Other files rotate to date-stamped names such as `nginx/error-2026-12-22.log.gz` and new events go to `nginx/error.log`. All these archives use **Settings → Log retention in days** (1–365, default 30). Rotation and retention continue when monitoring is off. Late arrivals can create an additional part. Older shared files move from `/data/access-logs` to `/data/logs/legacy` on upgrade. Choose **Load older entries** to pause refresh and prepend up to 500 matching lines from one previous file at a time. Each click searches up to 4 MiB of uncompressed text. Large gzip files may take longer because decompression starts at the beginning. No decompressed file is written. Choose **Return to latest** to resume live updates.
 
@@ -274,6 +290,10 @@ With monitoring enabled, administrators can look for `Access check 403` under **
 An HTTP 403 can also originate in an NGINX directive or in the application behind the proxy. The access log's response size alone cannot distinguish the source. When both the HTTP redirect and HTTPS application are denied for several hosts, check the global entries first.
 
 ## Interpreting Nginx warnings
+
+**Proxy header hash** means NGINX could not build an optimal lookup table for proxy headers. The generated HTTP configuration uses `proxy_headers_hash_max_size 1024` and `proxy_headers_hash_bucket_size 128`. Explicit HTTP overrides take precedence for each setting separately.
+
+**Empty request URI** means NGINX tried to use a named error handler before it had a URI. The generated configuration routes early request-line errors through a fixed internal URI and keeps the original HTTP status. A malformed request alone does not identify a bot.
 
 Open **Logs → Nginx errors** as an administrator or read `/data/logs/nginx/error.log`. Each warning, error, critical message, alert or emergency includes the NGINX diagnostic after the summary. **Other Nginx diagnostic** means that no category matched. Read the text at the end of the line for the actual reason. **Reading client request** identifies the processing phase. A dash means that part of the summary was unavailable. The discarded details of older entries cannot be recovered.
 

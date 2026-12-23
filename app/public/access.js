@@ -24,6 +24,9 @@
 
   const filters = document.getElementById('log-filters')
   filters?.querySelector('select[name="scope"]').addEventListener('change', () => filters.requestSubmit())
+  filters?.addEventListener('formdata', ({formData}) => {
+    if (formData.get('search') === '') formData.delete('search')
+  })
 
   const refresh = document.querySelector('#auto-refresh')
   if (refresh) {

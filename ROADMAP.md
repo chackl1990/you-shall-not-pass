@@ -35,6 +35,11 @@ These checkboxes track implementation. The [compatibility matrix](docs/npm-featu
 - **Operations** include scoped sign-in records, text logs with optional access history, categorized Nginx errors, log rotation, [live NGINX monitoring and Prometheus](docs/monitoring.md), [per-host requests, sent bytes and received bytes](docs/monitoring.md#http-history-by-host) over 24 hours or seven UTC days, manual and scheduled [backups](docs/backup.md), checksum verification, console restore with password confirmation and rollback, and offline recovery.
 - **[Management API](docs/api.md)** includes native endpoints and handlers for all 70 method and path pairs in the reference inventory. Isolated tests cover selected workflows and security boundaries. Full client compatibility remains open.
 
+## Planned filtering tools
+
+- [ ] **Bot and scanner blocklists** · Evaluate optional IP feeds such as [Blocklist.de](https://www.blocklist.de/) alongside the existing custom feeds. Show the source, last successful refresh and a preview of matches against recent access logs before enabling a list.
+- [ ] **Per-host path rules** · Let operators review common scan targets, such as requests for PHP files on a host that never serves PHP. Support exceptions and a log-only trial before blocking any requests.
+
 ## Remaining deployment checks
 
 - [ ] Activate a staged application update with **Restart Ruby** on AMD64 and ARM64. Verify that NGINX stays up, sessions end and the mounted gem cache is reused. Check recovery after network loss and the Docker restart policy separately.

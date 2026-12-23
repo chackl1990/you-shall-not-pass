@@ -10,7 +10,7 @@
    text_view = kind != 'login_logs'
    access_view = kind == 'access'
    if text_view
-     lines = Logbook.text(kind, @user, scope: scope, ip: ip)
+     lines = Logbook.text(kind, @user, scope: scope, ip: ip, search: @log_search)
      if %w[audit acme].include?(kind) || Store.monitoring?
        interval = access_view ? Logbook.log_interval : 5
      end
@@ -20,13 +20,16 @@
      pages = [(records.size + 9) / 10, 1].max
      page = @params['page'].to_i.clamp(1, pages)
    end
-   link = -> (delta) { '/logs?' + Rack::Utils.build_query('log'=>kind,'scope'=>scope,'ip'=>ip,'result'=>result,'page'=>page+delta) } %>
+   filters = {'log'=>kind, 'scope'=>scope, 'ip'=>ip, 'result'=>result}
+   filters['search'] = @log_search unless @log_search.empty?
+   link = -> (delta) { '/logs?' + Rack::Utils.build_query(filters.merge('page'=>page+delta)) } %>
 <section class="card">
   <div class="card-header">
     <ul class="nav nav-tabs card-header-tabs">
       <% labels.each do |value, label|
            tab = {'log'=>value, 'scope'=>scope}
-           tab['ip'] = ip if access_view && value == 'access' && !ip.empty? %>
+           tab['ip'] = ip if access_view && value == 'access' && !ip.empty?
+           tab['search'] = @log_search if value == 'access' && !@log_search.empty? %>
         <li class="nav-item">
           <a class="nav-link <%= 'active' if kind == value %>" href="/logs?<%= h Rack::Utils.build_query(tab) %>"><%= label %></a>
         </li>
@@ -37,7 +40,7 @@
     <% if access_view || %w[audit login_logs].include?(kind) %>
     <form method="get" action="/logs" class="row g-2 align-items-end" id="log-filters">
       <input type="hidden" name="log" value="<%= kind %>">
-      <label class="col-md-4">
+      <label class="<%= access_view ? 'col-md-3' : 'col-md-4' %>">
         <span class="form-label">Scope</span>
         <select name="scope" class="form-select">
           <option value="">All available scopes</option>
@@ -51,6 +54,18 @@
           <span class="form-label"><%= access_view ? 'Logged' : 'Client' %> IP</span>
           <input class="form-control" name="ip" value="<%= h ip %>" placeholder="Filter by address">
         </label>
+      <% end %>
+      <% if access_view
+           help = "Search by country code (DE), URL fragment (/api) or status (404, 5xx, 5XX or 5**). Spaces mean AND. | means OR. Try DE /api 5xx | US 404. Use url:js for short URL fragments." %>
+        <div class="col-md">
+          <div class="form-label">
+            <label for="log-search">Search</label>
+            <button type="button" class="form-help" aria-label="Search examples" data-bs-toggle="tooltip" title="<%= h help %>">i</button>
+          </div>
+          <input type="search" class="form-control" id="log-search" name="search" value="<%= h @log_search %>"
+            maxlength="<%= AccessArchive::Search::MAX_LENGTH %>" placeholder="DE /api 5xx | US 404" aria-describedby="log-search-help">
+          <span id="log-search-help" class="visually-hidden"><%= h help %></span>
+        </div>
       <% end %>
       <% if kind == 'login_logs' %>
         <label class="col-md-2">
@@ -98,7 +113,10 @@
     <% if (source = LogFiles::NETWORK_LOGS[kind]) %>
       <div class="form-hint">Persistence is <%= LogFiles.persist?(Store.settings, source.first) ? 'on' : 'off' %>.
         <a href="/monitoring">Change under Monitoring</a>. ZZ means private or unknown.
-        <%= 'TLS rejections happen before HTTP, so there is no request URL or status.' if kind == 'tls_rejected' %>
+        <% if kind == 'tls_rejected' %>
+          NGINX rejected the connection before HTTP. Check that the client sends a server name (SNI)
+          matching an enabled HTTPS host. NGINX reports missing and unrecognized names together.
+        <% end %>
       </div>
     <% end %>
     <% if text_view %>

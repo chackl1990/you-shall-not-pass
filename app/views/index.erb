@@ -71,7 +71,7 @@
   </div>
   <div class="table-responsive">
     <% hosts = @kind == 'hosts' %>
-    <table data-sort-by="1" class="table table-vcenter card-table">
+    <table data-list="/<%= @kind %>" data-sort-by="1" class="table table-vcenter card-table">
     <thead><tr>
       <th scope="col" class="record-id">ID</th><th scope="col" class="record-name">Name</th>
       <% if hosts %>

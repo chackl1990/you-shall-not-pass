@@ -338,12 +338,15 @@ module Proxy
 
   # Defining any error_page in a location cancels nginx inheritance.
   # Include explicit fallbacks beside per-host authorization overrides.
+  # A request-line error can precede URI parsing. Nginx cannot enter a
+  # named location with an empty URI, so give these errors a fixed URI.
   def errors(except: [])
-    statuses = [400, 401, 402, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413,
-                414, 415, 416, 417, 421, 422, 423, 424, 425, 426, 428, 429, 431, 451,
-                500, 501, 502, 503, 504, 505, 506, 507, 508]
+    statuses = [401, 402, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413,
+                415, 416, 417, 421, 422, 423, 424, 425, 426, 428, 429, 431, 451,
+                500, 501, 502, 503, 504, 506, 507, 508]
     <<~NGINX
       error_page 301 302 303 307 308 @generic_redirect;
+      error_page 400 414 505 /_nrg/request-error;
       error_page #{(statuses - except).join(' ')} @generic_error;
       error_page 494 495 496 497 =400 @generic_error;
     NGINX
@@ -352,6 +355,7 @@ module Proxy
   def privacy
     <<~NGINX
       #{errors}
+      location = /_nrg/request-error { internal; default_type text/plain; return 200 'Request failed'; }
       location @generic_redirect { default_type text/plain; return 200 'Redirect'; }
       location @generic_error { default_type text/plain; return 200 'Request failed'; }
     NGINX
@@ -746,10 +750,14 @@ module Proxy
 
   # Only an HTTP-wide directive replaces the default. Ignore comments,
   # quoted parameters and overrides inside server or location blocks.
-  def http_proxy_temp_limit?(text)
-    return false unless text.include?('proxy_max_temp_file_size')
-    each_directive(text) { |name| return true if name == 'proxy_max_temp_file_size' }
-    false
+  def http_proxy_defaults(text)
+    defaults = {
+      'proxy_max_temp_file_size' => 0,
+      'proxy_headers_hash_max_size' => 1024,
+      'proxy_headers_hash_bucket_size' => 128
+    }
+    each_directive(text) { |name| defaults.delete(name) }
+    defaults.map { |name, value| "#{name} #{value};" }.join("\n    ")
   end
 
   def each_directive(text)
@@ -763,7 +771,7 @@ module Proxy
       start = token == ';' || token == '}'
     end
   end
-  private :http_proxy_temp_limit?, :each_directive
+  private :http_proxy_defaults, :each_directive
 
   def access_logging(settings, events_dir)
     return "error_log /dev/null emerg;\naccess_log off;" unless settings.fetch('monitoring_enabled', true)
@@ -902,7 +910,7 @@ module Proxy
                            'X-Framework' 'X-Version' 'X-Backend' 'X-Served-By' 'X-Cache-Hits' 'Server-Timing';
         client_body_temp_path #{events_dir}/body;
         proxy_temp_path #{events_dir}/proxy;
-        #{'proxy_max_temp_file_size 0;' unless http_proxy_temp_limit?(advanced_http)}
+        #{http_proxy_defaults(advanced_http)}
         fastcgi_temp_path #{events_dir}/fastcgi;
         uwsgi_temp_path #{events_dir}/uwsgi;
         scgi_temp_path #{events_dir}/scgi;

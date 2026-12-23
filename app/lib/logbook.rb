@@ -19,6 +19,8 @@ module Logbook
   STATS = %i[requests client_errors server_errors bytes received].freeze
   # Match only Nginx's diagnostic prefix, never user-controlled request text.
   DETAILS = {
+    /could not build optimal proxy_headers_hash/i => 'Proxy headers do not fit the configured hash limits',
+    /empty URI in redirect to named location/i => 'The error handler had no request URI',
     /connection refused/i => 'Connection refused',
     /connection reset by peer/i => 'Connection reset by peer',
     /no route to host/i => 'No route to host',
@@ -57,6 +59,8 @@ module Logbook
     'Resource limit' => 'Check storage, open files and worker_connections.',
     'Listener unavailable' => 'Check for conflicting listener addresses and ports.',
     'Configuration error' => 'Review hostnames and custom Nginx directives.',
+    'Proxy header hash' => 'Check proxy_headers_hash_max_size and proxy_headers_hash_bucket_size in the HTTP configuration.',
+    'Empty request URI' => 'Check the error_page handler for requests that failed before URI parsing.',
     'File or socket permission error' => 'Check directory ownership, mount permissions and socket access.',
     'File or socket missing' => 'Check mounted files and running upstream processes.',
     'Ruby-Management unavailable' => 'Check Ruby-Management startup and restart times. If this continues, check Puma and its socket.',
@@ -67,6 +71,8 @@ module Logbook
     'Buffering' => 'Nginx used a temporary buffer. This alone does not mean the request failed. Check free space on /tmp.'
   }.freeze
   ERROR_CLASSES = {
+    /could not build optimal proxy_headers_hash/i => 'Proxy header hash',
+    /empty URI in redirect to named location/i => 'Empty request URI',
     /could not be resolved|host not found|no resolver defined/i => 'DNS resolution failed',
     /conflicting server name/i => 'Configuration error',
     /(?:temporarily |is )?buffered to a temporary file/i => 'Buffering',
@@ -291,9 +297,10 @@ module Logbook
     warn message
   end
 
-  def text(kind, user, scope: '', ip: '')
+  def text(kind, user, scope: '', ip: '', search: '')
     if %w[access saved_access].include?(kind)
-      return AccessArchive.recent(user, Access.scope_labels(user).keys, scope: scope, ip: ip, raw: true).reverse!
+      return AccessArchive.recent(user, Access.scope_labels(user).keys, scope: scope, ip: ip,
+                                  raw: true, search: search).reverse!
     end
     raise ArgumentError unless LogFiles::SOURCES.key?(kind)
     AccessArchive.current(kind, user, scope: scope)

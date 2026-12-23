@@ -17,12 +17,67 @@ module AccessArchive
   FILE_NAME = /\A\d{4}-\d\d-\d\d(?:-(hosts|streams)-([1-9]\d{0,18}))?(?:-legacy-[a-f0-9]{64})?(?:-part-\d+)?\.log(?:\.gz)?\z/
   URL = %r{https?://(?:[a-zA-Z0-9._-]{1,253}|\[[0-9a-fA-F:]{2,45}\])(?::\d{1,5})?/[a-zA-Z0-9._~+%/,:!=\[\]-]{0,1023}}
   VALID_URL = /\A#{URL}\z/
-  # Both orders use the same capture positions for filtering and API output.
-  SERVICE_PREFIX = /\A(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) ([a-zA-Z0-9][a-zA-Z0-9._-]{0,119})/
-  EVENT_FIELDS = /([A-Z]{2,12}) (\d{1,3}) (\d{1,20})(?: (?:upstream|access-denied|nginx))?(?: (#{URL}))?\n\z/
-  LINE = /#{SERVICE_PREFIX} [A-Z]{2} ([a-fA-F0-9.:]{2,45}) #{EVENT_FIELDS}/
-  IP_FIRST_LINE = /#{SERVICE_PREFIX} ([a-fA-F0-9.:]{2,45}) (?:(?:[🇦-🇿]{2}|🌐) )?[A-Z]{2} #{EVENT_FIELDS}/
-  LEGACY_LINE = /\A(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) ((?:hosts|streams):[1-9]\d{0,18}) ([a-fA-F0-9.:]{2,45}) ([A-Z]{2,12}) (\d{1,3}) (\d{1,20})(?: (#{URL}))?\n\z/
+  # Older files put the country after the IP, or have no country at all.
+  STAMP = /\A(?<stamp>\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)/
+  SERVICE_PREFIX = /#{STAMP} (?<label>[a-zA-Z0-9][a-zA-Z0-9._-]{0,119})/
+  IP = /(?<ip>[a-fA-F0-9.:]{2,45})/
+  EVENT_FIELDS = /(?<method>[A-Z]{2,12}) (?<status>\d{1,3}) (?<bytes>\d{1,20})/
+  SOURCE = /(?: (?:upstream|access-denied|nginx))?/
+  ENDING = /(?: (?<url>#{URL}))?\n\z/
+  LINE = /#{SERVICE_PREFIX} (?<country>[A-Z]{2}) #{IP} #{EVENT_FIELDS}#{SOURCE}#{ENDING}/
+  IP_FIRST_LINE = /#{SERVICE_PREFIX} #{IP} (?:(?:[🇦-🇿]{2}|🌐) )?(?<country>[A-Z]{2}) #{EVENT_FIELDS}#{SOURCE}#{ENDING}/
+  LEGACY_LINE = /#{STAMP} (?<label>(?:hosts|streams):[1-9]\d{0,18}) #{IP} #{EVENT_FIELDS}#{ENDING}/
+
+  # Parse once per request. Each alternative must match in full on one line.
+  class Search
+    MAX_LENGTH = 256
+    MAX_TERMS = 16
+    attr_reader :candidate
+
+    def initialize(query)
+      raise ArgumentError, "Search accepts up to #{MAX_LENGTH} characters." if query.length > MAX_LENGTH
+      @groups = query.downcase.split('|').map(&:split).reject(&:empty?)
+      raise ArgumentError, "Search accepts up to #{MAX_TERMS} terms." if @groups.sum(&:size) > MAX_TERMS
+      @groups.each do |group|
+        group.map! do |term|
+          case term
+          when /\A[a-z]{2}\z/ then [:country, term.upcase]
+          when /\A\d{3}\z/ then [:status, term]
+          when /\A\d(?:xx|\*\*)\z/ then [:status, term[0]]
+          else [:url, term.delete_prefix('url:')]
+          end
+        end
+      end
+      # Skip parsing unlikely lines on sparse searches. Pick a required term
+      # from each alternative. Only a parsed, authorized row can match below.
+      @candidate = Regexp.union(@groups.map do |group|
+        field, term = group.find { |key, _| key == :status } || group.first
+        case field
+        when :status then term.length == 1 ? / #{term}\d\d \d/ : / #{term} \d/
+        when :country then " #{term} "
+        when :url then /#{Regexp.escape(term)}/i
+        end
+      end)
+    end
+
+    def match?(row)
+      country = status = url = nil
+      @groups.any? do |group|
+        group.all? do |field, term|
+          case field
+          when :country
+            row.regexp != LEGACY_LINE && (country ||= row[:country]) == term
+          when :status
+            status ||= row[:status]
+            status.length == 3 && status.start_with?(term)
+          when :url
+            url ||= row[:url]&.downcase
+            url && !term.empty? && url.include?(term)
+          end
+        end
+      end
+    end
+  end
 
   def safe_url(value)
     return unless value.is_a?(String) && value.bytesize <= 1400 && value.ascii_only?
@@ -144,7 +199,8 @@ module AccessArchive
       if !legacy && scope == 'tls_rejected'
         next unless /\A[0-9a-fA-F.:]{2,45}\z/.match?(ip)
         services = buffers[day] ||= {}
-        (services[scope] ||= +''.b) << "#{stamp} TLS rejected #{Logbook.countries.access_code(ip)} #{ip}\n"
+        # The default listener reports the same event for absent and unknown SNI.
+        (services[scope] ||= +''.b) << "#{stamp} TLS rejected #{Logbook.countries.access_code(ip)} #{ip}  No matching HTTPS host (SNI missing or unrecognized)\n"
         next
       end
       if legacy
@@ -259,7 +315,7 @@ module AccessArchive
     end.sort_by(&:first).reverse!
   end
 
-  def reader(scope, ip, service, allowed, raw, path)
+  def reader(scope, ip, service, allowed, raw, path, filter)
     folder = File.basename(File.dirname(path))
     label = folder.partition('-#').first if service && LogFiles::SERVICE.match?(folder)
     last_stamp = at = nil
@@ -267,40 +323,43 @@ module AccessArchive
       next unless ip.empty? || line.include?(ip)
       line.force_encoding(Encoding::UTF_8)
       next unless line.valid_encoding?
+      next if filter && !filter.candidate.match?(line)
       if label && (match = LINE.match(line) || IP_FIRST_LINE.match(line))
-        next unless match[2] == label
+        next unless match[:label] == label
         key = service
       else
         match = LEGACY_LINE.match(line)
         next unless match
-        key = match[2]
+        key = match[:label]
         next if service && key != service
       end
       next unless scope.empty? || key == scope
       next if allowed && !allowed.key?(key)
-      next unless match[3].include?(ip)
-      if last_stamp != match[1]
+      next unless ip.empty? || match[:ip].include?(ip)
+      next if filter && !filter.match?(match)
+      if last_stamp != match[:stamp]
         begin
-          at = Time.iso8601(match[1]).to_i
-          last_stamp = match[1]
+          at = Time.iso8601(match[:stamp]).to_i
+          last_stamp = match[:stamp]
         rescue ArgumentError
           next
         end
       end
       next if at < @cutoff
       next [at, line] if raw
-      {'at'=>at, 'scope'=>key, 'ip'=>match[3], 'method'=>match[4],
-       'status'=>match[5].to_i, 'bytes'=>match[6].to_i, 'url'=>match[7]}.compact
+      {'at'=>at, 'scope'=>key, 'ip'=>match[:ip], 'method'=>match[:method],
+       'status'=>match[:status].to_i, 'bytes'=>match[:bytes].to_i, 'url'=>match[:url]}.compact
     end
   end
   private :reader, :candidates
 
-  def recent(user, scopes, scope:, ip:, raw: false)
+  def recent(user, scopes, scope:, ip:, raw: false, search: '')
+    filter = Search.new(search) unless search.empty?
     rows = []
     budget = MAX_READ
     candidates(user, scopes, scope, history: false).each do |_, service, allowed, path|
       break if budget.zero?
-      parse = reader(scope, ip, service, allowed, raw, path)
+      parse = reader(scope, ip, service, allowed, raw, path, filter)
       before = rows.size
       open_log(path) do |file|
         budget = reverse_lines(file, budget) do |line|
@@ -387,8 +446,9 @@ module AccessArchive
     []
   end
 
-  def history(user, scopes, scope:, ip:, cursor:, kind: 'access')
+  def history(user, scopes, scope:, ip:, cursor:, kind: 'access', search: '')
     if %w[access saved_access].include?(kind)
+      filter = Search.new(search) unless search.empty?
       files = candidates(user, scopes, scope, history: true)
     else
       parse = file_reader(kind, user, scope)
@@ -407,7 +467,7 @@ module AccessArchive
     return {lines: [], cursor: nil} if files.empty?
     name, service, allowed, path = files.shift
     ending = offset.to_i if key == name && offset && offset.match?(/\A[1-9]\d{0,17}\z/)
-    parse ||= reader(scope, ip, service, allowed, true, path)
+    parse ||= reader(scope, ip, service, allowed, true, path, filter)
     data, pos = open_log(path) { |file| window(file, name.end_with?('.gz'), ending) }
     lines = data.lines
     lines.shift if pos > data.bytesize

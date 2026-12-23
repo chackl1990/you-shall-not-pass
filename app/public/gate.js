@@ -445,6 +445,16 @@ function askAction(message, action = 'Continue', danger = false) {
     update();
   }
   showFields('#f-type', {ldap_host:['ldap'], ldap_port:['ldap'], ldap_dn:['ldap']});
+  const urlMode = document.getElementById('f-access_log_url');
+  if (urlMode) {
+    const updatePaths = () => {
+      const hidden = urlMode.value !== 'allowlist';
+      document.getElementById('access-log-allowlist').hidden = hidden;
+      document.getElementById('f-access_log_paths').disabled = hidden;
+    };
+    urlMode.addEventListener('change', updatePaths);
+    updatePaths();
+  }
   showFields('#f-default_site', {default_redirect_url:['redirect'], default_html:['html']});
   showFields('#f-login', {
     user_list_ids:['basic','gui','gui_totp'],

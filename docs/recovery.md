@@ -8,14 +8,14 @@ names and lock IDs.
 
 ```sh
 docker compose stop gate
-docker compose run --rm --no-deps gate bundle exec ruby bin/recover status
+docker compose run --rm --no-deps gate ruby bin/ysnp status
 ```
 
 Choose only the operation you need. Replace the example IDs and username
 with the results of the status command. All changes require `--confirm`
 as the last argument and create an audit entry.
 
-| Command after `bundle exec ruby bin/recover` | Effect |
+| Command after `docker compose run --rm --no-deps gate ruby bin/ysnp` | Effect |
 |---|---|
 | `unlock 12 --confirm` | Remove one management or global soft or hard lock by lock ID. |
 | `unblock 17 --confirm` | Detach one global blocklist entry by list ID. This can affect access across the entire proxy. Other assignments and the list itself remain intact. |
@@ -26,7 +26,7 @@ as the last argument and create an audit entry.
 For example, to remove lock 12 only and restart the service, run
 
 ```sh
-docker compose run --rm --no-deps gate bundle exec ruby bin/recover unlock 12 --confirm
+docker compose run --rm --no-deps gate ruby bin/ysnp unlock 12 --confirm
 docker compose start gate
 ```
 

@@ -5,9 +5,8 @@ require_relative 'identity'
 require_relative 'access'
 
 module AuthRoutes
-  # Keep six concurrent checks in total, including the delay after failures.
-  # Each entry point has its own capacity. A slow LDAP bind or a sleeping
-  # Basic handler must never borrow a slot from an interactive sign-in.
+  # Password checks use isolated queues. Failed attempts never sleep in a
+  # worker. Management and portals also keep separate, bounded cooldowns.
   BASIC_SLOTS = SizedQueue.new(2)
   CHALLENGE_BURST = 12
   CHALLENGE_WINDOW = 5.0
@@ -20,7 +19,26 @@ module AuthRoutes
       @sign_ins = SizedQueue.new(2)
       @challenges = SizedQueue.new(1)
       @clients = {}
+      @deadlines = {}
       @lock = Mutex.new
+    end
+
+    def cooldown(scope, ip, seconds = nil)
+      key = [scope, ip]
+      now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      @lock.synchronize do
+        if seconds
+          @deadlines.delete(key)
+          @deadlines[key] = now + seconds
+          @deadlines.shift if @deadlines.size > CHALLENGE_CLIENT_LIMIT
+          return seconds
+        end
+        deadline = @deadlines[key]
+        return unless deadline
+        return (deadline - now).ceil if deadline > now
+        @deadlines.delete(key)
+        nil
+      end
     end
 
     # Keep separate, bounded windows even when a console user shares an
@@ -85,6 +103,7 @@ module AuthRoutes
   end
 
   def basic_sign_in(name = nil, password = nil)
+    return false if login_wait
     user = unless %i[hard soft].include?(Access.lock(@scope, @ip))
              Identity.password_user(@scope, @resource, name, password)
            end
@@ -132,6 +151,10 @@ module AuthRoutes
   def auth_routes
     challenge = @path == '/_gate/challenge' || (@scope == 'admin' && @path == '/login/challenge')
     if @req.post? && (challenge || @path == login_path || @path.match?(%r{\A/_gate/(?:setup|verify|change|account)\z}))
+      unless challenge || (@path == '/_gate/account' && @params['action'] == 'signout')
+        wait = login_wait
+        return retry_login(wait) if wait
+      end
       busy = json({error: 'Sign-in busy. Try again shortly.'}, 429)
       busy[1]['retry-after'] = '5'
       if challenge
@@ -180,13 +203,23 @@ module AuthRoutes
   def auth_page(step, title, error = nil)
     @standalone = true
     @stage, @auth_error, @auth_title = step, error, title
+    @retry_after = login_wait unless %i[recovery changed basic].include?(step)
     response = render('auth', title)
+    response[1]['retry-after'] = @retry_after.to_s if @retry_after
     response[1]['cache-control'] = 'no-store'
     response
   end
 
+  def login_wait = form_limits.cooldown(@scope, @ip)
+
   def login_delay
-    sleep(5)
+    form_limits.cooldown(@scope, @ip, Store.settings.fetch('login_delay', 5).to_i.clamp(2, 60))
+  end
+
+  def retry_login(seconds)
+    response = json({error: 'Please wait before trying again.'}, 429)
+    response[1]['retry-after'] = seconds.to_s
+    response
   end
 
   def invalid_login(step, setup: false, logged: false)
@@ -218,7 +251,7 @@ module AuthRoutes
     return json({error: 'HTTPS required'}, 403) unless @req.ssl?
     return auth_page(:setup, 'Initial setup') unless @req.post?
     secrets = sealed_fields(:setup)
-    return invalid_login(:setup, setup: true) unless Identity.same?(Identity.setup_token, secrets['token'])
+    return invalid_login(:setup, setup: true) unless Identity.setup_tokens.valid?(secrets['token'])
     name = @params['username'].to_s.strip
     zone = @params['timezone']
     unless name.match?(/\A[a-z0-9._@+-]{1,100}\z/i) && Admin::SERVER_ZONES.include?(zone)
@@ -226,13 +259,15 @@ module AuthRoutes
     end
     return auth_page(:setup, 'Check settings', 'Passwords must match.') unless secrets['password'] == secrets['confirm']
     password = Identity.password_hash(secrets['password'])
-    user = Store.db.transaction(mode: :immediate) do
-      next unless Store.all('users').empty? && Access.attempt('admin', @ip, true, setup: true)
+    logged = false
+    user = Identity.setup_tokens.consume(secrets['token']) do
+      logged = true
+      next unless Access.attempt('admin', @ip, true, setup: true)
       @resource = Store.save('settings', Store.settings.merge('timezone'=>zone))
       Store.save('users', 'username'=>name, 'name'=>name, 'password_hash'=>password,
                           'admin'=>true, 'enabled'=>true, 'totp_required'=>@params['totp'] == '1')
     end
-    return invalid_login(:setup, logged: true) unless user
+    return invalid_login(:setup, setup: true, logged: logged) unless user
     ENV['TZ'] = zone
     return issue_login(user, step: 'enroll', pending: ROTP::Base32.random) if user['totp_required']
     issue_login(user, remember: @params['remember'] == '1')

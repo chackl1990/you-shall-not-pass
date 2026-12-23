@@ -39,6 +39,19 @@
     return JSON.stringify({ id, key: b64(await subtle.exportKey('spki', pair.publicKey)), iv: b64(iv), data: b64(data) });
   }
 
+  const notice = document.querySelector('[data-retry-after]');
+  const retryAt = notice ? performance.now() + Number(notice.dataset.retryAfter) * 1000 : 0;
+  if (notice) {
+    const buttons = document.querySelectorAll('form[data-sealed] button');
+    function tick() {
+      const remaining = Math.ceil((retryAt - performance.now()) / 1000);
+      for (const button of buttons) button.disabled = remaining > 0;
+      if (remaining <= 0) return notice.remove();
+      notice.textContent = 'Try again in ' + remaining + (remaining === 1 ? ' second.' : ' seconds.');
+      setTimeout(tick, 1000);
+    }
+    tick();
+  }
   for (const form of document.querySelectorAll('form[data-sealed]')) {
     const warn = msg => {
       form.querySelector('[data-seal-error]')?.remove();
@@ -61,7 +74,7 @@
     }
     form.addEventListener('submit', async e => {
       e.preventDefault();
-      if (form.dataset.busy) return;
+      if (form.dataset.busy || performance.now() < retryAt) return;
       form.dataset.busy = '1';
       try {
         const action = new URL(form.getAttribute('action'), location.href);

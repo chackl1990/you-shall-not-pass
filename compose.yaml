@@ -32,5 +32,6 @@ services:
       - ./data:/data
       - ./app:/app
     environment:
+      YSNP_LANDLOCK_MODE: ${YSNP_LANDLOCK_MODE:-}
       TZ: ${TZ:-Europe/Vienna}
     stop_grace_period: 30s

@@ -17,9 +17,19 @@ module Gate
     end
   end
 
+  # Route and authentication changes require fresh browser grants. Network
+  # rules are checked on each authorization, including network-only grants.
+  def grants_changed?(old, record)
+    fields = %w[login auth_domain timeout totp_keys user_list_ids]
+    StreamControl.route(old) != StreamControl.route(record) || old.values_at(*fields) != record.values_at(*fields)
+  end
+
   def clear_leases(id)
-    Store.db[:leases].where(stream: Integer(id)).delete
-    Identity.identities.where(scope: "streams:#{id}").delete
+    Store.db.transaction(mode: :immediate) do
+      removed = Store.db[:leases].where(stream: Integer(id)).delete
+      Identity.identities.where(scope: "streams:#{id}").delete
+      Store.stream_access_changed if removed.positive?
+    end
   end
 
   # A network exception can satisfy the credential policy. It must not turn
@@ -55,8 +65,11 @@ module Gate
     expiry = now + resource.fetch('timeout',30)
     leases = Store.db[:leases]
     case action
-    when 'start' then leases.insert(key.merge(expires:expiry))
-    when 'stop' then leases.where(key).delete
+    when 'start'
+      leases.insert(key.merge(expires:expiry))
+      Store.stream_access_changed
+    when 'stop'
+      Store.stream_access_changed if leases.where(key).delete.positive?
     when 'pulse'
       changed = leases.where(key).where { expires > now }.update(expires:expiry)
       raise ArgumentError, 'Authorization expired' if changed.zero?

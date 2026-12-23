@@ -201,9 +201,12 @@ module ApiRoutes
   end
 
   def api_confirm_admin?
+    return false if login_wait
     return false unless @actor['admin'] && Access.lock('admin', @ip) != :soft
     verified = Identity.matches?(@actor['password_hash'], @req.get_header('HTTP_X_CONFIRM_PASSWORD'))
-    Access.attempt('admin', @ip, verified)
+    accepted = Access.attempt('admin', @ip, verified)
+    login_delay unless accepted
+    accepted
   end
 
   def api_fields!(input, keys)
@@ -224,6 +227,8 @@ module ApiRoutes
   end
 
   def api_login(second_factor)
+    wait = login_wait
+    return retry_login(wait) if wait
     body = api_payload
     unless Access.lock('admin', @ip) == :soft
       if second_factor

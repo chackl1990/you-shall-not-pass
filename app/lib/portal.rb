@@ -28,6 +28,7 @@ class Portal
                  'incoming_port'=>'@@port@@', 'timeout'=>'@@timeout@@',
                  'tcp'=>flags.include?('c'), 'udp'=>flags.include?('u')}
     @auth_title = '@@title@@'
+    @retry_after = '@@delay@@' if flags.include?('d')
     @auth_error = '@@error@@' if flags.include?('e')
     @qr = '@@qr@@' if flags.include?('q')
     @ip = '@@ip@@'

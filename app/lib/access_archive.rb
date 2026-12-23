@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'store'
+require_relative 'access_url'
 
 require 'time'
 require 'zlib'
@@ -15,15 +16,13 @@ module AccessArchive
   BATCH = 4096
   MAX_READ = 4 * 1024 * 1024
   FILE_NAME = /\A\d{4}-\d\d-\d\d(?:-(hosts|streams)-([1-9]\d{0,18}))?(?:-legacy-[a-f0-9]{64})?(?:-part-\d+)?\.log(?:\.gz)?\z/
-  URL = %r{https?://(?:[a-zA-Z0-9._-]{1,253}|\[[0-9a-fA-F:]{2,45}\])(?::\d{1,5})?/[a-zA-Z0-9._~+%/,:!=\[\]-]{0,1023}}
-  VALID_URL = /\A#{URL}\z/
   # Older files put the country after the IP, or have no country at all.
   STAMP = /\A(?<stamp>\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)/
   SERVICE_PREFIX = /#{STAMP} (?<label>[a-zA-Z0-9][a-zA-Z0-9._-]{0,119})/
   IP = /(?<ip>[a-fA-F0-9.:]{2,45})/
   EVENT_FIELDS = /(?<method>[A-Z]{2,12}) (?<status>\d{1,3}) (?<bytes>\d{1,20})/
   SOURCE = /(?: (?:upstream|access-denied|nginx))?/
-  ENDING = /(?: (?<url>#{URL}))?\n\z/
+  ENDING = /(?: (?<url>#{AccessURL::URL}))?\n\z/
   LINE = /#{SERVICE_PREFIX} (?<country>[A-Z]{2}) #{IP} #{EVENT_FIELDS}#{SOURCE}#{ENDING}/
   IP_FIRST_LINE = /#{SERVICE_PREFIX} #{IP} (?:(?:[🇦-🇿]{2}|🌐) )?(?<country>[A-Z]{2}) #{EVENT_FIELDS}#{SOURCE}#{ENDING}/
   LEGACY_LINE = /#{STAMP} (?<label>(?:hosts|streams):[1-9]\d{0,18}) #{IP} #{EVENT_FIELDS}#{ENDING}/
@@ -79,13 +78,8 @@ module AccessArchive
     end
   end
 
-  def safe_url(value)
-    return unless value.is_a?(String) && value.bytesize <= 1400 && value.ascii_only?
-    return unless VALID_URL.match?(value)
-    return if value.match?(%r{://[^/]+/.*(?:token|password|secret|session|reset|invite|oauth|auth/|otp/|%2f|%2e|%3f)}i)
-    return if value.match?(%r{://[^/]+/.*challenge}i) && !value.end_with?('/.well-known/acme-challenge/[redacted]')
-    +''.b << value
-  end
+  def url_policy(scope) = @url_policies[scope]
+  def safe_url(value, scope = 'default') = url_policy(scope)&.filter(value)
 
   def setup
     @root = LogFiles.root
@@ -107,14 +101,19 @@ module AccessArchive
   end
 
   def configure(scopes, startup: false, now: Time.now.to_i)
+    marker = Regexp.new(AccessURL.markers(Store.settings), Regexp::IGNORECASE)
+    policies = {'default'=>AccessURL.new({}, marker)}
     # Event timestamps have second precision. Never backfill the RAM ring
     # or unparsed input from before the administrator enabled persistence.
     @names = %w[hosts streams].each_with_object({}) do |kind, names|
       Store.all(kind).each do |item|
         name = LogFiles.service_name(kind, item)
-        names["#{kind}:#{item['id']}"] = [name, name.partition('-#').first].freeze
+        scope = "#{kind}:#{item['id']}"
+        policies[scope] = AccessURL.new(item, marker)
+        names[scope] = [name, name.partition('-#').first].freeze
       end
     end.freeze
+    @url_policies = policies.freeze
     previous = @since
     @since = scopes.to_h { |scope| [scope, previous.fetch(scope, startup ? 0 : now + 1)] }.freeze
   end
@@ -125,6 +124,13 @@ module AccessArchive
 
   def append(row)
     since = @since[row['scope']]
+    # Also protect the RAM ring from stale workers and older JSON formats.
+    # Do this before sharing the event with either reader or writer.
+    if row['url']
+      url = safe_url(row['url'], row['scope']) if since && row['scope'] != 'default'
+      row['url'] = url
+      row.delete('url') unless url
+    end
     return unless since && row['at'] >= since
     @guard.synchronize do
       if @pending.size < LIMIT

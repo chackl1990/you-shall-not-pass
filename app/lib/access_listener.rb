@@ -51,7 +51,7 @@ class AccessListener
   class Worker
     include Scgi
     FIELDS = %w[CONTENT_LENGTH SCGI GATE_SCOPE GATE_CHECK GATE_IP GATE_LOCATION SCHEME
-                XFF REAL_IP CF_IP COOKIE AUTHORIZATION].freeze
+                XFF REAL_IP CF_IP COOKIE AUTHORIZATION BASIC_PROMPT].freeze
     EMPTY = {
       200=>"Status: 200 OK\r\nContent-Length: 0\r\n\r\n",
       204=>"Status: 204 No Content\r\nContent-Length: 0\r\n\r\n",
@@ -106,6 +106,12 @@ class AccessListener
       cookies = parse_cookies(fields, data) unless fields['COOKIE'].to_s.empty?
       policy = PortalPolicy.new
       status, headers = policy.call(data, access: true)
+      # Signal the first Basic challenge separately so only failures incur
+      # the event-driven NGINX delay. Older configs still expect a 401.
+      if status == 401 && headers['www-authenticate'] && fields['BASIC_PROMPT'] == '1' && fields['AUTHORIZATION'].to_s.empty?
+        status = 403
+        headers = {'x-gate-redirect'=>'prompt'}
+      end
       # Keep the verified address for logging even when a host rule denies access.
       headers['x-gate-visitor'] = policy.verified_visitor if policy.verified_visitor
       if status == 200 && cookies

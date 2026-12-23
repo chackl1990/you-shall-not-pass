@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'store'
+require_relative 'isolation'
 require_relative 'access'
 require_relative 'identity'
 require_relative 'proxy'
@@ -63,6 +64,7 @@ module Management
   end
 
   def validate_resource!(kind, row)
+    AccessURL.mode(row)
     raise ArgumentError, 'Choose a login method' unless %w[none basic gui gui_totp totp].include?(row.fetch('login','none'))
     raise ArgumentError, 'Unknown rule' unless %w[allow deny].include?(row.fetch('default_rule','allow')) &&
       %w[allow deny].include?(row.fetch('conflict','deny')) && %w[and or].include?(row.fetch('logic','and'))
@@ -113,9 +115,28 @@ module Management
     names.all? { |name| Certificates.covers?(id, name.partition('/').first) }
   end
 
+  def change_transaction(kind)
+    Store.db.transaction(mode: :immediate) do
+      # Proxy.apply recovers rejected candidates itself. If a later SQL
+      # rollback undoes a successful install, restore the committed TLS
+      # sockets before releasing the pause registered by Store.save/delete.
+      activated = false
+      if kind == 'streams'
+        Store.db.after_rollback(savepoint: true) do
+          Store.db.transaction(mode: :immediate) { Proxy.apply(reuse: true) } if activated
+        rescue StandardError => e
+          # Never substitute another route for a missing versioned socket.
+          warn "Stream rollback requires an NGINX reload (#{e.class})"
+        end
+      end
+      yield.tap { activated = true }
+    end
+  end
+  private :change_transaction
+
   def save(kind, input, user)
     raise Forbidden unless KINDS.include?(kind)
-    Store.db.transaction(mode: :immediate) do
+    change_transaction(kind) do
       old = Store.get(kind,input['id'])
       raise Forbidden unless permitted?(user,kind,old)
       raise Forbidden unless user['admin'] || RESOURCES.include?(kind)
@@ -133,7 +154,8 @@ module Management
         # A console host has a fixed internal destination. Discard inactive
         # proxy fields when converting an existing host in the editor.
         %w[target scheme port websockets cache proxy_redirect proxy_buffering tuning
-           acme_passthrough acme_port forward_auth persist_access_log redirect_url redirect_code preserve_path].each { |key| row.delete(key) }
+           acme_passthrough acme_port forward_auth persist_access_log access_log_url access_log_paths
+           redirect_url redirect_code preserve_path].each { |key| row.delete(key) }
       end
       if old && old['npm_origin'] && RESOURCES.include?(kind)
         # Review can only be cleared explicitly in an administrator's editor.
@@ -199,7 +221,12 @@ module Management
       when 'locks' then Access.validate_lock!(row)
       when 'settings'
         raise Forbidden unless old && old['id'] == 1
+        mode = Isolation.validate(row.delete('landlock_mode')) if row.key?('landlock_mode')
+        raise ArgumentError, 'Landlock mode is set by the container.' if mode && Isolation.overridden?
+        delay = row.fetch('login_delay', 5)
+        raise ArgumentError, 'Login delay must be 2–60 seconds.' unless delay.is_a?(Integer) && (2..60).cover?(delay)
         Access.validate_settings!(row)
+        AccessURL.markers(row)
         if row.values_at('geoip_source', 'geoip_url') != old.values_at('geoip_source', 'geoip_url')
           Feeds.source('geoip').update(refresh_at: 0)
         end
@@ -214,10 +241,11 @@ module Management
       admin_left! if kind == 'users'
       scope = "#{kind}:#{record['id']}"
       audit(user, old ? 'Updated' : 'Created', scope)
-      Gate.clear_leases(record['id']) if kind == 'streams'
+      Gate.clear_leases(record['id']) if kind == 'streams' && old && Gate.grants_changed?(old, record)
       Proxy.apply if %w[hosts streams settings].include?(kind)
       if kind == 'settings'
         ENV['TZ'] = record['timezone']
+        Store.db.after_commit { Isolation.save(mode, Store.data) } if mode && mode != Isolation.requested
         Store.db.after_commit { Monitoring.configure } if defined?(Monitoring)
       end
       record
@@ -226,7 +254,7 @@ module Management
 
   def delete(kind, id, user, acl_id: nil)
     raise Forbidden unless (KINDS - ['settings']).include?(kind)
-    Store.db.transaction(mode: :immediate) do
+    change_transaction(kind) do
       row = Store.get(kind,id) or raise ArgumentError, 'Record no longer exists'
       raise Forbidden unless user['admin'] || (kind == 'locks' && row['type'] == 'soft' && permitted?(user,kind,row))
       raise ArgumentError, 'Certificate revocation is in progress.' if kind == 'certificates' && row['status']=='revoking'

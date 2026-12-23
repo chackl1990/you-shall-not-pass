@@ -9,7 +9,8 @@ require 'rubygems/uninstaller'
 class GemMaintenance
   Bundle = Struct.new(:names, :paths)
 
-  def initialize(home, bundle, version)
+  def initialize(home, bundle, version, blocked: false)
+    @blocked = blocked
     @home, @bundle, @version = home, bundle, version
     @dir = File.join(home, '.runtime')
     @checkout = File.expand_path('Gemfile')
@@ -21,6 +22,7 @@ class GemMaintenance
   end
 
   def run(update: false, check: false)
+    abort 'Gem installation blocked by Landlock policy.' if @blocked && update
     raise 'Invalid gem cache' unless File.realpath(@home) == File.expand_path(@home)
     FileUtils.mkdir_p(@dir)
     raise 'Invalid gem runtime directory' if File.symlink?(@dir)
@@ -65,6 +67,45 @@ class GemMaintenance
   end
 
   # Live Ruby processes may still lazily require files from the active set.
+  # Without isolation do not resolve a new bundle, evaluate downloaded gem
+  # specifications or fetch packages. Report registry metadata only.
+  def check_metadata
+    require 'net/http'
+    require 'timeout'
+    current = versions(@active)
+    http = Net::HTTP.new('rubygems.org', 443, nil)
+    http.use_ssl = true
+    http.open_timeout = http.read_timeout = 6
+    changes = []
+    Timeout.timeout(90) do
+      http.start do
+        current.each do |name, installed|
+          next unless name.match?(/\A[a-zA-Z0-9_.-]+\z/)
+          latest = latest_version(http, name)
+          next unless latest && installed.split(', ').all? { |v| Gem::Version.new(v) < Gem::Version.new(latest) }
+          changes << [name, installed, latest]
+        end
+      end
+    end
+    File.write("#{@available}.new", JSON.generate(changes))
+    File.rename("#{@available}.new", @available)
+    File.write(@status, 'Registry metadata only. Compatibility has not been checked.')
+  rescue StandardError
+    File.write(@status, 'Could not check registry metadata. No changes made.')
+    abort 'Gem metadata check failed.'
+  end
+
+  def latest_version(http, name)
+    body = +''
+    http.get("/api/v1/versions/#{name}/latest.json") do |chunk|
+      raise IOError if body.bytesize + chunk.bytesize > 4096
+      body << chunk
+    end.value
+    version = JSON.parse(body).fetch('version')
+    raise IOError unless version.is_a?(String) && version.bytesize <= 100 && Gem::Version.correct?(version)
+    version
+  end
+
   # Only install additions here. Never prune gems or swap their lock in use.
   def stage
     FileUtils.cp(@active, @candidate)
@@ -89,7 +130,7 @@ class GemMaintenance
 
   def boot
     result = 'Using cached dependencies'
-    if File.file?(@pending)
+    if !@blocked && File.file?(@pending)
       FileUtils.cp(@active, @candidate)
       FileUtils.cp(@pending, "#{@candidate}.lock")
       runtime = usable?(@candidate)
@@ -149,6 +190,10 @@ class GemMaintenance
   def ensure_bundle(file)
     specs = usable?(file)
     return specs if specs
+    if @blocked
+      warn 'Missing locked gems. Protected mode blocks installation without Landlock. Review YSNP_LANDLOCK_MODE on the Docker host.'
+      return
+    end
     puts "Restoring locked gems for #{file}"
     return unless command(file, 'install', '--jobs', '1', '--retry', '1')
     usable?(file)

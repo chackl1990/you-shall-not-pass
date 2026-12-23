@@ -70,11 +70,11 @@ module RamEvents
 
   def push(row)
     return unless @ring && global?
+    AccessArchive.append(row) if AccessArchive.enabled? || row['url']
     @guard.synchronize do
       @ring[@index] = row
       @index = (@index + 1) % CAPACITY
     end
-    AccessArchive.append(row) if AccessArchive.enabled?
   end
 
   def clear_recent
@@ -99,7 +99,7 @@ module RamEvents
     return unless Store.monitoring?
     if scope == 'admin' && status == 421 && (!@last_misdirected || at >= @last_misdirected + 60)
       @last_misdirected = at
-      warn 'NGINX: management HTTP 421. Use the configured management hostname or check bin/recover status offline.'
+      warn 'NGINX: management HTTP 421. Use the configured management hostname or check ruby bin/ysnp status offline.'
     end
     if ip && global?
       # Do not keep an entire access-log chunk alive for a long IPv6 value.
@@ -107,7 +107,7 @@ module RamEvents
       event = {'at'=>at, 'scope'=>scope, 'status'=>status, 'bytes'=>bytes,
            'ip'=>ip, 'method'=>Logbook::METHODS.include?(method) ? method : 'OTHER'}
       event['source'] = source if status >= 400 && %w[upstream access-denied nginx].include?(source)
-      event['url'] = AccessArchive.safe_url(url) if url && !url.eql?('')
+      event['url'] = url if url && !url.eql?('')
       push(event)
     end
     return if scope == 'admin' || scope == 'default'

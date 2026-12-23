@@ -30,6 +30,64 @@ class ConsoleTest < GateTest
                  'HTTP_X_GATE_IP'=>ip,'HTTP_COOKIE'=>cookie,params:params)
   end
 
+  def test_security_settings_and_delay_limits
+    admin = Store.save('users', 'username'=>'operator', 'admin'=>true, 'enabled'=>true)
+    token = Identity.issue('admin', Store.settings, admin)
+    page = request('GET','/settings',token:token)
+    assert_equal 200, page.status
+    assert_includes page.body, 'Landlock enforcement'
+    assert_match(/id="f-login_delay"[^>]+min="2" max="60"[^>]+value="5"/, page.body)
+    assert_includes page.body, 'Protected (default)'
+    changes = {'id'=>1}
+    [1,61,'5',2.5].each do |bad|
+      assert_raises(ArgumentError, Sequel::DatabaseError) { Management.save('settings', changes.merge('login_delay'=>bad), admin) }
+    end
+    assert_raises(ArgumentError, Sequel::DatabaseError) { Management.save('settings', changes.merge('landlock_mode'=>'other'),admin) }
+    assert_raises(Management::Forbidden, Sequel::DatabaseError) { Management.save('settings', changes.merge('login_delay'=>2),@owner) }
+    Proxy.stub(:apply, true) do
+      Management.save('settings', changes.merge('login_delay'=>2),admin)
+      assert_equal 2, Store.settings.fetch('login_delay')
+      Isolation.stub(:overridden?, false) do
+        Isolation.stub(:save, ->(mode, dir) { assert_equal ['strict',@tmp], [mode, dir] }) do
+          Management.save('settings', changes.merge('landlock_mode'=>'strict'), admin)
+        end
+      end
+      refute Store.settings.key?('landlock_mode')
+    end
+  end
+
+  def test_login_cooldown_does_not_consume_a_slot_or_cross_scopes
+    ip = '192.0.2.234'
+    scope = 'hosts:7283'
+    handler = Class.new do
+      include AuthRoutes
+      def initialize(scope, ip)
+        @scope, @ip = scope, ip
+      end
+      def sleep(*) = raise('worker blocked')
+    end
+    portal = handler.new(scope, ip)
+    assert_equal 5, portal.with_auth_slot(AuthRoutes::BASIC_SLOTS, false) { portal.login_delay }
+    assert_empty AuthRoutes::BASIC_SLOTS
+    assert_equal 5, portal.login_wait
+    refute portal.basic_sign_in('unused', 'unused')
+    assert_nil handler.new('admin', ip).login_wait
+    assert_nil handler.new('hosts:7284', ip).login_wait
+    assert_nil handler.new(scope, '192.0.2.235').login_wait
+    admin = handler.new('admin', ip)
+    admin.login_delay
+    response = request('POST','/login', ip:ip, params:{'username'=>'operator', '_sealed'=>'ignored'})
+    assert_equal 429, response.status
+    assert_equal '5', response['retry-after']
+    api = @app.post('https://portal.test/api/v1/tokens', 'HTTP_X_GATE_SCOPE'=>'admin','HTTP_X_GATE_IP'=>ip)
+    assert_equal 429, api.status
+    assert_equal '5', api['retry-after']
+    limits = AuthRoutes::FormLimits.new
+    Process.stub(:clock_gettime, 123.0) { limits.cooldown(scope, ip, 2) }
+    Process.stub(:clock_gettime, 124.8) { assert_equal 1, limits.cooldown(scope, ip) }
+    Process.stub(:clock_gettime, 125.0) { assert_nil limits.cooldown(scope, ip) }
+  end
+
   def test_management_listener_rejects_public_scopes_and_checks
     host = Store.save('hosts', 'enabled'=>true, 'login'=>'gui')
     [@scope, "hosts:#{host['id']}", 'global'].each do |scope|
@@ -282,6 +340,42 @@ class ConsoleTest < GateTest
     AuthRoutes::CHALLENGE_BURST.times { assert AuthRoutes::PORTAL.challenge_allowed?(client) }
     refute AuthRoutes::PORTAL.challenge_allowed?(client)
     assert_equal 200, request('POST','/login/challenge',ip:client,params:{'operation'=>'/login'}).status
+  end
+
+  def test_access_log_url_fields_are_service_scoped_and_terms_are_admin_only
+    admin = Store.save('users', 'username'=>'operator', 'admin'=>true, 'enabled'=>true)
+    token = Identity.issue('admin', Store.settings, admin)
+    manager = Identity.issue('admin', Store.settings, @owner)
+    %w[hosts streams].each do |kind|
+      page = request('GET', "/#{kind}/new", token:token).body
+      assert_includes page, 'name="access_log_url"'
+      assert_includes page, '<option value="sanitized" selected>'
+      assert_includes page, 'name="access_log_paths"'
+    end
+    terms = {'access_log_redact_terms'=>"ticket.id\r\n voucher \n"}
+    assert_includes request('GET', '/settings', token:token).body, 'name="access_log_redact_terms"'
+    assert_equal 403, request('POST', '/settings', token:manager, params:terms.dup).status
+    Proxy.stub(:apply, true) do
+      assert_equal 303, request('POST', '/settings', token:token, params:terms.dup).status
+      assert_equal %w[ticket.id voucher], Store.settings['access_log_redact_terms']
+      %w[.* /foo non%20literal ";return].each do |invalid|
+        assert_equal 422, request('POST', '/settings', token:token, params:{'access_log_redact_terms'=>invalid}).status
+      end
+      path = "/streams/#{@service['id']}"
+      input = {'access_log_url'=>'allowlist', 'access_log_paths'=>"/health\r\n/Version/1.0", 'persist_access_log'=>'1',
+               'access_log_redact_terms'=>'manager'}
+      assert_equal 303, request('POST', path, token:manager, params:input.dup).status
+      row = Store.get('streams', @service['id'])
+      assert_equal 'allowlist', row['access_log_url']
+      assert_equal %w[/health /Version/1.0], row['access_log_paths']
+      refute row.key?('access_log_redact_terms')
+      assert_equal %w[ticket.id voucher], Store.settings['access_log_redact_terms']
+      assert_equal 422, request('POST', path, token:manager, params:input.merge('access_log_url'=>'all')).status
+      ['', '/*', '/a?key=x', '/a/../b', '//a', '/$host', '/a%2fb', '/a;b', 'https://x.test'].each do |invalid|
+        assert_equal 422, request('POST', path, token:manager, params:input.merge('access_log_paths'=>invalid)).status
+      end
+      assert_equal row, Store.get('streams', @service['id'])
+    end
   end
 
   def test_hostname_restriction_requires_an_exact_working_name

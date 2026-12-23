@@ -8,7 +8,7 @@ require_relative 'import_review'
 module Admin
   NAMES = {'hosts'=>'Hosts','streams'=>'Streams','users'=>'Management users','user_lists'=>'User lists','members'=>'List members',
            'lists'=>'Access lists','locks'=>'Security','settings'=>'Settings','certificates'=>'Certificates'}.freeze
-  COMMON = %w[name enabled persist_access_log target port certificate_id default_rule conflict allow_ids deny_ids bypass_ids
+  COMMON = %w[name enabled persist_access_log access_log_url access_log_paths target port certificate_id default_rule conflict allow_ids deny_ids bypass_ids
               logic login user_list_ids otp_bypass_ids manager_ids].freeze
   FIELDS = {
     'hosts'=>COMMON + %w[type domains scheme websockets cache block_exploits proxy_redirect proxy_buffering acme_passthrough acme_port forward_auth advanced locations
@@ -18,13 +18,13 @@ module Admin
     'user_lists'=>%w[name enabled type ldap_host ldap_port ldap_dn],
     'members'=>%w[list_id username name enabled email totp_required force_change],
     'lists'=>%w[name type entries list_ids enabled url format column interval description],
-    'settings'=>%w[timezone management_domain management_certificate_id global_ids trusted_proxies log_interval stream_check_interval dns_grace geoip_source geoip_url retention advanced_http default_site default_redirect_url default_html],
+    'settings'=>%w[login_delay landlock_mode timezone management_domain management_certificate_id global_ids trusted_proxies log_interval access_log_redact_terms stream_check_interval dns_grace geoip_source geoip_url retention advanced_http default_site default_redirect_url default_html],
     'locks'=>%w[rule type scope expires_at]
   }.freeze
   BOOLEAN = %w[persist_access_log enabled websockets cache block_exploits proxy_redirect proxy_buffering acme_passthrough forward_auth preserve_path force_ssl http2 hsts
                hsts_subdomains cloudflare_only tcp udp stream_tls admin totp_required force_change].freeze
   NUMBERS = %w[port acme_port ldap_port list_id incoming_port timeout redirect_code certificate_id management_certificate_id
-               dns_grace log_interval retention expires_at interval].freeze
+               dns_grace login_delay log_interval retention expires_at interval].freeze
 
   # Include aliases from the installed tzdata so saved and browser zones survive edits.
   SERVER_ZONES = Dir.glob('**/*', base: '/usr/share/zoneinfo').select do |name|
@@ -196,13 +196,15 @@ module Admin
     when '/backups'
       raise Management::Forbidden unless @user['admin']
       if @req.post? && @params['action'] == 'restore'
+        wait = login_wait
+        return retry_login(wait) if wait
         return limited_auth(json({error:'Retry later'}, 429)) do
           fields = sealed_fields
           Backups.perform(@params.merge('backup_id'=>fields['backup_id']), @user, password: fields['password'], ip: @ip)
           redirect('/backups')
         rescue Backups::WrongPassword
           login_delay
-          error_page('Incorrect management password.')
+          error_page("Incorrect management password. Retry in #{login_wait} seconds.")
         end
       end
       if @req.post?
@@ -309,6 +311,7 @@ module Admin
     FIELDS.fetch(@kind).each do |key|
       next if !@user['admin'] && %w[advanced locations manager_ids].include?(key)
       value = @params[key]
+      next if key == 'landlock_mode' && (value.nil? || Isolation.overridden?)
       result[key] = if @kind == 'hosts' && key == 'certificate_id' && !@record && (value.nil? || value == 'auto')
                       Certificates.preferred(host_domains)
                     elsif key == 'domains'
@@ -322,6 +325,10 @@ module Admin
                       value.to_s.empty? ? nil : Integer(value,10)
                     elsif key == 'trusted_proxies'
                       Array(value).flat_map { |entry| entry.to_s.split(/[\s,]+/) }.reject(&:empty?).uniq
+                    elsif %w[access_log_redact_terms access_log_paths].include?(key)
+                      next if value.nil?
+                      raise ArgumentError unless value.is_a?(String)
+                      value.lines.map(&:strip).reject(&:empty?).uniq
                     elsif key == 'entries'
                       value.to_s.split(/[\s,]+/).reject(&:empty?).uniq
                     elsif key == 'locations'

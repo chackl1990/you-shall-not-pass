@@ -3,6 +3,7 @@
 abort unless (ENV.keys - %w[LANG RUBYLIB LD_LIBRARY_PATH]).empty?
 require_relative '../lib/public_portal'
 require 'fiddle'
+require_relative '../lib/isolation'
 
 # Preload templates and encoding support before sealing the process.
 Portal.new('auth', 'login', '').html
@@ -51,6 +52,8 @@ accept_lock = Mutex.new
 ready = Queue.new
 Digest::SHA256.hexdigest('scope')
 JSON.parse(JSON.generate({'ready'=>true}))
+isolate = ARGV.delete('--landlock')
+Isolation.restrict!(:public) if isolate
 workers = Array.new(PortalProtocol::WORKERS) do |index|
   channel = IO.for_fd(index + 4, 'r+')
   channel.sync = true
@@ -82,7 +85,7 @@ end
 Sandbox.install unless ARGV == ['--emulated-smoke']
 workers.size.times { ready << true }
 STDOUT.sync = true
-puts 'ready'
+puts "ready #{isolate ? 1 : 0} #{ARGV == ['--emulated-smoke'] ? 0 : 1}"
 while STDIN.gets(12) == "health\n"
   html = Portal.new('auth', 'login', '').html
   STDOUT.write(workers.all?(&:alive?) && html.include?('id="password"') && html.include?('@@csrf@@') ? '1' : '0')

@@ -74,11 +74,11 @@ After administrator setup run the following from the project directory with the 
 
 ```sh
 docker compose stop gate
-docker compose run --rm --no-deps -v "$PWD/../snapshot:/migration:ro" gate bundle exec ruby lib/migration.rb preview
+docker compose run --rm --no-deps -v "$PWD/../snapshot:/migration:ro" gate ruby bin/ysnp migration preview
 ```
 
 ```sh
-docker compose run --rm --no-deps -v "$PWD/../snapshot:/migration:ro" gate bundle exec ruby lib/migration.rb import
+docker compose run --rm --no-deps -v "$PWD/../snapshot:/migration:ro" gate ruby bin/ysnp migration import
 docker compose start gate
 ```
 

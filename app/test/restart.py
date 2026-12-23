@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 import time
 
-from browser import BASE, PASSWORD, sync_playwright
+from browser import BASE, PASSWORD, setup_sockets, setup_token, sync_playwright
 
 REVISION = 'abc1234567' * 4
 
@@ -56,7 +56,8 @@ def request_restore(page, service):
         assert '_sealed=' in body and password not in body
         if password != PASSWORD:
             assert response.status == 422
-            page.get_by_text('Incorrect management password.', exact=True).wait_for()
+            page.get_by_text('Incorrect management password. Retry in').wait_for()
+            time.sleep(5.1)
             assert service.poll() is None
     page.locator('[data-restarting]').wait_for()
     assert page.url.split('?')[0] == BASE + '/backups'
@@ -121,8 +122,10 @@ def exercise(folder):
 
     state = None
     for boot in [1, 2, 3, 4]:
+        boot_env = env.copy()
+        listener, client = setup_sockets(boot_env, app)
         with path.open('wb') as out:
-            service = subprocess.Popen(['ruby', 'bin/boot'], cwd=app, env=env,
+            service = subprocess.Popen(['ruby', 'bin/boot'], cwd=app, env=boot_env, stdin=listener,
                                        stdout=out, stderr=out, start_new_session=True)
         try:
             def ready(count=1):
@@ -161,7 +164,7 @@ def exercise(folder):
                         assert rows.filter(has_text='.zip').count() == 2
                     browser.close()
                     continue
-                token = re.search(r'One-time setup token: (\S+)', path.read_text())[1]
+                token = setup_token(boot_env, client, path, app)
                 page.goto(BASE + '/')
                 page.fill('#token', token)
                 page.fill('#username', 'admin-test')
@@ -236,9 +239,12 @@ def exercise(folder):
                 assert not master.exists()
                 browser.close()
         except Exception:
-            print(re.sub(r'One-time setup token: \S+', 'Token omitted', path.read_text())[-1800:])
+            print(re.sub(r'[A-Za-z0-9_-]{43,}', '[omitted]', path.read_text())[-1800:])
             raise
         finally:
+            if client:
+                client.close()
+                listener.close()
             if service.poll() is None:
                 service.terminate()
                 service.wait(timeout=12)

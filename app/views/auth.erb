@@ -5,6 +5,7 @@
         <h1 class="h2 mb-3"><%= h(@auth_title) %></h1>
         <% if @auth_error %><div class="alert alert-danger" role="alert"><%= h(@auth_error) %></div><% end %>
 
+        <% if @retry_after %><p role="status" data-retry-after="<%= h @retry_after %>">Please wait before trying again.</p><% end %>
         <% if @stage == :recovery %>
           <p>Save these one-time codes in your password manager. You can use one instead of an authenticator code after entering your password. This list will only appear once.</p>
           <ul class="list-unstyled font-monospace mb-4" id="recovery-codes">
@@ -42,7 +43,7 @@
         <% else %>
           <% code_only = @resource['login'] == 'totp' && @scope != 'admin' %>
           <% if @stage == :setup %>
-            <p class="text-secondary">Enter your one-time setup token and choose your sign-in details.</p>
+            <p class="text-secondary">Enter the latest setup token and choose your sign-in details. The token expires 10 minutes after it is issued.</p>
           <% elsif @stage == :verify && @qr %>
             <p>Scan the QR code in your authenticator app, then enter the six-digit code to confirm.</p>
             <div class="bg-white text-center p-3 mb-2"><%= @qr %></div>

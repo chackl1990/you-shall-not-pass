@@ -31,7 +31,7 @@ if [ "$1" = bundle ] && [ "${2:-}" = exec ] && [ "${3:-}" = ruby ] && [ "${4:-}"
 fi
 # Older published images already provide a complete system bundle.
 if [ "${GEM_HOME:-}" = /app/gems ]; then
-  ruby /app/bin/prepare-gems --boot
+  ruby --disable=all /app/bin/prepare-gems --boot
   export BUNDLE_GEMFILE=/app/gems/.runtime/Gemfile
 fi
 if [ "$1" = bundle ]; then exec ruby -S "$@"; fi

@@ -1,5 +1,8 @@
 # frozen_string_literal: true
 
+require_relative '../lib/isolation'
+Isolation.start!
+
 if !defined?(Bundler) && ENV['GEM_HOME'] == File.expand_path('../gems', __dir__)
   require_relative '../lib/gem_paths'
   GemPaths.activate(File.expand_path('../gems/.runtime/load-paths', __dir__))
@@ -41,7 +44,11 @@ else
   abort 'NGINX did not start' unless service.ready?
 end
 Certificates.finish_migration
-puts "One-time setup token: #{Identity.setup_token}" if Store.all('users').empty?
+if Identity.setup_tokens.start
+  at_exit { Identity.setup_tokens.stop }
+  puts 'Create a one-time token for the first administrator with docker compose exec gate ruby bin/ysnp setup-token'
+  puts 'Each token expires 10 minutes after issuance. Run the command again to replace it.'
+end
 puts "Management certificate SHA256: #{OpenSSL::Digest::SHA256.hexdigest(OpenSSL::X509::Certificate.new(File.read(Certificates.paths(nil).first)).to_der)}"
 
 server = Puma::Server.new(App.new(portal: portal), nil, min_threads: 2, max_threads: 16, reaping_time: 5)

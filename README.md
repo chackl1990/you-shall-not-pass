@@ -7,7 +7,7 @@ A self-hosted NGINX reverse proxy with a Ruby web console for HTTP hosts, TCP an
 >
 > **For personal use, homelabs and small businesses, I recommend [NGINX Proxy Manager](https://nginxproxymanager.com/).** YouShallNotPass makes the same basic job more complex. A mistake in an IP, network or DNS rule can expose a private service or lock you out of the console.
 
-[Installation](#installation) · [Architecture](#architecture) · [Screenshots](#screenshots) · [Protect a host](#protect-a-host) · [Migrate from NPM](#migrate-from-nginx-proxy-manager) · [Recovery](#recover-console-access) · [Uninstall](#uninstall) · [Guides](#operator-guides) · [License](#license)
+[Installation](#installation) · [Operator commands](#operator-commands) · [Architecture](#architecture) · [Screenshots](#screenshots) · [Protect a host](#protect-a-host) · [Migrate from NPM](#migrate-from-nginx-proxy-manager) · [Recovery](#recover-console-access) · [Uninstall](#uninstall) · [Guides](#operator-guides) · [License](#license)
 
 **License** · [MIT-based license with additional mandatory use restrictions](LICENSE). Read the [prohibited uses](#license) before installation or redistribution.
 
@@ -84,16 +84,25 @@ If NPM already uses these ports, use a second machine or change the **left side*
 
 ### 2. Build and start
 
+**Check Landlock before the first installation.** The default **Protected** mode requires Landlock ABI 3 or newer to install missing gems. Support depends on the running Linux kernel and the container policy. The same check works on Alpine and Debian Docker hosts.
+
 ```sh
 git clone https://github.com/chackl1990/you-shall-not-pass.git
 cd you-shall-not-pass
 docker compose config --quiet
-docker compose up -d --build gate
+docker compose build gate
+docker compose run --rm --no-deps --entrypoint ruby gate --disable=all bin/ysnp isolation
+```
+
+Continue when the probe prints `enforcement test passed`. If it fails, [check the isolation settings](docs/updates.md#landlock-and-gem-installation) first. **Compatibility** permits code from gem packages to run as root without Landlock when enforcement is unavailable. An existing working cache can still start in Protected mode.
+
+```sh
+docker compose up -d gate
 docker compose ps gate
 docker compose logs -f gate
 ```
 
-Run subsequent Compose commands from this directory. Keep the logs private. Look for `Management certificate SHA256` and `One-time setup token`. Press Ctrl+C to leave the log viewer. The container keeps running.
+Run subsequent Compose commands from this directory. Keep the logs private. Look for `Management certificate SHA256` and the command for creating a setup token. Press Ctrl+C to leave the log viewer. The container keeps running.
 
 | Host path | Container path | What to keep |
 | --- | --- | --- |
@@ -107,9 +116,43 @@ The container runs as **root (0:0)**, including Ruby and NGINX. The writable app
 
 1. Open **`https://SERVER-IP:81`** in a current browser with Web Crypto and X25519 support. Substitute the host’s LAN address and your mapped port. No SSH tunnel is required.
 2. The initial certificate is self-signed. Compare its SHA-256 fingerprint with the container log before trusting it or entering the token.
-3. Enter the one-time token, choose a username and enter a password of at least 10 characters twice. Check the suggested time zone. If you enable TOTP, save the recovery codes outside the installation. Restarting before account creation generates a new token.
-4. Sign in and open **Overview**. Use **Settings → Management** to assign a trusted certificate. Before restricting the console to one hostname, open it under that name. Leave the restriction empty for IP access.
-5. Under **Operations → Backups**, choose **Create backup** and **Verify**. Store an encrypted copy outside the host. See [backups](#backups-and-updates).
+3. When you are ready to submit the form, run this command in a private terminal on the Docker host.
+
+   ```sh
+   docker compose exec gate ruby bin/ysnp setup-token
+   ```
+
+   The command prints a one-time token valid for **10 minutes**. Each run immediately invalidates the previous token. Expiration and restarts leave you without a token until you run the command again. The service never writes the token to its logs.
+
+4. Enter the token, choose a username and enter a password of at least 10 characters twice. Check the suggested time zone. If you enable TOTP, save the recovery codes outside the installation. The setup command stops working once the account exists.
+5. Sign in and open **Overview**. Use **Settings → Management** to assign a trusted certificate. Before restricting the console to one hostname, open it under that name. Leave the restriction empty for IP access.
+6. Under **Operations → Backups**, choose **Create backup** and **Verify**. Store an encrypted copy outside the host. See [backups](#backups-and-updates).
+
+## Operator commands
+
+Run [`bin/ysnp`](app/bin/ysnp) from the original Compose directory on the Docker host. To list the commands and their arguments while the service is running, use
+
+```sh
+docker compose exec gate ruby bin/ysnp --help
+```
+
+| Service state | Command after `ruby bin/ysnp` | Purpose |
+| --- | --- | --- |
+| Running | `setup-token` | Issue a [first administrator token](#3-create-the-first-administrator). |
+| Running | `isolation` | Check the kernel and container policy in a fresh process. See Settings → Security for the live process states. |
+| Running | `healthcheck` | Return exit code 0 when management, portal and NGINX processes are present. |
+| Stopped | `status` | Show enabled administrator names, management settings and lock IDs. |
+| Stopped | `unlock`, `unblock`, `reset-management`, `reset-password` | [Recover console access](docs/recovery.md) with an explicit confirmation. |
+| Stopped | `backup create`, `backup restore` | [Save or restore a private snapshot](docs/backup.md#create-an-offline-snapshot). |
+| Stopped | `migration preview`, `migration import` | [Inspect or import a read-only NPM snapshot](docs/migration.md#offline-cli-and-tests). |
+
+Use `docker compose exec gate ruby bin/ysnp COMMAND` for the running service. For offline operations, stop the service and use `docker compose run --rm --no-deps gate ruby bin/ysnp COMMAND`. Keep the original data mount unless you are restoring into an empty destination. The [recovery steps](#recover-console-access) below include the backup mount and restart commands. Existing scripts such as `bin/setup-token`, `bin/recover` and `bin/backup` remain available.
+
+## Security settings
+
+Open **Settings → Security** as an administrator. The global [login delay](docs/auth.md) defaults to five seconds and accepts 2–60 seconds. A failed password check releases its Ruby worker immediately. Clients sharing a source IP can share the waiting period on the same host. Review the [Landlock mode](docs/updates.md#landlock-and-gem-installation) and each process's actual status here.
+
+New access events use **Domain and sanitized path** by default. Choose **Domain only** for applications with sensitive URL formats. Add literal URL redaction terms under Security. [Previously written logs and backups](SECURITY.md) still need review after upgrading.
 
 ## Protect a host
 
@@ -250,8 +293,8 @@ Run these commands on the Docker host in the original Compose directory. Restric
 ```sh
 docker compose stop gate
 sudo install -d -m 0700 -o 0 -g 0 "$PWD/backups"
-docker compose run --rm --no-deps -v "$PWD/backups:/backups" gate bundle exec ruby bin/backup create "/backups/pre-recovery-$(date -u +%Y%m%dT%H%M%SZ).zip"
-docker compose run --rm --no-deps gate bundle exec ruby bin/recover status
+docker compose run --rm --no-deps -v "$PWD/backups:/backups" gate ruby bin/ysnp backup create "/backups/pre-recovery-$(date -u +%Y%m%dT%H%M%SZ).zip"
+docker compose run --rm --no-deps gate ruby bin/ysnp status
 ```
 
 Choose only the operation you need. Use the IDs and usernames from `status`.
@@ -261,7 +304,7 @@ Choose only the operation you need. Use the IDs and usernames from `status`.
 Replace `17` with one list ID from `settings.global_ids`. To clear the entire global blocklist, repeat for each ID until `global_ids` is empty. The lists and their host assignments stay intact.
 
 ```sh
-docker compose run --rm --no-deps gate bundle exec ruby bin/recover unblock 17 --confirm
+docker compose run --rm --no-deps gate ruby bin/ysnp unblock 17 --confirm
 ```
 
 If a separate management or global lock blocks your IP, use its ID from `locks` with [the unlock command](docs/recovery.md).
@@ -271,7 +314,7 @@ If a separate management or global lock blocks your IP, use its ID from `locks` 
 Replace `alice` with an enabled username from `administrators`. Enter the new password twice at the hidden prompts (at least 10 characters). The reset revokes that administrator’s sessions and API tokens. TOTP remains enabled if configured.
 
 ```sh
-docker compose run --rm --no-deps gate bundle exec ruby bin/recover reset-password alice --confirm
+docker compose run --rm --no-deps gate ruby bin/ysnp reset-password alice --confirm
 ```
 
 Only if the TOTP device is also lost, add `--reset-totp` before `--confirm` to require fresh enrollment at the next login.
@@ -279,7 +322,7 @@ Only if the TOTP device is also lost, add `--reset-totp` before `--confirm` to r
 ### Verify and restart
 
 ```sh
-docker compose run --rm --no-deps gate bundle exec ruby bin/recover status
+docker compose run --rm --no-deps gate ruby bin/ysnp status
 docker compose start gate
 ```
 

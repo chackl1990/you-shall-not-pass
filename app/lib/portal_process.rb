@@ -3,6 +3,7 @@
 require 'rbconfig'
 require 'socket'
 require_relative 'gem_paths'
+require_relative 'isolation'
 require_relative 'logbook'
 require_relative 'portal_policy'
 
@@ -59,6 +60,7 @@ class PortalProcess
     args = [RbConfig.ruby, '--disable=all']
     %w[fiddle json].each { |gem| GemPaths.child(gem).each { |dir| args.push('-I', dir) } }
     args << File.expand_path('../bin/portal', __dir__)
+    args << '--landlock' if Isolation.available?
     args << '--emulated-smoke' if ARGV == ['--emulated-smoke'] && RUBY_PLATFORM.start_with?('aarch64')
     fds = {3=>server}
     pairs.each_with_index { |(_, child), i| fds[i+4] = child }
@@ -68,7 +70,11 @@ class PortalProcess
     @wait = Process.detach(@pid)
     output.close
     pairs.each { |_, child| child.close }
-    raise 'Portal startup failed' unless @receive.gets(12) == "ready\n"
+    response = @receive.gets(16)
+    expected = Isolation.available? ? '1' : '0'
+    raise 'Portal startup failed' unless response&.match?(/\Aready #{expected} [01]\n\z/)
+    Isolation.report(:public, Isolation.available?)
+    Isolation.report(:seccomp, response.end_with?("1\n"))
     @send.timeout = @receive.timeout = 3
     @channels = pairs.map(&:first)
     @threads = @channels.map { |io| Thread.new { decisions(io) } }
@@ -103,6 +109,8 @@ class PortalProcess
   def alive? = @wait&.alive? && !@receive.closed? && @threads&.all?(&:alive?)
 
   def stop
+    Isolation.report(:public, nil)
+    Isolation.report(:seccomp, nil)
     @send&.close
     @receive&.close
     @channels&.each(&:close)

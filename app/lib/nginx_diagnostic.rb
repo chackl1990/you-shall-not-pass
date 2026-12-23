@@ -37,40 +37,41 @@ module NginxDiagnostic
     text.strip
   end
 
-  def path(value)
+  def path(value, policy)
+    return unless policy
     uri = value.partition('?').first
-    return REDACTED unless uri.start_with?('/') && AccessArchive.safe_url("http://local#{uri}")
-    return REDACTED if uri.match?(%r{(?:/_gate/|/_access/|/login|/metrics|/api/|/code/|/key/|[A-Za-z0-9_-]{32,})}i)
-    uri
+    return if uri.match?(%r{(?:/_gate/|/_access/|/login|/metrics|/api/|/code/|/key/|acme-challenge|[A-Za-z0-9_-]{32,})}i)
+    policy.path(uri)
   end
 
-  def field(name, value, persist)
+  def field(name, value, policy)
+    url = policy && policy.mode != 'disabled'
     case name
     when 'server'
       value if /\A#{ADDRESS}\z/.match?(value)
     when 'upstream', 'referrer'
-      return unless persist || name == 'upstream'
+      return unless url || name == 'upstream'
       match = %r{\A((?:https?|scgi|fastcgi|uwsgi)://#{ADDRESS})(/.*)?\z}.match(value)
       return unless match
-      return match[1] unless persist && name == 'upstream' && match[2]
-      match[1] + path(match[2])
+      return match[1] unless url && name == 'upstream' && match[2]
+      match[1] + path(match[2], policy).to_s
     when 'client'
-      value if persist && /\A(?:[0-9a-fA-F:.]{2,45}|\[[0-9a-fA-F:.]{2,45}\])(?::\d{1,5})?\z/.match?(value)
+      value if policy && /\A(?:[0-9a-fA-F:.]{2,45}|\[[0-9a-fA-F:.]{2,45}\])(?::\d{1,5})?\z/.match?(value)
     when 'host'
-      value if persist && /\A#{ADDRESS}\z/.match?(value)
+      value if url && /\A#{ADDRESS}\z/.match?(value)
     when 'request'
       match = %r{\A([A-Z]{2,12}) (\S+) (HTTP/[\d.]{1,8})\z}.match(value)
       return unless match && Logbook::METHODS.include?(match[1])
-      "#{match[1]} #{persist ? path(match[2]) : REDACTED} #{match[3]}"
+      "#{match[1]} #{path(match[2], policy) || REDACTED} #{match[3]}"
     when 'subrequest'
-      path(value) if persist
+      path(value, policy)
     end
   end
 
-  def render(prefix, message, fields, persist)
+  def render(prefix, message, fields, policy)
     text = "#{prefix.rstrip} #{clean_message(message)}"
     fields.each do |name, value|
-      text << ", #{name}: #{field(name, value, persist) || REDACTED}"
+      text << ", #{name}: #{field(name, value, policy) || REDACTED}"
     end
     text
   end

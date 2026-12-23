@@ -61,6 +61,9 @@
      sections['Nginx'] = [['log_interval','Read Nginx access logs every (seconds, 1–60)',:number,15],
        ['stream_check_interval','TCP/UDP permission check interval (seconds)',:decimal,Access::DEFAULT_STREAM_CHECK_INTERVAL],
        ['default_site','Unmatched requests',%w[404 444 welcome redirect html]],['default_redirect_url','Default redirect URL'],['default_html','Default site HTML',:area],['advanced_http','HTTP directives',:area]]
+     sections['Security'] = [['login_delay','Login delay (seconds)',:number,5],
+       ['landlock_mode','Landlock enforcement',Isolation::MODES,Isolation.overridden? ? Isolation.mode : Isolation.requested],
+       ['access_log_redact_terms','Additional URL redaction terms',:area]]
    end %>
 <% if r['npm_reset_required'] %><div class="alert alert-warning">The source password was missing or looked like a placeholder. Set a new password before enabling this account.</div><% end %>
 <% if r['npm_origin'] && !r['enabled'] %><div class="alert alert-warning">Imported from <%= h r['npm_origin'].sub(' #', ' ID ') %>. Review all access rules and directives before enabling.</div><% end %>
@@ -105,6 +108,7 @@
         <p data-console-only hidden>The host login is optional and runs before console sign-in. The console always requires a management account and checks its own TOTP settings.</p>
         <% Array(r['totp_keys']).each_with_index do |key,n| %><label class="form-check"><input class="form-check-input" name="remove_keys[]" value="<%= n %>" type="checkbox">Remove <%= h key['name'] %></label><% end %>
       <% when 'Advanced' %><p class="form-hint mb-2" data-proxy-only>Turn off a row to inherit the NGINX setting. A matching custom directive takes precedence.</p>
+      <% when 'Security' %><%= partial('security') %>
       <% when 'Network' %><div class="alert alert-warning">A global block can lock you out of this console. Recovery requires local command-line access.</div>
       <% when 'Management' %><p>Leave the hostname blank to allow access by IP or hostname. To restrict access, first open this console at the exact hostname you want to keep. This will block localhost and IP access. Configure wildcard names under Certificates.</p>
       <% when 'General' %><% unless web %><p>The authorization page grants access to the entire client IP. Keep the tab open. Publish the stream ports in Docker before use.</p><% end %>
@@ -198,7 +202,25 @@
                 <% unless Store.monitoring? %><strong>Monitoring is off. Saving is paused.</strong><% end %>
               </div>
               <div class="form-hint text-warning-emphasis" id="persist-warning">
-                <strong>High disk write load.</strong> Busy services can generate large files. Saved lines include IP addresses (including verified Cloudflare visitors) and HTTP URLs without query strings. Paths may contain sensitive data.
+                <strong>High disk write load.</strong> Busy services can generate large files. Saved lines include IP addresses (including verified Cloudflare visitors). Paths may contain sensitive data.
+              </div>
+              <% url_mode = r.fetch('access_log_url', AccessURL::DEFAULT) %>
+              <div class="mt-2">
+                <label class="form-label" for="f-access_log_url"><%= web ? 'Access log URL' : 'Stream sign-in page URL in access logs' %></label>
+                <select id="f-access_log_url" class="form-select" name="access_log_url" aria-describedby="url-hint">
+                  <% AccessURL::MODES.each do |option, title| %>
+                    <option value="<%= option %>" <%= 'selected' if option == url_mode %>><%= title %></option>
+                  <% end %>
+                </select>
+                <div class="form-hint" id="url-hint">
+                  Applies to new entries only. Query strings are always omitted. Sensitive paths are masked, for example <code>/reset/[redacted]</code>.
+                  <% unless web %>TCP and UDP connections have no URL.<% end %>
+                </div>
+                <div id="access-log-allowlist" class="mt-2" <%= 'hidden' unless url_mode == 'allowlist' %>>
+                  <label class="form-label" for="f-access_log_paths">Allowed paths</label>
+                  <textarea id="f-access_log_paths" class="form-control font-monospace" name="access_log_paths" rows="3" placeholder="/health" spellcheck="false" aria-describedby="paths-hint"><%= h Array(r['access_log_paths']).join("\n") %></textarea>
+                  <div class="form-hint" id="paths-hint">Enter up to 64 exact, case-sensitive paths, one per line. Start with <code>/</code>. Other paths and sensitive matches keep only the domain.</div>
+                </div>
               </div>
             <% elsif key == 'forward_auth' %>
               <div class="form-hint">Enable this for apps such as Portainer that use an Authorization header after sign-in. Only forward credentials to a trusted destination. This also forwards Basic credentials used for host sign-in.</div>
@@ -211,7 +233,7 @@
           <% else %>
             <label class="form-label" for="f-<%= key %>"><%= effect ? rule_caption(effect, ' lists') : label %></label>
             <% if mode.is_a?(Hash) || mode.is_a?(Array) %>
-              <select id="f-<%= key %>" class="form-select" <%= %(aria-label="#{label}") if effect %> name="<%= key %><%= '[]' if multiple %>" <%= 'multiple size="5"' if multiple %>>
+              <select id="f-<%= key %>" <%= 'disabled' if key == 'landlock_mode' && Isolation.overridden? %> class="form-select" <%= %(aria-label="#{label}") if effect %> name="<%= key %><%= '[]' if multiple %>" <%= 'multiple size="5"' if multiple %>>
                 <% mode.each do |v,text| %><option value="<%= h v %>" <%= 'selected' if Array(value).map(&:to_s).include?(v.to_s) %>><%= h(text || v) %></option><% end %>
               </select>
               <% if key == 'type' && web && admin %>
@@ -238,6 +260,9 @@
             <% elsif mode==:area %>
               <% if key == 'advanced' %>
                 <p class="form-hint mb-1">Inserted inside this host's <code>server { … }</code> block. For one path, use Custom locations. Raw directives can override access controls.</p>
+              <% elsif key == 'access_log_redact_terms' %>
+                <p class="form-hint mb-1">Add up to 32 literal terms, one per line. Use 1–64 letters (A–Z), digits, dots, underscores or hyphens. Matching ignores case and can include part of a word.</p>
+                <p class="form-hint mb-1">Adding <code>ticket</code> turns <code>/ticket/123</code> into <code>/ticket/[redacted]</code>. Built-in terms stay active. Changes apply to new entries across all services.</p>
               <% end %>
               <textarea class="form-control font-monospace" id="f-<%= key %>" name="<%= key %>" spellcheck="false" rows="<%= %w[advanced advanced_http locations].include?(key) ? 8 : 3 %>"><%= h(key=='locations' ? JSON.pretty_generate(value || []) : Array(value).join("\n")) %></textarea>
             <% elsif mode==:decimal %>
@@ -246,7 +271,8 @@
             <% elsif mode==:secret %>
               <input id="f-<%= key %>" type="password" class="form-control" autocomplete="new-password" minlength="10" name="<%= key %>" data-secret disabled <%= 'required' unless r['id'] %>>
             <% else %>
-              <input id="f-<%= key %>" <%= 'min="1" max="60" required' if key=='log_interval' %> type="<%= mode==:number ? 'number' : 'text' %>" class="form-control" name="<%= key %>" value="<%= h value %>" <%= 'readonly' if key=='username' && r['id'] %>>
+              <input id="f-<%= key %>" <%= 'min="1" max="60" required' if key=='log_interval' %> <%= 'min="2" max="60" required' if key=='login_delay' %> type="<%= mode==:number ? 'number' : 'text' %>" class="form-control" name="<%= key %>" value="<%= h value %>" <%= 'readonly' if key=='username' && r['id'] %>>
+              <% if key == 'login_delay' %><p class="form-hint">2–60 seconds, default 5. Failed attempts pause retries from the same IP on that host, stream portal or console. Users behind the same gateway may share a delay.</p><% end %>
               <% if key == 'port' && web && admin %>
                 <div class="form-hint" id="console-port-hint" hidden>For this gateway’s own console, choose <strong>Management console</strong> under Host type.</div>
               <% elsif key == 'geoip_url' %>

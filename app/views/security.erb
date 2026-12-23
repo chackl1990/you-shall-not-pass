@@ -1,0 +1,23 @@
+<div class="mb-3">
+  <h3 class="mb-1">Filesystem isolation</h3>
+  <p class="mb-2">Active mode <strong><%= h Isolation::MODES.fetch(Isolation.mode) %></strong> · Landlock <%= Isolation.available? ? 'available' : 'unavailable' %> · ABI <%= Isolation.abi %></p>
+  <% if Isolation.reason %><div class="alert alert-warning d-block"><%= h Isolation.reason %> Public and relay can start without filesystem restrictions in this mode. <%= Isolation.blocked? ? 'Installing gems is blocked.' : 'Gem installation can access application data as root.' %></div><% end %>
+  <table class="table table-sm mb-2">
+    <thead><tr><th>Process</th><th>Landlock</th><th>Additional filter</th></tr></thead>
+    <tbody>
+      <% {public:'Ruby-Public',relay:'Ruby-Relay',gems:'Gem installer'}.each do |key, label|
+           state = Isolation.states[key] %>
+        <tr><td><%= label %></td><td><%= state.nil? ? (key == :gems && Isolation.blocked? ? 'Installation blocked' : 'Idle') : (state ? 'Enforced' : 'Unprotected') %></td>
+          <td><%= key == :public && !state.nil? ? (Isolation.states[:seccomp] ? 'Seccomp active' : 'Seccomp off') : '—' %></td></tr>
+      <% end %>
+    </tbody>
+  </table>
+  <p class="mb-1"><strong>Protected (default)</strong> uses Landlock when available. Without it, a working cached bundle can run. Only gem metadata checks are allowed. A new installation needs Landlock or explicit compatibility mode.</p>
+  <p class="mb-1"><strong>Strict</strong> stops startup if the kernel cannot enforce Landlock. Verify availability before selecting this mode.</p>
+  <p class="mb-2"><strong>Compatibility</strong> permits unisolated installation if Landlock is unavailable. Gem code can then access credentials, certificates and configuration. Installed gems run with management privileges after activation in every mode.</p>
+  <% if Isolation.overridden? %>
+    <p class="text-warning">The container sets YSNP_LANDLOCK_MODE. Remove it and recreate the container to use the saved mode.</p>
+  <% else %>
+    <p class="form-hint">Restart Docker from Updates after changing the mode. Management remains unrestricted.</p>
+  <% end %>
+</div>

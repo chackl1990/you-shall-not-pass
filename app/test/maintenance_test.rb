@@ -123,7 +123,10 @@ class MaintenanceTest < GateTest
     Maintenance.stub(:enabled?, true) do
       Maintenance.stub(:gem_cache?, true) do
         Maintenance.stub(:update_gems, -> { signals << :running }) do
-          task = Maintenance.submit({'action'=>'gems'}, @admin)
+          Isolation.stub(:blocked?, true) do
+            assert_raises(ArgumentError) { Maintenance.submit({'action'=>'gems'}, @admin) }
+          end
+          task = Isolation.stub(:blocked?, false) { Maintenance.submit({'action'=>'gems'}, @admin) }
           task.value
           assert_equal :running, signals.pop(true)
           refute Maintenance.restarting?

@@ -59,7 +59,7 @@ Use the identifier shown under **Backup file or directory**. With the default bi
 docker compose stop gate
 sudo install -d -m 0700 -o 0 -g 0 ./data-recovered
 docker compose run --rm --no-deps -v "$PWD/data:/previous:ro" -v "$PWD/data-recovered:/data" gate \
-  bundle exec ruby bin/backup restore /previous/backups/BACKUP_NAME
+  ruby bin/ysnp backup restore /previous/backups/BACKUP_NAME
 ```
 
 After successful verification, change the Compose mount to `./data-recovered:/data`, review the providers and access policy and start the service with `docker compose up -d`.
@@ -82,7 +82,7 @@ runs as UID and GID 0. Adjust host ownership if using user namespaces.
 sudo install -d -m 0700 -o 0 -g 0 "$PWD/backups"
 docker compose stop gate
 docker compose run --rm --no-deps -v "$PWD/backups:/backups" gate \
-  bundle exec ruby bin/backup create /backups/before-change.zip
+  ruby bin/ysnp backup create /backups/before-change.zip
 docker compose start gate
 ```
 
@@ -103,7 +103,7 @@ docker compose stop gate
 sudo install -d -m 0700 -o 0 -g 0 ./data-recovered
 docker compose run --rm --no-deps -v "$PWD/data-recovered:/data" \
   -v "$PWD/backups:/backups:ro" gate \
-  bundle exec ruby bin/backup restore /backups/before-change.zip
+  ruby bin/ysnp backup restore /backups/before-change.zip
 ```
 
 After successful verification, update the Compose mount to `./data-recovered:/data` and start the service. When migrating from a named volume, an empty `./data` can instead be used for both the restore and deployment. Check HTTPS, sign in again and verify access policies, stream port mappings and certificates before switching production traffic. To roll back, stop the recovered service before restoring the original mount.

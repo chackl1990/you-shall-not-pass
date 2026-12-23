@@ -2,7 +2,7 @@
 
 require 'fileutils'
 require 'rbconfig'
-require 'rubygems'
+require_relative '../lib/isolation'
 
 Dir.chdir(File.expand_path('..', __dir__))
 mode = ARGV.shift || '--boot'
@@ -16,8 +16,23 @@ unless mode == '--boot'
   end
 end
 home = File.expand_path('gems')
-abort 'Expected GEM_HOME in the application directory' unless File.expand_path(Gem.dir) == home
+abort 'Expected GEM_HOME in the application directory' unless ENV['GEM_HOME'] == home
 FileUtils.mkdir_p(home, mode: 0o700)
+abort 'Invalid gem cache' unless File.realpath(home) == home
+Isolation.start!
+abort 'Landlock isolation failed.' if ENV['YSNP_REQUIRE_ISOLATION'] == '1' && !Isolation.available?
+blocked = Isolation.blocked?
+notice = 'Landlock unavailable. Protected mode blocks installation. Check the host kernel or explicitly set YSNP_LANDLOCK_MODE=compatibility to accept unisolated installation.'
+abort notice if blocked && (mode == '--update' || !File.file?(File.join(home, '.runtime', 'Gemfile.lock')))
+report = IO.for_fd(3, 'w') if ENV['YSNP_GEM_REPORT'] == '3'
+ENV.replace(ENV.to_h.slice('LANG', 'LD_LIBRARY_PATH', 'PATH', 'GEM_HOME', 'BUNDLE_SILENCE_ROOT_WARNING'))
+ENV['HOME'] = File.join(home, '.home')
+ENV['BUNDLE_APP_CONFIG'] = File.join(home, '.bundle')
+Isolation.restrict!(:gems, home) if Isolation.available?
+report&.write(Isolation.available? ? '1' : '0')
+report&.close
+FileUtils.mkdir_p(ENV['HOME'], mode: 0o700)
+require 'rubygems'
 version = File.read('Gemfile.lock')[/^BUNDLED WITH\s+([0-9.]+)\s*\z/, 1]
 abort 'Expected a locked Bundler version' unless version
 
@@ -29,11 +44,17 @@ File.open(File.join(home, '.install.lock'), File::RDWR | File::CREAT | File::NOF
   FileUtils.mkdir_p(ENV['TMPDIR'], mode: 0o700)
   ENV['BUNDLE_FROZEN'] = ENV['BUNDLE_PATH__SYSTEM'] = 'true'
   if Gem::Specification.find_all_by_name('bundler', version).empty?
+    abort notice if blocked
     abort 'Locked Bundler unavailable for read-only check.' if mode == '--check'
     system(RbConfig.ruby, '-S', 'gem', 'install', 'bundler', '-v', version, '--no-document', exception: true)
   end
   gem 'bundler', version if mode == '--check'
   bundle = [RbConfig.ruby, '-S', 'bundle', "_#{version}_"]
   require_relative '../lib/gem_maintenance'
-  GemMaintenance.new(home, bundle, version).run(update: mode == '--update', check: mode == '--check')
+  task = GemMaintenance.new(home, bundle, version, blocked: blocked)
+  if blocked && mode == '--check'
+    task.check_metadata
+  else
+    task.run(update: mode == '--update', check: mode == '--check')
+  end
 end

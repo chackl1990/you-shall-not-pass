@@ -128,7 +128,9 @@ class App
   rescue Sequel::DatabaseError => e
     cause = e.wrapped_exception
     return denied if cause.is_a?(Management::Forbidden)
-    return error_page(cause.message) if @user && @user['admin'] && cause.is_a?(ArgumentError)
+    if cause.is_a?(ArgumentError)
+      return @user && @user['admin'] ? error_page(cause.message) : json({error:'Invalid request'},422)
+    end
     Logbook.management "Request failed: #{cause.class}"
     json({error:'Request failed'},500)
   rescue StandardError => e

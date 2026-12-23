@@ -8,17 +8,17 @@ require 'securerandom'
 require 'sequel'
 require 'sqlite3'
 require_relative 'log_files'
+require_relative 'stream_control'
 
 module Store
   class << self
-    attr_reader :db, :data, :stream_revision, :certificate_revision, :list_revision
+    attr_reader :db, :data, :stream_control, :certificate_revision, :list_revision
 
     def setup(dir = ENV.fetch('DATA', '/data'))
       @db&.disconnect
-      @stream_revision = Object.new
+      @stream_control = StreamControl.new
       @certificate_revision = Object.new
       @list_revision = Object.new
-      @stream_wake = Queue.new
       @data = File.expand_path(dir)
       @monitoring_enabled = true
       FileUtils.mkdir_p([data, "#{data}/run"], mode: 0o700)
@@ -112,6 +112,8 @@ module Store
         table = db[:records]
         id = hash['id'] ? Integer(hash['id']) : table.insert(kind: kind, payload: '{}', updated: 0)
         record = hash.merge('id'=>id)
+        old = get(kind, id) if hash['id'] && %w[streams locks].include?(kind)
+        changing_record(kind, old, record)
         count = table.where(kind: kind, id: id).update(payload: JSON.generate(record), updated: Time.now.to_i)
         raise ArgumentError, "Missing #{kind} record" unless count == 1
         if kind == 'audit'
@@ -124,45 +126,46 @@ module Store
         end
         db.after_commit { @certificate_revision = Object.new } if kind == 'certificates'
         db.after_commit { @list_revision = Object.new } if kind == 'lists'
-        streams_changed if kind == 'streams' || kind == 'settings'
         record
       end
     end
 
     def delete(kind, id)
-      count = db[:records].where(kind: kind, id: Integer(id)).delete
-      db.after_commit { @certificate_revision = Object.new } if kind == 'certificates' && count.positive?
-      db.after_commit { @list_revision = Object.new } if kind == 'lists' && count.positive?
-      streams_changed if kind == 'streams' && count.positive?
-      count
-    end
-
-    # The running management process owns the database. Publish only after
-    # the outer transaction commits so a rollback never signals a change.
-    # One relay owns all listeners. A queued notification also covers a
-    # commit or shutdown between checking the revision and going to sleep.
-    attr_writer :relay_notification
-
-    def wake_relay
-      @stream_wake << true if @stream_wake.empty?
-      # A full pipe already has a pending configuration notification.
-      @relay_notification&.write_nonblock('.', exception: false)
-    rescue IOError, Errno::EPIPE
-      # The supervisor is already replacing or stopping this child.
-      nil
-    end
-
-    def wait_for_streams(revision)
-      @stream_wake.pop if revision.equal?(@stream_revision)
-    end
-
-    def streams_changed
-      db.after_commit do
-        @stream_revision = Object.new
-        wake_relay
+      db.transaction(mode: :immediate) do
+        old = get(kind, id) if %w[streams locks].include?(kind)
+        changing_record(kind, old, nil) if old || %w[lists user_lists members].include?(kind)
+        count = db[:records].where(kind: kind, id: Integer(id)).delete
+        db.after_commit { @certificate_revision = Object.new } if kind == 'certificates' && count.positive?
+        db.after_commit { @list_revision = Object.new } if kind == 'lists' && count.positive?
+        count
       end
     end
-    private :streams_changed
+
+    def changing_record(kind, old, record)
+      case kind
+      when 'streams'
+        if old && old.fetch('enabled', true) && (!record || StreamControl.route(old) != StreamControl.route(record))
+          stream_control.pause(db, old.fetch('id'))
+        else
+          db.after_commit(savepoint: true) { stream_control.publish }
+        end
+      when 'settings'
+        db.after_commit(savepoint: true) { stream_control.publish }
+      when 'lists', 'members', 'user_lists'
+        stream_access_changed
+      when 'locks'
+        stream_access_changed if [old, record].compact.any? { |r| r['scope'].to_s.match?(/\A(?:global|streams:)/) }
+      end
+    end
+    private :changing_record
+
+    def stream_access_changed
+      db.after_commit(savepoint: true) { stream_control.recheck }
+    end
+
+    def stream_revision = stream_control.revision
+    def wake_relay = stream_control.wake
+    def wait_for_streams(revision) = stream_control.wait(revision)
 
     def encrypt(text)
       cipher = OpenSSL::Cipher.new('aes-256-gcm').encrypt

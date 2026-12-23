@@ -175,7 +175,11 @@ module Proxy
   end
 
   def stream_socket(stream)
-    "#{directory}/tls-#{Integer(stream['id'])}.sock"
+    # Old workers can still accept during a graceful reload. Never let a
+    # committed relay route connect to a different candidate upstream.
+    route = [Integer(stream.fetch('id')), *StreamControl.route(stream)]
+    version = Digest::SHA256.hexdigest(JSON.generate(route))[0, 24]
+    "#{directory}/tls-#{version}.sock"
   end
 
   def stream_config(streams, monitoring: true)
@@ -316,7 +320,10 @@ module Proxy
     }
     params['COOKIE'] = cookie if scope != 'global' && cookie
     if check
-      params['AUTHORIZATION'] = '$http_authorization' if basic
+      if basic
+        params['AUTHORIZATION'] = '$http_authorization'
+        params['BASIC_PROMPT'] = '1'
+      end
     else
       params.merge!('METHOD'=>'$request_method', 'PATH_INFO'=>'$uri', 'HAS_QUERY'=>'$is_args', 'HOST'=>'$http_host',
                     'ORIGIN'=>'$http_origin', 'CSRF'=>'$http_x_csrf_token', 'CONTENT_TYPE'=>'$content_type')
@@ -495,6 +502,7 @@ module Proxy
       }
       location @login { return 303 /_access/login; }
       location @denied {
+        #{basic_prompt}
         if ($gate_redirect = change) { return 303 /_access/login; }
         return 403;
       }
@@ -502,12 +510,23 @@ module Proxy
     NGINX
   end
 
+  def basic_prompt
+    <<~NGINX
+      if ($gate_redirect = prompt) {
+        add_header WWW-Authenticate 'Basic realm="Restricted", charset="UTF-8"' always;
+        return 401 'Request failed';
+      }
+    NGINX
+  end
+
   def access(item, uri: '/_nrg/check', inherit: true)
     # A rewrite-phase "return" would skip the access phase. For redirects
     # and 404s, try_files jumps to the final handler *after* authorization.
-    gui = login?(item) && item['login'] != 'basic'
+    basic = item['login'] == 'basic'
+    gui = login?(item) && !basic
     <<~NGINX
       auth_request #{uri};
+      #{"auth_delay #{Integer(Store.settings.fetch('login_delay', 5)).clamp(2, 60)}s;" if basic}
       recursive_error_pages on;
       #{errors(except: gui ? [401, 403] : [403])}
       auth_request_set $gate_visitor $upstream_http_x_gate_visitor;
@@ -515,7 +534,13 @@ module Proxy
       auth_request_set $backend_cookie $gate_clean_cookie;
       auth_request_set $gate_redirect $upstream_http_x_gate_redirect;
       #{gui ? 'error_page 401 = @login;' : ''}
-      #{inherit ? 'error_page 403 = @denied;' : 'error_page 403 @generic_error;'}
+      #{if inherit
+          'error_page 403 = @denied;'
+        elsif basic
+          'error_page 403 = @basic_denied;'
+        else
+          'error_page 403 @generic_error;'
+        end}
     NGINX
   end
 
@@ -732,7 +757,12 @@ module Proxy
           #{scgi_backend(scope, check: true, basic: item['login'] == 'basic')}
         }
         location @login { return 303 /_gate/login; }
+        location @basic_denied {
+          #{basic_prompt}
+          return 403;
+        }
         location @denied {
+          #{basic_prompt}
           if ($gate_redirect = change) { return 303 /_gate/login; }
           return 403;
         }
@@ -773,34 +803,72 @@ module Proxy
   end
   private :http_proxy_defaults, :each_directive
 
+  # NGINX string map keys ignore case. An anchored, quoted regexp keeps
+  # paths exact, including case and trailing slashes. Only the matching
+  # service evaluates its map, and only after the common path filter.
+  def allowed_path_map(variable, paths)
+    entries = paths.each_slice(8).map do |batch|
+      literals = batch.map { |path| "\\Q#{path}\\E" }.join('|')
+      %Q("~^(?:#{literals})$" $event_path;)
+    end
+    <<~MAP
+      map $event_path #{variable} {
+        default "";
+        #{entries.join("\n  ")}
+      }
+    MAP
+  end
+  private :allowed_path_map
+
   def access_logging(settings, events_dir)
     return "error_log /dev/null emerg;\naccess_log off;" unless settings.fetch('monitoring_enabled', true)
     log_all = RamEvents.normalize(settings)['access_log'] != false
     overrides = []
     overrides << '~^default$ 1;' if !log_all && LogFiles.persist?(settings, 'persist_unassigned_http')
     destinations = []
+    allowed_maps = []
     %w[hosts streams].each do |kind|
       Store.all(kind).each do |item|
         RamEvents.normalize(item)
         persist = LogFiles.persist?(item)
-        destinations << %Q(#{kind}:#{item['id']} "$scheme://$forward_host$event_path";) if persist
+        if persist
+          mode = AccessURL.mode(item)
+          suffix = case mode
+                   when 'sanitized' then '$event_path'
+                   when 'allowlist'
+                     variable = "$event_path_#{kind}_#{Integer(item['id'])}"
+                     allowed_maps << allowed_path_map(variable, item['access_log_paths'])
+                     variable
+                   end
+          destinations << %Q(#{kind}:#{item['id']} "$scheme://$forward_host#{suffix}";) unless mode == 'disabled'
+        end
         details = persist || (log_all && item['access_log'] != false)
         overrides << "#{kind}:#{item['id']} #{details ? 1 : 0};" if details != log_all
       end
     end
     unless destinations.empty?
-      # Keep the original path through internal redirects. No arguments or
-      # ACME challenge material should reach the RAM log either.
+      # Bound the original path before looking for markers. Never pass
+      # arguments, encoded delimiters or ACME contents to the RAM log.
       url_maps = <<~MAP
-        map $request_uri $event_path {
+        map $request_uri $event_input {
           default /[redacted];
           ~*^/+[.]well-known/+acme-challenge /.well-known/acme-challenge/[redacted];
-          ~*^/[^?]*(?:token|password|secret|session|reset|invite|oauth|auth/|otp/|challenge|%2f|%2e|%3f) /[redacted];
-          "~^(?<gate_access_path>/[a-zA-Z0-9._~+%/,:!=-]{0,1023})(?:[?]|$)" $gate_access_path;
+          "~^(?<gate_access_path>/[a-zA-Z0-9._~+/,:!=-]{0,1023})(?:[?]|$)" $gate_access_path;
         }
-        map $gate_log_scope $event_url {
+        map $event_input $event_path {
+          default $event_input;
+          /[redacted] /[redacted];
+          /.well-known/acme-challenge/[redacted] /.well-known/acme-challenge/[redacted];
+          "~*^(?<gate_log_prefix>.*?#{AccessURL.markers(settings, nginx: true)})" "$gate_log_prefix/[redacted]";
+        }
+        #{allowed_maps.join}map $gate_log_scope $scoped_event_url {
           default "";
-          #{destinations.join(" ")}
+          #{destinations.join("\n  ")}
+        }
+        # A wildcard server can also accept a malformed Host header.
+        map $forward_host $event_url {
+          default "";
+          "~^#{AccessURL::ADDRESS.source}$" $scoped_event_url;
         }
       MAP
       url_field = ',"url":"$event_url"'

@@ -129,10 +129,11 @@ class PortalPolicy
       s: stage == 'login' && @scope.start_with?('streams:'), b: stage == 'change' && basic_host?,
       l: account && local_password?(account),
       t: account && !account['totp_secret'].to_s.empty?, o: stage == 'login' && @resource['login'] == 'totp',
-      e: @auth_error, c: name == 'stream' && @resource['tcp'], u: name == 'stream' && @resource['udp'],
+      d: @retry_after, e: @auth_error, c: name == 'stream' && @resource['tcp'], u: name == 'stream' && @resource['udp'],
       q: stage == 'verify' && @qr
     }.select { |_, enabled| enabled }.keys.join
     values = {'title'=>@auth_title, 'error'=>@auth_error, 'username'=>account&.fetch('username')}.compact
+    values['delay'] = @retry_after.to_s if @retry_after
     values.merge!('secret'=>@secret, 'qr'=>@qr) if stage == 'verify' && @qr
     values.merge!('continue'=>@continue_path, 'codes'=>@recovery) if stage == 'recovery'
     if name == 'stream'

@@ -24,7 +24,11 @@ The [Dockerfile](../dockerbuild/Dockerfile) copies /usr/local from `ruby:trixie`
 
 For the managed gem cache, the installer validates [the active library paths](updates.md) before launching Ruby-Management with `--disable=all`. The boot process passes the lock, NGINX child and diagnostic pipe across exec to [bin/start](../app/bin/start). It prepares the schema, default certificate and runtime sockets. An unchanged configuration reuses the running NGINX workers. A changed configuration goes through the normal validation and reload checks. After the services come up, a background check lists compatible gems. Only a manual update installs newly released versions. [Service controls](updates.md#service-controls) can replace either runtime independently. An Nginx master and threaded Puma server share the container. The optional Ruby-Relay process owns stream ports. Separate threads schedule certificate work, feed refresh, backups and log retention. The supervisor exits if a critical server stops. Use one replica per data directory.
 
+The [Landlock boot probe](updates.md#landlock-and-gem-installation) runs before warm startup. Ruby-Public loads its templates before restricting filesystem access and creating workers. Ruby-Relay receives its routes over an inherited channel and can read system resolver files and libraries. The gem subprocess uses a minimal environment, reads the dependency manifests, validation code and toolchain, and writes under `/app/gems` plus the null device. Management retains access to the data volume. These are process-level restrictions within a shared container. See [remaining risks](../SECURITY.md#isolation-and-remaining-risks).
+
 NGINX reloads validated configuration on changes. Monitoring separately samples NGINX status every three seconds while enabled.
+
+The [operator command](../app/bin/ysnp) runs a fixed set of local tools. Recovery, backup and migration take the same exclusive data lock as the service. Before the first management account exists, `ruby bin/ysnp setup-token` talks directly to Ruby-Management over the owner-only Unix socket `/data/run/setup.sock`. NGINX has no route to this socket. Ruby-Management issues a new token only on request, keeps the verifier and 10-minute deadline in memory and closes the socket on successful [setup](auth.md).
 
 ### Host and stream portal
 
@@ -44,7 +48,7 @@ Portal workers wait for connections and each uses a dedicated channel for decisi
 
 Ruby-Public loads its templates and public assets before accepting traffic. A fixed number of worker threads handle requests. A Linux seccomp allowlist lets those workers accept connections on the inherited listener, read and write messages and render responses. It blocks opening files, creating sockets, connecting to other services and starting new processes. The processes share the container and user ID. This design still relies on trusted startup code, templates and management code.
 
-Native deployments require the filter. The ARM64 QEMU smoke test in [docker_smoke.sh](../dockerbuild/test/docker_smoke.sh) uses a test-only startup flag to skip the guest filter. Never use that flag in a deployment.
+Native deployments require the filter. The ARM64 QEMU smoke test in [docker_smoke.sh](../dockerbuild/test/docker_smoke.sh) uses a test-only startup flag to skip the guest filter. The same emulated test permits Compatibility mode for first installation. Never use the emulation flag in a deployment.
 
 The supervisor monitors Ruby-Public and restarts it after an exit. While the portal is unavailable, users cannot complete a new portal sign-in. Existing host sessions and network rules still go through `checks.sock`. A failed access check denies the request. NGINX never retries a portal request against Puma. If Ruby-Management or another critical service exits, the supplied Compose restart policy handles container recovery.
 
@@ -52,7 +56,9 @@ The supervisor monitors Ruby-Public and restarts it after an exit. While the por
 
 Ruby-Management waits for committed stream or settings changes. It starts [Ruby-Relay](../app/bin/relay) with `--disable=all` when at least one stream is enabled. Disabling or deleting the last enabled stream closes its listeners and stops the child. No stream process runs on a host-only installation.
 
-Management sends only validated listener and destination fields, the monitoring flag and the review interval over a private Unix socket. It also signals configuration changes through a pipe. With no active flows or pending statistics the child sleeps in `IO.select` until a packet, connection or update arrives. The relay sends payloads directly to the target unless TCP TLS termination is enabled. In that case the relay sends the encrypted connection to a private NGINX stream socket. NGINX terminates TLS and forwards **plain TCP** to the target. UDP traffic always goes directly through the relay. The management process decides on admission and periodic reauthorization, receives access events and merges traffic deltas. A control connection failure closes live sockets. Management retries unexpected exits with delays from one to thirty seconds. Clients must reconnect. Counters can lose the last unreported interval.
+Management sends validated listener and destination fields, revision numbers, the monitoring flag and the review interval over a private Unix socket. It also signals configuration changes through a pipe. With no active flows or pending statistics the child sleeps in `IO.select` until a packet, connection or update arrives. The relay sends payloads directly to the target unless TCP TLS termination is enabled. In that case the relay sends the encrypted connection to a private NGINX stream socket. NGINX terminates TLS and forwards **plain TCP** to the target. UDP traffic always goes directly through the relay. The management process decides on admission and periodic reauthorization, receives access events and merges traffic deltas. A control connection failure closes live sockets. Management retries unexpected exits with delays from one to thirty seconds. Clients must reconnect. Counters can lose the last unreported interval.
+
+Authorization requests and replies carry both the listener configuration revision and the access policy revision. The relay discards stale replies. An access change triggers a new check of active clients without rebuilding listeners. A [route change](proxy.md#tcp-and-udp) pauses the affected stream before NGINX activation. Management waits for confirmation that the relay has closed the old listeners and connections. It releases the pause after commit or rollback. The private TLS socket name includes a digest of the stream ID and route, so overlapping NGINX workers with different upstreams use different endpoints.
 
 The relay uses a fresh interpreter with a minimal environment and no inherited application database descriptors. It runs under the same container UID and needs network access. Management supervises the optional relay internally.
 
@@ -71,7 +77,7 @@ Startup checks, process supervision, NGINX reload validation and optional status
 | /data/nginx | Generated configuration, PID and private sockets |
 | /tmp | Bounded tmpfs for request buffers and transient event data |
 | /data/backups | Owner-only [online snapshots](backup.md) with a copy of the installation key. Protect the volume as a secret. |
-| /data/run | Private sockets for access checks, sign-in portals and Puma |
+| /data/run | Private sockets for access checks, sign-in portals, Puma and first-time setup |
 | /data/certificates | Named TLS key pair directories, local authority and ACME state |
 | /data/acme | HTTP-01 challenges |
 | /data/providers/dns | Operator-installed Ruby extensions |

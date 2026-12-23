@@ -63,6 +63,66 @@ class ProxyTest < GateTest
       'enabled' => true, 'login' => 'basic', 'http2' => true, 'websockets' => true, 'block_exploits' => true }
   end
 
+  def test_access_url_modes_filter_the_original_uri_before_the_ram_log
+    @checks = AccessListener.new
+    Store.save('settings', Store.settings.merge('access_log_redact_terms'=>['ticket.id']))
+    %w[sanitized domain disabled allowlist].each do |mode|
+      host = {'domains'=>["#{mode}.test"], 'type'=>'dead', 'enabled'=>true}
+      host['access_log_url'] = mode unless mode == 'sanitized'
+      host['domains'] << '*.sanitized.test' if mode == 'sanitized'
+      host['access_log_paths'] = %w[/Public/v1.0+ /key/private] if mode == 'allowlist'
+      Store.save('hosts', host)
+    end
+    stream_port = TCPServer.open('127.0.0.1', 0) { |s| s.addr[1] }
+    Store.save('streams', 'incoming_port'=>stream_port, 'tcp'=>true, 'port'=>6543, 'target'=>'127.0.0.1',
+                          'login'=>'gui', 'auth_domain'=>'portal.test', 'access_log_url'=>'domain')
+    cases = [
+      ['sanitized', '/photos/view?key=private', '/photos/view'],
+      ['portal', '/private?private', ''],
+      ['foo?private.sanitized', '/photos', nil],
+      ['sanitized', '/API/Key/private/nested/code/other', '/API/Key/[redacted]'],
+      ['sanitized', '/code/private', '/code/[redacted]'],
+      ['sanitized', '/reset/private', '/reset/[redacted]'],
+      ['sanitized', '/Ticket.ID/private', '/Ticket.ID/[redacted]'],
+      ['sanitized', '/ticketXid/page', '/ticketXid/page'],
+      ['sanitized', '/k%65y/private', '/[redacted]'],
+      ['sanitized', '/api%252fkey/private', '/[redacted]'],
+      ['sanitized', '/.well-known/acme-challenge/private', '/.well-known/acme-challenge/[redacted]'],
+      ['domain', '/private?private', ''],
+      ['disabled', '/private', nil],
+      ['allowlist', '/Public/v1.0+?private', '/Public/v1.0+'],
+      ['allowlist', '/Public/v1.0+/private', ''],
+      ['allowlist', '/Public/v1X0+', ''],
+      ['allowlist', '/public/v1.0+', ''],
+      ['allowlist', '/key/private', '']
+    ]
+    Proxy.apply(bootstrap:true)
+    pid = spawn('nginx', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf', '-g', 'daemon off;')
+    Timeout.timeout(10) do
+      version = File.read("#{Proxy.directory}/nginx.conf")[/return 200 "([a-f0-9]{24})"/, 1]
+      sleep(0.01) until Proxy.serving?(version)
+      Net::HTTP.start('127.0.0.1', Proxy.http_port, nil) do |http|
+        cases.each do |mode, path, _|
+          code = mode == 'portal' ? '308' : '404'
+          assert_equal code, http.get(path, 'Host'=>"#{mode}.test").code
+        end
+      end
+      sleep(0.01) until File.foreach(Logbook.active).count >= cases.size
+      raw = File.read(Logbook.active)
+      refute_includes raw, 'private'
+      events = raw.lines.map { |line| JSON.parse(line) }
+      expected = cases.map { |mode, _, path| path ? "http://#{mode}.test#{path}" : '' }
+      assert_equal expected, events.map { |event| event['url'] }
+      events.each { |event| RamEvents.record(event, Time.now.to_i) }
+      assert_equal expected.map { |url| url.empty? ? nil : url }, RamEvents.recent.reverse.map { |row| row['url'] }
+    end
+  ensure
+    if pid
+      Process.kill('TERM', pid)
+      Process.wait(pid)
+    end
+  end
+
   def test_cloudflare_visitor_forwarding_and_error_sources
     @checks = AccessListener.new
     target = TCPServer.new('127.0.0.1', 0)
@@ -584,6 +644,7 @@ class ProxyTest < GateTest
 
   def test_nginx_public_basic_and_gui_boundaries
     skip 'nginx required' unless system('nginx', '-v', out: File::NULL, err: File::NULL)
+    Store.save('settings', Store.settings.merge('login_delay'=>2))
     start_public
     target = TCPServer.new('127.0.0.1', 0)
     app = upload = nil
@@ -600,7 +661,7 @@ class ProxyTest < GateTest
     Store.save('hosts', proxy_record.merge('domains'=>['force.example.test'], 'type'=>'dead', 'login'=>'none', 'force_ssl'=>true))
     Proxy.apply(bootstrap: true)
     pid = spawn('nginx', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf', '-g', 'daemon off;')
-    Timeout.timeout(10) do
+    Timeout.timeout(16) do
       version = File.read("#{Proxy.directory}/nginx.conf")[/return 200 "([a-f0-9]{24})"/, 1]
       sleep(0.01) until Proxy.serving?(version)
       app = Thread.new do
@@ -619,7 +680,9 @@ class ProxyTest < GateTest
         req = Net::HTTP::Get.new('/')
         req['Cookie'] = "__Host-s_#{Identity.digest('admin')[0,12]}=test; safe=yes"
         req.basic_auth('sample', password) if i == 2
+        before = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         response = private_response(http.request(req))
+        assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - before, :<, 1.8 if i == 1
         assert_equal %w[303 401 200][i], response.code
         assert_match(%r{/_gate/login$}, response['Location']) if i.zero?
         assert_match(/Basic realm="Restricted"/, response['WWW-Authenticate']) if i == 1
@@ -648,6 +711,14 @@ class ProxyTest < GateTest
       request.body = payload
       assert_equal '204', client.request(request).code
       assert payload == upload.value, 'Proxied upload was modified or truncated'
+
+      failed = Net::HTTP::Get.new('/')
+      failed.basic_auth('sample', 'invalid')
+      before = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      denied = client.request(failed)
+      assert_equal '401', denied.code
+      assert_match(/Basic realm="Restricted"/, denied['WWW-Authenticate'])
+      assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - before, :>=, 1.9
 
       wrong_scheme = Net::HTTP.new('127.0.0.1', Proxy.admin_port, nil)
       error = private_response(wrong_scheme.get('/'))
@@ -835,7 +906,12 @@ class ProxyTest < GateTest
     row['certificate_id'] = Certificates.issue('type'=>'self_signed','domains'=>['tcp.example.test'])['id']
     Proxy.validate_streams([row])
     config = Proxy.stream_config([row])
-    assert_includes config, "listen unix:#{Proxy.stream_socket(row)} ssl;"
+    socket = Proxy.stream_socket(row)
+    assert_includes config, "listen unix:#{socket} ssl;"
+    %w[target port certificate_id incoming_port].each do |field|
+      refute_equal socket, Proxy.stream_socket(row.merge(field=>'12345'))
+    end
+    assert_equal socket, Proxy.stream_socket(row.merge('deny_ids'=>[23]))
     assert_includes config, 'proxy_pass 127.0.0.1:8080;'
     assert_raises(Proxy::ConfigError) { Proxy.validate_streams([row.merge('tcp'=>false, 'udp'=>true)]) }
   end
@@ -901,6 +977,91 @@ class ProxyTest < GateTest
     end
   ensure
     target&.close
+    if pid
+      Process.kill('TERM', pid)
+      Process.wait(pid)
+    end
+  end
+
+  def test_live_tls_relay_switches_only_on_commit_and_restores_rolled_back_target
+    skip 'nginx required' unless system('nginx', '-v', out: File::NULL, err: File::NULL)
+    stream_module = ENV.fetch('NGINX_STREAM_MODULE','/usr/lib/nginx/modules/ngx_stream_module.so')
+    skip 'nginx stream module required' unless stream_module == 'builtin' || File.file?(stream_module)
+    FileUtils.mkdir_p(Proxy.directory)
+    relay = RelayProcess.new(&Gate.method(:stream_allowed?))
+    begin
+      UNIXServer.open("#{Proxy.directory}/probe.sock", &:close)
+    rescue Errno::EPERM
+      # In sandboxes without Unix listeners, give each versioned private
+      # path its own loopback port on both sides of the TLS hop.
+      ports = Hash.new { |map, path| map[path] = TCPServer.open('127.0.0.1', 0) { |s| s.local_address.ip_port } }
+      original = Proxy.method(:preview)
+      preview = lambda do |version:|
+        original.call(version: version).gsub(/listen unix:(\S+\/tls-\w+\.sock) ssl;/) do
+          "listen 127.0.0.1:#{ports[$1]} ssl;"
+        end
+      end
+      relay.define_singleton_method(:configuration) do |previous|
+        super(previous).tap do |config|
+          config&.at(3)&.each do |route|
+            route.merge!('stream_tls'=>false, 'port'=>ports.fetch(route.fetch('tls_socket')))
+          end
+        end
+      end
+      return Proxy.stub(:preview, preview) { exercise_tls_switch(relay) }
+    end
+    exercise_tls_switch(relay)
+  end
+
+  def exercise_tls_switch(relay)
+    first = TCPServer.new('127.0.0.1', 0)
+    second = TCPServer.new('127.0.0.1', 0)
+    port = TCPServer.open('127.0.0.1', 0) { |s| s.local_address.ip_port }
+    cert = Certificates.issue('type'=>'self_signed', 'domains'=>['tcp.example.test'])
+    stream = Store.save('streams', 'name'=>'tls', 'tcp'=>true, 'stream_tls'=>true, 'enabled'=>true,
+                        'incoming_port'=>port, 'target'=>'127.0.0.1', 'port'=>first.local_address.ip_port,
+                        'login'=>'none', 'certificate_id'=>cert.fetch('id'))
+    change = {'id'=>stream['id'], 'port'=>second.local_address.ip_port}
+    admin = {'username'=>'test', 'admin'=>true, 'enabled'=>true}
+    Proxy.apply(bootstrap: true)
+    pid = spawn('nginx', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf', '-g', 'daemon off;')
+    version = File.read("#{Proxy.directory}/nginx.conf")[/return 200 "([a-f0-9]{24})"/, 1]
+    thread = nil
+    Timeout.timeout(10) do
+      sleep(0.01) until Proxy.serving?(version)
+      thread = Thread.new { relay.run }
+      [first, first, second].each_with_index do |target, step|
+        begin
+          client = TCPSocket.new('127.0.0.1', port)
+        rescue Errno::ECONNREFUSED
+          sleep 0.01
+          retry
+        end
+        tls = OpenSSL::SSL::SSLSocket.new(client)
+        tls.sync_close = true
+        tls.connect
+        tls.write('ok')
+        app = target.accept
+        assert_equal 'ok', app.read(2)
+        break if step == 2
+
+        Store.db.transaction(rollback: step.zero? ? :always : :reraise) do
+          candidate = Management.save('streams', change.dup, admin)
+          refute_equal Proxy.stream_socket(stream), Proxy.stream_socket(candidate)
+          assert_nil app.read(1)
+          assert_raises(Errno::ECONNREFUSED) { TCPSocket.open('127.0.0.1', port, &:close) }
+        end
+      ensure
+        app&.close
+        tls&.close
+        client&.close
+      end
+    end
+  ensure
+    relay&.stop
+    thread&.join(2)
+    first&.close
+    second&.close
     if pid
       Process.kill('TERM', pid)
       Process.wait(pid)

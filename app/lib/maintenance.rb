@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'gem_paths'
+require_relative 'isolation'
 require_relative 'updates'
 require_relative 'runtime_patch'
 
@@ -41,6 +42,7 @@ module Maintenance
 
   def required
     actions = []
+    actions << 'docker' if Isolation.pending?
     actions << 'ruby' if File.directory?(File.expand_path('../.ysnp-next', __dir__)) || gems_pending? || RuntimePatch.prepared?('ruby')
     actions << 'nginx' if RuntimePatch.prepared?('nginx')
     actions
@@ -83,10 +85,14 @@ module Maintenance
     @building = true
     @progress = mode == '--check' ? 'Checking compatible gem versions.' : 'Preparing compatible gems in the background.'
     # Do not let bundle exec inject the running Gemfile into the installer.
-    env = GemPaths.subprocess_env.merge('GEM_HOME'=>GEM_DIR)
-    env['RUBYLIB'] = ENV['RUBYLIB'] unless ENV['YSNP_CONTAINER']
-    ok = system(env, RbConfig.ruby, File.expand_path('../bin/prepare-gems', __dir__), mode,
-                unsetenv_others: true, close_others: true)
+    env = Isolation.installer_env.merge('GEM_HOME'=>GEM_DIR)
+    reader, writer = IO.pipe
+    pid = Process.spawn(env.merge('YSNP_GEM_REPORT'=>'3'), RbConfig.ruby, '--disable=all',
+                        File.expand_path('../bin/prepare-gems', __dir__), mode,
+                        3=>writer, unsetenv_others: true, close_others: true, in: File::NULL)
+    writer.close
+    Isolation.report(:gems, reader.read(1) == '1')
+    ok = Process.wait2(pid).last.success?
     @progress = ok ? gem_status : 'Gem update failed. Running dependencies unchanged.'
     Logbook.event('ruby_management', @progress)
     ok
@@ -95,6 +101,9 @@ module Maintenance
     Logbook.management "#{@progress} (#{e.class})"
     false
   ensure
+    reader&.close
+    writer&.close
+    Isolation.report(:gems, nil)
     @building = false
   end
 
@@ -194,6 +203,7 @@ module Maintenance
         raise ArgumentError, 'This installation has no managed gem cache.' unless gem_cache?
         raise ArgumentError, 'Restart to apply the pending update first.' if required.include?('ruby')
         check = action == 'check_gems'
+        raise ArgumentError, 'Gem installation is blocked. Review Settings → Security.' if !check && Isolation.blocked?
         Management.audit(user, check ? 'Checked available gems' : 'Requested background gem update', 'admin')
         worker = Thread.new do
           check ? check_gems : update_gems

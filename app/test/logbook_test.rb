@@ -192,6 +192,82 @@ class LogbookTest < GateTest
     assert_empty access_files
   end
 
+  def test_new_url_policies_never_change_existing_log_lines_or_history
+    Logbook.refresh_servers(startup:true)
+    url = 'https://example.test:8443/ticket/previous'
+    event = JSON.parse(line).merge('url'=>url)
+    [@now - 86_400, @now].each { |at| RamEvents.record(event, at) }
+    AccessArchive.flush
+    AccessArchive.rotate
+    path = access_files.first
+    original = File.read(path)
+    older = AccessArchive.history(@manager, [@scope], scope:@scope, ip:'', cursor:'')[:lines]
+    assert_includes original, url
+    assert_includes older.first, url
+
+    Store.save('settings', Store.settings.merge('access_log_redact_terms'=>['ticket']))
+    origin = 'https://example.test:8443'
+    expected = []
+    {'sanitized'=>origin+'/ticket/[redacted]', 'domain'=>origin, 'allowlist'=>origin, 'disabled'=>nil}.each do |mode, saved|
+      Store.save('hosts', @host.merge('access_log_url'=>mode, 'access_log_paths'=>['/allowed']))
+      Logbook.refresh_servers
+      RamEvents.record(event.merge('url'=>origin+'/ticket/private'), @now)
+      expected << saved
+    end
+    AccessArchive.flush
+    assert_equal expected.reverse, RamEvents.recent.first(4).map { |r| r['url'] }
+    assert_equal expected.reverse + [url], Access.recent_log('saved_access', @manager).map { |r| r['url'] }
+    assert_equal original, File.foreach(path).first
+    refute_includes File.read(path), 'private'
+    assert_equal [original], Logbook.text('access', @manager, search:'previous').map(&:last)
+    assert_equal older, AccessArchive.history(@manager, [@scope], scope:@scope, ip:'', cursor:'')[:lines]
+  end
+
+  def test_url_filter_blocks_sensitive_and_encoded_values_from_both_legacy_and_current_events
+    Store.save('settings', Store.settings.merge('access_log_redact_terms'=>['ticket.id']))
+    Logbook.refresh_servers(startup:true)
+    origin = 'https://example.test'
+    markers = %w[token password secret session reset invite oauth auth otp challenge passcode code
+                 key api-key api_key apikey _sealed _csrf verification activate recover totp TiCket.ID]
+    Store.stub(:settings, -> { flunk 'URL filtering performed a settings lookup' }) do
+      markers.each do |marker|
+        prefix = "#{origin}/v1/#{marker}"
+        value = "#{prefix}/private/details/code/extra"
+        assert_equal "#{prefix}/[redacted]", AccessArchive.safe_url(value, @scope)
+        assert_equal "#{prefix}/[redacted]", AccessArchive.safe_url("#{prefix}/[redacted]", @scope)
+      end
+      %w[/%63ode/private /key%2Fprivate /api/%256bey/private /%2E%2e/private].each do |path|
+        assert_equal "#{origin}/[redacted]", AccessArchive.safe_url(origin+path, @scope)
+      end
+      assert_equal "#{origin}/ticketXid/page", AccessArchive.safe_url("#{origin}/ticketXid/page", @scope)
+    end
+    malformed = JSON.parse(line).merge('url'=>origin+'/api/key/private')
+    @meter.send(:record, JSON.generate(malformed)+"\n", @now)
+    AccessArchive.flush
+    assert_equal "#{origin}/api/key/[redacted]", RamEvents.recent.first['url']
+    refute_includes File.read(access_files.first), 'private'
+  end
+
+  def test_url_policy_restricts_new_diagnostic_fields
+    Store.save('settings', Store.settings.merge('access_log_redact_terms'=>['ticket']))
+    message = 'nginx: [error] upstream timed out, client: 192.0.2.1, server: backend.test, request: "GET /public?k=private HTTP/2.0", upstream: "http://backend.test/ticket/private", subrequest: "/%6bey/private", host: "alias.test", referrer: "https://ref.test/private"'
+    %w[sanitized domain allowlist disabled].each do |mode|
+      Store.save('hosts', @host.merge('domains'=>['backend.test'], 'access_log_url'=>mode, 'access_log_paths'=>['/public']))
+      Logbook.refresh_servers
+      Logbook.consume(StringIO.new(message))
+    end
+    raw = Logbook.text('errors', @admin).map(&:last)
+    refute_includes raw.join, 'private'
+    sanitized, domain, allowed, disabled = raw
+    assert_includes sanitized, 'http://backend.test/ticket/[redacted]'
+    assert_includes allowed, 'GET /public HTTP/2.0'
+    refute_includes allowed, '/ticket'
+    assert_includes domain, 'alias.test'
+    refute_includes domain, '/public'
+    refute_match(/alias[.]test|ref[.]test|public|ticket/, disabled)
+    assert_includes disabled, '192.0.2.1'
+  end
+
   def test_mixed_country_orders_preserve_original_lines_and_ip_filter
     AccessArchive.configure([@scope], startup: true)
     ip = '2001:db8::1'

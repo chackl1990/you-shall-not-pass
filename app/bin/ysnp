@@ -1,0 +1,71 @@
+# frozen_string_literal: true
+
+require 'rbconfig'
+
+HELP = <<~TEXT
+  YouShallNotPass operator commands
+  Run ruby bin/ysnp --help to show this list.
+
+  Running service
+    docker compose exec gate ruby bin/ysnp COMMAND
+
+    setup-token          Issue a first-admin token valid for 10 minutes.
+                         Each issue immediately invalidates the previous token.
+    isolation            Check Landlock support without loading application gems.
+    healthcheck          Exit 0 if the management, portal and NGINX processes are running.
+
+  Stopped service
+    docker compose stop gate
+    docker compose run --rm --no-deps gate ruby bin/ysnp COMMAND
+
+    status               List administrator names, console settings and lock IDs.
+    unlock LOCK_ID --confirm
+    unblock LIST_ID --confirm
+    reset-management --confirm
+    reset-password ADMIN [--reset-totp] --confirm
+    backup create ARCHIVE.zip
+    backup restore ARCHIVE.zip
+    migration preview
+    migration import
+
+  Take a private snapshot before recovery or import. Enter passwords only at
+  the hidden prompts. Unlock removes one lock. Unblock detaches a global list.
+  Reset-management clears the console hostname and certificate selection.
+
+  Mount a private backup directory outside /data. Restore into an empty
+  volume only. Mount the migration snapshot read-only at /migration and
+  review the preview before importing. Restart with docker compose start gate
+  after checking the data mount and access rules.
+TEXT
+
+# Exec fixed entry points directly. Preserve the terminal for hidden prompts,
+# exact exit status and the original tools' volume locks and safety checks.
+def offline(script, *args)
+  exec RbConfig.ruby, '-rbundler/setup', File.expand_path(script, __dir__), *args
+end
+
+case ARGV
+in [] | ['help' | '--help' | '-h']
+  puts HELP
+in ['isolation']
+  require_relative '../lib/isolation'
+  ok = Isolation.start!
+  puts "Landlock ABI #{Isolation.abi} · #{Isolation.mode} · enforcement test #{ok ? 'passed' : 'unavailable'}"
+  exit(ok ? 0 : 1)
+in ['setup-token']
+  exec RbConfig.ruby, File.join(__dir__, 'setup-token')
+in ['healthcheck']
+  exec RbConfig.ruby, File.join(__dir__, 'healthcheck')
+in ['status'] | ['reset-management', '--confirm'] |
+   ['unlock' | 'unblock', /\A[1-9]\d{0,18}\z/, '--confirm'] |
+   ['reset-password', String, '--confirm'] |
+   ['reset-password', String, '--reset-totp', '--confirm']
+  offline('recover', *ARGV)
+in ['backup', 'create' | 'restore', /\A[^-]/]
+  offline('backup', *ARGV.drop(1))
+in ['migration', 'preview' | 'import']
+  offline('../lib/migration.rb', *ARGV.drop(1))
+else
+  warn 'Unknown command or invalid arguments. Run ruby bin/ysnp --help.'
+  exit 2
+end

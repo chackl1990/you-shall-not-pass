@@ -105,7 +105,7 @@ The default HTTPS listener rejected the connection before an HTTP request existe
 
 Files appear when an event is written. Each diagnostic has its own line. NGINX errors show the configured name and stable ID when the server matches a known host or stream. Older ID-only lines stay unchanged. New proxy hosts use a 100 MiB request body limit. For existing hosts, open [Advanced → client_max_body_size](proxy.md) to set the limit. With the switch off, NGINX inherits the configured limit (1 MiB by default). The `client_body_buffer_size` setting controls buffering only. The GUI reads these text files directly, including the ACME panel on **Certificates**. The process files contain selected application diagnostics. Raw console output can contain setup secrets. Changes are recorded after a successful transaction. Host and stream entries preserve the name at the time of the change, followed by a stable identifier such as `example.org [Host 39]`. Scope filters also match older ID-only entries. Managers only see changes on assigned services, with other operators anonymized. Sign-ins remain in a separate table.
 
-Host and stream access lines contain UTC time, the hostname from the log folder without its ID, two-letter country code, IP address, method or relay protocol, status, bytes, an optional error source and an optional HTTP URL. The writer uses the local country database and cached IP results. A lookup never sends the address to an external service. Private or unknown addresses and a missing database produce `ZZ`. The console preserves the original text of older lines, including IP-first entries and lines with internal service IDs. For a host with **Require Cloudflare connection**, the access check supplies the visitor IP after verifying the Cloudflare peer. Requests without a verified visitor address use the direct peer IP. NGINX records the original path before internal rewrites. It omits query strings, headers and bodies, masks ACME challenge tokens and redacts some sensitive or unsupported paths. Paths can still contain private information. TCP and UDP events have no URL.
+Host and stream access lines contain UTC time, the hostname from the log folder without its ID, two-letter country code, IP address, method or relay protocol, status, bytes, an optional error source and an optional HTTP URL. The writer uses the local country database and cached IP results. A lookup never sends the address to an external service. Private or unknown addresses and a missing database produce `ZZ`. The console preserves the original text of older lines, including IP-first entries and lines with internal service IDs. For a host with **Require Cloudflare connection**, the access check supplies the visitor IP after verifying the Cloudflare peer. Requests without a verified visitor address use the direct peer IP. TCP and UDP events have no URL.
 
 New HTTP 4xx and 5xx entries include the source after the byte count. `access-denied` means the access check returned 401 or 403. `upstream` means the upstream returned response headers. `nginx` covers local responses, client disconnects and gateway failures without complete upstream headers. Older entries remain unchanged.
 
@@ -114,6 +114,23 @@ New HTTP 4xx and 5xx entries include the source after the byte count. `access-de
 2026-12-23T03:05:20Z example.org AT 192.0.2.15 GET 403 9 upstream https://example.org/
 2026-12-22T13:45:36Z example.org ZZ 192.0.2.14 GET 200 1024 https://example.org/folder/file
 ```
+
+### Choosing how much of a URL to save
+
+In **General**, choose the URL setting below **Persist access logs** for each host or stream sign-in page. The setting affects new entries only. Previously saved lines remain unchanged on disk, in the live view, in searches and in compressed history. The service label, IP address and traffic counters are independent of this choice.
+
+| Option | URL saved for a request to `https://example.org/photos/42?size=small` |
+| --- | --- |
+| Disabled URL | No URL field |
+| Domain only | `https://example.org` |
+| Domain and sanitized path (default) | `https://example.org/photos/42` |
+| Domain and allowlisted paths | `https://example.org/photos/42` if `/photos/42` is listed, otherwise `https://example.org` |
+
+Domain entries include the scheme and any explicit port. Enter up to 64 exact, case-sensitive paths, one per line, each starting with `/` and up to 256 characters long. A path never includes its children automatically. Omit query strings, wildcards, percent encoding, duplicate slashes and relative segments. Sensitive matches keep only the domain even if listed.
+
+NGINX filters the original request URI before writing the RAM log. It omits query strings, headers and bodies. Ruby checks the selected policy again before queuing the event. In sanitized mode the first recognized marker masks the rest of the path. For example, `/api/key/abc/details` becomes `/api/key/[redacted]` and `/code/123` becomes `/code/[redacted]`. ACME challenge values are always masked. Percent-encoded and unsupported paths become `/[redacted]`.
+
+Matching is case-insensitive. Built-in terms cover `token`, `password`, `secret`, `session`, `reset`, `invite`, `oauth`, `auth/`, `otp/`, `totp`, `challenge`, `passcode`, `code`, `key`, `api-key`, `api_key`, `apikey`, `_sealed`, `_csrf`, `verification`, `activate` and `recover`. Administrators can extend these terms for every service under **Settings**. Enter up to 32 literal terms, one per line, each with 1–64 ASCII letters, digits, dots, underscores or hyphens. The filter can match part of a word. Use **Domain only** or **Disabled URL** if unrecognized paths could expose private information.
 
 ### Searching access logs
 
@@ -271,7 +288,7 @@ For availability alerts, monitor `up{job="youshallnotpass"} == 0` as well as bot
 
 The management process samples NGINX status, CPU, RSS and TCP/UDP counters every three seconds. A failed status check is retried the next second. Samples older than four seconds expire. The dashboard refreshes every ten seconds. The access log reader follows the separate interval in Settings (15 seconds by default) and can retry a backlog every second.
 
-The stream relay loads its listeners at startup and after committed stream changes. Without enabled streams the relay process stops and its management supervisor sleeps until a committed change or shutdown. Idle listeners wait for socket events or configuration changes. Active flows keep their half-second housekeeping interval. The TCP/UDP permission check interval in **Settings → Nginx** defaults to 3 seconds and accepts fractional values from 0.1 to 60 seconds. It affects active permissions independently of socket deadlines, new clients and monitoring. Failed listener binds are retried even if the configuration stays unchanged.
+The stream relay loads its listeners at startup and after committed stream changes. Without enabled streams the relay process stops and its management supervisor sleeps until a committed change or shutdown. Idle listeners wait for socket events or configuration changes. Active flows keep their half-second housekeeping interval. The TCP/UDP permission check interval in **Settings → Nginx** defaults to 3 seconds and accepts fractional values from 0.1 to 60 seconds. Committed access changes and explicit revocations trigger an additional check of active clients, even when monitoring is off. Failed listener binds are retried even if the configuration stays unchanged.
 
 Service counters reset at process startup and when monitoring resumes. The collector skips old records, keeps up to two retired log descriptors across rotation and drains up to one chunk per configured interval second (maximum 32 chunks) per descriptor per read. Each chunk holds up to 1 MiB or 8,192 lines. The live window holds at most 4,096 service IDs per second. During a backlog, stale input or overflow the health gauge falls to zero and affected series are omitted. Sustained overload or rapid repeated rotations can lose live samples. Hourly history uses the same parsed events.
 
@@ -299,10 +316,23 @@ Open **Logs → Nginx errors** as an administrator or read `/data/logs/nginx/err
 
 The first timestamp is the UTC time when the gateway recorded the event. NGINX can include its own timestamp in its process time zone. The process and thread numbers, connection number, system error, server and upstream address appear when available. For example, `20#21: *146` identifies process 20, thread 21 and connection 146. Use the timestamp and these identifiers together to correlate events. A connection can carry several requests. A warning during configuration reload may have no connection or host at all. The reader limits each input line to 8 KiB and marks oversized entries with `[truncated]`.
 
-The reader extracts a limited set of request fields. It uses the service's **Persist access logs** setting for matched servers and **Unassigned HTTP** otherwise. When enabled, the context can include a client address, host, request method, filtered path, HTTP version and referrer origin. The client address is the peer reported by NGINX, which may be a proxy. When disabled, the reader omits client addresses, host headers, referrers and request paths. Operational details such as the server name and upstream address can still appear.
+The reader extracts a limited set of request fields. It uses the service's **Persist access logs** setting for matched servers and **Unassigned HTTP** otherwise. When enabled, the context can include a client address, host, request method, filtered path, HTTP version and referrer origin. The service URL setting also limits request, upstream and subrequest paths in new diagnostics. **Disabled URL** also suppresses the incoming host and referrer. The client address is the peer reported by NGINX, which may be a proxy. When disabled, the reader omits client addresses, host headers, referrers and request paths. Operational details such as the server name and upstream address can still appear.
 
 Query strings, raw request headers, quoted request fragments, local paths and recognized sensitive values are omitted or replaced with `[redacted]`. A configuration warning can retain the file name and line number. Keep the error log private. Safe-looking URL paths, addresses and custom module diagnostics may still contain personal or deployment-specific information. Review entries before sharing them.
 
 **Ruby-Management unavailable** identifies NGINX connection errors that explicitly name the internal Puma or access-check socket. NGINX can start before Ruby or keep serving while Ruby restarts. A missing socket or refused connection can occur during that interval. Compare timestamps with the management startup log. If errors continue while the service is running, check Puma and its socket. **Upstream socket unavailable** identifies another Unix socket. Repeated errors appear as separate lines. One request may produce multiple diagnostic lines.
 
 A response buffered to a temporary file can complete successfully. Check free space on the shared `/tmp` tmpfs. The configuration warning `worker_connections exceed open file resource limit` compares the configured connection count with the process file limit. Compose sets soft and hard `nofile` to 8192 for 2048 configured connections per worker. Recreate the container for changed limits to apply. An actual shortage of connection slots is shown separately as **Connection capacity**.
+
+## Isolation status
+
+The following gauges use boot results and child status messages. A scrape performs no kernel probe. They are available only when monitoring is on.
+
+| Metric | Meaning |
+| --- | --- |
+| `youshallnotpass_landlock_available` | 1 when the enforcement probe at boot passed. |
+| `youshallnotpass_landlock_abi` | Reported kernel ABI, or 0 if unavailable. |
+| `youshallnotpass_landlock_enabled{process="public"}` | 1 when the child confirms enforcement, 0 when running without it. The same gauge reports `relay` and `gems`. Idle processes are omitted. |
+| `youshallnotpass_public_seccomp_enabled` | 1 when Ruby-Public reports its seccomp filter active. |
+
+For the selected mode and installation restrictions see [Landlock and gem installation](updates.md#landlock-and-gem-installation).

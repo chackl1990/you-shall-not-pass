@@ -35,6 +35,14 @@ These checkboxes track implementation. The [compatibility matrix](docs/npm-featu
 - **Operations** include scoped sign-in records, text logs with optional access history, categorized Nginx errors, log rotation, [live NGINX monitoring and Prometheus](docs/monitoring.md), [per-host requests, sent bytes and received bytes](docs/monitoring.md#http-history-by-host) over 24 hours or seven UTC days, manual and scheduled [backups](docs/backup.md), checksum verification, console restore with password confirmation and rollback, and offline recovery.
 - **[Management API](docs/api.md)** includes native endpoints and handlers for all 70 method and path pairs in the reference inventory. Isolated tests cover selected workflows and security boundaries. Full client compatibility remains open.
 
+## Security controls implemented
+
+- [x] Console-only, ten-minute first administrator tokens and a shared [operator command](README.md#operator-commands).
+- [x] Separate sign-in queues and configurable retry delays without sleeping Ruby workers.
+- [x] Per-service URL retention controls and literal redaction terms for new log events.
+- [x] Revision checks for TCP and UDP, versioned TLS endpoints and rechecks of active stream permissions.
+- [x] [Landlock profiles](docs/updates.md#landlock-and-gem-installation), boot policy, process reporting and an installation block when isolation is unavailable.
+
 ## Planned Gem safeguards
 
 - [ ] **Package checksums** · Record trusted checksums for direct and transitive gems across supported platforms. Verify downloaded packages before installation.

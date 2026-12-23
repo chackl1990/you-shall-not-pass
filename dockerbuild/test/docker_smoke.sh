@@ -29,10 +29,14 @@ trap cleanup EXIT
 # QEMU user-mode does not implement guest seccomp. Native boots always
 # require the filter. Use this flag only for the disposable foreign image.
 command=()
+policy=()
 if [[ "$platform" == linux/arm64 && "$(uname -m)" == x86_64 ]]; then
+  # The emulated kernel may also lack Landlock. This disposable test has
+  # no host mounts. Never select this fallback for a native image test.
+  policy=(-e YSNP_LANDLOCK_MODE=compatibility)
   command=(bundle exec ruby bin/start --emulated-smoke)
 fi
-cid=$(docker run --pull=never --platform "$platform" -d --init --cap-drop ALL \
+cid=$(docker run "${policy[@]}" --pull=never --platform "$platform" -d --init --cap-drop ALL \
   -e YSNP_DISABLE_GEM_UPDATE=1 --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777 --cap-add NET_BIND_SERVICE --cap-add SETGID --cap-add DAC_OVERRIDE --cap-add CHOWN -e YSNP_METRICS_TOKEN_FILE=/tmp/metrics-test -p 127.0.0.1::81/tcp "$image" "${command[@]}")
 address=$(docker port "$cid" 81/tcp)
 [[ "$address" =~ ^127\.0\.0\.1:[0-9]+$ ]] || {
@@ -44,7 +48,7 @@ for attempt in {1..900}; do
   if [[ "$(docker inspect --format '{{.State.Running}}' "$cid")" != true ]]; then
     docker inspect --format 'exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' "$cid"
     # Allowlist exception types and source positions only, never raw logs.
-    docker logs "$cid" 2>&1 | grep -Eo '(/app/|^)(bin/start|lib/[a-z_]+[.]rb):[0-9]+|Errno::[A-Z]+|[A-Za-z]+Error|Mount /tmp as tmpfs|Nginx exited|Data directory busy|One-time setup token|Segmentation fault|[a-z_]+[.]rb:[0-9]+' | head -30 || true
+    docker logs "$cid" 2>&1 | grep -Eo '(/app/|^)(bin/start|lib/[a-z_]+[.]rb):[0-9]+|Errno::[A-Z]+|[A-Za-z]+Error|Mount /tmp as tmpfs|Nginx exited|Data directory busy|Segmentation fault|[a-z_]+[.]rb:[0-9]+' | head -30 || true
     echo "$platform stopped before the management page was ready" >&2
     exit 1
   fi
@@ -52,6 +56,11 @@ for attempt in {1..900}; do
       -w '%{http_code}' "https://$address/_gate/setup") &&
       [[ "$status" == 200 ]] && grep -Fq 'action="/_gate/setup"' "$page" && grep -Fq 'id="token"' "$page"; then
     docker exec "$cid" sh -ec 'test "$(id -u):$(id -g)" = 0:0'
+    docker exec "$cid" ruby bin/ysnp setup-token | grep -Ex '[A-Za-z0-9_-]{43}' >/dev/null
+    if docker logs "$cid" 2>&1 | grep -F 'One-time setup token:' >/dev/null; then
+      echo 'Unexpected setup credential in service logs' >&2
+      exit 1
+    fi
     docker top "$cid" -eo pid,uid,gid | awk 'NR > 1 && ($2 != 0 || $3 != 0) { bad=1 } END { exit (NR < 2 || bad) }'
     docker exec -i "$cid" ruby - < dockerbuild/test/docker_metrics.rb
     [[ "$(docker inspect --format '{{if .State.Health}}active{{else}}off{{end}}' "$cid")" == off ]] || {

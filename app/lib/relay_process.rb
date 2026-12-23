@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'gem_paths'
+require_relative 'isolation'
 require 'socket'
 require 'rbconfig'
 require 'json'
@@ -49,20 +50,33 @@ class RelayProcess
     Store.all('streams').select { |row| row.fetch('enabled', true) }
   end
 
-  def configuration
-    rows = records
-    return if @stopping || rows.empty?
+  def configuration(previous = nil)
+    return if @stopping
+    revision, paused = Store.stream_control.snapshot
+    # A permission-only notification can reuse the child's exact route set.
+    return [revision] if previous && previous == @sent && previous.first == revision.first
+
+    rows, settings = Store.db.transaction { [records, Store.settings] }
+    return if rows.empty? && paused.empty?
+    rows.reject! { |row| paused.include?(row['id']) }
     Proxy.validate_streams(rows)
     @listeners = rows.to_h { |row| [row.fetch('id'), row] }
     routes = rows.map do |row|
-      route = row.slice('id', 'tcp', 'udp', 'stream_tls')
+      route = {'id'=>row.fetch('id'), 'tcp'=>!!row['tcp'], 'udp'=>!!row['udp'], 'stream_tls'=>!!row['stream_tls']}
       route['target'] = Proxy.host(row['target'])
       route['incoming_port'] = Proxy.port(row['incoming_port'])
       route['port'] = Proxy.port(row['port'])
       route['tls_socket'] = Proxy.stream_socket(row) if row['stream_tls']
       route
     end
-    [Access.stream_check_interval(Store.settings), Store.monitoring?, routes]
+    [revision, Access.stream_check_interval(settings), settings.fetch('monitoring_enabled', true), routes]
+  end
+
+  def authorize(revision, id, ip)
+    return unless revision && revision == @sent && revision == Store.stream_revision && !@stopping
+    allowed = @listeners.key?(id) && Store.db.transaction { @decision.call(id, ip) == true }
+    # The policy read may have overlapped a commit or a pause request.
+    [revision, allowed] if !@stopping && revision == Store.stream_revision
   end
 
   def launch(child, wake)
@@ -75,6 +89,7 @@ class RelayProcess
     args = [RbConfig.ruby, '--disable=all']
     GemPaths.child('json').each { |dir| args.push('-I', dir) }
     args << File.expand_path('../bin/relay', __dir__)
+    args << '--landlock' if Isolation.available?
     Process.spawn(env, *args, unsetenv_others: true, close_others: true,
                   in: wake, 3 => child, out: File::NULL, chdir: '/')
   end
@@ -82,7 +97,7 @@ class RelayProcess
   def serve
     socket, child = UNIXSocket.pair
     wake, notify = IO.pipe
-    Store.relay_notification = notify
+    Store.stream_control.notification = notify
     return if @stopping
     @stats.pid = pid = launch(child, wake)
     Logbook.event('ruby_relay', "Relay started · PID #{pid}")
@@ -94,14 +109,18 @@ class RelayProcess
       raise EOFError unless line&.end_with?("\n")
       op, *args = JSON.parse(line)
       case op
+      when 'isolation'
+        raise IOError unless args == [Isolation.available?]
+        Isolation.report(:relay, args.first)
       when 'config'
-        config = configuration
+        config = configuration(args.first)
+        @sent = config&.first
         socket.puts(JSON.generate(config))
         return unless config
+      when 'applied'
+        Store.stream_control.applied(@sent) if @sent && args.first == @sent
       when 'allow'
-        id, ip = args
-        allowed = !@stopping && @listeners.key?(id) && @decision.call(id, ip) == true
-        socket.puts(allowed ? '1' : '0')
+        socket.puts(JSON.generate(authorize(*args)))
       when 'stats'
         args.first.each do |protocol, row|
           StreamStats::EMPTY.each_key { |field| @stats.change(protocol, field, row.fetch(field.to_s)) }
@@ -117,9 +136,10 @@ class RelayProcess
       end
     end
   ensure
-    Store.relay_notification = nil
+    @sent = nil
     [socket, child, notify, wake].compact.each(&:close)
     @listeners = nil
+    Isolation.report(:relay, nil)
     @stats.disconnect
     if pid
       begin
@@ -128,7 +148,8 @@ class RelayProcess
         # Already exited.
       end
       Process.wait(pid)
-      Logbook.event('ruby_relay', "Relay stopped · PID #{pid}")
     end
+    Store.stream_control.notification = nil
+    Logbook.event('ruby_relay', "Relay stopped · PID #{pid}") if pid
   end
 end

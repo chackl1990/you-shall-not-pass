@@ -46,7 +46,7 @@ class Relay
 
   def tick
     review if now >= @next_review
-    if @listeners.empty?
+    if @listeners.empty? && !@wake
       # Retry failed binds, but an empty configuration needs no polling.
       return sleep(HOUSEKEEPING_INTERVAL) unless @revision
       Store.wait_for_streams(@revision)
@@ -204,10 +204,12 @@ class Relay
     accepted = listener.socket.accept_nonblock(exception: false)
     return if accepted == :wait_readable
     client, peer = accepted
-    unless admit(listener, peer)
-      client.close
-      return
+    begin
+      admitted = admit(listener, peer)
+    ensure
+      client.close unless admitted
     end
+    return unless admitted
     dest = listener.destination
     backend = Socket.new(dest.afamily, :STREAM)
     pending = backend.connect_nonblock(dest, exception: false) == :wait_writable

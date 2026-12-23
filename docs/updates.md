@@ -49,11 +49,33 @@ The supplied Compose file uses `restart: unless-stopped`. The GUI cannot inspect
 - Only use trusted releases. Git object checks verify file content against GitHub metadata. They do not authenticate an independent release signature. Managed source edits can be overwritten. Use a separate deployment copy if you develop locally.
 - If activation stops midway, the staged copy remains available for another restart. Resolve storage or permission errors first. For a damaged download or incompatible release, stop the container and restore a known-good application directory and matching backup before starting it again. Keep logs private.
 
+## Landlock and gem installation
+
+The Docker host supplies the kernel for both Alpine and Debian deployments. An image change alone cannot enable [Landlock](https://docs.kernel.org/userspace-api/landlock.html). The gateway checks the kernel ABI and tests an actual denial in a temporary process. It requires ABI 3 or newer for file truncation protection. Check the same image and container policy before first boot, even with an empty gem cache.
+
+```sh
+docker compose run --rm --no-deps --entrypoint ruby gate --disable=all bin/ysnp isolation
+```
+
+The check exits successfully only if enforcement works. Once running, use **Settings → Security** to review the reported state for Ruby-Public, Ruby-Relay and the installer. An idle process has no active filter to report. Seccomp for Ruby-Public is independent.
+
+| Mode | When the probe succeeds | When the probe fails |
+| --- | --- | --- |
+| **Protected** (default) | Apply each process profile | Run with a usable cache, allow registry metadata checks only and block installation. First boot stops if dependencies are missing. |
+| **Strict** | Apply each process profile | Stop startup before launching a saved NGINX configuration. |
+| **Compatibility** | Apply each process profile | Permit installation and service operation without Landlock. Gem code has the container's root access to application data. |
+
+If enforcement succeeds but a child cannot apply its profile, that child fails. An administrator can save the mode under **Settings → Security** and select **Restart Docker**. The mode lives in `/data/.landlock-mode` so boot can read it before loading RubyGems or SQLite. Treat it as a separate deployment setting when restoring to a new volume. A Ruby-only restart retains the active mode.
+
+If the host cannot provide Landlock, review its kernel configuration, enabled security modules and container policy. Keep the existing seccomp protections. Only if you accept the risk of unrestricted installation, set `YSNP_LANDLOCK_MODE=compatibility` in the Compose project's private `.env` file and run `docker compose up -d --force-recreate gate`. The shipped Compose file passes the value through. Older Compose files need the new environment entry. To restore the saved mode, remove the override and recreate the container. To recover from an unusable Strict mode with a working cache, use `YSNP_LANDLOCK_MODE=protected` instead.
+
 ## Gem maintenance
 
 - **At startup**, NGINX starts with the last usable configuration when available. Ruby restores missing locked dependencies and activates any previously prepared gem set. This can require network access. The subsequent automatic check uses a temporary lockfile to list available versions. It never installs proposed versions or requests a restart.
 - **During operation**, use **Update gems** to install compatible versions in the background, then **Restart Ruby** to activate them. The installer resolves compatible versions again, so the result may differ from the earlier check or from the versions tested in CI. Installation and validation can execute package code with the container's privileges.
 - **To disable automatic gem checks**, set `YSNP_DISABLE_GEM_UPDATE=1`. Manual checks, manual updates and restoration of locked dependencies remain available.
+
+These operations are subject to the isolation mode above. With a blocked installer, version checks read registry metadata for installed packages. A newer published version may be incompatible. No replacement set is resolved, downloaded or promoted in this mode.
 
 The installer keeps the running versions available while it checks the new set. It records pending versions in `/app/gems/.runtime/pending.lock` and validates them again before activation. Changes to the application's dependency files reset the baseline to `/app/Gemfile.lock`.
 

@@ -82,6 +82,11 @@
       </div>
     </header>
     <main class="container-xl py-3">
+      <% if @user['admin'] && @path == '/' && !Isolation.available? %>
+        <div class="alert alert-warning d-block" role="status"><strong>Landlock unavailable.</strong>
+          <%= Isolation.blocked? ? 'Gem installation is blocked.' : 'Gem installation can run without filesystem isolation.' %>
+          Public and relay have no Landlock protection. Review <a href="/settings">Settings → Security</a>.</div>
+      <% end %>
       <div class="page-header mb-3 mt-0"><div class="row align-items-center">
         <div class="col"><div class="page-pretitle"><%= @user['admin'] ? 'Administration' : 'Host management' %></div><h1 class="page-title"><%= h @title %></h1></div>
         <% if @new_url %><div class="col-auto"><a class="btn btn-primary" href="<%= h @new_url %>">+ <%= h @new_label %></a></div><% end %>

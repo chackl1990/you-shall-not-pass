@@ -1,0 +1,19 @@
+# frozen_string_literal: true
+
+require_relative '../lib/setup_token'
+
+abort 'Usage: ruby bin/setup-token' unless ARGV.empty?
+unavailable = 'Setup unavailable. Check that the service is running and no management account exists.'
+begin
+  token = SetupToken.connect do |socket|
+    socket.timeout = 5
+    socket.write(SetupToken::REQUEST)
+    socket.close_write
+    socket.gets(45)&.chomp
+  end
+  abort unavailable unless token&.match?(/\A[A-Za-z0-9_-]{43}\z/)
+  warn 'One-time setup token valid for 10 minutes. Any previous token is now invalid.'
+  puts token
+rescue IOError, SystemCallError
+  abort unavailable
+end

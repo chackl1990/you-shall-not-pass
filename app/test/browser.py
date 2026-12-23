@@ -8,6 +8,7 @@ import re
 import secrets
 import shutil
 import signal
+import socket
 import subprocess
 import tempfile
 import time
@@ -17,6 +18,28 @@ from playwright.sync_api import sync_playwright
 
 BASE = "https://127.0.0.1:18444"
 PASSWORD = secrets.token_urlsafe(24)
+
+
+def setup_sockets(env, cwd="."):
+    if not env.get("YSNP_CONTAINER"):
+        try:
+            with socket.socket(socket.AF_UNIX):
+                pass
+        except PermissionError:
+            shim = (Path(cwd) / "test/setup_pair.rb").resolve()
+            env["RUBYOPT"] = (env.get("RUBYOPT", "") + f" -r{shim}").strip()
+            return socket.socketpair()
+    return None, None
+
+
+def setup_token(env, client, log, cwd=None):
+    result = subprocess.run(["ruby", "bin/ysnp", "setup-token"], env=env, stdin=client,
+                            capture_output=True, text=True, check=True, timeout=10, cwd=cwd)
+    token = result.stdout.strip()
+    assert re.fullmatch(r"[A-Za-z0-9_-]{43}", token) and "10 minutes" in result.stderr
+    assert "docker compose exec gate ruby bin/ysnp setup-token" in log.read_text()
+    assert token not in log.read_text() and "One-time setup token:" not in log.read_text()
+    return token
 
 
 def one_time_password(secret, offset):
@@ -78,6 +101,8 @@ def smoke(token):
         page.on("pageerror", lambda exc: errors.append(type(exc).__name__))
         page.goto(BASE + "/")
         page.wait_for_url(BASE + "/_gate/setup")
+        assert "10 minutes" in page.locator("body").inner_text()
+        assert "docker compose" not in page.content() and token not in page.content()
         assert not page.locator('[name=management_domain]').count()
         assert page.locator('#password').get_attribute('minlength') == '10'
         page.fill("#token", token)
@@ -177,25 +202,29 @@ def run():
             env.pop("NRG_PUBLIC_PORT")
             env.pop("NRG_CHECK_PORT")
         log = Path(folder) / "process.log"
+        listener, client = setup_sockets(env)
         with log.open("wb") as out:
             server = subprocess.Popen(["bundle", "exec", "ruby", "bin/start"],
-                                      env=env, stdout=out, stderr=out, start_new_session=True)
+                                      env=env, stdin=listener, stdout=out, stderr=out, start_new_session=True)
         try:
             for _ in range(150):
-                matched = re.search(r"One-time setup token: (\S+)", log.read_text())
                 if server.poll() is not None:
                     raise RuntimeError("Server exited")
-                if matched:
-                    time.sleep(0.7)
-                    smoke(matched.group(1))
+                if "Ruby: management and isolated portal started" in log.read_text():
+                    token = setup_token(env, client, log)
+                    smoke(token)
+                    assert token not in log.read_text()
                     break
                 time.sleep(0.1)
             else:
                 raise TimeoutError("Server did not start")
         except Exception:
-            print(re.sub(r"One-time setup token: \S+", "Token omitted", log.read_text()))
+            print(re.sub(r"[A-Za-z0-9_-]{43,}", "[omitted]", log.read_text()))
             raise
         finally:
+            if client:
+                client.close()
+                listener.close()
             if server.poll() is None:
                 server.terminate()
                 try:

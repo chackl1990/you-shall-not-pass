@@ -268,7 +268,8 @@ module Logbook
       context = NginxDiagnostic.context(line, stop)
       service = @servers[context['server']&.downcase]
       scope = service ? LogFiles.service_scope(service) : 'default'
-      diagnostic = NginxDiagnostic.render(header[0], message, context, AccessArchive.saving?(scope))
+      policy = AccessArchive.saving?(scope) ? AccessArchive.url_policy(scope) : nil
+      diagnostic = NginxDiagnostic.render(header[0], message, context, policy)
       diagnostic << ' [truncated]' if continuation
       hint = HINTS[category]
       fields = [header[1], service, category, detail, phase, hint, diagnostic].map { |field| field || '-' }

@@ -154,6 +154,7 @@ module Feeds
                updated_at: now, refresh_at: now + ttl, expires_at: now + ttl + grace,
                entries: encoded, version: Digest::SHA256.hexdigest(encoded) }
     Store.db[:access_sources].insert_conflict(target: :key, update: fields).insert(fields.merge(key: key))
+    Store.stream_access_changed if key == 'geoip' || old != entries
     true
   end
 

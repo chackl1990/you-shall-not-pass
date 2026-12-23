@@ -106,6 +106,11 @@
 <section class="card mt-3">
   <div class="card-header"><h2 class="card-title">Update Ruby Gems / Dependencies</h2></div>
   <div class="card-body">
+    <% if Isolation.blocked? %>
+      <p class="alert alert-warning">Protected mode blocks gem installation without Landlock. Checks compare release metadata only. See Settings → Security.</p>
+    <% elsif !Isolation.available? %>
+      <p class="alert alert-danger">Compatibility mode permits installation as root without Landlock. Only install trusted releases.</p>
+    <% end %>
     <p>Automatic checks only list available changes. Select <strong>Update gems</strong> to install compatible versions, then <strong>Restart Ruby</strong> to activate them. Restarting ends sessions and disconnects streams.</p>
     <% if (result = Maintenance.gem_status) %><p class="text-secondary"><%= h result %></p><% end %>
     <% changes = Maintenance.gem_changes %>
@@ -122,7 +127,7 @@
     <form method="post" action="/updates" class="d-flex gap-2 flex-wrap">
       <%= csrf_field %>
       <button class="btn btn-sm" type="submit" name="action" value="check_gems" <%= 'disabled' if locked || pending || required.include?('ruby') %>>Check gems</button>
-      <button class="btn btn-sm" type="submit" name="action" value="gems" <%= 'disabled' if locked || pending || required.include?('ruby') %>
+      <button class="btn btn-sm" type="submit" name="action" value="gems" <%= 'disabled' if Isolation.blocked? || locked || pending || required.include?('ruby') %>
         data-confirm="Install the latest compatible versions in the background? Downloads and compilation may take several minutes. Ruby keeps running until you restart it.">Update gems</button>
     </form>
   </div>

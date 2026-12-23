@@ -10,20 +10,21 @@ require 'rotp'
 require 'rqrcode'
 require_relative 'store'
 require_relative 'auth_form'
+require_relative 'setup_token'
 
 module Identity
   extend self
   DAY = 86_400
   SESSION = 12 * 3600
   REMEMBER = 90 * DAY
-  SETUP_TOKEN = SecureRandom.urlsafe_base64(32).freeze
   BOOT = SecureRandom.hex(16).freeze
 
-  def setup_token = SETUP_TOKEN
+  attr_reader :setup_tokens
   def digest(text) = OpenSSL::Digest::SHA256.hexdigest(text.to_s)
   def same?(a, b) = OpenSSL.fixed_length_secure_compare(digest(a), digest(b))
 
   def setup
+    @setup_tokens = SetupToken.new
     Store.db.create_table?(:identities) do
       String :verifier, primary_key: true
       String :scope, null: false
@@ -181,11 +182,15 @@ module Identity
 
   def revoke(uid)
     Store.db[:api_tokens].where(uid: Integer(uid)).delete if Store.db.table_exists?(:api_tokens)
-    identities.where(uid: Integer(uid)).delete
+    count = identities.where(uid: Integer(uid)).delete
+    Store.stream_access_changed if count.positive?
+    count
   end
 
   def destroy(token, scope:)
-    identities.where(verifier: digest(token), scope:scope).delete
+    count = identities.where(verifier: digest(token), scope:scope).delete
+    Store.stream_access_changed if count.positive? && scope.start_with?('streams:')
+    count
   end
 
   # Invalidate on credentials or policy change even when sessions were not

@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative 'isolation'
+
 require_relative 'identity'
 require_relative 'access'
 require_relative 'nginx_status'
@@ -288,6 +290,14 @@ class Monitoring
     end
     write.call('youshallnotpass_update_available', :gauge,
                'Whether the stored update check reports an available application update.', Updates.state['available'] == true ? 1 : 0)
+    write.call('youshallnotpass_landlock_available', :gauge, 'Whether the boot enforcement probe succeeded.', Isolation.available? ? 1 : 0)
+    write.call('youshallnotpass_landlock_abi', :gauge, 'Landlock ABI reported at boot, zero if unavailable.', Isolation.abi)
+    output << "# HELP youshallnotpass_landlock_enabled Landlock enforced by this running process. Idle processes are omitted.\n# TYPE youshallnotpass_landlock_enabled gauge\n"
+    %i[public relay gems].each do |process|
+      enforced = Isolation.states[process]
+      output << %(youshallnotpass_landlock_enabled{process="#{process}"} #{enforced ? 1 : 0}\n) unless enforced.nil?
+    end
+    write.call('youshallnotpass_public_seccomp_enabled', :gauge, 'Whether Ruby-Public reports its seccomp filter active.', Isolation.states[:seccomp] ? 1 : 0)
     certificate_metrics(output, now)
     countries = Logbook.countries.snapshot
     output << Logbook.countries.metrics(countries) unless countries.empty?

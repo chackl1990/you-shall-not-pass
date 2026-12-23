@@ -58,6 +58,14 @@ In **User lists**, choose the authentication source when creating a list. Local 
 
 **Access lists** define network criteria. Choose **IP / Networks & Ranges / DNS**, **Countries** or **IP feeds**. Address lists accept mixed entries, one per line. Only lists containing exclusively static IP addresses, CIDR networks or ranges are eligible for OTP exceptions. See [network policies](access.md).
 
+## Security settings
+
+Open **Settings → Security** as an administrator. **Login delay** is measured in whole seconds from 2 to 60. The default is 5. The same delay applies to Basic and form failures. [Sign-in protection](auth.md) explains the scope per source IP and service.
+
+**Landlock enforcement** shows the active mode and ABI, each process's last reported state and the separate Ruby-Public seccomp status. An idle relay or installer has no active sandbox to report. Restart the container from **Updates → Restart Docker** to apply a saved mode. A container override takes precedence over the selector. Review [the fallback behavior](updates.md#landlock-and-gem-installation) before selecting Strict or Compatibility.
+
+**Additional URL redaction terms** accepts up to 32 literal terms, one per line. Built-in terms remain active. Choose a [URL policy](monitoring.md#choosing-how-much-of-a-url-to-save) on each host or stream. Only subsequent log writes use the new settings.
+
 ## Time and monitoring
 
 Setup suggests the browser's time zone. Under **Settings → Management → Server time zone**, select an installed IANA zone and save. The console displays event times in the browser's zone. Stored timestamps remain UTC.

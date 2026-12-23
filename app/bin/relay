@@ -2,6 +2,9 @@
 
 require 'json'
 require_relative '../nginx/relay'
+require_relative '../lib/isolation'
+
+Isolation.restrict!(:relay) if ARGV.include?('--landlock')
 
 # No management application, database, keys or session data in this process.
 class SocketRelay < Relay
@@ -9,10 +12,23 @@ class SocketRelay < Relay
     @wake = STDIN
     @channel = UNIXSocket.for_fd(3)
     @channel.sync = true
+    @channel.puts(JSON.generate(['isolation', ARGV.include?('--landlock')]))
     @channel.timeout = 5
     super do |id, ip|
-      exchange(['allow', id, ip]) == "1\n"
+      reply = JSON.parse(exchange(['allow', @loaded, id, ip]))
+      # A wake can race the reply even after Management's final check.
+      unless reply && reply.first == @loaded && !IO.select([@wake], [], [], 0)
+        reload_configuration
+        throw :stale_decision
+      end
+      reply.last == true
     end
+  end
+
+  # Abort the ready batch before another byte can be forwarded. A stale
+  # decision never evicts an existing client. The next tick checks it anew.
+  def tick
+    catch(:stale_decision) { super }
   end
 
   private
@@ -26,7 +42,7 @@ class SocketRelay < Relay
 
   def reload_configuration
     exit if @wake.read_nonblock(4096, exception: false).nil?
-    @revision = nil
+    @refresh = true
     @next_review = 0
   end
 
@@ -34,12 +50,19 @@ class SocketRelay < Relay
     if @stats.dirty
       @channel.puts(JSON.generate(['stats', @stats.drain]))
     end
-    return if @revision
-    config = JSON.parse(exchange(['config']))
+    return if @revision && !@refresh
+    config = JSON.parse(exchange(['config', @revision]))
     exit unless config
-    @check_interval, @monitoring, routes = config
-    @stats.enabled = @monitoring
-    refresh_listeners(true, routes)
+    @loaded = config.first
+    if config.length > 1
+      _, @check_interval, @monitoring, routes = config
+      @stats.enabled = @monitoring
+      refresh_listeners(@loaded, routes)
+      @channel.puts(JSON.generate(['applied', @loaded]))
+    else
+      @revision = @loaded
+    end
+    @refresh = false
     @next_check = stamp
   end
 

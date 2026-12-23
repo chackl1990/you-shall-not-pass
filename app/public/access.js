@@ -22,6 +22,9 @@
     update()
   }
 
+  const filters = document.getElementById('log-filters')
+  filters?.querySelector('select[name="scope"]').addEventListener('change', () => filters.requestSubmit())
+
   const refresh = document.querySelector('#auto-refresh')
   if (refresh) {
     document.addEventListener('input', event => {

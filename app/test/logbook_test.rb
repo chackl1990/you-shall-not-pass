@@ -587,7 +587,7 @@ class LogbookTest < GateTest
     assert_empty Logbook.errors(@admin)
   end
 
-  def test_stderr_uses_fixed_labels_and_no_raw_messages
+  def test_stderr_keeps_diagnostics_without_raw_paths_or_queries
     sensitive = '2026/12/21 01:02:03 [error] 24#24: *4 upstream timed out, request: "GET /private?token=secret"'
     Logbook.consume(StringIO.new(([sensitive] * 2 + ['nginx: [crit] /private/secret.pem', 'secret']).join("\n")))
     Logbook.tick
@@ -603,7 +603,7 @@ class LogbookTest < GateTest
     assert_equal 4, Logbook.errors(@admin).sum { |event| event['occurrences'] }
   end
 
-  def test_diagnostics_only_keep_known_service_and_fixed_terms
+  def test_diagnostics_retain_the_nginx_reason_and_connection_context
     Store.save('hosts', @host.merge('domains'=>['backend.test']))
     Logbook.refresh_servers
     prefix = 'nginx: [error] connect() failed (111: Connection refused) while connecting to upstream'
@@ -614,7 +614,77 @@ class LogbookTest < GateTest
     assert_equal 'Connection refused', row['detail']
     assert_equal 'Connecting to upstream', row['phase']
     assert_includes row['hint'], 'port'
-    refute_match(/secret|192\.0|backend\.test|unknown\.test/, File.read(LogFiles.active('errors')))
+    assert_includes row['diagnostic'], prefix + ', client: 192.0.2.1, server: backend.test'
+    assert_includes Logbook.errors(@admin).first['diagnostic'], 'failed, server: unknown.test'
+    refute_match(/secret/, File.read(LogFiles.active('errors')))
+  end
+
+  def test_unknown_diagnostics_retain_each_worker_connection_and_native_message
+    Logbook.consume(StringIO.new(<<~LOG))
+      2026/12/23 09:15:07 [error] 20#21: *146 unexpected condition (22: Invalid argument) while reading client request headers, client: 192.0.2.45, server: 0.0.0.0:443
+      2026/12/23 10:36:03 [warn] 25#25: protocol options redefined for 0.0.0.0:443 in /data/nginx/nginx.conf:479
+      2026/12/23 10:36:03 [warn] 26#26: protocol options redefined for [::]:443 in /data/nginx/nginx.conf:480
+    LOG
+    lines = Logbook.text('errors', @admin).map(&:last)
+    assert_equal 3, lines.length
+    assert_includes lines[0], 'Reading client request'
+    assert_includes lines[0], '20#21: *146 unexpected condition (22: Invalid argument) while reading client request headers, client: 192.0.2.45, server: 0.0.0.0:443'
+    assert_includes lines[1], '25#25: protocol options redefined for 0.0.0.0:443 in nginx.conf:479'
+    assert_includes lines[2], '26#26: protocol options redefined for [::]:443 in nginx.conf:480'
+    assert_raises(Management::Forbidden) { Logbook.text('errors', @manager) }
+  end
+
+  def test_error_context_obeys_persistence_and_filters_sensitive_fields
+    host = @host.merge('domains'=>['backend.test'])
+    message = 'nginx: [error] upstream timed out, client: 2001:db8::1, server: backend.test, request: "GET /photos?key=hidden HTTP/2.0", upstream: "http://192.0.2.2:8080/images?key=hidden", host: "backend.test", referrer: "https://example.test/hidden"'
+    [true, false].each do |enabled|
+      Store.save('hosts', host.merge('persist_access_log'=>enabled))
+      Logbook.refresh_servers
+      Logbook.consume(StringIO.new(message))
+    end
+    saved, limited = Logbook.text('errors', @admin).map(&:last)
+    assert_includes saved, 'client: 2001:db8::1'
+    assert_includes saved, 'request: GET /photos HTTP/2.0'
+    assert_includes saved, 'upstream: http://192.0.2.2:8080/images'
+    assert_includes saved, 'referrer: https://example.test'
+    assert_includes limited, 'upstream: http://192.0.2.2:8080'
+    refute_match(/photos|2001:db8|images|example\.test/, limited)
+    refute_match(/hidden|key=/, saved + limited)
+  end
+
+  def test_diagnostic_header_material_is_never_saved_and_older_lines_still_parse
+    LogFiles.write('errors', 'warn  -  Buffering  -  -  Old hint')
+    Logbook.consume(StringIO.new(<<~LOG))
+      nginx: [error] client sent too long header line: "Cookie: hidden" while reading client request headers, client: 192.0.2.1
+      nginx: [error] client sent invalid header: "Authorization: Bearer hidden", request: "GET /login HTTP/1.1"
+      nginx: [warn] upstream failed, request: "GET /.well-known/acme-challenge/hidden HTTP/1.1", upstream: "http://user:hidden@backend.test/"
+      nginx: [warn] upstream failed, request: "GET /_access/hidden HTTP/1.1", host: "backend.test"
+    LOG
+    rows = Logbook.errors(@admin)
+    assert_equal 5, rows.length
+    assert_nil rows.last['diagnostic']
+    assert_equal 'Old hint', rows.last['hint']
+    raw = File.read(LogFiles.active('errors'))
+    assert_includes raw, '[redacted]'
+    refute_match(/hidden|Cookie|Authorization|Bearer|acme-challenge|_access|login/i, raw)
+  end
+
+  def test_long_diagnostic_reaches_the_log_view_as_one_line
+    Logbook.consume(StringIO.new("nginx: [warn] failure " + 'buffer ' * 360 + "(22: Invalid argument)\n"))
+    lines = Logbook.text('errors', @admin)
+    assert_equal 1, lines.size
+    assert_includes lines.first.last, '(22: Invalid argument)'
+    assert_equal File.read(LogFiles.active('errors')), lines.first.last
+  end
+
+  def test_oversized_diagnostic_has_one_record_and_preserves_the_next_warning
+    large = 'nginx: [error] diagnostic '.ljust(Logbook::DIAGNOSTIC_LIMIT, 'x')
+    Logbook.consume(StringIO.new(large + "nginx: [error] continuation\n" +
+      "nginx: [warn] conflicting server name \"example.test\" on 0.0.0.0:80, ignored\n"))
+    lines = Logbook.text('errors', @admin).map(&:last)
+    assert_equal 2, lines.size
+    assert lines.first.end_with?(" [truncated]\n")
+    assert_includes lines.last, 'conflicting server name "example.test" on 0.0.0.0:80'
   end
 
   def test_size_errors_preserve_configured_names_across_renames_without_database_queries
@@ -630,7 +700,8 @@ class LogbookTest < GateTest
     ['File server', 'New uploads'].each_with_index do |name, index|
       assert_includes lines[index], "  error  #{name} [Host #{@host['id']}]  Request exceeds size limit  Body larger than client_max_body_size"
     end
-    refute_match(/uploads\.test|private/, lines.join)
+    assert_includes lines.join, '2000000 bytes, server: uploads.test'
+    refute_match(/private/, lines.join)
     assert_equal [@scope, @scope], Logbook.errors(@admin).map { |row| row['scope'] }
   end
 
@@ -649,7 +720,8 @@ class LogbookTest < GateTest
     assert_equal 1, rows.count { |row| row['category'] == 'Ruby-Public unavailable' }
     assert_equal 1, rows.count { |row| row['category'] == 'Upstream socket unavailable' }
     assert_equal 1, rows.count { |row| row['category'] == 'Upstream unavailable' }
-    refute_match(/private|(?:management|public|checks|app)[.]sock|192[.]0|other[.]sock/, File.read(LogFiles.active('errors')))
+    assert_includes File.read(LogFiles.active('errors')), '192.0.2.1:8080'
+    refute_match(/private|(?:management|public|checks|app)[.]sock|other[.]sock/, File.read(LogFiles.active('errors')))
   end
 
   def test_diagnostic_cache_never_shares_service_or_severity_between_lines
@@ -670,7 +742,9 @@ class LogbookTest < GateTest
     assert_equal @scope, rows.fetch('warn')['scope']
     refute_equal @scope, rows.fetch('error')['scope']
     assert_equal ['Upstream timeout'], rows.values.map { |row| row['category'] }.uniq
-    refute_match(/private|token|backend\.test|other\.test/, rows.to_s)
+    assert_includes rows.fetch('warn')['diagnostic'], '12#12: *17 upstream timed out, server: backend.test'
+    assert_includes rows.fetch('error')['diagnostic'], '23#23: *19 upstream timed out, server: other.test'
+    refute_match(/private|token/, rows.to_s)
   end
 
   def test_buffering_and_worker_warning_are_not_backend_or_capacity_failures

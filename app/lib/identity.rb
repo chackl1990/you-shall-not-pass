@@ -9,6 +9,7 @@ require 'bcrypt'
 require 'rotp'
 require 'rqrcode'
 require_relative 'store'
+require_relative 'auth_form'
 
 module Identity
   extend self
@@ -272,9 +273,7 @@ module Identity
     raise ArgumentError unless bytes.bytesize.between?(17, 131_072)
     aes.auth_tag = bytes.byteslice(-16, 16)
     aes.auth_data = row[:id]
-    obj = JSON.parse(aes.update(bytes.byteslice(0...-16)) + aes.final)
-    raise ArgumentError unless obj.is_a?(Hash) && obj.values.all? { |v| v.is_a?(String) }
-    obj
+    AuthForm.object(aes.update(bytes.byteslice(0...-16)) + aes.final)
   rescue KeyError, TypeError, ArgumentError, OpenSSL::OpenSSLError, JSON::ParserError
     raise ArgumentError, 'Your secure form has expired. Reload the page and try again.'
   end

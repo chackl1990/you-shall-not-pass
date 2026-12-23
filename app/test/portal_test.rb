@@ -113,6 +113,16 @@ class PortalTest < GateTest
       assert_equal 403, portal_request('POST','/_gate/login',scope:@scope,csrf:false).status
       assert_equal 403, portal_request('POST','/_gate/login',scope:@scope,params:{'_sealed'=>"\0"*8000}).status
       assert_equal 403, portal_request('POST','/_gate/challenge',scope:@scope,params:{'operation'=>'/users'}).status
+      form = {'operation'=>'/_gate/login'}
+      [form.merge('note'=>'extra'), {'operation'=>['/_gate/login'] * 2}, {}].each do |params|
+        assert_equal 403, portal_request('POST','/_gate/challenge',scope:@scope,params:params).status
+      end
+      [{'HAS_QUERY'=>'?'}, {'CSRF'=>'b'*64}, {'CONTENT_TYPE'=>'text/plain'}].each do |headers|
+        assert_equal 403, portal_request('POST','/_gate/challenge',scope:@scope,params:form,headers:headers).status
+      end
+      assert_equal 403, portal_request('POST','/_gate/login',scope:@scope,params:{'username'=>'sample'}).status
+      assert_equal 403, portal_request('POST','/_gate/login',scope:@scope,params:{'_sealed'=>'{"note":"extra"}'}).status
+      assert_equal 403, portal_request('POST','/_gate/logout',scope:@scope,params:{'note'=>'extra'}).status
       assert_empty calls
       page = login(@scope, 'AUTHORIZATION'=>'Bearer private', 'COOKIE'=>"__Host-csrf=#{'a'*64}; other=private")
       assert_equal 200, page.status

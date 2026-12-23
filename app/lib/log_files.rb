@@ -97,7 +97,13 @@ module LogFiles
     day = now.strftime('%F')
     stamp = at == now.to_i ? now.iso8601 : Time.at(at).utc.iso8601
     text = message.to_s.encode('UTF-8', invalid: :replace, undef: :replace).gsub(/[[:cntrl:]]/, ' ')
-    append_lines(kind, "#{stamp}  #{text[0, 2048]}\n", day)
+    if kind == 'errors'
+      # Leave room for the timestamp and newline in the 10,000-byte reader.
+      text = text.byteslice(0, 9900).scrub('') + ' [truncated]' if text.bytesize > 9900
+    else
+      text = text[0, 2048]
+    end
+    append_lines(kind, "#{stamp}  #{text}\n", day)
   rescue SystemCallError, IOError, ArgumentError, RangeError => e
     warn "Unable to write #{kind} log (#{e.class})"
   end

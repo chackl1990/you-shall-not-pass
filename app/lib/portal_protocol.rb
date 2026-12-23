@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'json'
+require_relative 'auth_form'
 
 # The only application protocol on the inherited Public/Management pairs.
 # No URL routing, Rack environments, client bodies or caller-supplied user IDs.
@@ -46,11 +47,8 @@ module PortalProtocol
     fields = extra - %w[submit csrf]
     return fields.empty? && !%w[challenge logout].include?(op) if data['submit'] == '0'
     return false unless (fields - ACTIONS[op]).empty?
-    return false if data['username'] && data['username'].bytesize > 512
-    return false if data['_sealed'] && data['_sealed'].bytesize > 32_768
-    return false if data['remember'] && data['remember'] != '1'
-    return false if data['token'] && !HEX.match?(data['token'])
-    return false if data['action'] && !%w[start pulse stop confirm signout].include?(data['action'])
+    return false if data['_sealed'] && data['_sealed'].bytesize > AuthForm::LIMIT
+    return false unless AuthForm.valid?(op, data.slice(*fields), stream: scope.start_with?('streams:'))
     op != 'challenge' || CHALLENGES.include?(data['operation'])
   end
 

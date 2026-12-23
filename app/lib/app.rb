@@ -18,6 +18,7 @@ class App
 
   ROOT = File.expand_path('..',__dir__)
   PUBLIC_ASSETS = %w[form.css form.js auth.js].freeze
+  AUTH_FORMS = %r{\A/(?:login(?:/challenge)?|_gate/(?:setup|verify|change|account|logout|challenge))\z}
   ASSETS = %w[monitoring.css monitoring.js mark.svg icon.svg tabler.min.css tabler.min.js gate.css gate.js certificates.js access.js locations.js locations.css].freeze
   HEADERS = {
     'cache-control'=>'no-store', 'referrer-policy'=>'same-origin',
@@ -95,7 +96,13 @@ class App
       return api_routes
     end
     return json({error:'Unsupported method'},405) unless @req.get? || @req.post?
-    @params = @req.params
+    auth_form = AUTH_FORMS.match?(@path)
+    if auth_form
+      return denied if @req.post? && !@req.query_string.empty?
+      @params = @req.post? ? AuthForm.parse(@req.body&.read(AuthForm::LIMIT + 1).to_s, @req.content_type) : {}
+    else
+      @params = @req.params
+    end
     csrf_key = '__Host-csrf'
     @csrf = @req.cookies[csrf_key]
     create = !@csrf.to_s.match?(/\A[0-9a-f]{64}\z/)
@@ -103,12 +110,17 @@ class App
       supplied = env['HTTP_X_CSRF_TOKEN'] || @params['_csrf']
       return denied if create || !Identity.same?(@csrf,supplied)
       return denied if env['HTTP_ORIGIN'] && env['HTTP_ORIGIN'] != @req.base_url
+      if auth_form
+        token = @params.delete('_csrf')
+        return denied if token && !Identity.same?(@csrf, token)
+        return denied unless AuthForm.valid?(@path.rpartition('/').last, @params, admin: true)
+      end
     end
     @csrf = SecureRandom.hex(32) if create
     response = dispatch
     Rack::Utils.set_cookie_header!(response[1],csrf_key,value:@csrf,secure:true,httponly:true,same_site: :strict,path:'/') if create
     response
-  rescue Management::Forbidden
+  rescue Management::Forbidden, AuthForm::Invalid
     denied
   rescue ArgumentError, JSON::ParserError, Rack::BadRequest => e
     message = e.is_a?(JSON::ParserError) ? 'Invalid JSON document' : e.message

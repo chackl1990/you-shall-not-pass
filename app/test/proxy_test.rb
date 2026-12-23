@@ -183,6 +183,10 @@ class ProxyTest < GateTest
       Store.save('settings',Store.settings.merge('management_domain'=>console['domains'].first))
       config = Proxy.preview
       assert_includes config, 'auth_request_set $console_ip $upstream_http_x_gate_client;'
+      locations = Proxy.management_locations(console)
+      assert_equal 3, locations.scan('auth_request /_nrg/check;').size
+      assert_equal 3, locations.scan('proxy_set_header X-Gate-IP $console_ip;').size
+      assert_equal 2, locations.scan('client_max_body_size 32k;').size
       refute_includes config, "set $gate_log_scope hosts:#{console['id']};"
       assert_nil LocationPolicy.resolve(console, nil)
       selector = LocationPolicy.selector(console, 0)
@@ -243,7 +247,12 @@ class ProxyTest < GateTest
     assert_includes config, 'scgi_param GATE_SCOPE global;'
     refute_includes config, 'scgi_param GATE_SCOPE admin;'
     refute_includes config, 'proxy_pass http://gate/_gate/check;'
-    assert_equal 1, config.scan('proxy_pass http://gate;').size
+    management = Proxy.management(Store.settings)
+    assert_equal 3, management.scan('proxy_pass http://gate;').size
+    assert_equal 3, config.scan('proxy_pass http://gate;').size
+    assert_match %r{location /login \{\s+client_max_body_size 32k;}, management
+    assert_match %r{location /_gate/ \{\s+client_max_body_size 32k;}, management
+    assert_includes config, 'scgi_param HAS_QUERY $is_args;'
     assert_includes config, 'proxy_pass http://gate/metrics;'
     assert_equal config.scan('scgi_pass unix:').size, config.scan('scgi_pass_request_headers off;').size
     assert_equal config.scan('scgi_pass unix:').size, config.scan('scgi_param HTTP_HOST "";').size

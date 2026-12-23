@@ -96,16 +96,32 @@ module AuthRoutes
   end
 
   # Used also by non-login management forms. No plaintext fallback.
-  def sealed_fields
+  def sealed_fields(stage = nil)
     raise ArgumentError, 'HTTPS is required.' unless @req.ssl?
-    data = JSON.parse(@params['_sealed'].to_s)
-    raise ArgumentError unless data.is_a?(Hash)
-    Identity.unseal(form_binding(@req.path_info), data)
-  rescue JSON::ParserError
+    data = AuthForm.envelope(@params['_sealed'].to_s)
+    fields = Identity.unseal(form_binding(@req.path_info), data)
+    AuthForm.validate_secrets!(stage, fields) if stage
+    fields
+  rescue AuthForm::Invalid
     raise ArgumentError, 'Secure form required. Reload and try again.'
   end
 
   def login_path = @scope == 'admin' ? '/login' : '/_gate/login'
+
+  # Issue challenges only for the corresponding form and session step.
+  def form_operation?(op)
+    return op == '/login' if @path == '/login/challenge'
+    case op
+    when '/_gate/login' then @scope != 'admin' && !basic_host?
+    when '/_gate/setup' then @scope == 'admin' && Store.all('users').empty?
+    when '/_gate/verify' then ticket && %w[verify enroll].include?(ticket[:step])
+    when '/_gate/change' then basic_host? || current_user || (ticket && ticket[:step] == 'change')
+    when '/_gate/account' then @scope == 'admin' && current_user && current_user['totp_secret'].to_s.empty?
+    when %r{\A/(?:backups|(?:users|members)(?:/[1-9]\d{0,18})?|certificates(?:/[1-9]\d{0,18}/(?:download|replace|revoke))?)\z}
+      @scope == 'admin' && current_user && current_user['admin']
+    else false
+    end
+  end
 
   def auth_routes
     challenge = @path == '/_gate/challenge' || (@scope == 'admin' && @path == '/login/challenge')
@@ -127,8 +143,8 @@ module AuthRoutes
     path = @req.path_info
     if @req.post? && (path == '/_gate/challenge' || (@scope == 'admin' && path == '/login/challenge'))
       return json({error: 'HTTPS required'}, 403) unless @req.ssl?
-      op = @params['operation'].to_s
-      raise ArgumentError unless op.start_with?('/') && op.bytesize <= 512
+      op = @params['operation']
+      return denied unless form_operation?(op)
       return json(Identity.challenge(form_binding(op)))
     end
     if @scope == 'admin' && Store.all('users').empty?
@@ -194,13 +210,11 @@ module AuthRoutes
   def setup_route
     return json({error: 'HTTPS required'}, 403) unless @req.ssl?
     return auth_page(:setup, 'Initial setup') unless @req.post?
-    secrets = sealed_fields
+    secrets = sealed_fields(:setup)
     return invalid_login(:setup, setup: true) unless Identity.same?(Identity.setup_token, secrets['token'])
     name = @params['username'].to_s.strip
-    zone = @params['timezone'].to_s.strip
-    unless name.match?(/\A[a-z0-9._@+-]{1,100}\z/i) &&
-           zone.match?(%r{\A[a-zA-Z0-9_+-]+(?:/[a-zA-Z0-9_+-]+)*\z}) &&
-           File.file?("/usr/share/zoneinfo/#{zone}")
+    zone = @params['timezone']
+    unless name.match?(/\A[a-z0-9._@+-]{1,100}\z/i) && Admin::SERVER_ZONES.include?(zone)
       return auth_page(:setup, 'Check settings', 'Provide a valid username and IANA time zone.')
     end
     return auth_page(:setup, 'Check settings', 'Passwords must match.') unless secrets['password'] == secrets['confirm']
@@ -221,12 +235,15 @@ module AuthRoutes
     return redirect('/') if ticket && ticket[:step] == 'active'
     return redirect('/_gate/verify') if @req.get? && ticket && %w[enroll verify].include?(ticket[:step])
     return redirect('/_gate/change') if @req.get? && ticket && ticket[:step] == 'change'
+    return denied if basic_host? && @req.post?
     return auth_page(:basic, 'Basic authentication') if basic_host?
     return auth_page(:login, 'Sign in') unless @req.post?
+    code_only = @resource['login'] == 'totp' && @scope != 'admin'
+    return denied if @params.key?('username') == code_only
     return invalid_login(:login) if %i[hard soft].include?(Access.lock(@scope, @ip))
-    fields = sealed_fields
+    fields = sealed_fields(code_only ? :otp : :password)
     remember = !@scope.start_with?('streams:') && @params['remember'] == '1'
-    if @resource['login'] == 'totp' && @scope != 'admin'
+    if code_only
       valid = Array(@resource['totp_keys']).any? do |item|
         item.fetch('enabled', true) && Identity.accept_code(Store.decrypt(item.fetch('secret')), fields['code'])
       end
@@ -264,7 +281,7 @@ module AuthRoutes
       @secret = secret
     end
     return auth_page(:verify, enroll ? 'Set up your authenticator' : 'Two-step verification') unless @req.post?
-    code = sealed_fields['code']
+    code = sealed_fields(enroll ? :otp : :verify)['code']
     return invalid_login(:verify) if %i[soft hard].include?(Access.lock(@scope, @ip))
     valid = Identity.accept_code(secret, code) || (!enroll && Identity.accept_recovery(user, code))
     return invalid_login(:verify) unless valid
@@ -304,7 +321,7 @@ module AuthRoutes
       return redirect(login_path)
     end
     return redirect('/_gate/account') unless @scope == 'admin' && current_user['totp_secret'].to_s.empty?
-    return invalid_login(:account) unless Identity.matches?(current_user['password_hash'], sealed_fields['password'])
+    return invalid_login(:account) unless Identity.matches?(current_user['password_hash'], sealed_fields(:password)['password'])
     issue_login(current_user, step: 'enroll', pending: ROTP::Base32.random)
   end
 
@@ -313,7 +330,8 @@ module AuthRoutes
     return redirect(login_path) unless basic_host? || forced || current_user
     return redirect('/_gate/account') if !basic_host? && !local_password?(ticket[:user])
     return auth_page(:change, 'Change password') if @req.get?
-    fields = sealed_fields
+    return denied unless @params.key?('username') == basic_host?
+    fields = sealed_fields(:change)
     user = if basic_host?
              Identity.password_user(@scope, @resource, @params['username'], fields['password'])
            else

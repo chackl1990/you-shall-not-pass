@@ -8,6 +8,7 @@ require 'time'
 require_relative 'store'
 require_relative 'ram_events'
 require_relative 'country_counters'
+require_relative 'nginx_diagnostic'
 
 # Capture only the minimum fields needed by the console. Nginx diagnostic
 # text can include request lines, auth information and local file names.
@@ -192,8 +193,8 @@ module Logbook
   end
 
   DIAGNOSTIC_HEADER = /\A(?:\d{4}\/\d\d\/\d\d \d\d:\d\d:\d\d |nginx: )\[(warn|error|crit|alert|emerg)\](?: \d+#\d+: (?:\*\d+ )?)?/
-  DIAGNOSTIC_FIELDS = /, (?:client|request|host|upstream|server): /
   DIAGNOSTIC_CACHE = 128
+  DIAGNOSTIC_LIMIT = 8192
 
   def diagnostic_label(patterns, message)
     patterns.each_pair { |pattern, label| return label if pattern.match?(message) }
@@ -231,7 +232,11 @@ module Logbook
     # request fields. Resolve the service on each line across config reloads.
     cache = {}
     io.binmode
-    while (line = io.gets(8192))
+    continuation = false
+    while (line = io.gets(DIAGNOSTIC_LIMIT))
+      skip = continuation
+      continuation = line.bytesize == DIAGNOSTIC_LIMIT && !line.end_with?("\n")
+      next if skip
       header = DIAGNOSTIC_HEADER.match(line)
       unless header
         if TLS_REJECTED.match?(line)
@@ -243,8 +248,9 @@ module Logbook
         end
         next
       end
+      line.chomp!
       start = header.end(0)
-      stop = line.index(DIAGNOSTIC_FIELDS, start) || line.bytesize
+      stop = line.index(NginxDiagnostic::BOUNDARY, start) || line.bytesize
       message = line.byteslice(start, stop - start)
       fingerprint = Digest::SHA256.digest(message)
       labels = cache[fingerprint]
@@ -253,10 +259,13 @@ module Logbook
         cache[fingerprint] = labels = classify(message)
       end
       category, detail, phase = labels
-      server = line[/, server: ([a-z0-9_.*-]{1,253})(?:,|\s|$)/i, 1]
-      service = server && @servers[server.downcase]
+      context = NginxDiagnostic.context(line, stop)
+      service = @servers[context['server']&.downcase]
+      scope = service ? LogFiles.service_scope(service) : 'default'
+      diagnostic = NginxDiagnostic.render(header[0], message, context, AccessArchive.saving?(scope))
+      diagnostic << ' [truncated]' if continuation
       hint = HINTS[category]
-      fields = [header[1], service, category, detail, phase, hint].map { |field| field || '-' }
+      fields = [header[1], service, category, detail, phase, hint, diagnostic].map { |field| field || '-' }
       LogFiles.write('errors', fields.join('  '))
     end
   ensure
@@ -266,10 +275,10 @@ module Logbook
   def errors(user)
     return [] unless user['admin'] == true
     AccessArchive.current('errors', user).reverse_each.filter_map do |_, line|
-      stamp, severity, scope, category, detail, phase, hint = line.chomp.split('  ', 7)
+      stamp, severity, scope, category, detail, phase, hint, diagnostic = line.chomp.split('  ', 8)
       next unless hint
       {'at'=>Time.iso8601(stamp).to_i, 'severity'=>severity, 'scope'=>scope == '-' ? nil : LogFiles.service_scope(scope),
-       'category'=>category, 'detail'=>detail, 'phase'=>phase, 'hint'=>hint, 'occurrences'=>1}
+       'category'=>category, 'detail'=>detail, 'phase'=>phase, 'hint'=>hint, 'diagnostic'=>diagnostic, 'occurrences'=>1}
     end
   end
 

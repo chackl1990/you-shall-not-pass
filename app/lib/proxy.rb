@@ -279,6 +279,23 @@ module Proxy
     NGINX
   end
 
+  # Apply the form limit before NGINX buffers a request. Keep the larger
+  # upload allowance for authenticated backup and certificate operations.
+  # Every location on a console host must run the same outer access check.
+  def management_locations(item = nil)
+    policy = "#{access(item)}\nauth_request_set $console_ip $upstream_http_x_gate_client;" if item
+    backend = management_backend(console: !!item)
+    %w[/ /login /_gate/].map do |prefix|
+      <<~NGINX
+        location #{prefix} {
+          #{'client_max_body_size 32k; client_body_buffer_size 32k;' unless prefix == '/'}
+          #{policy}
+          #{backend}
+        }
+      NGINX
+    end.join
+  end
+
   # Separate the bodyless Management check from Public browser requests.
   # Checks omit the original method, URI and body, including large uploads.
   def scgi_backend(scope, check: false, selector: nil, basic: false, cookie: '$gate_check_cookie')
@@ -301,7 +318,7 @@ module Proxy
     if check
       params['AUTHORIZATION'] = '$http_authorization' if basic
     else
-      params.merge!('METHOD'=>'$request_method', 'PATH_INFO'=>'$uri', 'HOST'=>'$http_host',
+      params.merge!('METHOD'=>'$request_method', 'PATH_INFO'=>'$uri', 'HAS_QUERY'=>'$is_args', 'HOST'=>'$http_host',
                     'ORIGIN'=>'$http_origin', 'CSRF'=>'$http_x_csrf_token', 'CONTENT_TYPE'=>'$content_type')
     end
     <<~NGINX
@@ -373,9 +390,7 @@ module Proxy
         #{domain.empty? ? '' : "if ($host != #{host(domain)}) { return 421; }"}
         client_max_body_size 100m;
         location = /metrics { return 404; }
-        location / {
-          #{management_backend}
-        }
+        #{management_locations}
       }
     NGINX
   end
@@ -479,11 +494,7 @@ module Proxy
         if ($gate_redirect = change) { return 303 /_access/login; }
         return 403;
       }
-      location / {
-        #{access(item)}
-        auth_request_set $console_ip $upstream_http_x_gate_client;
-        #{management_backend(console: true)}
-      }
+      #{management_locations(item)}
     NGINX
   end
 

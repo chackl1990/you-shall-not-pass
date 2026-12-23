@@ -59,18 +59,18 @@ The OTP exception never overrides a global block, Cloudflare requirement, hard l
 
 Five consecutive failures for one client IP on the same host, stream or management scope produce a permanent soft lock. Successful authentication before the fifth failure clears that counter. Removing an automatic lock starts a fresh count. A whitelist preserves overlapping locks, so removing that exemption can reactivate an earlier block.
 
-Use **Security** to manage rules or view them inside an assigned host or stream. Under **Logs**, select a tab and narrow results by scope. Results are limited to 500 matches in pages of ten. The browser shows timestamps in its own timezone.
+Use **Security** to manage rules or view them inside an assigned host or stream. Under **Logs**, select a tab and narrow results by scope where available. Sign-ins use pages of ten with browser-local times. File views show the latest 500 matching lines in UTC.
 
 - **Sign-ins** supports IP and outcome filters. A rapidly changing view can be paused with the refresh switch.
-- **HTTP access** shows the newest permitted entries from a shared 2,048-event memory ring.
+- **HTTP access** reads the daily text files of the services you can manage.
 - **Changes** shows configuration actions on assigned services. Managers see whether they performed an action, without the names of other operators.
-- **Nginx errors** is administrator-only. The supervisor reads Nginx diagnostics through a local pipe. The console groups errors by minute, severity, matching internal service ID, category, cause and request phase. Service matching uses known Nginx server names. Older rows and errors without a match show Unassigned. Troubleshooting hints depend on the category. The original messages may contain sensitive details and are discarded. Abrupt termination can lose the current batch.
+- **Nginx errors** is administrator-only. Each warning or error has its own line. The category and hint are followed by the [sanitized NGINX diagnostic](monitoring.md#interpreting-nginx-warnings). Earlier lines retain their original format.
 
 ## Traffic history and retention
 
 **Overview → Nginx · HTTP history without Management Console** includes the viewer’s currently assigned hosts and stream sign-in pages. The [per-host charts](monitoring.md#http-history-by-host) show only hosts, with separate bars for requests, sent bytes and received bytes. Changing a manager’s assignments changes which history they can see. Management traffic, unmatched requests, health probes and raw relay transfers are excluded. Missing periods and intervals outside retention have zero counts.
 
-The worker saves nonempty hourly aggregates roughly once a minute. Only time, scope ID, counts and bytes enter traffic history. A crash can lose the current unflushed interval. Diagnostics and history expire by their aggregation timestamps.
+The worker saves nonempty hourly aggregates roughly once a minute. Only time, scope ID, counts and bytes enter traffic history. A crash can lose the current unflushed interval. Diagnostics follow the daily file rotation and log retention settings.
 
 With monitoring enabled, select **General → Persist access logs** on a host or stream to retain its access events in daily text files. The setting is on by default. Existing explicit opt-outs are preserved. See [saving access events](monitoring.md#saving-access-events) for retention, write load and privacy.
 

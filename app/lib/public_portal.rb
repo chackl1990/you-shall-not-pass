@@ -28,7 +28,7 @@ class PublicPortal
     fields = read_fields(client)
     raise Invalid unless fields['GATE_CHECK'] == '0'
     size = fields.fetch('CONTENT_LENGTH').to_i
-    raise Invalid if size > 32_768
+    raise Invalid if size > AuthForm::LIMIT
     body = client.read(size)
     raise Invalid unless body && body.bytesize == size
     respond(client, *dispatch(fields, body), head:fields['METHOD'] == 'HEAD')
@@ -88,11 +88,14 @@ class PublicPortal
       origin = fields['ORIGIN'].to_s
       host = fields.fetch('HOST').downcase.delete_suffix(':443')
       raise Invalid unless origin.empty? || origin.downcase.delete_suffix(':443') == "https://#{host}"
-      raise Invalid unless fields['CONTENT_TYPE'].to_s.split(';', 2).first.to_s.downcase == 'application/x-www-form-urlencoded'
-      params = parse_form(body)
-      supplied = fields['CSRF'].to_s.empty? ? params['_csrf'] : fields['CSRF']
-      raise Invalid unless supplied == csrf
-      data.merge!(params.slice(*PortalProtocol::ACTIONS.fetch(name)))
+      raise Invalid unless fields['HAS_QUERY'].to_s.empty?
+      params = AuthForm.parse(body, fields['CONTENT_TYPE'])
+      token = params.delete('_csrf')
+      raise Invalid if token && token != csrf
+      raise Invalid unless (fields['CSRF'].to_s.empty? ? token : fields['CSRF']) == csrf
+      raise Invalid unless (params.keys - PortalProtocol::ACTIONS.fetch(name)).empty?
+      AuthForm.envelope(params['_sealed']) if params.key?('_sealed')
+      data.merge!(params)
       if outer && name == 'challenge'
         raise Invalid unless data['operation']&.start_with?('/_access/')
         data['operation'] = data['operation'].sub(%r{\A/_access/}, '/_gate/')
@@ -113,20 +116,6 @@ class PublicPortal
     else
       [status, headers, '']
     end
-  end
-
-  def parse_form(body)
-    parts = body.split('&', 12)
-    raise Invalid if parts.size >= 12
-    params = {}
-    parts.each do |part|
-      key, value = part.split('=', 2)
-      raise Invalid unless value && !params.key?(key) && key.match?(/\A[a-z_]{1,32}\z/)
-      decoded = value.tr('+',' ').gsub(/%([a-fA-F0-9]{2})/) { [$1].pack('H2') }.force_encoding('UTF-8')
-      raise Invalid unless decoded.valid_encoding? && !decoded.match?(/[\x00-\x1f\x7f]/)
-      params[key] = decoded
-    end
-    params
   end
 
   def escape(value) = value.to_s.gsub(/[&<>"']/, HTML)

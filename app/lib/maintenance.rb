@@ -66,17 +66,13 @@ module Maintenance
     []
   end
 
-  def automatic_gems(startup: false)
+  def automatic_gems
     return unless enabled? && gem_cache? && ENV['YSNP_DISABLE_GEM_UPDATE'] != '1'
     return unless required.empty? && Updates.reserve
     begin
-      return check_gems unless startup
-      if update_gems && gems_pending?
-        Logbook.management 'Compatible gems installed. Restarting Ruby to activate them.'
-        schedule('ruby', delay: 0)
-      end
+      check_gems
     ensure
-      Updates.release unless restarting?
+      Updates.release
     end
   end
 

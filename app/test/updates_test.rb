@@ -112,7 +112,6 @@ class UpdatesTest < GateTest
   end
 
   def test_check_does_not_install_and_changed_target_needs_confirmation
-    assert_equal 86_400, Updates::INTERVAL
     @github.stub(:api,@fixture) do
       row = Updates.perform(Updates.state, github:@github, files:@files)
       assert row['available']
@@ -169,6 +168,31 @@ class UpdatesTest < GateTest
     assert_nil @files.pending
   end
 
+  def test_update_schedule_is_persistent_and_wakes_without_running_a_second_check
+    admin = {'admin'=>true, 'username'=>'operator'}
+    form = {'action'=>'check', 'source'=>'latest'}
+    assert_equal 6, Updates.interval_hours
+    assert_equal 6, Updates.interval_hours({'interval_hours'=>0})
+    %w[0 -1 1.5 169 abc].each do |bad|
+      assert_raises(ArgumentError) { Updates.submit(form.merge('interval_hours'=>bad), admin) }
+      refute Updates.busy?
+    end
+    Updates::RESCHEDULE.clear
+    Updates.stub(:check_sources, ->(*) {}) do
+      Updates.submit(form.merge('interval_hours'=>'12'), admin).value
+      Updates.submit(form, admin).value
+    end
+    assert_equal 12, Updates.state['interval_hours']
+    assert_equal 1, Updates::RESCHEDULE.size
+    waits = []
+    Updates::RESCHEDULE.stub(:pop, ->(timeout:) { waits << timeout; waits.size == 1 }) do
+      Updates.wait_for_check
+    end
+    assert_equal [43_200, 43_200], waits
+  ensure
+    Updates::RESCHEDULE.clear
+  end
+
   def test_background_check_and_single_download
     user = {'admin'=>true, 'username'=>'operator'}
     @github.stub(:api,@fixture) do
@@ -220,6 +244,9 @@ class UpdatesTest < GateTest
     assert_equal 403, request.call(manager,'POST',form).status
     assert_equal 422, request.call(admin,'POST',form).status
     assert_equal 'latest', Updates.state['source']
-    assert_includes request.call(admin,'GET',{}).body, 'docker compose restart gate'
+    page = request.call(admin,'GET',{}).body
+    assert_includes page, 'docker compose restart gate'
+    assert_match(/name="interval_hours"[^>]+value="6"/, page)
+    assert_includes page, 'Automatic checks only list available changes.'
   end
 end

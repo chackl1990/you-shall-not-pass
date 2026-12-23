@@ -1,6 +1,8 @@
 # Application updates
 
-Open **Operations → Updates** as a management administrator. The application checks the public GitHub repository `chackl1990/you-shall-not-pass` on startup and every 24 hours. In a supervised container the same schedule also checks NGINX via the signed APT index and Ruby via official Docker image metadata. **Check Ruby App Update** stores the selection and checks all three sources immediately. A failure at one source does not prevent the other checks. These checks never install or activate an application or runtime update. Gem maintenance has its own startup policy.
+Open **Operations → Updates** as a management administrator. The gateway checks GitHub, gems, Ruby on Docker Hub and NGINX via APT at startup and every **6 hours** by default. Automatic checks report availability only.
+
+Set **Update check interval (hours)** to a whole number from 1 to 168. **Check Ruby App Update** saves the source and interval and immediately checks the app, Ruby and NGINX. Changing the interval resets the scheduled wait without a restart. **Check gems** checks dependencies separately. Runtime and gem checks require a managed installation.
 
 | Source | Selection |
 | --- | --- |
@@ -9,7 +11,7 @@ Open **Operations → Updates** as a management administrator. The application c
 | Custom Release | Published release tag such as `v1.2.3`. Branches, repository URLs and arbitrary commit IDs are not accepted. |
 | Current main commit with passing Ruby tests | The current tip of main. The updater never falls back to an older commit. |
 
-Every source requires the latest matching rubytest workflow run for the exact target commit to have completed successfully on a push to main. The job and its Ruby test step must also have succeeded. The updater checks again before downloading. Missing or deleted runs, skipped steps and manual Docker builds cannot authorize updates. Checks can report that no matching release or successful test exists. Checks use HTTPS to api.github.com without credentials. A rate limit or unavailable API leaves installation disabled until a successful check. Set `YSNP_DISABLE_UPDATE_CHECK=1` to suppress automatic checks on isolated systems.
+Every source requires the latest matching rubytest workflow run for the exact target commit to have completed successfully on a push to main. The job and its Ruby test step must also have succeeded. The updater checks again before downloading. Missing or deleted runs, skipped steps and manual Docker builds cannot authorize updates. Checks can report that no matching release or successful test exists. Checks use HTTPS to api.github.com without credentials. A rate limit or unavailable API leaves installation disabled until a successful check. Set `YSNP_DISABLE_UPDATE_CHECK=1` to suppress scheduled app and runtime checks. Gem checks have a separate switch below.
 
 ## Prepare and restart
 
@@ -49,9 +51,9 @@ The supplied Compose file uses `restart: unless-stopped`. The GUI cannot inspect
 
 ## Gem maintenance
 
-- **At container startup**, NGINX starts with the last usable configuration when available. Ruby checks for missing dependencies before starting the application. Once management and the portal are running, a background installer prepares compatible gem updates. If versions change, Ruby restarts automatically after any active certificate validation finishes. Sessions end and streams disconnect. NGINX stays up.
-- **During operation**, daily checks and **Check gems** only list available changes. Select **Update gems** to install compatible versions in the background, then **Restart Ruby** to activate them. A Ruby restart skips the automatic startup update.
-- **To disable automatic updates**, set `YSNP_DISABLE_GEM_UPDATE=1`. Manual updates remain available. Automatic updates may install versions outside the set tested in CI. Missing dependencies still require network access.
+- **At startup**, NGINX starts with the last usable configuration when available. Ruby restores missing locked dependencies and activates any previously prepared gem set. This can require network access. The subsequent automatic check uses a temporary lockfile to list available versions. It never installs proposed versions or requests a restart.
+- **During operation**, use **Update gems** to install compatible versions in the background, then **Restart Ruby** to activate them. The installer resolves compatible versions again, so the result may differ from the earlier check or from the versions tested in CI. Installation and validation can execute package code with the container's privileges.
+- **To disable automatic gem checks**, set `YSNP_DISABLE_GEM_UPDATE=1`. Manual checks, manual updates and restoration of locked dependencies remain available.
 
 The installer keeps the running versions available while it checks the new set. It records pending versions in `/app/gems/.runtime/pending.lock` and validates them again before activation. Changes to the application's dependency files reset the baseline to `/app/Gemfile.lock`.
 

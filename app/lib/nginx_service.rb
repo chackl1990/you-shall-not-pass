@@ -180,7 +180,6 @@ class NginxService
       ruby = RbConfig.ruby
     end
     env['PATH'] = [File.dirname(ruby), *env.fetch('PATH').split(':')].uniq.join(':')
-    env['YSNP_RUBY_RESTART'] = '1'
     handoff(env, ruby, 'bin/boot', *ARGV)
   end
 end

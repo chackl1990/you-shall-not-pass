@@ -62,7 +62,7 @@
     <span class="ms-auto badge bg-<%= tone %>-lt"><%= status %></span>
   </div>
   <div class="card-body">
-    <p>Checks GitHub, Ruby on Docker Hub and NGINX via APT at startup and every 24 hours. Ruby and NGINX installation is always manual. Every source requires a successful rubytest run on main for the exact commit. An administrator confirms the download.</p>
+    <p>At startup and every <%= Updates.interval_hours(state) %> <%= Updates.interval_hours(state) == 1 ? 'hour' : 'hours' %>, the gateway checks for app, gem, Ruby and NGINX updates. Installation is manual. App updates require a passing rubytest run on main for the exact commit.</p>
     <dl class="row mb-2">
       <dt class="col-4">Installed</dt><dd class="col-8 text-break"><code><%= h Updates.running %></code></dd>
       <dt class="col-4">Last check</dt><dd class="col-8"><% if state['checked'] %><time data-time="<%= state['checked'] %>"><%= Time.at(state['checked']).utc %></time><% else %>—<% end %></dd>
@@ -76,6 +76,10 @@
       <% if state['error'] %><div class="alert alert-warning" role="alert"><%= h state['error'] %></div><% end %>
       <form method="post" action="/updates">
         <%= csrf_field %>
+        <label for="update-interval" class="form-label">Update check interval (hours)</label>
+        <input type="number" class="form-control" id="update-interval" name="interval_hours" required
+          min="<%= Updates::HOURS.min %>" max="<%= Updates::HOURS.max %>" step="1" value="<%= Updates.interval_hours(state) %>">
+        <p class="form-hint mb-2">Check Ruby App Update saves this interval for all four checks. Default is 6 hours.</p>
         <label for="update-source" class="form-label">Update source</label>
         <select class="form-select" name="source" id="update-source">
           <% Updates::SOURCES.each do |key, label| %>
@@ -102,7 +106,7 @@
 <section class="card mt-3">
   <div class="card-header"><h2 class="card-title">Update Ruby Gems / Dependencies</h2></div>
   <div class="card-body">
-    <p>At Docker startup, new gems install automatically. If versions change, Ruby restarts once and sessions and streams end. Later checks run daily and only list changes. Use Update gems to install them, then Restart Ruby to activate them.</p>
+    <p>Automatic checks only list available changes. Select <strong>Update gems</strong> to install compatible versions, then <strong>Restart Ruby</strong> to activate them. Restarting ends sessions and disconnects streams.</p>
     <% if (result = Maintenance.gem_status) %><p class="text-secondary"><%= h result %></p><% end %>
     <% changes = Maintenance.gem_changes %>
     <% unless changes.empty? %>

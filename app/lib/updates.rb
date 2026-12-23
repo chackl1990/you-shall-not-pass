@@ -104,11 +104,25 @@ module Updates
   extend self
   SOURCES = {'latest'=>'Latest Release', 'preview'=>'Latest Pre-Release',
              'custom'=>'Custom Release', 'main'=>'Current main commit with passing Ruby tests'}.freeze
-  INTERVAL = 86_400
+  DEFAULT_HOURS = 6
+  HOURS = 1..168
+  RESCHEDULE = SizedQueue.new(1)
   LOCK = Mutex.new
 
   def state
     Store.all('updates').first || {'source'=>'latest'}
+  end
+
+  def interval_hours(row = state)
+    hours = row['interval_hours']
+    hours.is_a?(Integer) && HOURS.cover?(hours) ? hours : DEFAULT_HOURS
+  end
+
+  # Wake only to recalculate the timeout when the administrator changes it.
+  def wait_for_check
+    loop do
+      return unless RESCHEDULE.pop(timeout: interval_hours * 3600)
+    end
   end
 
   def running
@@ -176,7 +190,11 @@ module Updates
         tag = source == 'custom' ? params['tag'].to_s.strip : ''
         raise ArgumentError, 'Choose an update source.' unless SOURCES.key?(source)
         raise ArgumentError, 'Enter a release tag such as v1.2.3.' if source == 'custom' && !GithubUpdates::TAG.match?(tag)
-        row = Store.save('updates', {'id'=>row['id'], 'source'=>source, 'tag'=>tag})
+        previous = interval_hours(row)
+        hours = Integer(params.fetch('interval_hours', previous).to_s, 10, exception: false)
+        raise ArgumentError, "Choose a check interval of #{HOURS.min} to #{HOURS.max} whole hours." unless hours && HOURS.cover?(hours)
+        row = Store.save('updates', {'id'=>row['id'], 'source'=>source, 'tag'=>tag, 'interval_hours'=>hours})
+        RESCHEDULE.push(true) if hours != previous && RESCHEDULE.empty?
       else
         raise ArgumentError, 'Check for updates again.' unless row['available'] && row['sha'] == params['sha']
       end

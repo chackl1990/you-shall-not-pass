@@ -82,41 +82,33 @@ class MaintenanceTest < GateTest
     Updates.release
   end
 
-  def test_startup_restarts_only_ruby_after_a_successful_changed_bundle
-    previous = ENV.delete('YSNP_DISABLE_GEM_UPDATE')
+  def test_automatic_check_respects_disabled_and_pending_updates
+    previous = ENV['YSNP_DISABLE_GEM_UPDATE']
     Maintenance.stub(:enabled?, true) do
       Maintenance.stub(:gem_cache?, true) do
-        Maintenance.stub(:required, []) do
-          [[false, true], [true, false], [true, true]].each do |success, changed|
-            Maintenance.stub(:update_gems, success) do
-              Maintenance.stub(:gems_pending?, changed) do
-                capture_io { Maintenance.automatic_gems(startup: true) }
-              end
-            end
-            assert_equal success && changed, Maintenance.restarting?
-            assert_equal success && changed, Updates.busy?
-          end
-          assert_equal 'ruby', Maintenance.restart_target
-          Certificates.stub(:ordering?,true) { refute Maintenance.due? }
-          assert Maintenance.due?
+        Maintenance.stub(:gem_task, ->(*) { flunk 'unexpected gem task' }) do
+          ENV['YSNP_DISABLE_GEM_UPDATE'] = '1'
+          Maintenance.automatic_gems
+          ENV.delete('YSNP_DISABLE_GEM_UPDATE')
+          Maintenance.stub(:required, ['ruby']) { Maintenance.automatic_gems }
         end
       end
     end
+    refute Updates.busy?
+    refute Maintenance.restarting?
   ensure
     ENV['YSNP_DISABLE_GEM_UPDATE'] = previous
-    Maintenance.instance_variable_set(:@deadline,nil)
-    Updates.release
   end
 
-  def test_periodic_and_manual_gem_checks_never_install
+  def test_startup_periodic_and_manual_gem_checks_never_install
     prev = ENV.delete('YSNP_DISABLE_GEM_UPDATE')
     modes = []
     Maintenance.stub(:enabled?, true) do
       Maintenance.stub(:gem_cache?, true) do
         Maintenance.stub(:gem_task, ->(mode) { modes << mode }) do
-          Maintenance.automatic_gems
+          2.times { Maintenance.automatic_gems }
           Maintenance.submit({'action'=>'check_gems'}, @admin).value
-          assert_equal %w[--check --check], modes
+          assert_equal %w[--check --check --check], modes
           refute Maintenance.restarting?
           refute Updates.busy?
         end

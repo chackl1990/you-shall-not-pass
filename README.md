@@ -217,7 +217,7 @@ See the [full migration guide](docs/migration.md) for identity conflicts, access
 
 **Backups** live in `./data/backups/` with the default mount. Each ZIP contains the database, master key, private keys and provider scripts. ZIP files are **unencrypted** and exclude `/data/logs`. Protect logs separately if you need them. [Schedule, verify or restore a backup](docs/backup.md) before upgrading. A console restore requires your password and restarts the container.
 
-**Operations → Updates** checks for application and runtime updates at startup and every 24 hours. Every application source requires a successful `rubytest` run for the exact commit. The red dot indicates a pending restart.
+**Operations → Updates** checks for app, gem, Ruby and NGINX updates at startup and every 6 hours by default. Set the interval to 1–168 hours on that page. Installing updates requires administrator action. Every application source requires a successful `rubytest` run for the exact commit. The red dot indicates a pending restart.
 
 | Prepared change | Action |
 | --- | --- |
@@ -226,7 +226,7 @@ See the [full migration guide](docs/migration.md) for identity conflicts, access
 | Full service restart | **Restart Docker** |
 | Image, port or mount change | Recreate the container from the Docker host |
 
-[Replace the image](docs/updates.md#replace-the-container-image) promptly after an emergency patch. See [update and recovery procedures](docs/updates.md) for automatic startup gem updates and temporary runtime patches.
+[Replace the image](docs/updates.md#replace-the-container-image) promptly after an emergency patch. See [update and recovery procedures](docs/updates.md) for manual gem updates and temporary runtime patches.
 
 <details>
 <summary><strong>Upgrading an older installation</strong> · Check storage before changing Compose files</summary>

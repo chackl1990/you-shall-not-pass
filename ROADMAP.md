@@ -11,7 +11,7 @@ These checkboxes track implementation. The [compatibility matrix](docs/npm-featu
 - [x] **Diagnostics** · Text logs with optional auto-scroll, daily access files enabled per service, legacy SQLite access export, scoped log views and separate diagnostics for response buffering, configured open-file limits and exhausted worker slots.
 - [x] **[Certificate requests](docs/certificates.md)** · Persistent ACME pause and resume, request log, DNS wait status, editable 60-second default timeout and changes during an active wait.
 - [x] **[Application delivery](docs/updates.md)** · Default `./app:/app` mount, GitHub source selection, automatic `rubytest` on main, required passing tests for the selected commit and manual `dockerbuild`. **Restart Ruby** activates prepared application files while NGINX keeps running.
-- [x] **Container maintenance controls** · Separate Ruby, NGINX and container restarts, saved configuration startup, background gem updates and restart notifications.
+- [x] **Container maintenance controls** · Separate Ruby, NGINX and container restarts, saved configuration startup, scheduled checks every 6 hours by default, manual gem updates and restart notifications.
 - [x] **[Emergency patches](docs/updates.md#emergency-security-patches)** · Administrators can check Ruby and NGINX versions independently and prepare a temporary Ruby patch from the official Docker Hub image or an NGINX patch from the signed APT repository. NGINX offers **Force-Update** after an **Up to date** result. Each patch requires a separate restart.
 
 ## Verified locally
@@ -34,6 +34,11 @@ These checkboxes track implementation. The [compatibility matrix](docs/npm-featu
 - **[SQLite migration](docs/migration.md)** includes preview, staged imports, saved review reports, disabled services, warnings for conflicts and masked credentials, linked access lists, explicit default-site adoption and certificate replacement plans.
 - **Operations** include scoped sign-in records, text logs with optional access history, categorized Nginx errors, log rotation, [live NGINX monitoring and Prometheus](docs/monitoring.md), [per-host requests, sent bytes and received bytes](docs/monitoring.md#http-history-by-host) over 24 hours or seven UTC days, manual and scheduled [backups](docs/backup.md), checksum verification, console restore with password confirmation and rollback, and offline recovery.
 - **[Management API](docs/api.md)** includes native endpoints and handlers for all 70 method and path pairs in the reference inventory. Isolated tests cover selected workflows and security boundaries. Full client compatibility remains open.
+
+## Planned Gem safeguards
+
+- [ ] **Package checksums** · Record trusted checksums for direct and transitive gems across supported platforms. Verify downloaded packages before installation.
+- [ ] **Version approval** · Show all dependency changes and bind administrator approval to the exact versions reviewed. Require a new review if the resolved set changes.
 
 ## Planned filtering tools
 

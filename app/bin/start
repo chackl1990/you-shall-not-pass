@@ -19,7 +19,6 @@ unless File.writable?(data)
   abort "Data directory is not writable. Grant UID #{Process.uid} write access to the /data mount."
 end
 service = NginxService.new
-ruby_restart = ENV.delete('YSNP_RUBY_RESTART')
 restore = BackupRestore.activate(File.expand_path(data))
 Store.setup(data)
 RamEvents.start
@@ -87,12 +86,9 @@ def worker(name, wait: -> { sleep 60 }, &task)
   end
 end
 
-# Only one network/installation task at a time. Never start a second
-# dependency check when restarting the interpreter to activate a gem set.
-initial = true
-worker('Updates', wait: -> { sleep Updates::INTERVAL }) do
-  Maintenance.automatic_gems(startup: initial) unless initial && ruby_restart
-  initial = false
+# Startup and scheduled checks share the same read-only update path.
+worker('Updates', wait: Updates.method(:wait_for_check)) do
+  Maintenance.automatic_gems
   Updates.automatic unless ENV['YSNP_DISABLE_UPDATE_CHECK'] == '1'
 end
 worker('Backups') { Backups.tick }

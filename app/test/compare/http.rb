@@ -102,9 +102,10 @@ Dir.mktmpdir('compare-http-') do |dir|
       text=text.gsub(/listen (80|443|81|82)(?=\s|;)/) { "listen 127.0.0.1:#{ports.fetch({'80'=>"#{prefix}http",'443'=>"#{prefix}https",'81'=>'management','82'=>'metrics'}[$1])}"}
       raise 'Non-loopback listener' if text.gsub(/#.*$/, "").scan(/listen (\S+)/).flatten.any? { |s| !s.start_with?('127.0.0.1:') }
       File.write("#{path}/nginx.conf",text)
-      nginx=['nginx','-e','stderr','-p',"#{path}/",'-c','nginx.conf']
-      raise 'invalid config' unless system(*nginx,'-t')
-      pids << spawn(*nginx,'-g','daemon off;')
+      binary = prefix == 'a' ? ENV.fetch('NPM_REFERENCE_BINARY', 'angie') : 'angie'
+      command=[binary,'-e','stderr','-p',"#{path}/",'-c','nginx.conf']
+      raise 'invalid config' unless system(*command,'-t')
+      pids << spawn(*command,'-g','daemon off;')
     end
     sleep 0.3
     total=0; mismatches=[]

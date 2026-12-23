@@ -27,7 +27,7 @@ module RamEvents
     clean = normalize('advanced'=>text)['advanced'].to_s
     active = RuntimeDirectory.without_comments(clean)
     if RuntimeDirectory::TEMP_DIRECTIVE.match?(active)
-      raise ArgumentError, 'NGINX temporary paths are managed by the gateway and must stay on tmpfs'
+      raise ArgumentError, 'Angie temporary paths are managed by the gateway and must stay on tmpfs'
     end
     if active.match?(/\baccess_log\b/i)
       raise ArgumentError, 'Access logging is managed by the gateway for monitoring. Remove the access_log directive.'
@@ -109,13 +109,13 @@ module RamEvents
     http(scope, at, row['status'], row['bytes'], ip, row['method'], row['url'], row.fetch('received', 0), row['source'], row['scheme'], blocked)
   end
 
-  # Call only with validated scalar fields. Nginx also emits anonymous
+  # Call only with validated scalar fields. Angie also emits anonymous
   # counter-only rows when access details have been disabled.
   def http(scope, at, status, bytes, ip, method, url = nil, received = 0, source = nil, scheme = nil, blocked = nil)
     return unless Store.monitoring?
     if scope == 'admin' && status == 421 && (!@last_misdirected || at >= @last_misdirected + 60)
       @last_misdirected = at
-      warn 'NGINX: management HTTP 421. Use the configured management hostname or check ruby bin/ysnp status offline.'
+      warn 'Angie: management HTTP 421. Use the configured management hostname or check ruby bin/ysnp status offline.'
     end
     if ip && global?
       # Do not keep an entire access-log chunk alive for a long IPv6 value.
@@ -172,7 +172,7 @@ module RamEvents
     rescue Errno::ENOENT
       next
     rescue SystemCallError => e
-      warn "Unable to remove temporary NGINX log (#{e.class})"
+      warn "Unable to remove temporary Angie log (#{e.class})"
     end
   end
 

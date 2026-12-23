@@ -72,7 +72,7 @@ class NginxStatusTest < GateTest
   end
 
   def test_real_private_listener_and_public_duration
-    skip 'nginx required' unless system('nginx', '-v', out: File::NULL, err: File::NULL)
+    skip 'Angie required' unless system('angie', '-v', out: File::NULL, err: File::NULL)
     @checks = AccessListener.new
     public_worker = PortalProcess.new(public_socket: File.join(Store.data, 'run', 'public.sock'))
     management = TCPServer.new('127.0.0.1', Integer(ENV.fetch('NRG_PUMA_PORT')))
@@ -85,7 +85,7 @@ class NginxStatusTest < GateTest
     conf = "#{Proxy.directory}/test.conf"
     File.write(conf, text)
     Proxy.validate(conf)
-    pid = spawn('nginx', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', conf, '-g', 'daemon off;')
+    pid = spawn('angie', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', conf, '-g', 'daemon off;')
     Timeout.timeout(8) do
       sleep(0.01) until Proxy.serving?(version)
       first = NginxStatus.read
@@ -101,7 +101,7 @@ class NginxStatusTest < GateTest
       assert_operator NginxStatus.read[:requests], :>, first[:requests]
       assert Proxy.serving?(version)
 
-      # NGINX may finish logging just after the client receives the response.
+      # Angie may finish logging just after the client receives the response.
       path = "#{Proxy.directory}/access.log"
       sleep(0.01) until File.size?(path)
       entries = File.readlines(path)

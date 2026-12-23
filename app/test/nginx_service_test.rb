@@ -110,8 +110,33 @@ class NginxServiceTest < GateTest
     assert_includes Proxy.preview, 'access_log off;'
   end
 
+  def test_invalid_staged_angie_pair_never_replaces_the_master
+    mod = 'ngx_http_headers_more_filter_module.so'
+    stage = "#{RuntimePatch::ROOT}/nginx.next"
+    original = "load_module /usr/lib/angie/modules/#{mod};\n" + disabled_config
+    File.write(@config, original)
+    check = lambda do |path, binary:|
+      assert_equal "#{stage}/bin/angie", binary
+      assert_equal "load_module #{stage}/#{mod};\n" + disabled_config, File.read(path)
+      raise Proxy::ConfigError, 'Incompatible module'
+    end
+    messages = []
+    RuntimePatch.stub(:prepared?, true) do
+      RuntimePatch.stub(:activate_nginx, -> { flunk 'Activated invalid runtime' }) do
+        Proxy.stub(:validate, check) do
+          Maintenance.stub(:finished, ->(message) { messages << message }) do
+            @service.stub(:stop, -> { flunk 'Stopped the running master' }) { @service.restart_nginx(nil) }
+          end
+        end
+      end
+    end
+    assert_equal ['Angie validation failed. The current master is still running.'], messages
+    assert_equal original, File.read(@config)
+    refute File.exist?(File.join(Proxy.directory, 'restart.conf'))
+  end
+
   def test_real_master_keeps_nonblocking_stderr_across_restart_without_a_monitor
-    skip 'Linux NGINX required' unless File.directory?('/proc/self/fdinfo') && system('nginx', '-v', out: File::NULL, err: File::NULL)
+    skip 'Linux Angie required' unless File.directory?('/proc/self/fdinfo') && system('angie', '-v', out: File::NULL, err: File::NULL)
     File.write(@config, disabled_config)
     enforce = Isolation.kernel_abi >= 3
     Isolation.stub(:available?, enforce) do

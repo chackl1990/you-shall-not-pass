@@ -79,7 +79,7 @@ Dir.mktmpdir('nginx-migration-') do |dir|
   report=Migration.import(snapshot.fetch('snapshot'))
   raise 'modified source!' unless original==File.binread(path)
   raise 'wrong counts' unless report['counts']['hosts']==cases.size
-  pid=spawn('nginx','-e','stderr','-p',dir,'-c',"#{dir}/nginx.conf",'-g','daemon off;')
+  pid=spawn(ENV.fetch('NPM_REFERENCE_BINARY', 'angie'),'-e','stderr','-p',dir,'-c',"#{dir}/nginx.conf",'-g','daemon off;')
   begin
     30.times do
       begin

@@ -13,7 +13,7 @@ module ManagementIsolation
   SYSTEM = (NginxIsolation::SYSTEM + %w[/usr/local/lib /etc/ssl/certs
     /etc/ssl/cert.pem /usr/share/ca-certificates /etc/host.conf /etc/hostname
     /sys/fs/cgroup/cpu.stat /sys/fs/cgroup/memory.current /sys/fs/cgroup/memory.max]).uniq.freeze
-  EXECUTABLES = %w[/lib64/ld-linux-x86-64.so.2 /lib/ld-linux-aarch64.so.1 /usr/sbin/nginx].freeze
+  EXECUTABLES = %w[/lib64/ld-linux-x86-64.so.2 /lib/ld-linux-aarch64.so.1 /usr/sbin/angie].freeze
 
   def paths(app, data, events)
     raise 'Unsafe application or data root' unless [app, data, events].all? { |dir| File.realpath(dir) == dir }
@@ -33,7 +33,7 @@ module ManagementIsolation
       paths << ['/opt/ysnp', Isolation::READ | Isolation::EXEC] if File.directory?('/opt/ysnp')
     else
       read += $LOAD_PATH + ENV.values_at('NGINX_HEADERS_MODULE', 'NGINX_STREAM_MODULE').compact
-      executables << ENV.fetch('PATH').split(':').map { |d| File.join(d, 'nginx') }.find { |f| File.executable?(f) }
+      executables << ENV.fetch('PATH').split(':').map { |d| File.join(d, 'angie') }.find { |f| File.executable?(f) }
     end
     read.each { |p| paths << [p, Isolation::READ] if p.start_with?('/') && File.exist?(p) }
     executables.compact.each { |p| paths << [p, Isolation::READ_FILE | Isolation::EXEC] if File.file?(p) }

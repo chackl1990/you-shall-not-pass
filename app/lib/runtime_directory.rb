@@ -12,7 +12,7 @@ module RuntimeDirectory
   TEMP_DIRECTIVE = /\b(?:client_body|proxy|fastcgi|uwsgi|scgi)_temp_path\b/i
 
   # PID files and Unix listener names have to be created and removed by
-  # NGINX. Do not grant those permissions in the configuration directory.
+  # Angie. Do not grant those permissions in the configuration directory.
   def nginx(data)
     File.join(data, 'nginx-run')
   end
@@ -20,11 +20,11 @@ module RuntimeDirectory
   def prepare_nginx(data)
     path = nginx(data)
     FileUtils.mkdir_p(path, mode: 0o700)
-    raise 'Unsafe NGINX runtime directory' unless File.realpath(path) == File.expand_path(path)
+    raise 'Unsafe Angie runtime directory' unless File.realpath(path) == File.expand_path(path)
     path
   end
 
-  # NGINX starts a comment only at a token boundary. Consume quoted values
+  # Angie starts a comment only at a token boundary. Consume quoted values
   # (which can span lines), escapes and unquoted words before the next '#'.
   NGINX_TOKEN = /#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{};]|(?:\\.|[^\s;{\\])+/m
 
@@ -33,7 +33,7 @@ module RuntimeDirectory
     config.gsub(NGINX_TOKEN) { |token| token.start_with?('#') ? '' : token }
   end
 
-  # Warm starts must not revive an old per-location override or an NGINX
+  # Warm starts must not revive an old per-location override or an Angie
   # default directory outside the managed tmpfs.
   def managed_buffers?(config, root)
     seen = {}
@@ -97,7 +97,7 @@ module RuntimeDirectory
     pid && !access.nil? && errors == access && (monitoring.nil? || monitoring == access)
   end
 
-  # The supervisor owns this directory for the lifetime of the NGINX
+  # The supervisor owns this directory for the lifetime of the Angie
   # master, including Ruby restarts. Never delete it from a web child.
   def inherit(root)
     parent = ENV['YSNP_CONTAINER'] ? '/tmp' : Dir.tmpdir
@@ -138,9 +138,9 @@ module RuntimeDirectory
       device = File.stat('/tmp').dev
       [root, *BUFFER_PATHS.values.map { |child| File.join(root, child) }].each do |path|
         stat = File.lstat(path)
-        abort 'Unsafe NGINX tmpfs directory' unless stat.directory? && stat.dev == device
+        abort 'Unsafe Angie tmpfs directory' unless stat.directory? && stat.dev == device
       rescue Errno::ENOENT
-        # NGINX creates missing subdirectories within the private root.
+        # Angie creates missing subdirectories within the private root.
         next
       end
     end

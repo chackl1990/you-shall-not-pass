@@ -3,7 +3,7 @@
 # Compatibility for pre-native images invoking ruby --disable=all.
 # Do not delegate to an older binary which may still send an HTTP request.
 def healthy_processes?(root)
-  management = []
+  management = {}
   portals = []
   masters = []
   Dir.each_child(root) do |pid|
@@ -15,11 +15,12 @@ def healthy_processes?(root)
     args = File.binread("#{dir}/cmdline", 8192).to_s.split("\0")
     args.shift if File.basename(args.first.to_s).start_with?('qemu-')
     cmd = args.first.to_s
-    if cmd.start_with?('nginx: master process ') || File.basename(cmd) == 'nginx'
+    if cmd.start_with?('angie: master process ') ||
+       (%w[angie angie-nodebug].include?(File.basename(cmd)) && args.include?('daemon off;'))
       masters << parent
     elsif /\Aruby(?:[0-9][0-9.]*)?\z/.match?(File.basename(cmd))
       if args.any? { |arg| arg == 'bin/start' || arg.end_with?('/app/bin/start') }
-        management << pid
+        management[pid] = parent
       elsif args.any? { |arg| arg.end_with?('/app/bin/portal') }
         portals << parent
       end
@@ -27,7 +28,9 @@ def healthy_processes?(root)
   rescue SystemCallError
     next # A process can exit during the scan.
   end
-  !(management & portals & masters).empty?
+  # The supervisor owns both Angie and Ruby-Management. Only the portal
+  # is a child of Ruby-Management. Ignore an unrelated master or a -t probe.
+  management.any? { |pid, supervisor| portals.include?(pid) && masters.include?(supervisor) }
 end
 
 exit(healthy_processes?('/proc') ? 0 : 1) if $PROGRAM_NAME == __FILE__

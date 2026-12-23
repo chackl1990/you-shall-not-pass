@@ -10,6 +10,9 @@ if (stack = ENV.delete('YSNP_ORIGINAL_STACK_KB'))
 end
 $stdout.sync = true
 File.umask(0o077)
+if ENV['YSNP_CONTAINER'] && !File.executable?(NginxIsolation::INSTALLED)
+  abort 'This application requires Angie OSS. Rebuild and recreate the container using the matching checkout.'
+end
 service = NginxService.new
 Isolation.start!(inherited: service.pid)
 ENV['YSNP_BOOT_POLICY'] = Isolation.mode

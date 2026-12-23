@@ -183,7 +183,7 @@ module Isolation
   end
 
   # Verify enforcement in a disposable process before starting even a
-  # previously configured NGINX master. Management installs its own profile in the child.
+  # previously configured Angie master. Management installs its own profile in the child.
   def start!(inherited: ENV['YSNP_MASTER_PID'] || ENV['YSNP_REQUIRE_ISOLATION'])
     @requested = overridden? ? validate(ENV['YSNP_LANDLOCK_MODE']) : configured
     # A Ruby-only re-exec must leave the Docker restart requirement intact.

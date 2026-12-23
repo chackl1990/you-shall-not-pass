@@ -26,7 +26,7 @@ class NginxService
     @lock.close_on_exec = true
     if (pid = ENV.delete('YSNP_MASTER_PID'))
       @pid = Integer(pid)
-      abort 'Nginx exited during startup' unless @pid.positive? && alive?
+      abort 'Angie exited during startup' unless @pid.positive? && alive?
       @reader = IO.for_fd(Integer(ENV.delete('YSNP_ERROR_FD')), 'r')
       @reader.close_on_exec = true
       # A Ruby-only upgrade can inherit an older, unrestricted master.
@@ -61,11 +61,11 @@ class NginxService
     end
     unless system(*NginxIsolation.command(@data), '-t', '-e', 'stderr', '-p', "#{@dir}/", '-c', @config,
                   unsetenv_others: true, out: File::NULL, err: File::NULL)
-      warn 'Saved NGINX configuration unavailable. Waiting for configuration generation.'
+      warn 'Saved Angie configuration unavailable. Waiting for configuration generation.'
       return
     end
     launch
-    puts "NGINX: starting saved configuration (PID #{@pid})"
+    puts "Angie: starting saved configuration (PID #{@pid})"
   end
 
   def launch
@@ -79,7 +79,7 @@ class NginxService
     # close-on-exec before setting O_NONBLOCK on the shared description.
     state = reader.read(2)
     writer.nonblock = true
-    raise 'NGINX isolation launch failed' unless state == cmd.first.fetch('YSNP_REQUIRE_ISOLATION')
+    raise 'Angie isolation launch failed' unless state == cmd.first.fetch('YSNP_REQUIRE_ISOLATION')
     @isolated = state == '1'
     Isolation.report(:nginx, @isolated)
   ensure
@@ -156,7 +156,7 @@ class NginxService
 
   # Validate the selected binary/module pair before relinquishing listeners.
   # Keep the same error reader and monitoring process across Ruby restarts,
-  # but attach both to the new master when NGINX itself is replaced.
+  # but attach both to the new master when Angie itself is replaced.
   def restart_nginx(monitor)
     Proxy::MUTEX.synchronize do
       activate = RuntimePatch.prepared?('nginx')
@@ -164,10 +164,13 @@ class NginxService
         stage = "#{RuntimePatch::ROOT}/nginx.next"
         candidate = "#{@dir}/restart.conf"
         module_name = 'ngx_http_headers_more_filter_module.so'
-        config = File.read(@config).sub(/^\s*load_module [^;]*ngx_http_headers_more_filter_module\.so;/,
-                                        "load_module #{stage}/#{module_name};")
+        config = File.read(@config)
+        unless config.sub!(/^[ \t]*load_module [^;\n]*ngx_http_headers_more_filter_module\.so;/,
+                           "load_module #{stage}/#{module_name};")
+          raise Proxy::ConfigError, 'Missing Angie headers-more module'
+        end
         File.write(candidate, config, perm: 0o600)
-        Proxy.validate(candidate, binary: "#{stage}/bin/nginx")
+        Proxy.validate(candidate, binary: "#{stage}/bin/angie")
         RuntimePatch.activate_nginx
         File.write(candidate, config.sub("#{stage}/#{module_name}", ENV.fetch('NGINX_HEADERS_MODULE')))
         File.rename(candidate, @config)
@@ -178,23 +181,23 @@ class NginxService
       stop
       launch
       capture_errors if monitor
-      raise 'NGINX did not return after restart' unless ready?
+      raise 'Angie did not return after restart' unless ready?
       RuntimePatch.confirm_nginx if activate
       monitor&.pid = @pid
     ensure
       FileUtils.rm_f(candidate) if candidate
     end
-    Maintenance.finished('NGINX restarted.')
+    Maintenance.finished('Angie restarted.')
   rescue Proxy::ConfigError
-    Maintenance.finished('NGINX validation failed. The current master is still running.')
+    Maintenance.finished('Angie validation failed. The current master is still running.')
   end
 
   def restart_ruby
     env = GemPaths.subprocess_env
-    # Keep the active NGINX patch and the local development runtime.
+    # Keep the active Angie patch and the local development runtime.
     env.merge!(ENV.to_h.slice('YSNP_BOOT_POLICY', 'NGINX_HEADERS_MODULE', 'BUNDLE_GEMFILE', 'GEM_HOME'))
     env.merge!(ENV.to_h.slice('RUBYLIB')) unless ENV['YSNP_CONTAINER']
-    if File.executable?("#{RuntimePatch::ROOT}/nginx/bin/nginx")
+    if File.executable?("#{RuntimePatch::ROOT}/nginx/bin/angie")
       env['PATH'] = "#{RuntimePatch::ROOT}/nginx/bin:#{env.fetch('PATH')}"
     end
     if RuntimePatch.prepared?('ruby')

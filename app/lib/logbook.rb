@@ -10,14 +10,14 @@ require_relative 'ram_events'
 require_relative 'country_counters'
 require_relative 'nginx_diagnostic'
 
-# Capture only the minimum fields needed by the console. Nginx diagnostic
+# Capture only the minimum fields needed by the console. Angie diagnostic
 # text can include request lines, auth information and local file names.
 module Logbook
   extend self
   SCOPE = /\A(?:admin|default|(?:hosts|streams):[1-9]\d{0,18})\z/
   METHODS = %w[GET HEAD POST PUT DELETE OPTIONS CONNECT TRACE PATCH COPY LOCK MKCOL MOVE PROPFIND PROPPATCH UNLOCK].freeze
   STATS = %i[requests client_errors server_errors bytes received].freeze
-  # Match only Nginx's diagnostic prefix, never user-controlled request text.
+  # Match only Angie's diagnostic prefix, never user-controlled request text.
   DETAILS = {
     /could not build optimal proxy_headers_hash/i => 'Proxy headers do not fit the configured hash limits',
     /empty URI in redirect to named location/i => 'The error handler had no request URI',
@@ -58,7 +58,7 @@ module Logbook
     'Request exceeds size limit' => 'Compare the upload size with client_max_body_size.',
     'Resource limit' => 'Check storage, open files and worker_connections.',
     'Listener unavailable' => 'Check for conflicting listener addresses and ports.',
-    'Configuration error' => 'Review hostnames and custom Nginx directives.',
+    'Configuration error' => 'Review hostnames and custom Angie directives.',
     'Proxy header hash' => 'Check proxy_headers_hash_max_size and proxy_headers_hash_bucket_size in the HTTP configuration.',
     'Empty request URI' => 'Check the error_page handler for requests that failed before URI parsing.',
     'File or socket permission error' => 'Check directory ownership, mount permissions and socket access.',
@@ -68,7 +68,7 @@ module Logbook
     'Upstream socket unavailable' => 'Check the upstream service and its Unix socket inside the container.',
     'Open-file configuration' => 'Check the container nofile limit against worker_connections and recreate the container after changing Compose.',
     'Connection capacity' => 'A worker ran out of connection slots. Check concurrent clients and upstream connections.',
-    'Buffering' => 'Nginx used a temporary buffer. This alone does not mean the request failed. Check free space on /tmp.'
+    'Buffering' => 'Angie used a temporary buffer. This alone does not mean the request failed. Check free space on /tmp.'
   }.freeze
   ERROR_CLASSES = {
     /could not build optimal proxy_headers_hash/i => 'Proxy header hash',
@@ -96,13 +96,13 @@ module Logbook
   # Throttle repeated requests across all workers, with a global memory cap.
   ACCESS_REASONS = {
     malformed_frame: 'Invalid SCGI frame',
-    check_fields: 'Unexpected NGINX check fields',
+    check_fields: 'Unexpected Angie check fields',
     invalid_scheme: 'Invalid request scheme',
     invalid_metadata: 'Invalid check metadata or forwarded address',
     wrong_channel: 'Wrong access channel',
     host_inactive: 'Host missing or disabled',
     import_pending: 'Import review incomplete',
-    stale_selector: 'NGINX host revision differs from active rules',
+    stale_selector: 'Angie host revision differs from active rules',
     invalid_location: 'Location blocked, missing or invalid',
     global_block: 'Global blocklist matched',
     hard_lock: 'Hard lock matched',
@@ -204,7 +204,7 @@ module Logbook
     AccessArchive.configure(saved_scopes, startup: startup)
   end
 
-  DIAGNOSTIC_HEADER = /\A(?:\d{4}\/\d\d\/\d\d \d\d:\d\d:\d\d |nginx: )\[(warn|error|crit|alert|emerg)\](?: \d+#\d+: (?:\*\d+ )?)?/
+  DIAGNOSTIC_HEADER = /\A(?:\d{4}\/\d\d\/\d\d \d\d:\d\d:\d\d |angie: |nginx: )\[(warn|error|crit|alert|emerg)\](?: \d+#\d+: (?:\*\d+ )?)?/
   DIAGNOSTIC_CACHE = 128
   DIAGNOSTIC_LIMIT = 8192
 
@@ -215,7 +215,7 @@ module Logbook
 
   def classify(message)
     message = message.lstrip
-    category = diagnostic_label(ERROR_CLASSES, message) || 'Other Nginx diagnostic'
+    category = diagnostic_label(ERROR_CLASSES, message) || 'Other Angie diagnostic'
     detail = diagnostic_label(DETAILS, message)
     if category == 'Open-file configuration' && (limits = message.match(/(\d{1,10}) worker_connections exceed open file resource limit: (\d{1,10})/i))
       detail = "worker_connections #{limits[1]} exceeds nofile #{limits[2]}"
@@ -236,7 +236,7 @@ module Logbook
   end
 
   # Only explicit ssl_reject_handshake events. Never forward raw messages.
-  TLS_REJECTED = /\A\d{4}\/\d\d\/\d\d \d\d:\d\d:\d\d \[info\] \d+#\d+: \*\d+ handshake rejected while SSL handshaking(?:,|$)/
+  TLS_REJECTED = /\A\d{4}\/\d\d\/\d\d \d\d:\d\d:\d\d \[info\] \d+#\d+: \*\d+ handshake rejected while SSL handshaking(?=,|$)/
   attr_reader :countries
 
   def consume(io)
@@ -251,8 +251,9 @@ module Logbook
       next if skip
       header = DIAGNOSTIC_HEADER.match(line)
       unless header
-        if TLS_REJECTED.match?(line)
-          peer = line[/, client: \[?([0-9a-fA-F:.]{2,45})\]?(?:,|$)/, 1]
+        if (rejected = TLS_REJECTED.match(line))
+          client = NginxDiagnostic.context(line.chomp, rejected.end(0))['client']
+          peer = client.to_s[/\A\[?([0-9a-fA-F:.]{2,45})\]?\z/, 1]
           @countries.record(:tls_rejected, peer)
           if peer && Store.monitoring? && AccessArchive.saving?('tls_rejected')
             AccessArchive.append('scope'=>'tls_rejected', 'ip'=>peer, 'at'=>Time.now.to_i)

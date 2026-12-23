@@ -47,12 +47,12 @@ at_exit { checks.stop }
 portal = PortalProcess.new(public_socket: File.join(Store.data, 'run', 'public.sock'))
 at_exit { portal.stop }
 if service.pid
-  abort 'NGINX did not start with the previous configuration' unless service.ready?
+  abort 'Angie did not start with the previous configuration' unless service.ready?
   Proxy.apply(reuse: !management_renewed)
 else
   Proxy.apply(bootstrap: true)
   service.launch
-  abort 'NGINX did not start' unless service.ready?
+  abort 'Angie did not start' unless service.ready?
 end
 Certificates.finish_migration
 if Identity.setup_tokens.start
@@ -129,7 +129,7 @@ worker('Retention') do
 end
 begin
   until stopping
-    abort 'Nginx exited' unless service.alive?
+    abort 'Angie exited' unless service.alive?
     abort 'Application, access listener or relay exited' unless http.alive? && checks.alive? && relay.alive?
     if Maintenance.due?
       break unless Maintenance.restart_target == 'nginx'
@@ -139,7 +139,7 @@ begin
       rescue StandardError => e
         # Only recover a failure before the working master has been replaced.
         raise unless service.pid == master && service.alive? && Maintenance.restart_target == 'nginx'
-        Maintenance.finished("NGINX restart failed (#{e.class}). Master is still running.")
+        Maintenance.finished("Angie restart failed (#{e.class}). Master is still running.")
       end
     end
     unless stopping || portal.alive?
@@ -159,7 +159,7 @@ ensure
   if reexec
     checks.stop
     portal.stop
-    # Retain the data lock and NGINX master across application activation.
+    # Retain the data lock and Angie master across application activation.
     raise IOError unless Supervisor.request('restart-ruby') == 'ok'
   end
 end

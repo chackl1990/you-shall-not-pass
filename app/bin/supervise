@@ -2,7 +2,7 @@
 set -eu
 # Some Linux Ruby builds touch the entire initial stack. Limit only the
 # supervisor interpreter at exec. bin/boot restores the caller's soft limit
-# before starting NGINX, worker interpreters or the compiler.
+# before starting Angie, worker interpreters or the compiler.
 runtime=$1
 shift
 stack=$(ulimit -S -s)

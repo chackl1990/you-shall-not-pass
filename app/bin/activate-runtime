@@ -3,11 +3,15 @@ set -eu
 umask 077
 # Only an administrator can prepare a verified runtime in the container layer.
 for part do
-  case "$part" in ruby|nginx) ;; *) exit 2 ;; esac
+  case "$part" in
+    ruby) name=Ruby ;;
+    nginx) name=Angie ;;
+    *) exit 2 ;;
+  esac
   base=/opt/ysnp/$part
-  # If the previous trial never reached the private Nginx probe, roll back.
+  # If the previous trial never reached the private Angie probe, roll back.
   if [ -f "$base.trial" ]; then
-    echo "Reverting unconfirmed $part patch" >&2
+    echo "Reverting unconfirmed $name patch" >&2
     if [ -L "$base.previous" ]; then
       mv -Tf "$base.previous" "$base"
     else

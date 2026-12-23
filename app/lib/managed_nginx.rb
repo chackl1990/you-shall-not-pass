@@ -24,10 +24,10 @@ class ManagedNginx < NginxService
   def alive? = !!@pid
 
   def stop
-    # Final shutdown belongs to the supervisor. During a live NGINX restart,
+    # Final shutdown belongs to the supervisor. During a live Angie restart,
     # wait for the old master to exit before asking for the next one.
     if @pid && Supervisor.request('nginx-stop') != 'ok'
-      raise IOError, 'Could not stop NGINX'
+      raise IOError, 'Could not stop Angie'
     end
     @pid = nil
     pause_errors

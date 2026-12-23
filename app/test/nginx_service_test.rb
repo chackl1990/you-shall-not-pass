@@ -55,6 +55,7 @@ class NginxServiceTest < GateTest
 
   def disabled_config
     <<~NGINX
+      #{'user root root;' if Process.euid.zero? && ENV['YSNP_CONTAINER'] == '1'}
       worker_processes 1;
       pid #{Proxy.runtime}/nginx.pid;
       error_log stderr emerg;
@@ -112,7 +113,17 @@ class NginxServiceTest < GateTest
   def test_real_master_keeps_nonblocking_stderr_across_restart_without_a_monitor
     skip 'Linux NGINX required' unless File.directory?('/proc/self/fdinfo') && system('nginx', '-v', out: File::NULL, err: File::NULL)
     File.write(@config, disabled_config)
-    RuntimeDirectory.stub(:events, @root) { capture_io { @service.warm_start } }
+    enforce = Isolation.kernel_abi >= 3
+    Isolation.stub(:available?, enforce) do
+      RuntimeDirectory.stub(:events, @root) do
+        capture_io { @service.warm_start }
+        assert_equal enforce, @service.isolated?
+        check_restart(enforce)
+      end
+    end
+  end
+
+  def check_restart(enforce)
     NginxStatus.stub(:read, true) do
       assert @service.ready?
       before = @service.pid
@@ -120,6 +131,7 @@ class NginxServiceTest < GateTest
         Maintenance.stub(:finished, true) { @service.restart_nginx(nil) }
       end
       refute_equal before, @service.pid
+      assert_equal enforce, @service.isolated?
       refute @service.instance_variable_get(:@errors)
       flags = File.read("/proc/#{@service.pid}/fdinfo/2")[/^flags:\s+(\d+)/, 1]
       assert_operator Integer(flags, 8) & File::NONBLOCK, :>, 0

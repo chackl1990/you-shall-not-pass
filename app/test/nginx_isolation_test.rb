@@ -51,6 +51,7 @@ class NginxIsolationTest < GateTest
     File.write(private_file, "# syntactically valid but outside the profile\n")
     pem, key = Certificates.paths(nil)
     text = <<~NGINX
+      #{'user root root;' if Process.euid.zero? && ENV['YSNP_CONTAINER'] == '1'}
       pid #{@runtime}/nginx.pid;
       error_log stderr warn;
       events {}

@@ -5,7 +5,7 @@ image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/ysnp-base"
 grep -Fxq 'FROM ${BASE_IMAGE} AS app' dockerbuild/Dockerfile
 key=$({
   sed '/^FROM ${BASE_IMAGE} AS app$/,$d' dockerbuild/Dockerfile | sha256sum
-  sha256sum dockerbuild/build-headers.sh
+  sha256sum dockerbuild/install-angie.sh
 } | sha256sum | cut -d' ' -f1)
 tag="$image:trixie-$key"
 digest=''

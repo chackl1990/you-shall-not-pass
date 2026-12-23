@@ -1,17 +1,10 @@
 # syntax=docker/dockerfile:1
 ARG BASE_IMAGE=base
 ARG RUBY_IMAGE=ruby:trixie
-FROM ${RUBY_IMAGE} AS ruby
+FROM ${RUBY_IMAGE} AS base
+COPY dockerbuild/install-angie.sh /install-angie.sh
+RUN sh /install-angie.sh && rm /install-angie.sh
 
-FROM nginx:stable-trixie AS runtime
-COPY --from=ruby /usr/local/ /usr/local/
-
-# Build only the missing filter against the exact Nginx package in this image.
-FROM runtime AS headers
-COPY dockerbuild/build-headers.sh /build-headers.sh
-RUN sh /build-headers.sh
-
-FROM runtime AS base
 WORKDIR /app
 ENV LANG=C.UTF-8 YSNP_CONTAINER=1 DATA=/data TZ=Europe/Vienna \
     NGINX_STREAM_MODULE=builtin GEM_HOME=/app/gems \
@@ -24,16 +17,10 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     && rm -rf /var/lib/apt/lists/* \
     && ldconfig && install -d -m 0700 /data \
     && ruby -rfiddle -ropenssl -rpsych -rzlib -e 'puts RUBY_DESCRIPTION'
-COPY --from=headers /headers-more /opt/headers-more
-COPY --from=headers /ngx_http_headers_more_filter_module.so /usr/lib/nginx/modules/
-# Check the stream, HTTP/3 and headers-more modules together before caching this base.
-RUN printf '%s\n' 'load_module /usr/lib/nginx/modules/ngx_http_headers_more_filter_module.so;' \
-    'events {}' 'stream {}' 'http { http3 on; more_clear_headers Server; }' >/tmp/check.conf \
-    && nginx -t -c /tmp/check.conf && rm /tmp/check.conf
 
 FROM ${BASE_IMAGE} AS app
 LABEL org.opencontainers.image.title="YouShallNotPass" \
-      org.opencontainers.image.description="Self-hosted NGINX reverse proxy with a Ruby dashboard, automatic HTTPS, LDAP, TOTP, and TCP/UDP forwarding. Runs in Docker."
+      org.opencontainers.image.description="Self-hosted Angie OSS reverse proxy with a Ruby dashboard, automatic HTTPS, LDAP, TOTP, and TCP/UDP forwarding. Runs in Docker."
 ARG GATE_REVISION=development
 ENV GATE_REVISION=$GATE_REVISION
 COPY app/ ./

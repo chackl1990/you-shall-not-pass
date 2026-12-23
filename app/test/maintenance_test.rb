@@ -61,7 +61,7 @@ class MaintenanceTest < GateTest
       body = request.call(@admin, '/updates').body
       assert_match(/id="restart-dot"[^>]+>\s*<\/span>/, body)
       refute_match(/id="restart-dot"[^>]*hidden/, body)
-      assert_includes body, 'Prepare NGINX update via APT'
+      assert_includes body, 'Prepare Angie update via APT'
       assert_includes body, 'RUBY_IMAGE=ruby:'
       refute_includes body, 'name="checksum"'
       assert_match(/data-restart-required.*?value="restart_ruby"/m, body)
@@ -154,7 +154,7 @@ class MaintenanceTest < GateTest
         page = Rack::MockRequest.new(App.new).get('https://gate.test/updates',
           'HTTP_X_GATE_SCOPE'=>'admin','HTTP_X_GATE_IP'=>'192.0.2.1',
           'HTTP_COOKIE'=>"__Host-s_#{Identity.digest('admin')[0,12]}=#{token}").body
-        assert_match(/NGINX [^<]*<span [^>]+>✅ Up to date/, page)
+        assert_match(/Angie [^<]*<span [^>]+>✅ Up to date/, page)
         assert_match(/Ruby #{Regexp.escape(RUBY_VERSION)} <span [^>]+>✅ Up to date/, page)
         assert_equal 2, page.scan('✅ Up to date').size
         refute_includes page, 'Ruby · ✅ Up to date'
@@ -191,7 +191,7 @@ class MaintenanceTest < GateTest
           refute Updates.busy?
         end
         RuntimePatch.stub(:new, patch) do
-          [[RuntimePatch::Current, '✅ Up to date'], [IOError, 'failed'], [nil, 'Restart NGINX']].each do |error, text|
+          [[RuntimePatch::Current, '✅ Up to date'], [IOError, 'failed'], [nil, 'Restart Angie']].each do |error, text|
             patch.stub(:build, -> { raise error if error }) do
               request = Maintenance.nginx_current? ? params.merge('force'=>'1') : params
               capture_io { Maintenance.submit(request, @admin).value }
@@ -270,20 +270,24 @@ class MaintenanceTest < GateTest
     end
   end
 
-  def test_offline_nginx_package_selection_and_verification_failure
+  def test_offline_angie_package_selection_and_verification_failure
     script = File.read(File.expand_path('../bin/build-patch', __dir__))
     File.write(File.join(@tmp, 'keyring'), 'fixture')
-    File.write(File.join(@tmp, 'config'), 'fixture')
-    script = script.gsub('/etc/apt/keyrings/nginx-archive-keyring.gpg', "#{@tmp}/keyring")
-                   .gsub('/opt/headers-more/config', "#{@tmp}/config")
+    script = script.gsub('/etc/apt/keyrings/angie-signing.gpg', "#{@tmp}/keyring")
                    .gsub('/opt/ysnp/nginx/package-version', "#{@tmp}/active")
     # Keep real dpkg version ordering. Do not fetch indexes or packages.
     stubs = <<~'SH'
       dpkg-query() { echo '1.30.1-1~trixie'; }
-      apt-cache() { printf '%s\n' "$INDEX"; }
+      apt-cache() {
+        case "$3" in
+          angie:*) printf '%s\n' "$INDEX" ;;
+          angie-module-headers-more:*) printf '%s\n' "${MODULES-$INDEX}" ;;
+          *) return 1 ;;
+        esac
+      }
       apt-get() {
         case "$1" in
-          update) grep -q 'signed-by=' nginx.list && grep -q 'https://nginx.org/packages/debian/' nginx.list ;;
+          update) grep -q 'signed-by=' angie.list && grep -q 'https://download.en.angie.software/angie/debian/13 trixie main' angie.list ;;
           download) echo "$2" >selected; return 10 ;;
           *) return 1 ;;
         esac
@@ -295,20 +299,21 @@ class MaintenanceTest < GateTest
      [multiple, 'update', '1.30.3-1~trixie'], [['1.30.1-2~trixie'], 'update', '1.30.1-2~trixie'],
      [['1.30.1-1~trixie','1.32.0-1~trixie'], 'update', nil],
      [['1.30.1-1~trixie','1.30.0-1~trixie'], 'force', '1.30.1-1~trixie'],
-     [['1.30.0-1~trixie'], 'force', nil]].each do |versions, mode, expected|
+     [['1.30.0-1~trixie'], 'force', nil],
+     [['1.30.2-1~trixie'], 'update', nil, 'Version: 1.30.1-1~trixie']].each do |versions, mode, expected, modules|
       Dir.mktmpdir('apt-', @tmp) do |work|
         index = versions.map { |v| "Version: #{v}" }.join("\n")
         code = (stubs + script).gsub('apt-get', 'apt_get').gsub('apt-cache', 'apt_cache').gsub('dpkg-query', 'dpkg_query')
-        status = system({'INDEX'=>index}, '/bin/sh', '-c', code, 'test', 'target', '1.30.1', mode, chdir: work)
+        status = system({'INDEX'=>index, 'MODULES'=>modules}, '/bin/sh', '-c', code, 'test', 'target', '1.30.1', mode, chdir: work)
         if mode == 'check'
           assert_equal versions == multiple, status
           assert_equal(versions == multiple ? 0 : (versions.first.start_with?('1.32.') ? 1 : 10), $?.exitstatus)
         else
           refute status
-          assert_equal(expected || mode == 'force' ? 1 : 10, $?.exitstatus)
+          assert_equal(expected || modules || mode == 'force' ? 1 : 10, $?.exitstatus)
         end
         if expected
-          assert_equal expected, File.read(File.join(work, 'selected')).strip.split('=').last
+          assert_equal "angie:#{`dpkg --print-architecture`.strip}=#{expected}", File.read(File.join(work, 'selected')).strip
         else
           refute File.exist?(File.join(work, 'selected'))
         end

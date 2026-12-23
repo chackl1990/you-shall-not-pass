@@ -868,7 +868,7 @@ module Proxy
     end
     advanced_http = RamEvents.directives(settings['advanced_http'])
     dir = directory
-    <<~NGINX
+    config = <<~NGINX
       load_module #{safe_file(ENV.fetch('NGINX_HEADERS_MODULE', '/usr/lib/nginx/modules/ngx_http_headers_more_filter_module.so'))};
       #{stream_config(streams, monitoring: monitoring)}
       #{'user root root;' if Process.euid.zero? && ENV['YSNP_CONTAINER'] == '1'}
@@ -952,6 +952,11 @@ module Proxy
         #{servers.join("\n")}
       }
     NGINX
+    # Custom server/location directives must not re-enable a log with no reader.
+    unless monitoring || RuntimeDirectory.managed_logs?(config, events_dir, dir, monitoring: false)
+      raise ConfigError, 'Remove custom log directives and external includes before disabling monitoring.'
+    end
+    config
   end
 
   def validate(file, binary: 'nginx')

@@ -287,15 +287,30 @@ def smoke(token):
         page.click('#log-live')
         assert page.locator('pre#log-text').text_content() == content
 
+        raw_log = Path(re.search(r"access_log ([^; ]+/access.log) safe", config.read_text())[1])
+        assert raw_log.is_file()
+        old_log = raw_log.with_name("access.log.old")
+        old_log.write_text("stale")
+
         def set_monitoring(enabled):
             page.goto(BASE + "/monitoring")
             assert monitoring.is_checked() != enabled
             monitoring.set_checked(enabled)
             page.click("#monitoring-collection button")
+            if not enabled:
+                dialog = page.locator("#action-dialog")
+                assert "stops all access logs" in dialog.inner_text()
+                dialog.locator("[value=cancel]").click()
+                assert monitoring.is_checked() and raw_log.is_file()
+                monitoring.uncheck()
+                page.click("#monitoring-collection button")
+                dialog.locator("[value=accept]").click()
             page.wait_for_url(BASE + "/monitoring?saved=1")
             assert monitoring.is_checked() == enabled
 
         set_monitoring(False)
+        assert not raw_log.exists() and not old_log.exists()
+        assert "Access logs are paused" in page.locator("body").inner_text()
         config, = folder.glob("*/nginx/nginx.conf")
         directives = re.findall(r"^\s*access_log\s+([^;]+);", config.read_text(), re.M)
         assert set(directives) == {"off"}, directives
@@ -321,7 +336,10 @@ def smoke(token):
         for index in range(8):
             assert local_get(18090, f"/disabled-{index}", DOMAIN) == expected
 
+        assert not raw_log.exists() and not old_log.exists()
+        assert archive.read_text() == content
         set_monitoring(True)
+        assert raw_log.is_file()
         page.goto(BASE + "/hosts")
         page.locator("tr[data-edit] .record-id").first.click()
         assert switch.is_checked(), "Host access log preference was lost"

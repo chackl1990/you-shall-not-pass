@@ -293,7 +293,7 @@ Under **Nginx · HTTP history without Management Console**, choose **24 hours** 
 
 Prometheus uses `http://SERVER-IP:82/metrics`. A bearer key is required by default. Copy it under **Monitoring** and select an IP allow list for the scraper. An empty selection adds no IP restriction. HTTP carries the key and metrics in clear text, including host display names. Keep port 82 on a trusted network. See [Prometheus configuration and metrics](docs/monitoring.md).
 
-When monitoring is on, NGINX writes temporary access data in RAM. **Persist access logs** defaults to on for hosts and streams. **Monitoring** also enables persistent logs for unassigned HTTP requests and rejected TLS handshakes by default. Existing explicit choices are preserved. [Review log storage](docs/monitoring.md#saving-access-events) before upgrading. These files contain IP addresses and can include URL paths. Busy services can generate heavy disk writes.
+Monitoring is on by default. NGINX writes temporary access data in RAM. **Turning off monitoring stops all access logs** and removes the temporary access files. Existing archives and per-service preferences are retained. **Persist access logs** defaults to on for hosts and streams. **Monitoring** also enables persistent logs for unassigned HTTP requests and rejected TLS handshakes by default. Existing explicit choices are preserved. [Review log storage](docs/monitoring.md#saving-access-events) before upgrading. These files contain IP addresses and can include URL paths. Busy services can generate heavy disk writes.
 
 ## Uninstall
 

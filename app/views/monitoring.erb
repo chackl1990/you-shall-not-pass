@@ -6,7 +6,7 @@
       <%= csrf_field %>
       <input type="hidden" name="monitoring_enabled" value="0">
       <label class="form-check form-switch mb-0">
-        <input id="monitoring-enabled" class="form-check-input" type="checkbox" name="monitoring_enabled" value="1" <%= 'checked' if enabled %>>
+        <input id="monitoring-enabled" aria-describedby="monitoring-impact" class="form-check-input" type="checkbox" name="monitoring_enabled" value="1" <%= 'checked' if enabled %>>
         <span class="form-check-label fw-bold">Enable monitoring</span>
       </label>
       <button type="submit" class="btn btn-primary btn-sm ms-auto">Save changes</button>
@@ -23,9 +23,12 @@
       <% end %>
       <div class="form-hint text-warning-emphasis">These logs store peer IPs and country codes on disk. High traffic can cause heavy disk writes. Both are on by default.</div>
     </form>
-    <div class="form-hint">Controls dashboard metrics, Prometheus and log collection. Switching it off pauses access log writes and keeps your key and storage preferences. Sign-ins are still recorded.</div>
+    <div id="monitoring-impact" class="form-hint">
+      Monitoring is enabled by default. <strong>Turning it off stops all access logs</strong>, even when persistence is enabled for a host or stream.
+      Dashboard metrics and Prometheus also stop. Sign-ins and configuration changes are still recorded.
+    </div>
     <% unless enabled %>
-      <p class="text-warning-emphasis mb-0 mt-2"><strong>Monitoring is off.</strong> The <code>/metrics</code> endpoint returns HTTP 404.</p>
+      <p class="text-warning-emphasis mb-0 mt-2"><strong>Monitoring is off. Access logs are paused.</strong> The <code>/metrics</code> endpoint returns HTTP 404.</p>
     <% end %>
   </div>
 </section>

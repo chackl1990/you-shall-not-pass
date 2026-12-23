@@ -60,6 +60,7 @@ class Monitoring
         else
           @service.pause_errors
           retire(final: false)
+          RamEvents.discard_logs
         end
       end
     end

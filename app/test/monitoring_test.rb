@@ -63,6 +63,7 @@ class MonitoringTest < GateTest
   def test_collection_switch_is_only_on_monitoring_and_requires_an_admin
     path = '/monitoring/collection'
     form = 'monitoring_enabled=0'
+    assert_equal true, Store.settings.fetch('monitoring_enabled')
     assert_includes request('/monitoring', user:@admin).body, 'Enable monitoring'
     refute_includes request('/settings', user:@admin).body, 'name="monitoring_enabled"'
     refute_includes request('/settings', user:@admin).body, 'name="persist_access_log"'

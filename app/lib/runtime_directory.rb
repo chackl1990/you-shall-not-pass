@@ -34,6 +34,55 @@ module RuntimeDirectory
     seen.size == BUFFER_PATHS.size
   end
 
+  # A private status server always has access_log off, even when monitoring
+  # is on. Require an explicit policy on http itself before a warm start.
+  def managed_logs?(config, root, dir, monitoring: nil)
+    scope = []
+    words = []
+    pid = errors = access = nil
+    config.scan(NGINX_TOKEN) do |token|
+      next if token.start_with?('#')
+      case token
+      when '{' then scope << words.first
+      when '}' then scope.pop
+      when ';'
+        case words.first.to_s.delete(%q{"'})
+        when 'include'
+          # An external snippet could change a destination since validation.
+          return false
+        when 'pid'
+          pid = scope.empty? && words == ['pid', "#{dir}/nginx.pid"]
+        when 'error_log'
+          if scope.empty?
+            return false unless errors.nil? && words[0, 2] == %w[error_log stderr] &&
+                                words.size == 3 && %w[warn emerg].include?(words.last)
+            errors = words.last == 'warn'
+          elsif scope == %w[http server] && words == %w[error_log stderr info]
+            return false unless errors
+          else
+            return false unless words == %w[error_log /dev/null emerg]
+          end
+        when 'access_log'
+          if scope == ['http']
+            return false unless access.nil?
+            access = words != %w[access_log off]
+            if access
+              return false unless words[0, 3] == ['access_log', "#{root}/access.log", 'safe'] &&
+                                  [%w[if=$event_needed], %w[buffer=32k flush=500ms if=$event_needed]].include?(words.drop(3))
+            end
+          else
+            return false unless words == %w[access_log off]
+          end
+        end
+      else
+        words << token
+        next
+      end
+      words.clear
+    end
+    pid && !access.nil? && errors == access && (monitoring.nil? || monitoring == access)
+  end
+
   def events
     @events ||= prepare
   end

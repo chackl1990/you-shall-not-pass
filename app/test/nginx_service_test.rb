@@ -97,6 +97,16 @@ class NginxServiceTest < GateTest
     refute accepts_warm_start?(disabled.sub("#{@root}/proxy", '/data/proxy'))
   end
 
+  def test_disabled_monitoring_rejects_log_overrides_before_validation
+    settings = Store.settings.merge('monitoring_enabled'=>false)
+    ['error_log /tmp/extra.log;', 'include /tmp/custom.conf;', 'server { error_log /tmp/override; }'].each do |raw|
+      Store.save('settings', settings.merge('advanced_http'=>raw))
+      assert_raises(Proxy::ConfigError) { Proxy.preview }
+    end
+    Store.save('settings', settings.merge('advanced_http'=>'# error_log /tmp/disabled;'))
+    assert_includes Proxy.preview, 'access_log off;'
+  end
+
   def test_real_master_keeps_nonblocking_stderr_across_restart_without_a_monitor
     skip 'Linux NGINX required' unless File.directory?('/proc/self/fdinfo') && system('nginx', '-v', out: File::NULL, err: File::NULL)
     File.write(@config, disabled_config)

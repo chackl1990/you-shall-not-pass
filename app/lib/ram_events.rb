@@ -144,6 +144,19 @@ module RamEvents
     end
   end
 
+  # Only discard the managed raw files after the disabled configuration
+  # is active and both the reader and rotation thread have stopped.
+  def discard_logs
+    return unless @root && !Store.monitoring?
+    %w[access.log access.log.old].each do |filename|
+      File.unlink(File.join(@root, filename))
+    rescue Errno::ENOENT
+      next
+    rescue SystemCallError => e
+      warn "Unable to remove temporary NGINX log (#{e.class})"
+    end
+  end
+
   # Readers keep their descriptor until the old worker has finished writing.
   def rotate(pid, now)
     path = Logbook.active

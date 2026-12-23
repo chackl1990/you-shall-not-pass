@@ -1,6 +1,6 @@
 # NGINX monitoring
 
-Administrators can switch off **Operations → Monitoring → Enable monitoring**. It is on by default. Switching it off stops the samplers, access log processing, archive writer and NGINX error reader. The dashboard hides measurements and stops polling. Both `/metrics` and `/monitoring/live` return 404, even with a valid key. The key and log preferences are retained. The existing history still follows the log retention policy.
+Administrators can switch off **Operations → Monitoring → Enable monitoring**. It is on by default. Confirming **Turn off monitoring** stops all access logging, even for services with persistence enabled. NGINX disables access logging and the samplers, archive writer and NGINX error reader stop. The gateway removes the temporary `access.log` and `access.log.old` from its private RAM directory. Existing archives are preserved. NGINX can still use tmpfs for temporary request and response buffers. Custom file logging or external NGINX includes can override the logging policy. Remove them before turning monitoring off. The dashboard hides measurements and stops polling. Both `/metrics` and `/monitoring/live` return 404, even with a valid key. The key and log preferences are retained. The existing history still follows the log retention policy.
 
 Authentication, security records, stream authorization checks and startup checks keep working. Re-enabling monitoring starts a new measurement window. Requests during the pause are never replayed. NGINX's own server-wide counters can still include traffic during the pause.
 

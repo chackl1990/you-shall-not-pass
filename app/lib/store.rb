@@ -47,7 +47,7 @@ module Store
       @record = payloads.where(kind: :$kind, id: :$id).prepare(:select, :record_by_id)
       @records = payloads.where(kind: :$kind).order(:id).prepare(:select, :records_by_kind)
       save('settings', {'name'=>'Settings', 'timezone'=>ENV.fetch('TZ', 'Europe/Vienna'),
-                        'global_ids'=>[], 'trusted_proxies'=>[]}) unless get('settings', 1)
+                        'global_ids'=>[], 'trusted_proxies'=>[], 'monitoring_enabled'=>true}) unless get('settings', 1)
       raise 'Invalid master key' unless decrypt(settings.fetch('check', encrypt('gate'))) == 'gate'
       save('settings', settings.merge('check'=>encrypt('gate'))) unless settings['check']
       @monitoring_enabled = settings.fetch('monitoring_enabled', true)

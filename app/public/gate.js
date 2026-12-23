@@ -197,6 +197,12 @@ function askAction(message, action = 'Continue', danger = false) {
       if (duration) fields.expires_at.value = +duration.value ? Math.floor(Date.now()/1000) + Number(duration.value) : 0;
     } else if (form.hasAttribute('data-remove-lock')) {
       message = 'Remove this rule for ' + form.dataset.removeLock + '?';
+    } else if (form.id === 'monitoring-collection') {
+      const enabled = form.querySelector('#monitoring-enabled');
+      if (enabled.defaultChecked && !enabled.checked) {
+        danger = true;
+        message = 'Turning off monitoring stops all access logs, dashboard metrics and Prometheus. Requests during this time cannot be recovered. Saved logs and your logging preferences are kept.';
+      }
     } else if (form.id === 'metrics-key-form') {
       const key = form.querySelector('#metrics-key-required');
       if (key.defaultChecked && !key.checked) {
@@ -207,7 +213,11 @@ function askAction(message, action = 'Continue', danger = false) {
     if (!message) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    if (!await askAction(message, button?.textContent.trim() || 'Continue', danger)) return;
+    const disabling = form.id === 'monitoring-collection';
+    if (!await askAction(message, disabling ? 'Turn off monitoring' : button?.textContent.trim() || 'Continue', danger)) {
+      if (disabling) form.querySelector('#monitoring-enabled').checked = true;
+      return;
+    }
     approved.add(form);
     try { form.requestSubmit(button || undefined); } finally { approved.delete(form); }
   }, true);

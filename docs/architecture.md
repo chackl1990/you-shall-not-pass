@@ -6,9 +6,10 @@ Solid arrows show the direction in which connections are initiated. Responses tr
 
 | Incoming traffic | Route inside the container |
 | --- | --- |
-| HTTP and HTTPS applications on 80 and 443 | NGINX asks Ruby-Public for access checks. NGINX forwards permitted requests to the configured host. |
-| Host and stream sign-in pages on 443 | NGINX sends portal requests to Ruby-Public over SCGI. Ruby-Public requests a decision from Ruby-Management and returns the page, redirect or decision to NGINX. |
+| HTTP and HTTPS applications on 80 and 443 | NGINX checks access directly with Ruby-Management over `checks.sock`. NGINX forwards permitted requests to the configured host. |
+| Host and stream sign-in pages on 443 | NGINX sends portal requests to Ruby-Public over `public.sock`. Ruby-Public asks Ruby-Management to verify sign-ins over private socket pairs and returns the response to NGINX. |
 | Console and API on 81, metrics on 82 | NGINX sends these requests directly to Puma in Ruby-Management, including the console login. |
+| Optional [management console host](proxy.md#local-management-console) on 443 | NGINX first checks the host policy over `checks.sock`. Only approved UI requests go to Puma. The console checks its own session. |
 | Published TCP and UDP stream ports | Ruby-Relay asks Ruby-Management for access and forwards permitted traffic to the stream target. Optional TCP TLS termination adds a hop through NGINX. |
 
 **The public HTTP connection ends at NGINX.** Even before a user signs in, Ruby-Management can receive a structured policy check or a credential verification request over a private channel. Ruby-Public cannot forward a public HTTP request to an arbitrary management route.
@@ -17,7 +18,7 @@ Solid arrows show the direction in which connections are initiated. Responses tr
 
 The [Dockerfile](../dockerbuild/Dockerfile) copies /usr/local from `ruby:trixie` into Nginx stable on Debian Trixie. A temporary stage compiles the headers-more filter using the matching Nginx package source. Stream support is built into this Nginx binary. Startup runs [prepare-gems](../app/bin/prepare-gems) under an exclusive cache lock before the application starts. The cache at /app/gems holds executable code and must be trusted.
 
-[bin/boot](../app/bin/boot) acquires the exclusive storage lock, checks the RAM buffer location and runs `nginx -t` on the previous generated configuration. When available, NGINX starts with this configuration before Bundler verification. Public requests that require access checks fail closed until the portal and decision service are ready. On first installation or when validation fails, the application generates and validates a fresh configuration first.
+[bin/boot](../app/bin/boot) acquires the exclusive storage lock, checks the RAM buffer location and runs `nginx -t` on the previous generated configuration. When available, NGINX starts with this configuration before Bundler verification. Requests that require an access check fail closed until the decision service is ready. On first installation or when validation fails, the application generates and validates a fresh configuration first.
 
 For the managed gem cache, the installer validates [the active library paths](updates.md) before launching Ruby-Management with `--disable=all`. The boot process passes the lock, NGINX child and diagnostic pipe across exec to [bin/start](../app/bin/start). It prepares the schema, default certificate and runtime sockets. An unchanged configuration reuses the running NGINX workers. A changed configuration goes through the normal validation and reload checks. Compatible gem updates start in the background after the services come up. [Service controls](updates.md#service-controls) can replace either runtime independently. An Nginx master and threaded Puma server share the container. The optional Ruby-Relay process owns stream ports. Separate threads schedule certificate work, feed refresh, backups and log retention. The supervisor exits if a critical server stops. Use one replica per data directory.
 
@@ -25,17 +26,23 @@ NGINX reloads validated configuration on changes. Monitoring separately samples 
 
 ### Host and stream portal
 
-The supervisor launches [Ruby-Public](../app/bin/portal) with a fresh Ruby interpreter and `--disable=all`. It passes in a bound Unix listener at `/data/run/public.sock` and private socket pairs for communicating with Ruby-Management. NGINX uses SCGI on this listener. The portal has no published TCP port or SQLite connection.
+NGINX uses three private Unix sockets under `/data/run`. Each has a separate role.
 
-Puma now binds to `/data/run/management.sock`. During an upgrade, old NGINX workers that still reference `app.sock` cannot send requests to the new management listener. Restart Ruby to activate the new processes and regenerate the NGINX configuration.
+| Socket | Listener | Purpose |
+| --- | --- | --- |
+| `checks.sock` | Ruby-Management, SCGI | Check network rules, locks, host sessions and Basic credentials. The listener accepts only authorization checks. |
+| `public.sock` | Ruby-Public, SCGI | Serve host and stream sign-in pages, forms and assets, including browser requests to keep a stream grant active. |
+| `management.sock` | Ruby-Management, HTTP via Puma | Handle the console, API, metrics and private health probes. |
 
-Eight portal workers wait for connections and each uses a dedicated channel for decisions. Both ends block on I/O while idle. There is no polling loop per worker. SQLite reuses prepared queries and indexes locks by scope. Each check reads current policy, including global blocks and session revocations. No access decision is cached.
+The supervisor launches [Ruby-Public](../app/bin/portal) with a fresh Ruby interpreter and `--disable=all`. It passes in the bound `public.sock` listener and private socket pairs for communicating with Ruby-Management. The portal has no published TCP port or SQLite connection. Restart Ruby after an application update to activate the new listeners and regenerate the NGINX configuration.
+
+Portal workers wait for connections and each uses a dedicated channel for decisions. Both ends block on I/O while idle. Ordinary host access checks skip this exchange. SQLite reuses prepared queries and indexes locks by scope. Each check reads current policy, including global blocks and session revocations. No access decision is cached.
 
 Ruby-Public loads its templates and public assets before accepting traffic. A fixed number of worker threads handle requests. A Linux seccomp allowlist lets those workers accept connections on the inherited listener, read and write messages and render responses. It blocks opening files, creating sockets, connecting to other services and starting new processes. The processes share the container and user ID. This design still relies on trusted startup code, templates and management code.
 
 Native deployments require the filter. The ARM64 QEMU smoke test in [docker_smoke.sh](../dockerbuild/test/docker_smoke.sh) uses a test-only startup flag to skip the guest filter. Never use that flag in a deployment.
 
-The supervisor monitors Ruby-Public and restarts it after an exit. A missing portal or failed decision channel cannot grant access. NGINX never retries a public portal request against Puma. If Ruby-Management or another critical service exits, the supplied Compose restart policy handles container recovery.
+The supervisor monitors Ruby-Public and restarts it after an exit. While the portal is unavailable, users cannot complete a new portal sign-in. Existing host sessions and network rules still go through `checks.sock`. A failed access check denies the request. NGINX never retries a portal request against Puma. If Ruby-Management or another critical service exits, the supplied Compose restart policy handles container recovery.
 
 ### On-demand stream process
 
@@ -60,7 +67,7 @@ Startup checks, process supervision, NGINX reload validation and optional status
 | /data/nginx | Generated configuration, PID and private sockets |
 | /tmp | Bounded tmpfs for request buffers and transient event data |
 | /data/backups | Owner-only [online snapshots](backup.md) with a copy of the installation key. Protect the volume as a secret. |
-| /data/run | Private sockets for Puma and the Ruby-Public SCGI listener |
+| /data/run | Private sockets for access checks, sign-in portals and Puma |
 | /data/certificates | Named TLS key pair directories, local authority and ACME state |
 | /data/acme | HTTP-01 challenges |
 | /data/providers/dns | Operator-installed Ruby extensions |
@@ -71,10 +78,17 @@ The operating system account can read private keys. Encryption at rest for selec
 
 ## Request path
 
-1. NGINX selects the host, stream portal or global policy. It sends a limited set of SCGI fields to Ruby-Public, including the connection address and the selected scope. Authorization subrequests omit the application body. The default HTTP site, HTTP-to-HTTPS redirects and HTTP-01 challenges also use Ruby-Public for global checks.
-2. Ruby-Public handles portal routes, serves public assets, parses cookies and forms, validates the CSRF token and renders the HTML. Administrative routes belong to the separate Puma listener.
-3. Ruby-Public sends bounded messages for specific operations over private socket pairs. Depending on the operation, fields include the selected scope, network context, session token, Basic credentials or encrypted form fields. The protocol does not accept a raw HTTP request, an arbitrary URL or a management endpoint to invoke.
-4. Ruby-Management resolves the client address, checks global blocks, locks and the selected resource policy, decrypts form fields and verifies credentials. It owns challenges, sessions and stream leases. It returns an access decision or the data needed for the current portal step. Ruby-Public sends the result to NGINX. An approved application request reaches its backend with the internal session cookies removed.
+### Application requests
+
+1. NGINX selects the host and location. Its internal `auth_request` sends limited metadata directly to Ruby-Management over `checks.sock`. This includes the selected scope, network context and relevant cookie data. The check omits the original URL and request body, including uploads. Only a Basic authentication policy needs the `Authorization` header for the check.
+2. Ruby-Management resolves the client address and checks global blocks, locks and the selected network policy. These checks also apply when the host uses **No authentication**. The default HTTP site, HTTP-to-HTTPS redirects and HTTP-01 challenges use global checks.
+3. If the policy requires a login, Ruby-Management verifies the session or Basic credentials. NGINX uses the result to allow access, deny it or request sign-in. It removes internal session cookies before forwarding an approved application request to its backend.
+
+### Browser sign-in
+
+1. For a host or stream portal, NGINX sends the browser's sign-in request to Ruby-Public over `public.sock`. Ruby-Public serves the assets, parses cookies and forms and checks the CSRF token.
+2. Ruby-Public sends a bounded message for the selected operation over a private socket pair. Depending on the operation, the message includes the scope, network context, session token or encrypted form fields. The protocol cannot dispatch an HTTP request to an arbitrary management route.
+3. Ruby-Management checks policy, decrypts form fields and verifies credentials. It owns challenges, sessions and stream leases. Ruby-Public renders the response using the values needed for that step and returns it to NGINX. The browser's next application request follows the usual access check.
 
 For a stream with browser authorization, each tab uses its own random identifier and sends HTTPS heartbeats through Ruby-Public. Ruby-Management stores a verifier and checks the grant, session, membership and IP policy when Ruby-Relay requests access or rechecks a connection. A network exemption can skip a login step while the user still needs to confirm access and keep the tab open. **All clients sharing the source IP can use that stream while any matching grant is active.** Closing the tab requests revocation. A network drop, suspended tab or blocked beacon can delay expiration until the configured timeout.
 

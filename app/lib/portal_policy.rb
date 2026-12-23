@@ -17,8 +17,10 @@ class PortalPolicy
     def ssl? = true
   end
 
-  def call(data)
+  def call(data, access: false)
     return denied unless PortalProtocol.valid?(data)
+    # The inherited form channels cannot issue NGINX access checks or vice versa.
+    return denied unless access == %w[check global].include?(data['op'])
     @scope = data.fetch('scope')
     op = data.fetch('op')
     peer = data.fetch('peer')
@@ -42,7 +44,8 @@ class PortalPolicy
           end
     decision = Access.check(@resource, @ip, scope:@scope, peer:peer)
     return denied unless %i[allow login].include?(decision)
-    return [200, {}, nil] if op == 'asset' || (op == 'check' && decision == :allow)
+    return [200, {}, nil] if op == 'asset'
+    return approved if op == 'check' && decision == :allow
     @token = data['session']
     # A missing session cannot pass a GUI check. Only look up OTP
     # exemptions when evaluating a session fingerprint or a portal action.
@@ -73,19 +76,24 @@ class PortalPolicy
   def redirect(path) = [303, {'location'=>path}, nil]
   def json(data, status=200) = [status, {}, {'data'=>data}]
 
+  def approved
+    # Only the fixed console upstream needs the already verified client IP.
+    [200, @resource['type'] == 'management' ? {'x-gate-client'=>@ip} : {}, nil]
+  end
+
   def check(data)
     if basic_host?
       if data['tls'] == '1' && data['basic']
         credentials = Base64.strict_decode64(data['basic']).force_encoding('UTF-8')
         name, separator, password = credentials.partition(':')
         if !separator.empty? && credentials.valid_encoding? && limited_auth(false) { basic_sign_in(name, password) }
-          return [200, {}, nil]
+          return approved
         end
         return [403, {'x-gate-redirect'=>'change'}, nil] if @force_change
       end
       return [401, {'www-authenticate'=>'Basic realm="Restricted", charset="UTF-8"'}, nil]
     end
-    data['tls'] == '1' && authorized? ? [200, {}, nil] : [401, {}, nil]
+    data['tls'] == '1' && authorized? ? approved : [401, {}, nil]
   rescue ArgumentError
     denied
   end

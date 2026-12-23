@@ -168,15 +168,15 @@ class IdentityTest < GateTest
     end
     Store.save('hosts', @host.merge('login'=>'basic'))
     request = {'scope'=>@scope, 'op'=>'check', 'peer'=>'192.0.2.1', 'tls'=>'1'}
-    assert_equal 401, policy.new.call(request).first
+    assert_equal 401, policy.new.call(request, access: true).first
     request['basic'] = Base64.strict_encode64("operator:#{PASSWORD}")
-    assert_equal 200, policy.new.call(request).first
+    assert_equal 200, policy.new.call(request, access: true).first
     Store.save('members', @user.merge('force_change'=>true))
-    status, headers = policy.new.call(request)
+    status, headers = policy.new.call(request, access: true)
     assert_equal 403, status
     assert_equal 'change', headers['x-gate-redirect']
     Store.save('locks', 'type'=>'soft', 'scope'=>@scope, 'rule'=>'192.0.2.1')
-    status, headers = policy.new.call(request)
+    status, headers = policy.new.call(request, access: true)
     refute_equal 200, status
     refute headers['x-gate-redirect']
   end

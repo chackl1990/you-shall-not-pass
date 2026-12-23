@@ -28,9 +28,11 @@ Over the Christmas holidays, those small decisions became an AI-assisted project
 
 [![YouShallNotPass network paths and Docker processes](docs/architecture.svg)](docs/architecture.svg)
 
-NGINX sends host and stream sign-in requests and access checks to **Ruby-Public** over a private SCGI socket. Ruby-Public asks **Ruby-Management** for decisions using a limited set of internal messages. The public HTTP connection stays at NGINX. **Ruby-Relay** handles TCP and UDP traffic for enabled streams.
+NGINX asks **Ruby-Management** to check network rules and sessions directly through `checks.sock`, even for hosts with sign-in disabled. The check omits the application URL and request body. For host and stream sign-in pages, NGINX connects to **Ruby-Public** through `public.sock`. Ruby-Public asks Ruby-Management to verify credentials over private channels. The browser connection stays at NGINX. **Ruby-Relay** forwards permitted TCP and UDP traffic for enabled streams.
 
 In this example only Internet traffic crosses the edge firewall. Trusted LAN clients connect directly to NGINX for the console and API (HTTPS on port 81) and Prometheus (HTTP on port 82). NGINX forwards these requests to Ruby-Management. Keep both ports restricted to trusted networks. See [process communication and data boundaries](docs/architecture.md).
+
+To reach this console on a dedicated HTTPS hostname, choose [**Management console**](docs/proxy.md#local-management-console) as the host type. A regular proxy pointing to port 81 filters the cookies the console needs.
 
 ## Screenshots
 

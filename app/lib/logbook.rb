@@ -164,7 +164,9 @@ module Logbook
     end
     phase = diagnostic_label(PHASES, message)
     if phase == 'Connecting to upstream' && message.start_with?('connect() to unix:')
-      if message.start_with?("connect() to unix:#{Store.data}/run/management.sock failed ", "connect() to unix:#{Store.data}/run/app.sock failed ")
+      if message.start_with?("connect() to unix:#{Store.data}/run/management.sock failed ",
+                             "connect() to unix:#{Store.data}/run/checks.sock failed ",
+                             "connect() to unix:#{Store.data}/run/app.sock failed ")
         category = 'Ruby-Management unavailable'
       elsif message.start_with?("connect() to unix:#{Store.data}/run/public.sock failed ")
         category = 'Ruby-Public unavailable'

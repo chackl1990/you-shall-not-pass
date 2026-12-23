@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1660" height="1000" viewBox="0 0 1660 1000" role="img" aria-labelledby="title description">
 <title id="title">YouShallNotPass network and process architecture</title>
-<desc id="description">Internet traffic crosses the firewall to NGINX for HTTP hosts or Ruby-Relay for TCP and UDP targets. NGINX sends host and stream portals and access checks to Ruby-Public via SCGI. Ruby-Public asks Ruby-Management for decisions over private sockets. The trusted LAN connects directly to NGINX on ports 81 and 82. NGINX uses Puma for the console, API and metrics. The relay can send TCP through NGINX for TLS termination.</desc>
+<desc id="description">Internet traffic crosses the firewall to NGINX for HTTP hosts or Ruby-Relay for TCP and UDP targets. NGINX checks rules and sessions directly with Ruby-Management via checks.sock. NGINX sends host and stream sign-in requests to Ruby-Public via public.sock. Ruby-Public asks Ruby-Management to verify credentials over private sockets. The trusted LAN connects directly to NGINX on ports 81 and 82. NGINX uses Puma for the console, API and metrics. The relay can send TCP through NGINX for TLS termination.</desc>
 <defs>
 <style>
 text { font-family: "DejaVu Sans",Arial,sans-serif; fill:#183644 }
@@ -92,26 +92,30 @@ text { font-family: "DejaVu Sans",Arial,sans-serif; fill:#183644 }
 <rect x="520" y="456" width="6" height="129" rx="3" fill="#7350a1" stroke="none" stroke-width="2"/>
 <text x="543" y="479" class="heading" style="fill:#7350a1" text-anchor="start">Ruby-Management</text>
 <text x="543" y="513" class="body" style="fill:#46616f" text-anchor="start">Puma · console and API</text>
-<text x="543" y="540" class="body" style="fill:#46616f" text-anchor="start">Auth decisions and leases</text>
-<text x="543" y="567" class="body" style="fill:#46616f" text-anchor="start">Sessions and metrics</text>
+<text x="543" y="540" class="body" style="fill:#46616f" text-anchor="start">Access checks and sessions</text>
+<text x="543" y="567" class="body" style="fill:#46616f" text-anchor="start">Stream grants and metrics</text>
 <rect x="955" y="439" width="256" height="163" rx="16" fill="#fff" stroke="#c8dbe2" stroke-width="2"/>
 <rect x="956" y="456" width="6" height="129" rx="3" fill="#7350a1" stroke="none" stroke-width="2"/>
 <text x="979" y="479" class="heading" style="fill:#7350a1" text-anchor="start">Ruby-Public</text>
 <text x="979" y="513" class="body" style="fill:#46616f" text-anchor="start">Host and stream login</text>
 <text x="979" y="540" class="body" style="fill:#46616f" text-anchor="start">CSRF, cookies, HTML</text>
 <text x="979" y="567" class="body" style="fill:#46616f" text-anchor="start">No database access</text>
-<path d="M565 347V437" stroke="#7350a1" stroke-width="3.5" fill="none" stroke-linejoin="round" stroke-dasharray="8 7" marker-start="url(#ctrl-start)" marker-end="url(#ctrl-end)"/>
-<text x="583" y="374" class="note" style="fill:#7350a1" text-anchor="start">HTTP · Puma Unix socket</text>
-<text x="583" y="399" class="note" style="fill:#7350a1" text-anchor="start">Console, API and /metrics</text>
-<text x="583" y="424" class="note" style="fill:#7350a1" text-anchor="start">Reloads, status and logs</text>
+<path d="M556 347V437" stroke="#7350a1" stroke-width="3.5" fill="none" stroke-linejoin="round" stroke-dasharray="8 7" marker-start="url(#ctrl-start)" marker-end="url(#ctrl-end)"/>
+<text x="573" y="374" class="note" style="fill:#7350a1" text-anchor="start">HTTP · Puma</text>
+<text x="573" y="399" class="note" style="fill:#7350a1" text-anchor="start">Console and API</text>
+<text x="573" y="424" class="note" style="fill:#7350a1" text-anchor="start">Prometheus /metrics</text>
+<path d="M769 347V437" stroke="#7350a1" stroke-width="3.5" fill="none" stroke-linejoin="round" stroke-dasharray="8 7" marker-start="url(#ctrl-start)" marker-end="url(#ctrl-end)"/>
+<text x="786" y="374" class="note" style="fill:#7350a1" text-anchor="start">SCGI · checks.sock</text>
+<text x="786" y="399" class="note" style="fill:#7350a1" text-anchor="start">Network rules,</text>
+<text x="786" y="424" class="note" style="fill:#7350a1" text-anchor="start">sessions, Basic auth</text>
 <path d="M976 347V437" stroke="#7350a1" stroke-width="3.5" fill="none" stroke-linejoin="round" stroke-dasharray="8 7" marker-start="url(#ctrl-start)" marker-end="url(#ctrl-end)"/>
 <text x="993" y="374" class="note" style="fill:#7350a1" text-anchor="start">SCGI · public.sock</text>
-<text x="993" y="399" class="note" style="fill:#7350a1" text-anchor="start">Access checks</text>
-<text x="993" y="424" class="note" style="fill:#7350a1" text-anchor="start">and login portals</text>
+<text x="993" y="399" class="note" style="fill:#7350a1" text-anchor="start">Sign-in pages,</text>
+<text x="993" y="424" class="note" style="fill:#7350a1" text-anchor="start">forms and assets</text>
 <path d="M837 521H953" stroke="#7350a1" stroke-width="3.5" fill="none" stroke-linejoin="round" stroke-dasharray="8 7" marker-start="url(#ctrl-start)" marker-end="url(#ctrl-end)"/>
 <text x="895" y="477" class="note" style="fill:#7350a1" text-anchor="middle">Private</text>
 <text x="895" y="499" class="note" style="fill:#7350a1" text-anchor="middle">sockets</text>
-<text x="895" y="551" class="note" style="fill:#7350a1" text-anchor="middle">Checks &amp;</text>
+<text x="895" y="551" class="note" style="fill:#7350a1" text-anchor="middle">Sign-in</text>
 <text x="895" y="573" class="note" style="fill:#7350a1" text-anchor="middle">decisions</text>
 <rect x="540" y="700" width="655" height="145" rx="16" fill="#fff" stroke="#c8dbe2" stroke-width="2"/>
 <rect x="541" y="717" width="6" height="111" rx="3" fill="#2966c1" stroke="none" stroke-width="2"/>

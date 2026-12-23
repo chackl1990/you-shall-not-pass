@@ -9,6 +9,7 @@ require_relative '../lib/nginx_service'
 require_relative '../lib/app'
 require 'puma'
 require_relative '../lib/relay_process'
+require_relative '../lib/access_listener'
 
 $stdout.sync = true
 File.umask(0o077)
@@ -28,6 +29,8 @@ Gate.setup
 Identity.setup
 management_renewed = Certificates.setup
 Store.db[:leases].delete
+checks = AccessListener.new
+at_exit { checks.stop }
 portal = PortalProcess.new(public_socket: File.join(Store.data, 'run', 'public.sock'))
 at_exit { portal.stop }
 if service.pid
@@ -113,7 +116,7 @@ end
 begin
   until stopping
     abort 'Nginx exited' unless service.alive?
-    abort 'Application or relay exited' unless http.alive? && relay.alive?
+    abort 'Application, access listener or relay exited' unless http.alive? && checks.alive? && relay.alive?
     if Maintenance.due?
       break unless Maintenance.restart_target == 'nginx'
       master = service.pid
@@ -141,6 +144,7 @@ ensure
   server.stop(true)
   Monitoring.shutdown
   if reexec
+    checks.stop
     portal.stop
     # Retain the data lock and NGINX master across application activation.
     UpdateFiles.new.activate

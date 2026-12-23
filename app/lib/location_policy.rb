@@ -116,9 +116,11 @@ module LocationPolicy
     return if host['migration_blocked']
     routes = host.fetch('locations', [])
     return unless routes.is_a?(Array)
-    return host if routes.empty? && token.to_s.empty?
+    return host if routes.empty? && token.to_s.empty? && host['type'] != 'management'
     match = /\A([0-9a-f]{64})\.(0|[1-9]\d{0,8})\z/.match(token.to_s)
-    return unless match && match[1] == revision(host) && host['type'] == 'proxy'
+    return unless match && match[1] == revision(host)
+    return host if host['type'] == 'management' && routes.empty? && match[2] == '0'
+    return unless host['type'] == 'proxy'
     index = Integer(match[2], 10)
     if index.zero?
       return if routes.any? { |route| route['path'] == '/' }

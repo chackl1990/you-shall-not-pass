@@ -132,6 +132,14 @@ class ApiTest < GateTest
     api('DELETE',"v1/hosts/#{host['id']}",expect:403)
   end
 
+  def test_console_host_has_no_application_log_source
+    @token = login.fetch('token')
+    console = Store.save('hosts', 'enabled'=>true, 'type'=>'management', 'domains'=>['console.test'])
+    sources = api('GET','logs/sources')
+    refute_includes sources.fetch('hosts').values.flatten.map { |r| r['id'] }, console['id']
+    api('GET',"logs/tail?type=host&host_type=management&host_id=#{console['id']}&channel=access",expect:404)
+  end
+
   def test_private_status_schema_refresh_and_default_site
     %w[schema settings logs/sources nginx/access-lists nginx/certificates/dns-providers version/check].each do |path|
       api('GET',path,expect:401)

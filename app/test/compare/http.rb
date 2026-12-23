@@ -2,6 +2,7 @@
 # Requires a trusted local NPM v2.17.1 checkout. Only the Liquid tags used by
 # these fixtures are implemented. Unsupported expressions abort the comparison.
 require_relative '../../lib/app'
+require_relative '../../lib/access_listener'
 require 'net/http'
 require 'tmpdir'
 require 'timeout'
@@ -37,12 +38,15 @@ def render(file,h)
   result
 end
 Dir.mktmpdir('compare-http-') do |dir|
-  used=%w[app public status ahttp ahttps bhttp bhttps management metrics].to_h { |name| [name,TCPServer.new('127.0.0.1',0)] }
+  used=%w[app public checks status ahttp ahttps bhttp bhttps management metrics].to_h { |name| [name,TCPServer.new('127.0.0.1',0)] }
   ports=used.transform_values { |s| s.local_address.ip_port }
   used.each_value(&:close)
   ENV.update('NRG_PUMA_PORT'=>ports['app'].to_s, 'NRG_PUBLIC_PORT'=>ports['public'].to_s,
-             'NRG_STATUS_PORT'=>ports['status'].to_s, 'NRG_IPV6'=>'0')
-  ENV.delete('NRG_PUBLIC_PORT') if ENV['YSNP_CONTAINER']
+             'NRG_CHECK_PORT'=>ports['checks'].to_s, 'NRG_STATUS_PORT'=>ports['status'].to_s, 'NRG_IPV6'=>'0')
+  if ENV['YSNP_CONTAINER']
+    ENV.delete('NRG_PUBLIC_PORT')
+    ENV.delete('NRG_CHECK_PORT')
+  end
   Store.setup(dir)
   [Gate,Identity,Access,Certificates].each(&:setup)
   cert = Certificates.issue('type'=>'self_signed','domains'=>['*.example.test'])
@@ -92,6 +96,7 @@ Dir.mktmpdir('compare-http-') do |dir|
   NGINX
   pids=[]
   begin
+    checks = AccessListener.new
     public_worker = PortalProcess.new(public_socket: File.join(Store.data, 'run', 'public.sock'))
     [['a',refdir,conf],['b',gatedir,Proxy.preview]].each do |prefix,path,text|
       text=text.gsub(/listen (80|443|81|82)(?=\s|;)/) { "listen 127.0.0.1:#{ports.fetch({'80'=>"#{prefix}http",'443'=>"#{prefix}https",'81'=>'management','82'=>'metrics'}[$1])}"}
@@ -129,6 +134,7 @@ Dir.mktmpdir('compare-http-') do |dir|
       Process.wait(pid)
     end
     public_worker&.stop
+    checks&.stop
     Store.db.disconnect
   end
 end

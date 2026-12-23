@@ -2,12 +2,13 @@
 
 require_relative 'helper'
 require_relative '../lib/app'
+require_relative '../lib/access_listener'
 require_relative '../lib/nginx_status'
 require 'net/http'
 require 'timeout'
 
 class NginxStatusTest < GateTest
-  PORTS = %w[NRG_PUMA_PORT NRG_PUBLIC_PORT NRG_STATUS_PORT NRG_HTTP_PORT NRG_HTTPS_PORT NRG_ADMIN_PORT NRG_METRICS_PORT].freeze
+  PORTS = %w[NRG_PUMA_PORT NRG_PUBLIC_PORT NRG_CHECK_PORT NRG_STATUS_PORT NRG_HTTP_PORT NRG_HTTPS_PORT NRG_ADMIN_PORT NRG_METRICS_PORT].freeze
   STUB = "Active connections: 5 \nserver accepts handled requests\n 98 97 120 \nReading: 1 Writing: 1 Waiting: 3 \n"
 
   def setup
@@ -16,11 +17,15 @@ class NginxStatusTest < GateTest
     sockets = PORTS.map { TCPServer.new('127.0.0.1', 0) }
     PORTS.zip(sockets).each { |key, socket| ENV[key] = socket.local_address.ip_port.to_s }
     sockets.each(&:close)
-    ENV.delete('NRG_PUBLIC_PORT') if ENV['YSNP_CONTAINER']
+    if ENV['YSNP_CONTAINER']
+      ENV.delete('NRG_PUBLIC_PORT')
+      ENV.delete('NRG_CHECK_PORT')
+    end
     ENV['NRG_IPV6'] = '0'
   end
 
   def teardown
+    @checks&.stop
     (PORTS + ['NRG_IPV6']).each { |key| ENV[key] = @old_env[key] }
     super
   end
@@ -68,6 +73,7 @@ class NginxStatusTest < GateTest
 
   def test_real_private_listener_and_public_duration
     skip 'nginx required' unless system('nginx', '-v', out: File::NULL, err: File::NULL)
+    @checks = AccessListener.new
     public_worker = PortalProcess.new(public_socket: File.join(Store.data, 'run', 'public.sock'))
     management = TCPServer.new('127.0.0.1', Integer(ENV.fetch('NRG_PUMA_PORT')))
     version = SecureRandom.hex(12)

@@ -12,9 +12,11 @@ Actions such as deletion, removing a location, changing a lock, restoring a vers
 
 ## Hosts and streams
 
+To use a dedicated hostname for this gateway, choose [**Management console**](proxy.md#local-management-console) as the host type. This administrator-only destination always uses HTTPS. A standard proxy pointing at the Docker host's port 81 filters the cookies the console needs.
+
 Click a host name to open the first concrete source address in a new tab. The link keeps the source path and uses HTTPS when the host serves it. Wildcard-only hosts have no single address to open. Click the rest of the row or focus its ID and press Enter to edit the host.
 
-The **Hosts** table shows ID, name and status first, followed by domains or source paths, host type and authentication. Each source has its own line. Administrators can delete the host from the last column. **Host type** shows whether NGINX forwards the request, redirects it or returns a 404. **Authentication** shows the configured login method. **No authentication** means the host does not prompt for credentials. Network restrictions and global blocks still apply.
+The **Hosts** table shows ID, name and status first, followed by domains or source paths, host type and authentication. Each source has its own line. Administrators can delete the host from the last column. **Host type** identifies a proxy, redirect, 404 response or local management console. **Authentication** shows the host login method. With **No authentication**, NGINX still checks network restrictions, locks and global blocks directly with Ruby-Management. A management console host always requires the console's own sign-in.
 
 For a proxy host, enter a hostname or a hostname with a path in **Domains / Sources**. Enter the backend hostname or IP and optional folder in **Destination**. Select the scheme and port separately.
 

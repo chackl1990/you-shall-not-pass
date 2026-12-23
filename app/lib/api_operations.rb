@@ -92,6 +92,7 @@ module ApiRoutes
     %w[hosts streams].each do |kind|
       api_visible(kind).each do |row|
         type = kind == 'streams' ? 'stream' : row['type']
+        next if type == 'management' # Console requests use the admin scope.
         type = 'redirection' if type == 'redirect'
         label = kind == 'streams' ? "Port #{row['incoming_port']}" : Array(row['domains']).join(', ')
         hosts.fetch(type) << {id:row['id'],label:label}
@@ -116,7 +117,7 @@ module ApiRoutes
       entry = Store.get(kind,id)
       return api_error(404) unless entry && Management.permitted?(@actor,kind,entry)
       type = params['host_type'] == 'redirection' ? 'redirect' : params['host_type']
-      return api_error(404) if kind == 'hosts' && entry['type'] != type
+      return api_error(404) if kind == 'hosts' && (entry['type'] == 'management' || entry['type'] != type)
       raise ArgumentError unless %w[access error].include?(params['channel'])
       rows = Logbook.recent_http.select { |line| line['scope'] == "#{kind}:#{id}" }
       rows.select! { |line| line['status'].to_i >= 400 } if params['channel'] == 'error'

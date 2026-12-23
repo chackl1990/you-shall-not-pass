@@ -58,6 +58,7 @@ def smoke(token):
         page.locator("#recovery-codes").wait_for()
         assert page.locator("#recovery-codes li").count() == 8
         recovery = page.locator("#recovery-codes li").first.text_content()
+        second_recovery = page.locator("#recovery-codes li").nth(1).text_content()
         page.get_by_text("Continue", exact=True).click()
         page.wait_for_url(BASE + "/")
         assert "test-admin" in page.locator("body").inner_text()
@@ -88,6 +89,42 @@ def smoke(token):
         assert posts and not any(PASSWORD in data or token in data or recovery in data for data in posts)
         assert not errors, errors
         print("PASS encrypted setup, TOTP enrollment, recovery, revocation, pending session, sign-in")
+
+        # A regular proxy must never receive the management cookies. Switch
+        # to the explicit local destination and exercise the full sign-in.
+        page.goto(BASE + "/hosts/new")
+        page.fill("#f-name", "Local console")
+        page.fill("#f-domains", "localhost")
+        page.select_option("#f-scheme", "https")
+        page.fill("#f-port", "81")
+        page.locator("#console-port-hint").wait_for()
+        page.select_option("#f-type", "management")
+        assert not page.locator("#f-target").is_visible()
+        page.get_by_role("button", name="Save changes").click()
+        page.wait_for_url(BASE + "/hosts?saved=1")
+        site = "https://localhost:18091"
+        visitor = browser.new_context(ignore_https_errors=True)
+        proxy = visitor.new_page()
+        proxy.set_default_timeout(10000)
+        proxy.goto(site + "/")
+        proxy.wait_for_url(site + "/login")
+        proxy.fill("#username", "test-admin")
+        proxy.fill("#password", PASSWORD)
+        with proxy.expect_response("**/login/challenge") as challenge:
+            proxy.click("button[type=submit]")
+        assert challenge.value.status == 200
+        proxy.wait_for_url(site + "/_gate/verify")
+        assert visitor.request.get(site + "/", max_redirects=0).status == 303
+        proxy.fill("#code", second_recovery)
+        proxy.click("button[type=submit]")
+        proxy.wait_for_url(site + "/")
+        assert visitor.request.get(site + "/_gate/tabler.min.css").status == 200
+        for path in ("/api/tokens", "/metrics", "/_gate/setup"):
+            assert visitor.request.get(site + path, max_redirects=0).status == 404
+        proxy.locator('form[action="/_gate/logout"] button').click()
+        proxy.wait_for_url(site + "/login")
+        assert visitor.request.get(site + "/", max_redirects=0).status == 303
+        print("PASS management host, encrypted sign-in, TOTP, assets, private endpoints and logout")
         browser.close()
 
 
@@ -96,10 +133,12 @@ def run():
     os.environ.setdefault("NODE_OPTIONS", "--dns-result-order=ipv4first")
     assert Path("public/tabler.min.css").exists(), "Install local Tabler assets first"
     with tempfile.TemporaryDirectory() as folder:
-        env = dict(os.environ, DATA=folder, YSNP_DISABLE_UPDATE_CHECK="1", NRG_STATUS_PORT="18889", NRG_PUMA_PORT="18888", NRG_PUBLIC_PORT="18887",
+        env = dict(os.environ, DATA=folder, YSNP_DISABLE_UPDATE_CHECK="1", NRG_STATUS_PORT="18889",
+                   NRG_PUMA_PORT="18888", NRG_PUBLIC_PORT="18887", NRG_CHECK_PORT="18886",
                    NRG_ADMIN_PORT="18444", NRG_METRICS_PORT="18092", NRG_HTTP_PORT="18090", NRG_HTTPS_PORT="18091", NRG_IPV6="0")
         if env.get("YSNP_CONTAINER"):
             env.pop("NRG_PUBLIC_PORT")
+            env.pop("NRG_CHECK_PORT")
         log = Path(folder) / "process.log"
         with log.open("wb") as out:
             server = subprocess.Popen(["bundle", "exec", "ruby", "bin/start"],

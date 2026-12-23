@@ -29,6 +29,7 @@ module Management
     return false unless user && user['enabled']
     return true if user['admin']
     return false unless row
+    return false if kind == 'hosts' && row['type'] == 'management'
     if RESOURCES.include?(kind)
       Array(row['manager_ids']).include?(user['id'])
     elsif %w[locks login_logs audit].include?(kind)
@@ -85,7 +86,8 @@ module Management
       Proxy.port(row.fetch('acme_port', 80)) if row['acme_passthrough']
       LocationPolicy.validate!(row)
       raise ArgumentError, 'Enter at least one domain' if Array(row['domains']).empty?
-      raise ArgumentError, 'Invalid host type' unless %w[proxy redirect dead].include?(row['type'])
+      raise ArgumentError, 'Invalid host type' unless %w[proxy redirect dead management].include?(row['type'])
+      Proxy.validate_console!(row) if row['type'] == 'management'
       raise ArgumentError, 'Locations must be an array of objects' unless row.fetch('locations',[]).is_a?(Array) && Array(row['locations']).all? { |a| a.is_a?(Hash) }
     else
       raise ArgumentError, 'Choose a timeout between 5 and 3600 seconds' unless row.fetch('timeout',30).to_i.between?(5,3600)
@@ -120,6 +122,14 @@ module Management
       review = input.delete('review_import')
       raise Forbidden if review && !user['admin']
       row = (old || {}).merge(input)
+      if kind == 'hosts' && row['type'] == 'management'
+        raise Forbidden unless user['admin']
+        row['force_ssl'] = true
+        # A console host has a fixed internal destination. Discard inactive
+        # proxy fields when converting an existing host in the editor.
+        %w[target scheme port websockets cache proxy_redirect proxy_buffering tuning
+           acme_passthrough acme_port forward_auth persist_access_log redirect_url redirect_code preserve_path].each { |key| row.delete(key) }
+      end
       if old && old['npm_origin'] && RESOURCES.include?(kind)
         # Review can only be cleared explicitly in an administrator's editor.
         row['migration_blocked'] = old['migration_blocked'] || row['migration_blocked']

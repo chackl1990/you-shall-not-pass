@@ -251,8 +251,13 @@ function askAction(message, action = 'Continue', danger = false) {
     const forward = document.getElementById('f-port');
     const scheme = document.getElementById('f-scheme');
     const routing = document.getElementById('acme-routing');
+    const consoleHint = document.getElementById('console-port-hint');
+    const conflict = document.getElementById('console-conflict');
+    const force = hostType.form.elements.force_ssl;
+    let previousForce;
     const describePorts = () => {
       if (!routing || !port || !forward || !scheme) return;
+      if (consoleHint) consoleHint.hidden = hostType.value !== 'proxy' || scheme.value !== 'https' || forward.valueAsNumber !== 81;
       const same = port.value && port.value === forward.value;
       routing.textContent = `HTTP-01 only → HTTP port ${port.value || '—'} without the destination folder. ` +
         `Application → ${scheme.value.toUpperCase()} port ${forward.value || '—'}.` +
@@ -262,6 +267,25 @@ function askAction(message, action = 'Continue', danger = false) {
     [port, forward, scheme].forEach(field => field?.addEventListener('input', describePorts));
     const filter = () => {
       const proxy = hostType.value === 'proxy';
+      const consoleHost = hostType.value === 'management';
+      const form = hostType.form;
+      form.querySelectorAll('[data-console-only]').forEach(node => { node.hidden = !consoleHost; });
+      form.querySelectorAll('[data-non-console]').forEach(node => { node.hidden = consoleHost; });
+      // Keep unsaved settings intact if the operator switches back to a proxy.
+      if (consoleHost) {
+        previousForce ??= force.checked;
+        force.checked = true;
+      } else if (previousForce !== undefined) {
+        force.checked = previousForce;
+        previousForce = undefined;
+      }
+      force.disabled = consoleHost;
+      if (conflict) {
+        const blocked = consoleHost && (document.getElementById('f-manager_ids').selectedOptions.length > 0 ||
+          form.elements.advanced.value.trim() !== '' || !/^\s*\[\s*\]\s*$/.test(form.elements.locations.value));
+        conflict.hidden = !blocked;
+        form.querySelector('[type=submit]').disabled = blocked;
+      }
       document.querySelectorAll('[data-proxy-only]').forEach(node => { node.hidden = !proxy; });
       describePorts();
       if (port) {
@@ -271,7 +295,7 @@ function askAction(message, action = 'Continue', danger = false) {
         port.min = '1';
         port.max = '65535';
       }
-      for (const [type, keys] of Object.entries({proxy:['target','port','scheme','websockets','cache','proxy_redirect','proxy_buffering','acme_passthrough'],redirect:['redirect_url','redirect_code','preserve_path']})) {
+      for (const [type, keys] of Object.entries({proxy:['target','port','scheme','websockets','cache','proxy_redirect','proxy_buffering','acme_passthrough','forward_auth'],redirect:['redirect_url','redirect_code','preserve_path']})) {
         keys.forEach(key => { document.querySelector('[name="'+key+'"]')?.closest('.col-md-6')?.toggleAttribute('hidden',hostType.value !== type); });
       }
     };

@@ -15,7 +15,8 @@
    if service
      sections['General'] = [['name','Service name'],['enabled','Enabled',:check],['persist_access_log','Persist access logs',:check,false]]
      if web
-       sections['General'] += [['type','Host type',Admin::HOST_TYPES],
+       types = admin ? Admin::HOST_TYPES : Admin::HOST_TYPES.except('management')
+       sections['General'] += [['type','Host type',types],
          ['domains','Domains / Sources',:area],['scheme','Upstream protocol',%w[http https]],['target','Destination'],
          ['port','Forward port',:number,80],['websockets','WebSocket upgrade',:check],['cache','Cache assets',:check],
          ['block_exploits','Block common exploits',:check],
@@ -89,7 +90,7 @@
   <% if @parent %><input type="hidden" name="list_id" value="<%= @parent['id'] %>"><p class="p-3 mb-0">Application member of <strong><%= h @parent['name'] %></strong> · <%= h @parent['type'] %></p><% end %>
   <% if sections.size > 1 %>
   <div class="card-header flex-wrap"><ul class="nav nav-tabs card-header-tabs">
-    <% sections.keys.each_with_index do |section,i| %><li class="nav-item"><button type="button" class="nav-link <%= 'active' if i.zero? %>" data-bs-toggle="tab" data-bs-target="#panel-<%= i %>"><%= section %></button></li><% end %>
+    <% sections.keys.each_with_index do |section,i| %><li class="nav-item" <%= 'data-non-console' if web && %w[Managers Advanced].include?(section) %>><button type="button" class="nav-link <%= 'active' if i.zero? %>" data-bs-toggle="tab" data-bs-target="#panel-<%= i %>"><%= section %></button></li><% end %>
     <% if service %><li class="nav-item"><button type="button" class="nav-link" data-bs-toggle="tab" data-bs-target="#panel-protection">Sign-in protection</button></li><% end %>
   </ul></div>
   <% end %>
@@ -97,9 +98,11 @@
     <% sections.each_with_index do |(section,fields),i| %>
       <section id="panel-<%= i %>" class="tab-pane <%= 'active show' if i.zero? %>">
       <% case section
-         when 'Access' %><p class="text-secondary">Global blocks and hard locks always apply. Without authentication, only network rules decide access.</p>
+         when 'Access' %><p class="text-secondary">Global blocks and hard locks always apply. <span data-non-console>Without authentication, only network rules decide access.</span><span data-console-only hidden>These rules apply before the console sign-in. Restrict access to trusted networks.</span></p>
       <% when 'Authentication source' %><p><strong>Authentication source</strong> · <%= r['id'] ? (r['type']=='ldap' ? 'LDAP over TLS' : 'Local passwords') : 'Choose once when creating this list' %></p><p class="text-secondary">Local passwords are stored here. LDAP checks passwords against your directory over TLS. Only listed members can sign in to assigned services. Management accounts are separate.</p>
-      <% when 'Login' %><p class="alert alert-warning">An OTP exception retains the password on GUI logins. In TOTP-only mode it skips the only sign-in check for matching addresses.</p><p class="text-secondary">Leave authentication off for public access. A TOTP-only key identifies the key, not the person. The setup code appears once after saving.</p>
+      <% when 'Login' %><p class="alert alert-warning">An OTP exception retains the password on GUI logins. In TOTP-only mode it skips the only sign-in check for matching addresses.</p>
+        <p data-non-console class="text-secondary">Leave authentication off for public access. A TOTP-only key identifies the key, not the person. The setup code appears once after saving.</p>
+        <p data-console-only hidden>The host login is optional and runs before console sign-in. The console always requires a management account and checks its own TOTP settings.</p>
         <% Array(r['totp_keys']).each_with_index do |key,n| %><label class="form-check"><input class="form-check-input" name="remove_keys[]" value="<%= n %>" type="checkbox">Remove <%= h key['name'] %></label><% end %>
       <% when 'Advanced' %><p class="form-hint mb-2" data-proxy-only>Turn off a row to inherit the NGINX setting. A matching custom directive takes precedence.</p>
       <% when 'Network' %><div class="alert alert-warning">A global block can lock you out of this console. Recovery requires local command-line access.</div>
@@ -111,7 +114,7 @@
              value = key == 'geoip_source' ? Feeds.country_source(r) : r.fetch(key,default)
              multiple = key.end_with?('_ids')
              effect = %w[allow_ids deny_ids].include?(key) ? key.delete_suffix('_ids') : nil %>
-          <div class="<%= mode==:area || hints.key?(key) ? 'col-12' : 'col-md-6' %><%= ' switch-field' if mode==:check %><%= " rule-#{effect}" if effect %>">
+          <div class="<%= mode==:area || hints.key?(key) ? 'col-12' : 'col-md-6' %><%= ' switch-field' if mode==:check %><%= " rule-#{effect}" if effect %>"<%= ' data-non-console' if web && key == 'persist_access_log' %>>
           <% if key == 'domains' %>
             <fieldset class="border rounded p-3">
               <legend class="float-none w-auto px-1 fs-4 mb-0"><%= label %></legend>
@@ -123,8 +126,9 @@
                   </div>
                 <% end %>
               </div>
-              <button class="btn btn-sm" type="button" data-add-domain>+ Add domain</button>
-              <span class="text-secondary small ms-2">Use *.example.org or, for proxy hosts, example.org/sub1/sub2. Only the matching path and its children are forwarded.</span>
+              <button class="btn btn-sm" type="button" data-add-domain data-non-console>+ Add domain</button>
+              <span class="text-secondary small ms-2" data-non-console>Use *.example.org or, for proxy hosts, example.org/sub1/sub2. Only the matching path and its children are forwarded.</span>
+              <span class="text-secondary small" data-console-only hidden>Enter one exact hostname, e.g. console.example.org. Wildcards and paths are unavailable.</span>
             </fieldset>
           <% elsif key == 'trusted_proxies' %>
             <fieldset class="border rounded p-3" id="trusted-proxies">
@@ -194,6 +198,8 @@
               <div class="form-hint text-warning-emphasis" id="persist-warning">
                 <strong>High disk write load.</strong> Busy services can generate large files. Saved lines include peer IP addresses and HTTP URLs without query strings. Paths may contain sensitive data.
               </div>
+            <% elsif key == 'forward_auth' %>
+              <div class="form-hint">Enable this for apps such as Portainer that use an Authorization header after sign-in. Only forward credentials to a trusted destination. This also forwards Basic credentials used for host sign-in.</div>
             <% elsif key == 'cloudflare_only' %>
               <div id="cloudflare-rule-hint" class="form-hint">
                 When enabled, only Cloudflare can connect directly to NGINX. An <%= rule_caption('allow') %> match cannot bypass this check.
@@ -206,7 +212,12 @@
               <select id="f-<%= key %>" class="form-select" <%= %(aria-label="#{label}") if effect %> name="<%= key %><%= '[]' if multiple %>" <%= 'multiple size="5"' if multiple %>>
                 <% mode.each do |v,text| %><option value="<%= h v %>" <%= 'selected' if Array(value).map(&:to_s).include?(v.to_s) %>><%= h(text || v) %></option><% end %>
               </select>
-              <% if key == 'geoip_source' %>
+              <% if key == 'type' && web && admin %>
+                <div data-console-only hidden>
+                  <p class="form-hint mb-0">This hostname opens the local management console over HTTPS. NGINX connects internally without a destination IP or port. Use Access to restrict who can reach the console.</p>
+                  <p class="text-danger mt-1 mb-0" id="console-conflict" role="alert" hidden>Switch back to Proxy host and remove assigned managers, custom locations and server directives before using the management console type.</p>
+                </div>
+              <% elsif key == 'geoip_source' %>
                 <div class="form-hint">IPdeny supplies IPv4 and IPv6 ranges for country rules, access logs and monitoring. Failed updates keep the previous data.
                   <% if (geo = Feeds.source('geoip').first) %>
                     <div>Last check · <%= h geo[:status] %></div>
@@ -234,7 +245,9 @@
               <input id="f-<%= key %>" type="password" class="form-control" autocomplete="new-password" minlength="10" name="<%= key %>" data-secret disabled <%= 'required' unless r['id'] %>>
             <% else %>
               <input id="f-<%= key %>" <%= 'min="1" max="60" required' if key=='log_interval' %> type="<%= mode==:number ? 'number' : 'text' %>" class="form-control" name="<%= key %>" value="<%= h value %>" <%= 'readonly' if key=='username' && r['id'] %>>
-              <% if key == 'geoip_url' %>
+              <% if key == 'port' && web && admin %>
+                <div class="form-hint" id="console-port-hint" hidden>For this gateway’s own console, choose <strong>Management console</strong> under Host type.</div>
+              <% elsif key == 'geoip_url' %>
                 <div class="form-hint">Only used with Custom MMDB URL. Fixed HTTPS URLs refresh daily. <code>{YYYY-MM}</code> selects monthly updates.</div>
               <% elsif key == 'acme_port' %>
                 <div class="form-hint" id="acme-routing" aria-live="polite">Default 80. The application uses the Forward port on the General tab.</div>
@@ -254,7 +267,7 @@
     <% end %>
   </div>
   <div class="card-footer d-flex gap-2 justify-content-end">
-    <% if @scope_filter && service %><a class="btn me-auto" href="/logs?log=access&amp;scope=<%= @scope_filter %>">View logs</a><% end %>
+    <% if @scope_filter && service %><a class="btn me-auto" data-non-console href="/logs?log=access&amp;scope=<%= @scope_filter %>">View logs</a><% end %>
     <a class="btn" href="/<%= @parent ? "user_lists/#{@parent['id']}" : (@kind=='settings' ? '' : @kind) %>">Cancel</a>
     <button class="btn btn-primary" type="submit">Save changes</button>
   </div>

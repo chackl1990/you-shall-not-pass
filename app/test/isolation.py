@@ -69,6 +69,26 @@ def smoke(token):
         assert anonymous.request.get(BASE + "/", max_redirects=0).status == 303
         assert anonymous.request.get(BASE + "/api/version/check", max_redirects=0).status == 401
         print("PASS one username, three independent passwords, no cross-list or management access")
+        page.goto(BASE + "/hosts")
+        page.locator("tr[data-edit] .record-id").first.click()
+        page.select_option("#f-type", "management")
+        page.get_by_role("button", name="Save changes").click()
+        page.wait_for_url(BASE + "/hosts?saved=1")
+        session = browser.new_context(ignore_https_errors=True)
+        console = session.new_page()
+        console.set_default_timeout(10000)
+        console.goto(portal + "/")
+        console.wait_for_url(portal + "/_access/login")
+        encrypted_login(console, beta)
+        console.wait_for_url(portal + "/login")
+        encrypted_login(console, PASSWORD)
+        console.wait_for_url(portal + "/")
+        assert session.request.get(portal + "/_gate/gate.js").status == 200
+        console.goto(portal + "/_access/account")
+        console.get_by_text("Sign out all sessions").click()
+        console.wait_for_url(portal + "/_access/login")
+        assert session.request.get(portal + "/_gate/gate.js", max_redirects=0).status == 303
+        print("PASS separate host and management sessions on the same origin")
         browser.close()
 
 

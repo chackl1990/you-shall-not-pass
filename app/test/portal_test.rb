@@ -125,9 +125,12 @@ class PortalTest < GateTest
     base = {'op'=>'check', 'tls'=>'1', 'scope'=>@scope, 'peer'=>'192.0.2.1'}
     [{'scope'=>'admin'}, {'scope'=>'metrics'}, {'op'=>'setup'}, {'op'=>'global'},
      {'path'=>'/users'}, {'uid'=>'1'}, {'session'=>{}}, {'selector'=>'1'}].each do |override|
-      assert_equal 403, PortalPolicy.new.call(base.merge(override)).first
+      assert_equal 403, PortalPolicy.new.call(base.merge(override), access: true).first
     end
-    assert_equal 401, PortalPolicy.new.call(base).first
+    assert_equal 403, PortalPolicy.new.call(base).first
+    assert_equal 401, PortalPolicy.new.call(base, access: true).first
+    form = {'op'=>'login','scope'=>@scope,'peer'=>'192.0.2.1','csrf'=>'a'*64,'submit'=>'0'}
+    assert_equal 403, PortalPolicy.new.call(form, access: true).first
     user = Store.save('users', 'admin'=>true, 'username'=>'manager', 'enabled'=>true)
     token = Identity.issue('admin', Store.settings, user)
     assert_equal 303, portal_request('POST','/_gate/logout',scope:@scope,token:token).status
@@ -144,6 +147,58 @@ class PortalTest < GateTest
       end
     end
     assert_equal 200, login.status
+  end
+
+  def test_console_requires_a_current_access_decision_with_the_effective_client_ip
+    start_public
+    console = Store.save('hosts', {'enabled'=>true, 'type'=>'management', 'domains'=>['console.test'],
+                                    'cloudflare_only'=>true, 'login'=>'none'})
+    scope = "hosts:#{console['id']}"
+    Feeds.update('cloudflare', ['192.0.2.0/24'], 3600)
+    fields = {'GATE_LOCATION'=>LocationPolicy.selector(console, 0), 'CF_IP'=>'203.0.113.1'}
+    check = lambda do |peer|
+      portal_request('GET','/_gate/check',scope:scope,ip:peer,check:true,headers:fields)
+    end
+    assert_equal 403, check.call('198.51.100.1').status
+    approved = check.call('192.0.2.1')
+    assert_equal 200, approved.status
+    assert_equal '203.0.113.1', approved['x-gate-client']
+    Store.save('hosts', console.merge('enabled'=>false))
+    assert_equal 403, check.call('192.0.2.1').status
+  end
+
+  def test_listener_separation_and_locks_with_public_stopped
+    start_public
+    assert @checks.alive?
+    assert_equal 0o600, File.stat(File.join(Store.data, 'run', 'checks.sock')).mode & 0o777 if ENV['YSNP_CONTAINER']
+    assert_equal 403, login(@scope, 'GATE_CHECK'=>'1', 'CONTENT_LENGTH'=>'1000').status
+    @public.stop
+    host = Store.save('hosts', 'enabled'=>true, 'login'=>'none')
+    scope = "hosts:#{host['id']}"
+    probe = ->(fields = {}) { portal_request('GET','',scope:scope,check:true,headers:fields).status }
+    assert_equal 403, probe.call('GATE_CHECK'=>'0')
+    assert_equal 403, probe.call('PATH_INFO'=>'/login')
+    assert_equal 403, probe.call('METHOD'=>'POST')
+    assert_equal 200, probe.call
+    Store.save('locks', 'type'=>'hard', 'scope'=>scope, 'rule'=>'192.0.2.1')
+    assert_equal 403, probe.call
+    assert @checks.alive?
+  end
+
+  def test_bodyless_access_check_with_original_post_length
+    # NGINX 1.30 copies the main Content-Length even with scgi_pass_request_body off.
+    # Keep the sending socket open like NGINX. There are no body bytes to read.
+    host = Store.save('hosts', 'enabled'=>true, 'login'=>'none')
+    start_public
+    check = ->(scope, size) do
+      portal_request('GET','/_gate/check',scope:scope,check:true,headers:{'CONTENT_LENGTH'=>size}).status
+    end
+    assert_equal 200, check.call("hosts:#{host['id']}", '46')
+    assert_equal 200, check.call("hosts:#{host['id']}", '10737418240')
+    assert_equal 401, check.call(@scope, '46')
+    assert_equal 204, check.call('global', '46')
+    assert_equal 403, check.call(@scope, '-1')
+    assert_equal 403, login(@scope, 'CONTENT_LENGTH'=>'32769').status
   end
 
   def test_private_channel_rejects_truncated_or_oversize_responses

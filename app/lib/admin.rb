@@ -33,7 +33,7 @@ module Admin
       File.file?("/usr/share/zoneinfo/#{name}")
   end.sort.freeze
 
-  HOST_TYPES = {'proxy'=>'Proxy host','redirect'=>'Redirection','dead'=>'404 host'}.freeze
+  HOST_TYPES = {'proxy'=>'Proxy host','redirect'=>'Redirection','dead'=>'404 host','management'=>'Management console'}.freeze
   LOGIN_METHODS = {'none'=>'No authentication','basic'=>'Basic authentication','gui'=>'GUI login','gui_totp'=>'GUI login + TOTP','totp'=>'TOTP only'}.freeze
   LIST_TYPES = {'addresses'=>'IP / Networks & Ranges / DNS', 'country'=>'Countries', 'feed'=>'IP feeds'}.freeze
   def rule_caption(rule, suffix = '')
@@ -329,7 +329,10 @@ module Admin
                       value.to_s.strip
                     end
     end
-    if @kind == 'hosts' && @user['admin'] && @params.key?('tuning')
+    if @kind == 'hosts' && result['type'] == 'management'
+      raise Management::Forbidden unless @user['admin']
+      result['force_ssl'] = true
+    elsif @kind == 'hosts' && @user['admin'] && @params.key?('tuning')
       settings = @params.fetch('tuning')
       raise ArgumentError unless settings.is_a?(Hash)
       result['tuning'] = Proxy::TUNING.to_h do |name, default|

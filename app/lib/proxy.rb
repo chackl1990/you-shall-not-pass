@@ -221,7 +221,7 @@ module Proxy
     local = <<~NGINX
       location = /_nrg/global {
         internal;
-        #{public_backend('global', check: true)}
+        #{scgi_backend('global', check: true)}
       }
       location ^~ /.well-known/acme-challenge/ {
         auth_request /_nrg/global;
@@ -253,13 +253,15 @@ module Proxy
     NGINX
   end
 
-  # Only the management virtual host can proxy an HTTP request to Puma.
-  def management_backend
+  # Both entry points use the private Puma listener. A console host has
+  # already verified the client through auth_request, including Cloudflare.
+  def management_backend(console: false)
     <<~NGINX
       proxy_http_version 1.1;
       proxy_set_header Host $http_host;
       proxy_set_header X-Gate-Scope admin;
-      proxy_set_header X-Gate-IP $realip_remote_addr;
+      proxy_set_header X-Gate-IP #{console ? '$console_ip' : '$realip_remote_addr'};
+      #{'proxy_set_header X-Forwarded-For ""; proxy_set_header X-Real-IP ""; proxy_set_header Authorization "";' if console}
       proxy_set_header X-Gate-Location "";
       proxy_set_header X-Gate-Original $request_uri;
       proxy_set_header X-Gate-Check "";
@@ -272,14 +274,15 @@ module Proxy
     NGINX
   end
 
-  # Public receives an explicit SCGI field set, never arbitrary client headers.
+  # Separate the bodyless Management check from Public browser requests.
   # Checks omit the original method, URI and body, including large uploads.
-  def public_backend(scope, check: false, selector: nil, basic: false)
+  def scgi_backend(scope, check: false, selector: nil, basic: false, cookie: '$gate_check_cookie')
     unless scope.match?(/\A(?:hosts|streams):[1-9][0-9]*\z/) || (scope == 'global' && check)
       raise ConfigError, 'Invalid public scope'
     end
-    if ENV['YSNP_CONTAINER'] && ENV['NRG_PUBLIC_PORT']
-      raise ConfigError, 'The public socket must be private inside the container'
+    key, name = check ? %w[NRG_CHECK_PORT checks] : %w[NRG_PUBLIC_PORT public]
+    if ENV['YSNP_CONTAINER'] && ENV[key]
+      raise ConfigError, 'SCGI sockets must be private inside the container'
     end
     params = {
       'SCGI'=>'1', 'GATE_SCOPE'=>scope, 'GATE_CHECK'=>check ? '1' : '0',
@@ -287,9 +290,8 @@ module Proxy
       'SCHEME'=>'$scheme', 'XFF'=>'$http_x_forwarded_for', 'REAL_IP'=>'$http_x_real_ip',
       'CF_IP'=>'$http_cf_connecting_ip'
     }
-    params['COOKIE'] = '$http_cookie' unless scope == 'global'
+    params['COOKIE'] = cookie if scope != 'global' && cookie
     if check
-      params.merge!('METHOD'=>'GET', 'PATH_INFO'=>'/_gate/check')
       params['AUTHORIZATION'] = '$http_authorization' if basic
     else
       params.merge!('METHOD'=>'$request_method', 'PATH_INFO'=>'$uri', 'HOST'=>'$http_host',
@@ -306,7 +308,7 @@ module Proxy
       scgi_store off;
       scgi_next_upstream off;
       #{params.map { |key, value| "scgi_param #{key} #{value};" }.join("\n      ")}
-      scgi_pass #{listener('NRG_PUBLIC_PORT', "#{Store.data}/run/public.sock")};
+      scgi_pass #{listener(key, "#{Store.data}/run/#{name}.sock")};
     NGINX
   end
 
@@ -404,7 +406,7 @@ module Proxy
     <<~NGINX
       location = /_nrg/check {
         internal;
-        #{public_backend('global', check: true)}
+        #{scgi_backend('global', check: true)}
       }
       location / {
         auth_request /_nrg/check;
@@ -415,10 +417,65 @@ module Proxy
     NGINX
   end
 
-  def portal(scope)
+  def portal(scope, prefix: '/_gate', cookie: '$http_cookie')
     <<~NGINX
-      location ^~ /_gate/ {
-        #{public_backend(scope)}
+      location ^~ #{prefix}/ {
+        #{scgi_backend(scope, cookie: cookie)}
+      }
+    NGINX
+  end
+
+  def validate_console!(item)
+    names = item['domains']
+    unless names.is_a?(Array) && names.size == 1 && names.first.is_a?(String) && !names.first.match?(%r{[*/]})
+      raise ConfigError, 'Use one exact hostname for the management console.'
+    end
+    name = host(names.first)
+    unless Array(item['manager_ids']).empty? && item.fetch('locations', []) == [] && item['advanced'].to_s.strip.empty?
+      raise ConfigError, 'Remove managers, custom locations and directives before selecting the management console.'
+    end
+    name
+  end
+
+  # Only the optional outer sign-in receives these two cookies. Management
+  # session and CSRF cookies never need to enter the outer sign-in form.
+  def console_cookie_maps(id)
+    session = "__Host-s_#{Digest::SHA256.hexdigest("hosts:#{id}")[0,12]}"
+    <<~NGINX
+      map $http_cookie $outer_session_#{id} {
+        default "";
+        "~(?:^|; *)(#{session}=[A-Za-z0-9_-]{43})(?:;|$)" $1;
+      }
+      map $http_cookie $outer_csrf_#{id} {
+        default "";
+        "~(?:^|; *)(__Host-nrg_access=[a-f0-9]{64})(?:;|$)" $1;
+      }
+    NGINX
+  end
+
+  def console_locations(item, scope)
+    id = Integer(item['id'])
+    cookie = login?(item) ? %Q("$outer_session_#{id}; $outer_csrf_#{id}") : nil
+    <<~NGINX
+      client_max_body_size 100m;
+      location = /api { return 404; }
+      location ^~ /api/ { return 404; }
+      location = /metrics { return 404; }
+      location = /_gate/setup { return 404; }
+      #{portal(scope, prefix: '/_access', cookie: cookie) if cookie}
+      location = /_nrg/check {
+        internal;
+        #{scgi_backend(scope, check: true, selector: LocationPolicy.selector(item, 0), basic: item['login'] == 'basic', cookie: cookie)}
+      }
+      location @login { return 303 /_access/login; }
+      location @denied {
+        if ($gate_redirect = change) { return 303 /_access/login; }
+        return 403;
+      }
+      location / {
+        #{access(item)}
+        auth_request_set $console_ip $upstream_http_x_gate_client;
+        #{management_backend(console: true)}
       }
     NGINX
   end
@@ -431,7 +488,7 @@ module Proxy
       auth_request #{uri};
       recursive_error_pages on;
       #{errors(except: gui ? [401, 403] : [403])}
-      auth_request_set $backend_cookie $upstream_http_x_gate_cookie;
+      auth_request_set $backend_cookie $gate_clean_cookie;
       auth_request_set $gate_redirect $upstream_http_x_gate_redirect;
       #{gui ? 'error_page 401 = @login;' : ''}
       #{inherit ? 'error_page 403 = @denied;' : 'error_page 403 @generic_error;'}
@@ -490,7 +547,7 @@ module Proxy
     check = <<~NGINX
       location = #{uri} {
         internal;
-        #{public_backend(scope, check: true, selector: selector, basic: effective['login'] == 'basic')}
+        #{scgi_backend(scope, check: true, selector: selector, basic: effective['login'] == 'basic')}
       }
     NGINX
     check + mappings(route, prefixes).map do |match, target|
@@ -576,7 +633,7 @@ module Proxy
   end
 
   def requires_https?(item)
-    login?(item) || item['force_ssl'] ||
+    item['type'] == 'management' || login?(item) || item['force_ssl'] ||
       (item['type'] == 'proxy' && Array(item['locations']).any? do |route|
         route.is_a?(Hash) && route['access'].is_a?(Hash) && route['access']['login'] == 'basic'
       end)
@@ -600,6 +657,7 @@ module Proxy
   def server(item, names, stream: false, prefixes: [''])
     id = Integer(item['id'])
     scope = "#{stream ? 'streams' : 'hosts'}:#{id}"
+    console = !stream && item['type'] == 'management'
     LocationPolicy.validate!(item, references: false) if item['type'] == 'proxy'
     force = stream || requires_https?(item)
     secure = force || item['certificate_id']
@@ -614,7 +672,7 @@ module Proxy
     plain = <<~NGINX
       server {
         #{listen(http_port)}
-        set $gate_log_scope #{scope};
+        set $gate_log_scope #{console ? 'admin' : scope};
         server_name #{names};
         #{privacy}
         #{challenge(item)}
@@ -624,7 +682,7 @@ module Proxy
     config = <<~NGINX
       server {
         #{listen(http_port) unless force}
-        set $gate_log_scope #{scope};
+        set $gate_log_scope #{console ? 'admin' : scope};
         server_name #{names};
         #{privacy}
         #{challenge(force ? nil : item)}
@@ -634,15 +692,17 @@ module Proxy
         #{"add_header Strict-Transport-Security \"max-age=31536000#{'; includeSubDomains' if item['hsts_subdomains']}\" always;" if hsts}
         #{exploits if item['block_exploits']}
         location ^~ /_nrg/ { return 404; }
-        #{login?(item) ? portal(scope) : 'location ^~ /_gate/ { return 404; }'}
+        #{login?(item) ? portal(scope) : 'location ^~ /_gate/ { return 404; }' unless console}
     NGINX
     if stream
       config << guarded_response('return 303 /_gate/stream;')
+    elsif console
+      config << console_locations(item, scope)
     else
       config << <<~NGINX
         location = /_nrg/check {
           internal;
-          #{public_backend(scope, check: true, basic: item['login'] == 'basic')}
+          #{scgi_backend(scope, check: true, basic: item['login'] == 'basic')}
         }
         location @login { return 303 /_gate/login; }
         location @denied {
@@ -745,7 +805,9 @@ module Proxy
     settings = Store.settings
     monitoring = settings.fetch('monitoring_enabled', true)
     events_dir = safe_file(Logbook.directory)
-    domains = [settings['management_domain'].to_s.downcase]
+    restricted = settings['management_domain'].to_s.downcase
+    domains = []
+    console_maps = []
     servers = []
     streams = Store.all('streams').select { |s| s.fetch('enabled', true) }
     validate_streams(streams)
@@ -756,13 +818,25 @@ module Proxy
     end
     Store.all('hosts').each do |item|
       next unless item.fetch('enabled', true)
+      if item['type'] == 'management'
+        name = validate_console!(item)
+        unless restricted.empty? || restricted == name
+          raise ConfigError, 'The console host must match the management hostname in Settings.'
+        end
+        console_maps << console_cookie_maps(Integer(item['id'])) if login?(item)
+      end
       groups = sources(item)
+      if item['type'] != 'management' && groups.key?(restricted)
+        raise ConfigError, 'Duplicate domain'
+      end
       domains.concat(groups.keys)
       groups.keys.group_by { |name| groups[name] }.each do |prefixes, names|
         servers << server(item, names.join(' '), prefixes: prefixes)
       end
     end
-    raise ConfigError, 'Duplicate domain' unless domains.uniq.size == domains.size
+    if domains.uniq.size != domains.size || streams.any? { |s| login?(s) && host(s['auth_domain']) == restricted }
+      raise ConfigError, 'Duplicate domain'
+    end
     advanced_http = RamEvents.directives(settings['advanced_http'])
     dir = directory
     <<~NGINX
@@ -793,6 +867,17 @@ module Proxy
         map $scheme $x_forwarded_scheme { default $scheme; }
         map $scheme $x_forwarded_proto { default $scheme; }
         map $request $gate_log_scope { default default; }
+        # App-only cookies pass straight through. Only mixed cookies need
+        # session selection and removal of private cookies in the check.
+        map $http_cookie $gate_check_cookie {
+          default "";
+          ~*(?:__Host-(?:csrf|s_)|nrg_) $http_cookie;
+        }
+        map $gate_check_cookie $gate_clean_cookie {
+          "" $http_cookie;
+          default $upstream_http_x_gate_cookie;
+        }
+        #{console_maps.join("\n")}
         #{access_logging(settings, events_dir).rstrip.gsub("\n", "\n    ")}
         ssl_protocols TLSv1.2 TLSv1.3;
         map $http_upgrade $connection_upgrade { default upgrade; '' close; }

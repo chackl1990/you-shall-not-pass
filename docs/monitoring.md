@@ -6,7 +6,9 @@ Authentication, security records, stream authorization checks and startup checks
 
 **Overview → Live traffic** is available after sign-in. The panel refreshes every ten seconds while the overview is visible. The 60-second chart builds up in the browser. The independent hourly history below it updates every minute. Neither view needs a running Prometheus server.
 
-**Nginx · Responses by host** lists the response count, all five HTTP classes and body bytes for each visible host in the current sampled window. The aggregate rate includes stream sign-in pages. Management requests are excluded from both. Nginx connection states include all listeners. Ruby-Management handles the console, access decisions and background jobs. Ruby-Public handles SCGI access checks and public sign-in pages. Ruby-Relay handles TCP and UDP forwarding for enabled streams.
+**Nginx · Responses by host** lists the response count, all five HTTP classes and body bytes for each visible host in the current sampled window. The aggregate rate includes stream sign-in pages. Both views exclude console traffic on port 81 and on the optional [management console hostname](proxy.md#local-management-console). NGINX connection states include all listeners.
+
+Ruby-Management handles the console, background jobs and the direct SCGI access checks from NGINX, including checks for hosts without a login. Ruby-Public handles host and stream sign-in pages, forms and assets. It can remain idle during ordinary application traffic. Ruby-Relay handles TCP and UDP forwarding for enabled streams.
 
 ## What the numbers mean
 
@@ -44,8 +46,8 @@ Additional series use the `youshallnotpass_` prefix.
 
 | Suffix | Reading |
 | --- | --- |
-| `ruby_management_cpu_percent`, `ruby_management_rss_bytes` | Puma and management workers |
-| `ruby_public_cpu_percent`, `ruby_public_rss_bytes` | Public SCGI requests, access checks and portal rendering |
+| `ruby_management_cpu_percent`, `ruby_management_rss_bytes` | Puma, access checks, session validation and background jobs |
+| `ruby_public_cpu_percent`, `ruby_public_rss_bytes` | Portal forms, assets and sign-in page rendering |
 | `ruby_relay_cpu_percent`, `ruby_relay_rss_bytes` | TCP/UDP forwarding process while running |
 | `nginx_cpu_percent`, `nginx_rss_bytes` | NGINX process group |
 | `container_cpu_percent`, `container_cpu_seconds_total` | CPU consumption and cumulative seconds |
@@ -99,7 +101,7 @@ On the first start after upgrading, the gateway exports the previous SQLite acce
 
 ## Scrape the dedicated HTTP endpoint
 
-Use `http://SERVER-IP:82/metrics`. The HTTPS console on port 81 returns 404 for this path. Port 82 serves only the metrics endpoint. Requests use the direct peer address for global blocks and management hard locks. The management hostname restriction applies only on port 81.
+Use `http://SERVER-IP:82/metrics`. The HTTPS console on port 81 and the optional management console host both return 404 for this path. Port 82 serves only the metrics endpoint. Requests use the direct peer address for global blocks and management hard locks. The console hostname restriction does not apply to port 82.
 
 ### Restrict the source IP
 

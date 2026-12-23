@@ -2,6 +2,7 @@
 
 require_relative 'helper'
 require_relative '../lib/app'
+require_relative '../lib/access_listener'
 require_relative '../lib/proxy'
 require_relative '../nginx/relay'
 require_relative '../lib/relay_process'
@@ -9,7 +10,7 @@ require 'net/http'
 require 'timeout'
 
 class ProxyTest < GateTest
-  PORTS = %w[NRG_PUMA_PORT NRG_PUBLIC_PORT NRG_STATUS_PORT NRG_HTTP_PORT NRG_HTTPS_PORT NRG_ADMIN_PORT NRG_METRICS_PORT].freeze
+  PORTS = %w[NRG_PUMA_PORT NRG_PUBLIC_PORT NRG_CHECK_PORT NRG_STATUS_PORT NRG_HTTP_PORT NRG_HTTPS_PORT NRG_ADMIN_PORT NRG_METRICS_PORT].freeze
 
   def setup
     @old_env = ENV.to_h.slice(*PORTS, 'NRG_IPV6')
@@ -18,7 +19,10 @@ class ProxyTest < GateTest
     sockets = PORTS.map { TCPServer.new('127.0.0.1', 0) }
     PORTS.zip(sockets).each { |key, socket| ENV[key] = socket.local_address.ip_port.to_s }
     sockets.each(&:close)
-    ENV.delete('NRG_PUBLIC_PORT') if ENV['YSNP_CONTAINER']
+    if ENV['YSNP_CONTAINER']
+      ENV.delete('NRG_PUBLIC_PORT')
+      ENV.delete('NRG_CHECK_PORT')
+    end
     ENV['NRG_IPV6'] = '0'
   end
 
@@ -38,6 +42,7 @@ class ProxyTest < GateTest
 
   def teardown
     @public&.stop
+    @checks&.stop
     (PORTS + ['NRG_IPV6']).each { |key| ENV[key] = @old_env[key] }
     super
   end
@@ -49,6 +54,7 @@ class ProxyTest < GateTest
   end
 
   def start_public
+    @checks = AccessListener.new
     @public = PortalProcess.new(public_socket: File.join(Store.data, 'run', 'public.sock'))
   end
 
@@ -70,6 +76,38 @@ class ProxyTest < GateTest
     item['tuning']['send_timeout']['value'] = "1; return 200"
     assert_raises(Proxy::ConfigError) { Proxy.proxy_settings(item, {}) }
     assert_equal 'proxy_read_timeout 60s;', Proxy.proxy_settings({}, {})
+  end
+
+  def test_management_host_is_an_explicit_admin_only_destination
+    admin = Store.save('users', 'enabled'=>true, 'admin'=>true, 'username'=>'operator')
+    manager = Store.save('users', 'enabled'=>true, 'username'=>'manager')
+    original = Store.save('hosts', proxy_record.merge('manager_ids'=>[manager['id']], 'login'=>'none'))
+    change = {'id'=>original['id'], 'type'=>'management'}
+    Proxy.stub(:apply,true) do
+      assert_raises(Management::Forbidden) { Management.save('hosts',change.dup,manager) }
+      assert_raises(ArgumentError, Sequel::DatabaseError) { Management.save('hosts',change.dup,admin) }
+      console = Management.save('hosts',change.merge('manager_ids'=>[], 'force_ssl'=>false),admin)
+      assert console['force_ssl']
+      refute console.key?('target')
+      refute console.key?('port')
+      refute Management.permitted?(manager,'hosts',console)
+      refute Management.permitted?(manager,'hosts',console.merge('manager_ids'=>[manager['id']]))
+      [{'domains'=>['*.example.test']}, {'domains'=>['example.test/console']},
+       {'domains'=>%w[a.test b.test]}, {'advanced'=>'return 200;'}, {'locations'=>[{'path'=>'/'}]}].each do |override|
+        assert_raises(Proxy::ConfigError) { Proxy.validate_console!(console.merge(override)) }
+      end
+      Store.save('settings',Store.settings.merge('management_domain'=>'other.test'))
+      assert_raises(Proxy::ConfigError) { Proxy.preview }
+      Store.save('settings',Store.settings.merge('management_domain'=>console['domains'].first))
+      config = Proxy.preview
+      assert_includes config, 'auth_request_set $console_ip $upstream_http_x_gate_client;'
+      refute_includes config, "set $gate_log_scope hosts:#{console['id']};"
+      assert_nil LocationPolicy.resolve(console, nil)
+      selector = LocationPolicy.selector(console, 0)
+      assert_equal console, LocationPolicy.resolve(console, selector)
+      assert_nil LocationPolicy.resolve(console.merge('type'=>'proxy'), selector)
+      assert_nil LocationPolicy.resolve(console.merge('default_rule'=>'deny'), selector)
+    end
   end
 
   def test_structured_fields_cannot_introduce_directives
@@ -106,14 +144,16 @@ class ProxyTest < GateTest
     assert_raises(ArgumentError) { Proxy.validate_streams([]) }
   end
 
-  def test_public_routes_use_private_socket_and_never_grant_admin_scope
+  def test_public_routes_use_separate_private_sockets_and_never_grant_admin_scope
     ENV.delete('NRG_PUMA_PORT')
     ENV.delete('NRG_PUBLIC_PORT')
+    ENV.delete('NRG_CHECK_PORT')
     host = Store.save('hosts', proxy_record)
     stream = Store.save('streams', 'auth_domain'=>'stream.example.test', 'login'=>'gui',
                         'tcp'=>true, 'incoming_port'=>27777, 'port'=>2222, 'target'=>'127.0.0.1')
     config = Proxy.preview
     assert_includes config, "scgi_pass unix:#{Store.data}/run/public.sock;"
+    assert_includes config, "scgi_pass unix:#{Store.data}/run/checks.sock;"
     assert_includes config, "upstream gate { server unix:#{Store.data}/run/management.sock; }"
     refute_includes config, "/run/app.sock"
     assert_includes config, "scgi_param GATE_SCOPE hosts:#{host['id']};"
@@ -124,6 +164,13 @@ class ProxyTest < GateTest
     assert_equal 1, config.scan('proxy_pass http://gate;').size
     assert_includes config, 'proxy_pass http://gate/metrics;'
     assert_equal config.scan('scgi_pass unix:').size, config.scan('scgi_pass_request_headers off;').size
+    checks = config.scan(/location = \/_nrg\/(?:check|global) \{([^}]+)\}/).flatten
+    refute_empty checks
+    checks.each do |block|
+      assert_includes block, "scgi_pass unix:#{Store.data}/run/checks.sock;"
+      assert_includes block, 'scgi_pass_request_body off;'
+      refute_match(/scgi_param (?:METHOD|PATH_INFO|HOST|ORIGIN) /, block)
+    end
   end
 
   def test_domains_and_ports_must_be_unambiguous
@@ -268,9 +315,17 @@ class ProxyTest < GateTest
       assert_nil IO.select([management], [], [], 0)
       @public.stop
       @public = nil
-      # Even a valid session cannot bypass a missing public process.
-      [tls.first.get('/', cookie), tls.last.get('/_gate/login'),
-       plain.get('/original', 'Host'=>'redirect.example.test')].each do |response|
+      # Active sessions still work while the login pages are unavailable.
+      assert_equal '303', tls.first.get('/').code
+      assert_equal '404', tls.first.get('/', cookie).code
+      assert_equal '301', plain.get('/original', 'Host'=>'redirect.example.test').code
+      tls.each do |client|
+        assert_includes %w[500 502 503], private_response(client.get('/_gate/login')).code
+      end
+      @checks.stop
+      @checks = nil
+      # Even a valid session cannot bypass a missing access listener.
+      [tls.first.get('/', cookie), plain.get('/original', 'Host'=>'redirect.example.test')].each do |response|
         assert_includes %w[403 500 502 503], private_response(response).code
       end
       assert_nil IO.select([management], [], [], 0)
@@ -363,6 +418,62 @@ class ProxyTest < GateTest
     workers&.each(&:kill)
     workers&.each(&:join)
     listeners&.each_value(&:close)
+    if pid
+      Process.kill('TERM', pid)
+      Process.wait(pid)
+    end
+  end
+
+  def test_api_login_body_and_bearer_through_unauthenticated_proxy
+    skip 'nginx required' unless system('nginx', '-v', out: File::NULL, err: File::NULL)
+    start_public
+    target = TCPServer.new('127.0.0.1', 0)
+    hosts = {'pass.example.test'=>true, 'strip.example.test'=>false}
+    hosts.each do |name, forward|
+      Store.save('hosts', proxy_record.merge('domains'=>[name], 'login'=>'none', 'force_ssl'=>true,
+        'port'=>target.local_address.ip_port, 'forward_auth'=>forward))
+    end
+    Proxy.apply(bootstrap: true)
+    pid = spawn('nginx', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf', '-g', 'daemon off;')
+    backend = Thread.new do
+      loop do
+        peer = target.accept
+        headers = peer.gets("\r\n\r\n")
+        method, path = headers.lines.first.split
+        body = peer.read(headers[/^Content-Length: (\d+)/i, 1].to_i)
+        result = [method, path, body, headers[/^Authorization: ([^\r\n]+)/i, 1]]
+        result << headers[/^Cookie: ([^\r\n]+)/i, 1] if path == '/api/auth'
+        reply = JSON.generate(result)
+        peer.write("HTTP/1.1 200 OK\r\nContent-Length: #{reply.bytesize}\r\nConnection: close\r\n\r\n#{reply}")
+      ensure
+        peer&.close
+      end
+    end
+    Timeout.timeout(10) do
+      version = File.read("#{Proxy.directory}/nginx.conf")[/return 200 "([a-f0-9]{24})"/, 1]
+      sleep(0.01) until Proxy.serving?(version)
+      payload = '{"username":"demo", "password":"fixture"}'
+      hosts.each do |name, forward|
+        client = Net::HTTP.new(name, Proxy.https_port, nil)
+        client.ipaddr = '127.0.0.1'
+        client.use_ssl = true
+        client.verify_mode = OpenSSL::SSL::VERIFY_NONE
+        client.start do |http|
+          assert_equal ['GET', '/', '', nil], JSON.parse(http.get('/').body)
+          # A backend's own login must work independently of the portal.
+          @public&.stop
+          @public = nil
+          login = http.post('/api/auth', payload, 'Content-Type'=>'application/json', 'Cookie'=>'app=fixture')
+          assert_equal '200', login.code
+          assert_equal ['POST', '/api/auth', payload, nil, 'app=fixture'], JSON.parse(login.body)
+          api = http.get('/api/endpoints', 'Authorization'=>'Bearer fixture')
+          assert_equal ['GET', '/api/endpoints', '', forward ? 'Bearer fixture' : nil], JSON.parse(api.body)
+        end
+      end
+    end
+  ensure
+    backend&.kill&.join
+    target&.close
     if pid
       Process.kill('TERM', pid)
       Process.wait(pid)

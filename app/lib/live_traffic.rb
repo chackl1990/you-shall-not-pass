@@ -21,7 +21,8 @@ class LiveTraffic
     "method":"([A-Z]{1,16})?",
     "bytes":(0|[1-9]\d{0,15}),
     "duration":((?:0|[1-9]\d{0,11})\.\d{3}),
-    "status":([1-5]\d{2})(?:,"url":"([^"\\]+)?")?(?:,"gateway":([01]))?(?:,"received":(0|[1-9]\d{0,15}))?(?:,"source":"(upstream|access-denied|nginx)?")?\}\n\z
+    "status":([1-5]\d{2})(?:,"url":"([^"\\]+)?")?(?:,"gateway":([01]))?(?:,"received":(0|[1-9]\d{0,15}))?(?:,"source":"(upstream|access-denied|nginx)?")?
+    (?:,"scheme":"(https?)")?\}\n\z
   /x
   RESPONSE_FIELDS = {requests:0, info:0, success:0, redirect:0, client_errors:0, server_errors:0, received:0, bytes:0}.freeze
   MAX_NUMBER = 2**53
@@ -223,7 +224,7 @@ class LiveTraffic
       scope = $1
       scope = +''.b << scope if scope.bytesize > 20
       status = $7.to_i
-      RamEvents.http(scope, at, status, bytes, $2, $4, $8, received, $11) if @events
+      RamEvents.http(scope, at, status, bytes, $2, $4, $8, received, $11, $12) if @events
       tally(scope, at, status, bytes, $6.to_f, now, $2, $9 == '1', received) unless scope == 'admin'
       return
     end

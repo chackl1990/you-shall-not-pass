@@ -1,5 +1,6 @@
 <% state = Updates.state
-   pending = UpdateFiles.new.pending
+   update_files = UpdateFiles.new
+   pending = update_files.pending
    busy = Updates.busy?
    locked = busy || !Maintenance.enabled?
    required = Maintenance.required
@@ -63,6 +64,14 @@
   </div>
   <div class="card-body">
     <p>At startup and every <%= Updates.interval_hours(state) %> <%= Updates.interval_hours(state) == 1 ? 'hour' : 'hours' %>, the gateway checks for app, gem, Ruby and NGINX updates. Installation is manual. App updates require a passing rubytest run on main for the exact commit.</p>
+    <% if update_files.skipped? %>
+      <div class="alert alert-warning d-block" role="status">
+        <strong>A prepared app update was set aside.</strong>
+        Local files changed or the previous update had no record of the original files.
+        Review <code>/app/.ysnp-skipped-*</code> on the Docker host. These copies will stay inactive.
+        Check for updates again before preparing a replacement.
+      </div>
+    <% end %>
     <dl class="row mb-2">
       <dt class="col-4">Installed</dt><dd class="col-8 text-break"><code><%= h Updates.running %></code></dd>
       <dt class="col-4">Last check</dt><dd class="col-8"><% if state['checked'] %><time data-time="<%= state['checked'] %>"><%= Time.at(state['checked']).utc %></time><% else %>—<% end %></dd>

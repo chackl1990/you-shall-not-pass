@@ -1,8 +1,10 @@
 # Architecture and data boundaries
 
-[![Internet clients through the firewall, trusted LAN access to NGINX, Docker processes, hosts and stream targets](architecture.svg)](architecture.svg)
+[![Internet and LAN traffic through NGINX, host and stream routes, and the three Landlock profiles inside Docker](architecture.svg)](architecture.svg)
 
 Solid arrows trace web requests and stream traffic. Responses travel back along the same paths. Dashed arrows trace internal requests, decisions and notifications. Ruby-Management reads NGINX status through `status.sock`. To reload a configuration, it checks the file with `nginx -t`, sends the NGINX master a `HUP` signal and verifies the active revision through `status.sock`.
+
+Green locks mark the two long-running services with Landlock profiles. The lower panel also shows the temporary gem installer. These profiles apply when the kernel enforces Landlock. Check **Settings → Security** for the current status. NGINX and Ruby-Management retain access to their files under `/data`. Once installed, gems run with the permissions of the process that loads them.
 
 In this example, only Internet traffic crosses the edge firewall. Trusted LAN clients connect directly to NGINX for the console, API and metrics. The supplied Compose file publishes ports 81 and 82 on the host. Restrict those ports to trusted clients and forward only public web and required stream ports at the network edge.
 

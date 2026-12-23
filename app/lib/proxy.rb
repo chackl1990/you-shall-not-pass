@@ -918,7 +918,7 @@ module Proxy
           499 nginx;
           ~^[45] $checked_source;
         }
-        #{url_maps}log_format safe escape=json '{"scope":"$gate_log_scope","ip":"$event_ip","time":"$msec","method":"$event_method","bytes":$body_bytes_sent,"duration":$request_time,"status":$status#{url_field},"gateway":$gateway_failure,"received":$request_length,"source":"$error_source"}';
+        #{url_maps}log_format safe escape=json '{"scope":"$gate_log_scope","ip":"$event_ip","time":"$msec","method":"$event_method","bytes":$body_bytes_sent,"duration":$request_time,"status":$status#{url_field},"gateway":$gateway_failure,"received":$request_length,"source":"$error_source","scheme":"$scheme"}';
         access_log #{events_dir}/access.log safe#{RamEvents.active? ? ' buffer=32k flush=500ms' : ''} if=$event_needed;
     NGINX
   end

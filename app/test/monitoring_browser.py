@@ -141,8 +141,8 @@ def smoke(token):
             assert page.locator('#usage-heading').inner_text() == 'Nginx · HTTP history without Management Console'
             for chart in ('HTTP history by host', 'HTTP traffic by host Sent', 'HTTP traffic by host Received'):
                 region = page.get_by_role('region', name='Nginx · ' + chart, exact=True)
-                expected_hosts = ['Local service'] if chart.endswith('Received') else []
-                assert region.locator('a[href^="/hosts/"]').all_inner_texts() == expected_hosts
+                assert region.is_visible()
+                assert region.locator('a[href^="/hosts/"], .status-dot').count() == 0
             assert panel.locator('.monitor-resources .trend[d*="L"]').count() == 4
         assert panel.locator("[data-relay]").is_visible()
         assert "22 MiB RSS" in panel.locator('[data-series="nginx_rss_bytes"]').inner_text()

@@ -18,10 +18,10 @@ Every source requires the latest matching rubytest workflow run for the exact ta
 1. Save a backup of the installation and a separate copy of any local source changes. The data backup does not include application files. A custom release can be older than the running application.
 2. Review the tag and commit, then select **Prepare update** and confirm. The gateway checks the source again. If the commit changed, check again and review the new target.
 3. Wait for **Restart required**. The download fetches changed files from raw.githubusercontent.com under the pinned commit's app/ directory. Matching local files are reused. The gateway checks Git blob hashes and stages the verified files under `/app/.ysnp-next`. No code changes are applied to the running server.
-4. Select **Restart Ruby** and confirm. Ruby verifies the staged files before stopping. If verification fails, the current processes keep running. During activation NGINX keeps listening, sessions end, stream connections close and new HTTP authorizations pause briefly.
+4. Select **Restart Ruby** and confirm. Ruby verifies the staged files before stopping. A damaged download blocks the restart. A [local file conflict](#when-local-files-change) sets the update aside and allows the restart to proceed. During activation NGINX keeps listening, sessions end, stream connections close and new HTTP authorizations pause briefly.
 5. Sign in again and confirm the installed revision under **Updates**. The gateway checks the files again at activation, replaces managed files, removes obsolete files tracked by the previous update and clears compiled portal templates. It records the installed revision in `/app/.ysnp-installed`.
 
-If you cannot use the console, a full container restart also applies the staged files. This interrupts all connections. Use the same project and Compose files as the running installation.
+If you cannot use the console, a full container restart also checks the staged files before applying them. This interrupts all connections. Use the same project and Compose files as the running installation.
 
 ```sh
 docker compose restart gate
@@ -29,6 +29,14 @@ docker compose logs --tail 50 gate
 ```
 
 The three restart buttons share the top row. A required restart is highlighted in red. Below them, **Update Ruby Apps and Scripts** controls application updates and **Update Ruby Gems / Dependencies** manages gems.
+
+## When local files change
+
+Before downloading, the updater records the contents of managed files under `/app` as hashes. At container startup and Ruby restart, it checks for additions, changes and deletions since preparation. File timestamps and changes under `/app/gems` do not affect this check. Edits already present when you prepare an update can still be replaced.
+
+If the files changed or an older update lacks this record, the gateway moves `.ysnp-next` to an inactive `/app/.ysnp-skipped-*` directory and starts with the local files. The container logs report the skip. **Operations → Updates** displays a warning while any such directory remains. Review these copies and move them to private storage outside the checkout to clear the warning. Run **Check Ruby App Update** before preparing a replacement.
+
+An older running updater can still activate a pending download. For the first manual rollout or to recover files already overwritten, [stop the service and copy a trusted checkout](development.md#replace-the-mounted-application). The skipped directory contains the staged update, so it cannot recover lost local edits.
 
 ## Service controls
 

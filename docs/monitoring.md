@@ -42,7 +42,7 @@ Choose **24 hours** for the current hour and the previous 23 hours, labeled in b
 | Nginx · HTTP traffic by host Sent | Response body bytes sent by NGINX to clients | Bytes sent |
 | Nginx · HTTP traffic by host Received | Request bytes received by NGINX from clients | Bytes received |
 
-Each graph uses its own vertical scale. Compare the axis values when checking upload and download volumes. The **Received** graph has one alphabetical legend for all three graphs. Each host keeps its color across both periods. Select its name to open the host editor.
+Each graph uses its own vertical scale. Compare the axis values when checking upload and download volumes. Each host keeps its color across all three graphs and both periods.
 
 Hover over a segment or tap it to see that host’s values. Focus a bar with the keyboard to read the interval total and the contributing hosts. Managers see only their assigned hosts. Stream sign-in pages contribute to the summary only, so its totals can exceed the sum of the host bars. The three graphs share one history query and work with persistent access logs switched off.
 
@@ -80,7 +80,7 @@ Under **Hosts** or **Streams**, open a service to change **General → Persist a
 
 For traffic without an assigned host, administrators can enable **Persist Unassigned HTTP logs** and **Persist TLS rejected logs** independently under **Monitoring**. Both default to on, including after an upgrade if no choice was saved. Explicit off settings are preserved. Each writes direct peer IPs and country codes to disk, which can increase write load. Only new events are saved. Open the corresponding **Logs** tab or click its column heading in the dashboard country table.
 
-**Unassigned HTTP** records UTC time, the label `unassigned-http`, country code, peer IP, method, status and response bytes. **TLS rejected** records UTC observation time, event type, country code, peer IP and the reason for the rejection. Neither file stores incoming hostnames, raw handshake messages or query strings.
+**Unassigned HTTP** records UTC time, the incoming scheme (`http` or `https`), the label `unassigned-http`, country code, peer IP, method, status and response bytes. **TLS rejected** records UTC observation time, event type, country code, peer IP and the reason for the rejection. Neither file stores incoming hostnames, raw handshake messages or query strings.
 
 ```text
 2026-12-23T03:05:21Z TLS rejected ZZ 192.0.2.15  No matching HTTPS host (SNI missing or unrecognized)
@@ -105,14 +105,16 @@ The default HTTPS listener rejected the connection before an HTTP request existe
 
 Files appear when an event is written. Each diagnostic has its own line. NGINX errors show the configured name and stable ID when the server matches a known host or stream. Older ID-only lines stay unchanged. New proxy hosts use a 100 MiB request body limit. For existing hosts, open [Advanced → client_max_body_size](proxy.md) to set the limit. With the switch off, NGINX inherits the configured limit (1 MiB by default). The `client_body_buffer_size` setting controls buffering only. The GUI reads these text files directly, including the ACME panel on **Certificates**. The process files contain selected application diagnostics. Raw console output can contain setup secrets. Changes are recorded after a successful transaction. Host and stream entries preserve the name at the time of the change, followed by a stable identifier such as `example.org [Host 39]`. Scope filters also match older ID-only entries. Managers only see changes on assigned services, with other operators anonymized. Sign-ins remain in a separate table.
 
-Host and stream access lines contain UTC time, the hostname from the log folder without its ID, two-letter country code, IP address, method or relay protocol, status, bytes, an optional error source and an optional HTTP URL. The writer uses the local country database and cached IP results. A lookup never sends the address to an external service. Private or unknown addresses and a missing database produce `ZZ`. The console preserves the original text of older lines, including IP-first entries and lines with internal service IDs. For a host with **Require Cloudflare connection**, the access check supplies the visitor IP after verifying the Cloudflare peer. Requests without a verified visitor address use the direct peer IP. TCP and UDP events have no URL.
+For HTTP requests, the field immediately after the UTC timestamp is `http` or `https`. It describes the connection to NGINX, even if the upstream uses another protocol or URL logging is off. Raw TCP and UDP traffic and rejected TLS handshakes have no HTTP scheme. Older lines remain readable without this field.
+
+The remaining host and stream access fields are the hostname from the log folder without its ID, two-letter country code, IP address, method or relay protocol, status, bytes, an optional error source and an optional HTTP URL. The writer uses the local country database and cached IP results. A lookup never sends the address to an external service. Private or unknown addresses and a missing database produce `ZZ`. The console preserves the original text of older lines, including IP-first entries and lines with internal service IDs. For a host with **Require Cloudflare connection**, the access check supplies the visitor IP after verifying the Cloudflare peer. Requests without a verified visitor address use the direct peer IP. TCP and UDP events have no URL.
 
 New HTTP 4xx and 5xx entries include the source after the byte count. `access-denied` means the access check returned 401 or 403. `upstream` means the upstream returned response headers. `nginx` covers local responses, client disconnects and gateway failures without complete upstream headers. Older entries remain unchanged.
 
 ```text
-2026-12-23T03:05:19Z unassigned-http CN 192.0.2.14 GET 499 0 nginx
-2026-12-23T03:05:20Z example.org AT 192.0.2.15 GET 403 9 upstream https://example.org/
-2026-12-22T13:45:36Z example.org ZZ 192.0.2.14 GET 200 1024 https://example.org/folder/file
+2026-12-23T03:05:19Z http unassigned-http CN 192.0.2.14 GET 499 0 nginx
+2026-12-23T03:05:20Z https example.org AT 192.0.2.15 GET 403 9 upstream https://example.org/
+2026-12-23T18:54:08Z https mail.example.org ZZ 10.100.0.254 GET 301 162 https://mail.example.org/
 ```
 
 ### Choosing how much of a URL to save

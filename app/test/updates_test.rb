@@ -248,5 +248,11 @@ class UpdatesTest < GateTest
     assert_includes page, 'docker compose restart gate'
     assert_match(/name="interval_hours"[^>]+value="6"/, page)
     assert_includes page, 'Automatic checks only list available changes.'
+    refute_includes page, 'A prepared app update was set aside.'
+    Dir.mkdir(File.join(@root, '.ysnp-skipped-test'))
+    UpdateFiles.stub(:new, @files) do
+      assert_includes request.call(admin,'GET',{}).body, 'A prepared app update was set aside.'
+      assert_equal 403, request.call(manager,'GET',{}).status
+    end
   end
 end

@@ -144,6 +144,9 @@ def smoke(token):
         assert not page.is_checked("#log-follow")
         check("/settings")
         assert page.input_value("#f-log_interval") == "15"
+        page.get_by_role("tab", name="Security", exact=True).click()
+        assert page.get_by_role("heading", name="Filesystem isolation").is_visible()
+        assert page.input_value("#f-login_delay") == "5"
         page.get_by_role("tab", name="Nginx").click()
         assert page.input_value("#f-stream_check_interval") == "3"
         assert page.input_value("#f-geoip_source") == "ipdeny"

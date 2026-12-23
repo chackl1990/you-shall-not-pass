@@ -18,7 +18,8 @@ module AccessArchive
   FILE_NAME = /\A\d{4}-\d\d-\d\d(?:-(hosts|streams)-([1-9]\d{0,18}))?(?:-legacy-[a-f0-9]{64})?(?:-part-\d+)?\.log(?:\.gz)?\z/
   # Older files put the country after the IP, or have no country at all.
   STAMP = /\A(?<stamp>\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)/
-  SERVICE_PREFIX = /#{STAMP} (?<label>[a-zA-Z0-9][a-zA-Z0-9._-]{0,119})/
+  SCHEME_PREFIX = {'http'=>' http', 'https'=>' https'}.freeze
+  SERVICE_PREFIX = /#{STAMP}(?: (?<scheme>https?))? (?<label>[a-zA-Z0-9][a-zA-Z0-9._-]{0,119})/
   IP = /(?<ip>[a-fA-F0-9.:]{2,45})/
   EVENT_FIELDS = /(?<method>[A-Z]{2,12}) (?<status>\d{1,3}) (?<bytes>\d{1,20})/
   SOURCE = /(?: (?:upstream|access-denied|nginx))?/
@@ -217,7 +218,8 @@ module AccessArchive
         country = Logbook.countries.access_code(ip)
       end
       source = row['source'] unless legacy
-      line = "#{stamp} #{label}#{" #{country}" if country} #{ip} #{row['method']} #{row['status']} #{row['bytes']}#{" #{source}" if source}#{" #{row['url']}" if row['url']}\n"
+      protocol = SCHEME_PREFIX[row['scheme']] unless legacy
+      line = "#{stamp}#{protocol} #{label}#{" #{country}" if country} #{ip} #{row['method']} #{row['status']} #{row['bytes']}#{" #{source}" if source}#{" #{row['url']}" if row['url']}\n"
       raise ArgumentError unless pattern.match?(line)
       services = buffers[day] ||= {}
       (services[scope] ||= +''.b) << line
@@ -354,6 +356,7 @@ module AccessArchive
       next if at < @cutoff
       next [at, line] if raw
       {'at'=>at, 'scope'=>key, 'ip'=>match[:ip], 'method'=>match[:method],
+       'scheme'=>(match[:scheme] unless match.regexp == LEGACY_LINE),
        'status'=>match[:status].to_i, 'bytes'=>match[:bytes].to_i, 'url'=>match[:url]}.compact
     end
   end

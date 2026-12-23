@@ -567,6 +567,26 @@ class LogbookTest < GateTest
     assert_equal 'ZZ', counters.access_code('::1')
   end
 
+  def test_incoming_scheme_precedes_hostname_and_survives_url_suppression
+    Store.save('hosts', @host.merge('domains'=>['mail.example.org']))
+    AccessArchive.configure([@scope], startup: true)
+    stamp = Time.at(@now).utc.iso8601
+    raw = %({"scope":"#{@scope}","ip":"10.100.0.254","time":"#{@now}.000","method":"GET","bytes":162,"duration":0.001,"status":301,"url":"https://mail.example.org/","gateway":0,"received":10,"source":"","scheme":"https"}\n)
+    assert_match LiveTraffic::NGINX_LINE, raw
+    @meter.send(:record, raw, @now)
+    AccessArchive.flush
+    expected = "#{stamp} https mail.example.org ZZ 10.100.0.254 GET 301 162 https://mail.example.org/\n"
+    assert_equal expected, File.read(access_files.first)
+    Store.save('hosts', @host.merge('domains'=>['mail.example.org'], 'access_log_url'=>'disabled'))
+    AccessArchive.configure([@scope], startup: true)
+    @meter.send(:record, JSON.generate(JSON.parse(line).merge('scheme'=>'http')), @now)
+    AccessArchive.flush
+    expected << "#{stamp} http mail.example.org ZZ 192.0.2.1 GET 200 42\n"
+    assert_equal expected, File.read(access_files.first)
+    assert_equal expected, Logbook.text('access', @manager, search:'ZZ 3xx | 200').map(&:last).join
+    assert_equal %w[http https], Access.recent_log('saved_access', @manager).map { |r| r['scheme'] }.sort
+  end
+
   def test_error_source_and_visitor_country_survive_fast_parser_and_archive_filter
     country_fixture('AT')
     Logbook.countries.check_database
@@ -661,14 +681,14 @@ class LogbookTest < GateTest
       key = LogFiles::NETWORK_LOGS.fetch(kind).first
       Store.save('settings', Store.settings.merge('persist_unassigned_http'=>false, 'persist_tls_rejected'=>false, key=>true))
       Logbook.refresh_servers(startup:true)
-      RamEvents.http('default', @now, 404, 42, '127.0.0.1', 'GET')
+      RamEvents.http('default', @now, 404, 42, '127.0.0.1', 'GET', nil, 0, nil, 'http')
       Logbook.consume(StringIO.new(reject))
       AccessArchive.flush
       assert_equal 1, Logbook.text(kind, @admin).size
       assert_raises(Management::Forbidden) { Logbook.text(kind, @manager) }
     end
     assert_equal 1, Logbook.text('default', @admin).size
-    assert_includes File.read(LogFiles.active('default')), 'unassigned-http ZZ 127.0.0.1 GET 404 42'
+    assert_includes File.read(LogFiles.active('default')), 'Z http unassigned-http ZZ 127.0.0.1 GET 404 42'
     assert_match(/ TLS rejected ZZ 192[.]0[.]2[.]1  No matching HTTPS host \(SNI missing or unrecognized\)$/, File.read(LogFiles.active('tls_rejected')))
     refute_includes File.read(LogFiles.active('tls_rejected')), 'secret'
   end

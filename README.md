@@ -26,11 +26,13 @@ Over the Christmas holidays, those small decisions became an AI-assisted project
 
 ## Architecture
 
-[![Internet and LAN routes through NGINX, Ruby-Management, Ruby-Public and Ruby-Relay to web hosts and stream targets](docs/architecture.svg)](docs/architecture.svg)
+[![Web and stream traffic through the Docker container and Landlock restrictions for Ruby-Public, Ruby-Relay and the gem installer](docs/architecture.svg)](docs/architecture.svg)
 
 [Open the full-size SVG](docs/architecture.svg) · [Follow a request through the container](docs/architecture.md#request-path)
 
 NGINX asks **Ruby-Management** to check network rules and sessions directly through `checks.sock`, even for hosts with sign-in disabled. The check omits the application URL and request body. For host and stream sign-in pages, NGINX connects to **Ruby-Public** through `public.sock`. Ruby-Public asks Ruby-Management to verify credentials over private channels. The browser connection stays at NGINX. **Ruby-Relay** forwards permitted TCP and UDP traffic for enabled streams.
+
+The green locks show where **Linux Landlock** restricts file access. When enforced, Ruby-Public, Ruby-Relay and the gem installer cannot open files under `/data`. NGINX and Ruby-Management run outside these profiles. Check **Settings → Security** for the [actual isolation status](docs/updates.md#landlock-and-gem-installation).
 
 In this example only Internet traffic crosses the edge firewall. Trusted LAN clients connect directly to NGINX for the console and API (HTTPS on port 81) and Prometheus (HTTP on port 82). NGINX forwards these requests to Ruby-Management. Keep both ports restricted to trusted networks. See [process communication and data boundaries](docs/architecture.md).
 
@@ -262,6 +264,8 @@ See the [full migration guide](docs/migration.md) for identity conflicts, access
 
 **Operations → Updates** checks for app, gem, Ruby and NGINX updates at startup and every 6 hours by default. Set the interval to 1–168 hours on that page. Installing updates requires administrator action. Every application source requires a successful `rubytest` run for the exact commit. The red dot indicates a pending restart.
 
+If you [replace the mounted application manually](docs/development.md#replace-the-mounted-application), stop the container before copying files. At startup the updated launcher [sets a prepared update aside](docs/updates.md#when-local-files-change) if managed files have changed since preparation or the original file hashes are missing.
+
 | Prepared change | Action |
 | --- | --- |
 | Application update, gems or emergency Ruby patch | **Restart Ruby** |
@@ -332,7 +336,7 @@ Sign in and restore the intended restrictions before reopening traffic.
 
 Open **Overview** for HTTP traffic, per-host responses, process CPU and memory, and TCP/UDP throughput. Live charts refresh every ten seconds. **Operations → Monitoring** controls collection, dashboard polling and `/metrics`.
 
-Under **Nginx · HTTP history without Management Console**, choose **24 hours** or **7 days**. The three [per-host charts](docs/monitoring.md#http-history-by-host) show requests, bytes sent and bytes received separately. Each host keeps the same color. Select a bar for details or a name in the alphabetical legend to edit the host.
+Under **Nginx · HTTP history without Management Console**, choose **24 hours** or **7 days**. The three [per-host charts](docs/monitoring.md#http-history-by-host) show requests, bytes sent and bytes received separately. Each host keeps the same color. Select a bar segment for details or focus the bar to read the interval breakdown.
 
 Prometheus uses `http://SERVER-IP:82/metrics`. A bearer key is required by default. Copy it under **Monitoring** and select an IP allow list for the scraper. An empty selection adds no IP restriction. HTTP carries the key and metrics in clear text, including host display names. Keep port 82 on a trusted network. See [Prometheus configuration and metrics](docs/monitoring.md).
 

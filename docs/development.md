@@ -41,9 +41,20 @@ volumes:
   - ./app:/app
 ```
 
-From the repository root run `docker compose up -d --force-recreate --no-build --pull never gate` once with your existing Compose settings. Check the data mapping first. Do not initialize a new account if a previously configured instance unexpectedly shows setup.
+Check the data mapping first. Do not initialize a new account if a previously configured instance unexpectedly shows setup.
 
-The application directory includes the Gemfile, lockfile, scripts, providers, catalog, Nginx relay, templates, tests and static assets. The mount hides the image's compiled portal templates. The portal compiles the source templates in memory at startup before installing its filesystem restrictions. Running the service requires write access to app/gems. Preparing and activating [application updates](updates.md) also requires write access to app/. The default compose.yaml also mounts the entire checkout's app directory. Recreate an existing container once with `docker compose up -d --no-build --force-recreate gate`. Subsequent source changes need only a restart. Pulling an image alone does not replace mounted code. GUI updates write into the local checkout, so check `git status` before pulling from Git.
+The `./app:/app` mount supplies the running code even after an image rebuild. The portal compiles the source templates in memory at startup before installing its filesystem restrictions. Running the service requires write access to `app/gems`. Preparing and activating [application updates](updates.md) also requires write access to `app/`. GUI updates write into the local checkout, so check `git status` before pulling from Git.
+
+## Replace the mounted application
+
+Use the original Compose project and mounts. Older running versions lack the [local file check](updates.md#when-local-files-change). Stop the service before copying, including the first time you install this protection.
+
+1. Back up the data and local source changes separately. Run `docker compose stop gate` from the Compose directory. This disconnects clients.
+2. Run `ls -la ./app`. If `./app/.ysnp-next` exists, move it to private storage outside the checkout before starting any container. This prevents an older updater from activating it.
+3. Copy the complete contents of the trusted release's `app/` into `./app/`, including `.ruby-version`. Keep `./app/gems` and the existing `/data` mount intact. Confirm that `./app/bin/start` and `./app/views/editor.erb` belong to the intended release.
+4. With a compatible local image, run `docker compose up -d --force-recreate --no-build --pull never gate`. If the image also needs rebuilding, use `docker compose up -d --force-recreate --build gate` instead. Review `docker compose logs --tail 50 gate`.
+
+If an earlier startup already overwrote files, repeat these steps using a clean copy of the intended release and restore local edits from your backup. A manual copy can leave the revision in `.ysnp-installed` unchanged. Verify the files inside the running container against the trusted copy.
 
 ## Gem installation
 

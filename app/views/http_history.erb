@@ -85,13 +85,6 @@
         <h3 class="card-title mb-0" id="host-<%= key %>-heading">Nginx · <%= title %></h3>
         <span class="ms-auto small text-secondary"><%= days == 1 ? '24 hours' : '7 days' %></span>
       </div>
-      <% if field == :received %>
-        <div class="mt-3 d-flex flex-wrap gap-3 small overflow-auto" style="max-height:9rem">
-          <% hosts.each do |id, host, color| %>
-            <a href="/hosts/<%= id %>" class="text-reset text-break fw-semibold"><span class="status-dot me-1" style="background-color:<%= color %>"></span><%= h host[:name] %></a>
-          <% end %>
-        </div>
-      <% end %>
       <% if peak.zero? %>
         <div class="text-secondary mt-3">No host traffic recorded in this period.</div>
       <% else

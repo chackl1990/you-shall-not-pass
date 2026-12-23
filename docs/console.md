@@ -2,7 +2,7 @@
 
 ## Overview
 
-The live **Nginx · HTTP traffic** panel shows the current sample. Below it, **Nginx · HTTP history without Management Console** lets you switch between **24 hours** and **7 days**. The [three host charts](monitoring.md#http-history-by-host) separate request counts, sent bytes and received bytes. The **Received** chart holds the shared alphabetical legend. Select a host name to edit it. Select a bar segment for its values or focus the bar to read the interval breakdown.
+The live **Nginx · HTTP traffic** panel shows the current sample. Below it, **Nginx · HTTP history without Management Console** lets you switch between **24 hours** and **7 days**. The [three host charts](monitoring.md#http-history-by-host) separate request counts, sent bytes and received bytes. Each host keeps its color across all three charts. Select a bar segment for its values or focus the bar to read the interval breakdown.
 
 ## Forms and selections
 

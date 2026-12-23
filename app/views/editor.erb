@@ -72,7 +72,7 @@
     <% if r['npm_certificate_id'] %>
       <p class="mb-1">Source certificate ID <%= h r['npm_certificate_id'] %>.
         <% if web %>
-          Assign a matching certificate or enable <strong>Access → Require Cloudflare connection</strong> and select <strong>TLS → Default self-signed certificate</strong>.
+          Assign a matching certificate. With <strong>Access → Require Cloudflare connection</strong> enabled, you can keep a valid origin certificate with a different name or choose <strong>TLS → Default self-signed certificate</strong>.
           Cloudflare Full (strict) requires a trusted certificate matching the hostname.
         <% else %>
           Assign a certificate covering this service.

@@ -50,11 +50,13 @@ module Certificates
     nil
   end
 
-  def covers?(id, name)
+  def covers?(id, name) = valid_server_certificate?(id, names: [name])
+
+  def valid_server_certificate?(id, names:)
     row = certificate!(id)
     ensure_active!(row)
     chain = read_pem(paths(row.fetch('id')).first)
-    leaf = checked_chain(chain, nil, normalize([name])).first
+    leaf = checked_chain(chain, nil, names && normalize(names)).first
     !row['sha256'] || row['sha256'] == fingerprint(leaf)
   rescue ArgumentError, TypeError
     false

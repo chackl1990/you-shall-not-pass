@@ -174,15 +174,24 @@ class ImportReviewTest < GateTest
     other = Certificates.issue('type'=>'self_signed','domains'=>['wrong.example.test'])
     Proxy.stub(:apply,true) do
       assert_raises(Management::Forbidden) { Management.save('hosts',review.dup,manager) }
-      assert_host_rejected(review.merge('certificate_id'=>other['id']))
-      reviewed = Management.save('hosts',review,@owner)
+      assert_host_rejected(review.merge('cloudflare_only'=>false, 'certificate_id'=>other['id']))
+      assert_host_rejected(review.merge('certificate_id'=>999999))
+      refute Management.suitable_certificate?(host, other['id'])
+      reviewed = Management.save('hosts',review.merge('certificate_id'=>other['id']),@owner)
       refute reviewed['enabled']
       refute reviewed['migration_blocked']
       active = Management.save('hosts',{'id'=>host['id'], 'enabled'=>true},@owner)
       assert active['cloudflare_only']
       assert_equal 'basic', active['login']
-      assert_includes Proxy.server(active, active['domains'].first), Certificates.fallback_paths.first
+      assert_equal other['id'], active['certificate_id']
+      assert_includes Proxy.server(active, active['domains'].first), Certificates.paths(other['id']).first
+      assert_host_rejected({'id'=>host['id'], 'cloudflare_only'=>false})
+      Store.save('certificates', other.merge('sha256'=>'wrong'))
       assert_host_rejected({'id'=>host['id'], 'certificate_id'=>other['id']})
+      Store.save('certificates', other.merge('status'=>'revoked'))
+      assert_host_rejected({'id'=>host['id'], 'certificate_id'=>other['id']}, /available certificate/)
+      fallback = Management.save('hosts',{'id'=>host['id'], 'certificate_id'=>nil},@owner)
+      assert_includes Proxy.server(fallback, fallback['domains'].first), Certificates.fallback_paths.first
       assert_raises(ArgumentError) do
         Management.validate_resource!('streams', {'enabled'=>true,'npm_certificate_id'=>6,'cloudflare_only'=>true})
       end

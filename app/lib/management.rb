@@ -95,11 +95,16 @@ module Management
   end
 
   # Keep the source ID so removing the Cloudflare restriction restores the
-  # coverage requirement. An explicitly assigned certificate must still match.
+  # hostname requirement. Batch assignment always requires full coverage.
   def import_tls_ready?(kind, row)
     return true unless row['npm_certificate_id']
-    return true if kind == 'hosts' && row['cloudflare_only'] == true && row['certificate_id'].nil?
-    suitable_certificate?(row, row['certificate_id'])
+    id = row['certificate_id']
+    if kind == 'hosts' && row['cloudflare_only'] == true
+      return true if id.nil?
+      return Store.get('certificates',id)&.dig('status') == 'ready' &&
+             Certificates.valid_server_certificate?(id, names: nil)
+    end
+    suitable_certificate?(row, id)
   end
 
   def suitable_certificate?(row, id)

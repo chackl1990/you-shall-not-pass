@@ -93,12 +93,17 @@ def smoke(token):
         page.check("input[name=cloudflare_only]")
         page.get_by_role("tab", name="TLS", exact=True).click()
         assert page.input_value("#f-certificate_id") == ""
+        # *.example.test does not cover deep.app.example.test. The explicit
+        # Cloudflare-only host must retain the administrator's origin certificate.
+        chosen = page.select_option("#f-certificate_id", index=1)[0]
+        assert chosen
         page.get_by_role("button", name="Save changes").click()
         page.wait_for_url(BASE + "/hosts?saved=1")
         assert host.locator("td").nth(2).inner_text() == "Active"
         host.locator(".record-id").click()
         assert page.locator("input[name=review_import]").count() == 0
         assert page.is_checked("input[name=cloudflare_only]")
+        assert page.input_value("#f-certificate_id") == chosen
         print("PASS import preview, DNS plans, certificate downloads, scoped TLS assignment, default site and Cloudflare-only activation")
         browser.close()
 

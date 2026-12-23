@@ -48,6 +48,7 @@ module Identity
       String :private_key, null: false
       Integer :expires, index: true
     end
+    Store.db.run('CREATE INDEX IF NOT EXISTS form_keys_by_binding ON form_keys(binding)')
     identities.exclude(boot: nil).exclude(boot: BOOT).delete # previous short sessions
     @session_query = identities.where(verifier: :$verifier, scope: :$scope).prepare(:select, :session_by_token)
     cleanup
@@ -239,8 +240,14 @@ module Identity
     cleanup
     key = OpenSSL::PKey.generate_key('X25519')
     id = SecureRandom.hex(32)
-    Store.db[:form_keys].insert(id: id, binding: digest(binding),
-      private_key: Store.encrypt(Base64.strict_encode64(key.private_to_der)), expires: Time.now.to_i + 90)
+    binding = digest(binding)
+    expires_at = Time.now.to_i + 90
+    private_key = Store.encrypt(Base64.strict_encode64(key.private_to_der))
+    Store.db.transaction(mode: :immediate) do
+      keys = Store.db[:form_keys]
+      keys.where(binding: binding).delete
+      keys.insert(id: id, binding: binding, private_key: private_key, expires: expires_at)
+    end
     { id: id, public_key: Base64.strict_encode64(key.public_to_der) }
   end
 

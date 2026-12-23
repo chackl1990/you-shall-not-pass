@@ -162,6 +162,16 @@ class IdentityTest < GateTest
     assert_raises(ArgumentError) { Identity.unseal(binding, old) }
   end
 
+  def test_challenge_atomically_replaces_the_same_binding
+    first = Identity.challenge('same browser and operation')
+    second = Identity.challenge('same browser and operation')
+    other = Identity.challenge('different browser or operation')
+    assert_equal 2, Store.db[:form_keys].count
+    refute Store.db[:form_keys].where(id:first[:id]).any?
+    assert Store.db[:form_keys].where(id:second[:id]).any?
+    assert Store.db[:form_keys].where(id:other[:id]).any?
+  end
+
   def test_native_basic_auth_and_forced_change
     policy = Class.new(PortalPolicy) do
       def login_delay = nil

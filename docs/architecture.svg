@@ -1,151 +1,196 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1660" height="1000" viewBox="0 0 1660 1000" role="img" aria-labelledby="title description">
-<title id="title">YouShallNotPass network and process architecture</title>
-<desc id="description">Internet traffic crosses the firewall to NGINX for HTTP hosts or Ruby-Relay for TCP and UDP targets. NGINX checks rules and sessions directly with Ruby-Management via checks.sock. NGINX sends host and stream sign-in requests to Ruby-Public via public.sock. Ruby-Public asks Ruby-Management to verify credentials over private sockets. The trusted LAN connects directly to NGINX on ports 81 and 82. NGINX uses Puma for the console, API and metrics. The relay can send TCP through NGINX for TLS termination.</desc>
-<defs>
-<style>
-text { font-family: "DejaVu Sans",Arial,sans-serif; fill:#183644 }
-.heading {font-size:26px;font-weight:700}
-.body {font-size:19px}
-.note {font-size:17px}
-.tag {font-size:15px;letter-spacing:1.6px;font-weight:700}
-</style>
-<marker id="web-end" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4" markerHeight="4" orient="auto"><path d="M0 0L10 5 0 10Z" fill="#007b72"/></marker>
-<marker id="web-start" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="4" markerHeight="4" orient="auto"><path d="M10 0L0 5 10 10Z" fill="#007b72"/></marker>
-<marker id="stream-end" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4" markerHeight="4" orient="auto"><path d="M0 0L10 5 0 10Z" fill="#2966c1"/></marker>
-<marker id="stream-start" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="4" markerHeight="4" orient="auto"><path d="M10 0L0 5 10 10Z" fill="#2966c1"/></marker>
-<marker id="ctrl-end" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4" markerHeight="4" orient="auto"><path d="M0 0L10 5 0 10Z" fill="#7350a1"/></marker>
-<marker id="ctrl-start" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="4" markerHeight="4" orient="auto"><path d="M10 0L0 5 10 10Z" fill="#7350a1"/></marker>
-<marker id="tls-end" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4" markerHeight="4" orient="auto"><path d="M0 0L10 5 0 10Z" fill="#b7630b"/></marker>
-<marker id="tls-start" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="4" markerHeight="4" orient="auto"><path d="M10 0L0 5 10 10Z" fill="#b7630b"/></marker>
-</defs>
-<rect x="0" y="0" width="1660" height="1000" rx="0" fill="#f8fafc" stroke="none" stroke-width="2"/>
-<rect x="0" y="0" width="1660" height="104" rx="0" fill="#103945" stroke="none" stroke-width="2"/>
-<g transform="translate(30 16) scale(.56)"><rect x="1" y="1" width="126" height="126" rx="26" fill="#073943" stroke="#22606a" stroke-width="2"/>
-  <path fill="#ffc34c" d="M101 12q2 10 11 12-9 2-11 12-2-10-11-12 9-2 11-12Z"/>
-  <g id="hat">
-    <path fill="#a3b3c9" d="m23 38 6-16L40 11q4-4 9-1l16 11q5 3 8 10l14 24-51 5 9-22-4-12Z"/>
-    <path fill="#e2ecf6" d="m23 38 6-16L40 11q4-4 9-1L37 24Z"/>
-    <path fill="#687f99" d="m23 38 14-14 8-11 2 15 14-5q-11 5-16 15l-4-12Zm14 20 8-20 21-8-16 12q9-2 24-1L54 54Zm33-29 12 20-9-3-7-8q6-3 4-9Z"/>
-    <path fill="#dbe6ef" d="m46 38 20-8-14 10Zm-4 13q10-8 32-10L52 51Z"/>
-    <path fill="#ffc34c" d="M39 52q21-6 44-5l5 9-53 6Z"/>
-    <path fill="#536b83" d="M10 69q7-15 25-12 26-6 53-5 23-8 31 4-8-3-16 6Q80 82 32 68q-12-5-22 1Z"/>
-    <path fill="#bbcbdb" d="M10 69q7-15 25-12 26-6 53-5 23-8 31 4-12-5-29 2Q54 69 34 63 18 59 10 69Z"/>
-    <path fill="#eef5fb" d="M10 69q7-15 25-12l22 6q-8 2-23 0-16-4-24 6Zm49-6q16-8 29-11 23-8 31 4-13-7-29 0Z"/>
-    <path fill="#263e52" d="M30 66q17-1 27 0 13 0 25-4 7-2 20-2Q73 80 30 66Z"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1760" height="1112" viewBox="0 0 1760 1112" role="img" aria-labelledby="title description">
+  <title id="title">YouShallNotPass · Network and process architecture</title>
+  <desc id="description">Internet traffic enters through a firewall. NGINX checks access with Ruby-Management over checks.sock and forwards approved requests directly to web hosts. Only sign-in portals use Ruby-Public, which asks Management to verify credentials. Trusted LAN clients reach the console, API and metrics through NGINX. Ruby-Relay checks stream access with Management and sends data to stream targets. For optional TCP TLS termination, Relay sends the encrypted connection to NGINX and NGINX forwards plain TCP.</desc>
+  <defs>
+    <style>
+      text { font-family: "DejaVu Sans", Arial, sans-serif; fill: #113743 }
+      .title { font-size: 32px; font-weight: 700 }
+      .heading { font-size: 27px; font-weight: 700 }
+      .name { font-size: 23px; font-weight: 700 }
+      .label { font-size: 20px; font-weight: 700 }
+      .body { font-size: 20px }
+      .note { font-size: 18px }
+      .tag { font-size: 16px; font-weight: 700; letter-spacing: 1.6px }
+      .socket { font: bold 19px "DejaVu Sans Mono", monospace }
+      .wire { fill: none; stroke-width: 3.8; stroke-linejoin: round }
+      .rpc { stroke-dasharray: 8 6 }
+    </style>
+    <marker id="arrow-web" markerWidth="4" markerHeight="4" viewBox="0 0 10 10" refX="9" refY="5" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#00796c"/></marker>
+    <marker id="arrow-rpc" markerWidth="4" markerHeight="4" viewBox="0 0 10 10" refX="9" refY="5" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#674498"/></marker>
+    <marker id="arrow-stream" markerWidth="4" markerHeight="4" viewBox="0 0 10 10" refX="9" refY="5" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#225fbd"/></marker>
+    <marker id="arrow-tls" markerWidth="4" markerHeight="4" viewBox="0 0 10 10" refX="9" refY="5" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#a45307"/></marker>
+  </defs>
+  <g id="canvas">
+    <rect x="0" y="0" width="1760" height="1112" rx="0" fill="#f8fafc" stroke="none" stroke-width="2"/>
+    <rect x="0" y="0" width="1760" height="105" rx="0" fill="#103945" stroke="none" stroke-width="2"/>
+    <g transform="translate(24 14) scale(.60)">
+      <rect x="1" y="1" width="126" height="126" rx="26" fill="#073943" stroke="#22606a" stroke-width="2"/>
+      <path fill="#ffc34c" d="M101 12q2 10 11 12-9 2-11 12-2-10-11-12 9-2 11-12Z"/>
+      <g id="hat">
+        <path fill="#a3b3c9" d="m23 38 6-16L40 11q4-4 9-1l16 11q5 3 8 10l14 24-51 5 9-22-4-12Z"/>
+        <path fill="#e2ecf6" d="m23 38 6-16L40 11q4-4 9-1L37 24Z"/>
+        <path fill="#687f99" d="m23 38 14-14 8-11 2 15 14-5q-11 5-16 15l-4-12Zm14 20 8-20 21-8-16 12q9-2 24-1L54 54Zm33-29 12 20-9-3-7-8q6-3 4-9Z"/>
+        <path fill="#dbe6ef" d="m46 38 20-8-14 10Zm-4 13q10-8 32-10L52 51Z"/>
+        <path fill="#ffc34c" d="M39 52q21-6 44-5l5 9-53 6Z"/>
+        <path fill="#536b83" d="M10 69q7-15 25-12 26-6 53-5 23-8 31 4-8-3-16 6Q80 82 32 68q-12-5-22 1Z"/>
+        <path fill="#bbcbdb" d="M10 69q7-15 25-12 26-6 53-5 23-8 31 4-12-5-29 2Q54 69 34 63 18 59 10 69Z"/>
+        <path fill="#eef5fb" d="M10 69q7-15 25-12l22 6q-8 2-23 0-16-4-24 6Zm49-6q16-8 29-11 23-8 31 4-13-7-29 0Z"/>
+        <path fill="#263e52" d="M30 66q17-1 27 0 13 0 25-4 7-2 20-2Q73 80 30 66Z"/>
+      </g>
+      <g id="access">
+        <circle cx="30" cy="94" r="10" stroke="#55efc0" stroke-width="7" fill="none"/>
+        <path fill="#55efc0" d="M41 89h31V78l19 16-19 16V99H41Z"/>
+        <rect x="98" y="76" width="10" height="36" rx="2.5" fill="#ffc34c"/>
+      </g>
+    </g>
+    <text x="122" y="49" class="title" style="fill:#fff" text-anchor="start">YouShallNotPass</text>
+    <text x="123" y="81" class="body" style="fill:#c6e7e6" text-anchor="start">Network and process architecture</text>
+    <path d="M744 54h48" stroke="#67ebd4" stroke-width="4"/>
+    <text x="804" y="61" class="body" style="fill:#fff" text-anchor="start">Web traffic</text>
+    <path d="M963 54h48" stroke="#94c4ff" stroke-width="4"/>
+    <text x="1023" y="61" class="body" style="fill:#fff" text-anchor="start">TCP / UDP</text>
+    <path d="M1177 54h48" stroke="#ffc361" stroke-width="4"/>
+    <text x="1237" y="61" class="body" style="fill:#fff" text-anchor="start">TLS termination</text>
+    <path d="M1466 54h48" stroke="#e2c6ff" stroke-width="4" stroke-dasharray="8 6"/>
+    <text x="1526" y="61" class="body" style="fill:#fff" text-anchor="start">Internal messages</text>
   </g>
-  <g id="access">
-    <circle cx="30" cy="94" r="10" stroke="#55efc0" stroke-width="7" fill="none"/>
-    <path fill="#55efc0" d="M41 89h31V78l19 16-19 16V99H41Z"/>
-    <rect x="98" y="76" width="10" height="36" rx="2.5" fill="#ffc34c"/>
+  <g id="zones">
+    <rect x="405" y="131" width="996" height="850" rx="23" fill="#edf4f7" stroke="#a1bdc9" stroke-width="2"/>
+    <text x="432" y="168" class="tag" style="fill:#405e6d" text-anchor="start">DOCKER CONTAINER</text>
+    <text x="1373" y="168" class="note" style="fill:#536e7c" text-anchor="end">YouShallNotPass</text>
+    <text x="103" y="168" class="tag" style="fill:#405e6d" text-anchor="middle">CLIENTS</text>
+    <text x="294" y="168" class="tag" style="fill:#405e6d" text-anchor="middle">EDGE</text>
+    <text x="1618" y="168" class="tag" style="fill:#405e6d" text-anchor="middle">INTERNAL NETWORK</text>
   </g>
-</g>
-<text x="124" y="48" class="heading" style="fill:#fff" text-anchor="start">YouShallNotPass</text>
-<text x="124" y="77" class="body" style="fill:#c6e7e6" text-anchor="start">Network and process architecture</text>
-<path d="M790 54h38" stroke="#4ee0c3" stroke-width="4" />
-<text x="838" y="60" class="note" style="fill:#fff" text-anchor="start">HTTP / HTTPS</text>
-<path d="M1005 54h38" stroke="#91bdff" stroke-width="4" />
-<text x="1053" y="60" class="note" style="fill:#fff" text-anchor="start">TCP / UDP</text>
-<path d="M1195 54h38" stroke="#ffc361" stroke-width="4" />
-<text x="1243" y="60" class="note" style="fill:#fff" text-anchor="start">Stream TLS</text>
-<path d="M1396 54h38" stroke="#d9b8ff" stroke-width="4" stroke-dasharray="7 5"/>
-<text x="1444" y="60" class="note" style="fill:#fff" text-anchor="start">Internal control</text>
-<rect x="490" y="133" width="790" height="752" rx="24" fill="#edf4f7" stroke="#a8c4ce" stroke-width="2"/>
-<text x="522" y="171" class="tag" style="fill:#46616f" text-anchor="start">DOCKER CONTAINER</text>
-<text x="1248" y="171" class="note" style="fill:#46616f" text-anchor="end">YouShallNotPass</text>
-<text x="125" y="170" class="tag" style="fill:#46616f" text-anchor="middle">CLIENTS</text>
-<text x="354" y="170" class="tag" style="fill:#46616f" text-anchor="middle">NETWORK EDGE</text>
-<text x="1510" y="170" class="tag" style="fill:#46616f" text-anchor="middle">INTERNAL NETWORK</text>
-<rect x="26" y="214" width="198" height="132" rx="16" fill="#fff" stroke="#ccdce3" stroke-width="2"/>
-<path transform="translate(104 230)" d="M21 0a21 21 0 1 1 0 42a21 21 0 1 1 0-42 M0 21h42 M21 0C8 10 8 32 21 42C34 32 34 10 21 0" stroke="#007b72" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
-<text x="125" y="306" class="heading" style="fill:#103945" text-anchor="middle">Internet</text>
-<text x="125" y="331" class="note" style="fill:#46616f" text-anchor="middle">Web clients</text>
-<rect x="1387" y="193" width="246" height="170" rx="16" fill="#fff" stroke="#ccdce3" stroke-width="2"/>
-<text x="1510" y="229" class="heading" style="fill:#103945" text-anchor="middle">Trusted LAN</text>
-<text x="1510" y="262" class="note" style="fill:#007b72" text-anchor="middle">81 · HTTPS</text>
-<text x="1510" y="284" class="note" style="fill:#46616f" text-anchor="middle">Console and API</text>
-<text x="1510" y="317" class="note" style="fill:#007b72" text-anchor="middle">82 · HTTP</text>
-<text x="1510" y="339" class="note" style="fill:#46616f" text-anchor="middle">Prometheus /metrics</text>
-<rect x="26" y="703" width="198" height="132" rx="16" fill="#fff" stroke="#ccdce3" stroke-width="2"/>
-<path transform="translate(103 720)" d="M1 1h42v29H1z M22 30v9 M10 39h24 M10 10l6 5-6 5 M22 21h10" stroke="#2966c1" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
-<text x="125" y="795" class="heading" style="fill:#103945" text-anchor="middle">Internet</text>
-<text x="125" y="820" class="note" style="fill:#46616f" text-anchor="middle">Stream clients</text>
-<rect x="270" y="193" width="170" height="662" rx="16" fill="#e1eaf0" stroke="#c4d5dc" stroke-width="2"/>
-<text x="355" y="232" class="heading" style="fill:#103945" text-anchor="middle">Firewall</text>
-<rect x="284" y="246" width="142" height="68" rx="10" fill="#fff" stroke="none" stroke-width="2"/>
-<text x="355" y="275" class="body" style="fill:#007b72" text-anchor="middle">80 / 443</text>
-<text x="355" y="300" class="note" style="fill:#46616f" text-anchor="middle">HTTP / HTTPS</text>
-<path d="M224 280H282" stroke="#007b72" stroke-width="3.5" fill="none" stroke-linejoin="round"  marker-end="url(#web-end)"/>
-<rect x="284" y="735" width="142" height="68" rx="10" fill="#fff" stroke="none" stroke-width="2"/>
-<text x="355" y="764" class="body" style="fill:#2966c1" text-anchor="middle">TCP / UDP</text>
-<text x="355" y="789" class="note" style="fill:#46616f" text-anchor="middle">Stream ports</text>
-<path d="M224 769H282" stroke="#2966c1" stroke-width="3.5" fill="none" stroke-linejoin="round"  marker-end="url(#stream-end)"/>
-<path d="M426 280H538" stroke="#007b72" stroke-width="3.5" fill="none" stroke-linejoin="round"  marker-end="url(#web-end)"/>
-<path d="M426 769H538" stroke="#2966c1" stroke-width="3.5" fill="none" stroke-linejoin="round"  marker-end="url(#stream-end)"/>
-<path transform="translate(327 485)" d="M28 0L55 10V30Q55 52 28 66Q1 52 1 30V10Z M15 31l9 9 18-21" stroke="#46616f" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
-<rect x="540" y="198" width="655" height="147" rx="16" fill="#fff" stroke="#c8dbe2" stroke-width="2"/>
-<rect x="541" y="215" width="6" height="113" rx="3" fill="#007b72" stroke="none" stroke-width="2"/>
-<text x="564" y="238" class="heading" style="fill:#007b72" text-anchor="start">NGINX</text>
-<text x="564" y="272" class="body" style="fill:#46616f" text-anchor="start">Routes HTTP, HTTPS and WebSocket traffic</text>
-<text x="564" y="299" class="body" style="fill:#46616f" text-anchor="start">Forwards host traffic after the access check</text>
-<text x="564" y="326" class="body" style="fill:#46616f" text-anchor="start">Terminates TLS for configured TCP streams</text>
-<rect x="519" y="439" width="316" height="163" rx="16" fill="#fff" stroke="#c8dbe2" stroke-width="2"/>
-<rect x="520" y="456" width="6" height="129" rx="3" fill="#7350a1" stroke="none" stroke-width="2"/>
-<text x="543" y="479" class="heading" style="fill:#7350a1" text-anchor="start">Ruby-Management</text>
-<text x="543" y="513" class="body" style="fill:#46616f" text-anchor="start">Puma · console and API</text>
-<text x="543" y="540" class="body" style="fill:#46616f" text-anchor="start">Access checks and sessions</text>
-<text x="543" y="567" class="body" style="fill:#46616f" text-anchor="start">Stream grants and metrics</text>
-<rect x="955" y="439" width="256" height="163" rx="16" fill="#fff" stroke="#c8dbe2" stroke-width="2"/>
-<rect x="956" y="456" width="6" height="129" rx="3" fill="#7350a1" stroke="none" stroke-width="2"/>
-<text x="979" y="479" class="heading" style="fill:#7350a1" text-anchor="start">Ruby-Public</text>
-<text x="979" y="513" class="body" style="fill:#46616f" text-anchor="start">Host and stream login</text>
-<text x="979" y="540" class="body" style="fill:#46616f" text-anchor="start">CSRF, cookies, HTML</text>
-<text x="979" y="567" class="body" style="fill:#46616f" text-anchor="start">No database access</text>
-<path d="M556 347V437" stroke="#7350a1" stroke-width="3.5" fill="none" stroke-linejoin="round" stroke-dasharray="8 7" marker-start="url(#ctrl-start)" marker-end="url(#ctrl-end)"/>
-<text x="573" y="374" class="note" style="fill:#7350a1" text-anchor="start">HTTP · Puma</text>
-<text x="573" y="399" class="note" style="fill:#7350a1" text-anchor="start">Console and API</text>
-<text x="573" y="424" class="note" style="fill:#7350a1" text-anchor="start">Prometheus /metrics</text>
-<path d="M769 347V437" stroke="#7350a1" stroke-width="3.5" fill="none" stroke-linejoin="round" stroke-dasharray="8 7" marker-start="url(#ctrl-start)" marker-end="url(#ctrl-end)"/>
-<text x="786" y="374" class="note" style="fill:#7350a1" text-anchor="start">SCGI · checks.sock</text>
-<text x="786" y="399" class="note" style="fill:#7350a1" text-anchor="start">Network rules,</text>
-<text x="786" y="424" class="note" style="fill:#7350a1" text-anchor="start">sessions, Basic auth</text>
-<path d="M976 347V437" stroke="#7350a1" stroke-width="3.5" fill="none" stroke-linejoin="round" stroke-dasharray="8 7" marker-start="url(#ctrl-start)" marker-end="url(#ctrl-end)"/>
-<text x="993" y="374" class="note" style="fill:#7350a1" text-anchor="start">SCGI · public.sock</text>
-<text x="993" y="399" class="note" style="fill:#7350a1" text-anchor="start">Sign-in pages,</text>
-<text x="993" y="424" class="note" style="fill:#7350a1" text-anchor="start">forms and assets</text>
-<path d="M837 521H953" stroke="#7350a1" stroke-width="3.5" fill="none" stroke-linejoin="round" stroke-dasharray="8 7" marker-start="url(#ctrl-start)" marker-end="url(#ctrl-end)"/>
-<text x="895" y="477" class="note" style="fill:#7350a1" text-anchor="middle">Private</text>
-<text x="895" y="499" class="note" style="fill:#7350a1" text-anchor="middle">sockets</text>
-<text x="895" y="551" class="note" style="fill:#7350a1" text-anchor="middle">Sign-in</text>
-<text x="895" y="573" class="note" style="fill:#7350a1" text-anchor="middle">decisions</text>
-<rect x="540" y="700" width="655" height="145" rx="16" fill="#fff" stroke="#c8dbe2" stroke-width="2"/>
-<rect x="541" y="717" width="6" height="111" rx="3" fill="#2966c1" stroke="none" stroke-width="2"/>
-<text x="564" y="740" class="heading" style="fill:#2966c1" text-anchor="start">Ruby-Relay</text>
-<text x="564" y="774" class="body" style="fill:#46616f" text-anchor="start">Starts only for enabled streams</text>
-<text x="564" y="801" class="body" style="fill:#46616f" text-anchor="start">Checks access with Management</text>
-<text x="564" y="828" class="body" style="fill:#46616f" text-anchor="start">Forwards TCP and UDP payloads</text>
-<path d="M593 604V698" stroke="#7350a1" stroke-width="3.5" fill="none" stroke-linejoin="round" stroke-dasharray="8 7" marker-start="url(#ctrl-start)" marker-end="url(#ctrl-end)"/>
-<text x="615" y="643" class="note" style="fill:#7350a1" text-anchor="start">Unix socket · rules, access decisions and statistics</text>
-<text x="615" y="670" class="note" style="fill:#7350a1" text-anchor="start">Pipe · configuration changes</text>
-<path d="M1160 699V644H1234V384H1160V347" stroke="#b7630b" stroke-width="3.5" fill="none" stroke-linejoin="round"  marker-end="url(#tls-end)"/>
-<g transform="translate(1259 514) rotate(-90)">
-<text x="0" y="0" class="note" style="fill:#b7630b" text-anchor="middle">TLS via Unix socket</text>
-</g>
-<rect x="1387" y="411" width="246" height="151" rx="16" fill="#fff" stroke="#ccdce3" stroke-width="2"/>
-<path transform="translate(1485 429)" d="M0 0h50v16H0z M0 23h50v16H0z M8 8h3 M8 31h3 M30 8h12 M30 31h12" stroke="#007b72" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
-<text x="1510" y="508" class="heading" style="fill:#103945" text-anchor="middle">Hosts</text>
-<text x="1510" y="539" class="body" style="fill:#46616f" text-anchor="middle">HTTP / HTTPS</text>
-<rect x="1387" y="696" width="246" height="151" rx="16" fill="#fff" stroke="#ccdce3" stroke-width="2"/>
-<path transform="translate(1485 714)" d="M0 0h50v16H0z M0 23h50v16H0z M8 8h3 M8 31h3 M30 8h12 M30 31h12" stroke="#2966c1" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
-<text x="1510" y="793" class="heading" style="fill:#103945" text-anchor="middle">Stream targets</text>
-<text x="1510" y="824" class="body" style="fill:#46616f" text-anchor="middle">TCP / UDP</text>
-<path d="M1387 252H1197" stroke="#007b72" stroke-width="3.5" fill="none" stroke-linejoin="round"  marker-end="url(#web-end)"/>
-<text x="1330" y="237" class="note" style="fill:#007b72" text-anchor="middle">81 / 82</text>
-<path d="M1195 294H1357V486H1385" stroke="#007b72" stroke-width="3.5" fill="none" stroke-linejoin="round"  marker-end="url(#web-end)"/>
-<path d="M1195 770H1385" stroke="#2966c1" stroke-width="3.5" fill="none" stroke-linejoin="round"  marker-end="url(#stream-end)"/>
-<path d="M1195 323H1327V640Q1327 663 1350 663H1510V694" stroke="#b7630b" stroke-width="3.5" fill="none" stroke-linejoin="round"  marker-end="url(#tls-end)"/>
-<text x="1350" y="605" class="body" style="fill:#b7630b" text-anchor="start">Plain TCP after TLS</text>
-<text x="1350" y="632" class="body" style="fill:#b7630b" text-anchor="start">termination · optional</text>
-<rect x="26" y="908" width="1607" height="68" rx="12" fill="#e2eef0" stroke="none" stroke-width="2"/>
-<text x="50" y="949" class="tag" style="fill:#103945" text-anchor="start">STREAM LOGIN</text>
-<text x="240" y="949" class="body" style="fill:#103945" text-anchor="start">The browser keeps a grant alive via HTTPS. Everyone sharing the same public IP can use that stream while the grant is active.</text>
+  <g id="internet-and-firewall">
+    <rect x="20" y="195" width="167" height="145" rx="16" fill="#fff" stroke="#c2d5dd" stroke-width="2"/>
+    <path d="M22 1a21 21 0 1 1 0 42a21 21 0 1 1 0-42 M1 22h42 M22 1C9 10 9 34 22 43C35 34 35 10 22 1" transform="translate(82 212)" fill="none" stroke="#00796c" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="104" y="290" class="name" style="fill:#113743" text-anchor="middle">Internet</text>
+    <text x="104" y="319" class="note" style="fill:#405e6d" text-anchor="middle">Web clients</text>
+    <rect x="20" y="808" width="167" height="145" rx="16" fill="#fff" stroke="#c2d5dd" stroke-width="2"/>
+    <path d="M2 5H42V34H2ZM22 34V41M11 41H33M10 14l6 5-6 5M21 25h10" transform="translate(82 825)" fill="none" stroke="#225fbd" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="104" y="903" class="name" style="fill:#113743" text-anchor="middle">Internet</text>
+    <text x="104" y="932" class="note" style="fill:#405e6d" text-anchor="middle">Stream clients</text>
+    <rect x="220" y="192" width="149" height="765" rx="17" fill="#e1ebf0" stroke="#c7d9e1" stroke-width="2"/>
+    <text x="294" y="231" class="name" style="fill:#113743" text-anchor="middle">Firewall</text>
+    <rect x="228" y="248" width="133" height="72" rx="10" fill="#fff" stroke="none" stroke-width="2"/>
+    <text x="294" y="280" class="label" style="fill:#00796c" text-anchor="middle">80 / 443</text>
+    <text x="294" y="306" class="note" style="fill:#405e6d" text-anchor="middle">HTTP / HTTPS</text>
+    <path d="M187 284H226" class="wire web" stroke="#00796c" marker-end="url(#arrow-web)"/>
+    <path d="M361 284H431" class="wire web" stroke="#00796c" marker-end="url(#arrow-web)"/>
+    <rect x="228" y="840" width="133" height="72" rx="10" fill="#fff" stroke="none" stroke-width="2"/>
+    <text x="294" y="872" class="label" style="fill:#225fbd" text-anchor="middle">TCP / UDP</text>
+    <text x="294" y="898" class="note" style="fill:#405e6d" text-anchor="middle">Stream ports</text>
+    <path d="M187 876H226" class="wire stream" stroke="#225fbd" marker-end="url(#arrow-stream)"/>
+    <path d="M361 876H431" class="wire stream" stroke="#225fbd" marker-end="url(#arrow-stream)"/>
+    <path d="M22 2 40 9v12q0 12-18 22Q4 33 4 21V9ZM13 21l6 6 12-13" transform="translate(272 530)" fill="none" stroke="#536e7c" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g id="nginx">
+    <rect x="433" y="191" width="892" height="156" rx="16" fill="#fff" stroke="#c2d5dd" stroke-width="2"/>
+    <rect x="434" y="208" width="6" height="122" rx="3" fill="#00796c" stroke="none" stroke-width="2"/>
+    <path d="M3 22h9C22 22 20 9 30 9h10M12 22c10 0 8 13 18 13h10M34 3l6 6-6 6m0 14 6 6-6 6" transform="translate(456 213)" fill="none" stroke="#00796c" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="515" y="245" class="heading" style="fill:#00796c" text-anchor="start">NGINX</text>
+    <text x="653" y="244" class="body" style="fill:#405e6d" text-anchor="start">HTTP, HTTPS and WebSockets</text>
+    <text x="462" y="286" class="body" style="fill:#405e6d" text-anchor="start">Forwards approved requests, including app logins, directly to hosts.</text>
+    <text x="462" y="319" class="body" style="fill:#405e6d" text-anchor="start">An optional console hostname on port 443 serves the web UI only.</text>
+  </g>
+  <g id="lan-services">
+    <rect x="1497" y="193" width="241" height="172" rx="16" fill="#fff" stroke="#c2d5dd" stroke-width="2"/>
+    <text x="1617" y="229" class="name" style="fill:#113743" text-anchor="middle">Trusted LAN</text>
+    <text x="1617" y="264" class="label" style="fill:#00796c" text-anchor="middle">HTTPS · 81</text>
+    <text x="1617" y="289" class="note" style="fill:#405e6d" text-anchor="middle">Console and API</text>
+    <text x="1617" y="324" class="label" style="fill:#00796c" text-anchor="middle">HTTP · 82</text>
+    <text x="1617" y="348" class="note" style="fill:#405e6d" text-anchor="middle">Prometheus /metrics</text>
+    <path d="M1497 256H1327" class="wire web" stroke="#00796c" marker-end="url(#arrow-web)"/>
+    <text x="1437" y="241" class="note" style="fill:#00796c" text-anchor="middle">81 / 82</text>
+    <rect x="1497" y="448" width="241" height="155" rx="16" fill="#fff" stroke="#c2d5dd" stroke-width="2"/>
+    <path d="M2 3H42V17H2ZM2 26H42V40H2ZM9 10h2m-2 23h2m13-23h10M24 33h10" transform="translate(1595 469)" fill="none" stroke="#00796c" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="1617" y="552" class="heading" style="fill:#113743" text-anchor="middle">Hosts</text>
+    <text x="1617" y="581" class="body" style="fill:#405e6d" text-anchor="middle">HTTP / HTTPS</text>
+    <path d="M1325 290H1450Q1464 290 1464 304V512Q1464 526 1478 526H1495" class="wire web" stroke="#00796c" marker-end="url(#arrow-web)"/>
+  </g>
+  <g id="internal-sockets">
+    <path d="M455 489V349" class="wire rpc" stroke="#674498" marker-end="url(#arrow-rpc)"/>
+    <text x="470" y="394" class="socket" style="fill:#674498" text-anchor="start">status.sock</text>
+    <text x="470" y="423" class="note" style="fill:#405e6d" text-anchor="start">Status query</text>
+    <text x="470" y="452" class="note" style="fill:#405e6d" text-anchor="start">HUP to reload</text>
+    <path d="M616 349V489" class="wire rpc" stroke="#674498" marker-end="url(#arrow-rpc)"/>
+    <text x="631" y="394" class="socket" style="fill:#674498" text-anchor="start">checks.sock</text>
+    <text x="631" y="423" class="note" style="fill:#405e6d" text-anchor="start">SCGI · Access check</text>
+    <text x="631" y="452" class="note" style="fill:#405e6d" text-anchor="start">No URL or body</text>
+    <path d="M841 349V489" class="wire rpc" stroke="#674498" marker-end="url(#arrow-rpc)"/>
+    <text x="856" y="394" class="socket" style="fill:#674498" text-anchor="start">management.sock</text>
+    <text x="856" y="423" class="note" style="fill:#405e6d" text-anchor="start">HTTP · Puma</text>
+    <text x="856" y="452" class="note" style="fill:#405e6d" text-anchor="start">Console, API, metrics</text>
+    <path d="M1081 349V489" class="wire rpc" stroke="#674498" marker-end="url(#arrow-rpc)"/>
+    <text x="1096" y="394" class="socket" style="fill:#674498" text-anchor="start">public.sock</text>
+    <text x="1096" y="423" class="note" style="fill:#405e6d" text-anchor="start">SCGI · Sign-in pages</text>
+    <text x="1096" y="452" class="note" style="fill:#405e6d" text-anchor="start">Forms and heartbeats</text>
+  </g>
+  <g id="management">
+    <rect x="433" y="491" width="507" height="183" rx="16" fill="#fff" stroke="#c2d5dd" stroke-width="2"/>
+    <rect x="434" y="508" width="6" height="149" rx="3" fill="#674498" stroke="none" stroke-width="2"/>
+    <path d="M22 2 40 9v12q0 12-18 22Q4 33 4 21V9ZM13 21l6 6 12-13" transform="translate(457 510)" fill="none" stroke="#674498" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="518" y="541" class="heading" style="fill:#674498" text-anchor="start">Ruby-Management</text>
+    <text x="460" y="583" class="body" style="fill:#405e6d" text-anchor="start">Checks IP rules, locks and Basic auth.</text>
+    <text x="460" y="616" class="body" style="fill:#405e6d" text-anchor="start">Verifies sessions, passwords and TOTP.</text>
+    <text x="460" y="649" class="body" style="fill:#405e6d" text-anchor="start">Stores sessions and stream grants in SQLite.</text>
+  </g>
+  <g id="public-portal">
+    <rect x="1060" y="491" width="265" height="183" rx="16" fill="#fff" stroke="#c2d5dd" stroke-width="2"/>
+    <rect x="1061" y="508" width="6" height="149" rx="3" fill="#674498" stroke="none" stroke-width="2"/>
+    <path d="M1 5H43V37H1ZM1 15H43M7 10h1m5 0h1M13 25l5 4 11-9" transform="translate(1075 510)" fill="none" stroke="#674498" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="1128" y="540" class="heading" style="fill:#674498" text-anchor="start">Ruby-Public</text>
+    <text x="1082" y="583" class="body" style="fill:#405e6d" text-anchor="start">Host and stream UI</text>
+    <text x="1082" y="616" class="body" style="fill:#405e6d" text-anchor="start">Cookies and CSRF</text>
+    <text x="1082" y="649" class="body" style="fill:#405e6d" text-anchor="start">No database access</text>
+    <text x="1000" y="521" class="note" style="fill:#405e6d" text-anchor="middle">Private</text>
+    <text x="1000" y="545" class="note" style="fill:#405e6d" text-anchor="middle">socket pair</text>
+    <path d="M1060 591H942" class="wire rpc" stroke="#674498" marker-end="url(#arrow-rpc)"/>
+    <text x="1000" y="577" class="note" style="fill:#674498" text-anchor="middle">Verify login</text>
+    <path d="M940 613H1058" class="wire rpc" stroke="#674498" marker-end="url(#arrow-rpc)"/>
+    <text x="1000" y="643" class="note" style="fill:#674498" text-anchor="middle">Decision</text>
+  </g>
+  <g id="stream-control">
+    <path d="M466 804V676" class="wire rpc" stroke="#674498" marker-end="url(#arrow-rpc)"/>
+    <text x="483" y="717" class="label" style="fill:#674498" text-anchor="start">Access requests</text>
+    <text x="483" y="749" class="note" style="fill:#405e6d" text-anchor="start">Stream ID and client IP</text>
+    <text x="483" y="776" class="note" style="fill:#405e6d" text-anchor="start">Rechecks and statistics</text>
+    <path d="M743 676V804" class="wire rpc" stroke="#674498" marker-end="url(#arrow-rpc)"/>
+    <text x="761" y="717" class="label" style="fill:#674498" text-anchor="start">Stream control</text>
+    <text x="761" y="749" class="note" style="fill:#405e6d" text-anchor="start">Socket · Routes and decisions</text>
+    <text x="761" y="776" class="note" style="fill:#405e6d" text-anchor="start">Pipe · Configuration changes</text>
+  </g>
+  <g id="stream-relay">
+    <rect x="433" y="806" width="892" height="149" rx="16" fill="#fff" stroke="#c2d5dd" stroke-width="2"/>
+    <rect x="434" y="823" width="6" height="115" rx="3" fill="#225fbd" stroke="none" stroke-width="2"/>
+    <path d="M2 12H41L32 3M41 12l-9 9M42 32H3l9 9M3 32l9-9" transform="translate(458 827)" fill="none" stroke="#225fbd" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="518" y="858" class="heading" style="fill:#225fbd" text-anchor="start">Ruby-Relay</text>
+    <text x="720" y="857" class="body" style="fill:#405e6d" text-anchor="start">Only runs when streams are enabled</text>
+    <text x="461" y="897" class="body" style="fill:#405e6d" text-anchor="start">Sends UDP straight to the target. TCP can go through NGINX for TLS termination.</text>
+    <text x="461" y="928" class="body" style="fill:#405e6d" text-anchor="start">Only the relay and optional NGINX listener handle stream data.</text>
+    <rect x="1497" y="802" width="241" height="157" rx="16" fill="#fff" stroke="#c2d5dd" stroke-width="2"/>
+    <path d="M2 3H42V17H2ZM2 26H42V40H2ZM9 10h2m-2 23h2m13-23h10M24 33h10" transform="translate(1595 825)" fill="none" stroke="#225fbd" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="1617" y="904" class="name" style="fill:#113743" text-anchor="middle">Stream targets</text>
+    <text x="1617" y="935" class="body" style="fill:#405e6d" text-anchor="middle">TCP / UDP</text>
+    <path d="M1325 887H1495" class="wire stream" stroke="#225fbd" marker-end="url(#arrow-stream)"/>
+  </g>
+  <g id="optional-tcp-tls">
+    <path d="M1235 806V758Q1235 744 1249 744H1341Q1355 744 1355 730V395Q1355 381 1341 381H1305Q1291 381 1291 367V349" class="wire tls" stroke="#a45307" marker-end="url(#arrow-tls)"/>
+    <text x="0" y="0" class="body" style="fill:#a45307" text-anchor="middle" transform="translate(1385 568) rotate(-90)">TCP with TLS · Unix socket</text>
+    <path d="M1325 326H1413Q1427 326 1427 340V736Q1427 750 1441 750H1603Q1617 750 1617 764V800" class="wire tls" stroke="#a45307" marker-end="url(#arrow-tls)"/>
+    <text x="1586" y="671" class="label" style="fill:#a45307" text-anchor="middle">Optional TCP route</text>
+    <text x="1586" y="705" class="body" style="fill:#a45307" text-anchor="middle">NGINX ends TLS and</text>
+    <text x="1586" y="730" class="body" style="fill:#a45307" text-anchor="middle">forwards plain TCP.</text>
+  </g>
+  <g id="access-notes">
+    <rect x="20" y="1004" width="1720" height="88" rx="14" fill="#e1eff0" stroke="none" stroke-width="2"/>
+    <path d="M8 19H36V42H8ZM13 19V12a9 9 0 0 1 18 0v7M22 28v5" transform="translate(44 1026)" fill="none" stroke="#00796c" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="105" y="1041" class="label" style="fill:#113743" text-anchor="start">Hosts without a portal</text>
+    <text x="105" y="1070" class="body" style="fill:#405e6d" text-anchor="start">IP rules and locks still apply. Ruby-Public is skipped.</text>
+    <path d="M0 0v57" transform="translate(754 1019)" fill="none" stroke="#accacb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M22 2a20 20 0 1 0 0 40a20 20 0 0 0 0-40M22 10v13l9 5" transform="translate(781 1026)" fill="none" stroke="#00796c" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="845" y="1041" class="label" style="fill:#113743" text-anchor="start">Stream access is shared by source IP</text>
+    <text x="845" y="1070" class="body" style="fill:#405e6d" text-anchor="start">Keep the tab open. Other clients with the same IP can also use the stream.</text>
+  </g>
 </svg>

@@ -2,7 +2,9 @@
 
 [![Internet clients through the firewall, trusted LAN access to NGINX, Docker processes, hosts and stream targets](architecture.svg)](architecture.svg)
 
-Solid arrows show the direction in which connections are initiated. Responses travel back along the same paths. Dashed arrows show communication between processes. In this example, only Internet traffic crosses the edge firewall. Trusted LAN clients connect directly to NGINX for the console, API and metrics. The supplied Compose file publishes ports 81 and 82 on the host. Restrict those ports to trusted clients and forward only public web and required stream ports at the network edge.
+Solid arrows trace web requests and stream traffic. Responses travel back along the same paths. Dashed arrows trace internal requests, decisions and notifications. Ruby-Management reads NGINX status through `status.sock`. To reload a configuration, it checks the file with `nginx -t`, sends the NGINX master a `HUP` signal and verifies the active revision through `status.sock`.
+
+In this example, only Internet traffic crosses the edge firewall. Trusted LAN clients connect directly to NGINX for the console, API and metrics. The supplied Compose file publishes ports 81 and 82 on the host. Restrict those ports to trusted clients and forward only public web and required stream ports at the network edge.
 
 | Incoming traffic | Route inside the container |
 | --- | --- |

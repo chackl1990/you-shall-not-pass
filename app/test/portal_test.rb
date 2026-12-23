@@ -185,6 +185,57 @@ class PortalTest < GateTest
     assert @checks.alive?
   end
 
+  def test_nginx_default_http_host_does_not_choose_policy_or_deny_every_request
+    host = Store.save('hosts', 'enabled'=>true, 'type'=>'proxy', 'login'=>'none')
+    scope = "hosts:#{host['id']}"
+    fields = {'HTTP_HOST'=>'unrelated.example.test:8443'}
+    check = ->(target, headers) { portal_request('GET','',scope:target,check:true,headers:headers).status }
+    assert_equal 204, check.call('global', fields)
+    route = fields.merge('GATE_LOCATION'=>LocationPolicy.selector(host, 0))
+    assert_equal 200, check.call(scope, route)
+    assert_equal 401, check.call(@scope, fields)
+    assert_equal 403, check.call(scope, route.merge('HTTP_OTHER'=>'unknown'))
+    assert_equal 403, check.call(scope, route.merge('PATH_INFO'=>'/login'))
+    Store.save('locks', 'type'=>'hard', 'scope'=>scope, 'rule'=>'192.0.2.1')
+    assert_equal 403, check.call(scope, route)
+    assert_equal 204, check.call('global', fields)
+  end
+
+  def test_denial_diagnostics_are_rate_limited_private_and_do_not_cache_policy
+    start_public
+    host = Store.save('hosts', 'enabled'=>true, 'type'=>'proxy', 'login'=>'none', 'default_rule'=>'deny')
+    scope = "hosts:#{host['id']}"
+    probe = ->(headers = {}) do
+      portal_request('GET','',scope:scope,check:true,headers:headers)
+    end
+    selector = LocationPolicy.selector(host, 0)
+    3.times do
+      response = probe.call('GATE_LOCATION'=>selector, 'COOKIE'=>'example=private-value')
+      assert_equal 403, response.status
+      assert_empty response.body
+      refute_includes response.headers.to_s, 'allow rule'
+    end
+    host = Store.save('hosts', host.merge('default_rule'=>'allow'))
+    assert_equal 403, probe.call('GATE_LOCATION'=>selector).status
+    current = {'GATE_LOCATION'=>LocationPolicy.selector(host, 0)}
+    assert_equal 200, probe.call(current).status
+    assert_equal 403, probe.call(current.merge('XFF'=>'invalid-secret')).status
+    assert_equal 403, probe.call(current.merge('PATH_INFO'=>'/sensitive')).status
+    Store.save('locks', 'type'=>'hard', 'scope'=>scope, 'rule'=>'192.0.2.1')
+    assert_equal 403, probe.call(current).status
+    path = LogFiles.active('ruby_management')
+    messages = File.read(path)
+    assert_equal 1, messages.lines.count { |line| line.include?("Access check 403 · #{scope} · No matching allow rule") }
+    assert_includes messages, 'NGINX host revision differs'
+    assert_includes messages, 'Invalid check metadata'
+    assert_includes messages, 'Unexpected NGINX check fields'
+    assert_includes messages, 'Hard lock matched'
+    refute_match(/private-value|invalid-secret|sensitive|192\.0\.2|[0-9a-f]{64}/, messages)
+    Store.save('settings',Store.settings.merge('monitoring_enabled'=>false))
+    assert_equal 403, probe.call('SCHEME'=>'invalid').status
+    assert_equal messages, File.read(path)
+  end
+
   def test_bodyless_access_check_with_original_post_length
     # NGINX 1.30 copies the main Content-Length even with scgi_pass_request_body off.
     # Keep the sending socket open like NGINX. There are no body bytes to read.

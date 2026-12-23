@@ -308,16 +308,16 @@ module Access
   end
 
   # :allow = no login needed, :login = validate session or credentials, :deny = refuse.
-  def check(host, ip, scope:, peer: ip, metrics: false)
-    return :deny if host && host['migration_blocked']
+  def check(host, ip, scope:, peer: ip, metrics: false, &)
+    return refused(:import_pending, &) if host && host['migration_blocked']
     visitor = address(ip)
     matcher = Matcher.new(visitor)
     settings = Store.settings
-    return :deny if matcher.any?(settings['global_ids'])
-    return :deny if metrics && !metrics_allowed?(settings.fetch('metrics_allow_ids', []), visitor)
-    return :deny if host && host['cloudflare_only'] && !Feeds.cloudflare?(address(peer))
+    return refused(:global_block, &) if matcher.any?(settings['global_ids'])
+    return refused(:metrics_network, &) if metrics && !metrics_allowed?(settings.fetch('metrics_allow_ids', []), visitor)
+    return refused(:cloudflare_required, &) if host && host['cloudflare_only'] && !Feeds.cloudflare?(address(peer))
     state = lock_for(scope, visitor)
-    return :deny if state == :hard
+    return refused(:hard_lock, &) if state == :hard
     return :allow unless host
 
     positive, negative = matcher.any?(host['allow_ids']), matcher.any?(host['deny_ids'])
@@ -328,17 +328,29 @@ module Access
                 else
                   host.fetch('default_rule', 'allow') == 'allow'
                 end
-    return permitted ? :allow : :deny if host.fetch('login', 'none') == 'none'
-    return permitted ? :allow : :login if host['logic'] == 'or'
-    return :deny unless permitted
+    unless permitted
+      return :login if host.fetch('login', 'none') != 'none' && host['logic'] == 'or'
+      return refused(negative ? :deny_list : :default_deny, &)
+    end
+    return :allow if host.fetch('login', 'none') == 'none' || host['logic'] == 'or'
 
     return :allow if matcher.any?(host['bypass_ids'])
     return :allow if host['login'] == 'totp' && state != :soft && skip_otp?(host, ip)
 
     :login
-  rescue Unavailable, ArgumentError
+  rescue Unavailable
+    refused(:source_unavailable, &)
+  rescue ArgumentError
+    refused(:invalid_rule, &)
+  end
+
+  # Only the internal NGINX listener needs a reason. Keep the public decision
+  # unchanged and never re-run a rule or fetch a second policy snapshot.
+  def refused(reason)
+    yield reason if block_given?
     :deny
   end
+  private :refused
 
   def scope_labels(user)
     labels = user['admin'] ? { 'admin' => 'Administration', 'global' => 'Global' } : {}

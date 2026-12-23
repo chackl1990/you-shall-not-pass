@@ -18,22 +18,25 @@ class PortalPolicy
   end
 
   def call(data, access: false)
-    return denied unless PortalProtocol.valid?(data)
+    @access = access
+    @scope = data['scope'] if data.is_a?(Hash)
+    return denied(:invalid_metadata) unless PortalProtocol.valid?(data)
     # The inherited form channels cannot issue NGINX access checks or vice versa.
-    return denied unless access == %w[check global].include?(data['op'])
-    @scope = data.fetch('scope')
+    return denied(:wrong_channel) unless access == %w[check global].include?(data['op'])
     op = data.fetch('op')
     peer = data.fetch('peer')
     if op == 'global'
       ip = Access.client_ip(peer, data['xff'], data['real'])
-      return Access.check(nil, ip, scope:'admin', peer:peer) == :allow ? [204, {}, nil] : denied
+      decision = Access.check(nil, ip, scope:'admin', peer:peer) { |reason| return denied(reason) }
+      return decision == :allow ? [204, {}, nil] : denied
     end
     kind, id = @scope.split(':')
     @resource = Store.get(kind, id)
-    return denied unless @resource && @resource['enabled']
+    return denied(:host_inactive) unless @resource && @resource['enabled']
     if op == 'check'
-      @resource = LocationPolicy.resolve(@resource, data['selector'])
-      return denied unless @resource
+      return denied(:import_pending) if @resource['migration_blocked']
+      @resource = LocationPolicy.resolve(@resource, data['selector']) { |reason| return denied(reason) }
+      return denied(:invalid_location) unless @resource
     else
       return denied unless Proxy.login?(@resource)
     end
@@ -42,7 +45,7 @@ class PortalPolicy
           else
             Access.client_ip(peer, data['xff'], data['real'])
           end
-    decision = Access.check(@resource, @ip, scope:@scope, peer:peer)
+    decision = Access.check(@resource, @ip, scope:@scope, peer:peer) { |reason| return denied(reason) }
     return denied unless %i[allow login].include?(decision)
     return [200, {}, nil] if op == 'asset'
     return approved if op == 'check' && decision == :allow
@@ -72,7 +75,10 @@ class PortalPolicy
 
   def auth_token = @token
   def authorized? = ticket && ticket[:step] == 'active'
-  def denied = [403, {}, nil]
+  def denied(reason = nil)
+    Logbook.access_denied(@scope, reason) if @access && reason
+    [403, {}, nil]
+  end
   def redirect(path) = [303, {'location'=>path}, nil]
   def json(data, status=200) = [status, {}, {'data'=>data}]
 
@@ -95,7 +101,7 @@ class PortalPolicy
     end
     data['tls'] == '1' && authorized? ? approved : [401, {}, nil]
   rescue ArgumentError
-    denied
+    denied(:invalid_credentials)
   end
 
   def stream_page

@@ -284,8 +284,10 @@ module Proxy
     if ENV['YSNP_CONTAINER'] && ENV[key]
       raise ConfigError, 'SCGI sockets must be private inside the container'
     end
+    # Suppress the implicit HTTP_HOST added by newer NGINX versions even
+    # with request headers disabled. Only the form uses the explicit HOST.
     params = {
-      'SCGI'=>'1', 'GATE_SCOPE'=>scope, 'GATE_CHECK'=>check ? '1' : '0',
+      'SCGI'=>'1', 'HTTP_HOST'=>'""', 'GATE_SCOPE'=>scope, 'GATE_CHECK'=>check ? '1' : '0',
       'GATE_IP'=>'$realip_remote_addr', 'GATE_LOCATION'=>selector || '""',
       'SCHEME'=>'$scheme', 'XFF'=>'$http_x_forwarded_for', 'REAL_IP'=>'$http_x_real_ip',
       'CF_IP'=>'$http_cf_connecting_ip'

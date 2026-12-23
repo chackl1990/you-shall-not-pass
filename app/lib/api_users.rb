@@ -126,8 +126,8 @@ module ApiRoutes
           managers = Array(row['manager_ids'])
           changed = ids.include?(row['id']) ? managers | [user['id']] : managers - [user['id']]
           next if managers == changed
-          # Location selectors carry the host revision, including manager metadata.
-          reload ||= kind == 'hosts' && !Array(row['locations']).empty?
+          # Even the implicit proxy root uses a selector bound to manager_ids.
+          reload ||= type == 'proxy' && row.fetch('enabled', true)
           Store.save(kind, row.merge('manager_ids'=>changed))
           Management.audit(@actor, 'Changed managers', "#{kind}:#{row['id']}")
         end

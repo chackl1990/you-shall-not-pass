@@ -85,8 +85,52 @@ module Logbook
     /permission denied/i => 'File or socket permission error'
   }.freeze
 
+  # Only static reasons and validated scope IDs may enter the service log.
+  # Throttle repeated requests across all workers, with a global memory cap.
+  ACCESS_REASONS = {
+    malformed_frame: 'Invalid SCGI frame',
+    check_fields: 'Unexpected NGINX check fields',
+    invalid_scheme: 'Invalid request scheme',
+    invalid_metadata: 'Invalid check metadata or forwarded address',
+    wrong_channel: 'Wrong access channel',
+    host_inactive: 'Host missing or disabled',
+    import_pending: 'Import review incomplete',
+    stale_selector: 'NGINX host revision differs from active rules',
+    invalid_location: 'Location blocked, missing or invalid',
+    global_block: 'Global blocklist matched',
+    hard_lock: 'Hard lock matched',
+    cloudflare_required: 'Direct peer not verified as Cloudflare',
+    deny_list: 'Deny list matched',
+    default_deny: 'No matching allow rule',
+    source_unavailable: 'Required list or address source unavailable',
+    invalid_rule: 'Invalid access rule',
+    invalid_credentials: 'Invalid Basic authentication data'
+  }.freeze
+
+  def access_denied(scope, reason)
+    return unless Store.monitoring? && @denials && (label = ACCESS_REASONS[reason])
+    scope = 'unknown' unless scope.is_a?(String) && scope.ascii_only? && /\A(?:global|hosts:[1-9]\d{0,18})\z/.match?(scope)
+    now = Process.clock_gettime(Process::CLOCK_MONOTONIC, :second)
+    key = [scope, reason]
+    @denial_lock.synchronize do
+      return if @denials.fetch(key, 0) > now
+      if @denials.size >= 256
+        @denials.shift while !@denials.empty? && @denials.first.last <= now
+        return if @denials.size >= 256
+      end
+      @denials.delete(key)
+      @denials[key] = now + 60
+    end
+    event('ruby_management', "Access check 403 · #{scope} · #{label}")
+  rescue StandardError
+    # Logging must never change a decision.
+    nil
+  end
+
   def setup
     @worker = Mutex.new
+    @denial_lock = Mutex.new
+    @denials = {}
     @countries&.close
     @countries = CountryCounters.new
     @servers = {}

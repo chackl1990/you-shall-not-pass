@@ -66,13 +66,21 @@ class AccessListener
     def serve(client)
       # With scgi_pass_request_body off, NGINX 1.30 can still report the
       # original Content-Length. There are never any body bytes to wait for.
+      failure = :malformed_frame
       fields = read_fields(client)
+      # Workers using the previous config can include NGINX's implicit
+      # HTTP_HOST. Never use a request hostname to select the access policy.
+      fields.delete('HTTP_HOST')
+      failure = :check_fields
       raise Invalid unless fields['GATE_CHECK'] == '1' && (fields.keys - FIELDS).empty?
+      failure = :invalid_scheme
       raise Invalid unless %w[https http].include?(fields['SCHEME'])
+      failure = :invalid_metadata
       status, headers = authorize(fields)
       return client.write(EMPTY[status]) if headers.empty? && EMPTY.key?(status)
       write_scgi(client, status, headers)
     rescue Invalid, KeyError, ArgumentError
+      Logbook.access_denied(fields&.[]('GATE_SCOPE'), failure)
       client.write(EMPTY.fetch(403))
     rescue IOError, SystemCallError
       nil

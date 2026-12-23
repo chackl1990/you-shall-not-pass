@@ -26,6 +26,8 @@ NGINX reloads validated configuration on changes. Monitoring separately samples 
 
 ### Host and stream portal
 
+NGINX explicitly suppresses the [implicit SCGI `HTTP_HOST` parameter](https://github.com/nginx/nginx/blob/release-1.30.9/src/http/modules/ngx_http_scgi_module.c#L456-L460). A worker with an older configuration may still supply it. The access listener discards it before validating the remaining fields. NGINX selects the host by its internal ID, and the listener checks the route revision against the current configuration.
+
 NGINX uses three private Unix sockets under `/data/run`. Each has a separate role.
 
 | Socket | Listener | Purpose |

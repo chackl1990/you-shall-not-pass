@@ -164,6 +164,7 @@ class ProxyTest < GateTest
     assert_equal 1, config.scan('proxy_pass http://gate;').size
     assert_includes config, 'proxy_pass http://gate/metrics;'
     assert_equal config.scan('scgi_pass unix:').size, config.scan('scgi_pass_request_headers off;').size
+    assert_equal config.scan('scgi_pass unix:').size, config.scan('scgi_param HTTP_HOST "";').size
     checks = config.scan(/location = \/_nrg\/(?:check|global) \{([^}]+)\}/).flatten
     refute_empty checks
     checks.each do |block|

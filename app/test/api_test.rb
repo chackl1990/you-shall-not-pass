@@ -159,6 +159,32 @@ class ApiTest < GateTest
     end
   end
 
+  def test_manager_assignments_reload_implicit_proxy_roots_once_per_batch
+    @token = login.fetch('token')
+    user = Store.save('users', 'enabled'=>true, 'admin'=>false, 'username'=>'manager')
+    path = "users/#{user['id']}/permissions"
+    hosts = %w[one.test two.test].map do |domain|
+      Store.save('hosts', 'type'=>'proxy', 'enabled'=>true, 'domains'=>[domain], 'target'=>'backend', 'port'=>80)
+    end
+    disabled = Store.save('hosts', 'type'=>'proxy', 'enabled'=>false, 'locations'=>[{'path'=>'/special'}])
+    ids = hosts.map { |host| host['id'] }
+    configs = []
+    render = -> { configs << ids.map { |id| Proxy.locations(Store.get('hosts', id)) } }
+    Proxy.stub(:apply, render) do
+      api('PUT', path, {'proxy_hosts'=>'manage', 'meta'=>{'proxy_host_ids'=>ids}})
+      assert_equal 1, configs.size
+      hosts.each_with_index do |host, index|
+        current = Store.get('hosts', host['id'])
+        assert_nil LocationPolicy.resolve(current, LocationPolicy.selector(host, 0))
+        assert_includes configs.first[index], "scgi_param GATE_LOCATION #{LocationPolicy.selector(current, 0)};"
+      end
+      api('PUT', path, {'proxy_hosts'=>'manage', 'meta'=>{'proxy_host_ids'=>ids + [disabled['id']]}})
+      assert_equal 1, configs.size
+      api('PUT', path, {'proxy_hosts'=>'hidden'})
+      assert_equal 2, configs.size
+    end
+  end
+
   def test_user_management_permissions_and_scoped_logs
     @token = login.fetch('token')
     body = {'email'=>'member@example.org','name'=>'Member','nickname'=>'member','roles'=>[],
@@ -171,7 +197,9 @@ class ApiTest < GateTest
     host = Store.save('hosts','type'=>'proxy','domains'=>['assigned.test'])
     hidden = Store.save('hosts','type'=>'proxy','domains'=>['private.test'])
     api('PUT',"users/#{id}/permissions",{'proxy_hosts'=>'view'},expect:422)
-    api('PUT',"users/#{id}/permissions",{'proxy_hosts'=>'manage','meta'=>{'proxy_host_ids'=>[host['id']]}})
+    Proxy.stub(:apply, true) do
+      api('PUT',"users/#{id}/permissions",{'proxy_hosts'=>'manage','meta'=>{'proxy_host_ids'=>[host['id']]}})
+    end
     assert_equal [host['id']],api('GET',"users/#{id}?expand=permissions")['permissions']['meta']['proxy_host_ids']
     admin = @token
     @token = api('POST','tokens',{'identity'=>body['email'],'secret'=>body['auth']['secret']})['token']
@@ -194,7 +222,7 @@ class ApiTest < GateTest
     api('PUT','users/me/auth',change.merge('current'=>body['auth']['secret']))
     api('GET','users/me',expect:401)
     @token = admin
-    api('PUT',"users/#{id}/permissions",{'proxy_hosts'=>'hidden'})
+    Proxy.stub(:apply, true) { api('PUT',"users/#{id}/permissions",{'proxy_hosts'=>'hidden'}) }
     assert_empty Store.get('hosts',host['id'])['manager_ids']
     api('DELETE',"users/#{id}")
     api('GET',"users/#{id}",expect:404)

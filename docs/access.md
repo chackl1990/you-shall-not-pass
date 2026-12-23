@@ -43,7 +43,7 @@ With authentication enabled, **AND** requires a permitted address and a successf
 
 **Settings → Security → Blocked connection handling** controls what happens after a final HTTP access denial. It leaves the evaluation order, sign-in challenges and upstream responses unchanged. In OR mode a failed network check can still lead to sign-in.
 
-- **Close connection without response (444)** is the default. [NGINX records 444](https://nginx.org/en/docs/http/ngx_http_rewrite_module.html#return) internally and sends no HTTP status line. Over HTTPS the TLS handshake has already completed. With HTTP/2 or HTTP/3 the client may see a stream error. Cloudflare may return [error 520](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-520/).
+- **Close connection without response (444)** is the default. [Angie records 444](https://en.angie.software/angie/docs/configuration/modules/http/http_rewrite/) internally and sends no HTTP status line. Over HTTPS the TLS handshake has already completed. With HTTP/2 or HTTP/3 the client may see a stream error. Cloudflare may return [error 520](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-520/).
 - **Return Forbidden (403)** gives clients an explicit HTTP error. The reason stays in the gateway's [access logs and metrics](monitoring.md#blocked-http-requests).
 
 | Reason | Decision |
@@ -57,7 +57,7 @@ With authentication enabled, **AND** requires a permitted address and a successf
 
 ### Require Cloudflare connection
 
-When this switch is on, NGINX must see a direct peer in the current Cloudflare ranges. A visitor connecting directly to the origin gets blocked even with an Allow match or a valid login. Cloudflare traffic still follows the host rules. Both lists evaluate the visitor address from `CF-Connecting-IP`. If this header is missing, they evaluate the Cloudflare peer address. On proxied requests the verified visitor address replaces both `X-Forwarded-For` and `X-Real-IP`. Access logs and host error country counters use that same address. An unavailable or expired Cloudflare range list blocks access until it recovers.
+When this switch is on, Angie must see a direct peer in the current Cloudflare ranges. A visitor connecting directly to the origin gets blocked even with an Allow match or a valid login. Cloudflare traffic still follows the host rules. Both lists evaluate the visitor address from `CF-Connecting-IP`. If this header is missing, they evaluate the Cloudflare peer address. On proxied requests the verified visitor address replaces both `X-Forwarded-For` and `X-Real-IP`. Access logs and host error country counters use that same address. An unavailable or expired Cloudflare range list blocks access until it recovers.
 
 For example, with Default Deny and an Allow list for your office, office clients can pass the network check through Cloudflare. A direct connection from the office remains blocked. Use AND if you want all other addresses denied even with a valid password.
 
@@ -88,11 +88,11 @@ Use **Security** to manage rules or view them inside an assigned host or stream.
 - **Sign-ins** supports IP and outcome filters. A rapidly changing view can be paused with the refresh switch.
 - **HTTP access** reads the daily text files of the services you can manage.
 - **Changes** shows configuration actions on assigned services. Managers see whether they performed an action, without the names of other operators.
-- **Nginx errors** is administrator-only. Each warning or error has its own line. The category and hint are followed by the [sanitized NGINX diagnostic](monitoring.md#interpreting-nginx-warnings). Earlier lines retain their original format.
+- **Angie errors** is administrator-only. Each warning or error has its own line. The category and hint are followed by the [sanitized Angie diagnostic](monitoring.md#interpreting-angie-warnings). Earlier lines retain their original format.
 
 ## Traffic history and retention
 
-**Overview → Nginx · HTTP history without Management Console** includes the viewer’s currently assigned hosts and stream sign-in pages. The [per-host charts](monitoring.md#http-history-by-host) show only hosts, with separate bars for requests, sent bytes and received bytes. Changing a manager’s assignments changes which history they can see. Management traffic, unmatched requests, health probes and raw relay transfers are excluded. Missing periods and intervals outside retention have zero counts.
+**Overview → Angie · HTTP history without Management Console** includes the viewer’s currently assigned hosts and stream sign-in pages. The [per-host charts](monitoring.md#http-history-by-host) show only hosts, with separate bars for requests, sent bytes and received bytes. Changing a manager’s assignments changes which history they can see. Management traffic, unmatched requests, health probes and raw relay transfers are excluded. Missing periods and intervals outside retention have zero counts.
 
 The worker saves nonempty hourly aggregates roughly once a minute. Only time, scope ID, counts and bytes enter traffic history. A crash can lose the current unflushed interval. Diagnostics follow the daily file rotation and log retention settings.
 

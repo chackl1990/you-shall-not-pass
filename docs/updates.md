@@ -1,8 +1,9 @@
 # Application updates
 
-Open **Operations → Updates** as a management administrator. The gateway checks GitHub, gems, Ruby on Docker Hub and NGINX via APT at startup and every **6 hours** by default. Automatic checks report availability only.
+**First upgrade from NGINX?** Follow the [Angie migration guide](angie.md) to switch the image and mounted app together.
+Open **Operations → Updates** as a management administrator. The gateway checks GitHub, gems, Ruby on Docker Hub and Angie via APT at startup and every **6 hours** by default. Automatic checks report availability only.
 
-Set **Update check interval (hours)** to a whole number from 1 to 168. **Check Ruby App Update** saves the source and interval and immediately checks the app, Ruby and NGINX. Changing the interval resets the scheduled wait without a restart. **Check gems** checks dependencies separately. Runtime and gem checks require a managed installation.
+Set **Update check interval (hours)** to a whole number from 1 to 168. **Check Ruby App Update** saves the source and interval and immediately checks the app, Ruby and Angie. Changing the interval resets the scheduled wait without a restart. **Check gems** checks dependencies separately. Runtime and gem checks require a managed installation.
 
 | Source | Selection |
 | --- | --- |
@@ -18,7 +19,7 @@ Every source requires the latest matching rubytest workflow run for the exact ta
 1. Save a backup of the installation and a separate copy of any local source changes. The data backup does not include application files. A custom release can be older than the running application.
 2. Review the tag and commit, then select **Prepare update** and confirm. The gateway checks the source again. If the commit changed, check again and review the new target.
 3. Wait for **Restart required**. The download fetches changed files from raw.githubusercontent.com under the pinned commit's app/ directory. Matching local files are reused. The gateway checks Git blob hashes and stages the verified files under `/app/.ysnp-next`. No code changes are applied to the running server.
-4. Select **Restart Ruby** and confirm. Ruby verifies the staged files before stopping. A damaged download blocks the restart. A [local file conflict](#when-local-files-change) sets the update aside and allows the restart to proceed. During activation NGINX keeps listening, sessions end, stream connections close and new HTTP authorizations pause briefly.
+4. Select **Restart Ruby** and confirm. Ruby verifies the staged files before stopping. A damaged download blocks the restart. A [local file conflict](#when-local-files-change) sets the update aside and allows the restart to proceed. During activation Angie keeps listening, sessions end, stream connections close and new HTTP authorizations pause briefly.
 5. Sign in again and confirm the installed revision under **Updates**. The gateway checks the files again at activation, replaces managed files, removes obsolete files tracked by the previous update and clears compiled portal templates. It records the installed revision in `/app/.ysnp-installed`.
 
 If you cannot use the console, a full container restart also checks the staged files before applying them. This interrupts all connections. Use the same project and Compose files as the running installation.
@@ -44,8 +45,8 @@ A red dot next to **Updates** means a restart is required. The panel at the top 
 
 | Button | Activates | Effect |
 | --- | --- | --- |
-| **Restart Ruby** | Prepared application files, gems or a Ruby patch | Restarts Ruby-Management, Ruby-Public and any active stream relay. Sessions end, stream grants and relay connections close, and authorization pauses briefly. The NGINX master stays up. |
-| **Restart NGINX** | An NGINX patch | Validates the configuration before replacing the master and workers. HTTP connections and NGINX TLS streams can close. Ruby, its sessions and its relay keep running. |
+| **Restart Ruby** | Prepared application files, gems or a Ruby patch | Restarts Ruby-Management, Ruby-Public and any active stream relay. Sessions end, stream grants and relay connections close, and authorization pauses briefly. The Angie master stays up. |
+| **Restart Angie** | An Angie patch | Validates the configuration before replacing the master and workers. HTTP connections and Angie TLS streams can close. Ruby, its sessions and its relay keep running. |
 | **Restart Docker** | All prepared changes | Stops the entire gateway and relies on Docker to restart the same container. All connections close and sessions end. |
 
 The supplied Compose file uses `restart: unless-stopped`. The GUI cannot inspect that policy. With automatic restarts disabled, **Restart Docker** leaves the container stopped. Keep host access available. No Docker socket mount is needed. For new system packages, [replace the container image](#replace-the-container-image).
@@ -59,7 +60,7 @@ The supplied Compose file uses `restart: unless-stopped`. The GUI cannot inspect
 
 ## Landlock and gem installation
 
-**Upgrading a previous deployment.** Make a [backup](backup.md) first. The first upgrade from the previous process layout replaces the old NGINX master and may briefly interrupt traffic. Use a container restart to load the new supervisor and all service profiles. No new mounts or host ownership changes are required. The PID and NGINX sockets move to `/data/nginx-run/`, and [live certificate paths](certificates.md) gain a `live/` component. Review custom directives that read other files.
+**Switching from NGINX** requires a [matching image and checkout](angie.md). A Ruby restart cannot migrate the server binary.
 
 The Docker host supplies the kernel for both Alpine and Debian deployments. An image change alone cannot enable [Landlock](https://docs.kernel.org/userspace-api/landlock.html). The gateway checks the kernel ABI and tests an actual denial in a temporary process. It requires ABI 3 or newer for file truncation protection. Check the same image and container policy before first boot, even with an empty gem cache.
 
@@ -67,12 +68,12 @@ The Docker host supplies the kernel for both Alpine and Debian deployments. An i
 docker compose run --rm --no-deps --entrypoint ruby gate --disable=all bin/ysnp isolation
 ```
 
-The check exits successfully only if enforcement works. Once running, use **Settings → Security** to review the reported state for NGINX, Ruby-Management, Ruby-Public, Ruby-Relay, the gem installer and the update worker. See [process permissions](architecture.md#filesystem-access) for the read and write boundaries. An idle process has no active filter to report. Seccomp for Ruby-Public is independent.
+The check exits successfully only if enforcement works. Once running, use **Settings → Security** to review the reported state for Angie, Ruby-Management, Ruby-Public, Ruby-Relay, the gem installer and the update worker. See [process permissions](architecture.md#filesystem-access) for the read and write boundaries. An idle process has no active filter to report. Seccomp for Ruby-Public is independent.
 
 | Mode | When the probe succeeds | When the probe fails |
 | --- | --- | --- |
 | **Protected** (default) | Apply each process profile | Existing services and app or runtime jobs can run without Landlock. Allow gem metadata checks only and block gem installation. First boot stops if dependencies are missing. |
-| **Strict** | Apply each process profile | Stop startup before launching a saved NGINX configuration. |
+| **Strict** | Apply each process profile | Stop startup before launching a saved Angie configuration. |
 | **Compatibility** | Apply each process profile | Permit installation and service operation without Landlock. Gem code has the container's root access to application data. |
 
 If enforcement succeeds but a child cannot apply its profile, that child fails. An administrator can save the mode under **Settings → Security** and select **Restart Docker**. The mode lives in `/data/.landlock-mode` so boot can read it before loading RubyGems or SQLite. Treat it as a separate deployment setting when restoring to a new volume. A Ruby-only restart retains the active mode.
@@ -81,7 +82,7 @@ If the host cannot provide Landlock, review its kernel configuration, enabled se
 
 ## Gem maintenance
 
-- **At startup**, NGINX starts with the last usable configuration when available. Ruby restores missing locked dependencies and activates any previously prepared gem set. This can require network access. The subsequent automatic check uses a temporary lockfile to list available versions. It never installs proposed versions or requests a restart.
+- **At startup**, Angie starts with the last usable configuration when available. Ruby restores missing locked dependencies and activates any previously prepared gem set. This can require network access. The subsequent automatic check uses a temporary lockfile to list available versions. It never installs proposed versions or requests a restart.
 - **During operation**, use **Update gems** to install compatible versions in the background, then **Restart Ruby** to activate them. The installer resolves compatible versions again, so the result may differ from the earlier check or from the versions tested in CI. Installation and validation can execute package code with the container's privileges.
 - **To disable automatic gem checks**, set `YSNP_DISABLE_GEM_UPDATE=1`. Manual checks, manual updates and restoration of locked dependencies remain available.
 
@@ -97,18 +98,18 @@ Startup also restores missing versions required by `/app/Gemfile.lock` for comma
 
 Use **Operations → Updates → Emergency Patch** when a vendor has published a fix before the next YouShallNotPass release. Check the advisory against the versions in the signed-in sidebar. Make a [backup](backup.md), keep access to the Docker host and activate any pending changes first.
 
-Select **Check for updates** beside NGINX or Ruby to check that component without preparing a patch. NGINX checks the signed APT index. Ruby checks Docker Hub metadata without downloading image layers. The status appears next to the installed version and resets when management restarts. A failed check never confirms that a component is current.
+Select **Check for updates** beside Angie or Ruby to check that component without preparing a patch. Angie checks the signed APT index. Ruby checks Docker Hub metadata without downloading image layers. The status appears next to the installed version and resets when management restarts. A failed check never confirms that a component is current.
 
 An administrator must request each patch and confirm the restart. Preparation needs internet access and free space in the container. **Up to date** reports what the selected source offers for the current series. Check the advisory to confirm that the required fix is available.
 
 **Replace the container with a patched production image as soon as possible.** Temporary patches live under `/opt/ysnp`. They survive a normal container restart. Recreating the container removes them. If a trial fails before the service confirms startup, the next container start reverts that trial.
 
-### NGINX via APT
+### Angie via APT
 
-1. Acknowledge the warning and select **Prepare NGINX update via APT**. The gateway checks the signed [nginx.org stable repository](https://nginx.org/en/linux_packages.html) for Debian Trixie on AMD64 or ARM64. It stays within the installed major and minor series and includes packaging fixes when the installed package revision is known.
+1. Acknowledge the warning and select **Prepare Angie update via APT**. The gateway checks the signed [Angie OSS repository](https://en.angie.software/angie/docs/installation/oss_packages/) for Debian Trixie on AMD64 or ARM64. It stays within the installed major and minor series and includes packaging fixes when the installed package revision is known.
 2. If the check reports **✅ Up to date**, no restart is needed. **Force-Update** runs the check again and can reinstall the exact package if its revision is known and still available. A newer eligible version takes priority. Downgrades are blocked.
-3. For an eligible package, APT verifies the binary and matching source against the signed indexes. The gateway extracts the binary, builds the matching headers-more module and runs `nginx -t` against the current configuration. The system package database stays unchanged. Check Docker logs for build failures. Older images missing the nginx.org keyring or build tools need an image refresh.
-4. When prompted, select **Restart NGINX**. Check the signed-in sidebar and test affected endpoints. For a packaging-only fix, the displayed upstream version can stay the same. Check the active revision with `docker compose exec gate cat /opt/ysnp/nginx/package-version`.
+3. APT verifies both package downloads against the signed index. The gateway extracts Angie and the matching headers-more module without installing them. It checks the pair in isolation, then validates the active configuration with `angie -t` before switching. Missing versions or incompatible modules stop preparation. The system package database stays unchanged.
+4. When prompted, select **Restart Angie**. Check the signed-in sidebar and test affected endpoints. For a packaging-only fix, the displayed upstream version can stay the same. Check the active revision with `docker compose exec gate cat /opt/ysnp/nginx/package-version`.
 
 ### Ruby from the official Docker image
 
@@ -147,11 +148,11 @@ Use the same shell so `YSNP_IMAGE` still selects the image you just pulled or bu
 
 ```sh
 docker compose run --rm --no-deps --pull never --entrypoint ruby gate -v
-docker compose run --rm --no-deps --pull never --entrypoint nginx gate -v
-docker compose run --rm --no-deps --pull never --entrypoint dpkg-query gate -W nginx
+docker compose run --rm --no-deps --pull never --entrypoint angie gate -v
+docker compose run --rm --no-deps --pull never --entrypoint dpkg-query gate -W angie angie-module-headers-more
 ```
 
-**Stop here unless the replacement includes all required fixes.** Check both versions and the NGINX package revision against the advisories. Recreating the container ends sessions, closes connections and removes all temporary patches.
+**Stop here unless the replacement includes all required fixes.** Check both versions and the Angie package revision against the advisories. Recreating the container ends sessions, closes connections and removes all temporary patches.
 
 ```sh
 docker compose up -d --no-build --pull never --force-recreate gate

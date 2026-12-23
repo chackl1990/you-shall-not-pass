@@ -7,14 +7,16 @@ The first stable release depends on the [NPM v2.17.1 acceptance matrix](docs/npm
 These checkboxes track implementation. The [compatibility matrix](docs/npm-feature-matrix.md) tracks independent comparisons against the reference.
 
 - [x] **[Console](docs/console.md)** · Compact record dialogs, clickable rows, domain lists, searchable assignments, role checks and browser-local timestamps.
-- [x] **[Monitoring](docs/monitoring.md)** · Nginx HTTP totals and per-host status classes, separate Ruby-Management and Ruby-Public CPU and RSS, container resources, TCP/UDP relay counters, and update availability. Dashboard polling runs every 10 seconds. RAM log reads default to 15 seconds. Administrators can stop monitoring and configure the generated Prometheus key independently. The relay sleeps when no listeners are configured.
+- [x] **[Monitoring](docs/monitoring.md)** · Angie HTTP totals and per-host status classes, separate Ruby-Management and Ruby-Public CPU and RSS, container resources, TCP/UDP relay counters, and update availability. Dashboard polling runs every 10 seconds. RAM log reads default to 15 seconds. Administrators can stop monitoring and configure the generated Prometheus key independently. The relay sleeps when no listeners are configured.
 - [x] **Diagnostics** · Text logs with optional auto-scroll, daily access files enabled per service, legacy SQLite access export, scoped log views and separate diagnostics for response buffering, configured open-file limits and exhausted worker slots.
 - [x] **[Certificate requests](docs/certificates.md)** · Persistent ACME pause and resume, request log, DNS wait status, editable 60-second default timeout and changes during an active wait.
-- [x] **[Application delivery](docs/updates.md)** · Default `./app:/app` mount, GitHub source selection, automatic `rubytest` on main, required passing tests for the selected commit and manual `dockerbuild`. **Restart Ruby** activates prepared application files while NGINX keeps running.
-- [x] **Container maintenance controls** · Separate Ruby, NGINX and container restarts, saved configuration startup, scheduled checks every 6 hours by default, manual gem updates and restart notifications.
-- [x] **[Emergency patches](docs/updates.md#emergency-security-patches)** · Administrators can check Ruby and NGINX versions independently and prepare a temporary Ruby patch from the official Docker Hub image or an NGINX patch from the signed APT repository. NGINX offers **Force-Update** after an **Up to date** result. Each patch requires a separate restart.
+- [x] **[Application delivery](docs/updates.md)** · Default `./app:/app` mount, GitHub source selection, automatic `rubytest` on main, required passing tests for the selected commit and manual `dockerbuild`. **Restart Ruby** activates prepared application files while Angie keeps running.
+- [x] **Container maintenance controls** · Separate Ruby, Angie and container restarts, saved configuration startup, scheduled checks every 6 hours by default, manual gem updates and restart notifications.
+- [x] **[Emergency patches](docs/updates.md#emergency-security-patches)** · Administrators can check Ruby and Angie versions independently and prepare a temporary Ruby patch from the official Docker Hub image or an Angie patch from the signed APT repository. Angie offers **Force-Update** after an **Up to date** result. Each patch requires a separate restart.
 
-## Verified locally
+## Local verification
+
+The [Angie test record](docs/angie.md#acceptance-checks) covers the migration, protocol tests, package checks and remaining platform work. The NPM comparisons below were repeated with Angie.
 
 | Check | Result | Remaining boundary |
 | --- | --- | --- |
@@ -26,13 +28,13 @@ These checkboxes track implementation. The [compatibility matrix](docs/npm-featu
 
 ## Available for evaluation
 
-- **Management** runs on Puma behind Nginx, with local Tabler assets, HTTPS setup and form login, separate management roles, TOTP and recovery. Public responses suppress common server identifiers. Administrators can check GitHub for releases and tested main commits and activate application updates with **Restart Ruby**.
+- **Management** runs on Puma behind Angie, with local Tabler assets, HTTPS setup and form login, separate management roles, TOTP and recovery. Public responses suppress common server identifiers. Administrators can check GitHub for releases and tested main commits and activate application updates with **Restart Ruby**.
 - **[HTTP routing](docs/proxy.md)** covers the dedicated [management console host](docs/proxy.md#local-management-console), reverse proxies, redirects, 404 hosts, default pages, TLS, visual and JSON [location editing](docs/locations.md), per-prefix access, administrator directives, revisions and tested reloads with rollback.
 - **[Access](docs/access.md)** includes local and LDAPS application lists, independent Basic credentials, GUI login, named TOTP, OTP exemptions, IP and network rules, DNS, countries, feeds, global blocks, Cloudflare peer filtering and lock management.
 - **Streams** support TCP, UDP or both, optional TCP TLS termination and browser-maintained IP grants. Revocation affects active flows. All devices sharing the authorized source IP can use the grant.
 - **[Certificates](docs/certificates.md)** support self-signed and internal issuance, PEM inspection and replacement, ZIP export, HTTP-01, [25 of 90 DNS integrations](docs/npm-feature-matrix.md#dns-integrations-90), renewal and ACME revocation.
 - **[SQLite migration](docs/migration.md)** includes preview, staged imports, saved review reports, disabled services, warnings for conflicts and masked credentials, linked access lists, explicit default-site adoption and certificate replacement plans.
-- **Operations** include scoped sign-in records, text logs with optional access history, categorized Nginx errors, log rotation, [live NGINX monitoring and Prometheus](docs/monitoring.md), [per-host requests, sent bytes and received bytes](docs/monitoring.md#http-history-by-host) over 24 hours or seven UTC days, manual and scheduled [backups](docs/backup.md), checksum verification, console restore with password confirmation and rollback, and offline recovery.
+- **Operations** include scoped sign-in records, text logs with optional access history, categorized Angie errors, log rotation, [live Angie monitoring and Prometheus](docs/monitoring.md), [per-host requests, sent bytes and received bytes](docs/monitoring.md#http-history-by-host) over 24 hours or seven UTC days, manual and scheduled [backups](docs/backup.md), checksum verification, console restore with password confirmation and rollback, and offline recovery.
 - **[Management API](docs/api.md)** includes native endpoints and handlers for all 70 method and path pairs in the reference inventory. Isolated tests cover selected workflows and security boundaries. Full client compatibility remains open.
 
 ## Security controls implemented
@@ -41,7 +43,7 @@ These checkboxes track implementation. The [compatibility matrix](docs/npm-featu
 - [x] Separate sign-in queues and configurable retry delays without sleeping Ruby workers.
 - [x] Per-service URL retention controls and literal redaction terms for new log events.
 - [x] Revision checks for TCP and UDP, versioned TLS endpoints and rechecks of active stream permissions.
-- [x] [Landlock profiles](docs/architecture.md#filesystem-access) for NGINX, management, public, relay, gem installation and update jobs. A trusted supervisor owns the NGINX master and application activation. Protected mode blocks new gem installation when isolation is unavailable.
+- [x] [Landlock profiles](docs/architecture.md#filesystem-access) for Angie, management, public, relay, gem installation and update jobs. A trusted supervisor owns the Angie master and application activation. Protected mode blocks new gem installation when isolation is unavailable.
 
 ## Planned Gem safeguards
 
@@ -55,8 +57,10 @@ These checkboxes track implementation. The [compatibility matrix](docs/npm-featu
 
 ## Remaining deployment checks
 
-- [ ] Activate a staged application update with **Restart Ruby** on AMD64 and ARM64. Verify that NGINX stays up, sessions end and the mounted gem cache is reused. Check recovery after network loss and the Docker restart policy separately.
-- [ ] Test signed NGINX package updates and reinstalls, and prepare a newer Ruby patch from Docker Hub in disposable containers on both architectures. Verify rollback after failed startup and measure resource usage.
+Repeat the [Angie acceptance checks](docs/angie.md#acceptance-checks) on both architectures before release.
+
+- [ ] Activate a staged application update with **Restart Ruby** on AMD64 and ARM64. Verify that Angie stays up, sessions end and the mounted gem cache is reused. Check recovery after network loss and the Docker restart policy separately.
+- [ ] Test signed Angie package updates and reinstalls, and prepare a newer Ruby patch from Docker Hub in disposable containers on both architectures. Verify rollback after failed startup and measure resource usage.
 - [ ] [Replace temporary patches](docs/updates.md#replace-the-container-image) with a published GHCR image and a local build. Verify both runtimes, the mounted application revision and management login after recreation.
 - [ ] Verify Grafana queries after the status-label change and validate access restrictions on host display names in the deployment.
 

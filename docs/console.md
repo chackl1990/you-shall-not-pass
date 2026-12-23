@@ -2,7 +2,7 @@
 
 ## Overview
 
-The live **Nginx · HTTP traffic** panel shows the current sample. Below it, **Nginx · HTTP history without Management Console** lets you switch between **24 hours** and **7 days**. The [three host charts](monitoring.md#http-history-by-host) separate request counts, sent bytes and received bytes. Each host keeps its color across all three charts. Select a bar segment for its values or focus the bar to read the interval breakdown.
+The live **Angie · HTTP traffic** panel shows the current sample. Below it, **Angie · HTTP history without Management Console** lets you switch between **24 hours** and **7 days**. The [three host charts](monitoring.md#http-history-by-host) separate request counts, sent bytes and received bytes. Each host keeps its color across all three charts. Select a bar segment for its values or focus the bar to read the interval breakdown.
 
 ## Forms and selections
 
@@ -22,7 +22,7 @@ To use a dedicated hostname for this gateway, choose [**Management console**](pr
 
 Click a host name to open the first concrete source address in a new tab. The link keeps the source path and uses HTTPS when the host serves it. Wildcard-only hosts have no single address to open. Click the rest of the row or focus its ID and press Enter to edit the host.
 
-The **Hosts** table shows ID, name and status first, followed by domains or source paths, host type and authentication. Each source has its own line. Administrators can delete the host from the last column. **Host type** identifies a proxy, redirect, 404 response or local management console. **Authentication** shows the host login method. With **No authentication**, NGINX still checks network restrictions, locks and global blocks directly with Ruby-Management. A management console host always requires the console's own sign-in.
+The **Hosts** table shows ID, name and status first, followed by domains or source paths, host type and authentication. Each source has its own line. Administrators can delete the host from the last column. **Host type** identifies a proxy, redirect, 404 response or local management console. **Authentication** shows the host login method. With **No authentication**, Angie still checks network restrictions, locks and global blocks directly with Ruby-Management. A management console host always requires the console's own sign-in.
 
 For a proxy host, enter a hostname or a hostname with a path in **Domains / Sources**. Enter the backend hostname or IP and optional folder in **Destination**. Select the scheme and port separately.
 
@@ -33,7 +33,7 @@ For a proxy host, enter a hostname or a hostname with a path in **Domains / Sour
 | `example.org/sub1/sub2` | `10.0.0.5` | `/sub1/sub2/a` | `/a` |
 | `example.org` | `backend/app` | `/a` | `/app/a` |
 
-NGINX replaces the prefix using the URI in `proxy_pass` after checking access. Paths are case-sensitive. `/sub1/sub20` does not match `/sub1/sub2`. Use literal folder names without percent escapes, query strings or relative segments. Only the hostname is used for certificates. Redirection and 404 hosts take bare domains.
+Angie replaces the prefix using the URI in `proxy_pass` after checking access. Paths are case-sensitive. `/sub1/sub20` does not match `/sub1/sub2`. Use literal folder names without percent escapes, query strings or relative segments. Only the hostname is used for certificates. Redirection and 404 hosts take bare domains.
 
 Keep each domain in one enabled host record. Disjoint paths on the same domain may share that record. Custom locations are relative to each source and keep their own access rules. For GUI sign-in on a path-only domain, the authorized return to `/` leads to its first source folder. Applications generating absolute links may need their public base URL configured.
 
@@ -62,7 +62,7 @@ In **User lists**, choose the authentication source when creating a list. Local 
 
 Open **Settings → Security** as an administrator. **Login delay** is measured in whole seconds from 2 to 60. The default is 5. The same delay applies to Basic and form failures. [Sign-in protection](auth.md) explains the scope per source IP and service.
 
-**Landlock enforcement** shows the active mode and ABI, each process's last reported state and the separate Ruby-Public seccomp status. Review the NGINX and Ruby-Management rows in addition to Ruby-Public. An idle relay, gem installer or update worker has no active sandbox to report. The trusted supervisor remains outside the service profiles. Restart the container from **Updates → Restart Docker** to apply a saved mode. A container override takes precedence over the selector. Review [the fallback behavior](updates.md#landlock-and-gem-installation) before selecting Strict or Compatibility.
+**Landlock enforcement** shows the active mode and ABI, each process's last reported state and the separate Ruby-Public seccomp status. Review the Angie and Ruby-Management rows in addition to Ruby-Public. An idle relay, gem installer or update worker has no active sandbox to report. The trusted supervisor remains outside the service profiles. Restart the container from **Updates → Restart Docker** to apply a saved mode. A container override takes precedence over the selector. Review [the fallback behavior](updates.md#landlock-and-gem-installation) before selecting Strict or Compatibility.
 
 **Additional URL redaction terms** accepts up to 32 literal terms, one per line. Built-in terms remain active. Choose a [URL policy](monitoring.md#choosing-how-much-of-a-url-to-save) on each host or stream. Only subsequent log writes use the new settings.
 
@@ -76,21 +76,21 @@ Administrators can open **Operations → Monitoring** to copy the generated key 
 
 ## Text logs
 
-**Logs** reads the [files in `/data/logs`](monitoring.md#saving-access-events). Managers can filter access and change events for assigned services. Only administrators see Nginx errors, ACME and the three Ruby process logs. Management records configuration tasks and failures. The Ruby-Public log covers portal startup and communication failures. Relay records starts, stops and failures when streams are configured. The text views preserve UTC times and individual lines. The GUI does not combine duplicate events.
+**Logs** reads the [files in `/data/logs`](monitoring.md#saving-access-events). Managers can filter access and change events for assigned services. Only administrators see Angie errors, ACME and the three Ruby process logs. Management records configuration tasks and failures. The Ruby-Public log covers portal startup and communication failures. Relay records starts, stops and failures when streams are configured. The text views preserve UTC times and individual lines. The GUI does not combine duplicate events.
 
-The newest entries appear at the bottom. Turn off **Auto-scroll** to keep your reading position during refreshes. The browser remembers this setting across log tabs. Access events refresh on the interval set under **Settings → Nginx**, other text logs every five seconds.
+The newest entries appear at the bottom. Turn off **Auto-scroll** to keep your reading position during refreshes. The browser remembers this setting across log tabs. Access events refresh on the interval set under **Settings → Angie**, other text logs every five seconds.
 
 In **Logs → Access**, [search by country, URL or status](monitoring.md#searching-access-logs). For example, `AT /api 5xx | DE 404` matches Austrian server errors under `/api` or German 404 responses. The info icon explains how to combine terms.
 
 ## Trusted reverse proxies
 
-Open **Settings → Network**. This list applies to management, HTTP hosts and stream sign-in pages. TCP and UDP traffic uses the direct peer. For example, if a load balancer at `10.0.0.5` forwards requests and sanitizes their IP headers, enter `10.0.0.5`. The built-in Nginx passes the actual TCP peer to Ruby automatically. Leave the list empty when clients connect directly. Each row accepts one external proxy IP, CIDR or DNS name. Remove unwanted rows and save the settings. Compare the connected peer and effective client after saving.
+Open **Settings → Network**. This list applies to management, HTTP hosts and stream sign-in pages. TCP and UDP traffic uses the direct peer. For example, if a load balancer at `10.0.0.5` forwards requests and sanitizes their IP headers, enter `10.0.0.5`. The built-in Angie passes the actual TCP peer to Ruby automatically. Leave the list empty when clients connect directly. Each row accepts one external proxy IP, CIDR or DNS name. Remove unwanted rows and save the settings. Compare the connected peer and effective client after saving.
 
 Only trust proxies that sanitize forwarding headers. Ruby walks X-Forwarded-For from right to left while the current hop is trusted, falling back to X-Real-IP when the chain is empty. This affects client network rules, locks and OTP exemptions. Cloudflare-only hosts use a separate check of the peer and CF-Connecting-IP.
 
 ## Reviewing access and configuration changes
 
-The signed-in sidebar shows the application tag or short revision, Ruby version and NGINX version. A local checkout without revision information shows **development**. Public sign-in pages omit the version panel.
+The signed-in sidebar shows the application tag or short revision, Ruby version and Angie version. A local checkout without revision information shows **development**. Public sign-in pages omit the version panel.
 
 Text log windows have a dedicated vertical scrollbar. **Logs → Sign-ins** shows management and service sign-ins in a table with result filters and lock controls. All other log tabs, including **Changes**, display up to 500 matching entries as text, oldest first. Turn off **Auto-scroll** to read earlier entries while updates continue. The scope filter also applies to configuration changes.
 

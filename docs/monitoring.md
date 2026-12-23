@@ -1,46 +1,48 @@
-# NGINX monitoring
+# Angie monitoring
 
-Administrators can switch off **Operations → Monitoring → Enable monitoring**. It is on by default. Confirming **Turn off monitoring** stops all access logging, even for services with persistence enabled. NGINX disables access logging and the samplers, archive writer and NGINX error reader stop. The gateway removes the temporary `access.log` and `access.log.old` from its private RAM directory. Existing archives are preserved. NGINX can still use tmpfs for temporary request and response buffers. Custom file logging or external NGINX includes can override the logging policy. Remove them before turning monitoring off. The dashboard hides measurements and stops polling. Both `/metrics` and `/monitoring/live` return 404, even with a valid key. The key and log preferences are retained. The existing history still follows the log retention policy.
+The private status socket now reports Angie counters. Existing Prometheus metric names (`nginx_*` and `youshallnotpass_nginx_*`), JSON keys and local error labels remain stable. HTTP version in access history describes the client connection. Use the backend log to verify the upstream protocol.
 
-Authentication, security records, stream authorization checks and startup checks keep working. Re-enabling monitoring starts a new measurement window. Requests during the pause are never replayed. NGINX's own server-wide counters can still include traffic during the pause.
+Administrators can switch off **Operations → Monitoring → Enable monitoring**. It is on by default. Confirming **Turn off monitoring** stops all access logging, even for services with persistence enabled. Angie disables access logging and the samplers, archive writer and Angie error reader stop. The gateway removes the temporary `access.log` and `access.log.old` from its private RAM directory. Existing archives are preserved. Angie can still use tmpfs for temporary request and response buffers. Custom file logging or external Angie includes can override the logging policy. Remove them before turning monitoring off. The dashboard hides measurements and stops polling. Both `/metrics` and `/monitoring/live` return 404, even with a valid key. The key and log preferences are retained. The existing history still follows the log retention policy.
 
-**Overview → Nginx · HTTP traffic** is available after sign-in. The panel refreshes every ten seconds while the overview is visible. The 60-second chart builds up in the browser. The server saves hourly totals about once a minute. Reload the page or select a period to read the latest saved history. Neither view needs a running Prometheus server.
+Authentication, security records, stream authorization checks and startup checks keep working. Re-enabling monitoring starts a new measurement window. Requests during the pause are never replayed. Angie's own server-wide counters can still include traffic during the pause.
 
-**Nginx · Responses by host** lists the response count, all five HTTP classes and body bytes for each visible host in the current sampled window. The aggregate rate includes stream sign-in pages. Both views exclude console traffic on port 81 and on the optional [management console hostname](proxy.md#local-management-console). NGINX connection states include all listeners.
+**Overview → Angie · HTTP traffic** is available after sign-in. The panel refreshes every ten seconds while the overview is visible. The 60-second chart builds up in the browser. The server saves hourly totals about once a minute. Reload the page or select a period to read the latest saved history. Neither view needs a running Prometheus server.
 
-Ruby-Management handles the console, background jobs and the direct SCGI access checks from NGINX, including checks for hosts without a login. Ruby-Public handles host and stream sign-in pages, forms and assets. It can remain idle during ordinary application traffic. Ruby-Relay handles TCP and UDP forwarding for enabled streams.
+**Angie · Responses by host** lists the response count, all five HTTP classes and body bytes for each visible host in the current sampled window. The aggregate rate includes stream sign-in pages. Both views exclude console traffic on port 81 and on the optional [management console hostname](proxy.md#local-management-console). Angie connection states include all listeners.
+
+Ruby-Management handles the console, background jobs and the direct SCGI access checks from Angie, including checks for hosts without a login. Ruby-Public handles host and stream sign-in pages, forms and assets. It can remain idle during ordinary application traffic. Ruby-Relay handles TCP and UDP forwarding for enabled streams.
 
 ## What the numbers mean
 
 | Signal | Source and scope |
 | --- | --- |
 | Requests/s, inbound and outbound bytes/s | Completed requests, request bytes and response body bytes divided by the sample window in seconds (15 by default). The first interval after startup can be partial. |
-| Average duration | Mean NGINX request time for completed requests with valid timing. Includes time receiving the request and sending the response. A dash means no measurements. |
+| Average duration | Mean Angie request time for completed requests with valid timing. Includes time receiving the request and sending the response. A dash means no measurements. |
 | 4xx and 5xx | Counts over the same window. These include access rejections and missing paths. |
-| Active, reading, writing, waiting | Server-wide [NGINX status](https://nginx.org/en/docs/http/ngx_http_stub_status_module.html) from the private status socket. Shown only for administrators. Idle keep-alive connections count as active. |
+| Active, reading, writing, waiting | Server-wide [Angie status](https://en.angie.software/angie/docs/configuration/modules/http/http_stub_status/) from the private status socket. Shown only for administrators. Idle keep-alive connections count as active. |
 | Engine and log health | A missing or stale measurement is displayed separately from zero traffic. The browser retries automatically. Dashboard access ends on session loss. |
 
-Managers see HTTP data only for currently assigned hosts and stream authorization pages. The live endpoint checks assignments on each request. The traffic figures omit management requests, default virtual hosts, and raw TCP/UDP relay bytes. The NGINX process counters include all listeners, including internal probes and management activity. A quiet server can therefore still report active connections.
+Managers see HTTP data only for currently assigned hosts and stream authorization pages. The live endpoint checks assignments on each request. The traffic figures omit management requests, default virtual hosts, and raw TCP/UDP relay bytes. The Angie process counters include all listeners, including internal probes and management activity. A quiet server can therefore still report active connections.
 
 ## RAM collector and resource usage
 
-Under **Settings → Nginx**, configure the access log read interval from 1 to 60 seconds. The default is 15. Saving takes effect on the next sampler cycle. The HTTP window spans the last complete seconds at read time, with a minimum of 10 seconds and at least one read interval. The dashboard continues polling every ten seconds between batches. Nginx status, CPU, RSS and TCP/UDP sampling remain independent.
+Under **Settings → Angie**, configure the access log read interval from 1 to 60 seconds. The default is 15. Saving takes effect on the next sampler cycle. The HTTP window spans the last complete seconds at read time, with a minimum of 10 seconds and at least one read interval. The dashboard continues polling every ten seconds between batches. Angie status, CPU, RSS and TCP/UDP sampling remain independent.
 
-The runtime batches NGINX events into a private directory on the container's `/tmp` tmpfs. Startup refuses a disk-backed /tmp. Each worker buffers 32 KiB for up to 500 ms. The sampler reopens the input after 2 MiB or 60 seconds and unlinks the previous name. Short-lived open descriptors catch late writes. Temporary proxy and request body buffers share the 64 MiB limit. Increase the mount size for large buffered requests. A full mount can cause missing measurements and failed requests. No disk fallback is used.
+The runtime batches Angie events into a private directory on the container's `/tmp` tmpfs. Startup refuses a disk-backed /tmp. Each worker buffers 32 KiB for up to 500 ms. The sampler reopens the input after 2 MiB or 60 seconds and unlinks the previous name. Short-lived open descriptors catch late writes. Temporary proxy and request body buffers share the 64 MiB limit. Increase the mount size for large buffered requests. A full mount can cause missing measurements and failed requests. No disk fallback is used.
 
-With monitoring enabled, NGINX keeps producing events in RAM even when **Persist access logs** is off. Dashboard and Prometheus counters continue updating. SQLite stores hourly traffic totals independently of [individual access events](#saving-access-events).
+With monitoring enabled, Angie keeps producing events in RAM even when **Persist access logs** is off. Dashboard and Prometheus counters continue updating. SQLite stores hourly traffic totals independently of [individual access events](#saving-access-events).
 
 ## HTTP history by host
 
-**Nginx · HTTP history without Management Console** covers HTTP requests to assigned hosts and stream sign-in portals. It excludes management traffic, internal probes, unmatched requests and raw relay transfers. **Inbound** measures the NGINX request length (request line, headers and body) per second. **Received** shows the corresponding total in MiB for 24 hours or 7 days. Existing history retains its original totals and contributes zero received bytes before the new log format takes effect. **Outbound** and **Sent** measure response body bytes. These measurements exclude TLS overhead.
+**Angie · HTTP history without Management Console** covers HTTP requests to assigned hosts and stream sign-in portals. It excludes management traffic, internal probes, unmatched requests and raw relay transfers. **Inbound** measures the Angie request length (request line, headers and body) per second. **Received** shows the corresponding total in MiB for 24 hours or 7 days. Existing history retains its original totals and contributes zero received bytes before the new log format takes effect. **Outbound** and **Sent** measure response body bytes. These measurements exclude TLS overhead.
 
 Choose **24 hours** for the current hour and the previous 23 hours, labeled in browser time. Choose **7 days** for today and the previous six calendar days in UTC. The selector updates the summary and all three charts together, keeping the live graphs and scroll position.
 
 | Chart | Height of each stacked bar | Detail for one host |
 | --- | --- | --- |
-| Nginx · HTTP history by host | Completed requests | Request count, 4xx and 5xx responses |
-| Nginx · HTTP traffic by host Sent | Response body bytes sent by NGINX to clients | Bytes sent |
-| Nginx · HTTP traffic by host Received | Request bytes received by NGINX from clients | Bytes received |
+| Angie · HTTP history by host | Completed requests | Request count, 4xx and 5xx responses |
+| Angie · HTTP traffic by host Sent | Response body bytes sent by Angie to clients | Bytes sent |
+| Angie · HTTP traffic by host Received | Request bytes received by Angie from clients | Bytes received |
 
 Each graph uses its own vertical scale. Compare the axis values when checking upload and download volumes. Each host keeps its color across all three graphs and both periods.
 
@@ -52,13 +54,13 @@ In this 24-hour example with simulated traffic, **Photos** accounts for most byt
 
 ## Process and stream graphs
 
-Only administrators see global resources. CPU is measured in units of one logical CPU (100% per core). NGINX RSS sums the master and worker resident sizes and can count shared pages more than once. Container figures use Linux cgroup v2 including page cache. Missing sources display a dash. The stream relay measures successful socket writes, not wire overhead. Upstream is toward the target and downstream is toward the client. A UDP association is active until closed or idle for 60 seconds.
+Only administrators see global resources. CPU is measured in units of one logical CPU (100% per core). Angie RSS sums the master and worker resident sizes and can count shared pages more than once. Container figures use Linux cgroup v2 including page cache. Missing sources display a dash. The stream relay measures successful socket writes, not wire overhead. Upstream is toward the target and downstream is toward the client. A UDP association is active until closed or idle for 60 seconds.
 
 The administrator dashboard shows TCP and UDP traffic in each direction with cumulative bytes and 60-second rate graphs. The browser computes average bytes per second from successive relay samples, starting with the reported rate.
 
-The admin dashboard plots CPU and memory separately for the container, NGINX, Ruby-Management, Ruby-Public and the optional Ruby-Relay. The relay panel appears when its process is sampled. Each graph scales to its own peak over the last 60 seconds. The browser reuses the ten-second dashboard samples and leaves gaps for missed intervals. Reloading the page clears this history. No extra sampling, requests or disk storage are required.
+The admin dashboard plots CPU and memory separately for the container, Angie, Ruby-Management, Ruby-Public and the optional Ruby-Relay. The relay panel appears when its process is sampled. Each graph scales to its own peak over the last 60 seconds. The browser reuses the ten-second dashboard samples and leaves gaps for missed intervals. Reloading the page clears this history. No extra sampling, requests or disk storage are required.
 
-Process CPU readings use Linux per-process CPU clocks across all threads, with `/proc` ticks as a fallback. The dashboard displays two decimal places. One fully used core equals 100%. NGINX runs one master and two workers (`worker_processes 2`). The master manages configuration and workers handle connections. During a reload, older workers can stay alive to finish active requests. The process counters include the master and workers. Summed resident memory (RSS) can count shared pages more than once. Process metrics are sampled independently of access logs and remain available during a failed NGINX status probe while kernel samples are fresh.
+Process CPU readings use Linux per-process CPU clocks across all threads, with `/proc` ticks as a fallback. The dashboard displays two decimal places. One fully used core equals 100%. Angie runs one master and two workers (`worker_processes 2`). The master manages configuration and workers handle connections. During a reload, older workers can stay alive to finish active requests. The process counters include the master and workers. Summed resident memory (RSS) can count shared pages more than once. Process metrics are sampled independently of access logs and remain available during a failed Angie status probe while kernel samples are fresh.
 
 Additional series use the `youshallnotpass_` prefix.
 
@@ -67,7 +69,7 @@ Additional series use the `youshallnotpass_` prefix.
 | `ruby_management_cpu_percent`, `ruby_management_rss_bytes` | Puma, access checks, session validation and background jobs |
 | `ruby_public_cpu_percent`, `ruby_public_rss_bytes` | Portal forms, assets and sign-in page rendering |
 | `ruby_relay_cpu_percent`, `ruby_relay_rss_bytes` | TCP/UDP forwarding process while running |
-| `nginx_cpu_percent`, `nginx_rss_bytes` | NGINX process group |
+| `nginx_cpu_percent`, `nginx_rss_bytes` | Angie process group |
 | `container_cpu_percent`, `container_cpu_seconds_total` | CPU consumption and cumulative seconds |
 | `container_memory_bytes`, `container_memory_limit_bytes` | Memory usage and finite limit |
 | `tcp_active`, `udp_active` | Current connections and associations |
@@ -86,7 +88,7 @@ For traffic without an assigned host, administrators can enable **Persist Unassi
 2026-12-23T03:05:21Z TLS rejected ZZ 192.0.2.15  No matching HTTPS host (SNI missing or unrecognized)
 ```
 
-The default HTTPS listener rejected the connection before an HTTP request existed. Check whether the client sent a TLS server name (SNI) that matches an enabled HTTPS host on this listener. NGINX emits the same event for a missing name and an unrecognized one. The server address in that diagnostic identifies the listener. It cannot tell you which name the client sent. Older entries keep their original format.
+The default HTTPS listener rejected the connection before an HTTP request existed. Check whether the client sent a TLS server name (SNI) that matches an enabled HTTPS host on this listener. Angie emits the same event for a missing name and an unrecognized one. The server address in that diagnostic identifies the listener. It cannot tell you which name the client sent. Older entries keep their original format.
 
 **Logs → Access** and **View logs** read the same files in `/data/logs/` (`./data/logs/` with the default mount). Each service gets its own directory on its first saved event. The folder and file prefix use the first domain without the path, or the stream authorization domain, with the service name as fallback. Unsafe filename characters are replaced and a wildcard becomes `wildcard.`. The numeric ID preserves access control across renames.
 
@@ -97,15 +99,15 @@ The default HTTPS listener rejected the connection before an HTTP request existe
 | ACME | `acme/acme.log` |
 | Unassigned HTTP | `nginx/unassigned-http.log` |
 | TLS rejected | `nginx/tls-rejected.log` |
-| Nginx errors | `nginx/error.log` |
+| Angie errors | `nginx/error.log` |
 | Ruby-Management | `ruby-management/ruby-management.log` |
 | Ruby-Public | `ruby-public/ruby-public.log` |
 | Ruby-Relay | `ruby-relay/ruby-relay.log` |
 | Changes | `changes/changes.log` |
 
-Files appear when an event is written. Each diagnostic has its own line. NGINX errors show the configured name and stable ID when the server matches a known host or stream. Older ID-only lines stay unchanged. New proxy hosts use a 100 MiB request body limit. For existing hosts, open [Advanced → client_max_body_size](proxy.md) to set the limit. With the switch off, NGINX inherits the configured limit (1 MiB by default). The `client_body_buffer_size` setting controls buffering only. The GUI reads these text files directly, including the ACME panel on **Certificates**. The process files contain selected application diagnostics. Raw console output can contain setup secrets. Changes are recorded after a successful transaction. Host and stream entries preserve the name at the time of the change, followed by a stable identifier such as `example.org [Host 39]`. Scope filters also match older ID-only entries. Managers only see changes on assigned services, with other operators anonymized. Sign-ins remain in a separate table.
+Files appear when an event is written. Each diagnostic has its own line. Angie errors show the configured name and stable ID when the server matches a known host or stream. Older ID-only lines stay unchanged. New proxy hosts use a 100 MiB request body limit. For existing hosts, open [Advanced → client_max_body_size](proxy.md) to set the limit. With the switch off, Angie inherits the configured limit (1 MiB by default). The `client_body_buffer_size` setting controls buffering only. The GUI reads these text files directly, including the ACME panel on **Certificates**. The process files contain selected application diagnostics. Raw console output can contain setup secrets. Changes are recorded after a successful transaction. Host and stream entries preserve the name at the time of the change, followed by a stable identifier such as `example.org [Host 39]`. Scope filters also match older ID-only entries. Managers only see changes on assigned services, with other operators anonymized. Sign-ins remain in a separate table.
 
-The field immediately after the UTC timestamp shows the protocol received by NGINX. Plain HTTP uses `http`, HTTPS over HTTP/1.x uses `https`, HTTP/2 uses `http2` and HTTP/3 uses `http3`. A CDN such as Cloudflare can use a different protocol to reach NGINX than the visitor used to reach the CDN. The field is independent of the upstream protocol and URL logging. Saved URLs keep their original `http://` or `https://` scheme. Raw TCP and UDP traffic and rejected TLS handshakes have no HTTP scheme. Older lines remain readable without this field.
+The field immediately after the UTC timestamp shows the protocol received by Angie. Plain HTTP uses `http`, HTTPS over HTTP/1.x uses `https`, HTTP/2 uses `http2` and HTTP/3 uses `http3`. A CDN such as Cloudflare can use a different protocol to reach Angie than the visitor used to reach the CDN. The field is independent of the upstream protocol and URL logging. Saved URLs keep their original `http://` or `https://` scheme. Raw TCP and UDP traffic and rejected TLS handshakes have no HTTP scheme. Older lines remain readable without this field.
 
 The remaining host and stream access fields are the hostname from the log folder without its ID, two-letter country code, IP address, method or relay protocol, status, bytes, an optional error source, an optional block reason and an optional HTTP URL. The writer uses the local country database and cached IP results. A lookup never sends the address to an external service. Private or unknown addresses and a missing database produce `ZZ`. The console preserves the original text of older lines, including IP-first entries and lines with internal service IDs. For a host with **Require Cloudflare connection**, the access check supplies the visitor IP after verifying the Cloudflare peer. Requests without a verified visitor address use the direct peer IP. TCP and UDP events have no URL.
 
@@ -132,7 +134,7 @@ In **General**, choose the URL setting below **Persist access logs** for each ho
 
 Domain entries include the scheme and any explicit port. Enter up to 64 exact, case-sensitive paths, one per line, each starting with `/` and up to 256 characters long. A path never includes its children automatically. Omit query strings, wildcards, percent encoding, duplicate slashes and relative segments. Sensitive matches keep only the domain even if listed.
 
-NGINX filters the original request URI before writing the RAM log. It omits query strings, headers and bodies. Ruby checks the selected policy again before queuing the event. In sanitized mode the first recognized marker masks the rest of the path. For example, `/api/key/abc/details` becomes `/api/key/[redacted]` and `/code/123` becomes `/code/[redacted]`. ACME challenge values are always masked. Percent-encoded and unsupported paths become `/[redacted]`.
+Angie filters the original request URI before writing the RAM log. It omits query strings, headers and bodies. Ruby checks the selected policy again before queuing the event. In sanitized mode the first recognized marker masks the rest of the path. For example, `/api/key/abc/details` becomes `/api/key/[redacted]` and `/code/123` becomes `/code/[redacted]`. ACME challenge values are always masked. Percent-encoded and unsupported paths become `/[redacted]`.
 
 Matching is case-insensitive. Built-in terms cover `token`, `password`, `secret`, `session`, `reset`, `invite`, `oauth`, `auth/`, `otp/`, `totp`, `challenge`, `passcode`, `code`, `key`, `api-key`, `api_key`, `apikey`, `_sealed`, `_csrf`, `verification`, `activate` and `recover`. Administrators can extend these terms for every service under **Settings**. Enter up to 32 literal terms, one per line, each with 1–64 ASCII letters, digits, dots, underscores or hyphens. The filter can match part of a word. Use **Domain only** or **Disabled URL** if unrecognized paths could expose private information.
 
@@ -152,7 +154,7 @@ Search accepts up to 16 terms and 256 characters. The console checks current per
 
 Once a day after midnight UTC, the writer compresses the previous day with fast gzip compression. Startup catches up on missed rotations. The access files keep their date and gain `.gz`. Other files rotate to date-stamped names such as `nginx/error-2026-12-22.log.gz` and new events go to `nginx/error.log`. All these archives use **Settings → Log retention in days** (1–365, default 30). Rotation and retention continue when monitoring is off. Late arrivals can create an additional part. Older shared files move from `/data/access-logs` to `/data/logs/legacy` on upgrade. Choose **Load older entries** to pause refresh and prepend up to 500 matching lines from one previous file at a time. Each click searches up to 4 MiB of uncompressed text. Large gzip files may take longer because decompression starts at the beginning. No decompressed file is written. Choose **Return to latest** to resume live updates.
 
-The raw NGINX input stays in RAM. SQLite keeps sign-ins and hourly totals, with no individual access events in those totals.
+The raw Angie input stays in RAM. SQLite keeps sign-ins and hourly totals, with no individual access events in those totals.
 
 **Disk writes and privacy.** Busy services can generate large files containing IP addresses. The writer batches up to 4,096 lines at a time and queues at most 65,536 events. Saving starts at the next full second after enabling the service setting. The writer runs at the log read interval or when a batch fills. A crash or full queue can lose events. The management log reports overflow and write failures.
 
@@ -168,7 +170,7 @@ Use `http://SERVER-IP:82/metrics`. The HTTPS console on port 81 and the optional
 
 1. Open **Access → Access lists** and create a list containing only static IPv4 or IPv6 addresses, CIDR networks or ranges. For example, enter `192.0.2.15` on its own line for a single scraper. Entries with DNS names, feeds and countries are excluded from this selector.
 2. Open **Operations → Monitoring → Prometheus access**. Search for the list under **Allow lists · Metrics source IP**, select it and click **Save IP access**.
-3. Check that the scraper can still reach `/metrics`. If a proxy or source NAT sits in front, use the address NGINX actually sees. Forwarded client IP headers are ignored. Other clients sharing that peer address also pass this check.
+3. Check that the scraper can still reach `/metrics`. If a proxy or source NAT sits in front, use the address Angie actually sees. Forwarded client IP headers are ignored. Other clients sharing that peer address also pass this check.
 
 No selection permits all source IPs. With a selection, the peer must match at least one enabled list. A selected empty or disabled list grants no access. Global blocks, management hard locks and the independent bearer key setting still apply. The filter only affects `/metrics`. It works with a mounted key and with keyless scraping. Changes take effect on the next request without a restart.
 
@@ -198,7 +200,7 @@ scrape_configs:
       - targets: ["proxy.example.test:82"]
 ```
 
-4. Validate with `promtool check config /etc/prometheus/prometheus.yml` and reload Prometheus. Check `up == 1` for scrape success and `nginx_up == 1` for a healthy NGINX probe.
+4. Validate with `promtool check config /etc/prometheus/prometheus.yml` and reload Prometheus. Check `up == 1` for scrape success and `nginx_up == 1` for a healthy Angie probe.
 
 The gateway generates the key once and encrypts it in `gate.sqlite` with the installation key. Protect backups because they include both the database and `master.key`. Restarting the gateway preserves the key and your access choice. Turning **Require API key** off and on reuses the same key. The key grants access only to metrics.
 
@@ -241,13 +243,13 @@ The endpoint returns [Prometheus text format 0.0.4](https://prometheus.io/docs/i
 | `nginx_up` | Gauge | Latest private status read succeeded and is fresh |
 | `nginx_connections_active`, `nginx_connections_reading`, `nginx_connections_writing`, `nginx_connections_waiting` | Gauges | Current connection counts by state |
 | `nginx_connections_accepted_total`, `nginx_connections_handled_total` | Counters | Accepted and handled connections |
-| `nginx_http_requests_total` | Counter | Requests across all NGINX listeners |
+| `nginx_http_requests_total` | Counter | Requests across all Angie listeners |
 | `youshallnotpass_update_available` | Gauge | 1 when the stored check reports an available app update, including one staged for restart. 0 when current, unchecked or the check failed. Scraping never contacts GitHub. |
 | `youshallnotpass_last_sample_timestamp_seconds` | Gauge | Unix time of the latest probe attempt |
 | `youshallnotpass_access_log_up` | Gauge | RAM log available and collector caught up, regardless of persistence |
 | `youshallnotpass_country_events_total` | Counter | Logged IP country and event type for TLS rejections, unassigned HTTP requests and host errors |
 | `youshallnotpass_tls_handshakes_rejected_total` | Counter | Explicit TLS handshake rejections at the default HTTPS listener, before HTTP |
-| `youshallnotpass_unassigned_http_requests_total` | Counter | Requests logged by the NGINX default site |
+| `youshallnotpass_unassigned_http_requests_total` | Counter | Requests logged by the Angie default site |
 | `youshallnotpass_unassigned_http_responses_total` | Counter | Default site responses split by `status_class` (1xx through 5xx) |
 | `youshallnotpass_unassigned_http_response_bytes_total` | Counter | Response body bytes logged by the default site |
 | `youshallnotpass_http_blocked_requests_total` | Counter | [Gateway blocks](#blocked-http-requests) by scope, reason and status |
@@ -261,14 +263,14 @@ Certificate gauges use `certificate_id` and `certificate_name` for each record i
 
 **TLS handshakes rejected** on the administrator dashboard is a cumulative count since Ruby-Management started. With monitoring enabled, only the default HTTPS server logs at `info` level to the existing nonblocking pipe. The reader counts explicit `ssl_reject_handshake` events such as missing or unrecognized SNI. It discards the raw message and unrelated informational events. There are no IP or hostname labels, database writes or extra polling jobs. Other TLS failures and client disconnects are excluded. Under heavy load a full pipe can drop events. Monitoring pauses collection while disabled. To graph rejections over five minutes use `increase(youshallnotpass_tls_handshakes_rejected_total[5m])`.
 
-Expand **Nginx · Requests and TLS rejections by country** on the administrator dashboard. Totals start with Ruby-Management. The dashboard shows English country names. Hover over a name to see the two-letter code used in the Prometheus `country` label. **Unassigned HTTP** counts requests handled by the NGINX default site across all response codes, for example when no configured hostname matches. **Host 5xx** and the `host_5xx` country metric exclude NGINX gateway errors (502 or 504 with no complete response headers from the final upstream attempt). This includes connection failures and timeouts. A backend that returns its own 502 or 504 still counts. Host totals and access logs retain both cases. For host errors the country uses the verified Cloudflare visitor address when available. Other events use the direct peer address. `ZZ` means unknown, private, missing address or unavailable database. The default [country source](access.md) is IPdeny, checked every six hours for IPv4 and IPv6 updates. Previously counted events retain their original code.
+Expand **Angie · Requests and TLS rejections by country** on the administrator dashboard. Totals start with Ruby-Management. The dashboard shows English country names. Hover over a name to see the two-letter code used in the Prometheus `country` label. **Unassigned HTTP** counts requests handled by the Angie default site across all response codes, for example when no configured hostname matches. **Host 5xx** and the `host_5xx` country metric exclude Angie gateway errors (502 or 504 with no complete response headers from the final upstream attempt). This includes connection failures and timeouts. A backend that returns its own 502 or 504 still counts. Host totals and access logs retain both cases. For host errors the country uses the verified Cloudflare visitor address when available. Other events use the direct peer address. `ZZ` means unknown, private, missing address or unavailable database. The default [country source](access.md) is IPdeny, checked every six hours for IPv4 and IPv6 updates. Previously counted events retain their original code.
 
 | `event` | Counted once for |
 | --- | --- |
 | `tls_rejected` | An explicit handshake rejection on the default HTTPS listener |
 | `unassigned_http` | Any request on the default HTTP site, including its 404 responses |
 | `host_4xx` | A configured host returning a client error |
-| `host_5xx` | A configured host returning a server error, excluding NGINX 502/504 failures before upstream headers |
+| `host_5xx` | A configured host returning a server error, excluding Angie 502/504 failures before upstream headers |
 
 Management, stream sign-in pages and successful assigned requests are excluded. The service uses the existing log readers and maintenance cycle. The first relevant event opens the database. Files up to 16 MiB are read into memory, larger files stay file-backed. A shared RAM cache holds up to 2,048 address and network entries. An IPv4 /24 or IPv6 /64 is reused only when covered by a single database result. Disabling monitoring clears the lookup cache. The counters never store addresses on disk or export them as labels.
 
@@ -276,7 +278,7 @@ Management, stream sign-in pages and successful assigned requests are excluded. 
 sum by (country, event) (increase(youshallnotpass_country_events_total[5m]))
 ```
 
-The administrator dashboard shows **Unassigned** in **Nginx · Responses by host**, including when there are no configured hosts. It counts logged HTTP requests handled by the default site. These counters exclude management, internal probes, stream portals and configured hosts. They never use incoming hostnames as labels. A 404 returned by a configured host stays with that host. TLS handshakes rejected before an HTTP request produce no HTTP sample. The dashboard shows the current sample window. For five-minute totals use `increase(youshallnotpass_unassigned_http_requests_total[5m])`.
+The administrator dashboard shows **Unassigned** in **Angie · Responses by host**, including when there are no configured hosts. It counts logged HTTP requests handled by the default site. These counters exclude management, internal probes, stream portals and configured hosts. They never use incoming hostnames as labels. A 404 returned by a configured host stays with that host. TLS handshakes rejected before an HTTP request produce no HTTP sample. The dashboard shows the current sample window. For five-minute totals use `increase(youshallnotpass_unassigned_http_requests_total[5m])`.
 
 The counter `youshallnotpass_host_http_responses_total` has five series per configured host, including idle hosts. Match `host_id` to the number on **Hosts**. `host_name` is the configured display name. Renaming a host starts new series. Replace old Grafana filters such as `status_class="2xx"` with `status_class="Success (2xx)"`. The `status_class` values are Info (1xx), Success (2xx), Redirect (3xx), Client-Error (4xx) and Server-Error (5xx). These count the logged status, so a 101 upgrade counts while interim 100 responses before a final 200 do not count separately. All aliases share a host ID. Stream portals and management requests do not enter these series.
 
@@ -291,11 +293,11 @@ Use `rate(youshallnotpass_http_requests_total[5m])` for traffic and `increase(yo
 / (rate(youshallnotpass_http_timed_requests_total[5m]) > 0)
 ```
 
-For availability alerts, monitor `up{job="youshallnotpass"} == 0` as well as both health gauges. When NGINX itself stops, the HTTPS endpoint also becomes unreachable.
+For availability alerts, monitor `up{job="youshallnotpass"} == 0` as well as both health gauges. When Angie itself stops, the HTTPS endpoint also becomes unreachable.
 
-The management process samples NGINX status, CPU, RSS and TCP/UDP counters every three seconds. A failed status check is retried the next second. Samples older than four seconds expire. The dashboard refreshes every ten seconds. The access log reader follows the separate interval in Settings (15 seconds by default) and can retry a backlog every second.
+The management process samples Angie status, CPU, RSS and TCP/UDP counters every three seconds. A failed status check is retried the next second. Samples older than four seconds expire. The dashboard refreshes every ten seconds. The access log reader follows the separate interval in Settings (15 seconds by default) and can retry a backlog every second.
 
-The stream relay loads its listeners at startup and after committed stream changes. Without enabled streams the relay process stops and its management supervisor sleeps until a committed change or shutdown. Idle listeners wait for socket events or configuration changes. Active flows keep their half-second housekeeping interval. The TCP/UDP permission check interval in **Settings → Nginx** defaults to 3 seconds and accepts fractional values from 0.1 to 60 seconds. Committed access changes and explicit revocations trigger an additional check of active clients, even when monitoring is off. Failed listener binds are retried even if the configuration stays unchanged.
+The stream relay loads its listeners at startup and after committed stream changes. Without enabled streams the relay process stops and its management supervisor sleeps until a committed change or shutdown. Idle listeners wait for socket events or configuration changes. Active flows keep their half-second housekeeping interval. The TCP/UDP permission check interval in **Settings → Angie** defaults to 3 seconds and accepts fractional values from 0.1 to 60 seconds. Committed access changes and explicit revocations trigger an additional check of active clients, even when monitoring is off. Failed listener binds are retried even if the configuration stays unchanged.
 
 Service counters reset at process startup and when monitoring resumes. The collector skips old records, keeps up to two retired log descriptors across rotation and drains up to one chunk per configured interval second (maximum 32 chunks) per descriptor per read. Each chunk holds up to 1 MiB or 8,192 lines. The live window holds at most 4,096 service IDs per second. During a backlog, stale input or overflow the health gauge falls to zero and affected series are omitted. Sustained overload or rapid repeated rotations can lose live samples. Hourly history uses the same parsed events.
 
@@ -303,7 +305,7 @@ Service counters reset at process startup and when monitoring resumes. The colle
 
 The access log reader recognizes the exact JSON format generated by YouShallNotPass and extracts the fields needed for counters and the RAM log directly. Escaped values, alternate field order and older formats use the JSON parser. Both paths apply the same limits and skip incomplete lines until they are complete. Hourly aggregates are written in batches of up to 128 rows. IP addresses, methods and URLs stay out of those aggregates.
 
-The NGINX error reader caches up to 128 diagnostic fingerprints and their classifications in memory. Repeated errors reuse the classification. The reader resolves the host and severity for each line. The cache holds no raw messages or request fields.
+The Angie error reader caches up to 128 diagnostic fingerprints and their classifications in memory. Repeated errors reuse the classification. The reader resolves the host and severity for each line. The cache holds no raw messages or request fields.
 
 ## Blocked HTTP requests
 
@@ -313,31 +315,31 @@ When monitoring is enabled, `youshallnotpass_http_blocked_requests_total` counts
 sum by (scope, reason, status) (increase(youshallnotpass_http_blocked_requests_total[5m]))
 ```
 
-With persistence enabled, saved host, stream portal and unassigned HTTP lines include `reason=…` after the source. The console and metrics endpoint do not create access files. Upstream 403 responses, ordinary authentication failures and TLS rejections before HTTP do not increment this counter. The internal access check can still report 403 in Ruby-Management when the final NGINX result is 444.
+With persistence enabled, saved host, stream portal and unassigned HTTP lines include `reason=…` after the source. The console and metrics endpoint do not create access files. Upstream 403 responses, ordinary authentication failures and TLS rejections before HTTP do not increment this counter. The internal access check can still report 403 in Ruby-Management when the final Angie result is 444.
 
 ## Investigating HTTP 403 responses
 
 **Console login only.** If the login page opens through a proxy hostname but `POST /login/challenge` returns 403, try the direct HTTPS console on port 81. A regular proxy to this same gateway removes private cookies before forwarding the challenge. Use the [Management console host type](proxy.md#local-management-console) for this hostname. Keep CSRF protection enabled.
 
-With monitoring enabled, administrators can look for `Access check 403` under **Logs → Ruby-Management**. The private check records a host ID or `global` and a fixed reason such as a matching deny list, a hard lock, a stale NGINX configuration or an invalid check. It omits addresses, hostnames, request headers and credentials. This service diagnostic is independent of the host's access log switch. Repeats for the same scope and reason are suppressed for 60 seconds, with a maximum of 256 active combinations.
+With monitoring enabled, administrators can look for `Access check 403` under **Logs → Ruby-Management**. The private check records a host ID or `global` and a fixed reason such as a matching deny list, a hard lock, a stale Angie configuration or an invalid check. It omits addresses, hostnames, request headers and credentials. This service diagnostic is independent of the host's access log switch. Repeats for the same scope and reason are suppressed for 60 seconds, with a maximum of 256 active combinations.
 
-An HTTP 403 can also originate in an NGINX directive or in the application behind the proxy. The access log's response size alone cannot distinguish the source. When both the HTTP redirect and HTTPS application are denied for several hosts, check the global entries first.
+An HTTP 403 can also originate in an Angie directive or in the application behind the proxy. The access log's response size alone cannot distinguish the source. When both the HTTP redirect and HTTPS application are denied for several hosts, check the global entries first.
 
-## Interpreting Nginx warnings
+## Interpreting Angie warnings
 
-**Proxy header hash** means NGINX could not build an optimal lookup table for proxy headers. The generated HTTP configuration uses `proxy_headers_hash_max_size 1024` and `proxy_headers_hash_bucket_size 128`. Explicit HTTP overrides take precedence for each setting separately.
+**Proxy header hash** means Angie could not build an optimal lookup table for proxy headers. The generated HTTP configuration uses `proxy_headers_hash_max_size 1024` and `proxy_headers_hash_bucket_size 128`. Explicit HTTP overrides take precedence for each setting separately.
 
-**Empty request URI** means NGINX tried to use a named error handler before it had a URI. The generated configuration routes early request-line errors through a fixed internal URI and keeps the original HTTP status. A malformed request alone does not identify a bot.
+**Empty request URI** means Angie tried to use a named error handler before it had a URI. The generated configuration routes early request-line errors through a fixed internal URI and keeps the original HTTP status. A malformed request alone does not identify a bot.
 
-Open **Logs → Nginx errors** as an administrator or read `/data/logs/nginx/error.log`. Each warning, error, critical message, alert or emergency includes the NGINX diagnostic after the summary. **Other Nginx diagnostic** means that no category matched. Read the text at the end of the line for the actual reason. **Reading client request** identifies the processing phase. A dash means that part of the summary was unavailable. The discarded details of older entries cannot be recovered.
+Open **Logs → Angie errors** as an administrator or read `/data/logs/nginx/error.log`. Each warning, error, critical message, alert or emergency includes the Angie diagnostic after the summary. **Other Angie diagnostic** means that no category matched. Read the text at the end of the line for the actual reason. **Reading client request** identifies the processing phase. A dash means that part of the summary was unavailable. The discarded details of older entries cannot be recovered.
 
-The first timestamp is the UTC time when the gateway recorded the event. NGINX can include its own timestamp in its process time zone. The process and thread numbers, connection number, system error, server and upstream address appear when available. For example, `20#21: *146` identifies process 20, thread 21 and connection 146. Use the timestamp and these identifiers together to correlate events. A connection can carry several requests. A warning during configuration reload may have no connection or host at all. The reader limits each input line to 8 KiB and marks oversized entries with `[truncated]`.
+The first timestamp is the UTC time when the gateway recorded the event. Angie can include its own timestamp in its process time zone. The process and thread numbers, connection number, system error, server and upstream address appear when available. For example, `20#21: *146` identifies process 20, thread 21 and connection 146. Use the timestamp and these identifiers together to correlate events. A connection can carry several requests. A warning during configuration reload may have no connection or host at all. The reader limits each input line to 8 KiB and marks oversized entries with `[truncated]`.
 
-The reader extracts a limited set of request fields. It uses the service's **Persist access logs** setting for matched servers and **Unassigned HTTP** otherwise. When enabled, the context can include a client address, host, request method, filtered path, HTTP version and referrer origin. The service URL setting also limits request, upstream and subrequest paths in new diagnostics. **Disabled URL** also suppresses the incoming host and referrer. The client address is the peer reported by NGINX, which may be a proxy. When disabled, the reader omits client addresses, host headers, referrers and request paths. Operational details such as the server name and upstream address can still appear.
+The reader extracts a limited set of request fields. It uses the service's **Persist access logs** setting for matched servers and **Unassigned HTTP** otherwise. When enabled, the context can include a client address, host, request method, filtered path, HTTP version and referrer origin. The service URL setting also limits request, upstream and subrequest paths in new diagnostics. **Disabled URL** also suppresses the incoming host and referrer. The client address is the peer reported by Angie, which may be a proxy. When disabled, the reader omits client addresses, host headers, referrers and request paths. Operational details such as the server name and upstream address can still appear.
 
 Query strings, raw request headers, quoted request fragments, local paths and recognized sensitive values are omitted or replaced with `[redacted]`. A configuration warning can retain the file name and line number. Keep the error log private. Safe-looking URL paths, addresses and custom module diagnostics may still contain personal or deployment-specific information. Review entries before sharing them.
 
-**Ruby-Management unavailable** identifies NGINX connection errors that explicitly name the internal Puma or access-check socket. NGINX can start before Ruby or keep serving while Ruby restarts. A missing socket or refused connection can occur during that interval. Compare timestamps with the management startup log. If errors continue while the service is running, check Puma and its socket. **Upstream socket unavailable** identifies another Unix socket. Repeated errors appear as separate lines. One request may produce multiple diagnostic lines.
+**Ruby-Management unavailable** identifies Angie connection errors that explicitly name the internal Puma or access-check socket. Angie can start before Ruby or keep serving while Ruby restarts. A missing socket or refused connection can occur during that interval. Compare timestamps with the management startup log. If errors continue while the service is running, check Puma and its socket. **Upstream socket unavailable** identifies another Unix socket. Repeated errors appear as separate lines. One request may produce multiple diagnostic lines.
 
 A response buffered to a temporary file can complete successfully. Check free space on the shared `/tmp` tmpfs. The configuration warning `worker_connections exceed open file resource limit` compares the configured connection count with the process file limit. Compose sets soft and hard `nofile` to 8192 for 2048 configured connections per worker. Recreate the container for changed limits to apply. An actual shortage of connection slots is shown separately as **Connection capacity**.
 

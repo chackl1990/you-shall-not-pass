@@ -1,10 +1,10 @@
 # Custom proxy locations
 
-Administrators can route selected prefixes to a different upstream under **Hosts → Edit → Advanced → Custom locations**. Add a location and enter the prefix, protocol, destination and port. The optional destination path changes how Nginx forwards the matching prefix. Save the host to apply the complete configuration.
+Administrators can route selected prefixes to a different upstream under **Hosts → Edit → Advanced → Custom locations**. Add a location and enter the prefix, protocol, destination and port. The optional destination path changes how Angie forwards the matching prefix. Save the host to apply the complete configuration.
 
 For example, set the path prefix to `/api/`, use HTTP, enter `backend/v2/` as the destination and set port 8080. A request to `/api/items` reaches `backend:8080/v2/items`. Enter just `backend` to preserve the entire request path.
 
-Nginx selects the longest matching configured prefix. A custom root `/` takes precedence over the host's default upstream. Prefixes must be unique. The namespaces `/_gate`, `/_nrg` and `/.well-known/acme-challenge` are reserved.
+Angie selects the longest matching configured prefix. A custom root `/` takes precedence over the host's default upstream. Prefixes must be unique. The namespaces `/_gate`, `/_nrg` and `/.well-known/acme-challenge` are reserved.
 
 ## Access policy
 
@@ -17,7 +17,7 @@ Nginx selects the longest matching configured prefix. A custom root `/` takes pr
 
 An explicit policy replaces the host's network and sign-in choices. Host locks, the global blocklist and Cloudflare requirements continue to apply. Use AND to require both network permission and credentials. OR allows either condition to grant access, so Default Allow with OR can make the prefix public. Only forward Authorization headers to a trusted service.
 
-Editing an API-linked access policy in the visual editor detaches the location from that shared policy. An upstream-only edit retains the link. Verify imported access assignments before activating the host. Review all additional Nginx directives carefully because they can alter routing and access enforcement.
+Editing an API-linked access policy in the visual editor detaches the location from that shared policy. An upstream-only edit retains the link. Verify imported access assignments before activating the host. Review all additional Angie directives carefully because they can alter routing and access enforcement.
 
 ## JSON editing
 

@@ -9,7 +9,7 @@ Send `POST /api/v1/tokens` with `Content-Type: application/json` and an object c
 * When `requires_2fa` is true, send the `challenge_token` and a six-digit string `code` to `POST /api/v1/tokens/2fa` within 120 seconds from the same IP. A challenge is consumed once. Finish TOTP enrollment and required password changes in the management GUI beforehand.
 * Management IP policy, locks, attempt logging and user assignments apply to API clients. Only management users can sign in. Local user list members and LDAP identities cannot authenticate to the management API.
 * Access tokens last one hour. Revoke the current token with `DELETE /api/v1/tokens`. Rotate a valid token with `GET /api/v1/tokens`. Only one concurrent refresh can consume the old token. Account revocation and credential changes invalidate tokens.
-* Summary responses omit raw Nginx directives, TOTP keys, passwords and hashes. Explicit enrollment, recovery-code generation and private-key export return sensitive data exactly for those operations. Rejected requests return JSON errors with a status of 401, 403, 404, 405 or 422.
+* Summary responses omit raw Angie directives, TOTP keys, passwords and hashes. Explicit enrollment, recovery-code generation and private-key export return sensitive data exactly for those operations. Rejected requests return JSON errors with a status of 401, 403, 404, 405 or 422.
 
 ## Native endpoints
 
@@ -45,7 +45,9 @@ The native host and stream endpoints accept the boolean `http3`. The default is 
 
 On `POST /api/v1/hosts`, omit `certificate_id` or send `null` to match all source domains automatically. A matching wildcard takes priority over an exact certificate. An explicit certificate ID takes precedence. If there is no match, the ID stays empty. On update, omitting the ID preserves the assignment and sending `null` clears it.
 
-Check the intended `allow_ids`, `user_list_ids` and `certificate_id` before activation. Use `otp_bypass_ids` for network lists exempt from the second factor and `bypass_ids` for full login exemptions. User list summaries expose only ID, name, type and enabled status. Configure HTTPS for authenticated services. A partial PUT preserves unspecified values. Do not send the record ID as a body field. Configure advanced Nginx fragments, secrets and enrollment via the management UI.
+Check the intended `allow_ids`, `user_list_ids` and `certificate_id` before activation. Use `otp_bypass_ids` for network lists exempt from the second factor and `bypass_ids` for full login exemptions. User list summaries expose only ID, name, type and enabled status. Configure HTTPS for authenticated services. A partial PUT preserves unspecified values. Do not send the record ID as a body field. Configure advanced Angie fragments, secrets and enrollment via the management UI.
+
+Native proxy hosts accept `upstream_http_version` as a string (`"1.1"`, `"2"` or `"3"`). Missing values on legacy records read as `"1.1"`. To switch an existing host to QUIC, send `{"scheme":"https","websockets":false,"upstream_http_version":"3"}` and ensure all custom destinations already use HTTPS. Conflicting WebSocket settings and HTTP/3 over plain HTTP are rejected. The `http2` and `http3` flags still refer to the client-facing listener. See [upstream requirements](proxy.md#upstream-http-version).
 
 ## NPM-style compatibility routes
 
@@ -94,7 +96,7 @@ Use `/api/nginx/certificates` for the compatibility format and `/api/v1/certific
 | Method | Suffix | Behavior |
 | --- | --- | --- |
 | GET | `/dns-providers` | Enumerate installed scripts and empty JSON credential templates |
-| POST | `/test-http` | Check HTTP-01 routing through the local Nginx listener for up to 20 names in `domains`. External routing, DNS and firewalls need independent checks |
+| POST | `/test-http` | Check HTTP-01 routing through the local Angie listener for up to 20 names in `domains`. External routing, DNS and firewalls need independent checks |
 | POST | `/validate` | Validate supplied certificate files without changing stored material |
 | POST | `/{id}/upload` | Upload or replace an imported certificate. On renewal the existing key may be reused |
 | GET | `/{id}/download` | Download a ZIP of the public certificate and chain. Private-key export requires `include_private_key=true` and a fresh password in the `X-Confirm-Password` header. Protect this header from logging |
@@ -111,7 +113,7 @@ GET `/api/settings` lists the default site. GET and PUT `/api/settings/default-s
 GET /api/logs/tail?type=host&host_type=proxy&host_id=12&channel=error&lines=50
 ```
 
-Host logs expose sanitized access summaries. The error channel selects HTTP statuses of 400 and higher. Administrators may also request `type=system` for audit events or `type=letsencrypt` for current ACME status. These sources use projected fields. Raw Nginx diagnostics and external Certbot logs remain unavailable. Up to 1,000 matching lines can be selected in the bounded source window. Use `search` for case-insensitive text filtering within these summaries. Host, user, access list and certificate collections support a `query` filter.
+Host logs expose sanitized access summaries. The error channel selects HTTP statuses of 400 and higher. Administrators may also request `type=system` for audit events or `type=letsencrypt` for current ACME status. These sources use projected fields. Raw Angie diagnostics and external Certbot logs remain unavailable. Up to 1,000 matching lines can be selected in the bounded source window. Use `search` for case-insensitive text filtering within these summaries. Host, user, access list and certificate collections support a `query` filter.
 
 ### Application revisions and read-only manager preview
 

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1760" height="1688" viewBox="0 0 1760 1688" role="img" aria-labelledby="title description">
-  <title id="title">YouShallNotPass · Network, supervisor and Landlock</title>
-  <desc id="description">Internet traffic reaches NGINX through the firewall on TCP ports 80 and 443 and UDP port 443. NGINX terminates HTTP/3 over QUIC for HTTPS hosts and stream sign-in pages. NGINX checks access with Ruby-Management over checks.sock and forwards approved requests directly to web hosts. Only sign-in portals use Ruby-Public, which asks Management to verify credentials. Trusted LAN clients reach the console and API over TCP port 81 and metrics over TCP port 82 through NGINX. Ruby-Relay checks stream access with Management and sends data to stream targets. For optional TCP TLS termination, Relay sends the encrypted connection to NGINX and NGINX forwards plain TCP. The trusted supervisor owns the data lock and starts NGINX, Ruby-Management and temporary update jobs. Management starts Ruby-Public and the optional relay. The lower diagram describes filesystem permissions when Linux Landlock is enforced.</desc>
+  <title id="title">YouShallNotPass · Angie OSS, upstream protocols, supervision and Landlock</title>
+  <desc id="description">Internet traffic reaches Angie through the firewall on TCP ports 80 and 443 and UDP port 443. Angie terminates HTTP/3 over QUIC for HTTPS hosts and stream sign-in pages. Angie checks access with Ruby-Management over checks.sock and forwards approved requests to each upstream using HTTP/1.1 or HTTP/2 over TCP, or HTTP/3 over QUIC and UDP. The upstream version is independent of the client connection. Only sign-in portals use Ruby-Public, which asks Management to verify credentials. Trusted LAN clients reach the console and API over TCP port 81 and metrics over TCP port 82 through Angie. Ruby-Relay checks stream access with Management and sends data to stream targets. For optional TCP TLS termination, Relay sends the encrypted connection to Angie and Angie forwards plain TCP. The trusted supervisor owns the data lock and starts Angie, Ruby-Management and temporary update jobs. Management starts Ruby-Public and the optional relay. The lower diagram describes filesystem permissions when Linux Landlock is enforced.</desc>
   <defs>
     <style>
       text { font-family: "DejaVu Sans", Arial, sans-serif; fill: #113743 }
@@ -86,17 +86,17 @@
     <path d="M361 876H431" class="wire stream" stroke="#225fbd" marker-end="url(#arrow-stream)"/>
     <path d="M22 2 40 9v12q0 12-18 22Q4 33 4 21V9ZM13 21l6 6 12-13" transform="translate(272 530)" fill="none" stroke="#536e7c" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
   </g>
-  <g id="nginx">
+  <g id="angie">
     <rect x="433" y="191" width="892" height="156" rx="16" fill="#fff" stroke="#c2d5dd" stroke-width="2"/>
     <rect x="434" y="208" width="6" height="122" rx="3" fill="#00796c" stroke="none" stroke-width="2"/>
     <path d="M3 22h9C22 22 20 9 30 9h10M12 22c10 0 8 13 18 13h10M34 3l6 6-6 6m0 14 6 6-6 6" transform="translate(456 213)" fill="none" stroke="#00796c" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
-    <text x="515" y="245" class="heading" style="fill:#00796c" text-anchor="start">NGINX</text>
-    <text x="653" y="244" class="body" style="fill:#405e6d" text-anchor="start">HTTP/1.1, HTTP/2, HTTP/3 and WebSockets</text>
+    <text x="515" y="245" class="heading" style="fill:#00796c" text-anchor="start">Angie OSS</text>
+    <text x="703" y="244" class="body" style="fill:#405e6d" text-anchor="start">HTTP/1.1, HTTP/2, HTTP/3 and WebSockets</text>
     <rect x="1150" y="218" width="151" height="35" rx="9" fill="#daf3e7" stroke="none" stroke-width="2"/>
     <path d="M2 9H18V22H2ZM5 9V6a5 5 0 0 1 10 0v3M10 14v3" transform="translate(1162 224)" fill="none" stroke="#126443" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
     <text x="1190" y="242" class="label" style="fill:#126443" text-anchor="start">Landlock</text>
-    <text x="462" y="286" class="body" style="fill:#405e6d" text-anchor="start">Terminates QUIC on UDP 443 for HTTPS hosts and stream sign-in pages.</text>
-    <text x="462" y="319" class="body" style="fill:#405e6d" text-anchor="start">An optional console hostname on port 443 serves the web UI only.</text>
+    <text x="462" y="286" class="body" style="fill:#405e6d" text-anchor="start">Client HTTP/3 terminates here on UDP 443 for HTTPS hosts and sign-in pages.</text>
+    <text x="462" y="319" class="body" style="fill:#405e6d" text-anchor="start">Each proxy host selects its own upstream protocol after the access check.</text>
   </g>
   <g id="lan-services">
     <rect x="1497" y="193" width="241" height="172" rx="16" fill="#fff" stroke="#c2d5dd" stroke-width="2"/>
@@ -107,10 +107,17 @@
     <text x="1617" y="348" class="note" style="fill:#405e6d" text-anchor="middle">Prometheus /metrics</text>
     <path d="M1497 256H1327" class="wire web" stroke="#00796c" marker-end="url(#arrow-web)"/>
     <text x="1437" y="241" class="note" style="fill:#00796c" text-anchor="middle">TCP 81 / 82</text>
-    <rect x="1497" y="448" width="241" height="155" rx="16" fill="#fff" stroke="#c2d5dd" stroke-width="2"/>
-    <path d="M2 3H42V17H2ZM2 26H42V40H2ZM9 10h2m-2 23h2m13-23h10M24 33h10" transform="translate(1595 469)" fill="none" stroke="#00796c" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
-    <text x="1617" y="552" class="heading" style="fill:#113743" text-anchor="middle">Hosts</text>
-    <text x="1617" y="581" class="body" style="fill:#405e6d" text-anchor="middle">HTTP / HTTPS</text>
+    <g id="upstream-protocols" text-anchor="middle">
+      <rect x="1497" y="391" width="241" height="224" rx="16" fill="#fff" stroke="#c2d5dd" stroke-width="2"/>
+      <text x="1617" y="429" class="name">Upstreams</text>
+      <text x="1617" y="457" class="note" style="fill:#405e6d">Per proxy host</text>
+      <rect x="1510" y="473" width="215" height="60" rx="9" fill="#eef4f7"/>
+      <text x="1617" y="498" class="label">HTTP/1.1 or 2</text>
+      <text x="1617" y="522" class="note" style="fill:#405e6d">TCP</text>
+      <rect x="1510" y="542" width="215" height="60" rx="9" fill="#daf3e7"/>
+      <text x="1617" y="567" class="label" style="fill:#126443">HTTP/3</text>
+      <text x="1617" y="591" class="note" style="fill:#126443">HTTPS · QUIC / UDP</text>
+    </g>
     <path d="M1325 290H1450Q1464 290 1464 304V512Q1464 526 1478 526H1495" class="wire web" stroke="#00796c" marker-end="url(#arrow-web)"/>
   </g>
   <g id="internal-sockets">
@@ -179,7 +186,7 @@
     <rect x="1150" y="827" width="151" height="35" rx="9" fill="#daf3e7" stroke="none" stroke-width="2"/>
     <path d="M2 9H18V22H2ZM5 9V6a5 5 0 0 1 10 0v3M10 14v3" transform="translate(1162 833)" fill="none" stroke="#126443" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
     <text x="1190" y="851" class="label" style="fill:#126443" text-anchor="start">Landlock</text>
-    <text x="461" y="897" class="body" style="fill:#405e6d" text-anchor="start">Sends UDP straight to the target. TCP can go through NGINX for TLS termination.</text>
+    <text x="461" y="897" class="body" style="fill:#405e6d" text-anchor="start">Sends UDP straight to the target. TCP can go through Angie for TLS termination.</text>
     <text x="461" y="928" class="body" style="fill:#405e6d" text-anchor="start">Rechecks active connections and closes them when access is revoked.</text>
     <rect x="1497" y="802" width="241" height="157" rx="16" fill="#fff" stroke="#c2d5dd" stroke-width="2"/>
     <path d="M2 3H42V17H2ZM2 26H42V40H2ZM9 10h2m-2 23h2m13-23h10M24 33h10" transform="translate(1595 825)" fill="none" stroke="#225fbd" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
@@ -192,7 +199,7 @@
     <text x="0" y="0" class="body" style="fill:#a45307" text-anchor="middle" transform="translate(1385 568) rotate(-90)">TCP with TLS · versioned socket</text>
     <path d="M1325 326H1413Q1427 326 1427 340V736Q1427 750 1441 750H1603Q1617 750 1617 764V800" class="wire tls" stroke="#a45307" marker-end="url(#arrow-tls)"/>
     <text x="1586" y="671" class="label" style="fill:#a45307" text-anchor="middle">Optional TCP route</text>
-    <text x="1586" y="705" class="body" style="fill:#a45307" text-anchor="middle">NGINX ends TLS and</text>
+    <text x="1586" y="705" class="body" style="fill:#a45307" text-anchor="middle">Angie ends TLS and</text>
     <text x="1586" y="730" class="body" style="fill:#a45307" text-anchor="middle">forwards plain TCP.</text>
   </g>
   <g id="access-notes">
@@ -213,15 +220,15 @@
     <text x="1709" y="1165" class="label" style="fill:#126443" text-anchor="end">Settings → Security</text>
     <rect x="42" y="1193" width="478" height="174" rx="16" fill="#fff" stroke="#c2d5dd" stroke-width="2"/>
     <rect x="43" y="1210" width="6" height="140" rx="3" fill="#126443" stroke="none" stroke-width="2"/>
-    <text x="65" y="1230" class="name" style="fill:#126443" text-anchor="start">NGINX master and workers</text>
-    <text x="65" y="1264" class="body" style="fill:#405e6d" text-anchor="start">Read config, live TLS keys and challenges.</text>
+    <text x="65" y="1230" class="name" style="fill:#126443" text-anchor="start">Angie master and workers</text>
+    <text x="65" y="1264" class="body" style="fill:#405e6d" text-anchor="start">Read config, TLS keys, CAs and challenges.</text>
     <text x="65" y="1293" class="body" style="fill:#405e6d" text-anchor="start">Write PID and sockets to /data/nginx-run.</text>
     <text x="65" y="1322" class="body" style="fill:#405e6d" text-anchor="start">Use private tmpfs for logs and buffers.</text>
     <text x="65" y="1351" class="body" style="fill:#405e6d" text-anchor="start">No database or ACME account access.</text>
     <rect x="620" y="1193" width="520" height="174" rx="16" fill="#103945" stroke="none" stroke-width="2"/>
     <text x="644" y="1230" class="name" style="fill:#fff" text-anchor="start">Supervisor</text>
     <text x="1116" y="1229" class="tag" style="fill:#b9dfdc" text-anchor="end">TRUSTED</text>
-    <text x="644" y="1264" class="body" style="fill:#e0f6f3" text-anchor="start">Holds the data lock and tracks NGINX.</text>
+    <text x="644" y="1264" class="body" style="fill:#e0f6f3" text-anchor="start">Holds the data lock and tracks Angie.</text>
     <text x="644" y="1293" class="body" style="fill:#e0f6f3" text-anchor="start">Accepts fixed commands on a private socket.</text>
     <text x="644" y="1322" class="body" style="fill:#e0f6f3" text-anchor="start">Applies app updates after Management exits.</text>
     <text x="644" y="1351" class="body" style="fill:#e0f6f3" text-anchor="start">Has write access to /app and no web port.</text>

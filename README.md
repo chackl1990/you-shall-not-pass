@@ -1,6 +1,6 @@
 # <img src="app/public/mark.svg" width="48" height="48" align="center" alt=""> YouShallNotPass
 
-A self-hosted NGINX reverse proxy with a Ruby web console for HTTP hosts, TCP and UDP streams, certificates, access rules and Prometheus monitoring. It runs in a single Docker container.
+A self-hosted Angie OSS reverse proxy with a Ruby web console for HTTP hosts, TCP and UDP streams, certificates, access rules and Prometheus monitoring. It runs in a single Docker container.
 
 > [!WARNING]
 > **This is a hobby project in very early alpha testing.** Use it in an isolated test environment. It has not had an independent security audit. I would not put a production service behind it.
@@ -26,23 +26,25 @@ Over the Christmas holidays, those small decisions became an AI-assisted project
 
 ## Architecture
 
-[![Network traffic, supervisor, service processes and Landlock file permissions inside the Docker container](docs/architecture.svg)](docs/architecture.svg)
+[![Angie OSS client and upstream protocols, supervision and Landlock inside the Docker container](docs/architecture.svg)](docs/architecture.svg)
 
 [Open the full-size SVG](docs/architecture.svg) · [Follow a request through the container](docs/architecture.md#request-path)
 
-NGINX asks **Ruby-Management** to check network rules and sessions directly through `checks.sock`, even for hosts with sign-in disabled. The check omits the application URL and request body. For host and stream sign-in pages, NGINX connects to **Ruby-Public** through `public.sock`. Ruby-Public asks Ruby-Management to verify credentials over private channels. The browser connection stays at NGINX. **Ruby-Relay** forwards permitted TCP and UDP traffic for enabled streams.
+**Angie OSS** accepts client connections and makes a separate request to the upstream. Each proxy host can use [HTTP/1.1, HTTP/2 or HTTP/3](docs/proxy.md#upstream-http-version). For example, a browser connecting over TCP can use a service that Angie reaches over QUIC.
 
-The lower diagram shows how the **supervisor** starts NGINX, Ruby-Management and temporary update jobs. It accepts fixed commands over a private socket pair. Ruby-Management starts Ruby-Public and the optional relay.
+Angie asks **Ruby-Management** to check network rules and sessions directly through `checks.sock`, even for hosts with sign-in disabled. The check omits the application URL and request body. For host and stream sign-in pages, Angie connects to **Ruby-Public** through `public.sock`. Ruby-Public asks Ruby-Management to verify credentials over private channels. The browser connection stays at Angie. **Ruby-Relay** forwards permitted TCP and UDP traffic for enabled streams.
 
-When **Linux Landlock** is enforced, Ruby-Management can read application files and write to `/data`. NGINX can read the live TLS keys but cannot open the database or the installation key. The supervisor retains the rights needed to activate updates. See the [file permissions for each process](docs/architecture.md#filesystem-access) and check **Settings → Security** for the actual status.
+The lower diagram shows how the **supervisor** starts Angie, Ruby-Management and temporary update jobs. It accepts fixed commands over a private socket pair. Ruby-Management starts Ruby-Public and the optional relay.
 
-In this example only Internet traffic crosses the edge firewall. Trusted LAN clients connect directly to NGINX for the console and API (HTTPS on port 81) and Prometheus (HTTP on port 82). NGINX forwards these requests to Ruby-Management. Keep both ports restricted to trusted networks. See [process communication and data boundaries](docs/architecture.md).
+When **Linux Landlock** is enforced, Ruby-Management can read application files and write to `/data`. Angie can read the live TLS keys but cannot open the database or the installation key. The supervisor retains the rights needed to activate updates. See the [file permissions for each process](docs/architecture.md#filesystem-access) and check **Settings → Security** for the actual status.
+
+In this example only Internet traffic crosses the edge firewall. Trusted LAN clients connect directly to Angie for the console and API (HTTPS on port 81) and Prometheus (HTTP on port 82). Angie forwards these requests to Ruby-Management. Keep both ports restricted to trusted networks. See [process communication and data boundaries](docs/architecture.md).
 
 To reach this console on a dedicated HTTPS hostname, choose [**Management console**](docs/proxy.md#local-management-console) as the host type. If the login page loads but the form returns HTTP 403, check the host type. A regular proxy to port 81 removes the console’s CSRF cookie. [Convert the existing host](docs/proxy.md#local-management-console) and reopen the login page.
 
 ## Screenshots
 
-These screenshots come from the development console with fictional services, simulated traffic and a sample SQLite database.
+These screenshots predate the Angie migration. They show the development console with fictional services, simulated traffic and a sample SQLite database.
 
 ![Overview with nine hosts, two streams, HTTP traffic, process CPU and memory, and TCP and UDP throughput](docs/screenshots/overview.png)
 
@@ -71,6 +73,8 @@ See the [SQLite import preview](#preview-and-review) for the migration screen.
 
 ## Installation
 
+**Moving from an NGINX image?** Follow the [Angie migration and rollback procedure](docs/angie.md) first. Rebuild the image and deploy the matching app checkout together. Keep the existing data and installation key.
+
 ### 1. Prepare an isolated Docker host
 
 Use Git, Docker Engine and Docker Compose v2 on Linux. Build from a trusted checkout. The local build needs no private registry credentials. The first start needs internet access to install Ruby gems and time to compile native extensions.
@@ -85,7 +89,7 @@ The default [compose.yaml](compose.yaml) publishes these ports on **all host int
 | **81/TCP** | **HTTPS only** | **Management console** at `https://SERVER-IP:81` |
 | 82/TCP | HTTP only | Prometheus at `http://SERVER-IP:82/metrics` on a trusted network |
 
-**HTTP/3 is on by default for new and existing HTTPS hosts.** To disable it for one host, open **Hosts**, select the host and clear **TLS → HTTP/3**. Stream sign-in pages also support HTTP/3. Stream forwarding uses separate ports.
+**Client HTTP/3 is on by default for new and existing HTTPS hosts.** To disable it for one host, open **Hosts**, select the host and clear **TLS → HTTP/3**. Stream sign-in pages also support HTTP/3. Stream forwarding uses separate ports.
 
 Allow both TCP and UDP on port 443 through the firewall and any port forwarding. Keep the external port the same for both protocols. Browsers can still use HTTPS over TCP when UDP is unavailable.
 
@@ -119,9 +123,9 @@ Run subsequent Compose commands from this directory. Keep the logs private. Look
 | --- | --- | --- |
 | `./app` | `/app` | Complete application checkout, including views and public assets. Ruby writes dependencies to `./app/gems`. |
 | `./data` | `/data` | SQLite database, `master.key`, certificates, providers, logs and local backups. Losing the key can make encrypted data unusable. |
-| RAM-backed tmpfs | `/tmp` | Temporary NGINX data. Keep the supplied tmpfs and memory settings. |
+| RAM-backed tmpfs | `/tmp` | Temporary Angie data. Keep the supplied tmpfs and memory settings. |
 
-The container runs as **root (0:0)**, including Ruby and NGINX. The writable application mount overrides the image’s application files. Anyone who can modify the code, gems or DNS provider scripts can run code as root inside the container. Review [security notes](SECURITY.md) before granting access.
+The container runs as **root (0:0)**, including Ruby and Angie. The writable application mount overrides the image’s application files. Anyone who can modify the code, gems or DNS provider scripts can run code as root inside the container. Review [security notes](SECURITY.md) before granting access.
 
 ### 3. Create the first administrator
 
@@ -151,7 +155,7 @@ docker compose exec gate ruby bin/ysnp --help
 | --- | --- | --- |
 | Running | `setup-token` | Issue a [first administrator token](#3-create-the-first-administrator). |
 | Running | `isolation` | Check the kernel and container policy in a fresh process. See Settings → Security for the live process states. |
-| Running | `healthcheck` | Return exit code 0 when management, portal and NGINX processes are present. |
+| Running | `healthcheck` | Return exit code 0 when management, portal and Angie processes are present. |
 | Stopped | `status` | Show enabled administrator names, management settings and lock IDs. |
 | Stopped | `unlock`, `unblock`, `reset-management`, `reset-password` | [Recover console access](docs/recovery.md) with an explicit confirmation. |
 | Stopped | `backup create`, `backup restore` | [Save or restore a private snapshot](docs/backup.md#create-an-offline-snapshot). |
@@ -166,6 +170,9 @@ Open **Settings → Security** as an administrator. The global [login delay](doc
 New access events use **Domain and sanitized path** by default. Choose **Domain only** for applications with sensitive URL formats. Add literal URL redaction terms under Security. [Previously written logs and backups](SECURITY.md) still need review after upgrading.
 
 ## Protect a host
+
+**Hosts → General → Upstream HTTP version** selects HTTP/1.1, HTTP/2 or HTTP/3 for the connection from Angie to the backend. Existing hosts and NPM imports use HTTP/1.1 by default. [Backend requirements](docs/proxy.md#upstream-http-version) are independent of the client-side TLS switches.
+
 
 This example publishes a Git service and requires an approved network and a user login.
 
@@ -261,7 +268,7 @@ In this example three hosts reference a single wildcard certificate. The databas
 
 1. Check the counts, domains, TLS files and warnings. Resolve any ambiguity about users with the same name and different Basic Auth passwords. The importer keeps their credentials separate by application list.
 2. Select **Import disabled services** once. Imported services and management accounts start disabled. The same SQLite snapshot cannot be imported twice. If certificates arrive later, use [certificate plans](docs/migration.md#restore-tls-coverage).
-3. Review destinations, custom NGINX directives, network rules, managers, sign-in requirements and stream port mappings. Recreate renewal orders and DNS credentials. Imported certificate files do **not** renew automatically.
+3. Review destinations, custom Angie directives, network rules, managers, sign-in requirements and stream port mappings. Recreate renewal orders and DNS credentials. Imported certificate files do **not** renew automatically.
 4. Save the review, enable one service at a time in isolation and test both permitted and rejected requests. Check TLS, logs and stream grant expiry. Restart and retest.
 5. Remove the `/migration:ro` mount and repeat the two Compose commands above. Keep the source backup private. Move ports or DNS only after testing. If you need to return to NPM, you must bring your original installation back online and redirect traffic yourself.
 
@@ -271,14 +278,14 @@ See the [full migration guide](docs/migration.md) for identity conflicts, access
 
 **Backups** live in `./data/backups/` with the default mount. Each ZIP contains the database, master key, private keys and provider scripts. ZIP files are **unencrypted** and exclude `/data/logs`. Protect logs separately if you need them. [Schedule, verify or restore a backup](docs/backup.md) before upgrading. A console restore requires your password and restarts the container.
 
-**Operations → Updates** checks for app, gem, Ruby and NGINX updates at startup and every 6 hours by default. Set the interval to 1–168 hours on that page. Installing updates requires administrator action. Every application source requires a successful `rubytest` run for the exact commit. The red dot indicates a pending restart.
+**Operations → Updates** checks for app, gem, Ruby and Angie updates at startup and every 6 hours by default. Set the interval to 1–168 hours on that page. Installing updates requires administrator action. Every application source requires a successful `rubytest` run for the exact commit. The red dot indicates a pending restart.
 
 If you [replace the mounted application manually](docs/development.md#replace-the-mounted-application), stop the container before copying files. At startup the updated launcher [sets a prepared update aside](docs/updates.md#when-local-files-change) if managed files have changed since preparation or the original file hashes are missing.
 
 | Prepared change | Action |
 | --- | --- |
 | Application update, gems or emergency Ruby patch | **Restart Ruby** |
-| NGINX patch via APT | **Restart NGINX** |
+| Angie patch via APT | **Restart Angie** |
 | Full service restart | **Restart Docker** |
 | Image, port or mount change | Recreate the container from the Docker host |
 
@@ -341,15 +348,15 @@ docker compose start gate
 
 Sign in and restore the intended restrictions before reopening traffic.
 
-## Monitor NGINX
+## Monitor Angie
 
 Open **Overview** for HTTP traffic, per-host responses, process CPU and memory, and TCP/UDP throughput. Live charts refresh every ten seconds. **Operations → Monitoring** controls collection, dashboard polling and `/metrics`.
 
-Under **Nginx · HTTP history without Management Console**, choose **24 hours** or **7 days**. The three [per-host charts](docs/monitoring.md#http-history-by-host) show requests, bytes sent and bytes received separately. Each host keeps the same color. Select a bar segment for details or focus the bar to read the interval breakdown.
+Under **Angie · HTTP history without Management Console**, choose **24 hours** or **7 days**. The three [per-host charts](docs/monitoring.md#http-history-by-host) show requests, bytes sent and bytes received separately. Each host keeps the same color. Select a bar segment for details or focus the bar to read the interval breakdown.
 
 Prometheus uses `http://SERVER-IP:82/metrics`. A bearer key is required by default. Copy it under **Monitoring** and select an IP allow list for the scraper. An empty selection adds no IP restriction. HTTP carries the key and metrics in clear text, including host display names. Keep port 82 on a trusted network. See [Prometheus configuration and metrics](docs/monitoring.md).
 
-Monitoring is on by default. NGINX writes temporary access data in RAM. **Turning off monitoring stops all access logs** and removes the temporary access files. Existing archives and per-service preferences are retained. **Persist access logs** defaults to on for hosts and streams. **Monitoring** also enables persistent logs for unassigned HTTP requests and rejected TLS handshakes by default. Existing explicit choices are preserved. [Review log storage](docs/monitoring.md#saving-access-events) before upgrading. These files contain IP addresses and can include URL paths. Busy services can generate heavy disk writes.
+Monitoring is on by default. Angie writes temporary access data in RAM. **Turning off monitoring stops all access logs** and removes the temporary access files. Existing archives and per-service preferences are retained. **Persist access logs** defaults to on for hosts and streams. **Monitoring** also enables persistent logs for unassigned HTTP requests and rejected TLS handshakes by default. Existing explicit choices are preserved. [Review log storage](docs/monitoring.md#saving-access-events) before upgrading. These files contain IP addresses and can include URL paths. Busy services can generate heavy disk writes.
 
 ## Uninstall
 
@@ -381,6 +388,8 @@ If you selected Docker-managed storage, identify the exact data volume before sh
 | Configure LDAPS | [Directory lists](docs/ldap.md) |
 | Issue and replace TLS certificates | [Certificate services](docs/certificates.md) |
 | Configure additional DNS adapters | [DNS providers](docs/dns-providers.md) |
+| Migrate from an NGINX image or roll back | [Angie upgrade guide](docs/angie.md) |
+| Select HTTP/1.1, HTTP/2 or HTTP/3 for the backend | [Upstream HTTP version](docs/proxy.md#upstream-http-version) |
 | Route subpaths to other upstreams | [Custom locations](docs/locations.md) |
 | Preview a SQLite migration | [Import procedure](docs/migration.md) |
 | Scrape metrics and interpret the dashboard | [Monitoring](docs/monitoring.md) |
@@ -394,7 +403,7 @@ If you selected Docker-managed storage, identify the exact data volume before sh
 <details>
 <summary><strong>Repository layout, development mounts and alternative deployments</strong></summary>
 
-- [app/](app/) holds Ruby code, dependency manifests, views, Tabler assets and tests. [dockerbuild/](dockerbuild/) contains the Dockerfile, module builder and container tests. Run Compose from the repository root.
+- [app/](app/) holds Ruby code, dependency manifests, views, Tabler assets and tests. [dockerbuild/](dockerbuild/) contains the Dockerfile, Angie package installer and container tests. Run Compose from the repository root.
 - [Develop without rebuilding](docs/development.md) with a separate checkout and data directory. Keep executable gem caches private and separate between CPU architectures. Restart Ruby after Ruby code changes.
 - For a new named volume, use `docker compose -f compose.yaml -f compose.volume.yaml up -d --build gate`. Keep both files for subsequent operations.
 - For Linux host networking, use `docker compose -f compose.yaml -f compose.host.yaml up -d --build gate`. Port mappings no longer apply. Restrict management and metrics at the host before launch.
@@ -407,7 +416,7 @@ If you selected Docker-managed storage, identify the exact data volume before sh
 
 [rubytest](.github/workflows/rubytest.yml) runs on pushes to main. [dockerbuild](.github/workflows/dockerbuild.yml) runs manually. With publication unchecked, it tests without pushing. Private publication requires both existing GHCR packages to report private visibility. A public package, unavailable metadata or an API error stops publication.
 
-The shared base `ghcr.io/chackl1990/ysnp-base:trixie-<hash>` includes Ruby, NGINX and build dependencies for native gems. Its hash covers the base stages and module builder. Include new dependency inputs in that hash. Subsequent builds resolve the base by digest. Select **Force rebuild base image** when publishing to refresh upstream images and Debian packages. The release workflow checks AMD64 and ARM64 before promotion.
+The shared base `ghcr.io/chackl1990/ysnp-base:trixie-<hash>` includes Ruby, Angie and build dependencies for native gems. Its hash covers the base stages and Angie package installer. Include new dependency inputs in that hash. Subsequent builds resolve the base by digest. Select **Force rebuild base image** when publishing to refresh upstream images and Debian packages. The release workflow checks AMD64 and ARM64 before promotion.
 
 For an account with package read access, follow the [published image instructions](docs/updates.md#pull-a-published-image) from a matching checkout. Preserve the `YSNP_IMAGE` setting for subsequent commands. The `./app` mount still overrides the application code in the image.
 
@@ -425,7 +434,7 @@ docker compose build gate
 docker run --rm you-shall-not-pass:local bundle exec ruby -Itest -e 'Dir["test/*_test.rb"].sort.each { |f| require_relative f }'
 ```
 
-For local development use Linux with libseccomp2, Ruby 4.0.10, Bundler 4, NGINX with SCGI, auth_request, stub_status, HTTP/3, headers-more and stream support. The checkout includes Tabler 1.8.5 in `app/public/`. With Chromium and Python Playwright available, run the browser checks **sequentially** in an isolated environment. They share test ports and temporarily ignore self-signed TLS for the disposable installation.
+For local development use Linux with libseccomp2, Ruby 4.0.10, Bundler 4, Angie with SCGI, auth_request, stub_status, HTTP/3, headers-more and stream support. The checkout includes Tabler 1.8.5 in `app/public/`. With Chromium and Python Playwright available, run the browser checks **sequentially** in an isolated environment. They share test ports and temporarily ignore self-signed TLS for the disposable installation.
 
 ```sh
 cd app
@@ -450,4 +459,4 @@ YouShallNotPass is source available under the [MIT License with Additional Use R
 
 **Prohibited uses** include illegal activities, terrorism, human trafficking, dark web services, deployments that put human or animal safety at risk, and the operation or protection of critical infrastructure. The license also prohibits use by or for healthcare facilities, medical and veterinary practices, pharmacies, medicine manufacturers, governments and state institutions, including outsourced operations.
 
-Read [Sections 2 and 3](LICENSE) for the full scope and conditions. The [application copy](app/lib/LICENSE.txt) ships with the container and application updates. NGINX, Ruby, [Tabler](app/Tabler-LICENSE) and other third-party components retain their own licenses.
+Read [Sections 2 and 3](LICENSE) for the full scope and conditions. The [application copy](app/lib/LICENSE.txt) ships with the container and application updates. Angie, Ruby, [Tabler](app/Tabler-LICENSE) and other third-party components retain their own licenses.

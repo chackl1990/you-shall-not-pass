@@ -47,7 +47,7 @@ changes to provider files or keys during capture.
 3. Choose **Restore and restart Docker**. Stop making changes. The service verifies checksums, checks the database, master key and administrator availability and saves a manual safety snapshot. It then exits. The Compose restart policy starts the container again. If automatic restarts are disabled, start the container from the Docker host.
 4. Sign in again with credentials from the selected snapshot. Check **Logs → Changes** for the result and safety snapshot name. Verify policies, certificates, management hostname, DNS providers, backup schedule and application access. Reissue API tokens as required.
 
-The service never opens the restored database alongside the old one. Startup skips the saved NGINX configuration, checks the staged files again, moves aside the previous data and regenerates the configuration. If startup stops before confirmation, the next start reinstates the previous files. Check Docker logs if the console stays unavailable. For a restore that starts successfully but has unsuitable settings, restore the manual safety snapshot or follow the offline instructions below.
+The service never opens the restored database alongside the old one. Startup skips the saved Angie configuration, checks the staged files again, moves aside the previous data and regenerates the configuration. If startup stops before confirmation, the next start reinstates the previous files. Check Docker logs if the console stays unavailable. For a restore that starts successfully but has unsuitable settings, restore the manual safety snapshot or follow the offline instructions below.
 
 Restoring replaces the database, master key, certificates, local providers and country data (IPdeny or MMDB). Sessions, stream leases and API tokens expire. Local snapshots and unrelated top-level files remain in place. The service regenerates runtime directories. This requires writable storage under `/data` with same-filesystem renames. Application code, gems, the container image and Compose settings stay unchanged.
 
@@ -88,9 +88,9 @@ docker compose start gate
 
 The CLI validates the copied SQLite database and key, discards browser
 sessions, API tokens, pending form challenges and stream grants, and writes a checksum
-manifest. It omits generated Nginx files, runtime sockets and transient
-ACME challenge files. Raw Nginx access logs are omitted, while database log
-records are preserved. Nginx is regenerated on startup. New certificates use regular directories. Older snapshots can contain the
+manifest. It omits generated Angie files, runtime sockets and transient
+ACME challenge files. Raw Angie access logs are omitted, while database log
+records are preserved. Angie is regenerated on startup. New certificates use regular directories. Older snapshots can contain the
 application's legacy certificate links. Startup converts those links after restore.
 Other symbolic links are rejected.
 

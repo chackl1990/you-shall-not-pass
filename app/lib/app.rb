@@ -114,6 +114,7 @@ class App
         token = @params.delete('_csrf')
         return denied if token && !Identity.same?(@csrf, token)
         return denied unless AuthForm.valid?(@path.rpartition('/').last, @params, admin: true)
+        @validated_envelope = AuthForm.envelope(@params['_sealed']) if @params.key?('_sealed')
       end
     end
     @csrf = SecureRandom.hex(32) if create

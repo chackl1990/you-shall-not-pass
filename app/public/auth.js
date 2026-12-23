@@ -11,11 +11,13 @@
 
   class ChallengeError extends Error {}
 
-  async function seal(fields, op, csrf) {
+  async function seal(fields, op, csrf, formToken) {
+    const body = new URLSearchParams({ operation: op });
+    if (formToken) body.set('_form', formToken);
     const response = await fetch(challenge, {
       method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
       headers: { 'X-CSRF-Token': csrf },
-      body: new URLSearchParams({ operation: op })
+      body
     }).catch(() => { throw new ChallengeError('Could not reach this site. Check your connection and reload.'); });
     if (response.status === 421) {
       throw new ChallengeError('This address was rejected (HTTP 421). Open the site using its configured hostname.');
@@ -80,7 +82,7 @@
         const action = new URL(form.getAttribute('action'), location.href);
         if (action.origin !== location.origin) throw new Error('Invalid origin');
         const fields = Object.fromEntries(inputs.map(i => [i.dataset.key, i.value]));
-        const payload = await seal(fields, action.pathname, form.elements._csrf.value);
+        const payload = await seal(fields, action.pathname, form.elements._csrf.value, form.elements._form?.value);
         const box = document.createElement('input');
         box.type = 'hidden';
         box.name = '_sealed';

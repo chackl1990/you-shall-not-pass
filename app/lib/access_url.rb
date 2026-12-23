@@ -7,7 +7,7 @@ class AccessURL
            'sanitized'=>'Domain and sanitized path', 'allowlist'=>'Domain and allowlisted paths'}.freeze
   DEFAULT = 'sanitized'
   MARKERS = %w[token password secret session reset invite oauth challenge passcode code
-               api-key api_key apikey key _sealed _csrf verification activate recover totp].freeze
+               api-key api_key apikey key _sealed _csrf _form verification activate recover totp].freeze
   REDACTED = '/[redacted]'
   ACME = '/.well-known/acme-challenge/[redacted]'
   ADDRESS = /(?:[a-zA-Z0-9._-]{1,253}|\[[0-9a-fA-F:]{2,45}\])(?::\d{1,5})?/

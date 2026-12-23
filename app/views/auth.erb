@@ -24,6 +24,7 @@
           <% if @scope == 'admin' && current_user['totp_secret'].to_s.empty? %>
             <form method="post" action="/_gate/account" data-sealed class="mb-3">
               <%= csrf_field %>
+              <input type="hidden" name="_form" value="<%= h @form_token %>">
               <label class="form-label">Confirm your password</label>
               <input aria-label="Current password" class="form-control mb-2" type="password" name="password" required autocomplete="current-password" data-secret disabled>
               <button class="btn btn-primary w-100">Set up authenticator</button>
@@ -53,6 +54,7 @@
           <% end %>
           <form action="<%= @scope == 'admin' && @stage == :login ? '/login' : "/_gate/#{@stage}" %>" method="post" data-sealed>
             <%= csrf_field %>
+            <input type="hidden" name="_form" value="<%= h @form_token %>">
             <% if @stage == :setup %>
               <label class="form-label" for="token">Setup token</label>
               <input id="token" class="form-control mb-3" name="token" type="password" required autocomplete="off" disabled data-secret>

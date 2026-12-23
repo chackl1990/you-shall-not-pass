@@ -1,10 +1,12 @@
 require_relative 'helper'
 require_relative '../lib/app'
 require_relative 'portal_client'
+require_relative 'login_form_client'
 require 'rack/mock'
 
 class ConsoleTest < GateTest
   include PortalClient
+  include LoginFormClient
 
   IP = '192.0.2.1'
 
@@ -28,6 +30,14 @@ class ConsoleTest < GateTest
     params['_csrf']='a'*64 if csrf && verb=='POST'
     @app.request(verb,"https://portal.test#{path}",'HTTP_X_GATE_SCOPE'=>scope,
                  'HTTP_X_GATE_IP'=>ip,'HTTP_COOKIE'=>cookie,params:params)
+  end
+
+  def login_challenge(ip: IP, scope: 'admin')
+    login = scope == 'admin' ? '/login' : '/_gate/login'
+    challenge = scope == 'admin' ? '/login/challenge' : '/_gate/challenge'
+    page = request('GET', login, scope:scope, ip:ip)
+    params = {'operation'=>login, '_form'=>login_form_token(page)}
+    request('POST', challenge, scope:scope, ip:ip, params:params)
   end
 
   def test_security_settings_and_delay_limits
@@ -75,8 +85,13 @@ class ConsoleTest < GateTest
     assert_nil handler.new('hosts:7284', ip).login_wait
     assert_nil handler.new(scope, '192.0.2.235').login_wait
     admin = handler.new('admin', ip)
+    form = login_form_token(request('GET','/login', ip:ip))
+    challenge = request('POST','/login/challenge', ip:ip, params:{'operation'=>'/login', '_form'=>form})
+    assert_equal 200, challenge.status
+    envelope = seal_form_fields(JSON.parse(challenge.body), password:'test-password')
     admin.login_delay
-    response = request('POST','/login', ip:ip, params:{'username'=>'operator', '_sealed'=>'ignored'})
+    params = {'username'=>'operator', '_form'=>form, '_sealed'=>JSON.generate(envelope)}
+    response = request('POST','/login', ip:ip, params:params)
     assert_equal 429, response.status
     assert_equal '5', response['retry-after']
     api = @app.post('https://portal.test/api/v1/tokens', 'HTTP_X_GATE_SCOPE'=>'admin','HTTP_X_GATE_IP'=>ip)
@@ -296,7 +311,7 @@ class ConsoleTest < GateTest
     token = Identity.issue('admin', Store.settings, admin)
     limits = AuthRoutes::MANAGEMENT
     with_full_slots(limits.sign_ins) do
-      busy = request('POST','/login/challenge',params:{'operation'=>'/login'})
+      busy = login_challenge
       assert_equal 429, busy.status
       assert_equal '5', busy['retry-after']
     end
@@ -310,23 +325,23 @@ class ConsoleTest < GateTest
     AuthRoutes::CHALLENGE_BURST.times do
       assert_equal 200, request('POST','/_gate/challenge',ip:client,token:token,params:{'operation'=>'/users'}).status
     end
-    limited = request('POST','/login/challenge',ip:client,params:{'operation'=>'/login'})
+    limited = login_challenge(ip:client)
     assert_equal 429, limited.status
     assert_equal '5', limited['retry-after']
     assert_equal 200, request('POST','/_gate/challenge',token:token,ip:'192.0.2.2',params:{'operation'=>'/users'}).status
-    assert_equal 200, request('POST','/_gate/challenge',scope:@scope,ip:client,params:{'operation'=>'/_gate/login'}).status
+    assert_equal 200, login_challenge(scope:@scope, ip:client).status
   end
 
   def test_public_limits_leave_management_available_and_basic_does_not_consume_form_slots
     client = '192.0.2.91'
     public_forms = AuthRoutes::PORTAL
     with_full_slots(AuthRoutes::BASIC_SLOTS) do
-      assert_equal 200, request('POST','/_gate/challenge',scope:@scope,ip:client,params:{'operation'=>'/_gate/login'}).status
+      assert_equal 200, login_challenge(scope:@scope, ip:client).status
       with_full_slots(public_forms.sign_ins) do
-        assert_equal 429, request('POST','/_gate/challenge',scope:@scope,ip:client,params:{'operation'=>'/_gate/login'}).status
+        assert_equal 429, login_challenge(scope:@scope, ip:client).status
         assert_empty public_forms.challenges
         with_full_slots(public_forms.challenges) do
-          assert_equal 200, request('POST','/login/challenge',ip:client,params:{'operation'=>'/login'}).status
+          assert_equal 200, login_challenge(ip:client).status
         end
       end
     end
@@ -338,7 +353,7 @@ class ConsoleTest < GateTest
     client = '192.0.2.92'
     AuthRoutes::CHALLENGE_BURST.times { assert AuthRoutes::PORTAL.challenge_allowed?(client) }
     refute AuthRoutes::PORTAL.challenge_allowed?(client)
-    assert_equal 200, request('POST','/login/challenge',ip:client,params:{'operation'=>'/login'}).status
+    assert_equal 200, login_challenge(ip:client).status
   end
 
   def test_access_log_url_fields_are_service_scoped_and_terms_are_admin_only

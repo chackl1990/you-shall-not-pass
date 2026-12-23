@@ -3,9 +3,11 @@
 require_relative 'helper'
 require_relative '../lib/app'
 require_relative 'portal_client'
+require_relative 'login_form_client'
 
 class DefensiveControlsTest < GateTest
   include PortalClient
+  include LoginFormClient
 
   def test_a_matching_network_cannot_mask_an_error_in_the_next_otp_list
     ip = '203.0.113.44'
@@ -38,7 +40,7 @@ class DefensiveControlsTest < GateTest
     token = cookie[/\A__Host-csrf=([a-f0-9]{64});/, 1]
     refute_nil token
     other = token.tr('0-9a-f', '1-9a-f0')
-    fields = {'operation'=>'/_gate/login', '_csrf'=>token}
+    fields = {'operation'=>'/_gate/login', '_csrf'=>token, '_form'=>login_form_token(page)}
     headers = {'COOKIE'=>cookie.split(';').first, 'CSRF'=>token, 'ORIGIN'=>'https://portal.test'}
     submit = lambda do |params, request_headers|
       portal_request('POST', '/_gate/challenge', scope: scope, ip: ip,

@@ -243,7 +243,10 @@ class CertificatesTest < GateTest
       assert_equal 2, Certificates.request_log.count { |entry| entry['message'].start_with?('Scheduled') }
       # Downtime longer than one interval causes one catch-up, not a backlog.
       Certificates.instance_variable_set(:@next_check, nil)
-      Time.stub(:now, File.mtime(marker) + 7200) { Certificates.run_worker(now: 1) }
+      # Age the marker instead of advancing the log clock across UTC midnight.
+      before_downtime = Time.now - 7200
+      File.utime(before_downtime, before_downtime, marker)
+      Certificates.run_worker(now: 1)
       assert_equal 3, Certificates.request_log.count { |entry| entry['message'].start_with?('Scheduled') }
     end
   ensure

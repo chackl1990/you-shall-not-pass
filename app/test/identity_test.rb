@@ -1,10 +1,13 @@
 # frozen_string_literal: true
 
 require_relative 'helper'
+require_relative 'login_form_client'
 require_relative '../lib/portal_policy'
 require_relative '../lib/directory'
 
 class IdentityTest < GateTest
+  include LoginFormClient
+
   PASSWORD = 'correct-horse-123!'
   HASH = Identity.password_hash(PASSWORD)
 
@@ -230,15 +233,6 @@ class IdentityTest < GateTest
   private
 
   def sealed(binding)
-    info = Identity.challenge(binding)
-    pair = OpenSSL::PKey.generate_key('X25519')
-    server = OpenSSL::PKey.read(Base64.strict_decode64(info[:public_key]))
-    cipher = OpenSSL::Cipher.new('aes-256-gcm').encrypt
-    cipher.key = OpenSSL::KDF.hkdf(pair.derive(server), salt: info[:id], info: 'secure form submission', length: 32, hash: 'SHA256')
-    iv = cipher.random_iv
-    cipher.auth_data = info[:id]
-    bytes = cipher.update(JSON.generate(password: PASSWORD)) + cipher.final + cipher.auth_tag
-    { 'id'=>info[:id], 'key'=>Base64.strict_encode64(pair.public_to_der),
-      'iv'=>Base64.strict_encode64(iv), 'data'=>Base64.strict_encode64(bytes) }
+    seal_form_fields(Identity.challenge(binding), password: PASSWORD)
   end
 end

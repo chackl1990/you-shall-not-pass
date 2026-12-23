@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'helper'
+require_relative 'login_form_client'
 require_relative '../lib/app'
 require_relative '../lib/access_listener'
 require_relative '../lib/proxy'
@@ -10,6 +11,8 @@ require 'net/http'
 require 'timeout'
 
 class ProxyTest < GateTest
+  include LoginFormClient
+
   PORTS = %w[NRG_PUMA_PORT NRG_PUBLIC_PORT NRG_CHECK_PORT NRG_STATUS_PORT NRG_HTTP_PORT NRG_HTTPS_PORT NRG_ADMIN_PORT NRG_METRICS_PORT].freeze
 
   def setup
@@ -463,7 +466,7 @@ class ProxyTest < GateTest
         refute_nil csrf
         headers = {'Cookie'=>"__Host-csrf=#{csrf}", 'X-CSRF-Token'=>csrf,
                    'Content-Type'=>'application/x-www-form-urlencoded', 'Origin'=>'https://other.example.test'}
-        form = 'operation=%2F_gate%2Flogin'
+        form = URI.encode_www_form('operation'=>'/_gate/login', '_form'=>login_form_token(page))
         assert_equal '403', client.post('/_gate/challenge', form, headers).code
         headers['Origin'] = "https://#{host}.example.test:#{Proxy.https_port}"
         challenge = client.post('/_gate/challenge', form, headers)

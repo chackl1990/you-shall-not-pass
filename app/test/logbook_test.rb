@@ -228,7 +228,7 @@ class LogbookTest < GateTest
     Logbook.refresh_servers(startup:true)
     origin = 'https://example.test'
     markers = %w[token password secret session reset invite oauth auth otp challenge passcode code
-                 key api-key api_key apikey _sealed _csrf verification activate recover totp TiCket.ID]
+                 key api-key api_key apikey _sealed _csrf _form verification activate recover totp TiCket.ID]
     Store.stub(:settings, -> { flunk 'URL filtering performed a settings lookup' }) do
       markers.each do |marker|
         prefix = "#{origin}/v1/#{marker}"

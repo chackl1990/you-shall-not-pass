@@ -7,6 +7,13 @@ require 'json'
 module AuthForm
   extend self
   LIMIT = 32_768
+  CREDENTIAL_PATHS = %w[/login /_gate/setup /_gate/login /_gate/verify /_gate/change /_gate/account].freeze
+  FORM_TOKEN = /\A[0-9a-f]{104}\z/
+  # The same envelope carries management certificate keys. Keep the smaller
+  # login HTTP limit above and bound these JSON documents independently.
+  CIPHERTEXT_LIMIT = 131_072
+  ENVELOPE_LIMIT = 4 * ((CIPHERTEXT_LIMIT + 2) / 3) + 256
+  LEGACY_JSON = JSON::VERSION.to_i < 3
   class Invalid < ArgumentError; end
 
   def parse(body, type)
@@ -34,18 +41,36 @@ module AuthForm
     end
   end
 
-  def object(raw)
-    data = JSON.parse(raw, object_class: UniqueFields, allow_duplicate_key: false, max_nesting: 1)
-    raise Invalid unless data.is_a?(Hash) && data.values.all? { |v| v.is_a?(String) && v.valid_encoding? }
+  def object(raw, limit: CIPHERTEXT_LIMIT - 16)
+    raise Invalid unless raw.is_a?(String) && raw.bytesize.between?(2, limit)
+    raw = raw.dup.force_encoding(Encoding::UTF_8) unless raw.encoding == Encoding::UTF_8
+    raise Invalid unless raw.valid_encoding? && raw.match?(/\A[ \r\n\t]*\{/)
+    data = JSON.parse(raw, object_class: UniqueFields, max_nesting: 1, allow_duplicate_key: false,
+                     allow_comments: false, allow_invalid_escape: false, allow_control_characters: false)
+    raise Invalid unless data.is_a?(Hash) && data.size.between?(1, 4)
+    data.each do |name, value|
+      raise Invalid unless name.valid_encoding? && name.match?(/\A[a-z_]{1,32}\z/)
+      raise Invalid unless value.is_a?(String) && value.valid_encoding?
+    end
+    # json 2.x ignores the strict parser flags. Accept only the compact
+    # representation emitted by auth.js there, including its escape rules.
+    raise Invalid if LEGACY_JSON && JSON.generate(data) != raw
     data.to_h
   rescue JSON::ParserError
     raise Invalid
   end
 
   def envelope(raw)
-    data = object(raw)
+    data = object(raw, limit: ENVELOPE_LIMIT)
     raise Invalid unless exact?(data, %w[id key iv data]) && /\A[0-9a-f]{64}\z/.match?(data['id'])
+    # Strict Base64 and the sizes emitted by auth.js, before a database
+    # lookup. Identity still verifies the actual key, challenge and tag.
+    raise Invalid unless data['key'].bytesize == 60 && data['iv'].bytesize == 16
+    raise Invalid unless data['key'].unpack1('m0').bytesize == 44 && data['iv'].unpack1('m0').bytesize == 12
+    raise Invalid unless data['data'].unpack1('m0').bytesize.between?(17, CIPHERTEXT_LIMIT)
     data
+  rescue ArgumentError
+    raise Invalid
   end
 
   def exact?(params, names)
@@ -53,6 +78,10 @@ module AuthForm
   end
 
   def valid?(operation, params, admin: false, stream: false)
+    if params.key?('_sealed') || (operation == 'challenge' && CREDENTIAL_PATHS.include?(params['operation']))
+      return false unless FORM_TOKEN.match?(params['_form'])
+      params = params.except('_form')
+    end
     if params.key?('remember')
       return false if stream || params['remember'] != '1' || !%w[login setup].include?(operation)
       return false unless params.key?('username')

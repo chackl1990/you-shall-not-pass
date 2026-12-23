@@ -133,6 +133,7 @@ class PortalPolicy
       q: stage == 'verify' && @qr
     }.select { |_, enabled| enabled }.keys.join
     values = {'title'=>@auth_title, 'error'=>@auth_error, 'username'=>account&.fetch('username')}.compact
+    values['form'] = @form_token if @form_token
     values['delay'] = @retry_after.to_s if @retry_after
     values.merge!('secret'=>@secret, 'qr'=>@qr) if stage == 'verify' && @qr
     values.merge!('continue'=>@continue_path, 'codes'=>@recovery) if stage == 'recovery'

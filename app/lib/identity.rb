@@ -18,6 +18,9 @@ module Identity
   SESSION = 12 * 3600
   REMEMBER = 90 * DAY
   BOOT = SecureRandom.hex(16).freeze
+  FORM_LIFETIME = 600
+  FORM_SECRET = SecureRandom.random_bytes(32).freeze
+  private_constant :FORM_SECRET
 
   attr_reader :setup_tokens
   def digest(text) = OpenSSL::Digest::SHA256.hexdigest(text.to_s)
@@ -242,6 +245,21 @@ module Identity
   end
 
   # The operation, peer, browser nonce and session are provided by the caller.
+  # Only Management holds the signing secret. Rendering a form creates no
+  # database row or server-side session. The challenge is still one-use.
+  def issue_form(binding)
+    prefix = format('%08x', Time.now.to_i) + SecureRandom.hex(16)
+    prefix + OpenSSL::HMAC.hexdigest('SHA256', FORM_SECRET, prefix + binding)
+  end
+
+  def valid_form?(binding, token)
+    return false unless AuthForm::FORM_TOKEN.match?(token)
+    age = Time.now.to_i - token[0, 8].to_i(16)
+    return false unless age.between?(0, FORM_LIFETIME - 1)
+    expected = OpenSSL::HMAC.hexdigest('SHA256', FORM_SECRET, token[0, 40] + binding)
+    OpenSSL.fixed_length_secure_compare(expected, token[40, 64])
+  end
+
   def challenge(binding)
     cleanup
     key = OpenSSL::PKey.generate_key('X25519')
@@ -275,7 +293,7 @@ module Identity
     aes.key = OpenSSL::KDF.hkdf(sk.derive(peer), salt: row[:id], info: 'secure form submission', length: 32, hash: 'SHA256')
     aes.iv = decode.call('iv')
     bytes = decode.call('data')
-    raise ArgumentError unless bytes.bytesize.between?(17, 131_072)
+    raise ArgumentError unless bytes.bytesize.between?(17, AuthForm::CIPHERTEXT_LIMIT)
     aes.auth_tag = bytes.byteslice(-16, 16)
     aes.auth_data = row[:id]
     AuthForm.object(aes.update(bytes.byteslice(0...-16)) + aes.final)

@@ -11,9 +11,9 @@ module PortalProtocol
   REQUEST_LIMIT = 48 * 1024
   RESPONSE_LIMIT = 256 * 1024
   ACTIONS = {
-    'login'=>%w[username remember _sealed], 'verify'=>%w[_sealed],
-    'change'=>%w[username _sealed], 'logout'=>[], 'account'=>%w[action],
-    'challenge'=>%w[operation], 'stream'=>%w[action token]
+    'login'=>%w[username remember _form _sealed], 'verify'=>%w[_form _sealed],
+    'change'=>%w[username _form _sealed], 'logout'=>[], 'account'=>%w[action],
+    'challenge'=>%w[operation _form], 'stream'=>%w[action token]
   }.freeze
   CHALLENGES = %w[/_gate/login /_gate/change /_gate/verify].freeze
   BASE = %w[scope op peer xff real cf session].freeze
@@ -57,7 +57,12 @@ module PortalProtocol
     raise IOError unless size&.between?(1, limit)
     value = io.read(size)
     raise IOError unless value && value.bytesize == size
-    JSON.parse(value, max_nesting: 8)
+    # Requests from Public are flat. Only Management's rendering responses
+    # contain nested objects, such as headers or recovery codes.
+    return JSON.parse(value, max_nesting: 8) if limit == RESPONSE_LIMIT
+    JSON.parse(value, max_nesting: 1, object_class: AuthForm::UniqueFields, allow_duplicate_key: false)
+  rescue AuthForm::Invalid
+    raise IOError
   end
 
   def write(io, value, limit)

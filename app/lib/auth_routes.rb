@@ -116,15 +116,15 @@ module AuthRoutes
     accepted
   end
 
-  def form_binding(operation)
-    JSON.generate([@scope, @ip, @csrf, auth_token, operation])
+  def form_binding(operation, form = nil)
+    JSON.generate([@scope, @ip, @csrf, auth_token, operation, @resource['login'], form])
   end
 
   # Used also by non-login management forms. No plaintext fallback.
   def sealed_fields(stage = nil)
     raise ArgumentError, 'HTTPS is required.' unless @req.ssl?
-    data = AuthForm.envelope(@params['_sealed'].to_s)
-    fields = Identity.unseal(form_binding(@req.path_info), data)
+    data = @validated_envelope || AuthForm.envelope(@params['_sealed'].to_s)
+    fields = Identity.unseal(form_binding(@req.path_info, @params['_form']), data)
     AuthForm.validate_secrets!(stage, fields) if stage
     fields
   rescue AuthForm::Invalid
@@ -151,7 +151,12 @@ module AuthRoutes
   def auth_routes
     challenge = @path == '/_gate/challenge' || (@scope == 'admin' && @path == '/login/challenge')
     if @req.post? && (challenge || @path == login_path || @path.match?(%r{\A/_gate/(?:setup|verify|change|account)\z}))
-      unless challenge || (@path == '/_gate/account' && @params['action'] == 'signout')
+      signout = @path == '/_gate/account' && @params['action'] == 'signout'
+      operation = challenge ? @params['operation'] : @path
+      if !signout && AuthForm::CREDENTIAL_PATHS.include?(operation)
+        return denied unless Identity.valid_form?(form_binding(operation), @params['_form'])
+      end
+      unless challenge || signout
         wait = login_wait
         return retry_login(wait) if wait
       end
@@ -175,7 +180,7 @@ module AuthRoutes
       return json({error: 'HTTPS required'}, 403) unless @req.ssl?
       op = @params['operation']
       return denied unless form_operation?(op)
-      return json(Identity.challenge(form_binding(op)))
+      return json(Identity.challenge(form_binding(op, @params['_form'])))
     end
     if @scope == 'admin' && Store.all('users').empty?
       return redirect('/_gate/setup') unless path == '/_gate/setup'
@@ -203,6 +208,11 @@ module AuthRoutes
   def auth_page(step, title, error = nil)
     @standalone = true
     @stage, @auth_error, @auth_title = step, error, title
+    if %i[setup login verify change].include?(step) ||
+       (step == :account && @scope == 'admin' && current_user['totp_secret'].to_s.empty?)
+      operation = step == :login ? login_path : "/_gate/#{step}"
+      @form_token = Identity.issue_form(form_binding(operation))
+    end
     @retry_after = login_wait unless %i[recovery changed basic].include?(step)
     response = render('auth', title)
     response[1]['retry-after'] = @retry_after.to_s if @retry_after

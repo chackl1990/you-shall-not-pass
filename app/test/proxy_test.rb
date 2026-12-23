@@ -52,7 +52,7 @@ class ProxyTest < GateTest
 
   def private_response(response)
     %w[Server X-Powered-By X-AspNet-Version Via].each { |header| assert_nil response[header] }
-    refute_match(/nginx|puma|ruby|tabler/i, response.body.to_s)
+    refute_match(/nginx|angie|puma|ruby|tabler/i, response.body.to_s)
     response
   end
 
@@ -100,13 +100,14 @@ class ProxyTest < GateTest
       ['allowlist', '/key/private', '']
     ]
     Proxy.apply(bootstrap:true)
-    pid = spawn('nginx', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf', '-g', 'daemon off;')
+    pid = spawn('angie', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf', '-g', 'daemon off;')
     Timeout.timeout(10) do
       version = File.read("#{Proxy.directory}/nginx.conf")[/return 200 "([a-f0-9]{24})"/, 1]
       sleep(0.01) until Proxy.serving?(version)
       Net::HTTP.start('127.0.0.1', Proxy.http_port, nil) do |http|
         cases.each do |mode, path, _|
-          code = mode == 'portal' ? '308' : '404'
+          # Angie rejects a malformed Host before selecting the wildcard server.
+          code = {'portal'=>'308', 'foo?private.sanitized'=>'400'}.fetch(mode, '404')
           assert_equal code, http.get(path, 'Host'=>"#{mode}.test").code
         end
       end
@@ -135,7 +136,7 @@ class ProxyTest < GateTest
     host = Store.save('hosts', proxy_record.merge('login'=>'none', 'force_ssl'=>true,
       'cloudflare_only'=>true, 'port'=>target.local_address.ip_port, 'persist_access_log'=>true))
     Proxy.apply(bootstrap:true)
-    pid = spawn('nginx', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf', '-g', 'daemon off;')
+    pid = spawn('angie', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf', '-g', 'daemon off;')
     requests = Queue.new
     backend = Thread.new do
       loop do
@@ -186,6 +187,103 @@ class ProxyTest < GateTest
   ensure
     backend&.kill&.join
     target&.close
+    if pid
+      Process.kill('TERM', pid)
+      Process.wait(pid)
+    end
+  end
+
+  def test_upstream_version_is_per_host_and_keeps_authorization_on_all_routes
+    legacy = proxy_record.merge('id'=>1)
+    original = Proxy.locations(legacy)
+    assert_includes original, 'proxy_http_version 1.1;'
+    assert_includes original, 'proxy_set_header Upgrade $http_upgrade;'
+    refute_includes original, 'proxy_ssl_verify on;'
+    assert_equal '1.1', Proxy.new_host['upstream_http_version']
+
+    route = {'path'=>'/special', 'target'=>'alternate.test', 'port'=>443, 'scheme'=>'https'}
+    host = legacy.merge('scheme'=>'https', 'websockets'=>false, 'locations'=>[route])
+    %w[2 3].each do |version|
+      item = host.merge('upstream_http_version'=>version, 'http3'=>false)
+      config = Proxy.locations(item)
+      assert_equal 2, config.scan("proxy_http_version #{version};").size
+      assert_equal 2, config.scan('proxy_ssl_verify on;').size
+      assert_equal 2, config.scan('proxy_ssl_session_reuse off;').size
+      assert_equal 2, config.scan('proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;').size
+      assert_equal 2, config.scan('proxy_set_header Connection "";').size
+      assert_equal 2, config.scan('proxy_set_header Upgrade "";').size
+      [0, 1].each do |index|
+        assert_includes config, "auth_request /_nrg/check/#{index};"
+        assert_includes config, "scgi_param GATE_LOCATION #{LocationPolicy.selector(item, index)};"
+      end
+      assert_raises(Proxy::ConfigError) { Proxy.locations(item.merge('websockets'=>true)) }
+    end
+    invalid = host.merge('upstream_http_version'=>'3', 'locations'=>[route.merge('scheme'=>'http')])
+    assert_raises(Proxy::ConfigError) { Proxy.locations(invalid) }
+    assert_raises(Proxy::ConfigError) { Proxy.validate_upstream_version!(invalid) }
+    ['1.0', '2.0', 3, nil, '3; return 200'].each do |bad|
+      assert_raises(Proxy::ConfigError) { Proxy.locations(host.merge('upstream_http_version'=>bad)) }
+    end
+    h2c = Proxy.locations(legacy.merge('upstream_http_version'=>'2', 'websockets'=>false))
+    assert_includes h2c, 'proxy_http_version 2;'
+    refute_includes h2c, 'proxy_ssl_verify'
+    Store.save('hosts', host.except('id').merge('upstream_http_version'=>'3', 'http3'=>false))
+    Proxy.stub(:http3_supported?, false) { assert_raises(Proxy::ConfigError) { Proxy.preview } }
+    Proxy.stub(:http3_supported?, true) do
+      config = Proxy.preview
+      assert_includes config, 'proxy_http_version 3;'
+      refute_includes config, ' quic reuseport'
+    end
+  end
+
+  def test_live_angie_upstream_protocols_and_tls_identity
+    skip 'Angie required' unless system('angie', '-v', out: File::NULL, err: File::NULL)
+    @checks = AccessListener.new
+    cert = Certificates.issue('type'=>'internal', 'domains'=>['backend.test'])
+    port = TCPServer.open('127.0.0.1', 0) { |s| s.addr[1] }
+    # The disposable backend reports the actual transport it received.
+    backend = <<~CONF
+      server {
+        listen 127.0.0.1:#{port} ssl;
+        listen 127.0.0.1:#{port} quic reuseport;
+        http2 on;
+        http3 on;
+        #{Proxy.tls(cert['id'])}
+        location / { return 200 "$server_protocol $host"; }
+      }
+    CONF
+    Store.save('settings', Store.settings.merge('advanced_http'=>backend))
+    versions = {'legacy'=>'1.1', 'two'=>'2', 'three'=>'3', 'mismatch'=>'3'}
+    versions.each do |name, version|
+      tls_name = name == 'mismatch' ? 'wrong.test' : 'backend.test'
+      host = proxy_record.merge('login'=>'none', 'domains'=>["#{name}.test"], 'scheme'=>'https',
+                                'http3'=>false, 'websockets'=>false, 'port'=>port,
+                                'advanced'=>"proxy_ssl_name #{tls_name};")
+      host['upstream_http_version'] = version unless name == 'legacy'
+      Store.save('hosts', host)
+    end
+    Proxy.apply(bootstrap:true)
+    # Trust only the test CA in the fixture, without changing the system store.
+    ca = "#{Proxy.directory}/test-ca.pem"
+    File.write(ca, Certificates.ca_pem)
+    config = File.read("#{Proxy.directory}/nginx.conf").gsub('/etc/ssl/certs/ca-certificates.crt', ca)
+    file = "#{Proxy.directory}/upstreams.conf"
+    File.write(file, config)
+    Proxy.validate(file)
+    pid = spawn('angie', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', file, '-g', 'daemon off;')
+    Timeout.timeout(15) do
+      revision = config[/return 200 "([a-f0-9]{24})"/, 1]
+      sleep(0.01) until Proxy.serving?(revision)
+      Net::HTTP.start('127.0.0.1', Proxy.http_port, nil) do |client|
+        {'legacy'=>'1.1', 'two'=>'2.0', 'three'=>'3.0'}.each do |name, protocol|
+          result = client.get('/', 'Host'=>"#{name}.test")
+          assert_equal '200', result.code
+          assert_equal "HTTP/#{protocol} #{name}.test", result.body
+        end
+        assert_equal '502', client.get('/', 'Host'=>'mismatch.test').code
+      end
+    end
+  ensure
     if pid
       Process.kill('TERM', pid)
       Process.wait(pid)
@@ -347,7 +445,7 @@ class ProxyTest < GateTest
 
   def test_proxy_defaults_respect_only_explicit_http_overrides
     old_root = RamEvents.root
-    skip 'nginx required' unless system('nginx', '-v', out: File::NULL, err: File::NULL)
+    skip 'Angie required' unless system('angie', '-v', out: File::NULL, err: File::NULL)
     RamEvents.start
     Store.save('hosts', proxy_record)
     custom = <<~NGINX
@@ -364,7 +462,7 @@ class ProxyTest < GateTest
     assert_includes config, 'proxy_headers_hash_max_size 1024;'
     assert_includes config, 'proxy_headers_hash_bucket_size 128;'
     assert_includes config, custom.strip
-    report, status = Open3.capture2e('nginx', '-e', 'stderr', '-t', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf')
+    report, status = Open3.capture2e('angie', '-e', 'stderr', '-t', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf')
     assert status.success?, report
     refute_includes report, 'could not build optimal proxy_headers_hash'
 
@@ -383,13 +481,13 @@ class ProxyTest < GateTest
   end
 
   def test_large_proxied_response_to_a_paused_reader_does_not_spill
-    skip 'nginx required' unless system('nginx', '-v', out: File::NULL, err: File::NULL)
+    skip 'Angie required' unless system('angie', '-v', out: File::NULL, err: File::NULL)
     start_public
     target = TCPServer.new('127.0.0.1', 0)
     Store.save('hosts', proxy_record.merge('login'=>'none', 'port'=>target.local_address.ip_port))
     Proxy.apply(bootstrap: true)
     error_log = "#{Proxy.directory}/test-stderr.log"
-    pid = spawn('nginx', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf',
+    pid = spawn('angie', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf',
                 '-g', 'daemon off;', err: error_log)
     chunk = 'x' * 65_536
     chunks = 128
@@ -427,7 +525,7 @@ class ProxyTest < GateTest
 
   def test_real_nginx_reloads_and_authorizes_before_redirecting
     Store.save('settings', Store.settings.merge('blocked_response'=>'403'))
-    skip 'nginx required' unless system('nginx', '-v', out: File::NULL, err: File::NULL)
+    skip 'Angie required' unless system('angie', '-v', out: File::NULL, err: File::NULL)
     Store.save('hosts', proxy_record.merge('cache'=>true, 'locations'=>[{'path'=>'/media', 'target'=>'127.0.0.1/files', 'port'=>8888}]))
     list = Store.save('user_lists', 'name'=>'Visitors', 'type'=>'local', 'enabled'=>true)
     member = Store.save('members', 'list_id'=>list['id'], 'enabled'=>true, 'username'=>'sample')
@@ -442,7 +540,7 @@ class ProxyTest < GateTest
     # No public access check or portal page may connect to management HTTP.
     management = TCPServer.new('127.0.0.1', ENV['NRG_PUMA_PORT'].to_i)
     # This fixture deliberately triggers oversized bodies and missing upstreams.
-    pid = spawn('nginx', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf',
+    pid = spawn('angie', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf',
                 '-g', 'daemon off;', err: "#{Proxy.directory}/test-stderr.log")
     Timeout.timeout(10) do
       version = File.read("#{Proxy.directory}/nginx.conf")[/return 200 "([a-f0-9]{24})"/, 1]
@@ -519,7 +617,7 @@ class ProxyTest < GateTest
   end
 
   def test_only_http01_reaches_the_challenge_destination
-    skip 'nginx required' unless system('nginx', '-v', out: File::NULL, err: File::NULL)
+    skip 'Angie required' unless system('angie', '-v', out: File::NULL, err: File::NULL)
     start_public
     listeners = %w[application challenge].to_h { |name| [name, TCPServer.new('127.0.0.1', 0)] }
     requests = Queue.new
@@ -550,7 +648,7 @@ class ProxyTest < GateTest
         'acme_port'=>listeners['challenge'].local_address.ip_port))
     end
     Proxy.apply(bootstrap: true)
-    pid = spawn('nginx', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf', '-g', 'daemon off;')
+    pid = spawn('angie', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf', '-g', 'daemon off;')
     Timeout.timeout(10) do
       version = File.read("#{Proxy.directory}/nginx.conf")[/return 200 "([a-f0-9]{24})"/, 1]
       sleep(0.01) until Proxy.serving?(version)
@@ -596,7 +694,7 @@ class ProxyTest < GateTest
   end
 
   def test_api_login_body_and_bearer_through_unauthenticated_proxy
-    skip 'nginx required' unless system('nginx', '-v', out: File::NULL, err: File::NULL)
+    skip 'Angie required' unless system('angie', '-v', out: File::NULL, err: File::NULL)
     start_public
     target = TCPServer.new('127.0.0.1', 0)
     hosts = {'pass.example.test'=>true, 'strip.example.test'=>false}
@@ -605,7 +703,7 @@ class ProxyTest < GateTest
         'port'=>target.local_address.ip_port, 'forward_auth'=>forward))
     end
     Proxy.apply(bootstrap: true)
-    pid = spawn('nginx', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf', '-g', 'daemon off;')
+    pid = spawn('angie', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf', '-g', 'daemon off;')
     backend = Thread.new do
       loop do
         peer = target.accept
@@ -652,7 +750,7 @@ class ProxyTest < GateTest
   end
 
   def test_nginx_public_basic_and_gui_boundaries
-    skip 'nginx required' unless system('nginx', '-v', out: File::NULL, err: File::NULL)
+    skip 'Angie required' unless system('angie', '-v', out: File::NULL, err: File::NULL)
     Store.save('settings', Store.settings.merge('login_delay'=>2, 'blocked_response'=>'403', 'default_site'=>'404'))
     start_public
     target = TCPServer.new('127.0.0.1', 0)
@@ -669,7 +767,7 @@ class ProxyTest < GateTest
       'acme_passthrough'=>true, 'acme_port'=>target.local_address.ip_port, 'user_list_ids'=>[list['id']]))
     Store.save('hosts', proxy_record.merge('domains'=>['force.example.test'], 'type'=>'dead', 'login'=>'none', 'force_ssl'=>true))
     Proxy.apply(bootstrap: true)
-    pid = spawn('nginx', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf', '-g', 'daemon off;')
+    pid = spawn('angie', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf', '-g', 'daemon off;')
     Timeout.timeout(16) do
       version = File.read("#{Proxy.directory}/nginx.conf")[/return 200 "([a-f0-9]{24})"/, 1]
       sleep(0.01) until Proxy.serving?(version)
@@ -700,7 +798,7 @@ class ProxyTest < GateTest
       assert_includes app.value, 'Cookie: safe=yes'
 
       # Portal body limits and body-free auth subrequests must not truncate uploads.
-      # Larger than the NGINX default 1 MiB, below the configured proxy limit.
+      # Larger than the Angie default 1 MiB, below the configured proxy limit.
       payload = 'x' * (2 * 1024 * 1024)
       upload = Thread.new do
         peer = target.accept
@@ -788,7 +886,7 @@ class ProxyTest < GateTest
       assert_equal '403', http.get(token, headers).code
       assert_equal '403', http.get('/', 'Host'=>'gui.example.test').code
 
-      # Use the local NGINX fixture as a known edge. Global policy also
+      # Use the local Angie fixture as a known edge. Global policy also
       # applies before redirects, local challenge files and device handoff.
       Feeds.update('cloudflare', ['127.0.0.1/32'], 3600)
       Store.save('lists', blocked.merge('entries'=>['203.0.113.12']))
@@ -812,7 +910,7 @@ class ProxyTest < GateTest
 
   def test_custom_locations_real_nginx_overrides_and_stale_configuration
     Store.save('settings', Store.settings.merge('blocked_response'=>'403'))
-    skip 'nginx required' unless system('nginx', '-v', out: File::NULL, err: File::NULL)
+    skip 'Angie required' unless system('angie', '-v', out: File::NULL, err: File::NULL)
     start_public
     target = TCPServer.new('127.0.0.1', 0)
     credentials = SecureRandom.hex(16)
@@ -839,7 +937,7 @@ class ProxyTest < GateTest
     Store.save('hosts', record.merge('domains'=>['strip.test/prefix']))
     Store.save('hosts', record.merge('domains'=>['portal.example.test'], 'login'=>'gui'))
     Proxy.apply(bootstrap: true)
-    pid = spawn('nginx', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf', '-g', 'daemon off;')
+    pid = spawn('angie', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf', '-g', 'daemon off;')
     upstream_thread = Thread.new do
       loop do
         peer = target.accept
@@ -939,9 +1037,9 @@ class ProxyTest < GateTest
   end
 
   def test_live_nginx_stream_tls_termination
-    skip 'nginx required' unless system('nginx', '-v', out: File::NULL, err: File::NULL)
-    stream_module = ENV.fetch('NGINX_STREAM_MODULE','/usr/lib/nginx/modules/ngx_stream_module.so')
-    skip 'nginx stream module required' unless stream_module == 'builtin' || File.file?(stream_module)
+    skip 'Angie required' unless system('angie', '-v', out: File::NULL, err: File::NULL)
+    stream_module = ENV.fetch('NGINX_STREAM_MODULE','builtin')
+    skip 'Angie stream module required' unless stream_module == 'builtin' || File.file?(stream_module)
     target = TCPServer.new('127.0.0.1', 0)
     cert = Certificates.issue('type'=>'self_signed', 'domains'=>['tcp.example.test'])
     stream = Store.save('streams', 'name'=>'TLS fixture', 'enabled'=>true, 'stream_tls'=>true, 'tcp'=>true,
@@ -961,7 +1059,7 @@ class ProxyTest < GateTest
     candidate = "#{Proxy.directory}/test.conf"
     File.write(candidate, text)
     Proxy.validate(candidate)
-    pid = spawn('nginx', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', candidate, '-g', 'daemon off;')
+    pid = spawn('angie', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', candidate, '-g', 'daemon off;')
     Timeout.timeout(10) do
       sleep(0.01) until Proxy.serving?(version)
       transport = port ? TCPSocket.new('127.0.0.1', port) : UNIXSocket.new(endpoint)
@@ -994,9 +1092,9 @@ class ProxyTest < GateTest
   end
 
   def test_live_tls_relay_switches_only_on_commit_and_restores_rolled_back_target
-    skip 'nginx required' unless system('nginx', '-v', out: File::NULL, err: File::NULL)
-    stream_module = ENV.fetch('NGINX_STREAM_MODULE','/usr/lib/nginx/modules/ngx_stream_module.so')
-    skip 'nginx stream module required' unless stream_module == 'builtin' || File.file?(stream_module)
+    skip 'Angie required' unless system('angie', '-v', out: File::NULL, err: File::NULL)
+    stream_module = ENV.fetch('NGINX_STREAM_MODULE','builtin')
+    skip 'Angie stream module required' unless stream_module == 'builtin' || File.file?(stream_module)
     FileUtils.mkdir_p(Proxy.directory)
     relay = RelayProcess.new(&Gate.method(:stream_allowed?))
     begin
@@ -1034,7 +1132,7 @@ class ProxyTest < GateTest
     change = {'id'=>stream['id'], 'port'=>second.local_address.ip_port}
     admin = {'username'=>'test', 'admin'=>true, 'enabled'=>true}
     Proxy.apply(bootstrap: true)
-    pid = spawn('nginx', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf', '-g', 'daemon off;')
+    pid = spawn('angie', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf', '-g', 'daemon off;')
     version = File.read("#{Proxy.directory}/nginx.conf")[/return 200 "([a-f0-9]{24})"/, 1]
     thread = nil
     Timeout.timeout(10) do

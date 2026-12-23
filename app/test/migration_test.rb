@@ -3,6 +3,7 @@
 require_relative 'helper'
 require_relative '../lib/migration'
 require_relative '../lib/access'
+require_relative '../lib/proxy'
 
 class MigrationTest < GateTest
   def setup
@@ -49,6 +50,8 @@ class MigrationTest < GateTest
     assert_equal original, File.binread(@path)
     a, b, d = Store.all('hosts')
     refute a['enabled']
+    assert_equal '1.1', Proxy.upstream_version(a)
+    assert_equal '1.1', Proxy.upstream_version(b)
     assert_equal 'and', a['logic']
     assert_equal '$scheme://e.example', d['redirect_url']
     stream = Store.all('streams').first

@@ -107,7 +107,7 @@ module ApiRoutes
     'stream'=>{'incoming_port'=>'incoming_port','forwarding_host'=>'target','forwarding_port'=>'port',
                'tcp_forwarding'=>'tcp','udp_forwarding'=>'udp','certificate_id'=>'certificate_id','enabled'=>'enabled'}
   }.freeze
-  TEXT = %w[name type scheme target redirect_url auth_domain login default_rule conflict logic path].freeze
+  TEXT = %w[name type scheme upstream_http_version target redirect_url auth_domain login default_rule conflict logic path].freeze
   NUMBERS = %w[port acme_port incoming_port timeout redirect_code certificate_id].freeze
   FLAGS = %w[enabled proxy_redirect proxy_buffering acme_passthrough tcp udp stream_tls websockets cache block_exploits forward_auth force_ssl http2 http3 hsts
              hsts_subdomains preserve_path cloudflare_only].freeze
@@ -349,6 +349,11 @@ module ApiRoutes
     end
     attrs = type ? npm_attributes(input, type, current) : input
     api_validate!(attrs,kind)
+    if attrs.key?('upstream_http_version')
+      raise ArgumentError unless kind == 'hosts' && attrs.fetch('type', current&.dig('type')) == 'proxy'
+      # For a new proxy, do not add a conflicting WebSocket default.
+      attrs['websockets'] = false unless id || attrs.key?('websockets') || attrs['upstream_http_version'] == '1.1'
+    end
     if current && attrs.key?('locations') && Array(current['locations']).any? { |l| !l['advanced'].to_s.empty? || l['access'] }
       raise ArgumentError, 'Use the GUI to update custom snippets'
     end
@@ -445,6 +450,7 @@ module ApiRoutes
       row['locations'] = row['locations'].map { |l| l.slice('scheme','target','path','port') }
     end
     row['http3'] = record.fetch('http3', true) unless type
+    row['upstream_http_version'] = record.fetch('upstream_http_version', '1.1') if !type && record['type'] == 'proxy'
     return row unless type
     output = {'id'=>row['id'], 'meta'=>{}}
     NPM_MAP.fetch(type).each { |key, field| output[key] = row[field] if row.key?(field) }

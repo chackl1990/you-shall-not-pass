@@ -15,7 +15,7 @@ require_relative 'nginx_isolation'
 require_relative 'request_block'
 
 # Only administrator-authored advanced sections are allowed to contain raw
-# Nginx directives. Everything else is rendered from validated scalar values.
+# Angie directives. Everything else is rendered from validated scalar values.
 module Proxy
   extend self
   ConfigError = Class.new(ArgumentError)
@@ -23,6 +23,7 @@ module Proxy
   LABEL = /[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?/i
   SAFE_PATH = %r{\A/[a-zA-Z0-9._~+%/@=-]*\z}
   REDIRECT_CODES = [300, 301, 302, 303, 307, 308].freeze
+  UPSTREAM_VERSIONS = {'1.1'=>'HTTP/1.1 (default)', '2'=>'HTTP/2', '3'=>'HTTP/3 (QUIC)'}.freeze
 
   TUNING = {
     'proxy_connect_timeout'=>'3600s', 'proxy_read_timeout'=>'3600s',
@@ -31,7 +32,7 @@ module Proxy
   }.freeze
 
   def new_host
-    {'force_ssl'=>true, 'http3'=>true, 'websockets'=>true, 'block_exploits'=>true,
+    {'force_ssl'=>true, 'upstream_http_version'=>'1.1', 'http3'=>true, 'websockets'=>true, 'block_exploits'=>true,
      'proxy_redirect'=>false, 'proxy_buffering'=>false,
      'tuning'=>TUNING.transform_values { |value| {'enabled'=>true, 'value'=>value} }}
   end
@@ -113,6 +114,24 @@ module Proxy
     "#{scheme}://#{endpoint(host(name))}:#{port(record['port'])}#{route}"
   end
 
+  # The JSON-backed host record needs no schema migration. Legacy and imported
+  # hosts default to HTTP/1.1, independently of client-side HTTP/3.
+  def upstream_version(item, route = item)
+    version = item.fetch('upstream_http_version', '1.1')
+    raise ConfigError, 'Choose upstream HTTP/1.1, HTTP/2 or HTTP/3' unless UPSTREAM_VERSIONS.key?(version)
+    return version if version == '1.1'
+    raise ConfigError, 'Disable WebSocket upgrade for HTTP/2 or HTTP/3 upstreams' if item['websockets']
+    if version == '3' && route['scheme'] != 'https'
+      raise ConfigError, 'HTTP/3 requires HTTPS on the destination and all custom locations.'
+    end
+    version
+  end
+
+  def validate_upstream_version!(item)
+    upstream_version(item)
+    Array(item['locations']).each { |route| upstream_version(item, route) }
+  end
+
   def redirect(record)
     code = Integer(record.fetch('redirect_code', 301).to_s, 10)
     url = record['redirect_url'].to_s
@@ -156,16 +175,13 @@ module Proxy
   end
 
   # The packaged module is static. Probe the selected binary only once,
-  # including after a runtime patch changes its real path. Older images
-  # can still serve HTTPS over TCP until the container is replaced.
+  # including after a runtime patch changes its real path.
   def http3_supported?
     cmd = NginxIsolation.command(Store.data)
     binary = cmd.last
     return @http3_enabled if @http3_binary == binary
     output, status = Open3.capture2e(*cmd, '-V', unsetenv_others: true)
     return false unless status.success?
-    version = output[%r{nginx/(\d+\.\d+\.\d+)}, 1].to_s.split('.').map(&:to_i)
-    @request_port = (version <=> [1, 29, 3]) >= 0
     @http3_enabled = output.split.include?('--with-http_v3_module')
     @http3_binary = binary
     @http3_enabled
@@ -173,16 +189,10 @@ module Proxy
     false
   end
 
-  # Older NGINX versions can leave $http_host empty for HTTP/3 :authority.
-  # Use only NGINX's own host and port, never a forwarded port or Origin.
+  # Angie populates $http_host from :authority. If it is absent, use only
+  # the local listener port, never an untrusted forwarded port or Origin.
   def authority_map(quic)
-    fallback = if quic && @request_port
-                 '$host$is_request_port$request_port'
-               elsif quic && https_port != 443
-                 "$host:#{https_port}"
-               else
-                 '$host'
-               end
+    fallback = quic && https_port != 443 ? "$host:#{https_port}" : '$host'
     <<~NGINX
       map $server_protocol $gate_h3_authority {
         default "";
@@ -244,7 +254,7 @@ module Proxy
         }
       NGINX
     end
-    module_path = ENV.fetch('NGINX_STREAM_MODULE', '/usr/lib/nginx/modules/ngx_stream_module.so')
+    module_path = ENV.fetch('NGINX_STREAM_MODULE', 'builtin')
     <<~NGINX
       #{"load_module #{safe_file(module_path)};" unless module_path == 'builtin'}
       stream {
@@ -333,7 +343,7 @@ module Proxy
     NGINX
   end
 
-  # Apply the form limit before NGINX buffers a request. Keep the larger
+  # Apply the form limit before Angie buffers a request. Keep the larger
   # upload allowance for authenticated backup and certificate operations.
   # Every location on a console host must run the same outer access check.
   def management_locations(item = nil)
@@ -364,7 +374,7 @@ module Proxy
     if ENV['YSNP_CONTAINER'] && ENV[key]
       raise ConfigError, 'SCGI sockets must be private inside the container'
     end
-    # Suppress the implicit HTTP_HOST added by newer NGINX versions even
+    # Suppress the implicit HTTP_HOST added by the SCGI module even
     # with request headers disabled. Only the form uses the explicit HOST.
     params = {
       'SCGI'=>'1', 'HTTP_HOST'=>'""', 'GATE_SCOPE'=>scope, 'GATE_CHECK'=>check ? '1' : '0',
@@ -413,9 +423,9 @@ module Proxy
     NGINX
   end
 
-  # Defining any error_page in a location cancels nginx inheritance.
+  # Defining any error_page in a location cancels error inheritance.
   # Include explicit fallbacks beside per-host authorization overrides.
-  # A request-line error can precede URI parsing. Nginx cannot enter a
+  # A request-line error can precede URI parsing. Angie cannot enter a
   # named location with an empty URI, so give these errors a fixed URI.
   def errors(except: [])
     statuses = [401, 402, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413,
@@ -523,7 +533,7 @@ module Proxy
   # Native return runs in the rewrite phase before access checks. Keep policy
   # enforcement ahead of even the default and redirect-only responses.
   def guarded_response(action, scope: nil, item: nil, prefixes: [''])
-    # An explicit location can replace a host's network rules. Let NGINX
+    # An explicit location can replace a host's network rules. Let Angie
     # select the same path on the upgrade request as on the HTTPS request.
     matches = {'/'=>nil}
     routes = item['locations'] if item && item['type'] == 'proxy'
@@ -684,7 +694,7 @@ module Proxy
       directives['proxy_read_timeout'] = item['websockets'] ? '3600s' : '60s'
     end
     # Preserve explicit server and custom location directives. Duplicating
-    # a scalar in the same NGINX location would prevent the reload.
+    # a scalar in the same Angie location would prevent the reload.
     [item['advanced'], route['advanced']].each do |raw|
       next if raw.to_s.empty?
       each_directive(raw) { |name| directives.delete(name) }
@@ -698,7 +708,12 @@ module Proxy
     uri = "/_nrg/check/#{index}"
     scope = "hosts:#{Integer(item['id'])}"
     selector = LocationPolicy.selector(item, index)
+    version = upstream_version(item, route)
     upgrade = item['websockets']
+    # Keep existing HTTPS/1.1 deployments unchanged. Verify the destination
+    # name for new TLS modes and never resume an unverified HTTP/1.1 session
+    # cached for the same backend address.
+    verify = version != '1.1' && route['scheme'] == 'https'
     check = <<~NGINX
       location = #{uri} {
         internal;
@@ -712,7 +727,7 @@ module Proxy
         location #{match} {
           #{access(effective, uri: uri, inherit: policy.nil?)}
           proxy_pass #{target};
-          proxy_http_version 1.1;
+          proxy_http_version #{version};
           proxy_set_header Host $forward_host;
           proxy_set_header X-Forwarded-Host $forward_host;
           proxy_set_header X-Forwarded-Proto $scheme;
@@ -736,6 +751,9 @@ module Proxy
           proxy_set_header Authorization #{effective['forward_auth'] ? '$http_authorization' : '""'};
           proxy_ignore_headers X-Accel-Redirect;
           proxy_ssl_server_name on;
+          #{'proxy_ssl_verify on;' if verify}
+          #{'proxy_ssl_session_reuse off;' if verify}
+          #{'proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;' if verify}
           #{proxy_settings(item, route)}
           #{item['cache'] ? 'expires $asset_age;' : ''}
           #{RamEvents.directives(route['advanced'])}
@@ -782,7 +800,7 @@ module Proxy
   end
 
   # NPM snippets commonly use these aliases inside headers and rewrites.
-  # Only validated values may be interpolated into the nginx configuration.
+  # Only validated values may be interpolated into the Angie configuration.
   def compatibility_variables(item)
     return unless item['type'] == 'proxy' && !item['target'].to_s.empty?
     upstream(item)
@@ -928,7 +946,7 @@ module Proxy
   end
   private :http_proxy_defaults, :each_directive
 
-  # NGINX string map keys ignore case. An anchored, quoted regexp keeps
+  # Angie string map keys ignore case. An anchored, quoted regexp keeps
   # paths exact, including case and trailing slashes. Only the matching
   # service evaluates its map, and only after the common path filter.
   def allowed_path_map(variable, paths)
@@ -999,7 +1017,7 @@ module Proxy
       url_field = ',"url":"$event_url"'
     end
     <<~NGINX
-        # Select the incoming protocol once in NGINX. Keep $scheme for
+        # Select the incoming protocol once in Angie. Keep $scheme for
         # URLs, access checks and forwarded headers.
         map $server_protocol $event_protocol {
           "HTTP/2.0" http2;
@@ -1026,7 +1044,7 @@ module Proxy
         map $event_details $event_ip { default ""; 1 $gate_client_ip; }
         map $event_details $event_method { default ""; 1 $request_method; }
         # Only inspect upstream timings for gateway errors. A dash for the
-        # final attempt means NGINX received no complete response headers.
+        # final attempt means Angie received no complete response headers.
         map $upstream_header_time $missing_headers {
           default 0;
           ~-$ 1;
@@ -1083,6 +1101,9 @@ module Proxy
     validate_streams(streams)
     portals = streams.select { |s| login?(s) }
     hosts = Store.all('hosts').select { |item| item.fetch('enabled', true) }
+    if hosts.any? { |h| h['type'] == 'proxy' && h['upstream_http_version'] == '3' } && !http3_supported?
+      raise ConfigError, 'This Angie build does not support HTTP/3 upstreams.'
+    end
     quic = (portals.any? { |s| s.fetch('http3', true) } ||
             hosts.any? { |h| h.fetch('http3', true) && (h['certificate_id'] || requires_https?(h)) }) && http3_supported?
     portals.each do |stream|
@@ -1112,7 +1133,7 @@ module Proxy
     end
     advanced_http = RamEvents.directives(settings['advanced_http'])
     config = <<~NGINX
-      load_module #{safe_file(ENV.fetch('NGINX_HEADERS_MODULE', '/usr/lib/nginx/modules/ngx_http_headers_more_filter_module.so'))};
+      load_module #{safe_file(ENV.fetch('NGINX_HEADERS_MODULE', '/usr/lib/angie/modules/ngx_http_headers_more_filter_module.so'))};
       #{stream_config(streams, monitoring: monitoring)}
       #{'user root root;' if Process.euid.zero? && ENV['YSNP_CONTAINER'] == '1'}
       worker_processes 2;
@@ -1219,7 +1240,7 @@ module Proxy
     config
   end
 
-  def validate(file, binary: 'nginx')
+  def validate(file, binary: 'angie')
     RuntimeDirectory.prepare_nginx(Store.data)
     cmd = NginxIsolation.command(Store.data, binary)
     log, result = Open3.capture2e(*cmd, '-e', 'stderr', '-t', '-p', "#{directory}/", '-c', file, unsetenv_others: true)
@@ -1250,7 +1271,7 @@ module Proxy
         lock.flock(File::LOCK_EX)
         install(dir, bootstrap, reuse).tap do
           Store.db.after_commit { Logbook.refresh_servers }
-          Logbook.event('ruby_management', bootstrap ? 'Nginx configuration prepared' : 'Nginx configuration applied')
+          Logbook.event('ruby_management', bootstrap ? 'Angie configuration prepared' : 'Angie configuration applied')
         end
       end
     end
@@ -1286,13 +1307,13 @@ module Proxy
       return true if bootstrap
       begin
         pid = Integer(File.read("#{runtime}/nginx.pid").strip, 10)
-        raise ConfigError, 'Invalid Nginx PID' unless pid.positive?
+        raise ConfigError, 'Invalid Angie PID' unless pid.positive?
         Process.kill('HUP', pid)
         50.times do
           return true if serving?(version)
           sleep 0.1
         end
-        raise ConfigError, 'Nginx did not activate candidate configuration'
+        raise ConfigError, 'Angie did not activate candidate configuration'
       rescue StandardError
         if previous
           File.write(temp, previous, perm: 0o600)

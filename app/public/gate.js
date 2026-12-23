@@ -377,6 +377,26 @@ function askAction(message, action = 'Continue', danger = false) {
     const port = document.getElementById('f-acme_port');
     const forward = document.getElementById('f-port');
     const scheme = document.getElementById('f-scheme');
+    const version = document.getElementById('f-upstream_http_version');
+    const websocket = hostType.form.elements.websockets;
+    let savedUpgrade;
+    const syncUpstream = () => {
+      const proxy = hostType.value === 'proxy';
+      version.disabled = !proxy;
+      version.setCustomValidity(proxy && version.value === '3' && scheme.value !== 'https'
+        ? 'Select HTTPS for an HTTP/3 upstream.' : '');
+      if (proxy && version.value !== '1.1') {
+        savedUpgrade ??= websocket.checked;
+        websocket.checked = false;
+        websocket.disabled = true;
+      } else {
+        if (savedUpgrade !== undefined) websocket.checked = savedUpgrade;
+        savedUpgrade = undefined;
+        websocket.disabled = false;
+      }
+    };
+    version.addEventListener('change', syncUpstream);
+    scheme.addEventListener('change', syncUpstream);
     const routing = document.getElementById('acme-routing');
     const consoleHint = document.getElementById('console-port-hint');
     const conflict = document.getElementById('console-conflict');
@@ -396,6 +416,7 @@ function askAction(message, action = 'Continue', danger = false) {
       const proxy = hostType.value === 'proxy';
       const consoleHost = hostType.value === 'management';
       const form = hostType.form;
+      syncUpstream();
       form.querySelectorAll('[data-console-only]').forEach(node => { node.hidden = !consoleHost; });
       form.querySelectorAll('[data-non-console]').forEach(node => { node.hidden = consoleHost; });
       // Keep unsaved settings intact if the operator switches back to a proxy.
@@ -422,7 +443,7 @@ function askAction(message, action = 'Continue', danger = false) {
         port.min = '1';
         port.max = '65535';
       }
-      for (const [type, keys] of Object.entries({proxy:['target','port','scheme','websockets','cache','proxy_redirect','proxy_buffering','acme_passthrough','forward_auth'],redirect:['redirect_url','redirect_code','preserve_path']})) {
+      for (const [type, keys] of Object.entries({proxy:['target','port','scheme','upstream_http_version','websockets','cache','proxy_redirect','proxy_buffering','acme_passthrough','forward_auth'],redirect:['redirect_url','redirect_code','preserve_path']})) {
         keys.forEach(key => { document.querySelector('[name="'+key+'"]')?.closest('.col-md-6')?.toggleAttribute('hidden',hostType.value !== type); });
       }
     };

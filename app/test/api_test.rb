@@ -30,6 +30,15 @@ class ApiTest < GateTest
     api('POST','tokens',{'identity'=>'alice','secret'=>@password})
   end
 
+  def test_management_token_issuance_has_reserved_capacity
+    queues = [AuthRoutes::BASIC_SLOTS, AuthRoutes::PORTAL.sign_ins]
+    queues.each { |slots| slots.max.times { slots.push(true, true) } }
+    assert login.fetch('token')
+    assert_empty AuthRoutes::MANAGEMENT.sign_ins
+  ensure
+    queues.each(&:clear)
+  end
+
   def test_token_is_separate_from_gui_and_revoked
     @token = Identity.issue('admin', Store.settings, @user)
     api('GET','users/me',expect:401)

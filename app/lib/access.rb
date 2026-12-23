@@ -207,6 +207,35 @@ module Access
     current.to_s
   end
 
+  # A global hard lock also applies when the last blocklist is removed.
+  # The prepared lock query is indexed by scope and ignores host locks.
+  def global_filter?(settings)
+    return true if Array(settings['global_ids']).any?
+    @locks.call(scope: 'global').any? do |record|
+      lock = JSON.parse(record[:payload])
+      expiry = lock['expires_at'].to_i
+      lock['type'] == 'hard' && (expiry <= 0 || expiry > Time.now.to_i)
+    end
+  end
+
+  # Redirects, the default site and HTTP-01 have no host policy. A verified
+  # Cloudflare visitor must pass the global rules in addition to the edge.
+  # Use the same settings snapshot for both and never trust a stale feed.
+  def check_global(peer, xff, real, cf, &)
+    settings = Store.settings
+    if cf && global_filter?(settings) && Feeds.index('cloudflare').include?(address(peer))
+      return :deny unless check(nil, peer, scope: 'admin', settings: settings, &) == :allow
+      ip = cf
+    else
+      ip = client_ip(peer, xff, real)
+    end
+    check(nil, ip, scope: 'admin', peer: peer, settings: settings, &)
+  rescue Unavailable
+    refused(:source_unavailable, &)
+  rescue ArgumentError
+    refused(:invalid_rule, &)
+  end
+
   def lock(scope, ip)
     lock_for(scope, address(ip))
   end
@@ -313,11 +342,10 @@ module Access
   end
 
   # :allow = no login needed, :login = validate session or credentials, :deny = refuse.
-  def check(host, ip, scope:, peer: ip, metrics: false, &)
+  def check(host, ip, scope:, peer: ip, metrics: false, settings: Store.settings, &)
     return refused(:import_pending, &) if host && host['migration_blocked']
     visitor = address(ip)
     matcher = Matcher.new(visitor)
-    settings = Store.settings
     return refused(:global_block, &) if matcher.any?(settings['global_ids'])
     return refused(:metrics_network, &) if metrics && !metrics_allowed?(settings.fetch('metrics_allow_ids', []), visitor)
     return refused(:cloudflare_required, &) if host && host['cloudflare_only'] && !Feeds.cloudflare?(address(peer))

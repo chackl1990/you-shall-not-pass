@@ -687,6 +687,18 @@ class ProxyTest < GateTest
       assert_equal '403', http.get(challenge).code
       assert_equal '403', http.get(token, headers).code
       assert_equal '403', http.get('/', 'Host'=>'gui.example.test').code
+
+      # Use the local NGINX fixture as a known edge. Global policy also
+      # applies before redirects, local challenge files and device handoff.
+      Feeds.update('cloudflare', ['127.0.0.1/32'], 3600)
+      Store.save('lists', blocked.merge('entries'=>['203.0.113.12']))
+      visitor = {'CF-Connecting-IP'=>'203.0.113.12'}
+      assert_equal '403', http.get('/', visitor).code
+      assert_equal '403', http.get('/', visitor.merge('Host'=>'force.example.test')).code
+      assert_equal '403', http.get(challenge, visitor).code
+      assert_equal '403', http.get(token, visitor.merge('Host'=>'device.example.test')).code
+      refute target.wait_readable(0), 'A denied challenge reached the test device'
+      assert_equal 'test-response', http.get(challenge, 'CF-Connecting-IP'=>'203.0.113.13').body
     end
   ensure
     app&.kill&.join

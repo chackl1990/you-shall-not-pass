@@ -222,37 +222,61 @@ class ConsoleTest < GateTest
     assert_empty response.body
   end
 
-  def test_form_challenges_share_sign_in_capacity_and_client_rate_limit
+  def with_full_slots(*queues)
+    queues.each { |queue| queue.max.times { queue.push(true, true) } }
+    yield
+  ensure
+    queues.each(&:clear)
+  end
+
+  def test_form_challenges_share_their_own_sign_in_capacity_and_client_rate_limit
     admin = Store.save('users', 'username'=>'operator', 'admin'=>true, 'enabled'=>true)
     token = Identity.issue('admin', Store.settings, admin)
-    clients = AuthRoutes::CHALLENGE_CLIENTS
-    AuthRoutes::CHALLENGE_LOCK.synchronize { clients.clear }
-    slots = AuthRoutes::SIGN_IN_SLOTS
-    AuthRoutes::SIGN_IN_SLOTS.max.times { slots.push(true) }
-    busy = request('POST','/login/challenge',params:{'operation'=>'/login'})
-    assert_equal 429, busy.status
-    assert_equal '5', busy['retry-after']
-    AuthRoutes::SIGN_IN_SLOTS.max.times { slots.pop }
-
-    challenge_slots = AuthRoutes::CHALLENGE_SLOTS
-    AuthRoutes::CHALLENGE_SLOTS.max.times { challenge_slots.push(true) }
-    busy = request('POST','/_gate/challenge',token:token,params:{'operation'=>'/users'})
-    assert_equal 429, busy.status
-    assert_equal '5', busy['retry-after']
-    AuthRoutes::CHALLENGE_SLOTS.max.times { challenge_slots.pop }
-    AuthRoutes::CHALLENGE_LOCK.synchronize { clients.clear }
-
-    AuthRoutes::CHALLENGE_BURST.times do
-      assert_equal 200, request('POST','/_gate/challenge',token:token,params:{'operation'=>'/users'}).status
+    limits = AuthRoutes::MANAGEMENT
+    with_full_slots(limits.sign_ins) do
+      busy = request('POST','/login/challenge',params:{'operation'=>'/login'})
+      assert_equal 429, busy.status
+      assert_equal '5', busy['retry-after']
     end
-    limited = request('POST','/login/challenge',params:{'operation'=>'/login'})
+    assert_empty limits.challenges
+    with_full_slots(limits.challenges) do
+      busy = request('POST','/_gate/challenge',token:token,params:{'operation'=>'/users'})
+      assert_equal 429, busy.status
+      assert_equal '5', busy['retry-after']
+    end
+    client = '192.0.2.90'
+    AuthRoutes::CHALLENGE_BURST.times do
+      assert_equal 200, request('POST','/_gate/challenge',ip:client,token:token,params:{'operation'=>'/users'}).status
+    end
+    limited = request('POST','/login/challenge',ip:client,params:{'operation'=>'/login'})
     assert_equal 429, limited.status
     assert_equal '5', limited['retry-after']
     assert_equal 200, request('POST','/_gate/challenge',token:token,ip:'192.0.2.2',params:{'operation'=>'/users'}).status
-  ensure
-    slots.pop until slots.nil? || slots.empty?
-    challenge_slots.pop until challenge_slots.nil? || challenge_slots.empty?
-    AuthRoutes::CHALLENGE_LOCK.synchronize { clients&.clear }
+    assert_equal 200, request('POST','/_gate/challenge',scope:@scope,ip:client,params:{'operation'=>'/_gate/login'}).status
+  end
+
+  def test_public_limits_leave_management_available_and_basic_does_not_consume_form_slots
+    client = '192.0.2.91'
+    public_forms = AuthRoutes::PORTAL
+    with_full_slots(AuthRoutes::BASIC_SLOTS) do
+      assert_equal 200, request('POST','/_gate/challenge',scope:@scope,ip:client,params:{'operation'=>'/_gate/login'}).status
+      with_full_slots(public_forms.sign_ins) do
+        assert_equal 429, request('POST','/_gate/challenge',scope:@scope,ip:client,params:{'operation'=>'/_gate/login'}).status
+        assert_empty public_forms.challenges
+        with_full_slots(public_forms.challenges) do
+          assert_equal 200, request('POST','/login/challenge',ip:client,params:{'operation'=>'/login'}).status
+        end
+      end
+    end
+    assert_empty AuthRoutes::MANAGEMENT.sign_ins
+    assert_empty AuthRoutes::MANAGEMENT.challenges
+  end
+
+  def test_public_challenge_window_does_not_spend_the_management_allowance
+    client = '192.0.2.92'
+    AuthRoutes::CHALLENGE_BURST.times { assert AuthRoutes::PORTAL.challenge_allowed?(client) }
+    refute AuthRoutes::PORTAL.challenge_allowed?(client)
+    assert_equal 200, request('POST','/login/challenge',ip:client,params:{'operation'=>'/login'}).status
   end
 
   def test_hostname_restriction_requires_an_exact_working_name

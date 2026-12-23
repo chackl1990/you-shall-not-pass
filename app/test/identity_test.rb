@@ -191,6 +191,32 @@ class IdentityTest < GateTest
     refute headers['x-gate-redirect']
   end
 
+  def test_basic_policy_uses_only_its_own_slots_and_releases_them_on_error
+    Store.save('hosts', @host.merge('login'=>'basic'))
+    data = {'scope'=>@scope, 'op'=>'check', 'peer'=>'192.0.2.1', 'tls'=>'1',
+            'basic'=>Base64.strict_encode64("operator:#{PASSWORD}")}
+    slots = AuthRoutes::BASIC_SLOTS
+    policy = PortalPolicy.new
+    check = lambda do |*|
+      assert_equal 1, slots.size
+      assert_empty AuthRoutes::MANAGEMENT.sign_ins
+      assert_empty AuthRoutes::PORTAL.sign_ins
+      raise IOError
+    end
+    policy.stub(:basic_sign_in, check) do
+      assert_equal 503, policy.call(data, access: true).first
+    end
+    assert_empty slots
+    slots.max.times { slots.push(true, true) }
+    assert_equal 401, PortalPolicy.new.call(data, access: true).first
+    assert_equal slots.max, slots.size
+    slots.clear
+    assert_equal 200, PortalPolicy.new.call(data, access: true).first
+    assert_empty slots
+  ensure
+    slots&.clear
+  end
+
   def test_policy_reader_sees_revocations_committed_by_another_connection
     Store.db.synchronize do
       assert Store.get('members'.b, @user['id'])['enabled']

@@ -5,52 +5,58 @@ require_relative 'identity'
 require_relative 'access'
 
 module AuthRoutes
-  # Reserve capacity for policy checks and normal requests while throttling.
-  SIGN_IN_SLOTS = SizedQueue.new(6)
-  CHALLENGE_SLOTS = SizedQueue.new(2)
+  # Keep six concurrent checks in total, including the delay after failures.
+  # Each entry point has its own capacity. A slow LDAP bind or a sleeping
+  # Basic handler must never borrow a slot from an interactive sign-in.
+  BASIC_SLOTS = SizedQueue.new(2)
   CHALLENGE_BURST = 12
   CHALLENGE_WINDOW = 5.0
   CHALLENGE_CLIENT_LIMIT = 4096
-  CHALLENGE_CLIENTS = {}
-  CHALLENGE_LOCK = Mutex.new
 
-  def limited_auth(overload)
+  class FormLimits
+    attr_reader :sign_ins, :challenges
+
+    def initialize
+      @sign_ins = SizedQueue.new(2)
+      @challenges = SizedQueue.new(1)
+      @clients = {}
+      @lock = Mutex.new
+    end
+
+    # Keep separate, bounded windows even when a console user shares an
+    # address with portal clients. Only the counters need the mutex.
+    def challenge_allowed?(ip)
+      now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      @lock.synchronize do
+        window, count = @clients.delete(ip) || [now, 0]
+        window, count = now, 0 if now - window >= CHALLENGE_WINDOW
+        @clients[ip] = [window, count + 1]
+        @clients.shift if @clients.size > CHALLENGE_CLIENT_LIMIT
+        count < CHALLENGE_BURST
+      end
+    end
+  end
+
+  MANAGEMENT = FormLimits.new
+  PORTAL = FormLimits.new
+
+  def form_limits = @scope == 'admin' ? MANAGEMENT : PORTAL
+
+  def with_auth_slot(slots, overload)
     begin
-      SIGN_IN_SLOTS.push(true, true)
+      slots.push(true, true)
     rescue ThreadError
       return overload
     end
     begin
       yield
     ensure
-      SIGN_IN_SLOTS.pop
+      slots.pop
     end
   end
 
-  def limited_challenge(overload)
-    begin
-      CHALLENGE_SLOTS.push(true, true)
-    rescue ThreadError
-      return overload
-    end
-    begin
-      yield
-    ensure
-      CHALLENGE_SLOTS.pop
-    end
-  end
-
-  # Keep the unauthenticated crypto and database path bounded per trusted
-  # client address. The fixed-size map also bounds the limiter's own memory.
-  def challenge_allowed?(ip)
-    now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    CHALLENGE_LOCK.synchronize do
-      window, count = CHALLENGE_CLIENTS.delete(ip) || [now, 0]
-      window, count = now, 0 if now - window >= CHALLENGE_WINDOW
-      CHALLENGE_CLIENTS[ip] = [window, count + 1]
-      CHALLENGE_CLIENTS.shift while CHALLENGE_CLIENTS.size > CHALLENGE_CLIENT_LIMIT
-      count < CHALLENGE_BURST
-    end
+  def limited_auth(overload, &block)
+    with_auth_slot(form_limits.sign_ins, overload, &block)
   end
 
   def manager?(user) = Identity.manager?(user)
@@ -128,9 +134,10 @@ module AuthRoutes
     if @req.post? && (challenge || @path == login_path || @path.match?(%r{\A/_gate/(?:setup|verify|change|account)\z}))
       busy = json({error: 'Sign-in busy. Try again shortly.'}, 429)
       busy[1]['retry-after'] = '5'
-      return busy if challenge && !challenge_allowed?(@ip)
       if challenge
-        limited_challenge(busy) { limited_auth(busy) { dispatch_auth } }
+        limits = form_limits
+        return busy unless limits.challenge_allowed?(@ip)
+        with_auth_slot(limits.challenges, busy) { limited_auth(busy) { dispatch_auth } }
       else
         limited_auth(busy) { dispatch_auth }
       end

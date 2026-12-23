@@ -85,14 +85,14 @@ The operating system account can read private keys. Encryption at rest for selec
 ### Application requests
 
 1. NGINX selects the host and location. Its internal `auth_request` sends limited metadata directly to Ruby-Management over `checks.sock`. This includes the selected scope, network context and relevant cookie data. The check omits the original URL and request body, including uploads. Only a Basic authentication policy needs the `Authorization` header for the check.
-2. Ruby-Management resolves the client address and checks global blocks, locks and the selected network policy. These checks also apply when the host uses **No authentication**. The default HTTP site, HTTP-to-HTTPS redirects and HTTP-01 challenges use global checks.
+2. Ruby-Management resolves the client address and checks global blocks, locks and the selected network policy. These checks also apply when the host uses **No authentication**. The default HTTP site, HTTP-to-HTTPS redirects and HTTP-01 challenges use [global checks](access.md#global-checks-through-cloudflare) before serving a response or contacting a device.
 3. If the policy requires a login, Ruby-Management verifies the session or Basic credentials. NGINX uses the result to allow access, deny it or request sign-in. It removes internal session cookies before forwarding an approved application request to its backend.
 
 ### Browser sign-in
 
 1. For a host or stream portal, NGINX sends the browser's sign-in request to Ruby-Public over `public.sock`. Ruby-Public serves the assets, parses cookies and forms and checks the CSRF token.
 2. Ruby-Public sends a bounded message for the selected operation over a private socket pair. Depending on the operation, the message includes the scope, network context, session token or encrypted form fields. The protocol cannot dispatch an HTTP request to an arbitrary management route.
-3. Ruby-Management checks policy, decrypts form fields and verifies credentials. It owns challenges, sessions and stream leases. Ruby-Public renders the response using the values needed for that step and returns it to NGINX. The browser's next application request follows the usual access check.
+3. Ruby-Management checks policy, decrypts form fields and verifies credentials. It owns challenges, sessions and stream leases. [Separate sign-in limits](auth.md#implementation-and-limits) reserve capacity for management, portal forms and Basic authentication. Ruby-Public renders the response using the values needed for that step and returns it to NGINX. The browser's next application request follows the usual access check.
 
 For a stream with browser authorization, each tab uses its own random identifier and sends HTTPS heartbeats through Ruby-Public. Ruby-Management stores a verifier and checks the grant, session, membership and IP policy when Ruby-Relay requests access or rechecks a connection. A network exemption can skip a login step while the user still needs to confirm access and keep the tab open. **All clients sharing the source IP can use that stream while any matching grant is active.** Closing the tab requests revocation. A network drop, suspended tab or blocked beacon can delay expiration until the configured timeout.
 

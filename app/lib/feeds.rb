@@ -361,8 +361,9 @@ module Feeds
     names.select { |s| Access.dns?(s) }.map(&:downcase).uniq.each do |name|
       resolve(name) if due?("dns:#{name}")
     end
-    if due?('cloudflare') && %w[hosts streams].any? { |kind| Store.all(kind).any? { |h| h['cloudflare_only'] } }
-      refresh_cloudflare
+    if due?('cloudflare')
+      needed = Access.global_filter?(settings) || %w[hosts streams].any? { |kind| Store.all(kind).any? { |h| h['cloudflare_only'] } }
+      refresh_cloudflare if needed
     end
     lists.each { |list| refresh(list) if list['type'] == 'feed' && due?(key_for(list)) }
     case country_source(settings)

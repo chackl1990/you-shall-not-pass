@@ -29,8 +29,7 @@ class PortalPolicy
     op = data.fetch('op')
     peer = data.fetch('peer')
     if op == 'global'
-      ip = Access.client_ip(peer, data['xff'], data['real'])
-      decision = Access.check(nil, ip, scope:'admin', peer:peer) { |reason| return denied(reason) }
+      decision = Access.check_global(peer, data['xff'], data['real'], data['cf']) { |reason| return denied(reason) }
       return decision == :allow ? [204, {}, nil] : denied
     end
     kind, id = @scope.split(':')
@@ -95,7 +94,7 @@ class PortalPolicy
       if data['tls'] == '1' && data['basic']
         credentials = Base64.strict_decode64(data['basic']).force_encoding('UTF-8')
         name, separator, password = credentials.partition(':')
-        if !separator.empty? && credentials.valid_encoding? && limited_auth(false) { basic_sign_in(name, password) }
+        if !separator.empty? && credentials.valid_encoding? && with_auth_slot(BASIC_SLOTS, false) { basic_sign_in(name, password) }
           return approved
         end
         return [403, {'x-gate-redirect'=>'change'}, nil] if @force_change

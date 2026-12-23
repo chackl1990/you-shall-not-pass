@@ -2,6 +2,7 @@
 
 require_relative 'helper'
 require_relative '../lib/access'
+require_relative '../lib/portal_policy'
 
 class AccessTest < GateTest
   IP = '203.0.113.12'
@@ -160,6 +161,69 @@ class AccessTest < GateTest
     assert_equal :deny, decide(host, visitor)
     host['conflict'] = 'allow'
     assert_equal :allow, decide(host, visitor, peer: peer)
+  end
+
+  def global_status(peer, **headers)
+    frame = {'scope'=>'global', 'op'=>'global', 'peer'=>peer}.merge(headers.transform_keys(&:to_s))
+    PortalPolicy.new.call(frame, access: true).first
+  end
+
+  def test_global_routes_check_the_verified_cloudflare_visitor_and_edge
+    edge = '192.0.2.10'
+    other = '203.0.113.99'
+    Feeds.update('cloudflare', ['192.0.2.0/24', '2001:db8:1::/48'], 3600)
+    settings(global_ids: [list('ip', IP, '2001:db8:2::1')['id']])
+    lock('white', IP, 'global')
+    assert_equal 403, global_status(edge, cf: IP, xff: other)
+    assert_equal 403, global_status('2001:db8:1::10', cf: '2001:db8:2::1')
+    assert_equal 204, global_status(edge, cf: other)
+    assert_equal 204, global_status(edge)
+    assert_equal 403, global_status(edge, cf: '999.999.999.999')
+    settings(global_ids: [list('ip', edge)['id']], trusted_proxies: [edge])
+    assert_equal 403, global_status(edge, cf: other, xff: other)
+  end
+
+  def test_global_routes_preserve_the_normal_proxy_policy_for_other_peers
+    Feeds.update('cloudflare', ['192.0.2.0/24'], 3600)
+    settings(global_ids: [list('ip', IP)['id']], trusted_proxies: ['10.0.0.1'])
+    assert_equal 403, global_status(IP, cf: '203.0.113.99')
+    assert_equal 204, global_status('203.0.113.99', cf: IP)
+    assert_equal 403, global_status('10.0.0.1', cf: '203.0.113.99', xff: IP)
+    assert_equal 403, global_status('10.0.0.1', real: IP)
+    assert_equal 204, global_status('10.0.0.1', cf: IP, real: '203.0.113.99')
+  end
+
+  def test_global_hard_lock_is_independent_of_assigned_lists
+    settings(geoip_source: 'paused', global_ids: [])
+    edge = '192.0.2.10'
+    lock('hard', IP, 'global')
+    Feeds.stub(:refresh_cloudflare, -> { Feeds.update('cloudflare', ['192.0.2.0/24'], 3600) }) { Feeds.tick }
+    assert_equal 204, global_status(edge, cf: '203.0.113.99')
+    assert_equal 403, global_status(edge, cf: IP)
+    lock('white', IP, 'global')
+    assert_equal 204, global_status(edge, cf: IP)
+    settings(global_ids: [list('ip', IP)['id']])
+    assert_equal 403, global_status(edge, cf: IP)
+  end
+
+  def test_global_routes_require_current_ranges_only_when_cloudflare_metadata_matters
+    edge = '192.0.2.10'
+    settings(geoip_source: 'paused')
+    Feeds.stub(:refresh_cloudflare, -> { flunk 'No Cloudflare policy' }) { Feeds.tick }
+    assert_equal 204, global_status(edge, cf: IP)
+    settings(global_ids: [list('ip', IP)['id']])
+    assert_equal 403, global_status(edge, cf: IP)
+    assert_equal 204, global_status(edge)
+    refreshed = 0
+    Feeds.stub(:refresh_cloudflare, lambda {
+      refreshed += 1
+      Feeds.update('cloudflare', ['192.0.2.0/24'], 3600)
+    }) { 2.times { Feeds.tick } }
+    assert_equal 1, refreshed
+    assert_equal 204, global_status(edge, cf: '203.0.113.99')
+    Feeds.source('cloudflare').update(expires_at: Time.now.to_i - 1)
+    assert_equal 403, global_status(edge, cf: '203.0.113.99')
+    assert_equal 204, global_status(edge)
   end
 
   def test_dns_last_known_good_until_grace

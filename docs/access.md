@@ -47,6 +47,12 @@ For example, with Default Deny and an Allow list for your office, office clients
 
 Only trusted peers may supply the client IP. The forwarded chain is traversed from right to left until the first untrusted hop. Configure the edge proxy to overwrite public forwarding headers. A directly connected untrusted sender cannot change its address by supplying these headers.
 
+### Global checks through Cloudflare
+
+The default site, HTTP-to-HTTPS redirects and HTTP-01 challenges use global rules before serving content or forwarding a challenge to a device. With a global blocklist or active global hard lock, the gateway verifies the direct peer against Cloudflare's published ranges before using `CF-Connecting-IP`. Both the verified edge and the visitor must pass the global checks. A whitelist cannot override a global blocklist. Other peers and requests without the header follow the usual trusted proxy rules.
+
+These global rules also enable background refresh of Cloudflare ranges when no service has **Require Cloudflare connection** selected. The gateway uses the local snapshot during requests. If a global check needs the Cloudflare ranges and the snapshot is missing or expired, it denies the request until the refresh succeeds. This can briefly affect requests with Cloudflare metadata just after enabling a global rule.
+
 ## OTP exemptions
 
 Assign individual IP or network lists to the resource's OTP exemptions. A visitor on an enabled matching list can skip the one-time code. The password and user list membership still apply to GUI sign-ins. With TOTP Only, the code is the sole credential, so a match can open access directly. Every device sharing the address receives that exception. Use narrowly scoped, trusted addresses.

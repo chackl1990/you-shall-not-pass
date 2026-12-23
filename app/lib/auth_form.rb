@@ -33,10 +33,11 @@ module AuthForm
     params
   end
 
-  # Older versions of the JSON gem ignore allow_duplicate_key.
+  # Older parsers ignore allow_duplicate_key. Some parsers do not count
+  # empty containers towards max_nesting. Check each value on insertion.
   class UniqueFields < Hash
     def []=(name, value)
-      raise Invalid if key?(name)
+      raise Invalid if key?(name) || !value.is_a?(String)
       super
     end
   end

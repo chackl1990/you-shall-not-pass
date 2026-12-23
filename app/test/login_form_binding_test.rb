@@ -118,7 +118,8 @@ class LoginFormBindingTest < GateTest
     read = lambda do |raw, limit|
       PortalProtocol.read(StringIO.new([raw.bytesize].pack('N') + raw), limit)
     end
-    ['{"op":"login","op":"verify"}', '{"op":{"login":"value"}}', '{"op":[]}'].each do |raw|
+    ['{"op":"login","op":"verify"}', '{"op":{"login":"value"}}', '{"op":[]}', '{"op":{}}',
+     '{"op":null}', '{"op":1}', '[]'].each do |raw|
       assert_raises(JSON::ParserError, IOError) { read.call(raw, PortalProtocol::REQUEST_LIMIT) }
     end
     assert_equal({'data'=>{'key'=>'value'}}, read.call('{"data":{"key":"value"}}', PortalProtocol::RESPONSE_LIMIT))

@@ -60,7 +60,10 @@ module PortalProtocol
     # Requests from Public are flat. Only Management's rendering responses
     # contain nested objects, such as headers or recovery codes.
     return JSON.parse(value, max_nesting: 8) if limit == RESPONSE_LIMIT
-    JSON.parse(value, max_nesting: 1, object_class: AuthForm::UniqueFields, allow_duplicate_key: false)
+    data = JSON.parse(value, max_nesting: 1, object_class: AuthForm::UniqueFields, allow_duplicate_key: false,
+                      allow_comments: false, allow_invalid_escape: false, allow_control_characters: false)
+    raise IOError unless data.is_a?(Hash)
+    data
   rescue AuthForm::Invalid
     raise IOError
   end

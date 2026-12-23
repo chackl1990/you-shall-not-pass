@@ -81,6 +81,20 @@ class SetupTokenTest < GateTest
     assert @tokens.valid?(token)
   end
 
+  def test_initial_submission_requires_matching_issued_form
+    active = issue
+    payload = setup_submission(active)
+    assert_equal 403, setup_page(payload.except('_form')).status
+    assert_equal 403, setup_page(payload.merge('_form'=>'f'*104)).status
+    assert_equal 403, setup_page(payload.merge('token'=>active)).status
+    assert_equal 403, setup_page(payload.merge('_sealed'=>'{"key":{"extra":"field"}}')).status
+    assert_empty Store.all('users')
+    assert @tokens.valid?(active)
+    assert_equal 303, setup_page(payload).status
+    refute @tokens.valid?(active)
+    assert_equal 1, Store.all('users').size
+  end
+
   def test_rotation_during_password_hashing_and_single_success
     token = issue
     latest = nil

@@ -136,7 +136,7 @@ def smoke(token):
             assert abs(page.evaluate('window.scrollY') - top) <= 1
             assert page.locator('#usage-heading').inner_text() == 'Nginx · HTTP history without Management Console'
             for chart in ('HTTP history by host', 'HTTP traffic by host'):
-                assert 'Local service' in page.get_by_role('table', name=chart).inner_text()
+                assert 'Local service' in page.get_by_role('region', name='Nginx · ' + chart).inner_text()
             assert panel.locator('.monitor-resources .trend[d*="L"]').count() == 4
         assert panel.locator("[data-relay]").is_visible()
         assert "22 MiB RSS" in panel.locator('[data-series="nginx_rss_bytes"]').inner_text()

@@ -2,7 +2,34 @@
      host_history = {}
      history = Logbook.history(@user, days: days, hosts: host_history)
      total = Logbook::STATS.to_h { |key| [key, history.sum { |row| row[key] }] }
-     top = history.map { |row| row[:requests] }.max %>
+     top = history.map { |row| row[:requests] }.max
+     draw = lambda do |peak, bytes, report, &interval| %>
+      <div class="d-flex align-items-stretch gap-2 mt-3" style="height:145px">
+        <div class="small text-end text-secondary d-flex flex-column justify-content-between">
+          <span><%= bytes ? Logbook.bytes(peak) : peak %></span><span>0</span>
+        </div>
+        <div class="d-flex align-items-stretch flex-fill position-relative border-bottom border-top" style="min-width:0">
+          <% history.each_with_index do |row, index|
+               segments, message = interval.call(row, index)
+               start = Time.at(row[:at]).utc.strftime('%Y-%m-%d %H:%M UTC') %>
+            <button type="button" class="d-flex flex-column-reverse align-items-center border-0 p-0 bg-transparent" style="flex:1;min-width:0"
+                    aria-controls="<%= report %>" data-traffic="<%= row[:at] %>" data-report="<%= h message %>"
+                    aria-label="<%= h start %> · <%= h message %>" title="<%= h start %> · <%= h message %>">
+              <% segments.each do |count, color, detail|
+                   next if count.zero? %>
+                <span style="background-color:<%= color %>;width:72%;max-width:70px;height:<%= (100.0 * count / peak).round(4) %>%"<% if detail %> data-detail="<%= h detail %>"<% end %>></span>
+              <% end %>
+            </button>
+          <% end %>
+        </div>
+      </div>
+      <div class="d-flex justify-content-between text-secondary small mt-1 ps-4" aria-hidden="true">
+        <% (days == 1 ? [0,6,12,18,23] : [0,2,4,6]).each do |idx| %>
+          <span data-axis="<%= history[idx][:at] %>" data-unit="<%= days %>"><%= Time.at(history[idx][:at]).utc.strftime(days == 1 ? '%H:%M' : '%d %b') %></span>
+        <% end %>
+      </div>
+      <output class="d-block mt-3 small overflow-auto text-break" style="max-height:6rem" id="<%= report %>">Select a bar for interval details.</output>
+  <% end %>
   <div class="card-header d-flex flex-wrap gap-2">
     <h2 class="card-title" id="usage-heading">Nginx · HTTP history without Management Console</h2>
     <div class="ms-auto btn-group" aria-label="Time range">
@@ -27,31 +54,11 @@
         <span><span class="status-dot bg-yellow me-1"></span>4xx</span>
         <span><span class="status-dot bg-red me-1"></span>5xx</span>
       </div>
-      <div class="d-flex align-items-stretch gap-2 mt-3" style="height:145px">
-        <div class="small text-end text-secondary d-flex flex-column justify-content-between">
-          <span><%= top %></span><span>0</span>
-        </div>
-        <div class="d-flex align-items-stretch flex-fill position-relative border-bottom border-top" style="min-width:0">
-          <% history.each do |row|
-               ordinary = row[:requests] - row[:client_errors] - row[:server_errors]
-               message = "#{row[:requests]} requests · #{row[:client_errors]} × 4xx · #{row[:server_errors]} × 5xx · #{format('%.2f MiB', row[:received].fdiv(1024**2))} received · #{Logbook.bytes(row[:bytes])} sent"
-               start = Time.at(row[:at]).utc.strftime('%Y-%m-%d %H:%M UTC') %>
-            <button type="button" class="d-flex flex-column-reverse align-items-center border-0 p-0 bg-transparent" style="flex:1;min-width:0"
-                    data-traffic="<%= row[:at] %>" data-report="<%= h message %>"
-                    aria-label="<%= h start %> · <%= h message %>" title="<%= h start %> · <%= h message %>">
-              <% [[ordinary,'blue'],[row[:client_errors],'yellow'],[row[:server_errors],'red']].each do |count, color| %>
-                <span class="bg-<%= color %>" style="width:72%;max-width:70px;height:<%= (100.0 * count / top).round(4) %>%"></span>
-              <% end %>
-            </button>
-          <% end %>
-        </div>
-      </div>
-      <div class="d-flex justify-content-between text-secondary small mt-1 ps-4" aria-hidden="true">
-        <% (days == 1 ? [0,6,12,18,23] : [0,2,4,6]).each do |idx| %>
-          <span data-axis="<%= history[idx][:at] %>" data-unit="<%= days %>"><%= Time.at(history[idx][:at]).utc.strftime(days == 1 ? '%H:%M' : '%d %b') %></span>
-        <% end %>
-      </div>
-      <output class="d-block mt-3 small" id="traffic-report">Select a bar for interval details.</output>
+      <% draw.call(top, false, 'traffic-report') do |row, _|
+           ordinary = row[:requests] - row[:client_errors] - row[:server_errors]
+           message = "#{row[:requests]} requests · #{row[:client_errors]} × 4xx · #{row[:server_errors]} × 5xx · #{format('%.2f MiB', row[:received].fdiv(1024**2))} received · #{Logbook.bytes(row[:bytes])} sent"
+           [[[ordinary,'var(--tblr-blue)'],[row[:client_errors],'var(--tblr-yellow)'],[row[:server_errors],'var(--tblr-red)']], message]
+         end %>
     <% end %>
     <div class="mt-3 d-flex align-items-center gap-2 justify-content-between flex-wrap">
       <span class="text-secondary small">Assigned hosts and stream portals only · Excludes management and unassigned requests · <%= days == 1 ? 'Hourly totals' : 'UTC calendar days' %> · Includes current interval · Updated every minute</span>
@@ -59,56 +66,49 @@
     </div>
   </div>
   <% unless host_history.empty?
-       period = days == 1 ? '24 hours' : '7 days'
-       charts = [
-         ['HTTP history by host', [[:requests, 'Requests', 'blue']], [[:client_errors, '4xx'], [:server_errors, '5xx']]],
-         ['HTTP traffic by host', [[:received, 'Received', 'teal'], [:bytes, 'Sent', 'blue']], []]
-       ]
-       charts.each do |title, series, errors| %>
-    <div class="border-top p-3 pb-2 d-flex flex-wrap gap-2 align-items-center">
-      <h3 class="card-title mb-0">Nginx · <%= title %></h3>
-      <span class="ms-auto small text-secondary"><%= period %> · Each chart scales to its own peak</span>
-    </div>
-    <div class="table-responsive" style="max-height:22rem">
-      <table class="table table-vcenter card-table text-end" aria-label="<%= title %>">
-        <thead class="sticky-top">
-          <tr><th class="record-id">ID</th><th class="text-start">Host</th>
-            <% series.each do |_, label, _| %><th><%= label %></th><% end %>
-            <% errors.each do |_, label| %><th><%= label %></th><% end %>
-          </tr>
-        </thead>
-        <tbody>
-          <% host_history.each do |scope, host|
-               id = scope.delete_prefix('hosts:') %>
-            <tr>
-              <td class="record-id"><%= h id %></td>
-              <td class="text-start text-break"><a href="/hosts/<%= h id %>"><%= h host[:name] %></a></td>
-              <% series.each do |field, label, color|
-                   value = host[:totals][field]
-                   peak = host[:series].map { |point| point ? point[field] : 0 }.max
-                   display = field == :requests ? value : Logbook.bytes(value) %>
-                <td>
-                  <div class="d-flex justify-content-end align-items-center gap-2">
-                    <% if peak.positive? %>
-                      <svg width="96" height="28" viewBox="0 0 <%= history.size * 4 %> 28" preserveAspectRatio="none" class="text-<%= color %>" role="img" aria-label="<%= label %> over <%= period %>">
-                        <% host[:series].each_with_index do |point, i|
-                             next unless point && point[field].positive?
-                             height = [(point[field] * 28.0 / peak).round, 1].max %>
-                          <rect x="<%= i*4 %>" y="<%= 28-height %>" width="3" height="<%= height %>" fill="currentColor">
-                            <title><%= Time.at(point[:at]).utc.strftime(days == 1 ? '%F %H:00 UTC' : '%F UTC') %> · <%= label %> · <%= field == :requests ? point[field] : Logbook.bytes(point[field]) %></title>
-                          </rect>
-                        <% end %>
-                      </svg>
-                    <% end %>
-                    <span class="text-nowrap"><%= display %></span>
-                  </div>
-                </td>
-              <% end %>
-              <% errors.each do |field, _| %><td><%= host[:totals][field] %></td><% end %>
-            </tr>
-          <% end %>
-        </tbody>
-      </table>
-    </div>
+       hosts = host_history.sort_by { |scope, _| scope.delete_prefix('hosts:').to_i }.map do |scope, host|
+         id = scope.delete_prefix('hosts:').to_i
+         hue = (210 + (id - 1) * 137.508) % 360
+         [id, host, "hsl(#{hue.round(3)} 68% 47%)"]
+       end
+       [['requests', 'HTTP history by host'], ['traffic', 'HTTP traffic by host']].each do |key, title|
+         traffic = key == 'traffic'
+         amount = traffic ? ->(row) { row[:received] + row[:bytes] } : ->(row) { row[:requests] }
+         describe = if traffic
+                      ->(row) { "#{Logbook.bytes(row[:received])} received · #{Logbook.bytes(row[:bytes])} sent" }
+                    else
+                      ->(row) { "#{row[:requests]} requests · #{row[:client_errors]} × 4xx · #{row[:server_errors]} × 5xx" }
+                    end
+         peaks = Array.new(history.size, 0)
+         hosts.each do |_, host, _|
+           host[:series].each_with_index { |point, i| peaks[i] += amount.call(point) if point }
+         end
+         peak = peaks.max %>
+    <section class="card-body border-top" aria-labelledby="host-<%= key %>-heading">
+      <div class="d-flex flex-wrap gap-2 align-items-center">
+        <h3 class="card-title mb-0" id="host-<%= key %>-heading">Nginx · <%= title %></h3>
+        <span class="ms-auto small text-secondary"><%= traffic ? 'Received + sent' : 'All responses' %> · <%= days == 1 ? '24 hours' : '7 days' %></span>
+      </div>
+      <div class="mt-3 d-flex flex-wrap gap-3 small overflow-auto" style="max-height:9rem">
+        <% hosts.each do |id, host, color| %>
+          <div class="text-break">
+            <a href="/hosts/<%= id %>" class="text-reset fw-semibold"><span class="status-dot me-1" style="background-color:<%= color %>"></span><%= h host[:name] %></a>
+            <span class="text-secondary"><%= describe.call(host[:totals]) %></span>
+          </div>
+        <% end %>
+      </div>
+      <% if peak.zero? %>
+        <div class="text-secondary mt-3">No host traffic recorded in this period.</div>
+      <% else
+           draw.call(peak, traffic, "host-#{key}-report") do |_, i|
+             segments = hosts.filter_map do |_, host, color|
+               point = host[:series][i]
+               next unless point && amount.call(point).positive?
+               [amount.call(point), color, "#{host[:name]} · #{describe.call(point)}"]
+             end
+             [segments, traffic ? Logbook.bytes(peaks[i]) : "#{peaks[i]} requests"]
+           end
+         end %>
+    </section>
   <% end
      end %>

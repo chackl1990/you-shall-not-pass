@@ -51,13 +51,22 @@ class ConsoleTest < GateTest
       response = request('GET', "/monitoring/history?period=#{period}", token:token)
       assert_equal 200, response.status
       assert_includes response.body, 'Nginx · HTTP history without Management Console'
-      assert_equal 2, response.body.scan('Visible &lt;host&gt;').size
+      assert_equal 2, response.body.scan('Visible &lt;host&gt;</a>').size
       refute_includes response.body, 'Hidden host'
-      assert_includes response.body, 'class="text-nowrap">6</span>'
+      assert_includes response.body, '6 requests · 2 × 4xx'
+      %w[requests traffic].each do |key|
+        assert_equal (period == 'day' ? 24 : 7), response.body.scan(%(aria-controls="host-#{key}-report")).size
+      end
       assert_includes response.body, '2.0 MiB'
       assert_includes response.body, '4.0 KiB'
       assert_includes response.body, 'HTTP traffic by host'
     end
+    admin = Store.save('users', 'username'=>'chart-admin', 'admin'=>true, 'enabled'=>true)
+    body = request('GET', '/monitoring/history', token: Identity.issue('admin', Store.settings, admin)).body
+    colors = body.scan(/background-color:(hsl[^;]+);width:72%;max-width:70px;height:50[.]0%/)
+    assert_equal 2, colors.uniq.size
+    assert_equal colors.first(4), colors.last(4)
+    assert_equal 8, colors.size
   end
 
   def test_sidebar_versions_for_managers_and_admins

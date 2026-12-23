@@ -37,8 +37,6 @@
   const card = document.getElementById('http-history')
   if (!card) return
   function formatHistory() {
-    const report = document.getElementById('traffic-report')
-    if (!report) return
     const days = card.querySelector('[data-axis]')?.dataset.unit === '7'
     const axisFormat = new Intl.DateTimeFormat(undefined, days
       ? { day: 'numeric', month: 'short', timeZone: 'UTC' }
@@ -50,12 +48,21 @@
       label.textContent = axisFormat.format(Number(label.dataset.axis) * 1000)
     })
     card.querySelectorAll('[data-traffic]').forEach(bar => {
+      const report = document.getElementById(bar.getAttribute('aria-controls'))
+      if (!report) return
       const at = detailFormat.format(Number(bar.dataset.traffic) * 1000)
       const description = at + (days ? ' UTC' : '') + ' · ' + bar.dataset.report
-      bar.setAttribute('aria-label', description)
+      const details = [...bar.querySelectorAll('[data-detail]')].map(segment => {
+        segment.title = description + ' · ' + segment.dataset.detail
+        return segment.dataset.detail
+      })
+      const full = [description, ...details].join(' · ')
+      bar.setAttribute('aria-label', full)
       bar.title = description
-      const show = () => { report.textContent = description }
-      bar.addEventListener('mouseenter', show)
+      const show = event => {
+        report.textContent = event.target.dataset.detail ? event.target.title : full
+      }
+      bar.addEventListener('mouseover', show)
       bar.addEventListener('focus', show)
       bar.addEventListener('click', show)
     })

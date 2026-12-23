@@ -24,6 +24,8 @@ To open this gateway's own console on a dedicated HTTPS hostname, sign in on por
 
 NGINX checks the host policy over `checks.sock` before connecting to the private console listener at `management.sock`. There is no destination address, Docker port loop or separate upstream certificate to configure. The console always requires its own account and configured second factor. An optional host login uses `/_access/` and separate cookies. Console account pages and assets keep `/_gate/`. Normal proxy hosts continue to strip gateway cookies and reserve portal paths, even when their upstream uses port 81.
 
+If a regular proxy to this gateway already shows the login page but returns 403 on submission, change that existing record. Keep the hostname and TLS certificate. The destination and port fields disappear when you choose **Management console**. Save, open the hostname in a fresh tab and sign in again. NGINX reloads the configuration automatically. The direct port 81 login remains available during the change. A different application listening on port 81 should keep its usual proxy host.
+
 The new hostname exposes the console wherever that HTTPS listener is reachable and host policy permits access. The console's direct HTTPS listener on port 81 remains independent of host rules. Keep it on a trusted network. Initial setup and the management API remain on port 81. Metrics stay on port 82.
 
 ## Applying a change

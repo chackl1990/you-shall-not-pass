@@ -68,7 +68,7 @@ Use **Security** to manage rules or view them inside an assigned host or stream.
 
 ## Traffic history and retention
 
-**Overview → HTTP activity** shows requests by response class and the total response body size across the viewer's currently assigned hosts and stream authorization pages. The chart excludes the management console, default site, health probes and raw TCP or UDP connections. Select a bar for its interval details. The hourly view includes the current hour and 23 preceding hours. The weekly view uses seven UTC calendar days, including today. Missing history and periods outside the configured retention window have zero counts.
+**Overview → Nginx · HTTP history without Management Console** includes the viewer’s currently assigned hosts and stream sign-in pages. The [per-host charts](monitoring.md#http-history-by-host) show only hosts, with separate bars for requests, sent bytes and received bytes. Changing a manager’s assignments changes which history they can see. Management traffic, unmatched requests, health probes and raw relay transfers are excluded. Missing periods and intervals outside retention have zero counts.
 
 The worker saves nonempty hourly aggregates roughly once a minute. Only time, scope ID, counts and bytes enter traffic history. A crash can lose the current unflushed interval. Diagnostics and history expire by their aggregation timestamps.
 

@@ -55,7 +55,7 @@ class ConsoleTest < GateTest
 
   def test_host_history_and_traffic_follow_management_assignments
     host = Store.save('hosts', 'name'=>'Visible <host>', 'manager_ids'=>[@owner['id']])
-    other = Store.save('hosts', 'name'=>'Hidden host')
+    other = Store.save('hosts', 'name'=>'alpha hidden host')
     token = Identity.issue('admin', Store.settings, @owner)
     now = Time.now.to_i / 3600 * 3600
     [host, other].each do |item|
@@ -68,22 +68,29 @@ class ConsoleTest < GateTest
       response = request('GET', "/monitoring/history?period=#{period}", token:token)
       assert_equal 200, response.status
       assert_includes response.body, 'Nginx · HTTP history without Management Console'
-      assert_equal 2, response.body.scan('Visible &lt;host&gt;</a>').size
-      refute_includes response.body, 'Hidden host'
-      assert_includes response.body, '6 requests · 2 × 4xx'
-      %w[requests traffic].each do |key|
+      assert_equal 3, response.body.scan('Visible &lt;host&gt;</a>').size
+      refute_includes response.body, 'alpha hidden host'
+      refute_match %r{</a>\s*<span class="text-secondary">}, response.body
+      %w[requests sent received].each do |key|
         assert_equal (period == 'day' ? 24 : 7), response.body.scan(%(aria-controls="host-#{key}-report")).size
       end
-      assert_includes response.body, '2.0 MiB'
-      assert_includes response.body, '4.0 KiB'
-      assert_includes response.body, 'HTTP traffic by host'
+      sent, received = response.body.split('id="host-sent-heading"').last.split('id="host-received-heading"')
+      assert_includes sent, 'HTTP traffic by host Sent'
+      assert_includes received, 'HTTP traffic by host Received'
+      # The two samples share a UTC day except in the first hour after midnight.
+      samples = period == 'week' && Time.at(now).utc.hour.positive? ? 2 : 1
+      assert_includes sent, "#{2 * samples}.0 KiB sent"
+      refute_includes sent, ' received'
+      assert_includes received, "#{samples}.0 MiB received"
+      refute_includes received, ' sent'
     end
     admin = Store.save('users', 'username'=>'chart-admin', 'admin'=>true, 'enabled'=>true)
     body = request('GET', '/monitoring/history', token: Identity.issue('admin', Store.settings, admin)).body
     colors = body.scan(/background-color:(hsl[^;]+);width:72%;max-width:70px;height:50[.]0%/)
     assert_equal 2, colors.uniq.size
     assert_equal colors.first(4), colors.last(4)
-    assert_equal 8, colors.size
+    assert_equal 12, colors.size
+    assert_equal ['alpha hidden host', 'Visible &lt;host&gt;'] * 3, body.scan(%r{</span>([^<]+)</a>}).flatten
   end
 
   def test_sidebar_versions_for_managers_and_admins

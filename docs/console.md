@@ -1,5 +1,9 @@
 # Management console
 
+## Overview
+
+The live **Nginx · HTTP traffic** panel shows the current sample. Below it, **Nginx · HTTP history without Management Console** lets you switch between **24 hours** and **7 days**. The [three host charts](monitoring.md#http-history-by-host) separate request counts, sent bytes and received bytes. Their alphabetical legends show one colored dot and a link per host. Select a host name to edit it. Select a bar segment for its values or focus the bar to read the interval breakdown.
+
 ## Forms and selections
 
 Record tables show the local ID in the first column. Use the host ID to match Grafana series. Migration tables label source identifiers separately from local IDs.

@@ -26,19 +26,23 @@ Over the Christmas holidays, those small decisions became an AI-assisted project
 
 ## Architecture
 
-[![YouShallNotPass network paths and Docker processes](docs/architecture.svg)](docs/architecture.svg)
+[![Internet and LAN routes through NGINX, Ruby-Management, Ruby-Public and Ruby-Relay to web hosts and stream targets](docs/architecture.svg)](docs/architecture.svg)
+
+[Open the full-size SVG](docs/architecture.svg) · [Follow a request through the container](docs/architecture.md#request-path)
 
 NGINX asks **Ruby-Management** to check network rules and sessions directly through `checks.sock`, even for hosts with sign-in disabled. The check omits the application URL and request body. For host and stream sign-in pages, NGINX connects to **Ruby-Public** through `public.sock`. Ruby-Public asks Ruby-Management to verify credentials over private channels. The browser connection stays at NGINX. **Ruby-Relay** forwards permitted TCP and UDP traffic for enabled streams.
 
 In this example only Internet traffic crosses the edge firewall. Trusted LAN clients connect directly to NGINX for the console and API (HTTPS on port 81) and Prometheus (HTTP on port 82). NGINX forwards these requests to Ruby-Management. Keep both ports restricted to trusted networks. See [process communication and data boundaries](docs/architecture.md).
 
-To reach this console on a dedicated HTTPS hostname, choose [**Management console**](docs/proxy.md#local-management-console) as the host type. A regular proxy pointing to port 81 filters the cookies the console needs.
+To reach this console on a dedicated HTTPS hostname, choose [**Management console**](docs/proxy.md#local-management-console) as the host type. If the login page loads but the form returns HTTP 403, check the host type. A regular proxy to port 81 removes the console’s CSRF cookie. [Convert the existing host](docs/proxy.md#local-management-console) and reopen the login page.
 
 ## Screenshots
 
 These screenshots come from the development console with fictional services, simulated traffic and a sample SQLite database.
 
 ![Overview with nine hosts, two streams, HTTP traffic, process CPU and memory, and TCP and UDP throughput](docs/screenshots/overview.png)
+
+[View the per-host charts with sample traffic](docs/screenshots/http-history.png) · [How to read the charts](docs/monitoring.md#http-history-by-host)
 
 <details>
 <summary><strong>Hosts</strong> · Compare domains, status, routing and authentication</summary>
@@ -284,6 +288,8 @@ Sign in and restore the intended restrictions before reopening traffic.
 ## Monitor NGINX
 
 Open **Overview** for HTTP traffic, per-host responses, process CPU and memory, and TCP/UDP throughput. Live charts refresh every ten seconds. **Operations → Monitoring** controls collection, dashboard polling and `/metrics`.
+
+Under **Nginx · HTTP history without Management Console**, choose **24 hours** or **7 days**. The three [per-host charts](docs/monitoring.md#http-history-by-host) show requests, bytes sent and bytes received separately. Each host keeps the same color. Select a bar for details or a name in the alphabetical legend to edit the host.
 
 Prometheus uses `http://SERVER-IP:82/metrics`. A bearer key is required by default. Copy it under **Monitoring** and select an IP allow list for the scraper. An empty selection adds no IP restriction. HTTP carries the key and metrics in clear text, including host display names. Keep port 82 on a trusted network. See [Prometheus configuration and metrics](docs/monitoring.md).
 

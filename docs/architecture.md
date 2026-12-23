@@ -96,6 +96,10 @@ The operating system account can read private keys. Encryption at rest for selec
 
 For a stream with browser authorization, each tab uses its own random identifier and sends HTTPS heartbeats through Ruby-Public. Ruby-Management stores a verifier and checks the grant, session, membership and IP policy when Ruby-Relay requests access or rechecks a connection. A network exemption can skip a login step while the user still needs to confirm access and keep the tab open. **All clients sharing the source IP can use that stream while any matching grant is active.** Closing the tab requests revocation. A network drop, suspended tab or blocked beacon can delay expiration until the configured timeout.
 
+### Dashboard traffic
+
+NGINX records management traffic under the admin scope, including requests through a dedicated console hostname. Ruby-Management reads the temporary NGINX events and saves hourly aggregates for HTTP history. One scoped query supplies the summary and the [request, sent and received charts](monitoring.md#http-history-by-host). Stream portal requests appear in the summary. Ruby-Relay reports TCP and UDP transfers separately. Opening the history does not read archived access files.
+
 ## Data model
 
 Store uses integer keys and JSON documents in the records table. Identity tickets, challenges, OTP replay protection, recovery codes, API tokens, stream grants, failed attempt counters and feed snapshots have dedicated tables. References are validated at write time. Linked accounts, lists and certificates must be detached before removal.

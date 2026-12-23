@@ -4,7 +4,7 @@ Administrators can switch off **Operations → Monitoring → Enable monitoring*
 
 Authentication, security records, stream authorization checks and startup checks keep working. Re-enabling monitoring starts a new measurement window. Requests during the pause are never replayed. NGINX's own server-wide counters can still include traffic during the pause.
 
-**Overview → Live traffic** is available after sign-in. The panel refreshes every ten seconds while the overview is visible. The 60-second chart builds up in the browser. The independent hourly history below it updates every minute. Neither view needs a running Prometheus server.
+**Overview → Nginx · HTTP traffic** is available after sign-in. The panel refreshes every ten seconds while the overview is visible. The 60-second chart builds up in the browser. The server saves hourly totals about once a minute. Reload the page or select a period to read the latest saved history. Neither view needs a running Prometheus server.
 
 **Nginx · Responses by host** lists the response count, all five HTTP classes and body bytes for each visible host in the current sampled window. The aggregate rate includes stream sign-in pages. Both views exclude console traffic on port 81 and on the optional [management console hostname](proxy.md#local-management-console). NGINX connection states include all listeners.
 
@@ -14,7 +14,7 @@ Ruby-Management handles the console, background jobs and the direct SCGI access 
 
 | Signal | Source and scope |
 | --- | --- |
-| Requests/s and outbound bytes/s | Logged responses and response body bytes divided by the sample window in seconds (15 by default). The first interval after startup can be partial. |
+| Requests/s, inbound and outbound bytes/s | Completed requests, request bytes and response body bytes divided by the sample window in seconds (15 by default). The first interval after startup can be partial. |
 | Average duration | Mean NGINX request time for completed requests with valid timing. Includes time receiving the request and sending the response. A dash means no measurements. |
 | 4xx and 5xx | Counts over the same window. These include access rejections and missing paths. |
 | Active, reading, writing, waiting | Server-wide [NGINX status](https://nginx.org/en/docs/http/ngx_http_stub_status_module.html) from the private status socket. Shown only for administrators. Idle keep-alive connections count as active. |
@@ -30,13 +30,31 @@ The runtime batches NGINX events into a private directory on the container's `/t
 
 With monitoring enabled, NGINX keeps producing events in RAM even when **Persist access logs** is off. Dashboard and Prometheus counters continue updating. SQLite stores hourly traffic totals independently of [individual access events](#saving-access-events).
 
+## HTTP history by host
+
 **Nginx · HTTP history without Management Console** covers HTTP requests to assigned hosts and stream sign-in portals. It excludes management traffic, internal probes, unmatched requests and raw relay transfers. **Inbound** measures the NGINX request length (request line, headers and body) per second. **Received** shows the corresponding total in MiB for 24 hours or 7 days. Existing history retains its original totals and contributes zero received bytes before the new log format takes effect. **Outbound** and **Sent** measure response body bytes. These measurements exclude TLS overhead.
 
-The same period selector updates **HTTP history by host** and **HTTP traffic by host**. Each bar stacks all assigned hosts for one hour or UTC day. Each host keeps its color across both charts and periods. Bar height represents requests in the first chart and received plus sent bytes in the second. Hover over a segment or tap it to see the host's error counts or traffic in each direction. Focus a bar for the complete interval breakdown. Managers see only their assigned hosts. Stream portals appear only in the summary.
+Choose **24 hours** for the current hour and the previous 23 hours, labeled in browser time. Choose **7 days** for today and the previous six calendar days in UTC. The selector updates the summary and all three charts together, keeping the live graphs and scroll position.
+
+| Chart | Height of each stacked bar | Detail for one host |
+| --- | --- | --- |
+| Nginx · HTTP history by host | Completed requests | Request count, 4xx and 5xx responses |
+| Nginx · HTTP traffic by host Sent | Response body bytes sent by NGINX to clients | Bytes sent |
+| Nginx · HTTP traffic by host Received | Request bytes received by NGINX from clients | Bytes received |
+
+Each graph uses its own vertical scale. Compare the axis values when checking upload and download volumes. The legends show only a color and a host name, sorted alphabetically without regard to case. A host keeps its color across all three graphs and both periods. Select its name to open the host editor.
+
+Hover over a segment or tap it to see that host’s values. Focus a bar with the keyboard to read the interval total and the contributing hosts. Managers see only their assigned hosts. Stream sign-in pages contribute to the summary only, so its totals can exceed the sum of the host bars. The three graphs share one history query and work with persistent access logs switched off.
+
+![Three stacked charts with the same five host colors and a large peak for Files in Received](screenshots/http-history.png)
+
+In this 24-hour example with simulated traffic, **Photos** accounts for most bytes sent. **Files** has a large upload around midnight. Its request count stays close to the surrounding hours.
+
+## Process and stream graphs
 
 Only administrators see global resources. CPU is measured in units of one logical CPU (100% per core). NGINX RSS sums the master and worker resident sizes and can count shared pages more than once. Container figures use Linux cgroup v2 including page cache. Missing sources display a dash. The stream relay measures successful socket writes, not wire overhead. Upstream is toward the target and downstream is toward the client. A UDP association is active until closed or idle for 60 seconds.
 
-The administrator dashboard shows TCP and UDP traffic in each direction with cumulative bytes and 60-second rate graphs. The browser computes average bytes per second from successive relay samples, starting with the reported rate. Switching between 24 hours and 7 days updates only the HTTP history panel and keeps the live charts and scroll position.
+The administrator dashboard shows TCP and UDP traffic in each direction with cumulative bytes and 60-second rate graphs. The browser computes average bytes per second from successive relay samples, starting with the reported rate.
 
 The admin dashboard plots CPU and memory separately for the container, NGINX, Ruby-Management, Ruby-Public and the optional Ruby-Relay. The relay panel appears when its process is sampled. Each graph scales to its own peak over the last 60 seconds. The browser reuses the ten-second dashboard samples and leaves gaps for missed intervals. Reloading the page clears this history. No extra sampling, requests or disk storage are required.
 
@@ -244,6 +262,8 @@ The access log reader recognizes the exact JSON format generated by YouShallNotP
 The NGINX error reader caches up to 128 diagnostic fingerprints and their classifications in memory. Repeated errors reuse the classification. The reader resolves the host and severity for each line. The cache holds no raw messages or request fields.
 
 ## Investigating HTTP 403 responses
+
+**Console login only.** If the login page opens through a proxy hostname but `POST /login/challenge` returns 403, try the direct HTTPS console on port 81. A regular proxy to this same gateway removes private cookies before forwarding the challenge. Use the [Management console host type](proxy.md#local-management-console) for this hostname. Keep CSRF protection enabled.
 
 With monitoring enabled, administrators can look for `Access check 403` under **Logs → Ruby-Management**. The private check records a host ID or `global` and a fixed reason such as a matching deny list, a hard lock, a stale NGINX configuration or an invalid check. It omits addresses, hostnames, request headers and credentials. This service diagnostic is independent of the host's access log switch. Repeats for the same scope and reason are suppressed for 60 seconds, with a maximum of 256 active combinations.
 

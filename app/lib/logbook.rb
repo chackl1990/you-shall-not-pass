@@ -331,7 +331,7 @@ module Logbook
       allowed.each do |scope|
         next unless scope.start_with?('hosts:')
         name = labels[scope].delete_suffix(" · #{scope}")
-        hosts[scope] = {name: name, totals: bucket(first, scope), series: Array.new(count)}
+        hosts[scope] = {name: name, series: Array.new(count)}
       end
     end
     dataset = Store.db[:http_hours].where(scope: allowed, at: first..now)
@@ -341,10 +341,7 @@ module Logbook
       STATS.each { |key| totals[key] += row[key] }
       next unless (host = hosts&.[](row[:scope]))
       interval = host[:series][index] ||= bucket(totals[:at], row[:scope])
-      STATS.each do |key|
-        host[:totals][key] += row[key]
-        interval[key] += row[key]
-      end
+      STATS.each { |key| interval[key] += row[key] }
     end
     groups
   end

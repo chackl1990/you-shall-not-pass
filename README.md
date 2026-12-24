@@ -45,6 +45,14 @@ In this example only Internet traffic crosses the edge firewall. Trusted LAN cli
 
 To reach this console on a dedicated HTTPS hostname, choose [**Management console**](docs/proxy.md#local-management-console) as the host type. If the login page loads but the form returns HTTP 403, check the host type. A regular proxy to port 81 removes the console’s CSRF cookie. [Convert the existing host](docs/proxy.md#local-management-console) and reopen the login page.
 
+### Traffic to proxy hosts
+
+[![Client traffic through Angie, mandatory checks, IP rules and login decisions for proxy hosts](docs/host-traffic.svg)](docs/host-traffic.svg)
+
+In **Hosts → Access**, select Allow and Deny lists and set the rules for conflicting or missing matches. Choose the authentication method under **Login**. Individual paths can have their own rules.
+
+Use **AND** when a local IP denial must stop the request. With **OR**, allowed addresses skip login and other addresses can still authenticate. Global blocks, required Cloudflare checks and effective hard locks take precedence. [See the evaluation order and exceptions](docs/access.md#evaluation-order).
+
 ## Screenshots
 
 These screenshots show the development console with fictional services, simulated traffic and a sample SQLite database. The overview shows one minute of simulated activity sampled every ten seconds.

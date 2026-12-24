@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="824" viewBox="0 0 1200 824" role="img" aria-labelledby="title desc">
+<title id="title">Proxy host traffic and access decisions</title>
+<desc id="desc">Angie selects a host and path. Ruby checks mandatory rules before combining IP lists and login. With AND a denied IP stops. With OR a denied IP can authenticate. Only authorized requests reach the backend.</desc>
+<defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#08786f"/></marker></defs>
+<g font-family="DejaVu Sans, sans-serif">
+<rect x="0" y="0" width="1200" height="824" rx="18" fill="#f1f6f7"/>
+<text x="36" y="51" font-size="32" fill="#102e3c" font-weight="700">How a request reaches a proxy host</text>
+<rect x="36" y="80" width="258" height="126" rx="14" fill="#102e3c"/>
+<text x="54" y="116" font-size="23" fill="white" font-weight="700">Client</text>
+<text x="54" y="151" font-size="19" fill="#b8f5e8" font-weight="400">HTTP · TCP 80</text>
+<text x="54" y="180" font-size="18" fill="#e1eff0" font-weight="400">HTTPS · TCP / UDP 443</text>
+<rect x="344" y="80" width="460" height="126" rx="14" fill="#102e3c"/>
+<text x="362" y="116" font-size="23" fill="white" font-weight="700">Angie OSS</text>
+<text x="362" y="151" font-size="19" fill="#b8f5e8" font-weight="400">Match the hostname and path</text>
+<text x="362" y="180" font-size="18" fill="#e1eff0" font-weight="400">Check access with Ruby-Management</text>
+<rect x="854" y="80" width="310" height="126" rx="14" fill="#102e3c"/>
+<text x="872" y="116" font-size="23" fill="white" font-weight="700">Upstream</text>
+<text x="872" y="151" font-size="19" fill="#b8f5e8" font-weight="400">Only after approval</text>
+<text x="872" y="180" font-size="18" fill="#e1eff0" font-weight="400">HTTP/1.1, HTTP/2 or HTTP/3</text>
+<path d="M294 143H338" fill="none" stroke="#08786f" stroke-width="3" marker-end="url(#arrow)"/>
+<path d="M804 143H848" fill="none" stroke="#08786f" stroke-width="3" marker-end="url(#arrow)"/>
+<path d="M574 206V237" fill="none" stroke="#08786f" stroke-width="3" marker-end="url(#arrow)"/>
+<rect x="36" y="244" width="1128" height="104" rx="14" fill="#fff"/>
+<text x="58" y="282" font-size="23" fill="#102e3c" font-weight="700">1   Mandatory checks</text>
+<text x="58" y="320" font-size="20" fill="#365566" font-weight="400">Global blocklists   →   Cloudflare-only rule (if enabled)   →   Hard locks</text>
+<rect x="865" y="261" width="274" height="70" rx="14" fill="#ffe9e9"/>
+<text x="886" y="290" font-size="20" fill="#a32b3c" font-weight="700">Failure stops traffic</text>
+<text x="886" y="315" font-size="18" fill="#a32b3c" font-weight="400">No login override</text>
+<path d="M574 348V377" fill="none" stroke="#08786f" stroke-width="3" marker-end="url(#arrow)"/>
+<rect x="36" y="384" width="1128" height="114" rx="14" fill="#fff"/>
+<text x="58" y="422" font-size="23" fill="#102e3c" font-weight="700">2   IP rules for the host or path</text>
+<text x="58" y="455" font-size="19" fill="#365566" font-weight="400">One matching list</text>
+<text x="58" y="482" font-size="20" fill="#07695e" font-weight="700">Use Allow or Deny</text>
+<text x="424" y="455" font-size="19" fill="#365566" font-weight="400">Both lists match</text>
+<text x="424" y="482" font-size="20" fill="#07695e" font-weight="700">Use “If conflict”</text>
+<text x="790" y="455" font-size="19" fill="#365566" font-weight="400">Neither list matches</text>
+<text x="790" y="482" font-size="20" fill="#07695e" font-weight="700">Use “Default rule”</text>
+<path d="M574 498V527" fill="none" stroke="#08786f" stroke-width="3" marker-end="url(#arrow)"/>
+<rect x="36" y="534" width="1128" height="260" rx="14" fill="#fff"/>
+<text x="58" y="572" font-size="23" fill="#102e3c" font-weight="700">3   Combine the IP decision with the login policy</text>
+<text x="60" y="611" font-size="19" fill="#365566" font-weight="700">Login mode</text>
+<text x="340" y="611" font-size="19" fill="#365566" font-weight="700">IP allowed</text>
+<text x="740" y="611" font-size="19" fill="#365566" font-weight="700">IP denied</text>
+<rect x="52" y="623" width="1096" height="39" rx="4" fill="#eff5f6"/>
+<text x="60" y="650" font-size="20" fill="#102e3c" font-weight="700">No login</text>
+<text x="340" y="650" font-size="20" fill="#07695e" font-weight="400">Forward</text>
+<text x="740" y="650" font-size="20" fill="#a32b3c" font-weight="400">Stop</text>
+<rect x="52" y="664" width="1096" height="39" rx="4" fill="#f7fafa"/>
+<text x="60" y="691" font-size="20" fill="#102e3c" font-weight="700">AND</text>
+<text x="340" y="691" font-size="20" fill="#102e3c" font-weight="400">Require login*</text>
+<text x="740" y="691" font-size="20" fill="#a32b3c" font-weight="400">Stop</text>
+<rect x="52" y="705" width="1096" height="39" rx="4" fill="#eff5f6"/>
+<text x="60" y="732" font-size="20" fill="#102e3c" font-weight="700">OR</text>
+<text x="340" y="732" font-size="20" fill="#07695e" font-weight="400">Forward</text>
+<text x="740" y="732" font-size="20" fill="#102e3c" font-weight="400">Require login</text>
+<text x="60" y="775" font-size="19" fill="#365566" font-weight="400">* A login bypass can apply after IP approval. A required login must succeed before forwarding.</text>
+</g></svg>

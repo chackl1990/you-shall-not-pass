@@ -1,6 +1,6 @@
 # Application updates
 
-**First upgrade from NGINX?** Follow the [Angie migration guide](angie.md) to switch the image and mounted app together.
+**First upgrade to Angie OSS?** Follow the [Angie migration guide](angie.md) to switch the image and mounted app together.
 Open **Operations → Updates** as a management administrator. The gateway checks GitHub, gems, Ruby on Docker Hub and Angie via APT at startup and every **6 hours** by default. Automatic checks report availability only.
 
 Set **Update check interval (hours)** to a whole number from 1 to 168. **Check Ruby App Update** saves the source and interval and immediately checks the app, Ruby and Angie. Changing the interval resets the scheduled wait without a restart. **Check gems** checks dependencies separately. Runtime and gem checks require a managed installation.
@@ -60,7 +60,7 @@ The supplied Compose file uses `restart: unless-stopped`. The GUI cannot inspect
 
 ## Landlock and gem installation
 
-**Switching from NGINX** requires a [matching image and checkout](angie.md). A Ruby restart cannot migrate the server binary.
+**Switching to Angie OSS** requires a [matching image and checkout](angie.md). A Ruby restart cannot migrate the server binary.
 
 The Docker host supplies the kernel for both Alpine and Debian deployments. An image change alone cannot enable [Landlock](https://docs.kernel.org/userspace-api/landlock.html). The gateway checks the kernel ABI and tests an actual denial in a temporary process. It requires ABI 3 or newer for file truncation protection. Check the same image and container policy before first boot, even with an empty gem cache.
 

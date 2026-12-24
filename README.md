@@ -3,23 +3,21 @@
 > [!CAUTION]
 > **Do not use this project yet.** Wait for the first tagged pre-release before testing it and for a stable release before deploying it. The current development branch can introduce breaking changes.
 
-A self-hosted Angie OSS reverse proxy with a Ruby web console for HTTP hosts, TCP and UDP streams, certificates, access rules and Prometheus monitoring. It runs in a single Docker container.
+YouShallNotPass runs [Angie OSS](https://en.angie.software/angie/docs/) and a Ruby management console in one Docker container. Angie is compatible with much of the NGINX configuration syntax and adds features such as native monitoring and **HTTP/3 proxying to upstream servers**. Check third-party modules and custom directives before migrating.
+
+**HTTP/3 works on both sides of the proxy.** For clients, publish and allow inbound **UDP 443** alongside **TCP 443** in Docker, the firewall and any port forwarding rules. For an HTTP/3 upstream, enable HTTPS on the host and all destinations, choose **HTTP/3 (QUIC)** and allow outbound UDP to the destination’s configured port (usually 443). The destination must support QUIC and present a trusted certificate. [Configure each side independently](docs/proxy.md#upstream-http-version).
 
 > [!WARNING]
-> **This is a hobby project in very early alpha testing.** Keep pre-release testing in an isolated environment. It has not had an independent security audit. I would not put a production service behind it.
->
-> **For personal use, homelabs and small businesses, I recommend [NGINX Proxy Manager](https://nginxproxymanager.com/).** YouShallNotPass makes the same basic job more complex. A mistake in an IP, network or DNS rule can expose a private service or lock you out of the console.
+> This early alpha has not had an independent security audit. An incorrect access rule can expose private services or lock you out of the console.
 
-[Installation](#installation) · [Operator commands](#operator-commands) · [Architecture](#architecture) · [Screenshots](#screenshots) · [Protect a host](#protect-a-host) · [Migrate from NPM](#migrate-from-nginx-proxy-manager) · [Recovery](#recover-console-access) · [Uninstall](#uninstall) · [Guides](#operator-guides) · [License](#license)
+[Installation](#installation) · [Operator commands](#operator-commands) · [Architecture](#architecture) · [Screenshots](#screenshots) · [Protect a host](#protect-a-host) · [Migrate from NPM](#migrate-from-npm) · [Recovery](#recover-console-access) · [Uninstall](#uninstall) · [Guides](#operator-guides) · [License](#license)
 
 **License** · [MIT-based license with additional mandatory use restrictions](LICENSE). Read the [prohibited uses](#license) before installation or redistribution.
 
 > [!IMPORTANT]
 > **Port 81 requires HTTPS.** Open `https://SERVER-IP:81`. Plain HTTP on this port will fail.
 
-## Inspired by NGINX Proxy Manager
-
-I ran [NGINX Proxy Manager](https://nginxproxymanager.com/) (NPM) for years. It is small, reliable and very good at its job. I still recommend it. For an enterprise deployment, I would choose tools built for the organization’s access controls, auditing and support needs.
+## Why this proxy exists
 
 I wanted to grant access to an office whose IP changes with DynDNS, authorize a TCP or UDP stream from a browser, and require an authenticator code outside trusted networks while still checking the password inside them. For sites behind Cloudflare, I wanted the proxy to accept connections only from Cloudflare and keep its IP ranges up to date automatically.
 
@@ -76,7 +74,7 @@ See the [SQLite import preview](#preview-and-review) for the migration screen.
 
 ## Installation
 
-**Moving from an NGINX image?** Follow the [Angie migration and rollback procedure](docs/angie.md) first. Rebuild the image and deploy the matching app checkout together. Keep the existing data and installation key.
+**Moving from a pre-Angie image?** Follow the [Angie migration and rollback procedure](docs/angie.md) first. Rebuild the image and deploy the matching app checkout together. Keep the existing data and installation key.
 
 ### 1. Prepare an isolated Docker host
 
@@ -176,7 +174,7 @@ New access events use **Domain and sanitized path** by default. Choose **Domain 
 
 **Hosts → General → Upstream HTTP version** selects HTTP/1.1, HTTP/2 or HTTP/3 for the connection from Angie to the backend. HTTP/1.1 is the default. HTTP/2 and HTTP/3 require HTTPS on the host and every destination. [Check backend requirements](docs/proxy.md#upstream-http-version) before switching.
 
-**Logs → Access** shows the incoming protocol as `http`, `https`, `http2` or `http3`. Use the [protocol filters](docs/monitoring.md#searching-access-logs) to isolate one of them.
+**Logs → Access** shows the incoming protocol as `http`, `https`, `http1.1`, `https1.1`, `http2` or `http3`. Use the [protocol filters](docs/monitoring.md#searching-access-logs) to isolate one of them.
 
 
 This example publishes a Git service and requires an approved network and a user login.
@@ -192,7 +190,9 @@ For a Cloudflare-only host, enable **Require Cloudflare connection**. An allow l
 
 **Streams** can forward TCP and UDP independently or together. An authenticated stream needs a distinct authorization hostname and matching TLS certificate. Open **Authorize stream** and keep the tab connected. **Everyone sharing the source IP gets access while that grant is active.** Closing the tab requests revocation. Lost heartbeats expire after 30 seconds by default. See [routing and streams](docs/proxy.md).
 
-## Migrate from NGINX Proxy Manager
+## Migrate from NPM
+
+The importer reads snapshots from NGINX Proxy Manager (NPM).
 
 > [!CAUTION]
 > **One-way import from SQLite only. There is no automatic fallback or export back to NPM.** The projects store accounts, access policies and certificates differently. Keep your original NPM installation and a tested backup. Changes made in YouShallNotPass will not appear in NPM.
@@ -393,7 +393,7 @@ If you selected Docker-managed storage, identify the exact data volume before sh
 | Configure LDAPS | [Directory lists](docs/ldap.md) |
 | Issue and replace TLS certificates | [Certificate services](docs/certificates.md) |
 | Configure additional DNS adapters | [DNS providers](docs/dns-providers.md) |
-| Migrate from an NGINX image or roll back | [Angie upgrade guide](docs/angie.md) |
+| Migrate from a pre-Angie image or roll back | [Angie upgrade guide](docs/angie.md) |
 | Select HTTP/1.1, HTTP/2 or HTTP/3 for the backend | [Upstream HTTP version](docs/proxy.md#upstream-http-version) |
 | Route subpaths to other upstreams | [Custom locations](docs/locations.md) |
 | Preview a SQLite migration | [Import procedure](docs/migration.md) |

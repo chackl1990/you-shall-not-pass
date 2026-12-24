@@ -279,7 +279,7 @@ def smoke(token):
         archive, = (config.parent.parent / 'logs' / 'hosts').glob(f'{DOMAIN}-#*/{DOMAIN}-#*.log')
         content = archive.read_text()
         assert content == ''.join(line for _, line in lines)
-        assert f'Z http {DOMAIN} ZZ 127.0.0.1 GET 404 ' in content
+        assert f'Z http1.1 {DOMAIN} ZZ 127.0.0.1 GET 404 ' in content
         assert f'http://{DOMAIN}/folder/file' in content, content
         assert '/.well-known/acme-challenge/[redacted]' in content
         assert all(value not in content for value in ("demoToken", "private", ADMIN))
@@ -303,7 +303,7 @@ def smoke(token):
         examples.hover()
         page.get_by_role('tooltip').filter(has_text='Spaces mean AND').wait_for()
         search = page.locator('#log-search')
-        query = 'http zz 4XX -challenge | US 5**'
+        query = 'http1.1 zz 4XX -challenge | US 5**'
         search.fill(query)
         search.press('Enter')
         page.wait_for_url('**/logs?*search=*')

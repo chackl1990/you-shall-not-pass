@@ -19,8 +19,8 @@ module AccessArchive
   FILE_NAME = /\A\d{4}-\d\d-\d\d(?:-(hosts|streams)-([1-9]\d{0,18}))?(?:-legacy-[a-f0-9]{64})?(?:-part-\d+)?\.log(?:\.gz)?\z/
   # Older files put the country after the IP, or have no country at all.
   STAMP = /\A(?<stamp>\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)/
-  SCHEME_PREFIX = %w[http https http2 http3].to_h { |name| [name, " #{name}".freeze] }.freeze
-  SERVICE_PREFIX = /#{STAMP}(?: (?<scheme>http[s23]?))? (?<label>[a-zA-Z0-9][a-zA-Z0-9._-]{0,119})/
+  SCHEME_PREFIX = %w[http https http1.1 https1.1 http2 http3].to_h { |name| [name, " #{name}".freeze] }.freeze
+  SERVICE_PREFIX = /#{STAMP}(?: (?<scheme>http(?:s?1\.1|[s23])?))? (?<label>[a-zA-Z0-9][a-zA-Z0-9._-]{0,119})/
   IP = /(?<ip>[a-fA-F0-9.:]{2,45})/
   EVENT_FIELDS = /(?<method>[A-Z]{2,12}) (?<status>\d{1,3}) (?<bytes>\d{1,20})/
   SOURCE = /(?: (?:upstream|access-denied|nginx))?(?: reason=(?<block>#{Regexp.union(RequestBlock::REASONS)}))?/
@@ -85,7 +85,7 @@ module AccessArchive
       term = word.delete_prefix('-')
       raise ArgumentError, 'Enter a term after the minus sign.' if term.empty?
       case term
-      when 'http', 'https', 'http2', 'http3' then [:protocol, term, exclude]
+      when *SCHEME_PREFIX.keys then [:protocol, term, exclude]
       when /\A[a-z]{2}\z/ then [:country, term.upcase, exclude]
       when /\A\d{3}\z/ then [:status, term, exclude]
       when /\A\d(?:xx|\*\*)\z/ then [:status, term[0], exclude]

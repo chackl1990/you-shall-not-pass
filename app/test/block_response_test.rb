@@ -79,7 +79,7 @@ class BlockResponseTest < GateTest
     @scopes[name] = "hosts:#{row['id']}"
   end
 
-  def exchange(name, path, sni, connection: 'close')
+  def exchange(name, path, sni, connection: 'close', version: '1.1')
     port = case name
            when 'admin' then Proxy.admin_port
            when 'metrics' then Proxy.metrics_port
@@ -96,7 +96,7 @@ class BlockResponseTest < GateTest
         io.hostname = "#{sni}.test"
         io.connect
       end
-      io.write("GET #{path} HTTP/1.1\r\nHost: #{name}.test\r\nConnection: #{connection}\r\n\r\n")
+      io.write("GET #{path} HTTP/#{version}\r\nHost: #{name}.test\r\nConnection: #{connection}\r\n\r\n")
       io.read
     ensure
       io.close if sni
@@ -112,7 +112,7 @@ class BlockResponseTest < GateTest
       refute_match(/^X-Gate-/i, wire)
       refute_includes wire, reason unless reason.empty?
     end
-    @events << [@scopes.fetch(name, 'default'), sni ? 'https' : 'http', status, reason]
+    @events << [@scopes.fetch(name, 'default'), sni ? 'https1.1' : 'http1.1', status, reason]
     wire
   end
 
@@ -228,7 +228,7 @@ class BlockResponseTest < GateTest
       assert result.success?, error
       assert_includes h2, 'version=2'
       logs = File.readlines(Logbook.active).map { |line| JSON.parse(line) }
-      assert_equal %w[http http2 http3 https], logs.map { |row| row['scheme'] }.uniq.sort
+      assert_equal %w[http1.1 http2 http3 https1.1], logs.map { |row| row['scheme'] }.uniq.sort
       assert logs.any? { |row| row['scheme'] == 'http3' && row['url'].start_with?('https://quic.test') }
       assert logs.any? { |row| row['scheme'] == 'http2' && row['url'].start_with?('https://tcp.test') }
     end
@@ -236,7 +236,7 @@ class BlockResponseTest < GateTest
 
   def test_access_log_distinguishes_client_protocols_with_one_http11_backend
     # Use Angie itself as the HTTP/2 and QUIC client, including on CI images
-    # where curl lacks HTTP/3. All four requests reach the same host.
+    # where curl lacks HTTP/3. All five requests reach the same host.
     cert = Certificates.issue('type'=>'internal', 'domains'=>['wire.test'])
     host('wire', 'certificate_id'=>cert['id'], 'http2'=>true, 'http3'=>true)
     port = TCPServer.open(LOOPBACK, 0) { |s| s.addr[1] }
@@ -253,6 +253,7 @@ class BlockResponseTest < GateTest
     CONF
     Store.save('settings', Store.settings.merge('advanced_http'=>client))
     with_nginx do
+      assert_includes exchange('wire', '/', nil, version:'1.0'), 'Upstream'
       assert_includes exchange('wire', '/', nil), 'Upstream'
       assert_includes exchange('wire', '/', 'wire'), 'Upstream'
       Net::HTTP.start(LOOPBACK, port, nil) do |http|
@@ -261,9 +262,9 @@ class BlockResponseTest < GateTest
     end
     rows = File.readlines(Logbook.active).map { |line| JSON.parse(line) }
     wire = rows.select { |row| row['scope'] == @scopes['wire'] }
-    assert_equal %w[http http2 http3 https], wire.map { |row| row['scheme'] }.sort
-    assert_equal 4, @requests.size
-    4.times { assert_match %r{ HTTP/1\.1\r\n\z}, @requests.pop }
+    assert_equal %w[http http1.1 http2 http3 https1.1], wire.map { |row| row['scheme'] }.sort
+    assert_equal 5, @requests.size
+    5.times { assert_match %r{ HTTP/1\.1\r\n\z}, @requests.pop }
   end
 
   def test_default_closes_without_http_response

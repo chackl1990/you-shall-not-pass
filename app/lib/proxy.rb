@@ -1114,6 +1114,10 @@ module Proxy
           "HTTP/3" http3;
           default $scheme;
         }
+        map $server_protocol $log_protocol {
+          "HTTP/1.1" "${scheme}1.1";
+          default $event_protocol;
+        }
         map $gate_block $event_block {
           default "";
           #{RequestBlock::REASONS.map { |name| "#{name} #{name};" }.join(' ')}
@@ -1171,7 +1175,7 @@ module Proxy
           499 nginx;
           ~^[45] $checked_source;
         }
-        #{url_maps}log_format safe escape=json '{"scope":"$gate_log_scope","ip":"$event_ip","time":"$msec","method":"$event_method","bytes":$body_bytes_sent,"duration":$request_time,"status":$status#{url_field},"gateway":$gateway_failure,"received":$request_length,"source":"$error_source","scheme":"$event_protocol","block":"$event_block"}';
+        #{url_maps}log_format safe escape=json '{"scope":"$gate_log_scope","ip":"$event_ip","time":"$msec","method":"$event_method","bytes":$body_bytes_sent,"duration":$request_time,"status":$status#{url_field},"gateway":$gateway_failure,"received":$request_length,"source":"$error_source","scheme":"$log_protocol","block":"$event_block"}';
         access_log #{events_dir}/access.log safe#{RamEvents.active? ? ' buffer=32k flush=500ms' : ''} if=$event_needed;
     NGINX
   end

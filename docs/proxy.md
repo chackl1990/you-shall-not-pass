@@ -19,12 +19,14 @@ Select **Hosts → General → Upstream HTTP version** for each proxy host. Angi
 | Choice | Backend requirements |
 | --- | --- |
 | HTTP/1.1 | Default for existing, new and imported hosts. Use this for WebSocket upgrade. |
-| HTTP/2 | A TCP endpoint supporting HTTP/2 over TLS or cleartext HTTP/2 with prior knowledge (h2c). |
-| HTTP/3 (QUIC) | HTTPS on every destination and outbound UDP to each forward port. A TCP-only origin cannot serve these requests. |
+| HTTP/2 | An HTTPS host and HTTP/2 over TLS on every backend TCP port. |
+| HTTP/3 (QUIC) | An HTTPS host, HTTPS on every destination and outbound UDP to each forward port. A TCP-only origin cannot serve these requests. |
 
 For a QUIC origin, set **Upstream protocol** to **https**, enter the origin DNS name and its UDP port, then choose **HTTP/3 (QUIC)**. Use a certificate valid for the destination and trusted by the container's system CA bundle. Angie verifies certificates for HTTPS destinations on HTTP/2 and HTTP/3. The public Host header is preserved. The editor disables WebSocket upgrade for both versions.
 
-There is no automatic upstream downgrade. A successful configuration check does not prove that the destination accepts QUIC. Confirm the negotiated protocol in the backend log, including for custom locations. Check UDP routing, the backend certificate chain and its DNS name if forwarding fails. Revert to HTTP/1.1 and recheck any WebSocket requirements to restore the prior transport.
+When you remove HTTPS from the host or any destination, the editor resets the selector to HTTP/1.1 and disables it. Partial API edits that remove HTTPS also reset the upstream version. Review this change before saving, especially if you rely on upstream certificate verification. Restore HTTPS and choose the desired version again to re-enable it.
+
+At request time, a failed connection never switches protocols. A successful configuration check does not prove that the destination accepts QUIC. Confirm the negotiated protocol in the backend log, including for custom locations. Check UDP routing, the backend certificate chain and its DNS name if forwarding fails. Revert to HTTP/1.1 and recheck any WebSocket requirements to restore the prior transport.
 
 ### Applications with their own login
 
@@ -55,7 +57,17 @@ An initial startup performs the first two checks and writes the configuration be
 
 ### HTTP/3 per host
 
-**Hosts → TLS → HTTP/3** starts enabled for existing and new HTTPS hosts. **Streams → General → HTTP/3 on the sign-in page** controls the web portal independently of stream data. HTTP/3 uses QUIC on the same external port as HTTPS over TCP. It does not enable TLS on a plain HTTP host. The dedicated console and metrics ports remain TCP-only.
+**Hosts → TLS → HTTP/2** and **HTTP/3** control how clients reach Angie. Both default to on. Existing explicit settings take precedence. An assigned certificate, Force HTTPS, a login requirement or the management console type activates host HTTPS. Without HTTPS both switches are off and unavailable.
+
+| Host | Destination and all custom locations | Client options | Upstream options |
+| --- | --- | --- | --- |
+| HTTP only | HTTP or HTTPS | HTTP/1.x | HTTP/1.1 |
+| HTTPS enabled | At least one plain HTTP target | HTTP/1.x, HTTP/2, HTTP/3 | HTTP/1.1 |
+| HTTPS enabled | All HTTPS | HTTP/1.x, HTTP/2, HTTP/3 | HTTP/1.1, HTTP/2 or HTTP/3 |
+
+Turning off a client protocol leaves the selected upstream version unchanged. The access log shows the client protocol.
+
+**Streams → General → HTTP/3 on the sign-in page** controls the web portal independently of stream data. HTTP/3 uses QUIC on the same external port as HTTPS over TCP. It does not enable TLS on a plain HTTP host. The dedicated console and metrics ports remain TCP-only.
 
 Publish both protocols in Compose and forward both at the firewall. After adding the UDP mapping, recreate the container once. See [installation](../README.md) and [verification](development.md#check-http3). A build without the [Angie HTTP/3 module](https://en.angie.software/angie/docs/configuration/modules/http/http_v3/) continues serving HTTPS over TCP and shows a warning in the editor.
 

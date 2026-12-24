@@ -20,7 +20,9 @@ In this example, only Internet traffic crosses the edge firewall. Trusted LAN cl
 
 **Hosts → General → Upstream HTTP version** controls the second connection. After authorization, Angie connects to the selected destination using HTTP/1.1 or HTTP/2 over TCP, or HTTP/3 over QUIC and UDP. The same choice applies to every custom location. See [upstream requirements](proxy.md#upstream-http-version).
 
-**Hosts → TLS → HTTP/3** defaults to on for new and existing HTTPS hosts. Angie advertises the public HTTPS port in `Alt-Svc`, so both TCP and UDP must reach the same external port.
+The editor enables upstream HTTP/2 and HTTP/3 only for an HTTPS host with HTTPS on every route. A host with a plain HTTP backend can still accept both client protocols.
+
+**Hosts → TLS → HTTP/2** and **HTTP/3** default to on for HTTPS hosts. Each switch can be turned off separately. Angie advertises the public HTTPS port in `Alt-Svc`, so both TCP and UDP must reach the same external port.
 
 Even before a user signs in, Ruby-Management can receive a structured policy check or a credential verification request over a private channel. Ruby-Public cannot forward a public HTTP request to an arbitrary management route.
 

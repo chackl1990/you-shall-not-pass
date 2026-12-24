@@ -1,9 +1,12 @@
 # <img src="app/public/mark.svg" width="48" height="48" align="center" alt=""> YouShallNotPass
 
+> [!CAUTION]
+> **Do not use this project yet.** Wait for the first tagged pre-release before testing it and for a stable release before deploying it. The current development branch can introduce breaking changes.
+
 A self-hosted Angie OSS reverse proxy with a Ruby web console for HTTP hosts, TCP and UDP streams, certificates, access rules and Prometheus monitoring. It runs in a single Docker container.
 
 > [!WARNING]
-> **This is a hobby project in very early alpha testing.** Use it in an isolated test environment. It has not had an independent security audit. I would not put a production service behind it.
+> **This is a hobby project in very early alpha testing.** Keep pre-release testing in an isolated environment. It has not had an independent security audit. I would not put a production service behind it.
 >
 > **For personal use, homelabs and small businesses, I recommend [NGINX Proxy Manager](https://nginxproxymanager.com/).** YouShallNotPass makes the same basic job more complex. A mistake in an IP, network or DNS rule can expose a private service or lock you out of the console.
 
@@ -89,7 +92,7 @@ The default [compose.yaml](compose.yaml) publishes these ports on **all host int
 | **81/TCP** | **HTTPS only** | **Management console** at `https://SERVER-IP:81` |
 | 82/TCP | HTTP only | Prometheus at `http://SERVER-IP:82/metrics` on a trusted network |
 
-**Client HTTP/3 is on by default for new and existing HTTPS hosts.** To disable it for one host, open **Hosts**, select the host and clear **TLS → HTTP/3**. Stream sign-in pages also support HTTP/3. Stream forwarding uses separate ports.
+**Client HTTP/2 and HTTP/3 are on by default for HTTPS hosts.** Disable either in **Hosts → TLS**. Existing explicit choices are preserved. Both work with plain HTTP backends. Both switches are off and unavailable on a host without HTTPS. Stream sign-in pages also support HTTP/3. Stream forwarding uses separate ports.
 
 Allow both TCP and UDP on port 443 through the firewall and any port forwarding. Keep the external port the same for both protocols. Browsers can still use HTTPS over TCP when UDP is unavailable.
 
@@ -171,7 +174,9 @@ New access events use **Domain and sanitized path** by default. Choose **Domain 
 
 ## Protect a host
 
-**Hosts → General → Upstream HTTP version** selects HTTP/1.1, HTTP/2 or HTTP/3 for the connection from Angie to the backend. Existing hosts and NPM imports use HTTP/1.1 by default. [Backend requirements](docs/proxy.md#upstream-http-version) are independent of the client-side TLS switches.
+**Hosts → General → Upstream HTTP version** selects HTTP/1.1, HTTP/2 or HTTP/3 for the connection from Angie to the backend. HTTP/1.1 is the default. HTTP/2 and HTTP/3 require HTTPS on the host and every destination. [Check backend requirements](docs/proxy.md#upstream-http-version) before switching.
+
+**Logs → Access** shows the incoming protocol as `http`, `https`, `http2` or `http3`. Use the [protocol filters](docs/monitoring.md#searching-access-logs) to isolate one of them.
 
 
 This example publishes a Git service and requires an approved network and a user login.

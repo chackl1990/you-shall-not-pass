@@ -96,7 +96,7 @@
     <path d="M2 9H18V22H2ZM5 9V6a5 5 0 0 1 10 0v3M10 14v3" transform="translate(1162 224)" fill="none" stroke="#126443" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
     <text x="1190" y="242" class="label" style="fill:#126443" text-anchor="start">Landlock</text>
     <text x="462" y="286" class="body" style="fill:#405e6d" text-anchor="start">Client HTTP/3 terminates here on UDP 443 for HTTPS hosts and sign-in pages.</text>
-    <text x="462" y="319" class="body" style="fill:#405e6d" text-anchor="start">Each proxy host selects its own upstream protocol after the access check.</text>
+    <text x="462" y="319" class="body" style="fill:#405e6d" text-anchor="start">Upstream HTTP/2 and HTTP/3 require HTTPS on the host and all destinations.</text>
   </g>
   <g id="lan-services">
     <rect x="1497" y="193" width="241" height="172" rx="16" fill="#fff" stroke="#c2d5dd" stroke-width="2"/>
@@ -113,7 +113,7 @@
       <text x="1617" y="457" class="note" style="fill:#405e6d">Per proxy host</text>
       <rect x="1510" y="473" width="215" height="60" rx="9" fill="#eef4f7"/>
       <text x="1617" y="498" class="label">HTTP/1.1 or 2</text>
-      <text x="1617" y="522" class="note" style="fill:#405e6d">TCP</text>
+      <text x="1617" y="522" class="note" style="fill:#405e6d">TCP · TLS for HTTP/2</text>
       <rect x="1510" y="542" width="215" height="60" rx="9" fill="#daf3e7"/>
       <text x="1617" y="567" class="label" style="fill:#126443">HTTP/3</text>
       <text x="1617" y="591" class="note" style="fill:#126443">HTTPS · QUIC / UDP</text>

@@ -140,7 +140,9 @@ Matching is case-insensitive. Built-in terms cover `token`, `password`, `secret`
 
 ### Searching access logs
 
-Under **Logs → Access**, combine protocols, country codes, URL fragments and HTTP status codes in **Search**. Separate terms with a space to require all of them. Use `|` between alternatives. The scope and IP filters apply to every alternative, including during live refresh and when loading older entries. Hover over the information icon for examples.
+Use **Quick search by client protocol** under **Logs → Access** to select `http`, `https`, `http2` or `http3`. These links replace the search text and keep the selected scope and IP filter. **All** clears the search text. The labels describe the incoming connection even if the upstream uses another protocol.
+
+For a more specific search, combine protocols, country codes, URL fragments and HTTP status codes in **Search**. Separate terms with a space to require all of them. Use `|` between alternatives. The scope and IP filters apply to every alternative, including during live refresh and when loading older entries. Hover over the information icon for examples.
 
 - `AT /api 5xx` finds Austrian requests whose saved URL contains `/api` and whose status is 500–599. The forms `5XX` and `5**` work the same way.
 - `-favicon` excludes lines containing that text, ignoring case. `-url:js` restricts the exclusion to the URL. Country codes, status patterns and protocols still match their own fields, so `-DE -5xx -http3` excludes all three.

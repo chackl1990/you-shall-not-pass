@@ -613,7 +613,7 @@ class LogbookTest < GateTest
     AccessArchive.configure([@scope], startup: true)
     ip = '8.42.1.1'
     url = 'https://example.org/'
-    expected = %w[upstream access-denied nginx].map do |source|
+    expected = %w[upstream access-denied angie nginx].map do |source|
       raw = %({"scope":"#{@scope}","ip":"#{ip}","time":"#{@now}.000","method":"GET","bytes":14,"duration":0.001,"status":403,"url":"#{url}","gateway":0,"received":10,"source":"#{source}"}\n)
       assert_match LiveTraffic::NGINX_LINE, raw
       @meter.send(:record, raw, @now)
@@ -622,7 +622,7 @@ class LogbookTest < GateTest
     AccessArchive.flush
     assert_equal expected, File.read(access_files.first)
     assert_equal expected, Logbook.text('access', @manager, scope: @scope, ip: ip).map(&:last).join
-    assert_equal [url] * 3, Access.recent_log('saved_access', @manager, ip: ip).map { |r| r['url'] }
+    assert_equal [url] * 4, Access.recent_log('saved_access', @manager, ip: ip).map { |r| r['url'] }
   end
 
   def test_country_counts_cache_local_lookups_and_refresh_after_database_replacement

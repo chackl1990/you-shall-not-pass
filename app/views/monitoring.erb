@@ -113,7 +113,7 @@
     <section class="card">
       <div class="card-header"><h2 class="card-title">What counts as traffic?</h2></div>
       <div class="card-body">
-        <p><code>nginx_*</code> measures Angie across all listeners, including management requests and status probes. Metric names are unchanged for existing dashboards.</p>
+        <p>Angie counts connections across all listeners, including management requests and status probes. Metric names are unchanged for existing dashboards.</p>
         <p><code>youshallnotpass_http_*</code> measures host requests and stream authorization pages. It excludes the console, unmatched requests and TCP/UDP payloads. TCP and UDP relay counters use separate series.</p>
         <p>Monitoring processes access events in RAM and saves hourly totals. <strong>Persist access logs</strong> saves individual lines in daily <code>.log</code> files for the hosts and streams where you enable it. This does not change the counters.</p>
         <p>Certificate metrics use <code>certificate_id</code> and <code>certificate_name</code>. <code>youshallnotpass_certificate_validity_days</code> measures the original lifetime. <code>youshallnotpass_certificate_remaining_days</code> becomes negative after expiry. <code>youshallnotpass_certificate_status</code> reports 1 for the current <code>status</code>.</p>
@@ -126,7 +126,7 @@
       <div class="card-header"><h2 class="card-title">Example queries</h2></div>
       <div class="card-body">
         <div class="subheader mb-2">Active connections</div>
-        <pre><code>nginx_connections_active</code></pre>
+        <pre><code>angie_connections_active</code></pre>
         <div class="subheader mb-2">Service requests per second</div>
         <pre><code>rate(youshallnotpass_http_requests_total[5m])</code></pre>
         <div class="subheader mb-2">Server errors in five minutes</div>

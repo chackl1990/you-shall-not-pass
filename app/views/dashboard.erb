@@ -79,7 +79,7 @@
     </dl>
   </div>
   <% if @user['admin'] %>
-    <p class="small text-secondary px-3 mb-2">Angie access events for hosts and stream sign-in pages. Management requests are excluded.</p>
+    <p class="small text-secondary px-3 mb-2">Angie OSS counts requests for hosts and stream sign-in pages. Management requests are excluded.</p>
     <% graph = lambda do |key, label, kind, field, series, unit, transfer = false| %>
       <figure class="resource-chart" data-series="<%= field %>" <%= %(data-protocol="#{key}") if transfer %> data-kind="<%= kind %>" data-unit="<%= unit %>" data-label="<%= label %> <%= unit %>">
         <figcaption>
@@ -147,7 +147,7 @@
     </div>
     <% if Proxy.native_monitoring?(Store.settings) %>
       <section id="angie-native" class="border-top p-3" aria-label="Angie metrics">
-        <h3 class="card-title mb-1">Angie · Traffic and TLS</h3>
+        <h3 class="card-title mb-1">Angie OSS · Traffic and TLS</h3>
         <p class="small text-secondary mb-3">Latency estimates in milliseconds since counters started. Upstream time covers the last attempt. A dash indicates missing data or a percentile above 60 seconds.</p>
         <div class="row g-3">
           <% {'Request latency'=>%w[request_mean request_p50 request_p95 request_p99],

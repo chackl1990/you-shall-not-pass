@@ -1,6 +1,6 @@
 # Angie monitoring
 
-The private status socket now reports Angie counters. Existing Prometheus metric names (`nginx_*` and `youshallnotpass_nginx_*`), JSON keys and local error labels remain stable. HTTP version in access history describes the client connection. Use the backend log to verify the upstream protocol.
+The private status socket now reports Angie counters. Existing Prometheus metric names (`nginx_*` and `youshallnotpass_nginx_*`) and JSON keys remain stable. HTTP version in access history describes the client connection. Use the backend log to verify the upstream protocol.
 
 Administrators can switch off **Operations → Monitoring → Enable monitoring**. It is on by default. Confirming **Turn off monitoring** stops all access logging, even for services with persistence enabled. Angie disables access logging and the samplers, archive writer and Angie error reader stop. The gateway removes the temporary `access.log` and `access.log.old` from its private RAM directory. Existing archives are preserved. Angie can still use tmpfs for temporary request and response buffers. Custom file logging or external Angie includes can override the logging policy. Remove them before turning monitoring off. The dashboard hides measurements and stops polling. Both `/metrics` and `/monitoring/live` return 404, even with a valid key. The key and log preferences are retained. The existing history still follows the log retention policy.
 
@@ -48,7 +48,7 @@ Each graph uses its own vertical scale. Compare the axis values when checking up
 
 Hover over a segment or tap it to see that host’s values. Focus a bar with the keyboard to read the interval total and the contributing hosts. Managers see only their assigned hosts. Stream sign-in pages contribute to the summary only, so its totals can exceed the sum of the host bars. The three graphs share one history query and work with persistent access logs switched off.
 
-![Hourly requests and bytes by service](screenshots/http-history.png)
+![Hourly requests and bytes by service](screenshots/angie-http-history.png)
 
 ## Native Angie metrics
 
@@ -57,6 +57,7 @@ Hover over a segment or tap it to see that host’s values. Focus a bar with the
 | Angie series | What it measures |
 | --- | --- |
 | `angie_native_metrics_up` | Availability of a fresh sample |
+| `angie_connections_active` | All active client connections including idle ones. The old metric name reads the same sample for dashboard compatibility. |
 | `angie_http_protocol_requests_total` | Client protocol groups http, https, http2 and http3. See access logs for the exact HTTP/1.x version. |
 | `angie_http_requests_total`, `angie_http_requests_processing`, `angie_http_requests_discarded_total`, `angie_http_responses_total` | Service activity and status codes. Discarded requests can lack a response. |
 | `angie_http_wire_bytes_received_total`, `angie_http_wire_bytes_sent_total` | Traffic including headers |
@@ -130,14 +131,14 @@ The field immediately after the UTC timestamp shows the protocol received by Ang
 
 The remaining host and stream access fields are the hostname from the log folder without its ID, two-letter country code, IP address, method or relay protocol, status, bytes, an optional error source, an optional block reason and an optional HTTP URL. The writer uses the local country database and cached IP results. A lookup never sends the address to an external service. Private or unknown addresses and a missing database produce `ZZ`. The console preserves the original text of older lines, including IP-first entries and lines with internal service IDs. For a host with **Require Cloudflare connection**, the access check supplies the visitor IP after verifying the Cloudflare peer. Requests without a verified visitor address use the direct peer IP. TCP and UDP events have no URL.
 
-New HTTP 4xx and 5xx entries include the source after the byte count. `access-denied` means the access check returned 401 or 403. `upstream` means the upstream returned response headers. `nginx` covers local responses, client disconnects and gateway failures without complete upstream headers. Older entries remain unchanged.
+New HTTP 4xx and 5xx entries include the source after the byte count. `access-denied` means the access check returned 401 or 403. `upstream` means the upstream returned response headers. `angie` covers local responses, client disconnects and gateway failures without complete upstream headers. Older entries remain unchanged.
 
 ```text
-2026-12-23T03:05:19Z http1.1 unassigned-http CN 192.0.2.14 GET 499 0 nginx
+2026-12-23T03:05:19Z http1.1 unassigned-http CN 192.0.2.14 GET 499 0 angie
 2026-12-23T03:05:20Z https example.org AT 192.0.2.15 GET 403 9 upstream https://example.org/
 2026-12-23T18:54:08Z http2 mail.example.org ZZ 10.100.0.254 GET 301 162 https://mail.example.org/
 2026-12-23T18:54:09Z http3 mail.example.org ZZ 10.100.0.254 GET 444 0 access-denied reason=deny_list https://mail.example.org/
-2026-12-23T18:54:10Z http1.1 unassigned-http ZZ 192.0.2.14 GET 444 0 nginx reason=unassigned_host
+2026-12-23T18:54:10Z http1.1 unassigned-http ZZ 192.0.2.14 GET 444 0 angie reason=unassigned_host
 ```
 
 ### Choosing how much of a URL to save

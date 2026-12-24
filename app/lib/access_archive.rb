@@ -23,7 +23,7 @@ module AccessArchive
   SERVICE_PREFIX = /#{STAMP}(?: (?<scheme>http(?:s?1\.1|[s23])?))? (?<label>[a-zA-Z0-9][a-zA-Z0-9._-]{0,119})/
   IP = /(?<ip>[a-fA-F0-9.:]{2,45})/
   EVENT_FIELDS = /(?<method>[A-Z]{2,12}) (?<status>\d{1,3}) (?<bytes>\d{1,20})/
-  SOURCE = /(?: (?:upstream|access-denied|nginx))?(?: reason=(?<block>#{Regexp.union(RequestBlock::REASONS)}))?/
+  SOURCE = /(?: (?:upstream|access-denied|angie|nginx))?(?: reason=(?<block>#{Regexp.union(RequestBlock::REASONS)}))?/
   ENDING = /(?: (?<url>#{AccessURL::URL}))?\n\z/
   LINE = /#{SERVICE_PREFIX} (?<country>[A-Z]{2}) #{IP} #{EVENT_FIELDS}#{SOURCE}#{ENDING}/
   IP_FIRST_LINE = /#{SERVICE_PREFIX} #{IP} (?:(?:[🇦-🇿]{2}|🌐) )?(?<country>[A-Z]{2}) #{EVENT_FIELDS}#{SOURCE}#{ENDING}/

@@ -96,7 +96,7 @@ module RamEvents
 
   def block_key(scope, status, source, reason)
     if reason == 'unassigned_host'
-      return unless scope == 'default' && source == 'nginx'
+      return unless scope == 'default' && %w[angie nginx].include?(source)
     else
       return unless source == 'access-denied'
     end
@@ -127,7 +127,7 @@ module RamEvents
            'ip'=>ip, 'method'=>Logbook::METHODS.include?(method) ? method : 'OTHER'}
       # Keep the incoming protocol even when URL storage is disabled.
       event['scheme'] = scheme if AccessArchive::SCHEME_PREFIX.key?(scheme)
-      event['source'] = source if status >= 400 && %w[upstream access-denied nginx].include?(source)
+      event['source'] = source if status >= 400 && %w[upstream access-denied angie nginx].include?(source)
       event['block'] = blocked.last if blocked
       event['url'] = url if url && !url.eql?('')
       push(event)

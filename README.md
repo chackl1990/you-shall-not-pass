@@ -47,16 +47,16 @@ To reach this console on a dedicated HTTPS hostname, choose [**Management consol
 
 ## Screenshots
 
-These screenshots show the development console with fictional services, simulated traffic and a sample SQLite database.
+These screenshots show the development console with fictional services, simulated traffic and a sample SQLite database. The overview shows one minute of simulated activity sampled every ten seconds.
 
-![Overview with HTTP traffic, process resources, relay traffic and Angie latency and TLS metrics](docs/screenshots/overview.png)
+![Overview with HTTP traffic, process resources, relay traffic and Angie latency and TLS metrics](docs/screenshots/angie-overview.png)
 
-[View the per-host charts with sample traffic](docs/screenshots/http-history.png) · [How to read the charts](docs/monitoring.md#http-history-by-host)
+[View the per-host charts with sample traffic](docs/screenshots/angie-http-history.png) · [How to read the charts](docs/monitoring.md#http-history-by-host)
 
 <details>
 <summary><strong>Hosts</strong> · Compare domains, status, routing and authentication</summary>
 
-![Hosts table with six proxy hosts and their authentication settings](docs/screenshots/hosts.png)
+![Hosts table with six proxy hosts and their authentication settings](docs/screenshots/angie-hosts.png)
 
 Click a name to open the site in another tab. Click the rest of the row to edit it.
 
@@ -67,7 +67,7 @@ Click a name to open the site in another tab. Click the rest of the row to edit 
 
 | Network access | Application sign-in |
 | --- | --- |
-| ![Access editor requiring Cloudflare, default deny and three allowed lists](docs/screenshots/access.png) | ![Login editor with TOTP for two user lists and a code exemption for the office network](docs/screenshots/login.png) |
+| ![Access editor requiring Cloudflare, default deny and three allowed lists](docs/screenshots/angie-access.png) | ![Login editor with TOTP for two user lists and a code exemption for the office network](docs/screenshots/angie-login.png) |
 | The connection must come through Cloudflare. Deny rules take precedence. | Only members of Engineering or Operations may sign in. The office network skips the code and still requires a password. |
 
 </details>
@@ -267,7 +267,7 @@ Sign in as an administrator and choose **Operations → NPM import → Check sou
 <details>
 <summary><strong>See the migration preview</strong> · Review services and missing TLS files</summary>
 
-![NPM import preview for example services showing which services need TLS files](docs/screenshots/migration.png)
+![NPM import preview for example services showing which services need TLS files](docs/screenshots/angie-migration.png)
 
 Check the certificate status for each service before enabling HTTPS.
 

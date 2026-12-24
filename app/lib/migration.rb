@@ -468,8 +468,8 @@ class Migration
         data['type'] = 'dead'
       end
       if data['advanced'] != '' || Array(data['locations']).any? { |l| l['advanced'] != '' }
-        @warnings << "#{origin} contains raw Nginx directives. Review manually before activation."
-        data['npm_review_reasons'] << 'Custom Nginx directives'
+        @warnings << "#{origin} contains custom proxy directives. Review manually before activation."
+        data['npm_review_reasons'] << 'Custom proxy directives'
         snippets = [data['advanced'], *Array(data['locations']).map { |r| r['advanced'] }].join("\n")
         if snippets.match?(/^\s*access_log\s+off\s*;/i)
           data['npm_review_reasons'] << 'HTTP logging disabled by source'

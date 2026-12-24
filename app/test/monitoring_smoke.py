@@ -130,6 +130,7 @@ def smoke(token):
             for protocol in ("http", "https", "http2", "http3"):
                 assert f'angie_http_protocol_requests_total{{protocol="{protocol}"}} ' in text
             assert metric(text, "nginx_connections_active") >= 1
+            assert metric(text, "angie_connections_active") == metric(text, "nginx_connections_active")
             return metric(text, NGINX_COUNTER), metric(text, SERVICE_COUNTER)
 
         def live():
@@ -455,7 +456,7 @@ def smoke(token):
                 raise AssertionError("Unexpected TLS handshake")
             except ssl.SSLError as exc:
                 assert "UNRECOGNIZED_NAME" in exc.reason
-        for kind, filename, expected in (("default", "unassigned-http", "ZZ 127.0.0.1 GET 444 0 nginx reason=unassigned_host"),
+        for kind, filename, expected in (("default", "unassigned-http", "ZZ 127.0.0.1 GET 444 0 angie reason=unassigned_host"),
                                          ("tls_rejected", "tls-rejected", "TLS rejected ZZ 127.0.0.1  No matching HTTPS host (SNI missing or unrecognized)")):
             page.goto(BASE + "/logs?log=" + kind)
             log = page.locator("#log-text")

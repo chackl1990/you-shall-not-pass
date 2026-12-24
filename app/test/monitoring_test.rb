@@ -590,6 +590,7 @@ class MonitoringTest < GateTest
     assert_includes stale,"nginx_up 0\n"
     assert_includes stale,"youshallnotpass_access_log_up 0\n"
     refute_includes stale,'nginx_connections_active'
+    refute_includes stale, "angie_connections_active"
     refute_includes stale,'youshallnotpass_http_requests_total'
     @probe.read = nil
     @monitor.sample(now:@now+3)

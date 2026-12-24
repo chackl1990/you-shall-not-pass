@@ -167,7 +167,7 @@ class BlockResponseTest < GateTest
       assert_match LiveTraffic::NGINX_LINE, line
       event = JSON.parse(line)
       if event['block'] == 'unassigned_host'
-        assert_equal 'nginx', event['source']
+        assert_equal 'angie', event['source']
       elsif !event['block'].to_s.empty?
         assert_equal 'access-denied', event['source']
       elsif event['status'] == 403

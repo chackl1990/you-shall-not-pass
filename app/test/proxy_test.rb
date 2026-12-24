@@ -186,8 +186,8 @@ class ProxyTest < GateTest
         event.values_at('ip', 'source') if event['scope'] == "hosts:#{host['id']}"
       end
       assert_equal [['127.0.0.1','access-denied'], ['198.51.100.2','upstream'],
-                    ['2001:db8::1','upstream'], ['127.0.0.1','upstream'], ['127.0.0.1','nginx'],
-                    ['198.51.100.3','nginx']], rows
+                    ['2001:db8::1','upstream'], ['127.0.0.1','upstream'], ['127.0.0.1','angie'],
+                    ['198.51.100.3','angie']], rows
     end
   ensure
     backend&.kill&.join

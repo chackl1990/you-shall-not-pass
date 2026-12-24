@@ -318,6 +318,7 @@ class Monitoring
     write.call('nginx_up', :gauge, 'Whether the latest private Angie status probe succeeded.', status ? 1 : 0)
     if status
       NGINX.each { |field, metadata| write.call(*metadata, status.fetch(field)) }
+      write.call('angie_connections_active', :gauge, NGINX.fetch(:active).last, status.fetch(:active))
     end
     if Proxy.native_monitoring?(Store.settings)
       write.call('angie_native_metrics_up', :gauge, 'Whether the latest private native Angie API sample succeeded.', native ? 1 : 0)

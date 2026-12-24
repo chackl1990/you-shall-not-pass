@@ -1184,8 +1184,8 @@ module Proxy
         # failure has no complete upstream headers, even with a 502 status.
         map $upstream_header_time $response_source {
           default upstream;
-          "" nginx;
-          ~-$ nginx;
+          "" angie;
+          ~-$ angie;
         }
         map $gate_auth_status $checked_source {
           401 access-denied;
@@ -1194,7 +1194,7 @@ module Proxy
         }
         map $event_block $block_source {
           "" $checked_source;
-          unassigned_host nginx;
+          unassigned_host angie;
           default access-denied;
         }
         map $status $error_source {
@@ -1206,7 +1206,7 @@ module Proxy
           301 "";
           302 "";
           304 "";
-          499 nginx;
+          499 angie;
           ~^[45] $checked_source;
         }
         #{url_maps}log_format safe escape=json '{"scope":"$gate_log_scope","ip":"$event_ip","time":"$msec","method":"$event_method","bytes":$body_bytes_sent,"duration":$request_time,"status":$status#{url_field},"gateway":$gateway_failure,"received":$request_length,"source":"$error_source","scheme":"$log_protocol","block":"$event_block"}';

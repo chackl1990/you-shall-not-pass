@@ -239,9 +239,9 @@ class PortalTest < GateTest
     path = LogFiles.active('ruby_management')
     messages = File.read(path)
     assert_equal 1, messages.lines.count { |line| line.include?("Access check 403 · #{scope} · No matching allow rule") }
-    assert_includes messages, 'NGINX host revision differs'
+    assert_includes messages, 'Angie host revision differs'
     assert_includes messages, 'Invalid check metadata'
-    assert_includes messages, 'Unexpected NGINX check fields'
+    assert_includes messages, 'Unexpected Angie check fields'
     assert_includes messages, 'Hard lock matched'
     refute_match(/private-value|invalid-secret|sensitive|192\.0\.2|[0-9a-f]{64}/, messages)
     Store.save('settings',Store.settings.merge('monitoring_enabled'=>false))

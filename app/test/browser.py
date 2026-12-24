@@ -1,6 +1,6 @@
 """Disposable Chromium smoke test. Run python test/browser.py in the app directory.
 
-Requires a Ruby bundle, Nginx, Chromium, Python Playwright, and local Tabler assets.
+Requires a Ruby bundle, Angie, Chromium, Python Playwright, and local Tabler assets.
 Starts listeners on test ports. Run only on a development machine or in isolated CI.
 """
 import os
@@ -191,7 +191,7 @@ def smoke(token):
 
 
 def run():
-    # The disposable Nginx listeners below are IPv4-only.
+    # The disposable Angie listeners below are IPv4-only.
     os.environ.setdefault("NODE_OPTIONS", "--dns-result-order=ipv4first")
     assert Path("public/tabler.min.css").exists(), "Install local Tabler assets first"
     with tempfile.TemporaryDirectory() as folder:

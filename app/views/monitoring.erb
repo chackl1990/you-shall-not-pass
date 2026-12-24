@@ -57,7 +57,7 @@
               <option value="<%= h list['id'] %>" <%= 'selected' if @metrics_allow_ids.include?(list['id']) %>><%= h list['name'] %><%= ' (disabled)' if list['enabled'] == false %></option>
             <% end %>
           </select>
-          <div class="form-hint">Only static IP, network and range lists are shown. Leave all unchecked to allow any source IP. Otherwise the IP seen by NGINX must match at least one enabled list. Global blocks and the API key setting still apply.</div>
+          <div class="form-hint">Only static IP, network and range lists are shown. Leave all unchecked to allow any source IP. Otherwise the IP seen by Angie must match at least one enabled list. Global blocks and the API key setting still apply.</div>
           <div class="d-flex align-items-center gap-2 flex-wrap mt-2">
             <a href="/lists" class="small">Manage IP, network and range lists</a>
             <button type="submit" class="btn btn-primary btn-sm ms-auto">Save IP access</button>
@@ -113,11 +113,11 @@
     <section class="card">
       <div class="card-header"><h2 class="card-title">What counts as traffic?</h2></div>
       <div class="card-body">
-        <p><code>nginx_*</code> measures the entire server, including management requests and status probes.</p>
+        <p><code>nginx_*</code> measures Angie across all listeners, including management requests and status probes. Metric names are unchanged for existing dashboards.</p>
         <p><code>youshallnotpass_http_*</code> measures host requests and stream authorization pages. It excludes the console, unmatched requests and TCP/UDP payloads. TCP and UDP relay counters use separate series.</p>
         <p>Monitoring processes access events in RAM and saves hourly totals. <strong>Persist access logs</strong> saves individual lines in daily <code>.log</code> files for the hosts and streams where you enable it. This does not change the counters.</p>
         <p>Certificate metrics use <code>certificate_id</code> and <code>certificate_name</code>. <code>youshallnotpass_certificate_validity_days</code> measures the original lifetime. <code>youshallnotpass_certificate_remaining_days</code> becomes negative after expiry. <code>youshallnotpass_certificate_status</code> reports 1 for the current <code>status</code>.</p>
-        <p><code>youshallnotpass_host_http_responses_total</code> groups responses by <code>host_id</code>, <code>host_name</code> and <code>status_class</code> (<%= h Monitoring::STATUS_CLASSES.join(", ") %>). Nginx records the final status of each logged request.</p>
+        <p><code>youshallnotpass_host_http_responses_total</code> groups responses by <code>host_id</code>, <code>host_name</code> and <code>status_class</code> (<%= h Monitoring::STATUS_CLASSES.join(", ") %>). Angie records the final status of each logged request.</p>
         <p><code>youshallnotpass_update_available</code> is 1 when the stored check reports an available update and 0 otherwise. See <a href="/updates">Updates</a> for check errors.</p>
         <p class="mb-0">Anyone with access to this endpoint can see host display names. Avoid sensitive names or enable the scrape token.</p>
       </div>

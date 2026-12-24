@@ -12,7 +12,7 @@ HELP = <<~TEXT
     setup-token          Issue a first-admin token valid for 10 minutes.
                          Each issue immediately invalidates the previous token.
     isolation            Check Landlock support without loading application gems.
-    healthcheck          Exit 0 if the management, portal and NGINX processes are running.
+    healthcheck          Exit 0 if the management, portal and Angie processes are running.
 
   Stopped service
     docker compose stop gate

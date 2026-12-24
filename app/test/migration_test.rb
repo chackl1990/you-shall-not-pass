@@ -3,6 +3,7 @@
 require_relative 'helper'
 require_relative '../lib/migration'
 require_relative '../lib/access'
+require_relative '../lib/proxy'
 
 class MigrationTest < GateTest
   def setup
@@ -49,6 +50,9 @@ class MigrationTest < GateTest
     assert_equal original, File.binread(@path)
     a, b, d = Store.all('hosts')
     refute a['enabled']
+    assert_equal true, a['http2']
+    assert_equal '1.1', Proxy.upstream_version(a)
+    assert_equal '1.1', Proxy.upstream_version(b)
     assert_equal 'and', a['logic']
     assert_equal '$scheme://e.example', d['redirect_url']
     stream = Store.all('streams').first
@@ -62,6 +66,16 @@ class MigrationTest < GateTest
     refute Identity.password_user('admin', {}, 'same', 'legacyB')
     assert_raises(ArgumentError) { Migration.import }
     assert_equal 1, Store.all('imports').length
+  end
+
+  def test_import_preserves_explicit_http2_preferences
+    @source.execute('ALTER TABLE proxy_host ADD COLUMN http2_support INTEGER')
+    @source.execute('UPDATE proxy_host SET http2_support = 0 WHERE id = 1')
+    @source.execute('UPDATE proxy_host SET http2_support = 1 WHERE id = 2')
+    Migration.import
+    a, b = Store.all('hosts')
+    assert_equal false, a['http2']
+    assert_equal true, b['http2']
   end
 
   def test_first_match_overlaps_and_missing_references

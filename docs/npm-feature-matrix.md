@@ -5,7 +5,7 @@ This is an acceptance checklist. Check a box only after a corresponding NPM fixt
 
 ## Local comparisons
 
-The following checks use disposable databases and loopback Nginx processes. Run them with the same dependencies as the Ruby suite, an unprivileged user and a trusted source checkout. The HTTP comparison uses source templates as executable Nginx configuration. Do not point it at an untrusted repository.
+The following checks use disposable databases and loopback Angie processes. Run them with the same dependencies as the Ruby suite, an unprivileged user and a trusted source checkout. The HTTP comparison uses source templates as executable Nginx configuration. Do not point it at an untrusted repository. For an independent reference, set `NPM_REFERENCE_BINARY` to the absolute path of the reference server. The recorded comparisons predate the Angie migration and must be repeated with Angie.
 
 ```sh
 cd app
@@ -29,7 +29,7 @@ These are repeatable checks for specific behaviors. A full side-by-side rehearsa
 | [Access](access.md) | Independent application lists, ordered NPM network conversion, Basic credentials, form login, named TOTP, OTP exemptions, LDAPS, global blocks and per-service locks | Validate network decisions and bypasses from several source addresses. Browser stream grants apply to everyone sharing the IP until revoked or expired. |
 | Default site | Welcome, 404, 444, HTML and redirects for unmatched HTTP traffic | Applying a supported source default requires administrator confirmation. Recreate HTML and redirects manually. Unknown HTTPS names fail during TLS negotiation. |
 | [TLS](certificates.md) | PEM validation, replacement, ZIP export, local issuers, HTTP-01 and DNS-01, renewal worker and revocation of unassigned ACME certificates | Imported PEMs need manual renewal or replacement. Import plans need explicit orders and new credentials. Check real DNS propagation, external HTTP routing and expiry. |
-| Operations | Scoped sign-in, access and audit views, administrator-only categorized Nginx errors, [per-host requests and separate sent and received charts](monitoring.md#http-history-by-host) for 24 hours or seven UTC days, rotation and [scheduled backups](backup.md) | Traffic charts exclude raw stream bytes. Snapshots contain keys and require protected off-host storage. Restore runs offline into an empty volume. |
+| Operations | Scoped sign-in, access and audit views, administrator-only categorized Angie errors, [per-host requests and separate sent and received charts](monitoring.md#http-history-by-host) for 24 hours or seven UTC days, rotation and [scheduled backups](backup.md) | Traffic charts exclude raw stream bytes. Snapshots contain keys and require protected off-host storage. Restore runs offline into an empty volume. |
 
 ## Acceptance matrix
 
@@ -56,7 +56,7 @@ These are repeatable checks for specific behaviors. A full side-by-side rehearsa
 
 ### Scope decisions
 
-The management interface uses an HTTPS form on port 81. Managers receive explicit service assignments. Raw Nginx changes remain administrator-only. Application user lists and LDAP identities are separate from management users. NPM sessions and tokens cannot sign in to the gateway. SQLite is the sole supported migration source. DNS integrations are Ruby provider scripts.
+The management interface uses an HTTPS form on port 81. Managers receive explicit service assignments. Raw Angie changes remain administrator-only. Application user lists and LDAP identities are separate from management users. NPM sessions and tokens cannot sign in to the gateway. SQLite is the sole supported migration source. DNS integrations are Ruby provider scripts.
 
 Anonymous responses omit gateway revision details. Operators must also review upstream content, custom pages and headers for identifying information. The administrator revision check uses locally supplied values. A restricted, opt-in manager preview replaces unrestricted impersonation. Document these intentional differences separately when comparing the installations.
 

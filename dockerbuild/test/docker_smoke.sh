@@ -48,7 +48,7 @@ for attempt in {1..900}; do
   if [[ "$(docker inspect --format '{{.State.Running}}' "$cid")" != true ]]; then
     docker inspect --format 'exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' "$cid"
     # Allowlist exception types and source positions only, never raw logs.
-    docker logs "$cid" 2>&1 | grep -Eo '(/app/|^)(bin/start|lib/[a-z_]+[.]rb):[0-9]+|Errno::[A-Z]+|[A-Za-z]+Error|Mount /tmp as tmpfs|Nginx exited|Data directory busy|Segmentation fault|[a-z_]+[.]rb:[0-9]+' | head -30 || true
+    docker logs "$cid" 2>&1 | grep -Eo '(/app/|^)(bin/start|lib/[a-z_]+[.]rb):[0-9]+|Errno::[A-Z]+|[A-Za-z]+Error|Mount /tmp as tmpfs|Angie exited|Data directory busy|Segmentation fault|[a-z_]+[.]rb:[0-9]+' | head -30 || true
     echo "$platform stopped before the management page was ready" >&2
     exit 1
   fi
@@ -56,6 +56,7 @@ for attempt in {1..900}; do
       -w '%{http_code}' "https://$address/_gate/setup") &&
       [[ "$status" == 200 ]] && grep -Fq 'action="/_gate/setup"' "$page" && grep -Fq 'id="token"' "$page"; then
     docker exec "$cid" sh -ec 'test "$(id -u):$(id -g)" = 0:0'
+    docker exec "$cid" sh -ec '/usr/sbin/angie -v && ! command -v nginx'
     docker exec "$cid" ruby bin/ysnp setup-token | grep -Ex '[A-Za-z0-9_-]{43}' >/dev/null
     if docker logs "$cid" 2>&1 | grep -F 'One-time setup token:' >/dev/null; then
       echo 'Unexpected setup credential in service logs' >&2

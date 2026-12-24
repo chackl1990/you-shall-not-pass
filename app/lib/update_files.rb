@@ -11,11 +11,13 @@ class UpdateFiles
   class Invalid < StandardError; end
   class LocalChange < StandardError; end
   SHA = /\A[0-9a-f]{40}\z/
-  REQUIRED = %w[.ruby-version Gemfile Gemfile.lock bin/start bin/init-data bin/healthcheck
+  # The old image rejects this unknown top-level file. Requiring it here
+  # also prevents an app-only rollback to a release that expects NGINX.
+  REQUIRED = %w[.ruby-version .angie-oss Gemfile Gemfile.lock bin/start bin/init-data bin/healthcheck
                 lib/app.rb lib/portal.rb public/tabler.min.css public/tabler.min.js views/layout.erb].freeze
   ROOTS = %w[bin catalog lib nginx providers public test views].freeze
   DIRECTORY = %r{\A#{Regexp.union(ROOTS)}(?:/[a-zA-Z0-9_][a-zA-Z0-9_.-]*)+\z}
-  FILES = %w[.ruby-version Gemfile Gemfile.lock Tabler-LICENSE].freeze
+  FILES = %w[.ruby-version .angie-oss Gemfile Gemfile.lock Tabler-LICENSE].freeze
   GENERATED = 'lib/portal_templates.rb'
   RECEIPT = '.ysnp-installed'
   MAX = 8 * 1024 * 1024
@@ -193,7 +195,7 @@ class UpdateFiles
   def set_aside
     saved = Dir.mktmpdir('.ysnp-skipped-', @root)
     File.rename(@next, saved)
-    warn "Skipped prepared update. Local application files changed or the original file list is unavailable. Saved under #{File.basename(saved)}."
+    warn "Skipped prepared update. Local application files changed or the original file list or Angie runtime marker is unavailable. Saved under #{File.basename(saved)}."
     nil
   end
   private :verify_source, :set_aside
@@ -202,7 +204,14 @@ class UpdateFiles
   def verify_pending(discard: true)
     plan = pending
     return unless plan
-    files = validate(plan.fetch('files'))
+    # A full checkout may be copied over an older, still-pending update.
+    # Preserve the old staging directory for review. Never resume a partial
+    # installation on a different engine.
+    files = plan.fetch('files')
+    if files.is_a?(Hash) && !files.key?('.angie-oss') && !File.exist?(@applying)
+      raise LocalChange
+    end
+    validate(files)
     raise Invalid unless SHA.match?(plan.fetch('sha'))
     source = plan.delete('source')
     live, stale = verify_source(source, plan)

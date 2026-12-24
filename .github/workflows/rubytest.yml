@@ -24,13 +24,14 @@ jobs:
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             git ca-certificates build-essential libssl-dev libyaml-dev pkg-config \
-            libseccomp2 openssl tzdata nginx libnginx-mod-http-headers-more-filter libnginx-mod-stream
-          ruby -v
-          nginx -v
-          test -s /usr/lib/nginx/modules/ngx_stream_module.so
+            libseccomp2 openssl tzdata
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install Angie OSS
+        run: |
+          sh dockerbuild/install-angie.sh
+          angie -V
       - name: Install locked gems
         working-directory: app
         run: |

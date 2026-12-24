@@ -137,7 +137,7 @@
     const flag = available ? 'true' : nginx?.up === false ? 'false' : 'unknown';
     if (engine.dataset.up !== flag || flag === 'unknown') {
       engine.dataset.up = flag;
-      const label = available ? 'Nginx online' : flag === 'false' ? 'Nginx unavailable' : 'Nginx status unknown';
+      const label = available ? 'Angie online' : flag === 'false' ? 'Angie unavailable' : 'Angie status unknown';
       if (engine.textContent !== label) engine.textContent = label;
     }
     updateResources(at, available ? system : null, available ? protocols : null);

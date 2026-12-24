@@ -430,7 +430,7 @@ class Migration
       @domains.concat(domains)
       data['forward_auth'] = true
       data.merge!('name' => domains.first || origin, 'domains' => domains, 'advanced' => row['advanced_config'].to_s,
-                  'force_ssl' => yes?(row['ssl_forced']), 'http2' => yes?(row['http2_support']),
+                  'force_ssl' => yes?(row['ssl_forced']), 'http2' => row['http2_support'].nil? || yes?(row['http2_support']),
                   'hsts' => yes?(row['hsts_enabled']), 'hsts_subdomains' => yes?(row['hsts_subdomains']),
                   'cache' => yes?(row['caching_enabled']), 'block_exploits' => yes?(row['block_exploits']))
       case table

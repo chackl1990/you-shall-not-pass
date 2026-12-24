@@ -12,7 +12,7 @@ export LC_ALL=C
 printf '%s\n' "$current" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'
 arch=$(dpkg --print-architecture)
 case "$arch" in amd64|arm64) ;; *) exit 1 ;; esac
-keyring=/etc/apt/keyrings/nginx-archive-keyring.gpg
+keyring=/etc/apt/keyrings/angie-signing.gpg
 test -s "$keyring"
 
 # Include packaging-only fixes when the upstream version did not change.
@@ -20,11 +20,11 @@ installed=$current
 if [ -f /opt/ysnp/nginx/package-version ]; then
   revision=$(cat /opt/ysnp/nginx/package-version)
 else
-  revision=$(dpkg-query -W -f='${Version}' nginx)
+  revision=$(dpkg-query -W -f='${Version}' angie)
 fi
 case "$revision" in "$current"-*) installed=$revision ;; esac
 
-# Read only nginx.org stable, with private lists, status, caches and logs.
+# Read only official Angie OSS, with private lists, status, caches and logs.
 # Disable system apt.conf.d hooks before APT reads its normal configuration.
 mkdir -p state/lists/partial cache/archives/partial log
 : >state/status
@@ -32,7 +32,7 @@ export APT_CONFIG="$work/apt.conf"
 cat >"$APT_CONFIG" <<EOF
 Dir::Etc::parts "-";
 Dir::Etc::main "-";
-Dir::Etc::sourcelist "$work/nginx.list";
+Dir::Etc::sourcelist "$work/angie.list";
 Dir::Etc::sourceparts "-";
 Dir::State "$work/state";
 Dir::State::status "$work/state/status";
@@ -44,12 +44,11 @@ Acquire::Languages "none";
 Acquire::Retries "1";
 Acquire::https::Timeout "30";
 EOF
-cat >nginx.list <<EOF
-deb [arch=$arch signed-by=$keyring] https://nginx.org/packages/debian/ trixie nginx
-deb-src [signed-by=$keyring] https://nginx.org/packages/debian/ trixie nginx
+cat >angie.list <<EOF
+deb [arch=$arch signed-by=$keyring] https://download.en.angie.software/angie/debian/13 trixie main
 EOF
 apt-get update
-apt-cache --all-versions show "nginx:$arch" >packages
+apt-cache --all-versions show "angie:$arch" >packages
 versions=$(awk '/^Version: [0-9]+\.[0-9]+\.[0-9]+-[a-zA-Z0-9.+~]+$/ { print $2 }' packages)
 test -n "$versions"
 best=
@@ -68,43 +67,47 @@ for version in $versions; do
 done
 [ "$matched" = yes ] || exit 1
 if [ -z "$best" ]; then
-  [ "$mode" != force ] || { echo "No matching or newer NGINX package for reinstall" >&2; exit 1; }
+  [ "$mode" != force ] || { echo "No matching or newer Angie package for reinstall" >&2; exit 1; }
   trap - 0
   exit 10
 fi
+
+# Both packages are built from the same Debian source revision. Reject
+# incomplete mirrors even when only checking for updates.
+apt-cache --all-versions show "angie-module-headers-more:$arch" >modules
+grep -Fxq "Version: $best" modules
 
 if [ "$mode" = check ]; then
   trap - 0
   exit 0
 fi
-test -f /opt/headers-more/config
-command -v dpkg-source >/dev/null
-command -v xz >/dev/null
-
-# APT checks both downloads against the signed indexes. Extract only, never
-# install the package or execute its maintainer scripts.
-apt-get download "nginx:$arch=$best"
-set -- ./nginx_*.deb
+# APT verifies both package downloads against the signed indexes. Never
+# install them or run maintainer scripts. Match the module ABI by preflight.
+apt-get download "angie:$arch=$best"
+set -- ./angie_*.deb
 test "$#" -eq 1
-test "$(dpkg-deb -f "$1" Package)" = nginx
+test "$(dpkg-deb -f "$1" Package)" = angie
 test "$(dpkg-deb -f "$1" Architecture)" = "$arch"
 test "$(dpkg-deb -f "$1" Version)" = "$best"
 dpkg-deb -x "$1" package
 mkdir "$dest/bin"
-install -m 0755 package/usr/sbin/nginx "$dest/bin/nginx"
-test "$("$dest/bin/nginx" -v 2>&1)" = "nginx version: nginx/${best%%-*}"
+install -m 0755 package/usr/sbin/angie "$dest/bin/angie"
+version_output=$("$dest/bin/angie" -v 2>&1)
+case "$version_output" in
+  "Angie version: Angie/${best%%-*}"|"Angie version: Angie/${best%%-*} ("*")") ;;
+  *) exit 1 ;;
+esac
 
-apt-get source --download-only --only-source "nginx=$best"
-set -- ./nginx_*.dsc
+apt-get download "angie-module-headers-more:$arch=$best"
+set -- ./angie-module-headers-more_*.deb
 test "$#" -eq 1
-grep -Fxq 'Source: nginx' "$1"
-grep -Fxq "Version: $best" "$1"
-dpkg-source --require-strong-checksums -x "$1" src
+test "$(dpkg-deb -f "$1" Package)" = angie-module-headers-more
+test "$(dpkg-deb -f "$1" Version)" = "$best"
+test "$(dpkg-deb -f "$1" Architecture)" = "$arch"
+dpkg-deb -f "$1" Depends | grep -Fq "angie (= $best)"
+dpkg-deb -x "$1" module
 module=ngx_http_headers_more_filter_module.so
-cd src
-./configure --with-compat --with-http_ssl_module --add-dynamic-module=/opt/headers-more
-make -j1 modules
-install -m 0644 "objs/$module" "$dest/$module"
+install -m 0644 "module/usr/lib/angie/modules/$module" "$dest/$module"
 
 # Exercise the binary/module pair without opening production configuration,
 # certificates or logs. A restart validates the actual config before switching.
@@ -123,8 +126,14 @@ http {
   uwsgi_temp_path $work/uwsgi;
   scgi_temp_path $work/scgi;
   more_clear_headers Server;
+  http3 on;
+  server {
+    listen 127.0.0.1:19081;
+    location /h2 { proxy_pass http://127.0.0.1:19082; proxy_http_version 2; }
+    location /h3 { proxy_pass https://127.0.0.1:19082; proxy_http_version 3; }
+  }
 }
 EOF
-"$dest/bin/nginx" -e stderr -t -p "$work/" -c "$work/check.conf"
+"$dest/bin/angie" -e stderr -t -p "$work/" -c "$work/check.conf"
 printf '%s\n' "$best" >"$dest/package-version"
 trap - 0

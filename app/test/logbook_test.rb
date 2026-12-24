@@ -695,7 +695,9 @@ class LogbookTest < GateTest
   end
 
   def test_network_logs_are_independent_and_admin_only
-    reject = "2026/12/22 01:02:03 [info] 24#24: *4 handshake rejected while SSL handshaking, client: 192.0.2.1, server: secret.test\n"
+    reject = <<~LOG
+      2026/12/22 01:02:03 [info] 24#24: *4 handshake rejected while SSL handshaking, client: "192.0.2.1", server: "secret.test"
+    LOG
     %w[default tls_rejected].each do |kind|
       key = LogFiles::NETWORK_LOGS.fetch(kind).first
       Store.save('settings', Store.settings.merge('persist_unassigned_http'=>false, 'persist_tls_rejected'=>false, key=>true))
@@ -710,6 +712,18 @@ class LogbookTest < GateTest
     assert_includes File.read(LogFiles.active('default')), 'Z http unassigned-http ZZ 127.0.0.1 GET 404 42'
     assert_match(/ TLS rejected ZZ 192[.]0[.]2[.]1  No matching HTTPS host \(SNI missing or unrecognized\)$/, File.read(LogFiles.active('tls_rejected')))
     refute_includes File.read(LogFiles.active('tls_rejected')), 'secret'
+  end
+
+  def test_angie_tls_rejection_keeps_only_the_quoted_peer
+    Logbook.consume(StringIO.new(<<~LOG))
+      2026/12/22 01:02:03 [info] 24#24: *4 handshake rejected while SSL handshaking, client: "[2001:db8::1]", server: "[::]:443"
+      2026/12/22 01:02:03 [info] 24#24: *5 handshake rejected while SSL handshaking, client: "private, client: 192.0.2.2, server: secret"
+    LOG
+    AccessArchive.flush
+    lines = Logbook.text('tls_rejected', @admin)
+    assert_equal 1, lines.size
+    assert_includes lines.first.last, '2001:db8::1'
+    refute_match(/private|secret|192[.]0[.]2[.]2/, lines.first.last)
   end
 
   def test_only_explicit_tls_rejections_are_counted_by_default
@@ -743,10 +757,10 @@ class LogbookTest < GateTest
     assert_equal 4, Logbook.errors(@admin).sum { |event| event['occurrences'] }
   end
 
-  def test_diagnostics_retain_the_nginx_reason_and_connection_context
+  def test_diagnostics_retain_angie_and_legacy_context
     Store.save('hosts', @host.merge('domains'=>['backend.test']))
     Logbook.refresh_servers
-    prefix = 'nginx: [error] connect() failed (111: Connection refused) while connecting to upstream'
+    prefix = 'angie: [error] connect() failed (111: Connection refused) while connecting to upstream'
     Logbook.consume(StringIO.new(prefix + ', client: 192.0.2.1, server: backend.test, request: "GET /?secret=yes"' + "\nnginx: [warn] failed, server: unknown.test, request: secret"))
     Logbook.tick
     row = Logbook.errors(@admin).find { |e| e['severity'] == 'error' }
@@ -789,7 +803,7 @@ class LogbookTest < GateTest
 
   def test_error_context_obeys_persistence_and_filters_sensitive_fields
     host = @host.merge('domains'=>['backend.test'])
-    message = 'nginx: [error] upstream timed out, client: 2001:db8::1, server: backend.test, request: "GET /photos?key=hidden HTTP/2.0", upstream: "http://192.0.2.2:8080/images?key=hidden", host: "backend.test", referrer: "https://example.test/hidden"'
+    message = '2026/12/24 00:24:37 [error] 432#432: *2 upstream timed out, client: "2001:db8::1", server: "backend.test", request_line: "GET /photos?key=hidden HTTP/2.0", upstream: "http://192.0.2.2:8080/images?key=hidden", host: "backend.test", referrer: "https://example.test/hidden"'
     [true, false].each do |enabled|
       Store.save('hosts', host.merge('persist_access_log'=>enabled))
       Logbook.refresh_servers
@@ -809,7 +823,7 @@ class LogbookTest < GateTest
     LogFiles.write('errors', 'warn  -  Buffering  -  -  Old hint')
     Logbook.consume(StringIO.new(<<~LOG))
       nginx: [error] client sent too long header line: "Cookie: hidden" while reading client request headers, client: 192.0.2.1
-      nginx: [error] client sent invalid header: "Authorization: Bearer hidden", request: "GET /login HTTP/1.1"
+      angie: [error] client sent invalid header: "Authorization: Bearer hidden", request_line: "GET /login HTTP/1.1"
       nginx: [warn] upstream failed, request: "GET /.well-known/acme-challenge/hidden HTTP/1.1", upstream: "http://user:hidden@backend.test/"
       nginx: [warn] upstream failed, request: "GET /_access/hidden HTTP/1.1", host: "backend.test"
     LOG
@@ -930,7 +944,7 @@ class LogbookTest < GateTest
   end
 
   def test_real_nginx_reopens_after_rotation
-    skip 'nginx required' unless system('nginx', '-v', out: File::NULL, err: File::NULL)
+    skip 'Angie required' unless system('angie', '-v', out: File::NULL, err: File::NULL)
     port = TCPServer.open('127.0.0.1', 0) { |s| s.addr[1] }
     config = File.join(Logbook.directory, 'rotation.conf')
     File.write(config, <<~NGINX)
@@ -954,7 +968,7 @@ class LogbookTest < GateTest
         }
       }
     NGINX
-    pid = spawn('nginx', '-e', 'stderr', '-p', Logbook.directory, '-c', config, '-g', 'daemon off;')
+    pid = spawn('angie', '-e', 'stderr', '-p', Logbook.directory, '-c', config, '-g', 'daemon off;')
     Timeout.timeout(8) do
       http = Net::HTTP.new('127.0.0.1', port, nil)
       loop do

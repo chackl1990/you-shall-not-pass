@@ -10,7 +10,7 @@ require_relative 'resource_stats'
 require_relative 'updates'
 require_relative 'maintenance'
 
-# One process samples Nginx independently of dashboard visitors and scrapers.
+# One process samples Angie independently of dashboard visitors and scrapers.
 # Only the fixed allowlist below is exposed, including configured host names and numeric IDs.
 class Monitoring
   # Stay within the four-second freshness limit, with time for a slow probe.
@@ -23,9 +23,9 @@ class Monitoring
     reading:  ['nginx_connections_reading', :gauge, 'Connections reading request headers.'],
     writing:  ['nginx_connections_writing', :gauge, 'Connections writing responses.'],
     waiting:  ['nginx_connections_waiting', :gauge, 'Idle client connections.'],
-    accepted: ['nginx_connections_accepted_total', :counter, 'Connections accepted by Nginx.'],
-    handled:  ['nginx_connections_handled_total', :counter, 'Connections handled by Nginx.'],
-    requests: ['nginx_http_requests_total', :counter, 'HTTP requests on all Nginx listeners, including monitoring.']
+    accepted: ['nginx_connections_accepted_total', :counter, 'Connections accepted by Angie.'],
+    handled:  ['nginx_connections_handled_total', :counter, 'Connections handled by Angie.'],
+    requests: ['nginx_http_requests_total', :counter, 'HTTP requests on all Angie listeners, including monitoring.']
   }.freeze
   STATUS_CLASSES = ['Info (1xx)', 'Success (2xx)', 'Redirect (3xx)', 'Client-Error (4xx)', 'Server-Error (5xx)'].freeze
   TRAFFIC = {
@@ -48,7 +48,7 @@ class Monitoring
       configure
     end
 
-    # Run after the settings transaction and the NGINX reload succeeded.
+    # Run after the settings transaction and the Angie reload succeeded.
     # A disabled installation never constructs a file tail or a sampler.
     def configure
       LIFECYCLE.synchronize do
@@ -204,7 +204,7 @@ class Monitoring
       @interval = interval
       @read_at = now
       caught_up = @traffic.tick(now: now, interval: interval, hosts: Logbook.host_ids)
-      # Nginx can still be opening the log on the very first probe.
+      # Angie can still be opening the log on the very first probe.
       @read_at = nil unless caught_up
       AccessArchive.schedule
       RamEvents.rotate(@pid, now) if @pid && caught_up
@@ -306,8 +306,8 @@ class Monitoring
     countries = Logbook.countries.snapshot
     output << Logbook.countries.metrics(countries) unless countries.empty?
     write.call('youshallnotpass_tls_handshakes_rejected_total', :counter,
-               'TLS handshakes explicitly rejected by the NGINX default HTTPS server before HTTP.', countries.sum { |_, counts| counts[:tls_rejected] })
-    write.call('nginx_up', :gauge, 'Whether the latest private Nginx status probe succeeded.', status ? 1 : 0)
+               'TLS handshakes explicitly rejected by the Angie default HTTPS server before HTTP.', countries.sum { |_, counts| counts[:tls_rejected] })
+    write.call('nginx_up', :gauge, 'Whether the latest private Angie status probe succeeded.', status ? 1 : 0)
     if status
       NGINX.each { |field, metadata| write.call(*metadata, status.fetch(field)) }
     end
@@ -318,9 +318,9 @@ class Monitoring
     if ready
       unassigned = @traffic.unassigned
       write.call('youshallnotpass_unassigned_http_requests_total', :counter,
-                 'Logged HTTP requests handled by the NGINX default site.', unassigned[:requests])
+                 'Logged HTTP requests handled by the Angie default site.', unassigned[:requests])
       write.call('youshallnotpass_unassigned_http_response_bytes_total', :counter,
-                 'Response body bytes logged by the NGINX default site.', unassigned[:bytes])
+                 'Response body bytes logged by the Angie default site.', unassigned[:bytes])
       name = 'youshallnotpass_unassigned_http_responses_total'
       output << "# HELP #{name} Default site responses by HTTP status class.\n# TYPE #{name} counter\n"
       LiveTraffic::CLASSES.each_with_index do |field, i|
@@ -336,7 +336,7 @@ class Monitoring
         end
       end
       name = 'youshallnotpass_http_blocked_requests_total'
-      output << "# HELP #{name} HTTP requests blocked by the gateway by scope, reason and NGINX status.\n# TYPE #{name} counter\n"
+      output << "# HELP #{name} HTTP requests blocked by the gateway by scope, reason and Angie status.\n# TYPE #{name} counter\n"
       labels = Logbook.block_labels
       @traffic.blocked_counts.each do |scope, counters|
         label = labels[scope]

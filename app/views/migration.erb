@@ -27,7 +27,7 @@
     <p class="mt-2">Source default site · <strong><%= h @report['default_site'] %></strong>. Current default · <%= h(current == 'block' ? "Follow Security (#{RequestBlock.status(settings)})" : current) %></p>
     <% if report_id && current != @report['default_site'] %>
       <form method="post" action="/migration"><%= csrf_field %><input type="hidden" name="report" value="<%= report_id %>">
-        <button class="btn" name="action" value="default" data-confirm="Apply this default site and reload Nginx?">Apply source default site</button>
+        <button class="btn" name="action" value="default" data-confirm="Apply this default site and reload Angie?">Apply source default site</button>
       </form>
     <% end %>
   <% end %>

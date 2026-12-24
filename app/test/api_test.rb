@@ -83,12 +83,15 @@ class ApiTest < GateTest
               'locations'=>[{'path'=>'/foo','forward_scheme'=>'https','forward_host'=>'foo','forward_port'=>443}]}
       host = api('POST', 'nginx/proxy-hosts', body, expect:201)
       id = host.fetch('id')
+      refute host.key?('upstream_http_version')
+      assert_equal '1.1', api('GET',"v1/hosts/#{id}")['upstream_http_version']
       assert_equal body['locations'], host['locations']
       assert_equal 1, api('GET','reports/hosts')['proxy']
       api('GET', "nginx/dead-hosts/#{id}",expect:404)
       api('POST',"nginx/proxy-hosts/#{id}/disable")
       refute api('GET',"v1/hosts/#{id}")['enabled']
-      assert_equal true, api('GET',"v1/hosts/#{id}")['http3']
+      assert_equal [false, false], api('GET',"v1/hosts/#{id}").values_at('http2','http3')
+      assert_equal [true, true], api('PUT',"v1/hosts/#{id}",{'force_ssl'=>true}).values_at('http2','http3')
       api('PUT', "v1/hosts/#{id}", {'http3'=>'false'}, expect:422)
       assert_equal false, api('PUT',"v1/hosts/#{id}",{'http3'=>false})['http3']
       assert_equal false, api('GET',"v1/hosts/#{id}")['http3']
@@ -102,6 +105,44 @@ class ApiTest < GateTest
       stream = api('POST','v1/streams',{'name'=>'FTP','incoming_port'=>8821,'tcp'=>true,'target'=>'example.net','port'=>21},expect:201)
       refute stream['enabled']
       assert_equal 'example.net',api('GET',"nginx/streams/#{stream['id']}")['forwarding_host']
+    end
+  end
+
+  def test_native_upstream_versions_are_independent_and_scoped_to_proxy_hosts
+    @token = login.fetch('token')
+    Proxy.stub(:apply, true) do
+      attrs = {'type'=>'proxy', 'domains'=>['proxy.test'], 'target'=>'backend.test', 'port'=>443,
+               'scheme'=>'https', 'http3'=>false, 'upstream_http_version'=>'3'}
+      host = api('POST','v1/hosts',attrs,expect:201)
+      path = "v1/hosts/#{host['id']}"
+      refute host['http3']
+      refute host['websockets']
+      assert_equal '3', api('GET',path)['upstream_http_version']
+      [{'websockets'=>true}, {'scheme'=>'http','upstream_http_version'=>'3'}, {'upstream_http_version'=>3},
+       {'upstream_http_version'=>'1.0'}, {'upstream_http_version'=>'2; return 200'},
+       {'upstream_http_version'=>'2','force_ssl'=>false},
+       {'upstream_http_version'=>'3','locations'=>[{'path'=>'/a','port'=>80,'scheme'=>'http','target'=>'backend.test'}]}].each do |bad|
+        api('PUT',path,bad,expect:422)
+      end
+      assert_equal '3', api('GET',path)['upstream_http_version']
+      api('POST','v1/hosts',attrs.merge('type'=>'dead'),expect:422)
+      api('POST','v1/streams',{'upstream_http_version'=>'2'},expect:422)
+      api('PUT',"nginx/proxy-hosts/#{host['id']}",{'forward_port'=>8443})
+      assert_equal '3', api('GET',path)['upstream_http_version']
+      hidden = Store.save('hosts', 'name'=>'hidden', 'type'=>'proxy')
+      Store.save('hosts', Store.get('hosts', host['id']).merge('manager_ids'=>[@user['id']]))
+      Store.save('users', @user.merge('admin'=>false))
+      @token = login.fetch('token')
+      api('PUT',"v1/hosts/#{hidden['id']}",{'upstream_http_version'=>'2'},expect:404)
+      updated = api('PUT',path,{'upstream_http_version'=>'2'})
+      assert_equal '2', updated['upstream_http_version']
+      refute updated['http3']
+      changed = api('PUT',path,{'scheme'=>'http'})
+      assert_equal ['1.1',true,false], changed.values_at('upstream_http_version','http2','http3')
+      api('PUT',path,{'scheme'=>'https','upstream_http_version'=>'3','http3'=>true})
+      plain = api('PUT',path,{'force_ssl'=>false})
+      assert_equal ['1.1',false,false], plain.values_at('upstream_http_version','http2','http3')
+      api('PUT',path,{'upstream_http_version'=>'3'},expect:422)
     end
   end
 

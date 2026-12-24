@@ -1,5 +1,5 @@
 <% labels = { 'login_logs'=>'Sign-ins', 'access'=>'Access', 'audit'=>'Changes' }
-   labels.merge!('errors'=>'Nginx errors', 'ruby_management'=>'Ruby-Management', 'ruby_public'=>'Ruby-Public', 'ruby_relay'=>'Ruby-Relay', 'acme'=>'ACME') if @user['admin']
+   labels.merge!('errors'=>'Angie errors', 'ruby_management'=>'Ruby-Management', 'ruby_public'=>'Ruby-Public', 'ruby_relay'=>'Ruby-Relay', 'acme'=>'ACME') if @user['admin']
    LogFiles::NETWORK_LOGS.each { |kind, (_, label)| labels[kind] = label } if @user['admin']
    requested = @params['log'] == 'saved_access' ? 'access' : @params['log']
    kind = labels.key?(requested) ? requested : 'login_logs'
@@ -92,7 +92,19 @@
         </label>
       </div>
     <% elsif access_view %>
+      <nav class="d-flex flex-wrap gap-2 align-items-center mt-2" aria-label="Client protocol">
+        <span class="text-secondary">Quick search by client protocol</span>
+        <% ['', *AccessArchive::SCHEME_PREFIX.keys].each do |protocol|
+             query = filters.slice('log', 'scope', 'ip')
+             query['search'] = protocol unless protocol.empty?
+             current = @log_search.downcase == protocol %>
+          <a class="btn btn-sm <%= current ? 'btn-primary' : 'btn-outline-secondary' %>" <%= 'aria-current="page"' if current %>
+             href="/logs?<%= h Rack::Utils.build_query(query) %>"><%= protocol.empty? ? 'All' : protocol %></a>
+        <% end %>
+      </nav>
       <div class="form-hint">
+        After the UTC timestamp, <code>http</code> and <code>https</code> identify plain and encrypted HTTP/1.x.
+        <code>http2</code> and <code>http3</code> identify the client protocol even when Angie uses a different version upstream.
         Showing original UTC lines from per-service daily <code>/data/logs/hosts/</code> and <code>/data/logs/streams/</code> files.
         <% unless Store.monitoring? %><strong>Monitoring is off. New writes and live refresh are paused.</strong><% end %>
         Country codes use the verified Cloudflare visitor IP when available, otherwise the direct peer IP. ZZ means private or unknown.
@@ -107,15 +119,15 @@
       <div class="form-hint">UTC · <code>/data/logs/<%= h LogFiles::SOURCES.fetch(kind) %>.log</code> · One line per event. Loading history pauses live refresh.</div>
     <% end %>
     <% if kind == 'errors' %>
-      <div class="form-hint">Each line starts with UTC. The NGINX message follows the summary and can include its own local timestamp.
+      <div class="form-hint">Each line starts with UTC. The Angie message follows the summary and can include its own local timestamp.
         Use the process and connection IDs to match events. Client addresses may belong to a proxy. Sensitive fields are redacted.</div>
     <% end %>
     <% if (source = LogFiles::NETWORK_LOGS[kind]) %>
       <div class="form-hint">Persistence is <%= LogFiles.persist?(Store.settings, source.first) ? 'on' : 'off' %>.
         <a href="/monitoring">Change under Monitoring</a>. ZZ means private or unknown.
         <% if kind == 'tls_rejected' %>
-          NGINX rejected the connection before HTTP. Check that the client sends a server name (SNI)
-          matching an enabled HTTPS host. NGINX reports missing and unrecognized names together.
+          Angie rejected the connection before HTTP. Check that the client sends a server name (SNI)
+          matching an enabled HTTPS host. Angie reports missing and unrecognized names together.
         <% end %>
       </div>
     <% end %>

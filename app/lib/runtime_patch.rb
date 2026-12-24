@@ -49,12 +49,13 @@ class RuntimePatch
 
   def self.nginx_version
     @nginx_version ||= begin
-      binary = 'nginx'
+      binary = 'angie'
       if ENV['YSNP_CONTAINER']
-        active = "#{ROOT}/nginx/bin/nginx"
-        binary = File.executable?(active) ? active : '/usr/sbin/nginx'
+        active = "#{ROOT}/nginx/bin/angie"
+        binary = File.executable?(active) ? active : '/usr/sbin/angie'
       end
-      Open3.capture2e(binary, '-v').first[%r{nginx/(\d+\.\d+\.\d+)}, 1]
+      output, status = Open3.capture2e(binary, '-v')
+      output[%r{^Angie version: Angie/(\d+\.\d+\.\d+)(?: \([^\r\n]*\))?$}i, 1] if status.success?
     end
   rescue SystemCallError
     nil
@@ -66,7 +67,7 @@ class RuntimePatch
     @force = force
     return if component == 'ruby'
     @current = self.class.nginx_version
-    raise ArgumentError, 'Unknown NGINX version.' unless @current&.match?(/\A\d+\.\d+\.\d+\z/)
+    raise ArgumentError, 'Unknown Angie version.' unless @current&.match?(/\A\d+\.\d+\.\d+\z/)
   end
 
   def check
@@ -123,7 +124,7 @@ class RuntimePatch
     unless system(env, '/bin/sh', script, target, @current, mode,
                   chdir: work, unsetenv_others: true, close_others: true)
       raise Current if $?&.exitstatus == 10
-      raise IOError, 'NGINX package preparation failed.'
+      raise IOError, 'Angie package preparation failed.'
     end
   end
 

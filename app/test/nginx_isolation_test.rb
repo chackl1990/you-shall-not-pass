@@ -15,8 +15,14 @@ class NginxIsolationTest < GateTest
   end
 
   def test_management_paths_are_outside_nginx_profile
-    paths = NginxIsolation.paths(@tmp, @events, '/usr/sbin/nginx').to_h
+    paths = NginxIsolation.paths(@tmp, @events, '/usr/sbin/angie').to_h
     assert_equal Isolation::READ, paths.fetch(@config)
+    assert_equal Isolation::READ_FILE | Isolation::EXEC, paths.fetch('/usr/sbin/angie')
+    refute paths.key?('/usr/sbin/nginx')
+    refute paths.key?('/etc/ssl/private')
+    if File.file?('/etc/ssl/certs/ca-certificates.crt')
+      assert_equal Isolation::READ, paths.fetch('/etc/ssl/certs/ca-certificates.crt')
+    end
     assert_equal Isolation::READ, paths.fetch(Certificates.live_directory)
     assert_equal Isolation::READ, paths.fetch(File.join(@tmp, 'acme/.well-known/acme-challenge'))
     assert_equal [@events, @runtime].sort, paths.select { |path, mask|
@@ -35,17 +41,17 @@ class NginxIsolationTest < GateTest
     Dir.rmdir(@runtime)
     File.symlink(@tmp, @runtime)
     assert_raises(RuntimeError) { RuntimeDirectory.prepare_nginx(@tmp) }
-    assert_raises(RuntimeError) { NginxIsolation.paths(@tmp, @events, '/usr/sbin/nginx') }
+    assert_raises(RuntimeError) { NginxIsolation.paths(@tmp, @events, '/usr/sbin/angie') }
     File.unlink(@runtime)
     RuntimeDirectory.prepare_nginx(@tmp)
     Dir.rmdir(@config)
     File.symlink(@tmp, @config)
-    assert_raises(RuntimeError) { NginxIsolation.paths(@tmp, @events, '/usr/sbin/nginx') }
+    assert_raises(RuntimeError) { NginxIsolation.paths(@tmp, @events, '/usr/sbin/angie') }
   end
 
   def test_nginx_config_check_uses_real_profile_when_available
     return unless Isolation.kernel_abi >= 3
-    return unless system('nginx', '-v', out: File::NULL, err: File::NULL)
+    return unless system('angie', '-v', out: File::NULL, err: File::NULL)
     config = File.join(@config, 'check.conf')
     private_file = File.join(@tmp, 'private.conf')
     File.write(private_file, "# syntactically valid but outside the profile\n")
@@ -62,6 +68,12 @@ class NginxIsolationTest < GateTest
           listen unix:#{@runtime}/status.sock ssl;
           ssl_certificate #{pem};
           ssl_certificate_key #{key};
+          location / {
+            proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+            proxy_ssl_verify on;
+            proxy_http_version 3;
+            proxy_pass https://127.0.0.1:19082;
+          }
         }
       }
     NGINX

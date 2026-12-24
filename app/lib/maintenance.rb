@@ -151,7 +151,7 @@ module Maintenance
       raise ArgumentError, 'Choose a supported emergency update.'
     end
     patch = RuntimePatch.new(component, force: force)
-    label, source = component == 'nginx' ? ['NGINX', 'the stable APT repository'] : ['Ruby', 'the official Ruby Docker image']
+    label, source = component == 'nginx' ? ['Angie', 'the stable APT repository'] : ['Ruby', 'the official Ruby Docker image']
     action = check ? 'version check' : (force ? 'reinstall' : 'update')
     Management.audit(user, "Requested #{label} #{action} from #{source}", 'admin')
     @patch_status[component] = :checking

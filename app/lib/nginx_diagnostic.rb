@@ -1,18 +1,20 @@
 # frozen_string_literal: true
 
-# NGINX appends a variable set of request fields to its diagnostic. Rebuild
+# Angie appends a variable set of request fields to its diagnostic. Rebuild
 # those fields individually. Never copy the untrusted tail into the log.
 module NginxDiagnostic
   extend self
-  BOUNDARY = /, (?:client|request|host|upstream|server|referrer|subrequest): /
-  FIELD = /\G, (client|request|host|upstream|server|referrer|subrequest): (?:"([^"\r\n]*)"|([^",\r\n]*))(?=, |\z)/
+  KEY = /client|request(?:_line)?|host|upstream|server|referrer|subrequest/
+  BOUNDARY = /, #{KEY}: /
+  FIELD = /\G, (#{KEY}): (?:"([^"\r\n]*)"|([^",\r\n]*))(?=, |\z)/
   ADDRESS = /(?:[a-zA-Z0-9._*-]{1,253}|\[[0-9a-fA-F:.]{2,45}\])(?::\d{1,5})?/
   REDACTED = '[redacted]'
 
   def context(line, offset)
     fields = {}
     while (match = FIELD.match(line, offset))
-      name = match[1]
+      # Keep the existing sanitized log format for both Angie and legacy lines.
+      name = match[1] == 'request_line' ? 'request' : match[1]
       break if fields.key?(name)
       fields[name] = match[2] || match[3]
       offset = match.end(0)
@@ -24,13 +26,13 @@ module NginxDiagnostic
   # username or request fragment even before the normal client/server fields.
   def clean_message(message)
     text = message.dup.force_encoding(Encoding::UTF_8).scrub
-    text.sub!(/((?:header(?: line)?|request(?: line| body)?|cookie|authorization|password|token|secret|session|challenge|_sealed|_csrf|_form|api[-_]?key|passcode|code|totp|otp)\s*[:=]).*/i, '\1 [redacted]')
+    text.sub!(/((?:header(?: line)?|request(?:[ _]line| body)?|cookie|authorization|password|token|secret|session|challenge|_sealed|_csrf|_form|api[-_]?key|passcode|code|totp|otp)\s*[:=]).*/i, '\1 [redacted]')
     text.sub!(/\b(Basic|Bearer)\s+\S+.*/i, '\1 [redacted]')
     text.gsub!(/((?<=conflicting server name )"#{ADDRESS}"|"[a-z_][a-z_0-9. ]{0,64}"(?= directive\b))|"[^"]*(?:"|\z)|'[^']*(?:'|\z)/i) do |quoted|
       Regexp.last_match(1) ? quoted : REDACTED
     end
     text.gsub!(%r{(?:unix:|[a-z]{1,12}://|(?<!\S)/)\S+}i) do |path|
-      path[%r{/((?:nginx|mime)[.]conf:\d+)\z}, 1] || REDACTED
+      path[%r{/((?:angie|nginx|mime)[.]conf:\d+)\z}, 1] || REDACTED
     end
     text.sub!(/\?.*/, '?[redacted]')
     text.gsub!(/[[:cntrl:]\u2028\u2029]/, ' ')

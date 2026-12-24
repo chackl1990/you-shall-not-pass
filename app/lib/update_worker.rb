@@ -8,7 +8,7 @@ module UpdateWorker
   extend self
   SYSTEM = %w[/usr /bin /sbin /opt/ysnp/ruby /etc/ssl/certs /etc/ssl/openssl.cnf
               /etc/localtime /dev/urandom /dev/random /etc/passwd /etc/group].freeze
-  APT = %w[/opt/ysnp/nginx /opt/headers-more /etc/apt/keyrings/nginx-archive-keyring.gpg
+  APT = %w[/opt/ysnp/nginx /etc/apt/keyrings/angie-signing.gpg
            /var/lib/dpkg /etc/dpkg /etc/debian_version /etc/os-release].freeze
 
   def rules(command, work, target)

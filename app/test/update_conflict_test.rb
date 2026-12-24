@@ -57,6 +57,17 @@ class UpdateConflictTest < Minitest::Test
     assert_equal before, live_files
   end
 
+  def test_old_engine_update_cannot_be_staged_or_replayed_on_angie
+    old = @manifest.except('.angie-oss')
+    assert_raises(UpdateFiles::Invalid) { @files.stage(SHA, old) { flunk 'downloaded incompatible files' } }
+    assert_nil @files.pending
+    stage
+    plan = @files.pending
+    plan['files'].delete('.angie-oss')
+    write('.ysnp-next/manifest.json', JSON.generate(plan))
+    assert_skipped
+  end
+
   def test_manual_copy_wins_even_with_preserved_timestamps_and_matching_files
     stage
     @files.verify_pending # Simulate the GUI's pre-restart check.

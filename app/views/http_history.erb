@@ -31,7 +31,7 @@
       <output class="d-block mt-3 small overflow-auto text-break" style="max-height:6rem" id="<%= report %>">Select a bar for interval details.</output>
   <% end %>
   <div class="card-header d-flex flex-wrap gap-2">
-    <h2 class="card-title" id="usage-heading">Nginx · HTTP history without Management Console</h2>
+    <h2 class="card-title" id="usage-heading">Angie · HTTP history without Management Console</h2>
     <div class="ms-auto btn-group" aria-label="Time range">
       <a data-period href="/?period=day" class="btn btn-sm <%= 'active' if days == 1 %>" <%= 'aria-current="page"' if days == 1 %>>24 hours</a>
       <a data-period href="/?period=week" class="btn btn-sm <%= 'active' if days == 7 %>" <%= 'aria-current="page"' if days == 7 %>>7 days</a>
@@ -82,7 +82,7 @@
          peak = peaks.max %>
     <section class="card-body border-top" aria-labelledby="host-<%= key %>-heading">
       <div class="d-flex flex-wrap gap-2 align-items-center">
-        <h3 class="card-title mb-0" id="host-<%= key %>-heading">Nginx · <%= title %></h3>
+        <h3 class="card-title mb-0" id="host-<%= key %>-heading">Angie · <%= title %></h3>
         <span class="ms-auto small text-secondary"><%= days == 1 ? '24 hours' : '7 days' %></span>
       </div>
       <% if peak.zero? %>

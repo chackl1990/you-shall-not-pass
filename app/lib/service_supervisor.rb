@@ -4,7 +4,7 @@ require_relative 'supervisor'
 require_relative 'nginx_service'
 require_relative 'update_job'
 
-# Keep the offline lock and NGINX master outside the web interpreter. The
+# Keep the offline lock and Angie master outside the web interpreter. The
 # control loop sleeps in select until a child exits, a signal or a request.
 class ServiceSupervisor
   def initialize(service)
@@ -68,7 +68,7 @@ class ServiceSupervisor
       if inputs.include?(@reader)
         @reader.read_nonblock(4096, exception:false)
         if @service.pid && !@service.alive?
-          warn 'NGINX exited unexpectedly'
+          warn 'Angie exited unexpectedly'
           @failed = true
         end
         return shutdown if @stopping || @failed

@@ -39,7 +39,7 @@ module Supervisor
       response = @connection.recv(MAX)
       return [nil, nil, nil] if response == 'stopped'
       status = /\A([1-9]\d{0,9}) ([01])\z/.match(response)
-      raise IOError, 'NGINX supervision failed' unless status
+      raise IOError, 'Angie supervision failed' unless status
       [Integer(status[1]), status[2] == '1', @connection.recv_io]
     end
   end

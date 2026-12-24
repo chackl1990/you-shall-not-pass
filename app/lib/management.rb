@@ -88,6 +88,7 @@ module Management
       Proxy.validate_tuning!(row['tuning']) if row.key?('tuning')
       Proxy.port(row.fetch('acme_port', 80)) if row['acme_passthrough']
       LocationPolicy.validate!(row)
+      Proxy.upstream_version(row) if row['type'] == 'proxy'
       raise ArgumentError, 'Enter at least one domain' if Array(row['domains']).empty?
       raise ArgumentError, 'Invalid host type' unless %w[proxy redirect dead management].include?(row['type'])
       Proxy.validate_console!(row) if row['type'] == 'management'
@@ -127,7 +128,7 @@ module Management
           Store.db.transaction(mode: :immediate) { Proxy.apply(reuse: true) } if activated
         rescue StandardError => e
           # Never substitute another route for a missing versioned socket.
-          warn "Stream rollback requires an NGINX reload (#{e.class})"
+          warn "Stream rollback requires an Angie reload (#{e.class})"
         end
       end
       yield.tap { activated = true }
@@ -149,6 +150,15 @@ module Management
       review = input.delete('review_import')
       raise Forbidden if review && !user['admin']
       row = (old || {}).merge(input)
+      if kind == 'hosts'
+        if row['type'] != 'proxy'
+          row.delete('upstream_http_version')
+        elsif !input.key?('upstream_http_version') && !Proxy.upstream_tls?(row) && row.key?('upstream_http_version')
+          # Partial edits can remove TLS without resubmitting the selector.
+          # Explicitly requesting an incompatible protocol still fails validation.
+          row['upstream_http_version'] = '1.1'
+        end
+      end
       if kind == 'hosts' && row['type'] == 'management'
         raise Forbidden unless user['admin']
         row['force_ssl'] = true

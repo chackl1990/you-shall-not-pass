@@ -75,6 +75,7 @@
 
   function sync() {
     source.value = JSON.stringify(locations, null, 2);
+    source.dispatchEvent(new Event('change'));
     mask(empty, locations.length > 0);
     displayIssue();
   }

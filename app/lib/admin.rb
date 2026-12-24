@@ -11,7 +11,7 @@ module Admin
   COMMON = %w[name enabled persist_access_log access_log_url access_log_paths target port certificate_id http3 default_rule conflict allow_ids deny_ids bypass_ids
               logic login user_list_ids otp_bypass_ids manager_ids].freeze
   FIELDS = {
-    'hosts'=>COMMON + %w[type domains scheme websockets cache block_exploits proxy_redirect proxy_buffering acme_passthrough acme_port forward_auth advanced locations
+    'hosts'=>COMMON + %w[type domains scheme upstream_http_version websockets cache block_exploits proxy_redirect proxy_buffering acme_passthrough acme_port forward_auth advanced locations
                          redirect_url redirect_code preserve_path force_ssl http2 hsts hsts_subdomains cloudflare_only],
     'streams'=>COMMON + %w[incoming_port tcp udp stream_tls auth_domain timeout],
     'users'=>%w[username name enabled admin totp_required email force_change],
@@ -63,7 +63,7 @@ module Admin
                      ['/monitoring','Monitoring','M2 12h5l3-9 4 18 3-9h5'],
                      ['/backups','Backups','M3 5h18v6H3z M3 13h18v6H3z M6 8h1 M6 16h1'],
                      ['/migration','NPM import','M12 3v12 M7 10l5 5 5-5 M4 16v5h16v-5'],
-                     ['/config','Nginx','M8 6l-6 6 6 6 M16 6l6 6-6 6 M14 3l-4 18'],
+                     ['/config','Angie','M8 6l-6 6 6 6 M16 6l6 6-6 6 M14 3l-4 18'],
                      ['/updates','Updates','M3 12a9 9 0 1 1 3 6.7 M3 5v7h7 M12 7v9 M8 12l4 4 4-4'],
                      ['/settings','Settings','M4 6h16 M4 12h16 M4 18h16 M9 4v4 M16 10v4 M7 16v4']]
     }
@@ -300,7 +300,7 @@ module Admin
       render('migration','NPM import')
     when '/config'
       Proxy.apply if @req.post?
-      render('config','Nginx configuration')
+      render('config','Angie configuration')
     else
       [200,App::HEADERS.merge('content-type'=>'application/x-pem-file','content-disposition'=>'attachment; filename="gate-ca.pem"'),[Certificates.ca_pem]]
     end
@@ -341,6 +341,12 @@ module Admin
                       next if value.nil?
                       value.to_s.strip
                     end
+    end
+    # Disabled TLS switches are omitted by the browser. Preserve any previous
+    # preference and use the enabled defaults when TLS is first configured.
+    if @kind == 'hosts' && !Proxy.https_enabled?(@record.to_h.merge(result))
+      result.delete('http2')
+      result.delete('http3')
     end
     if @kind == 'hosts' && result['type'] == 'management'
       raise Management::Forbidden unless @user['admin']
@@ -443,7 +449,13 @@ module Admin
       when ['hosts','rollback'], ['streams','rollback']
         rev = Store.get('revisions',Integer(@params['revision']))
         raise ArgumentError, 'Revision not found' unless rev && rev['scope'] == @scope_filter
-        Management.save(@kind,JSON.parse(Store.decrypt(rev['snapshot'])),@user)
+        snapshot = JSON.parse(Store.decrypt(rev['snapshot']))
+        # A partial update retains omitted keys, whereas pre-Angie revisions
+        # always used HTTP/1.1, even when the current host uses HTTP/3.
+        if @kind == 'hosts' && snapshot['type'] == 'proxy' && !snapshot.key?('upstream_http_version')
+          snapshot['upstream_http_version'] = '1.1'
+        end
+        Management.save(@kind,snapshot,@user)
       when ['streams','revoke'] then Gate.clear_leases(id)
       else raise Management::Forbidden
       end

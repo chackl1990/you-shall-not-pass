@@ -140,7 +140,7 @@ class ConsoleTest < GateTest
     %w[day week].each do |period|
       response = request('GET', "/monitoring/history?period=#{period}", token:token)
       assert_equal 200, response.status
-      assert_includes response.body, 'Nginx · HTTP history without Management Console'
+      assert_includes response.body, 'Angie · HTTP history without Management Console'
       refute_includes response.body, 'alpha hidden host'
       refute_match %r{</a>\s*<span class="text-secondary">}, response.body
       %w[requests sent received].each do |key|
@@ -180,7 +180,7 @@ class ConsoleTest < GateTest
           assert_includes body, '<dl class="sidebar-versions"'
           assert_includes body, "<dt>YouShallNotPass</dt><dd>#{Updates.sidebar_version}</dd>"
           assert_includes body, "<dt>Ruby</dt><dd>#{RUBY_VERSION}</dd>"
-          assert_includes body, "<dt>NGINX</dt><dd>#{version}</dd>"
+          assert_includes body, "<dt>Angie</dt><dd>#{version}</dd>"
         end
       end
     end
@@ -224,6 +224,28 @@ class ConsoleTest < GateTest
     assert_includes body, '<pre id="log-text"'
     assert_includes body, 'Source ID 7  User ID 3  NPM user  NPM update proxy-host'
     refute_includes body, '<table'
+  end
+
+  def test_host_editor_and_legacy_revision_restore_upstream_version
+    admin = Store.save('users', 'username'=>'admin', 'admin'=>true, 'enabled'=>true)
+    token = Identity.issue('admin', Store.settings, admin)
+    original = Store.save('hosts', 'domains'=>['app.test'], 'type'=>'proxy', 'scheme'=>'https',
+                           'target'=>'backend.test', 'port'=>443, 'websockets'=>true, 'enabled'=>false)
+    path = "/hosts/#{original['id']}"
+    page = request('GET',path,token:token).body
+    assert_includes page, 'name="upstream_http_version"'
+    assert_includes page, '<option value="1.1" selected>HTTP/1.1 (default)</option>'
+    assert_includes page, 'HTTP/3 (QUIC)'
+    Proxy.stub(:apply,true) do
+      params = {'type'=>'proxy','scheme'=>'https','domains'=>['app.test'],'force_ssl'=>'1','upstream_http_version'=>'3'}
+      assert_equal 303, request('POST',path,token:token,params:params).status
+      assert_equal '3', Store.get('hosts',original['id'])['upstream_http_version']
+      revision = Store.all('revisions').last.fetch('id')
+      assert_equal 303, request('POST',"#{path}/rollback",token:token,params:{'revision'=>revision.to_s}).status
+      restored = Store.get('hosts',original['id'])
+      assert_equal '1.1', restored['upstream_http_version']
+      assert restored['websockets']
+    end
   end
 
   def test_host_table_explains_type_and_authentication_in_separate_columns

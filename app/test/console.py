@@ -69,7 +69,7 @@ def smoke(token):
         assert len({buttons.nth(i).bounding_box()["y"] for i in range(3)}) == 1
         assert page.locator("#restart-dot").is_hidden()
         assert page.locator('button[value="check_gems"]').inner_text() == "Check gems"
-        for action, label in [("restart_ruby", "Restart Ruby"), ("restart_nginx", "Restart NGINX"),
+        for action, label in [("restart_ruby", "Restart Ruby"), ("restart_nginx", "Restart Angie"),
                               ("restart", "Restart Docker"), ("gems", "Update gems")]:
             button = page.locator(f'button[value="{action}"]')
             assert button.is_visible() and button.inner_text() == label
@@ -77,12 +77,12 @@ def smoke(token):
         page.set_viewport_size({"width":360, "height":820})
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
         page.set_viewport_size({"width":1280, "height":820})
-        assert "Prepare NGINX update via APT" in page.locator("main").inner_text()
+        assert "Prepare Angie update via APT" in page.locator("main").inner_text()
         page.get_by_text("Emergency steps on the Docker host").click()
         for label in ["RUBY_IMAGE=ruby:", "Prepare Ruby update from Docker Hub", "docker compose pull gate", "docker compose up -d"]:
             assert label in page.locator("main").inner_text()
         assert not page.locator("#patch-sha").count()
-        for component in ("Ruby", "NGINX"):
+        for component in ("Ruby", "Angie"):
             assert page.get_by_role("button", name=f"Check {component} for updates").is_visible()
             assert "Not checked" in page.locator("h3:has([role=status])").filter(has_text=component).inner_text()
         page.select_option("#update-source", "custom")
@@ -149,17 +149,17 @@ def smoke(token):
         assert blocked.input_value() == "444"
         blocked.select_option("403")
         assert page.get_by_role("heading", name="Filesystem isolation").is_visible()
-        for service in ("Ruby-Management", "NGINX", "Ruby-Public"):
+        for service in ("Ruby-Management", "Angie", "Ruby-Public"):
             row = page.get_by_role("cell", name=service, exact=True).locator("..")
             assert row.locator("td").nth(1).inner_text() in ("Enforced", "Unprotected")
         assert page.input_value("#f-login_delay") == "5"
-        page.get_by_role("tab", name="Nginx").click()
+        page.get_by_role("tab", name="Angie").click()
         assert page.input_value("#f-default_site") == "block"
         assert page.input_value("#f-stream_check_interval") == "3"
         assert page.input_value("#f-geoip_source") == "ipdeny"
         page.get_by_role("tab", name="Network").click()
         page.select_option("#f-geoip_source", "paused")
-        page.get_by_role("tab", name="Nginx").click()
+        page.get_by_role("tab", name="Angie").click()
         page.fill("#f-stream_check_interval", "0,75")
         page.fill("#f-log_interval", "2")
         save("/settings")
@@ -284,7 +284,7 @@ def smoke(token):
             page.wait_for_url(BASE + "/certificates?saved=1")
         check("/hosts/new")
         page.fill("#f-domains", "test.device.example.org/path")
-        for name in ("websockets", "block_exploits", "force_ssl", "http3"):
+        for name in ("websockets", "block_exploits", "force_ssl", "http2", "http3"):
             assert page.locator(f"[name={name}]").is_checked(), name
         for name in ("proxy_redirect", "proxy_buffering", "acme_passthrough"):
             assert not page.locator(f"[name={name}]").is_checked(), name
@@ -345,6 +345,7 @@ def smoke(token):
         page.click("[data-add-domain]")
         page.locator("[data-remove-domain]").last.click()
         page.select_option("#f-type","redirect")
+        assert page.locator("#f-upstream_http_version").is_hidden()
         page.fill("#f-redirect_url","https://127.0.0.1:18444")
         page.get_by_role("tab", name="Login").click()
         page.select_option("#f-login","gui")
@@ -435,7 +436,7 @@ def smoke(token):
         assert redirect.value.status == 303
         page.wait_for_url(portal + "/_gate/login")
         assert "Private service" not in page.content() and "Renamed" not in page.content()
-        assert not re.search(r"nginx|tabler|ruby|puma|YouShallNotPass|mark[.]svg|icon[.]svg",page.content(),re.I)
+        assert not re.search(r"nginx|angie|tabler|ruby|puma|YouShallNotPass|mark[.]svg|icon[.]svg",page.content(),re.I)
         page.fill("#username","gate-user")
         page.fill("#password",PASSWORD)
         page.click("button[type=submit]")
@@ -451,6 +452,46 @@ def smoke(token):
         page.locator("#f-deny_ids + .choices").get_by_role("checkbox", name="Local IP", exact=True).check()
         save("/hosts")
         assert page.goto(portal + "/").status == 403
+        # Upstream transport is independent of browser-facing HTTP/3.
+        check("/hosts/new")
+        page.fill("#f-name", "QUIC test")
+        page.fill("#f-domains", "quic.example.org")
+        page.fill("#f-target", "127.0.0.1")
+        page.fill("#f-port", "443")
+        version = page.get_by_label("Upstream HTTP version", exact=True)
+        upgrade = page.locator("[name=websockets]")
+        assert version.input_value() == "1.1" and upgrade.is_checked()
+        clients = [page.locator("[name=http2]"), page.locator("[name=http3]")]
+        assert version.is_disabled()
+        assert all(client.is_checked() and client.is_enabled() for client in clients)
+        page.select_option("#f-scheme", "https")
+        version.select_option(label="HTTP/2")
+        assert upgrade.is_disabled() and not upgrade.is_checked()
+        assert version.evaluate("el => el.checkValidity()")
+        version.select_option("1.1")
+        assert upgrade.is_enabled() and upgrade.is_checked()
+        version.select_option(label="HTTP/3 (QUIC)")
+        assert upgrade.is_disabled() and not upgrade.is_checked()
+        page.select_option("#f-scheme", "http")
+        assert version.is_disabled() and version.input_value() == "1.1"
+        assert all(client.is_checked() and client.is_enabled() for client in clients)
+        page.select_option("#f-scheme", "https")
+        version.select_option("3")
+        page.get_by_role("tab", name="TLS", exact=True).click()
+        page.select_option("#f-certificate_id", "")
+        page.uncheck("[name=force_ssl]")
+        assert all(not client.is_checked() and client.is_disabled() for client in clients)
+        assert version.is_disabled() and version.input_value() == "1.1"
+        page.check("[name=force_ssl]")
+        assert all(client.is_checked() and client.is_enabled() for client in clients)
+        page.uncheck("[name=http3]")
+        page.get_by_role("tab", name="General", exact=True).click()
+        version.select_option("3")
+        save("/hosts")
+        page.locator("tr[data-edit]").filter(has_text="QUIC test").locator(".record-id").click()
+        assert version.input_value() == "3" and page.input_value("#f-scheme") == "https"
+        assert upgrade.is_disabled() and not upgrade.is_checked()
+        assert page.is_checked("[name=http2]") and not page.is_checked("[name=http3]")
         # Save directly from General, without waiting for a TLS preview.
         check("/hosts/new")
         page.fill("#f-name", "Wildcard match")
@@ -477,7 +518,7 @@ def smoke(token):
         assert ids == sorted(ids)
         page.locator("tr[data-edit]:visible").last.locator("td").nth(2).click()
         assert page.input_value("#f-name") == "Alpha 2"
-        print("PASS console, host creation, sorting, wildcard selection, revision, protected redirect, network denial")
+        print("PASS console, host creation, upstream HTTP versions, sorting, wildcard selection, revision, protected redirect, network denial")
         browser.close()
 
 

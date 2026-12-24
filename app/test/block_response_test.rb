@@ -7,7 +7,7 @@ require 'puma'
 require 'timeout'
 
 # A 444 must be an empty connection on the wire, never an HTTP 444 reply.
-# Read NGINX's own access log so that the tests cover internal redirects too.
+# Read Angie's own access log so that the tests cover internal redirects too.
 class BlockResponseTest < GateTest
   include PortalClient
   PORTS = %w[NRG_STATUS_PORT NRG_HTTP_PORT NRG_HTTPS_PORT NRG_ADMIN_PORT NRG_METRICS_PORT].freeze
@@ -17,7 +17,7 @@ class BlockResponseTest < GateTest
   def setup
     @old_env = ENV.to_h.slice(*ENV_KEYS)
     super
-    skip 'NGINX required' unless system('nginx', '-v', out: File::NULL, err: File::NULL)
+    skip 'Angie required' unless system('angie', '-v', out: File::NULL, err: File::NULL)
     Gate.setup
     ENV['NRG_IPV6'] = '0'
     reserved = PORTS.map { TCPServer.new(LOOPBACK, 0) }
@@ -118,7 +118,7 @@ class BlockResponseTest < GateTest
 
   def with_nginx
     Proxy.apply(bootstrap:true)
-    pid = spawn('nginx', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf', '-g', 'daemon off;')
+    pid = spawn('angie', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf', '-g', 'daemon off;')
     Timeout.timeout(10) do
       version = File.read("#{Proxy.directory}/nginx.conf")[/return 200 "([a-f0-9]{24})"/, 1]
       sleep(0.01) until Proxy.serving?(version)
@@ -196,7 +196,7 @@ class BlockResponseTest < GateTest
       refute_match(/listen .* quic|http3 on|add_header Alt-Svc/, config)
       assert_includes config, "listen #{Proxy.https_port} ssl;"
     end
-    skip 'NGINX with HTTP/3 required' unless Proxy.http3_supported?
+    skip 'Angie with HTTP/3 required' unless Proxy.http3_supported?
     config = Proxy.preview
     assert_equal 1, config.scan(/listen \d+ quic reuseport/).size
     assert_includes config, 'http3 off;'
@@ -232,6 +232,38 @@ class BlockResponseTest < GateTest
       assert logs.any? { |row| row['scheme'] == 'http3' && row['url'].start_with?('https://quic.test') }
       assert logs.any? { |row| row['scheme'] == 'http2' && row['url'].start_with?('https://tcp.test') }
     end
+  end
+
+  def test_access_log_distinguishes_client_protocols_with_one_http11_backend
+    # Use Angie itself as the HTTP/2 and QUIC client, including on CI images
+    # where curl lacks HTTP/3. All four requests reach the same host.
+    cert = Certificates.issue('type'=>'internal', 'domains'=>['wire.test'])
+    host('wire', 'certificate_id'=>cert['id'], 'http2'=>true, 'http3'=>true)
+    port = TCPServer.open(LOOPBACK, 0) { |s| s.addr[1] }
+    client = <<~CONF
+      server {
+        listen #{LOOPBACK}:#{port};
+        set $gate_log_scope admin;
+        proxy_ssl_server_name on;
+        proxy_ssl_name wire.test;
+        proxy_set_header Host wire.test;
+        location /two { proxy_pass https://#{LOOPBACK}:#{Proxy.https_port}; proxy_http_version 2; }
+        location /three { proxy_pass https://#{LOOPBACK}:#{Proxy.https_port}; proxy_http_version 3; }
+      }
+    CONF
+    Store.save('settings', Store.settings.merge('advanced_http'=>client))
+    with_nginx do
+      assert_includes exchange('wire', '/', nil), 'Upstream'
+      assert_includes exchange('wire', '/', 'wire'), 'Upstream'
+      Net::HTTP.start(LOOPBACK, port, nil) do |http|
+        %w[/two /three].each { |path| assert_equal 'Upstream', http.get(path).body }
+      end
+    end
+    rows = File.readlines(Logbook.active).map { |line| JSON.parse(line) }
+    wire = rows.select { |row| row['scope'] == @scopes['wire'] }
+    assert_equal %w[http http2 http3 https], wire.map { |row| row['scheme'] }.sort
+    assert_equal 4, @requests.size
+    4.times { assert_match %r{ HTTP/1\.1\r\n\z}, @requests.pop }
   end
 
   def test_default_closes_without_http_response

@@ -55,6 +55,10 @@ def exercise():
 
         page.route("**/*", serve)
         page.goto("https://console.test/hosts/new")
+        # A Basic-protected location already requires host HTTPS.
+        page.select_option("#f-scheme", "https")
+        version = page.locator("#f-upstream_http_version")
+        version.select_option("2")
         page.get_by_role("tab", name="Access", exact=True).click()
         default = page.locator("#f-default_rule")
         conflict = page.locator("#f-conflict")
@@ -96,9 +100,12 @@ def exercise():
         policy = json.loads(raw.input_value())[0]["access"]
         assert policy["default_rule"] == "deny" and policy["conflict"] == "allow"
         page.locator("#location-add").click()
+        assert version.is_disabled() and version.input_value() == "1.1"
+        assert page.is_checked("[name=http2]") and page.is_checked("[name=http3]")
         other = page.locator(".loc-item").nth(1)
         other.locator("[data-loc=path]").fill("/api/")
         other.locator("[data-loc=scheme]").select_option("https")
+        assert version.is_enabled() and version.input_value() == "1.1"
         other.locator("[data-loc=target]").fill("api/v2/")
         other.locator("[data-loc=port]").fill("443")
         other.locator("[data-loc=mode]").select_option("basic")

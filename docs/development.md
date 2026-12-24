@@ -19,11 +19,11 @@ Open https://SERVER-IP:28081 and follow the first-run instructions in the README
 
 ## Check HTTP/3
 
-The development override maps both TCP and UDP port 28443 to container port 443. Recreate an existing development container after changing its port mappings. Check the published ports and the NGINX build first.
+The development override maps both TCP and UDP port 28443 to container port 443. Recreate an existing development container after changing its port mappings. Check the published ports and the Angie build first.
 
 ```sh
 docker compose port --protocol udp gate 443
-docker compose exec -T gate nginx -V 2>&1 | grep -- --with-http_v3_module
+docker compose exec -T gate angie -V 2>&1 | grep -- --with-http_v3_module
 ```
 
 Use the DNS name of a configured HTTPS host or stream sign-in page with a trusted certificate. For a host, check **Hosts → TLS → HTTP/3**. The box is checked by default for both new and existing HTTPS hosts.
@@ -48,7 +48,7 @@ docker compose logs --tail 50 gate
 
 - Edit Ruby files under `app/` and restart the service. Restart after catalog changes and edits to the four portal templates (auth, continue, confirm_stream and stream).
 - Reload the browser after editing management templates in `app/views/` or CSS and JavaScript in `app/public/`.
-- Recreate the container when changing mounts, replacing the whole app directory or changing ports. With the new runtime, restart after changing Gemfile and Gemfile.lock together. Changes to Ruby, Nginx modules or system libraries require a matching image.
+- Recreate the container when changing mounts, replacing the whole app directory or changing ports. With the new runtime, restart after changing Gemfile and Gemfile.lock together. Changes to Ruby, Angie modules or system libraries require a matching image.
 - Run `docker compose down` in the same shell to stop the test project. The test data remains. Close that shell before managing your normal installation.
 
 ## Use one application mount
@@ -78,7 +78,7 @@ If an earlier startup already overwrote files, repeat these steps using a clean 
 
 ## Gem installation
 
-The Nginx-based image copies /usr/local from `ruby:trixie`. On startup Ruby installs any missing locked dependencies and cleans unused versions under /app/gems. Startup and periodic checks report compatible updates. Only **Update gems** prepares them. Select **Restart Ruby** to activate prepared updates. See [gem maintenance](updates.md#gem-maintenance). The first boot requires network access. A complete cache can start offline. Native extensions need a writable filesystem that supports execution. Do not share the cache across architectures, Ruby versions or untrusted deployments. The cache is excluded from Git and Docker builds.
+The image installs Angie OSS and its matching headers-more package on `ruby:trixie`. On startup Ruby installs any missing locked dependencies and cleans unused versions under /app/gems. Startup and periodic checks report compatible updates. Only **Update gems** prepares them. Select **Restart Ruby** to activate prepared updates. See [gem maintenance](updates.md#gem-maintenance). The first boot requires network access. A complete cache can start offline. Native extensions need a writable filesystem that supports execution. Do not share the cache across architectures, Ruby versions or untrusted deployments. The cache is excluded from Git and Docker builds.
 
 The development override uses one writable application mount. For a read-only checkout, create app/gems first and mount a separate writable volume at /app/gems. Preserve the existing /data mount. Older images using /usr/local/bundle still use their preinstalled dependencies. Build or pull the new image once to enable startup installation.
 

@@ -7,8 +7,8 @@
    restarting = Maintenance.restart_target
    services = {
      'ruby' => ['Ruby', 'restart_ruby', pending ? 'Activate the prepared application update and any staged gems.' : (RuntimePatch.prepared?('ruby') ? 'Activate the prepared Ruby interpreter.' : 'Activate prepared gems.'),
-                'Management, public sign-in and any active relay restart. Sessions end, streams disconnect and new HTTP authorizations pause briefly. NGINX keeps running.'],
-     'nginx' => ['NGINX', 'restart_nginx', 'Activate the prepared NGINX patch.',
+                'Management, public sign-in and any active relay restart. Sessions end, streams disconnect and new HTTP authorizations pause briefly. Angie keeps running.'],
+     'nginx' => ['Angie', 'restart_nginx', 'Activate the prepared Angie patch.',
                  'Active HTTP and HTTPS connections close. Ruby keeps running and signed-in sessions remain valid.'],
      'docker' => ['Docker', 'restart', 'Restart all services.',
                   'The entire container restarts and applies all prepared updates. Connections close and sessions end. Docker must have an automatic restart policy.']
@@ -63,7 +63,7 @@
     <span class="ms-auto badge bg-<%= tone %>-lt"><%= status %></span>
   </div>
   <div class="card-body">
-    <p>At startup and every <%= Updates.interval_hours(state) %> <%= Updates.interval_hours(state) == 1 ? 'hour' : 'hours' %>, the gateway checks for app, gem, Ruby and NGINX updates. Installation is manual. App updates require a passing rubytest run on main for the exact commit.</p>
+    <p>At startup and every <%= Updates.interval_hours(state) %> <%= Updates.interval_hours(state) == 1 ? 'hour' : 'hours' %>, the gateway checks for app, gem, Ruby and Angie updates. Installation is manual. App updates require a passing rubytest run on main for the exact commit.</p>
     <% if update_files.skipped? %>
       <div class="alert alert-warning d-block" role="status">
         <strong>A prepared app update was set aside.</strong>
@@ -106,7 +106,7 @@
           <%= csrf_field %>
           <input type="hidden" name="sha" value="<%= h state['sha'] %>">
           <p>Local edits to managed application files will be overwritten. Back up your changes before continuing.</p>
-          <button type="submit" name="action" value="stage" class="btn btn-warning" data-confirm="Prepare commit <%= h state['sha'][0,12] %>? Select Restart Ruby afterwards to activate the application files. NGINX stays running.">Prepare update</button>
+          <button type="submit" name="action" value="stage" class="btn btn-warning" data-confirm="Prepare commit <%= h state['sha'][0,12] %>? Select Restart Ruby afterwards to activate the application files. Angie stays running.">Prepare update</button>
         </form>
       <% end %>
     <% end %>
@@ -144,7 +144,7 @@
 <section class="card mt-3">
 <div class="card-header"><h2 class="card-title">Emergency Patch</h2></div>
 <div class="card-body">
-  <p>Use this only when a security vulnerability affects your installed version and a fixed Ruby or NGINX version is already available.</p>
+  <p>Use this only when a security vulnerability affects your installed version and a fixed Ruby or Angie version is already available.</p>
   <div class="alert alert-warning d-block">
     <strong>Back up your data and keep access to the Docker host.</strong>
     Check the vendor advisory for the fixed version. Replace the container with a patched production image as soon as possible.
@@ -166,9 +166,9 @@
       </form>
     </div>
   <% end
-     runtime_header.call('nginx', 'NGINX', RuntimePatch.nginx_version, 'APT') %>
-  <p>Prepare the newest available patch in this stable series from the signed nginx.org repository.
-     Building the matching headers module uses CPU and disk space. After validation, select <strong>Restart NGINX</strong> above.
+     runtime_header.call('nginx', 'Angie', RuntimePatch.nginx_version, 'APT') %>
+  <p>Prepare the newest available patch in this stable series from the signed Angie OSS repository.
+     The matching headers-more package is verified alongside the server. After validation, select <strong>Restart Angie</strong> above.
      Active connections can close.</p>
   <form method="post" action="/updates">
     <%= csrf_field %>
@@ -179,7 +179,7 @@
       <span class="form-check-label">I understand this patch applies only to the current container.</span>
     </label>
     <button class="btn btn-outline-danger" type="submit" name="action" value="patch" <%= 'disabled' if locked || required.any? %>
-      data-confirm="<%= force ? 'Reinstall the current NGINX package or prepare a newer one if available?' : 'Download and verify the NGINX APT package and build its matching module now?' %> Activation requires a separate NGINX restart."><%= force ? 'Force-Update' : 'Prepare NGINX update via APT' %></button>
+      data-confirm="<%= force ? 'Reinstall the current Angie package or prepare a newer one if available?' : 'Download and verify the Angie APT package and its matching module now?' %> Activation requires a separate Angie restart."><%= force ? 'Force-Update' : 'Prepare Angie update via APT' %></button>
   </form>
   <hr class="my-3">
   <% runtime_header.call('ruby', 'Ruby', RUBY_VERSION, 'Docker image') %>
@@ -203,15 +203,15 @@
 export YSNP_IMAGE=ghcr.io/chackl1990/you-shall-not-pass:latest
 docker compose pull gate
 docker compose run --rm --no-deps --pull never --entrypoint ruby gate -v
-docker compose run --rm --no-deps --pull never --entrypoint nginx gate -v
-docker compose run --rm --no-deps --pull never --entrypoint dpkg-query gate -W nginx</pre>
+docker compose run --rm --no-deps --pull never --entrypoint angie gate -v
+docker compose run --rm --no-deps --pull never --entrypoint dpkg-query gate -W angie angie-module-headers-more</pre>
     <p>If both versions contain the required fixes, skip the local build and recreate the container below. To keep using the published image, save the same <code>YSNP_IMAGE</code> value in your Compose <code>.env</code> file.</p>
     <p>If a patched application image is unavailable, you can build locally from the current project files using the official Ruby image.</p>
     <pre class="text-wrap">export YSNP_IMAGE=you-shall-not-pass:local
 docker compose build --pull --build-arg RUBY_IMAGE=ruby:<%= RUBY_VERSION.rpartition('.').first %>-trixie gate
 docker compose run --rm --no-deps --pull never --entrypoint ruby gate -v
-docker compose run --rm --no-deps --pull never --entrypoint nginx gate -v
-docker compose run --rm --no-deps --pull never --entrypoint dpkg-query gate -W nginx</pre>
+docker compose run --rm --no-deps --pull never --entrypoint angie gate -v
+docker compose run --rm --no-deps --pull never --entrypoint dpkg-query gate -W angie angie-module-headers-more</pre>
     <p>Stop here unless both versions include the required fixes. Recreating the container interrupts all connections and ends sessions.</p>
     <pre class="text-wrap">docker compose up -d --no-build --pull never --force-recreate gate
 docker compose ps gate</pre>

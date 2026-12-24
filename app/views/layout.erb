@@ -63,7 +63,7 @@
         <dl class="sidebar-versions" aria-label="Software versions">
           <dt>YouShallNotPass</dt><dd><%= h Updates.sidebar_version %></dd>
           <dt>Ruby</dt><dd><%= h RUBY_VERSION %></dd>
-          <dt>NGINX</dt><dd><%= h(RuntimePatch.nginx_version || 'unknown') %></dd>
+          <dt>Angie</dt><dd><%= h(RuntimePatch.nginx_version || 'unknown') %></dd>
         </dl>
       </nav>
     </div>
@@ -85,7 +85,7 @@
       <% if @user['admin'] && @path == '/' && !Isolation.available? %>
         <div class="alert alert-warning d-block" role="status"><strong>Landlock unavailable.</strong>
           <%= Isolation.blocked? ? 'Gem installation is blocked.' : 'Gem installation can run without filesystem isolation.' %>
-          NGINX, Ruby services and update jobs have no Landlock protection. Review <a href="/settings">Settings → Security</a>.</div>
+          Angie, Ruby services and update jobs have no Landlock protection. Review <a href="/settings">Settings → Security</a>.</div>
       <% end %>
       <div class="page-header mb-3 mt-0"><div class="row align-items-center">
         <div class="col"><div class="page-pretitle"><%= @user['admin'] ? 'Administration' : 'Host management' %></div><h1 class="page-title"><%= h @title %></h1></div>

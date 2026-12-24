@@ -69,7 +69,7 @@ workers = Array.new(PortalProtocol::WORKERS) do |index|
         begin
           portal.serve(client)
         rescue IOError, SystemCallError
-          # The requesting NGINX worker disconnected during the response.
+          # The requesting Angie worker disconnected during the response.
           next
         end
       rescue Errno::ECONNABORTED

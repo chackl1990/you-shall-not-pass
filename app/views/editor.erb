@@ -17,12 +17,13 @@
      if web
        types = admin ? Admin::HOST_TYPES : Admin::HOST_TYPES.except('management')
        sections['General'] += [['type','Host type',types],
-         ['domains','Domains / Sources',:area],['scheme','Upstream protocol',%w[http https]],['target','Destination'],
+         ['domains','Domains / Sources',:area],['scheme','Upstream protocol',%w[http https]],
+         ['upstream_http_version','Upstream HTTP version',Proxy::UPSTREAM_VERSIONS,'1.1'],['target','Destination'],
          ['port','Forward port',:number,80],['websockets','WebSocket upgrade',:check],['cache','Cache assets',:check],
          ['block_exploits','Block common exploits',:check],
          ['proxy_redirect','Proxy redirects',:check,true],['proxy_buffering','Proxy buffering',:check,true],['redirect_url','Redirect destination'],['redirect_code','HTTP status',%w[301 302 303 307 308]],
          ['preserve_path','Preserve path and query',:check]]
-       sections['TLS'] = [['certificate_id','Certificate',certs],['force_ssl','Force HTTPS',:check],['acme_passthrough',"Let's Encrypt port 80 passthrough",:check],['acme_port','HTTP challenge destination port',:number,80],['http2','HTTP/2',:check],['http3','HTTP/3',:check,true],['hsts','HSTS',:check],['hsts_subdomains','HSTS subdomains',:check]]
+       sections['TLS'] = [['certificate_id','Certificate',certs],['force_ssl','Force HTTPS',:check],['acme_passthrough',"Let's Encrypt port 80 passthrough",:check],['acme_port','HTTP challenge destination port',:number,80],['http2','HTTP/2',:check,true],['http3','HTTP/3',:check,true],['hsts','HSTS',:check],['hsts_subdomains','HSTS subdomains',:check]]
      else
        sections['General'] += [['incoming_port','Incoming port',:number],['target','Destination hostname or IP'],['port','Destination port',:number],
          ['tcp','TCP',:check,true],['udp','UDP',:check],['stream_tls','Terminate TLS on TCP port',:check],
@@ -37,7 +38,7 @@
        ['otp_bypass_ids','Skip OTP only · IP and network lists',opts.call(Store.all('lists').select { |l| %w[ip network].include?(l['type']) })],['new_key','Create a named TOTP-only key']]
      sections['Login'] << ['forward_auth','Pass Authorization to upstream',:check] if web
      sections['Managers'] = [['manager_ids','Assigned managers',users_opt]] if admin
-     sections['Advanced'] = [['tuning','Proxy settings',:area],['locations','Custom locations · JSON array',:area,[]],['advanced','Custom NGINX configuration · Server directives',:area]] if admin && web
+     sections['Advanced'] = [['tuning','Proxy settings',:area],['locations','Custom locations · JSON array',:area,[]],['advanced','Custom Angie configuration · Server directives',:area]] if admin && web
    elsif %w[users members].include?(@kind)
      sections['Account'] = [['username','Username'],['name','Display name'],['email','Email'],['enabled','Active',:check]]
      sections['Account'] << ['admin','Administrator',:check] if @kind == 'users'
@@ -58,7 +59,7 @@
      sections['Network'] = [['global_ids','Global blocklist · overrides every exemption',lists],
        ['trusted_proxies','Trusted reverse proxies',:area],['dns_grace','DNS failure grace in seconds',:number,300],['geoip_source','Country source',{'ipdeny'=>'IPdeny · OpenWrt banIP · every 6 hours','mmdb'=>'Custom MMDB URL','paused'=>'Keep local data · no downloads'}],
        ['geoip_url','Country MMDB update URL']]
-     sections['Nginx'] = [['log_interval','Read Nginx access logs every (seconds, 1–60)',:number,15],
+     sections['Angie'] = [['log_interval','Read Angie access logs every (seconds, 1–60)',:number,15],
        ['stream_check_interval','TCP/UDP permission check interval (seconds)',:decimal,Access::DEFAULT_STREAM_CHECK_INTERVAL],
        ['default_site','Unmatched requests',Admin::UNMATCHED_RESPONSES,'block'],['default_redirect_url','Default redirect URL'],['default_html','Default site HTML',:area],['advanced_http','HTTP directives',:area]]
      sections['Security'] = [['blocked_response','Blocked connection handling',Admin::BLOCKED_RESPONSES,'444'],
@@ -108,7 +109,7 @@
         <p data-non-console class="text-secondary">Leave authentication off for public access. A TOTP-only key identifies the key, not the person. The setup code appears once after saving.</p>
         <p data-console-only hidden>The host login is optional and runs before console sign-in. The console always requires a management account and checks its own TOTP settings.</p>
         <% Array(r['totp_keys']).each_with_index do |key,n| %><label class="form-check"><input class="form-check-input" name="remove_keys[]" value="<%= n %>" type="checkbox">Remove <%= h key['name'] %></label><% end %>
-      <% when 'Advanced' %><p class="form-hint mb-2" data-proxy-only>Turn off a row to inherit the NGINX setting. A matching custom directive takes precedence.</p>
+      <% when 'Advanced' %><p class="form-hint mb-2" data-proxy-only>Turn off a row to inherit the Angie setting. A matching custom directive takes precedence.</p>
       <% when 'Network' %><div class="alert alert-warning">A global block can lock you out of this console. Recovery requires local command-line access.</div>
       <% when 'Management' %><p>Leave the hostname blank to allow access by IP or hostname. To restrict access, first open this console at the exact hostname you want to keep. This will block localhost and IP access. Configure wildcard names under Certificates.</p>
       <% when 'General' %><% unless web %><p>The authorization page grants access to the entire client IP. Keep the tab open. Publish the stream ports in Docker before use.</p><% end %>
@@ -138,13 +139,13 @@
             <fieldset class="border rounded p-3" id="trusted-proxies">
               <legend class="float-none w-auto px-1 fs-4 mb-0">Trusted reverse proxies</legend>
               <div class="d-flex flex-wrap gap-3 mb-2 align-items-center">
-                <span class="badge bg-green-lt">Built-in Nginx · automatic</span>
+                <span class="badge bg-green-lt">Built-in Angie · automatic</span>
                 <span>Connected peer <code><%= h @peer %></code></span>
                 <span>Effective client <code><%= h @ip %></code></span>
               </div>
-              <p class="mb-1"><strong>Leave this list empty for direct connections.</strong> The built-in NGINX is already handled automatically.</p>
+              <p class="mb-1"><strong>Leave this list empty for direct connections.</strong> The built-in Angie is already handled automatically.</p>
               <p class="mb-1">If another proxy sits in front of this gateway, add its address only if it replaces or sanitizes client IP headers. For example, if a load balancer at <code>10.0.0.5</code> forwards requests here, add <code>10.0.0.5</code>.</p>
-              <p class="text-secondary mb-1"><strong>Connected peer</strong> is the address NGINX sees. <strong>Effective client</strong> is the address used for network rules, sign-in locks and OTP exemptions after checking forwarded headers.</p>
+              <p class="text-secondary mb-1"><strong>Connected peer</strong> is the address Angie sees. <strong>Effective client</strong> is the address used for network rules, sign-in locks and OTP exemptions after checking forwarded headers.</p>
               <p class="text-secondary mb-2">This applies to management, HTTP hosts and stream sign-in pages. TCP and UDP connections always use the direct peer. Cloudflare-only services use a separate check.</p>
               <div data-proxies>
                 <% (Array(value) + ['']).each do |entry| %>
@@ -174,7 +175,7 @@
                 </div>
               <% end %>
               <p class="form-hint">Use time units such as 30s or 5m. Buffer sizes accept bytes, k or m. Large buffers can increase memory use during concurrent uploads.</p>
-              <p class="form-hint"><strong>client_max_body_size</strong> limits the entire request body. Use bytes, k, m or g. New hosts use 100m. Turning it off inherits the NGINX limit (normally 1m). A value of 0 removes the limit.</p>
+              <p class="form-hint"><strong>client_max_body_size</strong> limits the entire request body. Use bytes, k, m or g. New hosts use 100m. Turning it off inherits the Angie limit (normally 1m). A value of 0 removes the limit.</p>
               <p class="form-hint">Large uploads can fill the default 64 MiB tmpfs. To stream uploads to the destination, add <code>proxy_request_buffering off;</code> under Server directives.</p>
             </div>
           <% elsif key=='locations' %>
@@ -191,11 +192,13 @@
             </fieldset>
           <% elsif mode == :check %>
             <label class="form-check form-switch mb-0"><input class="form-check-input" type="checkbox" name="<%= key %>" value="1" <%= 'checked' if value %> <%= %(aria-describedby="#{hints[key]}") if hints.key?(key) %>><span class="form-check-label"><%= label %></span></label>
-            <% if key == 'http3' %>
+            <% if key == 'http2' %>
+              <div class="form-hint">Browser to Angie. Available when the host serves HTTPS, even with an HTTP destination.</div>
+            <% elsif key == 'http3' %>
               <div class="form-hint" id="http3-hint">
-                <%= web ? 'Applies only when HTTPS is active.' : 'Applies only to the HTTPS sign-in page. Stream forwarding is unchanged.' %>
+                <%= web ? 'Browser to Angie. Available when the host serves HTTPS.' : 'Applies only to the HTTPS sign-in page. Stream forwarding is unchanged.' %>
                 Publish UDP port 443 alongside TCP 443. Clients can still use HTTPS over TCP.
-                <% unless Proxy.http3_supported? %><strong class="text-warning-emphasis">This NGINX build lacks HTTP/3 support. Only TCP is available.</strong><% end %>
+                <% unless Proxy.http3_supported? %><strong class="text-warning-emphasis">This Angie build lacks HTTP/3 support. Only TCP is available.</strong><% end %>
               </div>
             <% elsif key == 'acme_passthrough' %>
               <div class="form-hint">Only HTTP requests for <code>/.well-known/acme-challenge/&lt;token&gt;</code> can use this port. Local tokens take priority. This path skips sign-in, host access rules and Force HTTPS. Global blocks still apply.</div>
@@ -232,7 +235,7 @@
               <div class="form-hint">Enable this for apps such as Portainer that use an Authorization header after sign-in. Only forward credentials to a trusted destination. This also forwards Basic credentials used for host sign-in.</div>
             <% elsif key == 'cloudflare_only' %>
               <div id="cloudflare-rule-hint" class="form-hint">
-                When enabled, only Cloudflare can connect directly to NGINX. An <%= rule_caption('allow') %> match cannot bypass this check.
+                When enabled, only Cloudflare can connect directly to Angie. An <%= rule_caption('allow') %> match cannot bypass this check.
                 The lists below then check the visitor IP from <code>CF-Connecting-IP</code>. The proxy also uses this verified address for X-Forwarded-For, X-Real-IP, access logs and country lookup. If the header is missing, the Cloudflare peer IP is used.
               </div>
             <% end %>
@@ -243,15 +246,21 @@
               <select id="f-<%= key %>" <%= 'disabled' if key == 'landlock_mode' && Isolation.overridden? %> class="form-select" <%= %(aria-label="#{label}") if effect %> name="<%= key %><%= '[]' if multiple %>" <%= 'multiple size="5"' if multiple %>>
                 <% mode.each do |v,text| %><option value="<%= h v %>" <%= 'selected' if Array(value).map(&:to_s).include?(v.to_s) %>><%= h(text || v) %></option><% end %>
               </select>
-              <% if key == 'blocked_response' %>
+              <% if key == 'upstream_http_version' %>
+                <p class="form-hint mb-0" id="upstream-version-hint"
+                   data-location-tls="<%= Array(r['locations']).all? { |route| route.is_a?(Hash) && route['scheme'] == 'https' } %>"
+                   data-location-basic="<%= Array(r['locations']).any? { |route| route.is_a?(Hash) && route['access'].is_a?(Hash) && route['access']['login'] == 'basic' } %>">
+                  Angie to destination. HTTP/2 and HTTP/3 require HTTPS on the host, destination and all custom locations. Both verify certificates and disable WebSocket upgrade. HTTP/3 also requires UDP.
+                </p>
+              <% elsif key == 'blocked_response' %>
                 <p class="form-hint mb-1">Global blocks, hard locks, failed Cloudflare requirements and network denials use this response. Sign-in failures and backend responses are unchanged.</p>
-                <p class="form-hint mb-1">With 444 (default), NGINX closes the connection without an HTTP response. On HTTPS the TLS handshake has already completed. Cloudflare may show error 520.</p>
-                <p class="form-hint mb-0">Unmatched hostnames follow this setting unless you choose another response under <strong>Nginx → Unmatched requests</strong>.</p>
+                <p class="form-hint mb-1">With 444 (default), Angie closes the connection without an HTTP response. On HTTPS the TLS handshake has already completed. Cloudflare may show error 520.</p>
+                <p class="form-hint mb-0">Unmatched hostnames follow this setting unless you choose another response under <strong>Angie → Unmatched requests</strong>.</p>
               <% elsif key == 'default_site' %>
-                <p class="form-hint">Choose how NGINX handles HTTP requests that match no host. The default follows <strong>Security → Blocked connection handling</strong>. A global block still takes priority.</p>
+                <p class="form-hint">Choose how Angie handles HTTP requests that match no host. The default follows <strong>Security → Blocked connection handling</strong>. A global block still takes priority.</p>
               <% elsif key == 'type' && web && admin %>
                 <div data-console-only hidden>
-                  <p class="form-hint mb-0">This hostname opens the local management console over HTTPS. NGINX connects internally without a destination IP or port. Use Access to restrict who can reach the console.</p>
+                  <p class="form-hint mb-0">This hostname opens the local management console over HTTPS. Angie connects internally without a destination IP or port. Use Access to restrict who can reach the console.</p>
                   <p class="text-danger mt-1 mb-0" id="console-conflict" role="alert" hidden>Switch back to Proxy host and remove assigned managers, custom locations and server directives before using the management console type.</p>
                 </div>
               <% elsif key == 'geoip_source' %>
@@ -274,7 +283,7 @@
               <% if key == 'advanced' %>
                 <p class="form-hint mb-1">Inserted inside this host's <code>server { … }</code> block. For one path, use Custom locations. Raw directives can override access controls.</p>
               <% elsif %w[advanced_http locations].include?(key) %>
-                <p class="form-hint mb-1">Review custom NGINX directives as privileged configuration. They can override access controls. A syntax check cannot verify your access policy.</p>
+                <p class="form-hint mb-1">Review custom Angie directives as privileged configuration. They can override access controls. A syntax check cannot verify your access policy.</p>
               <% elsif key == 'access_log_redact_terms' %>
                 <p class="form-hint mb-1">Add up to 32 literal terms, one per line. Use 1–64 letters (A–Z), digits, dots, underscores or hyphens. Matching ignores case and can include part of a word.</p>
                 <p class="form-hint mb-1">Adding <code>ticket</code> turns <code>/ticket/123</code> into <code>/ticket/[redacted]</code>. Built-in terms stay active. Changes apply to new entries across all services.</p>

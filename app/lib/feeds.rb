@@ -374,10 +374,5 @@ module Feeds
     when 'mmdb'
       refresh_geoip(settings['geoip_url']) if due?('geoip')
     end
-    if due?('retention')
-      before = Time.now.to_i - 86_400 * Integer(settings.fetch('retention', 30))
-      Store.db[:records].where(kind: 'login_logs').where(Sequel.function(:json_extract, :payload, '$.at') < before).delete
-      update('retention', [], 3600)
-    end
   end
 end

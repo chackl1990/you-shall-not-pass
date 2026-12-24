@@ -453,9 +453,9 @@ class LogbookTest < GateTest
     assert_empty Logbook.text('saved_access', @manager, ip: 'db8')
     Store.save('hosts', @host.merge('manager_ids' => []))
     assert_empty Access.recent_log('saved_access', @manager)
-    Logbook.retention(now: at + 86_401)
+    AccessArchive.prune(Logbook.retention_cutoff(at + 86_401))
     assert_empty Logbook.text('access', @admin)
-    Logbook.retention(now: at + 2 * 86_400)
+    AccessArchive.prune(Logbook.retention_cutoff(at + 2 * 86_400))
     assert_empty access_files
   end
 
@@ -927,22 +927,6 @@ class LogbookTest < GateTest
     assert_equal 'worker_connections 2048 exceeds nofile 1024', rows.fetch('Open-file configuration')['detail']
     assert_equal 'Worker connection limit reached', rows.fetch('Connection capacity')['detail']
     refute_match(/secret|private/, rows.to_s)
-  end
-
-  def test_database_retention_is_hourly_but_archive_cutoff_tracks_each_pass
-    Store.save('settings', Store.settings.merge('retention' => 1))
-    Logbook.retention(now: @now)
-    %w[audit login_logs].each { |kind| Store.save(kind, 'at' => @now - 90_000) }
-    rows = Store.db[:records].where(kind: %w[audit login_logs])
-    rows.update(updated: @now - 90_000)
-    cutoffs = []
-    AccessArchive.stub(:prune, ->(at) { cutoffs << at }) do
-      Logbook.retention(now: @now + 3599)
-      assert_equal 2, rows.count
-      Logbook.retention(now: @now + 3600)
-      assert_equal 0, rows.count
-    end
-    assert_equal [@now + 3599 - 86_400, @now + 3600 - 86_400], cutoffs
   end
 
   def test_geoip_refresh_does_not_slow_history_flushes

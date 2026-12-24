@@ -114,7 +114,9 @@ worker('Updates', wait: Updates.method(:wait_for_check)) do
   Maintenance.automatic_gems
   Updates.automatic unless ENV['YSNP_DISABLE_UPDATE_CHECK'] == '1'
 end
-worker('Backups', wait: -> { sleep 300 }) { Backups.tick }
+worker('Database cleanup and backups', wait: -> { sleep Backups::CHECK_INTERVAL }) do
+  Backups.hourly_check
+end
 worker('Feeds') { Feeds.tick }
 worker('Certificates', wait: Certificates.method(:wait_for_work)) do
   if !Maintenance.restarting? && Certificates.run_worker
@@ -125,7 +127,7 @@ worker('Retention') do
   Identity.cleanup
   now = Time.now.to_i
   Store.db[:leases].where { expires <= now }.delete
-  Logbook.retention(now: now)
+  AccessArchive.prune(Logbook.retention_cutoff(now))
   AccessArchive.rotate(now: now) unless Store.monitoring?
 end
 begin

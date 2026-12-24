@@ -48,18 +48,18 @@
               <input class="form-control" type="number" name="keep" min="1" max="100" required value="<%= h policy['keep'] %>">
             </label>
           </div>
-          <p class="form-hint mt-2">Older scheduled snapshots are removed after the next successful run. Manual snapshots stay until you delete them.</p>
+          <p class="form-hint mt-2">Schedules are checked hourly after database cleanup. Older scheduled snapshots are removed after the next successful run. Manual snapshots stay until you delete them.</p>
           <button type="submit" class="btn btn-outline-primary" name="action" value="schedule">Save schedule</button>
           <% if policy['next'] %>
-            <% next_at = [policy['next'], policy['failure'].to_i + 900].max %>
-            <span class="ms-2 text-secondary">Next run <time data-time="<%= next_at %>"><%= Time.at(next_at).utc %></time></span>
+            <% next_at = [policy['next'], policy['failure'].to_i + Backups::CHECK_INTERVAL].max %>
+            <span class="ms-2 text-secondary">Due <time data-time="<%= next_at %>"><%= Time.at(next_at).utc %></time></span>
           <% end %>
         </form>
       </div>
     </div>
   </section>
   <% if policy['failure'] %>
-    <div class="col-12"><div class="alert alert-danger">The last scheduled backup failed. Check disk space and permissions. The scheduler retries after 15 minutes.</div></div>
+    <div class="col-12"><div class="alert alert-danger">The last scheduled backup failed. Check disk space and permissions. The scheduler retries at the next eligible hourly check.</div></div>
   <% end %>
   <section class="col-12">
     <div class="card">

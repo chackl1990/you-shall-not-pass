@@ -15,9 +15,8 @@ These are application defaults, not observations of a particular installation. S
 | Archive writer | On log read or each 4,096 queued rows | Sleeps on a queue. Rotation and gzip run at the first daily pass after midnight UTC. File pruning follows the retention cutoff day. |
 | Process health and restart checks | Up to 5 s | Signals, policy edits and restart deadlines wake the loop early. Recheck after 0.3 s when certificate work delays a due restart. Puma thread reaping is configured at 5 s. |
 | Security cleanup | Startup, then 60 s | Expire sessions, form keys, used OTP records older than 120 s and stream grants. The same worker updates the access archive cutoff each pass. |
-| Historical database cleanup | Startup, then hourly | Delete expired login, audit, Angie error and hourly traffic records even with monitoring disabled. Retention defaults to 30 days. Expired database records can remain until the next pass. |
-| Backup scheduler | Startup, then 5 min | Off by default. Hourly, daily or weekly if configured. Busy jobs retry next pass. Failed jobs retry on the first pass after 15 min. |
-| Feed scheduler | Startup, then 60 s | Check due sources, including DNS names in lists, locks and trusted proxies. The feed worker also applies an hourly login-log cutoff by event timestamp. |
+| Database cleanup and backup check | Startup, then 60 min after each run | One worker deletes expired login, audit, Angie error and traffic history records, then immediately checks for a due backup. Login records expire by event or update time. Retention defaults to 30 days even with monitoring disabled. Backups default to off. Busy or failed jobs wait for the next eligible pass. |
+| Feed scheduler | Startup, then 60 s | Check due sources, including DNS names in lists, locks and trusted proxies. |
 | DNS | Shortest DNS TTL, minimum 60 s | Next due feed pass. DNS errors normally retry after 60 s. |
 | Cloudflare ranges | 6 h when needed | Next due feed pass. A failed refresh normally retries after 60 s. |
 | External lists | 6 h per list, configurable 5 min–7 days | Enabled feeds only. On failure retry after 60 s. |

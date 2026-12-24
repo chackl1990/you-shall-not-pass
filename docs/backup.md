@@ -24,10 +24,15 @@ The application normalizes the mode of its own backup directory to 0700. It refu
 
 The scheduler starts disabled. Select **Hourly**, **Daily** or **Weekly** and
 keep between 1 and 100 scheduled snapshots. Saving starts a fresh interval
-of 1, 24 or 168 hours. The console displays the next run in browser time.
-The worker checks at startup and every five minutes, catches up once after downtime, and retries
-a failed job on the first check at least 15 minutes later. A busy certificate or snapshot operation
-defers that run to the next check. A successful scheduled backup prunes
+of 1, 24 or 168 hours. The console displays the due time in browser time.
+At startup and 60 minutes after each run, the same worker removes expired database
+history and then immediately checks whether a scheduled snapshot is due.
+If cleanup fails, the worker logs the error and retries the sequence next hour.
+A backup can therefore start about an hour after its due time. Only one missed
+run is caught up. Busy jobs wait for the next check. Failed jobs retry on the
+first check at least an hour later. Manual backups remain available on demand.
+
+A successful scheduled backup prunes
 older scheduled copies beyond the configured count. It leaves manual
 snapshots untouched. Review the audit log for backup operations.
 

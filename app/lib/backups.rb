@@ -3,10 +3,12 @@
 require 'time'
 require_relative 'backup_restore'
 require_relative 'maintenance'
+require_relative 'logbook'
 
 module Backups
   extend self
   class WrongPassword < StandardError; end
+  CHECK_INTERVAL = 3600
   INTERVALS = { 'off' => 0, 'hourly' => 3600, 'daily' => 86_400, 'weekly' => 604_800 }.freeze
   NAME = /\A(\d{8}T\d{6}Z)-(manual|scheduled)-[0-9a-f]{12}(?:\.zip)?\z/
 
@@ -100,6 +102,11 @@ module Backups
     raise ArgumentError, 'Backup operation failed. Check storage permissions, available space and snapshot integrity.'
   end
 
+  def hourly_check
+    Logbook.retention(now: Time.now.to_i)
+    tick
+  end
+
   def tick(now = Time.now.to_i)
     return unless due?(policy, now)
     lock do
@@ -132,7 +139,7 @@ module Backups
 
   def due?(schedule, now)
     schedule['interval'] != 'off' && schedule['next'] && schedule['next'] <= now &&
-      (!schedule['failure'] || schedule['failure'] + 900 <= now)
+      (!schedule['failure'] || schedule['failure'] + CHECK_INTERVAL <= now)
   end
 
   def lock(&block)

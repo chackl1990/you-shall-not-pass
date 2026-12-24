@@ -16,7 +16,6 @@ module Logbook
   extend self
   DEFAULT_LOG_INTERVAL = 30
   GEOIP_CHECK_INTERVAL = 300
-  RETENTION_INTERVAL = 3600
   SCOPE = /\A(?:admin|default|(?:hosts|streams):[1-9]\d{0,18})\z/
   METHODS = %w[GET HEAD POST PUT DELETE OPTIONS CONNECT TRACE PATCH COPY LOCK MKCOL MOVE PROPFIND PROPPATCH UNLOCK].freeze
   STATS = %i[requests client_errors server_errors bytes received].freeze
@@ -143,7 +142,7 @@ module Logbook
     @denials = {}
     @countries&.close
     @countries = CountryCounters.new
-    @geoip_checked_at = @pruned_at = nil
+    @geoip_checked_at = nil
     @servers = {}
     Store.db.create_table?(:nginx_errors) do
       Integer :at, null: false
@@ -343,16 +342,19 @@ module Logbook
     RamEvents.flush
   end
 
-  # Called by the retention worker even when monitoring is disabled.
-  def retention(now:)
-    cutoff = now - 86_400 * Integer(Store.settings.fetch('retention', 30)).clamp(1, 365)
-    AccessArchive.prune(cutoff)
-    return if @pruned_at && (now - @pruned_at).between?(0, RETENTION_INTERVAL - 1)
+  def retention_cutoff(now)
+    now - 86_400 * Integer(Store.settings.fetch('retention', 30)).clamp(1, 365)
+  end
 
-    Store.db[:records].where(kind: %w[login_logs audit]).where { updated < cutoff }.delete
+  # Finish historical deletes before the scheduler opens a backup snapshot.
+  def retention(now:)
+    cutoff = retention_cutoff(now)
+    records = Store.db[:records]
+    records.where(kind: 'audit').where { updated < cutoff }.delete
+    event_time = Sequel.function(:json_extract, :payload, '$.at')
+    records.where(kind: 'login_logs').where((Sequel[:updated] < cutoff) | (event_time < cutoff)).delete
     Store.db[:nginx_errors].where { at < cutoff }.delete
     Store.db[:http_hours].where { at < cutoff }.delete
-    @pruned_at = now
   end
 
   # Only HTTP traffic for currently assigned services is included. This excludes

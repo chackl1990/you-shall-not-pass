@@ -306,6 +306,8 @@ class AccessTest < GateTest
     Access.attempt('admin', IP, true)
     Store.save('settings', Store.settings.merge('geoip_source'=>'paused'))
     Feeds.tick
+    assert_equal 2, Store.all('login_logs').size
+    Logbook.retention(now: Time.now.to_i)
     assert_equal 1, Store.all('login_logs').size
   end
 

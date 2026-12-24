@@ -18,6 +18,22 @@ class BackupsTest < GateTest
     Backups.perform({ 'action' => name }.merge(fields), @admin)
   end
 
+  def test_hourly_cleanup_precedes_the_backup_check
+    assert_equal 3600, Backups::CHECK_INTERVAL
+    now = Time.now.to_i
+    Store.save('settings', Store.settings.merge('retention' => 1, 'monitoring_enabled' => false))
+    %w[audit login_logs].each { |kind| Store.save(kind, 'at' => now) }
+    rows = Store.db[:records].where(kind: %w[audit login_logs])
+    rows.update(updated: now - 90_000)
+    Store.save('login_logs', 'at' => now - 90_000)
+    Store.save('login_logs', 'at' => now)
+    assert_equal 4, rows.count
+    checks = []
+    Backups.stub(:tick, -> { checks << rows.count }) { Backups.hourly_check }
+    assert_equal [1], checks
+    assert_equal [now], Store.all('login_logs').map { |row| row['at'] }
+  end
+
   def test_repairs_owner_permissions_without_following_links
     path = File.join(Store.data, 'backups')
     Dir.mkdir(path)
@@ -133,9 +149,9 @@ class BackupsTest < GateTest
     Backups.tick(due)
     assert_equal due, Backups.policy['failure']
     File.unlink(bad)
-    Backups.tick(due + 899)
+    Backups.tick(due + 3599)
     assert_equal previous, Backups.entries
-    Backups.tick(due + 900)
+    Backups.tick(due + 3600)
     assert_nil Backups.policy['failure']
     assert_equal 1, Backups.entries.length
     refute_equal previous, Backups.entries

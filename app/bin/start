@@ -42,6 +42,11 @@ Gate.setup
 Identity.setup
 management_renewed = Certificates.setup
 Store.db[:leases].delete
+acl_refresh = Queue.new
+Store.acl_refresh = lambda do
+  acl_refresh << true if acl_refresh.empty?
+  Maintenance.wake
+end
 checks = AccessListener.new
 at_exit { checks.stop }
 portal = PortalProcess.new(public_socket: File.join(Store.data, 'run', 'public.sock'))
@@ -146,6 +151,14 @@ begin
       if (pid = portal.recover)
         Monitoring.portal_pid = pid
         Logbook.management 'Ruby-Public restarted.'
+      end
+    end
+    unless stopping || Maintenance.restarting? || acl_refresh.empty?
+      acl_refresh.clear
+      begin
+        Proxy.apply(reuse: true)
+      rescue StandardError => e
+        Logbook.management "Native IP refresh failed (#{e.class}). Ruby checks remain active."
       end
     end
     Maintenance.wait unless stopping

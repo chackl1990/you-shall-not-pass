@@ -44,12 +44,13 @@ class PortalPolicy
     elsif op != 'redirect'
       return denied unless Proxy.login?(@resource)
     end
+    settings = Store.settings
     @ip = if @resource['cloudflare_only']
             Access.client_ip(peer, nil, data['cf'], cloudflare:true) { |ip| @verified_visitor = ip }
           else
-            Access.client_ip(peer, data['xff'], data['real'])
+            Access.client_ip(peer, data['xff'], data['real'], settings: settings)
           end
-    decision = Access.check(@resource, @ip, scope:@scope, peer:peer) { |reason| return denied(reason) }
+    decision = Access.check(@resource, @ip, scope:@scope, peer:peer, settings:settings) { |reason| return denied(reason) }
     return denied unless %i[allow login].include?(decision)
     # Redirects are fixed by NGINX and never authorize a backend or a login.
     return [204, {}, nil] if op == 'redirect'

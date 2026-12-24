@@ -214,10 +214,10 @@ class Monitoring
 
   def sample_system(now, pid)
     status = @status.read
-    enabled = !!pid && Proxy.native_monitoring?(Store.settings)
+    enabled = !!pid && Store.native_metrics?
     native = @native_reader.read if status && enabled
     @traffic.native_sample(enabled, native&.dig(:traffic), now) if pid
-    native[:summary] = AngieMetrics.summary(native) if native
+    native = native.merge(summary: AngieMetrics.summary(native)) if native
     @guard.synchronize { @sampled_at, @sampled_pid, @nginx, @native = now, pid, status, native }
     return unless pid
     @system = @resources.sample(pid, public_pid: @portal_pid, relay_pid: @streams.pid)
@@ -320,7 +320,7 @@ class Monitoring
       NGINX.each { |field, metadata| write.call(*metadata, status.fetch(field)) }
       write.call('angie_connections_active', :gauge, NGINX.fetch(:active).last, status.fetch(:active))
     end
-    if Proxy.native_monitoring?(Store.settings)
+    if Store.native_metrics?
       write.call('angie_native_metrics_up', :gauge, 'Whether the latest private native Angie API sample succeeded.', native ? 1 : 0)
       output << AngieMetrics.prometheus(native, Logbook.block_labels.keys) if native
     end

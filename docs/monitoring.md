@@ -10,7 +10,7 @@ Authentication, security records, stream authorization checks and startup checks
 
 **Angie · Responses by host** lists the response count, all five HTTP classes and body bytes for each visible host in the current sampled window. The aggregate rate includes stream sign-in pages. Both views exclude console traffic on port 81 and on the optional [management console hostname](proxy.md#local-management-console). Angie connection states include all listeners.
 
-Ruby-Management handles the console, background jobs and the direct SCGI access checks from Angie, including checks for hosts without a login. Ruby-Public handles host and stream sign-in pages, forms and assets. It can remain idle during ordinary application traffic. Ruby-Relay handles TCP and UDP forwarding for enabled streams.
+Ruby-Management handles the console, background jobs and the direct SCGI access checks from Angie, when a request needs a live policy decision. See [management timers](management-timers.md). Ruby-Public handles host and stream sign-in pages, forms and assets. It can remain idle during ordinary application traffic. Ruby-Relay handles TCP and UDP forwarding for enabled streams.
 
 ## What the numbers mean
 

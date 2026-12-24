@@ -24,6 +24,7 @@ class AccessListener
   def alive? = !@server.closed? && @threads.all?(&:alive?)
 
   def stop
+    Store.invalidate_acl
     @server.close
     @threads.each { |thread| thread.join(0.1) }
     File.unlink(@path) if @path && File.socket?(@path)

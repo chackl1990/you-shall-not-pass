@@ -13,6 +13,7 @@ require_relative 'logbook'
 require_relative 'location_policy'
 require_relative 'nginx_isolation'
 require_relative 'request_block'
+require_relative 'native_access'
 
 # Only administrator-authored advanced sections are allowed to contain raw
 # Angie directives. Everything else is rendered from validated scalar values.
@@ -670,7 +671,7 @@ module Proxy
       #{errors(except: gui ? [401, 403] : [403])}
       auth_request_set $gate_visitor $upstream_http_x_gate_visitor;
       auth_request_set $gate_auth_status $upstream_status;
-      auth_request_set $gate_block $upstream_http_x_gate_block;
+      auth_request_set $gate_block $acl_reason;
       auth_request_set $backend_cookie $gate_clean_cookie;
       auth_request_set $gate_redirect $upstream_http_x_gate_redirect;
       #{gui ? 'error_page 401 = @login;' : ''}
@@ -772,7 +773,7 @@ module Proxy
     directives.map { |key, value| "#{key} #{value};" }.join("\n      ")
   end
 
-  def location(item, route, index, prefixes, version)
+  def location(item, route, index, prefixes, version, acl)
     policy = index.zero? ? nil : LocationPolicy.policy(route)
     effective = policy || item
     uri = "/_nrg/check/#{index}"
@@ -788,6 +789,7 @@ module Proxy
         internal;
         # Only the public location enforces upload size. This check receives no body.
         client_max_body_size 0;
+        #{acl&.check(item, effective, index)}
         #{scgi_backend(scope, check: true, selector: selector, basic: effective['login'] == 'basic')}
       }
     NGINX
@@ -831,14 +833,14 @@ module Proxy
     end.join
   end
 
-  def locations(item, prefixes = [''])
+  def locations(item, prefixes = [''], acl = nil)
     case item['type']
     when 'proxy'
       version = upstream_version(item)
       routes = Array(item['locations'])
-      blocks = routes.each_with_index.map { |r, i| location(item, r, i + 1, prefixes, version) }
+      blocks = routes.each_with_index.map { |r, i| location(item, r, i + 1, prefixes, version, acl) }
       unless routes.any? { |r| r['path'] == '/' }
-        blocks << location(item, item.merge('path' => '/', 'advanced' => ''), 0, prefixes, version)
+        blocks << location(item, item.merge('path' => '/', 'advanced' => ''), 0, prefixes, version, acl)
       end
       unless prefixes.include?('')
         blocks << 'location / { return 404; }'
@@ -966,7 +968,7 @@ module Proxy
     CONF
   end
 
-  def server(item, names, stream: false, prefixes: [''], quic: false, native: false)
+  def server(item, names, stream: false, prefixes: [''], quic: false, native: false, acl: nil)
     id = Integer(item['id'])
     scope = "#{stream ? 'streams' : 'hosts'}:#{id}"
     console = !stream && item['type'] == 'management'
@@ -1033,7 +1035,7 @@ module Proxy
         }
         #{compatibility_variables(item)}
         #{RamEvents.directives(item['advanced'])}
-        #{locations(item, prefixes)}
+        #{locations(item, prefixes, acl)}
       NGINX
     end
     (force ? plain : '') + config + "}\n"
@@ -1238,6 +1240,7 @@ module Proxy
       domains << name
       servers << server(stream, name, stream: true, quic: quic, native: native)
     end
+    acl = NativeAccess.new(settings, "#{directory}/acl-#{version}") if version.match?(/\A[a-f0-9]{24}\z/)
     hosts.each do |item|
       if item['type'] == 'management'
         name = validate_console!(item)
@@ -1252,7 +1255,7 @@ module Proxy
       end
       domains.concat(groups.keys)
       groups.keys.group_by { |name| groups[name] }.each do |prefixes, names|
-        servers << server(item, names.join(' '), prefixes: prefixes, quic: quic, native: native)
+        servers << server(item, names.join(' '), prefixes: prefixes, quic: quic, native: native, acl: acl)
       end
     end
     if domains.uniq.size != domains.size || streams.any? { |s| login?(s) && host(s['auth_domain']) == restricted }
@@ -1322,6 +1325,14 @@ module Proxy
           "" $http_cookie;
           default $upstream_http_x_gate_cookie;
         }
+        map $request $acl_action { default ruby; }
+        map $acl_action $acl_reason {
+          default $upstream_http_x_gate_block;
+          global_block global_block;
+          deny_list deny_list;
+          default_deny default_deny;
+        }
+        #{acl&.maps}
         #{console_maps.join("\n")}
         #{access_logging(settings, events_dir).rstrip.gsub("\n", "\n    ")}
         ssl_protocols TLSv1.2 TLSv1.3;
@@ -1399,6 +1410,9 @@ module Proxy
   end
 
   def apply(bootstrap: false, reuse: false)
+    unless Store.db.in_transaction?
+      return Store.db.transaction(mode: :immediate) { apply(bootstrap: bootstrap, reuse: reuse) }
+    end
     MUTEX.synchronize do
       dir = directory
       FileUtils.mkdir_p("#{dir}/empty")
@@ -1411,6 +1425,9 @@ module Proxy
         end
       end
     end
+  rescue Sequel::DatabaseError => e
+    raise e.wrapped_exception if e.wrapped_exception.is_a?(ConfigError)
+    raise
   rescue SystemCallError => e
     raise ConfigError, e.message
   end
@@ -1435,11 +1452,15 @@ module Proxy
       candidate = preview(version: version)
       if reuse && previous
         old_version = previous[/location \/ \{ return 200 "([0-9a-f]{24})"; \}/, 1]
-        return true if old_version && candidate.sub(version, old_version) == previous && serving?(old_version)
+        if old_version && candidate.gsub(version, old_version) == previous && serving?(old_version)
+          Store.publish_acl("#{dir}/acl-#{old_version}") if previous.include?("/acl-#{old_version}")
+          return true
+        end
       end
       File.write(temp, candidate, perm: 0o600)
       validate(temp)
       File.rename(temp, file)
+      Store.publish_acl("#{dir}/acl-#{version}") if candidate.include?("/acl-#{version}")
       return true if bootstrap
       begin
         pid = Integer(File.read("#{runtime}/nginx.pid").strip, 10)

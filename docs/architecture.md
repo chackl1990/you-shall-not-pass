@@ -10,7 +10,7 @@ In this example, only Internet traffic crosses the edge firewall. Trusted LAN cl
 
 | Incoming traffic | Route inside the container |
 | --- | --- |
-| HTTP applications on 80/TCP and HTTPS applications on 443/TCP and 443/UDP | Angie checks access directly with Ruby-Management over `checks.sock`. Angie forwards permitted requests to the configured host. |
+| HTTP applications on 80/TCP and HTTPS applications on 443/TCP and 443/UDP | Angie handles [eligible static IP decisions](access.md#native-ip-checks) locally and sends remaining checks to Ruby-Management over `checks.sock`. Angie forwards permitted requests to the configured host. |
 | Host and stream sign-in pages on 443/TCP and 443/UDP | Angie sends portal requests to Ruby-Public over `public.sock`. Ruby-Public asks Ruby-Management to verify sign-ins over private socket pairs and returns the response to Angie. |
 | Console and API on 81/TCP, metrics on 82/TCP | Angie sends these requests directly to Puma in Ruby-Management, including the console login. |
 | Optional [management console host](proxy.md#local-management-console) on 443 | Angie first checks the host policy over `checks.sock`. Only approved UI requests go to Puma. The console checks its own session. |

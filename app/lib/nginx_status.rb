@@ -31,7 +31,7 @@ module NginxStatus
       while buffer.bytesize < limit
         remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
         return unless remaining.positive? && io.wait_readable(remaining)
-        chunk = io.read_nonblock(limit - buffer.bytesize, exception: false)
+        chunk = io.read_nonblock([limit - buffer.bytesize, 16_384].min, exception: false)
         return response_body(buffer) if chunk.nil?
         buffer << chunk unless chunk == :wait_readable
       end

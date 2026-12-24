@@ -22,6 +22,14 @@ Hosts, streams and individual paths use a red **❌ Deny** and a green **✅ All
 
 With authentication enabled, **AND** requires a permitted address and a successful login unless a login exception applies. **OR** lets permitted addresses through without a login. Other addresses can still sign in, including those on the service’s Deny list. Global blocks and hard locks remain in effect.
 
+## Native IP checks
+
+Angie OSS can decide ordinary proxy requests and eligible path rules in the internal authorization location. It uses the direct peer address and static IP or CIDR lists. Global blocks win. A local denial in OR mode with login enabled still goes to Ruby. For AND, a permitted IP still needs the configured login or exception. Angie retains 403 or silent 444 handling and the block reason in access logs. Local decisions do not generate an internal SCGI diagnostic.
+
+Ruby handles dynamic or unsupported lists, explicit address ranges, large lists (over 4,096 entries per group), relevant hard locks, trusted proxies, Cloudflare-only hosts, custom directives, private gateway cookies and any required session or credential checks. Console, portal, redirect and stream checks stay with Ruby. TCP and UDP data ports use Ruby-Relay.
+
+Changing the policy invalidates the active rules before writing to SQLite. A private generation file enables local decisions only after commit. Missing files, rollback or a failed refresh leave the live Ruby checks in place until the next successful configuration activation. No session or authorization decision is cached. Ruby reuses parsed static ranges for up to 64 lists of up to 1,024 entries each and compares their current contents on every lookup.
+
 ## Evaluation order
 
 1. A global blocklist match denies access, even to administrators and whitelisted addresses. Test a new list before assigning it here. Keep a local recovery path outside the web interface.

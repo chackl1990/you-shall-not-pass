@@ -33,11 +33,11 @@ Over the Christmas holidays, those small decisions became an AI-assisted project
 
 **Angie OSS** accepts client connections and makes a separate request to the upstream. Each proxy host can use [HTTP/1.1, HTTP/2 or HTTP/3](docs/proxy.md#upstream-http-version). For example, a browser connecting over TCP can use a service that Angie reaches over QUIC.
 
-Angie asks **Ruby-Management** to check network rules and sessions directly through `checks.sock`, even for hosts with sign-in disabled. The check omits the application URL and request body. For host and stream sign-in pages, Angie connects to **Ruby-Public** through `public.sock`. Ruby-Public asks Ruby-Management to verify credentials over private channels. The browser connection stays at Angie. **Ruby-Relay** forwards permitted TCP and UDP traffic for enabled streams.
+Angie evaluates [static IP rules](docs/access.md#native-ip-checks) locally on eligible proxy routes. For dynamic rules, credentials and sessions it asks **Ruby-Management** through `checks.sock`. The check omits the application URL and request body. For host and stream sign-in pages, Angie connects to **Ruby-Public** through `public.sock`. Ruby-Public asks Ruby-Management to verify credentials over private channels. The browser connection stays at Angie. **Ruby-Relay** forwards permitted TCP and UDP traffic for enabled streams.
 
 The lower diagram shows how the **supervisor** starts Angie, Ruby-Management and temporary update jobs. It accepts fixed commands over a private socket pair. Ruby-Management starts Ruby-Public and the optional relay.
 
-Angie counts HTTP traffic by service and protocol and records request and upstream timings. Ruby-Management reads the private status socket every three seconds, adds operating system and policy data and serves the [dashboard and Prometheus metrics](docs/monitoring.md#native-angie-metrics). Only administrators see global Angie statistics in the console.
+Angie counts HTTP traffic by service and protocol and records request and upstream timings. Ruby-Management reads the private status socket every three seconds, adds operating system and policy data and serves the [dashboard and Prometheus metrics](docs/monitoring.md#native-angie-metrics). Only administrators see global Angie statistics in the console. See [management tasks and polling intervals](docs/management-timers.md).
 
 When **Linux Landlock** is enforced, Ruby-Management can read application files and write to `/data`. Angie can read the live TLS keys but cannot open the database or the installation key. The supervisor retains the rights needed to activate updates. See the [file permissions for each process](docs/architecture.md#filesystem-access) and check **Settings → Security** for the actual status.
 

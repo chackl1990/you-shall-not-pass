@@ -15,6 +15,7 @@ module Store
     attr_reader :db, :data, :stream_control, :certificate_revision, :list_revision
 
     def setup(dir = ENV.fetch('DATA', '/data'))
+      invalidate_acl
       @db&.disconnect
       @stream_control = StreamControl.new
       @certificate_revision = Object.new
@@ -52,11 +53,13 @@ module Store
       raise 'Invalid master key' unless decrypt(settings.fetch('check', encrypt('gate'))) == 'gate'
       save('settings', settings.merge('check'=>encrypt('gate'))) unless settings['check']
       @monitoring_enabled = settings.fetch('monitoring_enabled', true)
+      @native_metrics = settings.fetch('native_metrics', true)
       setup_metrics_key
     end
 
     # Used on the relay hot path. Publish only committed configuration.
     def monitoring? = @monitoring_enabled != false
+    def native_metrics? = monitoring? && @native_metrics != false
 
     # Keep the scrape credential separate from editable settings, service
     # revisions and API records. Cache only the encrypted value.
@@ -123,7 +126,8 @@ module Store
         end
         if kind == 'settings'
           enabled = record.fetch('monitoring_enabled', true)
-          db.after_commit { @monitoring_enabled = enabled }
+          native = record.fetch('native_metrics', true)
+          db.after_commit { @monitoring_enabled, @native_metrics = enabled, native }
         end
         db.after_commit { @certificate_revision = Object.new } if kind == 'certificates'
         db.after_commit { @list_revision = Object.new } if kind == 'lists'
@@ -142,7 +146,44 @@ module Store
       end
     end
 
+    # A generation is usable only after its SQL transaction commits. Remove
+    # the marker before a write, including for Angie workers draining a reload.
+    ACL_LOCK = Mutex.new
+    def invalidate_acl
+      ACL_LOCK.synchronize do
+        begin
+          File.unlink(@acl_marker) if @acl_marker
+        rescue Errno::ENOENT
+          # Missing already means Ruby must check the request.
+        end
+        @acl_marker = nil
+      end
+    end
+
+    def publish_acl(marker)
+      invalidate_acl
+      ACL_LOCK.synchronize { @acl_marker = marker }
+      db.after_commit(savepoint: true) do
+        ACL_LOCK.synchronize do
+          File.open(marker, 'wx', 0o600) {} if @acl_marker.equal?(marker)
+        end
+      rescue SystemCallError => e
+        warn "Angie IP rules using Ruby (#{e.class})"
+      end
+    end
+
+    attr_writer :acl_refresh
+
     def changing_record(kind, old, record)
+      if %w[hosts lists settings].include?(kind) ||
+         (kind == 'locks' && [old, record].compact.any? { |r| r['type'] == 'hard' })
+        invalidate_acl
+        # Standalone list and lock edits don't normally install a new config.
+        # Coalesce the work after commit and keep Ruby authoritative until then.
+        if @acl_refresh && kind != 'hosts'
+          db.after_commit(savepoint: true) { @acl_refresh.call unless @acl_marker }
+        end
+      end
       case kind
       when 'streams'
         if old && old.fetch('enabled', true) && (!record || StreamControl.route(old) != StreamControl.route(record))

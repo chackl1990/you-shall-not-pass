@@ -12,6 +12,7 @@ module Access
   class Unavailable < StandardError; end
 
   def setup
+    @compiled_lists = {}
     Feeds.setup
     Logbook.setup
     # Keep locks for other hosts out of the hot path, even when automatic
@@ -188,7 +189,7 @@ module Access
   end
 
   # Walk from the TCP peer inward. Untrusted peers cannot choose the visitor address.
-  def client_ip(peer, xff = nil, real = nil, cloudflare: false)
+  def client_ip(peer, xff = nil, real = nil, cloudflare: false, settings: nil)
     current = address(peer)
     chain = xff.to_s.strip.empty? ? real.to_s : xff.to_s
     return current.to_s if chain.empty?
@@ -199,7 +200,7 @@ module Access
       yield visitor if block_given?
       return visitor
     end
-    trusted = Array(Store.settings['trusted_proxies'])
+    trusted = Array((settings || Store.settings)['trusted_proxies'])
     chain.split(',', -1).reverse_each do |hop|
       break unless trusted.any? { |rule| matches?(rule, current) }
       current = address(hop.strip)
@@ -228,7 +229,7 @@ module Access
       return :deny unless check(nil, peer, scope: 'admin', settings: settings, &) == :allow
       ip = cf
     else
-      ip = client_ip(peer, xff, real)
+      ip = client_ip(peer, xff, real, settings: settings)
     end
     check(nil, ip, scope: 'admin', peer: peer, settings: settings, &)
   rescue Unavailable
@@ -287,6 +288,34 @@ module Access
     end
   end
 
+  # Always read the current DB row, including uncommitted changes. Reuse
+  # only static parsing, never a decision, a DNS result or a session.
+  LIST_LOCK = Mutex.new
+  def compiled_list(list)
+    entries = Array(list['entries'])
+    id, type = list.values_at('id', 'type')
+    cacheable = id.is_a?(Integer) && entries.size <= 1024
+    raise ArgumentError if list['name'].to_s.strip.empty?
+    if cacheable
+      hit = LIST_LOCK.synchronize { @compiled_lists[id] }
+      return hit[2] if hit && hit[0] == type && hit[1].eql?(entries)
+    end
+    # Ranges validates networks while building the index. IP-only lists
+    # additionally reject CIDRs and ranges, including for OTP exemptions.
+    raise ArgumentError unless entries.all? { |e| e.is_a?(String) && !e.empty? }
+    raise ArgumentError if type == 'ip' && entries.any? { |e| e.match?(/[\/-]/) }
+    names, static = type == 'mixed' ? entries.partition { |e| dns?(e) } : [[], entries]
+    compiled = [Ranges.new(static), names].freeze
+    if cacheable
+      snapshot = entries.map { |s| s.dup.freeze }.freeze
+      LIST_LOCK.synchronize do
+        @compiled_lists.shift if @compiled_lists.size >= 64 && !@compiled_lists.key?(id)
+        @compiled_lists[id] = [type.dup.freeze, snapshot, compiled]
+      end
+    end
+    compiled
+  end
+
   class Matcher
     def initialize(ip)
       @ip = ip
@@ -306,10 +335,9 @@ module Access
     def match?(list, path)
       entries = Array(list['entries'])
       case list['type']
-      when 'ip', 'network' then Ranges.new(entries).include?(@ip)
-      when 'mixed'
-        names, static = entries.partition { |entry| Access.dns?(entry) }
-        Ranges.new(static).include?(@ip) || names.any? { |name| Feeds.dns(name).include?(@ip.to_s) }
+      when 'ip', 'network', 'mixed'
+        ranges, names = Access.compiled_list(list)
+        ranges.include?(@ip) || names.any? { |name| Feeds.dns(name).include?(@ip.to_s) }
       when 'dns' then entries.any? { |name| Feeds.dns(name).include?(@ip.to_s) }
       when 'country' then entries.map(&:upcase).include?(Feeds.country(@ip))
       when 'feed' then Feeds.ranges(list).include?(@ip)
@@ -334,8 +362,8 @@ module Access
       return false unless list.is_a?(Hash) && %w[ip network].include?(list['type'])
       next if list['enabled'] == false
       return false unless list.fetch('enabled', true) == true && list['entries'].is_a?(Array)
-      validate!(list)
-      matched ||= Ranges.new(list['entries']).include?(visitor)
+      ranges, = compiled_list(list)
+      matched ||= ranges.include?(visitor)
     end
     matched
   rescue ArgumentError, TypeError, RangeError, Sequel::Error, JSON::ParserError

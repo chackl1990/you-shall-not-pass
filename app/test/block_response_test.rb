@@ -178,6 +178,70 @@ class BlockResponseTest < GateTest
     assert_equal @events.tally, actual.tally
   end
 
+  def test_native_ip_rules_and_immediate_invalidation
+    host('both', 'allow_ids'=>[@list], 'deny_ids'=>[@list], 'conflict'=>'allow', 'default_rule'=>'deny')
+    host('either', 'login'=>'gui', 'logic'=>'or', 'allow_ids'=>[@list], 'default_rule'=>'deny')
+    host('challenge', 'login'=>'gui', 'logic'=>'or', 'deny_ids'=>[@list])
+    with_nginx do
+      # Prove the internal Angie request really avoids Ruby for these paths.
+      calls = Queue.new
+      original = PortalPolicy.method(:new)
+      PortalPolicy.stub(:new, -> { calls << true; original.call }) do
+        assert_includes exchange('both', '/', nil), 'Upstream'
+        assert_empty exchange('deny', '/', nil)
+        assert_empty exchange('restricted', '/', nil)
+        assert_empty exchange('app', '/private/file', nil)
+        assert_includes exchange('either', '/', 'either'), 'Upstream'
+        assert calls.empty?
+        assert_match(/303/, exchange('challenge', '/', 'challenge'))
+        refute calls.empty?
+        calls.clear
+        Store.save('lists', Store.get('lists', @list).merge('entries'=>['192.0.2.1']))
+        assert_empty exchange('both', '/', nil)
+        refute calls.empty?
+        assert_includes exchange('deny', '/', nil), 'Upstream'
+      end
+    end
+  end
+
+  def test_native_marker_requires_commit_and_rollback_cannot_reenable_it
+    marker = File.join(@tmp, 'test-marker')
+    Store.db.transaction(rollback: :always) do
+      Store.publish_acl(marker)
+      refute File.exist?(marker)
+    end
+    refute File.exist?(marker)
+    Store.db.transaction do
+      Store.publish_acl(marker)
+      refute File.exist?(marker)
+    end
+    assert File.exist?(marker)
+    Store.db.transaction(rollback: :always) do
+      Store.save('lists', Store.get('lists', @list).merge('entries'=>['192.0.2.1']))
+      refute File.exist?(marker)
+    end
+    refute File.exist?(marker)
+  end
+
+  def test_dynamic_sources_and_custom_directives_use_ruby
+    row = Store.get('hosts', @scopes['app'].split(':').last)
+    dns = Store.save('lists', 'name'=>'Dynamic', 'type'=>'dns', 'entries'=>['dynamic.example.org'])
+    rules = NativeAccess.new(Store.settings, '/test-marker')
+    assert_nil rules.check(row, row.merge('allow_ids'=>[dns['id']]), 0)
+    assert_nil rules.check(row.merge('advanced'=>'set $custom 1;'), row, 0)
+    assert_nil rules.check(row.merge('cloudflare_only'=>true), row, 0)
+    trusted = NativeAccess.new(Store.settings.merge('trusted_proxies'=>['127.0.0.1']), '/test-marker')
+    assert_nil trusted.check(row, row, 0)
+  end
+
+  def test_native_hard_lock_revokes_access_without_reload
+    with_nginx do
+      assert_includes exchange('app', '/', nil), 'Upstream'
+      Store.save('locks', 'scope'=>@scopes.fetch('app'), 'type'=>'hard', 'rule'=>LOOPBACK)
+      assert_empty exchange('app', '/', nil)
+    end
+  end
+
   def test_keep_alive_requests_close_even_when_monitoring_is_off
     Store.save('settings', Store.settings.merge('monitoring_enabled'=>false))
     with_nginx do

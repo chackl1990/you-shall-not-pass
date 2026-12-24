@@ -147,6 +147,9 @@ class LiveTraffic
       return unless enabled
       @native_ok = !!rows
       return unless rows
+      @native_at = now
+      @buckets.delete_if { |at, _| !at.between?(now - @window, now) }
+      return if rows.equal?(@last_native)
       @totals = EMPTY.dup
       @unassigned = RESPONSE_FIELDS.dup
       @host_counts = {}
@@ -167,8 +170,6 @@ class LiveTraffic
         end
       end
       @last_native = rows
-      @native_at = now
-      @buckets.delete_if { |at, _| !at.between?(now - @window, now) }
       @buckets[now-1] = bucket unless bucket.empty?
     end
   end

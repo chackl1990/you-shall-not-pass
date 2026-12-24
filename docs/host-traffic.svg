@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="824" viewBox="0 0 1200 824" role="img" aria-labelledby="title desc">
 <title id="title">Proxy host traffic and access decisions</title>
-<desc id="desc">Angie selects a host and path. Ruby checks mandatory rules before combining IP lists and login. With AND a denied IP stops. With OR a denied IP can authenticate. Only authorized requests reach the backend.</desc>
+<desc id="desc">Angie selects a host and path. The gateway checks mandatory rules before combining IP lists and login. With AND a denied IP stops. With OR a denied IP can authenticate. Only authorized requests reach the backend.</desc>
 <defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#08786f"/></marker></defs>
 <g font-family="DejaVu Sans, sans-serif">
 <rect x="0" y="0" width="1200" height="824" rx="18" fill="#f1f6f7"/>
@@ -12,7 +12,7 @@
 <rect x="344" y="80" width="460" height="126" rx="14" fill="#102e3c"/>
 <text x="362" y="116" font-size="23" fill="white" font-weight="700">Angie OSS</text>
 <text x="362" y="151" font-size="19" fill="#b8f5e8" font-weight="400">Match the hostname and path</text>
-<text x="362" y="180" font-size="18" fill="#e1eff0" font-weight="400">Check access with Ruby-Management</text>
+<text x="362" y="180" font-size="18" fill="#e1eff0" font-weight="400">Static IP rules or Ruby checks</text>
 <rect x="854" y="80" width="310" height="126" rx="14" fill="#102e3c"/>
 <text x="872" y="116" font-size="23" fill="white" font-weight="700">Upstream</text>
 <text x="872" y="151" font-size="19" fill="#b8f5e8" font-weight="400">Only after approval</text>

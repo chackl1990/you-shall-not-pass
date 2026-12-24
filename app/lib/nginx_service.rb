@@ -50,6 +50,8 @@ class NginxService
     restore = File.join(@data, '.ysnp-restore')
     return if File.exist?(restore) || File.symlink?(restore)
     return unless File.file?(@config) && !File.symlink?(@config)
+    # A saved configuration must use live checks until management validates it.
+    Dir.glob('acl-*', base: @dir).grep(/\Aacl-[a-f0-9]{24}\z/).each { |name| File.unlink(File.join(@dir, name)) }
     config = File.read(@config)
     root = RuntimeDirectory.events
     return unless RuntimeDirectory.managed_buffers?(config, root) && RuntimeDirectory.managed_logs?(config, root, @runtime)

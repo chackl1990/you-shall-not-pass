@@ -14,17 +14,25 @@ module AngieMetrics
 
   def read
     body = NginxStatus.response(REQUEST, limit: LIMIT)
-    parse(body) if body
+    parse(body, reuse: true) if body
   rescue StandardError
     nil
   end
 
-  def parse(body)
+  def parse(body, reuse: false)
     data = JSON.parse(body, max_nesting: 12)
     root = data
     data = root.fetch('http', root)
     zones = data.fetch('server_zones')
-    metric = data.fetch('metric_zones').fetch('ysnp_protocol')
+    metrics = data.fetch('metric_zones')
+    metric = metrics.fetch('ysnp_protocol')
+    if reuse && !root.equal?(data)
+      # Compare only inputs to the exported fields. Never retain the entire
+      # status document (timestamps, connections and unrelated API sections).
+      inputs = [zones, metric, metrics['ysnp_totals'], metrics['ysnp_latency'], root.fetch('slabs')]
+      last = @previous
+      return last.last if last && last.first.eql?(inputs)
+    end
     return unless zones.is_a?(Hash) && metric.is_a?(Hash) && metric['discarded'] == 0
     protocols = metric.fetch('metrics')
     return unless protocols.is_a?(Hash) && protocols.keys.all? { |key| PROTOCOLS.include?(key) }
@@ -49,7 +57,9 @@ module AngieMetrics
     end
     extras = root.equal?(data) ? {} : extra(root, data, servers)
     return unless extras
-    extras.merge(protocols: PROTOCOLS.to_h { |name| [name, protocols.fetch(name, 0)] }, servers: servers)
+    result = extras.merge(protocols: PROTOCOLS.to_h { |name| [name, protocols.fetch(name, 0)] }, servers: servers)
+    @previous = [inputs, result] if inputs
+    result
   rescue JSON::ParserError, KeyError, TypeError, NoMethodError, ArgumentError
     nil
   end

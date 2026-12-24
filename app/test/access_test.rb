@@ -25,6 +25,25 @@ class AccessTest < GateTest
     Access.check(host, ip, peer: peer, scope: SCOPE)
   end
 
+  def test_static_index_never_caches_access_or_otp_decisions
+    row = list('network', '203.0.113.0/24')
+    host = {'allow_ids'=>[row['id']], 'default_rule'=>'deny', 'otp_bypass_ids'=>[row['id']]}
+    assert_equal :allow, decide(host)
+    assert Access.skip_otp?(host, IP)
+    assert_equal :deny, decide(host, '192.0.2.1')
+    Store.db.transaction(rollback: :always) do
+      Store.save('lists', row.merge('entries'=>['192.0.2.0/24']))
+      assert_equal :deny, decide(host)
+      refute Access.skip_otp?(host, IP)
+    end
+    assert_equal :allow, decide(host)
+    Store.save('lists', row.merge('type'=>'ip'))
+    refute Access.skip_otp?(host, IP)
+    Store.save('lists', row.merge('enabled'=>false))
+    assert_equal :deny, decide(host)
+    refute Access.skip_otp?(host, IP)
+  end
+
   def test_mixed_lists_match_static_entries_and_cached_dns_but_never_exempt_otp
     mixed = list('mixed', '10.0.0.0/8', '192.0.2.1-192.0.2.8', '2001:db8::1', 'home-office.example.org')
     host = {'allow_ids'=>[mixed['id']], 'default_rule'=>'deny', 'otp_bypass_ids'=>[mixed['id']]}

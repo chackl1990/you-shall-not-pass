@@ -26,14 +26,15 @@ case "$revision" in "$current"-*) installed=$revision ;; esac
 
 # Read only official Angie OSS, with private lists, status, caches and logs.
 # Disable system apt.conf.d hooks before APT reads its normal configuration.
-mkdir -p state/lists/partial cache/archives/partial log
+mkdir -p state/lists/partial cache/archives/partial log empty.d
+: >empty.conf
 : >state/status
 export APT_CONFIG="$work/apt.conf"
 cat >"$APT_CONFIG" <<EOF
-Dir::Etc::parts "-";
-Dir::Etc::main "-";
+Dir::Etc::parts "$work/empty.d";
+Dir::Etc::main "$work/empty.conf";
 Dir::Etc::sourcelist "$work/angie.list";
-Dir::Etc::sourceparts "-";
+Dir::Etc::sourceparts "$work/empty.d";
 Dir::State "$work/state";
 Dir::State::status "$work/state/status";
 Dir::Cache "$work/cache";

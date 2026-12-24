@@ -5,6 +5,7 @@ require_relative '../lib/app'
 require_relative '../lib/gem_maintenance'
 require 'rack/mock'
 require 'timeout'
+require 'open3'
 
 class MaintenanceTest < GateTest
   def setup
@@ -311,6 +312,18 @@ class MaintenanceTest < GateTest
         else
           refute status
           assert_equal(expected || modules || mode == 'force' ? 1 : 10, $?.exitstatus)
+        end
+        if mode == 'check' && versions == multiple
+          # Let real APT resolve the private paths without fetching any indexes.
+          env = {'APT_CONFIG'=>File.join(work, 'apt.conf'), 'LC_ALL'=>'C'}
+          uris, errors, result = Open3.capture3(env, 'apt-get', '--print-uris', 'update', chdir: work)
+          assert result.success?, errors
+          assert_empty errors
+          assert_includes uris, '/dists/trixie/InRelease'
+          assert uris.lines.all? { |line| line.start_with?("'https://download.en.angie.software/angie/debian/13/") }
+          _, errors, result = Open3.capture3(env, 'apt-cache', 'policy', chdir: work)
+          assert result.success?, errors
+          assert_empty errors
         end
         if expected
           assert_equal "angie:#{`dpkg --print-architecture`.strip}=#{expected}", File.read(File.join(work, 'selected')).strip

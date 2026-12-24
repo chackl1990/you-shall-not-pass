@@ -75,7 +75,7 @@ An initial startup performs the first two checks and writes the configuration be
 | HTTPS enabled | At least one plain HTTP target | HTTP/1.x, HTTP/2, HTTP/3 | HTTP/1.1 |
 | HTTPS enabled | All HTTPS | HTTP/1.x, HTTP/2, HTTP/3 | HTTP/1.1, HTTP/2 or HTTP/3 |
 
-Turning off a client protocol leaves the selected upstream version unchanged. The access log shows the client protocol.
+Turning off a client protocol leaves the selected upstream version unchanged. The [access log](monitoring.md#searching-access-logs) shows the client protocol followed by the upstream HTTP version when the backend returns headers, for example `http3-http1.1`.
 
 **Streams → General → HTTP/3 on the sign-in page** controls the web portal independently of stream data. HTTP/3 uses QUIC on the same external port as HTTPS over TCP. It does not enable TLS on a plain HTTP host. The dedicated console and metrics ports remain TCP-only.
 

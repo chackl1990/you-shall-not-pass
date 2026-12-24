@@ -799,6 +799,7 @@ module Proxy
           #{access(effective, uri: uri, inherit: policy.nil?)}
           proxy_pass #{pooled_target(item, target, index)};
           proxy_http_version #{version};
+          set $gate_proxy_suffix "-http#{version}";
           proxy_set_header Host $forward_host;
           proxy_set_header X-Forwarded-Host $forward_host;
           proxy_set_header X-Forwarded-Proto $scheme;
@@ -1154,6 +1155,11 @@ module Proxy
           "HTTP/1.1" "${scheme}1.1";
           default $event_protocol;
         }
+        # Only a final upstream response with headers confirms a proxy exchange.
+        map $upstream_header_time $log_proxy_suffix {
+          default "";
+          ~[0-9]$ $gate_proxy_suffix;
+        }
         map $gate_block $event_block {
           default "";
           #{RequestBlock::REASONS.map { |name| "#{name} #{name};" }.join(' ')}
@@ -1211,7 +1217,7 @@ module Proxy
           499 angie;
           ~^[45] $checked_source;
         }
-        #{url_maps}log_format safe escape=json '{"scope":"$gate_log_scope","ip":"$event_ip","time":"$msec","method":"$event_method","bytes":$body_bytes_sent,"duration":$request_time,"status":$status#{url_field},"gateway":$gateway_failure,"received":$request_length,"source":"$error_source","scheme":"$log_protocol","block":"$event_block"}';
+        #{url_maps}log_format safe escape=json '{"scope":"$gate_log_scope","ip":"$event_ip","time":"$msec","method":"$event_method","bytes":$body_bytes_sent,"duration":$request_time,"status":$status#{url_field},"gateway":$gateway_failure,"received":$request_length,"source":"$error_source","scheme":"$log_protocol$log_proxy_suffix","block":"$event_block"}';
         access_log #{events_dir}/access.log safe#{RamEvents.active? ? ' buffer=32k flush=500ms' : ''} if=$event_needed;
     NGINX
   end
@@ -1315,6 +1321,7 @@ module Proxy
         map $scheme $x_forwarded_scheme { default $scheme; }
         map $scheme $x_forwarded_proto { default $scheme; }
         map $request $gate_log_scope { default default; }
+        map $request $gate_proxy_suffix { default ""; }
         # App-only cookies pass straight through. Only mixed cookies need
         # session selection and removal of private cookies in the check.
         map $http_cookie $gate_check_cookie {

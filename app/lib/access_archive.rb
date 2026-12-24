@@ -19,8 +19,12 @@ module AccessArchive
   FILE_NAME = /\A\d{4}-\d\d-\d\d(?:-(hosts|streams)-([1-9]\d{0,18}))?(?:-legacy-[a-f0-9]{64})?(?:-part-\d+)?\.log(?:\.gz)?\z/
   # Older files put the country after the IP, or have no country at all.
   STAMP = /\A(?<stamp>\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)/
-  SCHEME_PREFIX = %w[http https http1.1 https1.1 http2 http3].to_h { |name| [name, " #{name}".freeze] }.freeze
-  SERVICE_PREFIX = /#{STAMP}(?: (?<scheme>http(?:s?1\.1|[s23])?))? (?<label>[a-zA-Z0-9][a-zA-Z0-9._-]{0,119})/
+  CLIENT_PROTOCOLS = %w[http https http1.1 https1.1 http2 http3].freeze
+  PROTOCOL_PATTERN = /http(?:s?1\.1|[s23])?(?:-http(?:1\.1|[23]))?/
+  SCHEME_PREFIX = CLIENT_PROTOCOLS.flat_map do |client|
+    [client, "#{client}-http1.1", "#{client}-http2", "#{client}-http3"]
+  end.to_h { |name| [name, " #{name}".freeze] }.freeze
+  SERVICE_PREFIX = /#{STAMP}(?: (?<scheme>#{PROTOCOL_PATTERN}))? (?<label>[a-zA-Z0-9][a-zA-Z0-9._-]{0,119})/
   IP = /(?<ip>[a-fA-F0-9.:]{2,45})/
   EVENT_FIELDS = /(?<method>[A-Z]{2,12}) (?<status>\d{1,3}) (?<bytes>\d{1,20})/
   SOURCE = /(?: (?:upstream|access-denied|angie|nginx))?(?: reason=(?<block>#{Regexp.union(RequestBlock::REASONS)}))?/
@@ -48,7 +52,8 @@ module AccessArchive
         field, term = positive.find { |key, _| key == :status } || positive.first
         case field
         when :status then term.length == 1 ? / #{term}\d\d \d/ : / #{term} \d/
-        when :country, :protocol then " #{term} "
+        when :country then " #{term} "
+        when :protocol then / #{Regexp.escape(term)}(?: |-)/
         when :url then /#{Regexp.escape(term)}/i
         end
       end
@@ -61,7 +66,7 @@ module AccessArchive
         group.all? do |field, term, exclude|
           found = case field
                   when :protocol
-                    row.regexp != LEGACY_LINE && row[:scheme] == term
+                    row.regexp != LEGACY_LINE && (row[:scheme] == term || row[:scheme]&.start_with?("#{term}-"))
                   when :country
                     row.regexp != LEGACY_LINE && (country ||= row[:country]) == term
                   when :status

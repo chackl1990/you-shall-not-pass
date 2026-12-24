@@ -226,7 +226,7 @@ New access events use **Domain and sanitized path** by default. Choose **Domain 
 
 **Hosts → General → Upstream HTTP version** selects HTTP/1.1, HTTP/2 or HTTP/3 for the connection from Angie to the backend. HTTP/1.1 is the default. HTTP/2 and HTTP/3 require HTTPS on the host and every destination. [Check backend requirements](docs/proxy.md#upstream-http-version) before switching.
 
-**Logs → Access** shows the incoming protocol as `http`, `https`, `http1.1`, `https1.1`, `http2` or `http3`. Use the [protocol filters](docs/monitoring.md#searching-access-logs) to isolate one of them.
+**Logs → Access** shows the incoming protocol as `http`, `https`, `http1.1`, `https1.1`, `http2` or `http3`. When a proxy upstream returns headers, Angie appends the outgoing HTTP version. For example, `http3-http1.1` means HTTP/3 in and HTTP/1.1 out. [Filter by client protocol or exact pair](docs/monitoring.md#searching-access-logs).
 
 
 This example publishes a Git service and requires an approved network and a user login.

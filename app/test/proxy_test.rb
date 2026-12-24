@@ -182,7 +182,7 @@ class ProxyTest < GateTest
       pid = nil
       rows = File.foreach("#{Proxy.directory}/access.log").filter_map do |line|
         event = JSON.parse(line)
-        assert_equal 'https1.1', event['scheme'] if event['scope'] == "hosts:#{host['id']}"
+        assert_equal (event['source'] == 'upstream' ? 'https1.1-http1.1' : 'https1.1'), event['scheme'] if event['scope'] == "hosts:#{host['id']}"
         event.values_at('ip', 'source') if event['scope'] == "hosts:#{host['id']}"
       end
       assert_equal [['127.0.0.1','access-denied'], ['198.51.100.2','upstream'],
@@ -304,6 +304,14 @@ class ProxyTest < GateTest
         assert_equal '502', client.get('/', 'Host'=>'mismatch.test').code
       end
     end
+    Process.kill('QUIT', pid)
+    Process.wait(pid)
+    pid = nil
+    protocols = File.foreach(Logbook.active).filter_map do |line|
+      event = JSON.parse(line)
+      event['scheme'] if event['scope'].start_with?('hosts:')
+    end
+    assert_equal %w[http1.1 http1.1-http1.1 http1.1-http2 http1.1-http3], protocols.sort
   ensure
     if pid
       Process.kill('TERM', pid)

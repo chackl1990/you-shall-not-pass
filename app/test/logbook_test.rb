@@ -578,6 +578,24 @@ class LogbookTest < GateTest
     assert_equal 'ZZ', counters.access_code('::1')
   end
 
+  def test_protocol_pairs_allow_exact_and_client_only_searches
+    Store.save('hosts', @host.merge('domains'=>['pair.example'], 'access_log_url'=>'disabled'))
+    AccessArchive.configure([@scope], startup: true)
+    protocols = %w[http3 http3-http1.1 http3-http2 http2-http3]
+    protocols.each do |protocol|
+      raw = %({"scope":"#{@scope}","ip":"192.0.2.1","time":"#{@now}.000","method":"GET","bytes":42,"duration":0.001,"status":200,"scheme":"#{protocol}"}\n)
+      assert_match LiveTraffic::NGINX_LINE, raw
+      @meter.send(:record, raw, @now)
+    end
+    AccessArchive.flush
+    search = ->(query) { Logbook.text('access', @manager, search: query).map { |_, text| text.split[1] } }
+    assert_equal protocols.first(3), search.call('http3')
+    assert_equal ['http3-http1.1'], search.call('HTTP3-HTTP1.1 200')
+    assert_equal ['http2-http3'], search.call('-http3')
+    assert_empty search.call('http1.1')
+    assert_equal protocols.sort, Access.recent_log('saved_access', @manager).map { |r| r['scheme'] }.sort
+  end
+
   def test_incoming_scheme_precedes_hostname_and_survives_url_suppression
     Store.save('hosts', @host.merge('domains'=>['mail.example.org']))
     AccessArchive.configure([@scope], startup: true)

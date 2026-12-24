@@ -94,7 +94,7 @@
     <% elsif access_view %>
       <nav class="d-flex flex-wrap gap-2 align-items-center mt-2" aria-label="Client protocol">
         <span class="text-secondary">Quick search by client protocol</span>
-        <% ['', *AccessArchive::SCHEME_PREFIX.keys].each do |protocol|
+        <% ['', *AccessArchive::CLIENT_PROTOCOLS].each do |protocol|
              query = filters.slice('log', 'scope', 'ip')
              query['search'] = protocol unless protocol.empty?
              current = @log_search.downcase == protocol %>
@@ -104,7 +104,7 @@
       </nav>
       <div class="form-hint">
         HTTP/1.1 uses <code>http1.1</code> for plain traffic and <code>https1.1</code> for TLS. Older versions and historical entries use <code>http</code> or <code>https</code>.
-        <code>http2</code> and <code>http3</code> identify the client protocol even when Angie uses a different version upstream.
+        <code>http3-http1.1</code> means HTTP/3 from the client and HTTP/1.1 to the upstream. Search for the pair or use a client filter. The suffix requires upstream response headers.
         Showing original UTC lines from per-service daily <code>/data/logs/hosts/</code> and <code>/data/logs/streams/</code> files.
         <% unless Store.monitoring? %><strong>Monitoring is off. New writes and live refresh are paused.</strong><% end %>
         Country codes use the verified Cloudflare visitor IP when available, otherwise the direct peer IP. ZZ means private or unknown.

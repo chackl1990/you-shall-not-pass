@@ -112,7 +112,9 @@ class BlockResponseTest < GateTest
       refute_match(/^X-Gate-/i, wire)
       refute_includes wire, reason unless reason.empty?
     end
-    @events << [@scopes.fetch(name, 'default'), sni ? 'https1.1' : 'http1.1', status, reason]
+    protocol = sni ? 'https1.1' : 'http1.1'
+    protocol = "#{protocol}-http1.1" if path == '/backend'
+    @events << [@scopes.fetch(name, 'default'), protocol, status, reason]
     wire
   end
 
@@ -292,9 +294,9 @@ class BlockResponseTest < GateTest
       assert result.success?, error
       assert_includes h2, 'version=2'
       logs = File.readlines(Logbook.active).map { |line| JSON.parse(line) }
-      assert_equal %w[http1.1 http2 http3 https1.1], logs.map { |row| row['scheme'] }.uniq.sort
-      assert logs.any? { |row| row['scheme'] == 'http3' && row['url'].start_with?('https://quic.test') }
-      assert logs.any? { |row| row['scheme'] == 'http2' && row['url'].start_with?('https://tcp.test') }
+      assert_equal %w[http1.1 http2 http3 https1.1], logs.map { |row| row['scheme'].split('-').first }.uniq.sort
+      assert logs.any? { |row| row['scheme'] == 'http3-http1.1' && row['url'].start_with?('https://quic.test') }
+      assert logs.any? { |row| row['scheme'] == 'http2-http1.1' && row['url'].start_with?('https://tcp.test') }
     end
   end
 
@@ -326,7 +328,7 @@ class BlockResponseTest < GateTest
     end
     rows = File.readlines(Logbook.active).map { |line| JSON.parse(line) }
     wire = rows.select { |row| row['scope'] == @scopes['wire'] }
-    assert_equal %w[http http1.1 http2 http3 https1.1], wire.map { |row| row['scheme'] }.sort
+    assert_equal %w[http-http1.1 http1.1-http1.1 http2-http1.1 http3-http1.1 https1.1-http1.1], wire.map { |row| row['scheme'] }.sort
     assert_equal 5, @requests.size
     5.times { assert_match %r{ HTTP/1\.1\r\n\z}, @requests.pop }
   end

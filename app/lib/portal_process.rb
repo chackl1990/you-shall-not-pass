@@ -51,7 +51,7 @@ class PortalProcess
     @receive, output = IO.pipe
     @send.timeout = @receive.timeout = 15
     pairs = Array.new(PortalProtocol::WORKERS) { UNIXSocket.pair }
-    env = {'LANG'=>'C.UTF-8'}
+    env = {'LANG'=>'C.UTF-8', 'YSNP_PORTAL_WORKERS'=>PortalProtocol::WORKERS.to_s}
     if !ENV['YSNP_CONTAINER']
       env.merge!(ENV.to_h.slice('RUBYLIB', 'LD_LIBRARY_PATH'))
     elsif RbConfig.ruby.start_with?('/opt/ysnp/ruby')

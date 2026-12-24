@@ -16,15 +16,23 @@ module NginxStatus
             Reading:\s+(\d{1,20})\s+Writing:\s+(\d{1,20})\s+Waiting:\s+(\d{1,20})\s*\z/x
 
   def read
+    body = response(REQUEST, limit: LIMIT)
+    match = STATUS.match(body) if body
+    FIELDS.zip(match.captures.map(&:to_i)).to_h if match
+  end
+
+  # Request strings are constants owned by the two monitoring readers.
+  # Bound memory and time even if a response is truncated or malformed.
+  def response(request, limit:)
     deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + TIMEOUT
     Proxy.status_address.connect(timeout: TIMEOUT) do |io|
-      return unless io.write_nonblock(REQUEST, exception: false) == REQUEST.bytesize
+      return unless io.write_nonblock(request, exception: false) == request.bytesize
       buffer = +''.b
-      while buffer.bytesize < LIMIT
+      while buffer.bytesize < limit
         remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
         return unless remaining.positive? && io.wait_readable(remaining)
-        chunk = io.read_nonblock(LIMIT - buffer.bytesize, exception: false)
-        return parse(buffer) if chunk.nil?
+        chunk = io.read_nonblock(limit - buffer.bytesize, exception: false)
+        return response_body(buffer) if chunk.nil?
         buffer << chunk unless chunk == :wait_readable
       end
       nil
@@ -35,12 +43,11 @@ module NginxStatus
 
   private
 
-  def parse(raw)
+  def response_body(raw)
     headers, body = raw.split("\r\n\r\n", 2)
     return unless body && headers.match?(/\AHTTP\/1\.[01] 200 /)
     length = headers[/^Content-Length:\s*(\d+)\r?$/i, 1]
     return if length && length.to_i != body.bytesize
-    match = STATUS.match(body)
-    FIELDS.zip(match.captures.map(&:to_i)).to_h if match
+    body
   end
 end

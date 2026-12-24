@@ -9,6 +9,7 @@ module RuntimeDirectory
   extend self
 
   BUFFER_PATHS = {'client_body'=>'body', 'proxy'=>'proxy', 'fastcgi'=>'fastcgi', 'uwsgi'=>'uwsgi', 'scgi'=>'scgi'}.freeze
+  TLS_FILTERED_LOG = ['error_log', 'stderr', 'info', '"filter=message:handshake rejected"'].freeze
   TEMP_DIRECTIVE = /\b(?:client_body|proxy|fastcgi|uwsgi|scgi)_temp_path\b/i
 
   # PID files and Unix listener names have to be created and removed by
@@ -61,6 +62,9 @@ module RuntimeDirectory
       when '}' then scope.pop
       when ';'
         case words.first.to_s.delete(%q{"'})
+        when /\Aacme(?:_[a-z0-9_]+)?\z/i
+          # Ruby owns certificate issuance and renewal. No native ACME warm start.
+          return false
         when 'include'
           # An external snippet could change a destination since validation.
           return false
@@ -71,7 +75,7 @@ module RuntimeDirectory
             return false unless errors.nil? && words[0, 2] == %w[error_log stderr] &&
                                 words.size == 3 && %w[warn emerg].include?(words.last)
             errors = words.last == 'warn'
-          elsif scope == %w[http server] && words == %w[error_log stderr info]
+          elsif scope == %w[http server] && [%w[error_log stderr info], %w[error_log stderr warn], TLS_FILTERED_LOG].include?(words)
             return false unless errors
           else
             return false unless words == %w[error_log /dev/null emerg]

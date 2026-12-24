@@ -39,9 +39,27 @@ Run the [Ruby and browser suites](../README.md#verification) and the manual `doc
 | Packages | Signed AMD64 and ARM64 packages were checked. An isolated AMD64 APT run prepared 1.12.6 to 1.12.7, detected the current version, reinstalled it on request and rejected a wrong key. | Exercise live patch activation and rollback under the supervisor on both container architectures. |
 | Isolation and Docker | Profile rules, process identity, restart handling and monitoring ran locally. The kernel reported Landlock ABI 0. No Docker engine was available. | Verify enforced Landlock, startup with existing data, resource limits, both network modes and the two native images before release. Emulation does not cover these checks. |
 
+## Performance follow-up
+
+The default deployment shares a 128 MiB tmpfs with Angie access events and request/response buffers. It still has a 512 MiB default container limit; the tmpfs ceiling is not reserved memory. Recreate an existing container for the mount change. See [upload presets and worker settings](proxy.md#global-performance-settings) and [native metrics](monitoring.md#native-angie-metrics).
+
+Ruby retains certificate management. Angie reads only the live pairs and challenge material under its existing Landlock profile; the generator rejects native ACME directives. The available Landlock mode and kernel determine whether the read-only restriction is enforced. No certificate-write directory or capability was added to Angie.
+
+Local validation with Ruby 4.0.10 and signed Angie OSS 1.12.7 (AMD64):
+
+- The full Ruby suite completed 451 tests and 6,339 assertions with zero failures/errors/skips. A subsequent focused test transferred a 2 MiB buffered upload and a separate 2 MiB streamed upload with authentication, and confirmed a denied streamed request did not reach the backend (121 assertions).
+- A one-worker real Angie fixture proved four requests across two configured hosts used two backend connections, preserving distinct host pools and rewritten paths. The actual savings depend on traffic and the upstream.
+- Native API generation, JSON validation, numeric allowlists, private/public endpoint separation, protocol counter and status counts, the signed-package configuration check, warm start and legacy log-policy validation passed. Existing HTTP/2 and HTTP/3 upstream TLS-verification tests remain in the full suite.
+- A separate 2-worker Ruby portal run completed 26 tests / 367 assertions with no failures or errors. Public workers now reach a startup barrier before the existing seccomp filter is installed. This mitigates a possible race without changing the syscall allowlist; it does not establish the cause of the earlier intermittent CI portal failures.
+- Browser, console, restart, stream, location, NPM import and monitoring suites passed on the initial performance run. The isolation browser test had an intermittent socket hang-up retrieving a protected asset, also observed during the earlier Angie migration. Its isolated rerun passed, as did the console rerun with all three upload presets and the monitoring smoke rerun checking the four native protocol counters on the protected exporter. Repeat under container load.
+
+Remaining release checks: Docker was unavailable, and native ARM64, enforced Landlock, actual tmpfs pressure and bridge/host networking were not verified in this environment. No reliable CPU/RAM benchmark was available (the local process/PSS reader could not access the required process details). Compare CPU, container memory, peak memory during large uploads, request throughput, p95/p99 latency, connection counts and log loss under identical workloads before choosing non-default worker counts, GSO, TLS cache or upstream keepalive settings. Keep the existing detailed log aggregation until native counters can replace it with verified equivalent semantics. HTTPS connection pooling remains deliberately disabled. No release or update-signing behavior has changed.
+
 ## Official Angie references
 
 - [Debian packages, architectures and signing key](https://en.angie.software/angie/docs/installation/oss_packages/)
 - [Proxy module and upstream HTTP versions](https://en.angie.software/angie/docs/configuration/modules/http/http_proxy/)
 - [Client HTTP/3 and QUIC](https://en.angie.software/angie/docs/configuration/modules/http/http_v3/)
 - [Headers More](https://en.angie.software/angie/docs/configuration/modules/external-modules/headers-more/) and [Stub Status](https://en.angie.software/angie/docs/configuration/modules/http/http_stub_status/)
+
+- [Native API](https://en.angie.software/angie/docs/configuration/modules/http/http_api/), [custom metrics](https://en.angie.software/angie/docs/configuration/custom-metrics/) and [error log filters](https://en.angie.software/angie/docs/configuration/modules/core/#error-log).

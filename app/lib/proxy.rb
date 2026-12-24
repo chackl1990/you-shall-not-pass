@@ -26,15 +26,39 @@ module Proxy
   UPSTREAM_VERSIONS = {'1.1'=>'HTTP/1.1 (default)', '2'=>'HTTP/2', '3'=>'HTTP/3 (QUIC)'}.freeze
 
   TUNING = {
-    'proxy_connect_timeout'=>'3600s', 'proxy_read_timeout'=>'3600s',
-    'proxy_send_timeout'=>'3600s', 'send_timeout'=>'3600s',
-    'client_body_buffer_size'=>'10m', 'client_max_body_size'=>'100m'
+    'proxy_connect_timeout'=>'10s', 'proxy_read_timeout'=>'3600s',
+    'proxy_send_timeout'=>'120s', 'send_timeout'=>'120s',
+    'client_body_buffer_size'=>'128k', 'client_max_body_size'=>'100m'
   }.freeze
 
-  def new_host
-    {'force_ssl'=>true, 'upstream_http_version'=>'1.1', 'http2'=>true, 'http3'=>true, 'websockets'=>true, 'block_exploits'=>true,
-     'proxy_redirect'=>false, 'proxy_buffering'=>false,
-     'tuning'=>TUNING.transform_values { |value| {'enabled'=>true, 'value'=>value} }}
+  WORKER_MODES = {'low_memory'=>'Low Memory (1 worker)', 'balanced'=>'Balanced (2 workers)', 'custom'=>'Custom'}.freeze
+  KEEPALIVE_MAX_POOLS = 64
+  KEEPALIVE_CONNECTIONS = 2
+
+  def performance_settings!(settings)
+    mode = settings.fetch('worker_mode', 'balanced')
+    raise ConfigError, 'Choose an Angie worker mode' unless WORKER_MODES.key?(mode)
+    workers = settings.fetch('worker_count', 2)
+    raise ConfigError, 'Choose 1–8 Angie workers' unless workers.is_a?(Integer) && (1..8).cover?(workers)
+    %w[quic_gso tls_session_cache native_metrics].each do |key|
+      raise ConfigError, "Invalid #{key}" if settings.key?(key) && ![true, false].include?(settings[key])
+    end
+    settings
+  end
+
+  def workers(settings)
+    performance_settings!(settings)
+    case settings.fetch('worker_mode', 'balanced')
+    when 'low_memory' then 1
+    when 'custom' then settings.fetch('worker_count', 2)
+    else 2
+    end
+  end
+
+  def new_host(websockets: true)
+    {'force_ssl'=>true, 'upstream_http_version'=>'1.1', 'http2'=>true, 'http3'=>true, 'websockets'=>websockets, 'block_exploits'=>true,
+     'proxy_redirect'=>false, 'proxy_buffering'=>false, 'proxy_request_buffering'=>true, 'upstream_keepalive'=>false,
+     'tuning'=>TUNING.merge('proxy_read_timeout'=>websockets ? '3600s' : '120s').transform_values { |value| {'enabled'=>true, 'value'=>value} }}
   end
 
   def validate_tuning!(options)
@@ -681,11 +705,57 @@ module Proxy
     end
   end
 
+  # A separate pool per host/route avoids sharing an authenticated or TLS
+  # connection across destinations. Start with HTTP/1.1 and plain HTTP only:
+  # HTTPS session verification and custom Host/SNI/redirect semantics must
+  # not change as an incidental result of enabling connection reuse.
+  def validate_keepalive!(item, settings = Store.settings)
+    %w[proxy_request_buffering upstream_keepalive].each do |key|
+      raise ConfigError, "Invalid #{key}" if item.key?(key) && ![true, false].include?(item[key])
+    end
+    return unless item['upstream_keepalive']
+    routes = Array(item['locations'])
+    unless item['type'] == 'proxy' && upstream_version(item) == '1.1' &&
+           item['scheme'] == 'http' && routes.all? { |r| r['scheme'] == 'http' } &&
+           item['proxy_redirect'] == false &&
+           [settings['advanced_http'], item['advanced'], *routes.map { |r| r['advanced'] }].all? { |raw| RuntimeDirectory.without_comments(raw.to_s).strip.empty? } &&
+           !item['forward_auth'] && routes.none? { |r| LocationPolicy.policy(r)&.dig('forward_auth') }
+      raise ConfigError, 'Upstream keepalive requires HTTP/1.1, HTTP destinations, proxy redirects off, no forwarded Authorization and no custom Angie directives.'
+    end
+  end
+
+  def pool_name(item, index)
+    "ysnp_pool_#{Integer(item['id'])}_#{index}"
+  end
+
+  def pool_configs(hosts, settings)
+    pools = []
+    hosts.select { |h| h['type'] == 'proxy' }.each do |item|
+      validate_keepalive!(item, settings)
+      next unless item['upstream_keepalive']
+      routes = Array(item['locations'])
+      indexed = routes.each_with_index.map { |route, i| [route, i + 1] }
+      indexed << [item, 0] unless routes.any? { |r| r['path'] == '/' }
+      indexed.each do |route, index|
+        authority = upstream(route).delete_prefix('http://').split('/', 2).first
+        pools << "upstream #{pool_name(item, index)} { server #{authority}; keepalive #{KEEPALIVE_CONNECTIONS}; keepalive_timeout 15s; keepalive_requests 100; }"
+      end
+    end
+    raise ConfigError, "At most #{KEEPALIVE_MAX_POOLS} upstream keepalive pools are supported" if pools.size > KEEPALIVE_MAX_POOLS
+    pools.join("\n")
+  end
+
+  def pooled_target(item, target, index)
+    return target unless item['upstream_keepalive']
+    _, separator, suffix = target.delete_prefix('http://').partition('/')
+    "http://#{pool_name(item, index)}#{separator}#{suffix}"
+  end
+
   def proxy_settings(item, route)
     options = item['tuning']
     validate_tuning!(options) if options
     directives = {}
-    %w[proxy_redirect proxy_buffering].each do |key|
+    %w[proxy_redirect proxy_buffering proxy_request_buffering].each do |key|
       directives[key] = 'off' if item[key] == false
     end
     if options
@@ -725,7 +795,7 @@ module Proxy
       <<~NGINX
         location #{match} {
           #{access(effective, uri: uri, inherit: policy.nil?)}
-          proxy_pass #{target};
+          proxy_pass #{pooled_target(item, target, index)};
           proxy_http_version #{version};
           proxy_set_header Host $forward_host;
           proxy_set_header X-Forwarded-Host $forward_host;
@@ -735,7 +805,7 @@ module Proxy
           proxy_set_header X-Real-IP $gate_client_ip;
           proxy_set_header Forwarded "";
           proxy_set_header Upgrade #{upgrade ? '$http_upgrade' : '""'};
-          proxy_set_header Connection #{upgrade ? '$connection_upgrade' : '""'};
+          proxy_set_header Connection #{upgrade ? (item['upstream_keepalive'] ? '$pool_connection_upgrade' : '$connection_upgrade') : '""'};
           proxy_set_header Cookie $backend_cookie;
           proxy_set_header X-Gate-Scope "";
           proxy_set_header X-Gate-IP "";
@@ -852,7 +922,17 @@ module Proxy
     end
   end
 
-  def server(item, names, stream: false, prefixes: [''], quic: false)
+  def native_monitoring?(settings)
+    settings.fetch('monitoring_enabled', true) && settings.fetch('native_metrics', true)
+  end
+
+  def native_zone(scope, enabled)
+    return '' unless enabled
+    # Fixed generated IDs, never Host headers, paths or client addresses.
+    "status_zone #{scope};\nmetric ysnp_protocol $event_protocol=1 on=end;"
+  end
+
+  def server(item, names, stream: false, prefixes: [''], quic: false, native: false)
     id = Integer(item['id'])
     scope = "#{stream ? 'streams' : 'hosts'}:#{id}"
     console = !stream && item['type'] == 'management'
@@ -871,6 +951,7 @@ module Proxy
       server {
         #{listen(http_port)}
         set $gate_log_scope #{console ? 'admin' : scope};
+        #{native_zone(scope.tr(':', '_'), native && !console)}
         server_name #{names};
         #{privacy}
         #{challenge(item)}
@@ -881,6 +962,7 @@ module Proxy
       server {
         #{listen(http_port) unless force}
         set $gate_log_scope #{console ? 'admin' : scope};
+        #{native_zone(scope.tr(':', '_'), native && !console)}
         server_name #{names};
         #{privacy}
         #{challenge(force ? nil : item)}
@@ -1096,8 +1178,9 @@ module Proxy
   private :access_logging
 
   def preview(version: 'preview')
-    settings = Store.settings
+    settings = performance_settings!(Store.settings)
     monitoring = settings.fetch('monitoring_enabled', true)
+    native = native_monitoring?(settings)
     events_dir = safe_file(Logbook.directory)
     restricted = settings['management_domain'].to_s.downcase
     domains = []
@@ -1115,7 +1198,7 @@ module Proxy
     portals.each do |stream|
       name = host(stream['auth_domain'])
       domains << name
-      servers << server(stream, name, stream: true, quic: quic)
+      servers << server(stream, name, stream: true, quic: quic, native: native)
     end
     hosts.each do |item|
       if item['type'] == 'management'
@@ -1131,22 +1214,24 @@ module Proxy
       end
       domains.concat(groups.keys)
       groups.keys.group_by { |name| groups[name] }.each do |prefixes, names|
-        servers << server(item, names.join(' '), prefixes: prefixes, quic: quic)
+        servers << server(item, names.join(' '), prefixes: prefixes, quic: quic, native: native)
       end
     end
     if domains.uniq.size != domains.size || streams.any? { |s| login?(s) && host(s['auth_domain']) == restricted }
       raise ConfigError, 'Duplicate domain'
     end
     advanced_http = RamEvents.directives(settings['advanced_http'])
+    pools = pool_configs(hosts, settings)
     config = <<~NGINX
       load_module #{safe_file(ENV.fetch('NGINX_HEADERS_MODULE', '/usr/lib/angie/modules/ngx_http_headers_more_filter_module.so'))};
       #{stream_config(streams, monitoring: monitoring)}
       #{'user root root;' if Process.euid.zero? && ENV['YSNP_CONTAINER'] == '1'}
-      worker_processes 2;
+      worker_processes #{workers(settings)};
       pid #{runtime}/nginx.pid;
       error_log stderr #{monitoring ? 'warn' : 'emerg'};
       events { worker_connections 2048; }
       http {
+        #{'metric_zone ysnp_protocol:512k count;' if native}
         server_tokens off;
         more_clear_headers 'Server' 'X-Powered-By' 'X-AspNet-Version' 'X-AspNetMvc-Version' 'X-Runtime'
                            'X-Generator' 'X-Backend-Server' 'X-Server' 'X-Server-Version' 'X-Drupal-Cache'
@@ -1202,13 +1287,18 @@ module Proxy
         #{console_maps.join("\n")}
         #{access_logging(settings, events_dir).rstrip.gsub("\n", "\n    ")}
         ssl_protocols TLSv1.2 TLSv1.3;
+        #{'ssl_session_cache shared:ysnp_tls:2m;' if settings.fetch('tls_session_cache', false) && !RuntimeDirectory.without_comments(advanced_http).match?(/\bssl_session_cache\b/)}
+        #{'quic_gso on;' if quic && settings.fetch('quic_gso', false) && !RuntimeDirectory.without_comments(advanced_http).match?(/\bquic_gso\b/)}
         map $http_upgrade $connection_upgrade { default upgrade; '' close; }
+        map $http_upgrade $pool_connection_upgrade { default upgrade; '' ""; }
+        #{pools}
         map $uri $asset_age { default off; ~*\\.(css|js|gif|png|jpg|jpeg|webp|svg|ico|woff2?)$ 30m; }
         upstream gate { server #{listener('NRG_PUMA_PORT', "#{Store.data}/run/management.sock")}; }
         server {
           listen #{listener('NRG_STATUS_PORT', "#{runtime}/status.sock")};
           access_log off;
           location = /stub_status { stub_status; }
+          #{'location = /native_http_status { api /status/http/; }' if native}
           location = /health {
             proxy_pass_request_headers off;
             proxy_pass_request_body off;
@@ -1221,15 +1311,17 @@ module Proxy
         }
         server {
           #{listen(http_port, 'default_server')}
+          #{native_zone('default_http', native)}
           #{privacy}
           #{challenge}
           #{default_site(settings)}
         }
         server {
           #{listen(https_port, 'ssl default_server')}
+          #{native_zone('default_http', native)}
           #{listen(https_port, 'quic reuseport default_server') if quic}
           #{privacy}
-          #{'error_log stderr info;' if monitoring}
+          #{"error_log stderr warn;\n#{RuntimeDirectory::TLS_FILTERED_LOG.join(' ')};" if monitoring}
           ssl_reject_handshake on;
           #{default_site(settings)}
         }

@@ -126,6 +126,9 @@ def smoke(token):
             if text_string_to_metric_families:
                 assert list(text_string_to_metric_families(text))
             assert metric(text, "nginx_up") == 1
+            assert metric(text, "angie_native_metrics_up") == 1
+            for protocol in ("http", "https", "http2", "http3"):
+                assert f'angie_http_protocol_requests_total{{protocol="{protocol}"}} ' in text
             assert metric(text, "nginx_connections_active") >= 1
             return metric(text, NGINX_COUNTER), metric(text, SERVICE_COUNTER)
 

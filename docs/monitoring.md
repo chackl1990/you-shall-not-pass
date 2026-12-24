@@ -28,7 +28,7 @@ Managers see HTTP data only for currently assigned hosts and stream authorizatio
 
 Under **Settings → Angie**, configure the access log read interval from 1 to 60 seconds. The default is 15. Saving takes effect on the next sampler cycle. The HTTP window spans the last complete seconds at read time, with a minimum of 10 seconds and at least one read interval. The dashboard continues polling every ten seconds between batches. Angie status, CPU, RSS and TCP/UDP sampling remain independent.
 
-The runtime batches Angie events into a private directory on the container's `/tmp` tmpfs. Startup refuses a disk-backed /tmp. Each worker buffers 32 KiB for up to 500 ms. The sampler reopens the input after 2 MiB or 60 seconds and unlinks the previous name. Short-lived open descriptors catch late writes. Temporary proxy and request body buffers share the 64 MiB limit. Increase the mount size for large buffered requests. A full mount can cause missing measurements and failed requests. No disk fallback is used.
+The runtime batches Angie events into a private directory on the container's `/tmp` tmpfs. Startup refuses a disk-backed /tmp. Each worker buffers 32 KiB for up to 500 ms. The sampler reopens the input after 2 MiB or 60 seconds and unlinks the previous name. Short-lived open descriptors catch late writes. Temporary proxy and request body buffers share the 128 MiB limit. Increase the mount size for large buffered requests. A full mount can cause missing measurements and failed requests. No disk fallback is used.
 
 With monitoring enabled, Angie keeps producing events in RAM even when **Persist access logs** is off. Dashboard and Prometheus counters continue updating. SQLite stores hourly traffic totals independently of [individual access events](#saving-access-events).
 
@@ -52,6 +52,18 @@ Hover over a segment or tap it to see that host’s values. Focus a bar with the
 
 In this 24-hour example with simulated traffic, **Photos** accounts for most bytes sent. **Files** has a large upload around midnight. Its request count stays close to the surrounding hours.
 
+## Native Angie metrics
+
+**Settings → Angie → Native Angie monitoring counters** enables (default on) native server zones and a single fixed-cardinality protocol metric zone. The Ruby monitor samples the native API over the existing private status socket, with bounded response size and timeout. The raw Angie API is never published on HTTP, HTTPS, the management console or the public metrics port. Only validated numeric values and fixed protocol / configured service ID labels are exported through the existing authenticated/restricted Prometheus endpoint:
+
+- `angie_native_metrics_up` — freshness/availability of the native sample.
+- `angie_http_protocol_requests_total{protocol="http|https|http2|http3"}` — native incoming request counts for service hosts, stream authorization pages and the default site.
+- `angie_http_requests_total`, `angie_http_requests_processing`, `angie_http_requests_discarded_total`, `angie_http_responses_total` — service counters and per-status response counts.
+- `angie_http_wire_bytes_received_total` and `angie_http_wire_bytes_sent_total` — native wire-byte totals, including HTTP headers.
+
+The native counters can reset when Angie restarts or zones are recreated. They may differ from existing access-log counters (including wire vs body bytes, unfinished requests and sample timing). The existing `nginx_*` / `youshallnotpass_*` metrics, access logs, exact security-event counts and dashboard history remain unchanged. Protocol aggregation now runs natively without additional Ruby per-request parsing; the legacy aggregate parser is still needed for those existing features. The native feature is disabled with monitoring. Turning off the native switch preserves the legacy monitor.
+
+
 ## Process and stream graphs
 
 Only administrators see global resources. CPU is measured in units of one logical CPU (100% per core). Angie RSS sums the master and worker resident sizes and can count shared pages more than once. Container figures use Linux cgroup v2 including page cache. Missing sources display a dash. The stream relay measures successful socket writes, not wire overhead. Upstream is toward the target and downstream is toward the client. A UDP association is active until closed or idle for 60 seconds.
@@ -60,7 +72,7 @@ The administrator dashboard shows TCP and UDP traffic in each direction with cum
 
 The admin dashboard plots CPU and memory separately for the container, Angie, Ruby-Management, Ruby-Public and the optional Ruby-Relay. The relay panel appears when its process is sampled. Each graph scales to its own peak over the last 60 seconds. The browser reuses the ten-second dashboard samples and leaves gaps for missed intervals. Reloading the page clears this history. No extra sampling, requests or disk storage are required.
 
-Process CPU readings use Linux per-process CPU clocks across all threads, with `/proc` ticks as a fallback. The dashboard displays two decimal places. One fully used core equals 100%. Angie runs one master and two workers (`worker_processes 2`). The master manages configuration and workers handle connections. During a reload, older workers can stay alive to finish active requests. The process counters include the master and workers. Summed resident memory (RSS) can count shared pages more than once. Process metrics are sampled independently of access logs and remain available during a failed Angie status probe while kernel samples are fresh.
+Process CPU readings use Linux per-process CPU clocks across all threads, with `/proc` ticks as a fallback. The dashboard displays two decimal places. One fully used core equals 100%. Angie runs one master and two workers by default; **Settings → Angie → Worker mode** can select one or 1–8 custom workers. The master manages configuration and workers handle connections. During a reload, older workers can stay alive to finish active requests. The process counters include the master and workers. Summed resident memory (RSS) can count shared pages more than once. Process metrics are sampled independently of access logs and remain available during a failed Angie status probe while kernel samples are fresh.
 
 Additional series use the `youshallnotpass_` prefix.
 
@@ -88,7 +100,7 @@ For traffic without an assigned host, administrators can enable **Persist Unassi
 2026-12-23T03:05:21Z TLS rejected ZZ 192.0.2.15  No matching HTTPS host (SNI missing or unrecognized)
 ```
 
-The default HTTPS listener rejected the connection before an HTTP request existed. Check whether the client sent a TLS server name (SNI) that matches an enabled HTTPS host on this listener. Angie emits the same event for a missing name and an unrecognized one. The server address in that diagnostic identifies the listener. It cannot tell you which name the client sent. Older entries keep their original format.
+The default HTTPS listener rejected the connection before an HTTP request existed. Angie filters unrelated informational diagnostics natively on that listener, while preserving the explicit handshake-rejection messages and all warning-or-higher messages. No additional rate limit is introduced. Check whether the client sent a TLS server name (SNI) that matches an enabled HTTPS host on this listener. Angie emits the same event for a missing name and an unrecognized one. The server address in that diagnostic identifies the listener. It cannot tell you which name the client sent. Older entries keep their original format.
 
 **Logs → Access** and **View logs** read the same files in `/data/logs/` (`./data/logs/` with the default mount). Each service gets its own directory on its first saved event. The folder and file prefix use the first domain without the path, or the stream authorization domain, with the service name as fallback. Unsafe filename characters are replaced and a wildcard becomes `wildcard.`. The numeric ID preserves access control across renames.
 

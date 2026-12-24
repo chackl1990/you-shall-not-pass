@@ -29,6 +29,9 @@ module RamEvents
     if RuntimeDirectory::TEMP_DIRECTIVE.match?(active)
       raise ArgumentError, 'Angie temporary paths are managed by the gateway and must stay on tmpfs'
     end
+    if active.match?(/(?:\A|[;{}\n])\s*acme(?:_[a-z0-9_]+)?\s/i)
+      raise ArgumentError, 'Certificate automation is managed by Ruby; Angie may only read certificates.'
+    end
     if active.match?(/\baccess_log\b/i)
       raise ArgumentError, 'Access logging is managed by the gateway for monitoring. Remove the access_log directive.'
     end

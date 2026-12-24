@@ -365,7 +365,7 @@ module ApiRoutes
       attrs['login'] ||= 'none'
       attrs['forward_auth'] = true if type == 'proxy'
       if !type && kind == 'hosts'
-        attrs = Proxy.new_host.merge(attrs)
+        attrs = Proxy.new_host(websockets: attrs.fetch('websockets', true)).merge(attrs)
         attrs['certificate_id'] ||= Certificates.preferred(attrs['domains'])
       end
     end

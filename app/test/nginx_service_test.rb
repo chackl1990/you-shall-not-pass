@@ -86,9 +86,13 @@ class NginxServiceTest < GateTest
         Proxy.preview
       end
     end
-    assert_equal 1, active.scan('error_log stderr info;').size
-    refute_includes disabled, 'error_log stderr info;'
-    refute accepts_warm_start?(active.sub('error_log stderr info;', 'error_log /data/leak info;'))
+    filtered = RuntimeDirectory::TLS_FILTERED_LOG.join(' ') + ';'
+    assert_equal 1, active.scan(filtered).size
+    refute_includes disabled, filtered
+    refute accepts_warm_start?(active.sub(filtered, 'error_log /data/leak info;'))
+    refute accepts_warm_start?(active.sub(filtered, 'error_log stderr info "filter=message:other";'))
+    assert accepts_warm_start?(active.sub(filtered, 'error_log stderr info;'))
+    refute accepts_warm_start?(active.sub('http {', 'http { acme_client local https://ca.test/directory;'))
     assert accepts_warm_start?(active)
     assert accepts_warm_start?(disabled)
     refute accepts_warm_start?(active.sub("#{Proxy.runtime}/nginx.pid", "#{Proxy.directory}/nginx.pid"))

@@ -28,11 +28,12 @@ services:
     mem_limit: ${YSNP_MEMORY_LIMIT:-512m}
     memswap_limit: ${YSNP_MEMORY_LIMIT:-512m}
     tmpfs:
-      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+      - /tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777
     volumes:
       - ./data:/data
       - ./app:/app
     environment:
+      YSNP_PORTAL_WORKERS: ${YSNP_PORTAL_WORKERS:-8}
       YSNP_LANDLOCK_MODE: ${YSNP_LANDLOCK_MODE:-}
       TZ: ${TZ:-Europe/Vienna}
     stop_grace_period: 30s

@@ -38,7 +38,7 @@
        ['otp_bypass_ids','Skip OTP only · IP and network lists',opts.call(Store.all('lists').select { |l| %w[ip network].include?(l['type']) })],['new_key','Create a named TOTP-only key']]
      sections['Login'] << ['forward_auth','Pass Authorization to upstream',:check] if web
      sections['Managers'] = [['manager_ids','Assigned managers',users_opt]] if admin
-     sections['Advanced'] = [['tuning','Proxy settings',:area],['locations','Custom locations · JSON array',:area,[]],['advanced','Custom Angie configuration · Server directives',:area]] if admin && web
+     sections['Advanced'] = [['upstream_keepalive','Reuse HTTP/1.1 upstream connections',:check,false],['proxy_request_buffering','Buffer request bodies before forwarding',:check,true],['tuning','Proxy settings',:area],['locations','Custom locations · JSON array',:area,[]],['advanced','Custom Angie configuration · Server directives',:area]] if admin && web
    elsif %w[users members].include?(@kind)
      sections['Account'] = [['username','Username'],['name','Display name'],['email','Email'],['enabled','Active',:check]]
      sections['Account'] << ['admin','Administrator',:check] if @kind == 'users'
@@ -59,7 +59,7 @@
      sections['Network'] = [['global_ids','Global blocklist · overrides every exemption',lists],
        ['trusted_proxies','Trusted reverse proxies',:area],['dns_grace','DNS failure grace in seconds',:number,300],['geoip_source','Country source',{'ipdeny'=>'IPdeny · OpenWrt banIP · every 6 hours','mmdb'=>'Custom MMDB URL','paused'=>'Keep local data · no downloads'}],
        ['geoip_url','Country MMDB update URL']]
-     sections['Angie'] = [['log_interval','Read Angie access logs every (seconds, 1–60)',:number,15],
+     sections['Angie'] = [['worker_mode','Worker mode',Proxy::WORKER_MODES,'balanced'],['worker_count','Custom worker count (1–8)',:number,2],['quic_gso','QUIC segmentation offload (Linux UDP_SEGMENT)',:check,false],['tls_session_cache','Shared TLS session cache (2 MiB)',:check,false],['native_metrics','Native Angie monitoring counters',:check,true],['log_interval','Read Angie access logs every (seconds, 1–60)',:number,15],
        ['stream_check_interval','TCP/UDP permission check interval (seconds)',:decimal,Access::DEFAULT_STREAM_CHECK_INTERVAL],
        ['default_site','Unmatched requests',Admin::UNMATCHED_RESPONSES,'block'],['default_redirect_url','Default redirect URL'],['default_html','Default site HTML',:area],['advanced_http','HTTP directives',:area]]
      sections['Security'] = [['blocked_response','Blocked connection handling',Admin::BLOCKED_RESPONSES,'444'],
@@ -69,7 +69,7 @@
    end %>
 <% if r['npm_reset_required'] %><div class="alert alert-warning">The source password was missing or looked like a placeholder. Set a new password before enabling this account.</div><% end %>
 <% if r['npm_origin'] && !r['enabled'] %><div class="alert alert-warning">Imported from <%= h r['npm_origin'].sub(' #', ' ID ') %>. Review all access rules and directives before enabling.</div><% end %>
-<form method="post" class="card resource-editor" action="/<%= @kind %><%= "/#{r['id']}" if r['id'] %>" <%= 'data-sealed' if local_password %>>
+<form method="post" class="card resource-editor" <%= 'data-new-host' if web && !r['id'] %> action="/<%= @kind %><%= "/#{r['id']}" if r['id'] %>" <%= 'data-sealed' if local_password %>>
   <%= csrf_field %>
   <% if service && r['migration_blocked'] %>
   <div class="alert alert-warning m-3 d-block">
@@ -162,6 +162,11 @@
             </fieldset>
           <% elsif key=='tuning' %>
             <div data-proxy-only>
+              <div class="d-flex flex-wrap gap-2 mb-2" aria-label="Upload buffer presets">
+                <button type="button" class="btn btn-sm" data-upload-preset="standard">Standard · 128 KiB</button>
+                <button type="button" class="btn btn-sm" data-upload-preset="upload">Upload · 256 KiB</button>
+                <button type="button" class="btn btn-sm" data-upload-preset="streaming">Streaming</button>
+              </div>
               <% Proxy::TUNING.each do |name, default|
                    previous_read = r['id'] && name == 'proxy_read_timeout'
                    fallback = previous_read && !r['websockets'] ? '60s' : default
@@ -176,7 +181,7 @@
               <% end %>
               <p class="form-hint">Use time units such as 30s or 5m. Buffer sizes accept bytes, k or m. Large buffers can increase memory use during concurrent uploads.</p>
               <p class="form-hint"><strong>client_max_body_size</strong> limits the entire request body. Use bytes, k, m or g. New hosts use 100m. Turning it off inherits the Angie limit (normally 1m). A value of 0 removes the limit.</p>
-              <p class="form-hint">Large uploads can fill the default 64 MiB tmpfs. To stream uploads to the destination, add <code>proxy_request_buffering off;</code> under Server directives.</p>
+              <p class="form-hint">Large uploads can fill the default 128 MiB tmpfs. To stream uploads to the destination, turn off <strong>Buffer request bodies before forwarding</strong>.</p>
             </div>
           <% elsif key=='locations' %>
             <%= partial('locations') %>
@@ -191,6 +196,7 @@
               <% end %>
             </fieldset>
           <% elsif mode == :check %>
+            <% if %w[quic_gso tls_session_cache native_metrics upstream_keepalive proxy_request_buffering].include?(key) %><input type="hidden" name="<%= key %>" value="0"><% end %>
             <label class="form-check form-switch mb-0"><input class="form-check-input" type="checkbox" name="<%= key %>" value="1" <%= 'checked' if value %> <%= %(aria-describedby="#{hints[key]}") if hints.key?(key) %>><span class="form-check-label"><%= label %></span></label>
             <% if key == 'http2' %>
               <div class="form-hint">Browser to Angie. Available when the host serves HTTPS, even with an HTTP destination.</div>
@@ -204,6 +210,12 @@
               <div class="form-hint">Only HTTP requests for <code>/.well-known/acme-challenge/&lt;token&gt;</code> can use this port. Local tokens take priority. This path skips sign-in, host access rules and Force HTTPS. Global blocks still apply.</div>
             <% elsif %w[proxy_redirect proxy_buffering].include?(key) %>
               <div class="form-hint"><code><%= key %></code> · <%= key == 'proxy_redirect' ? 'Rewrite upstream Location and Refresh headers.' : 'Buffer upstream responses before sending them to clients.' %></div>
+            <% elsif key == 'upstream_keepalive' %>
+              <div class="form-hint">Opt in for HTTP/1.1 HTTP destinations with proxy redirects off, no forwarded Authorization and no custom Angie directives. Two idle connections per worker and destination.</div>
+            <% elsif key == 'proxy_request_buffering' %>
+              <div class="form-hint">Turn off for large uploads to stream directly to the destination. Slow clients hold an upstream connection for longer.</div>
+            <% elsif key == 'native_metrics' %>
+              <div class="form-hint">Native counters are sampled through the private status socket. Existing logs and security metrics remain available.</div>
             <% elsif key == 'persist_access_log' %>
               <div id="persist-hint" class="form-hint">
                 Save this service's access events to a separate daily <code>.log</code> file. View them under <strong>Logs → Access</strong>.
@@ -295,7 +307,7 @@
             <% elsif mode==:secret %>
               <input id="f-<%= key %>" type="password" class="form-control" autocomplete="new-password" minlength="10" name="<%= key %>" data-secret disabled <%= 'required' unless r['id'] %>>
             <% else %>
-              <input id="f-<%= key %>" <%= 'min="1" max="60" required' if key=='log_interval' %> <%= 'min="2" max="60" required' if key=='login_delay' %> type="<%= mode==:number ? 'number' : 'text' %>" class="form-control" name="<%= key %>" value="<%= h value %>" <%= 'readonly' if key=='username' && r['id'] %>>
+              <input id="f-<%= key %>" <%= 'min="1" max="60" required' if key=='log_interval' %> <%= 'min="2" max="60" required' if key=='login_delay' %> <%= 'min="1" max="8" required' if key=='worker_count' %> type="<%= mode==:number ? 'number' : 'text' %>" class="form-control" name="<%= key %>" value="<%= h value %>" <%= 'readonly' if key=='username' && r['id'] %>>
               <% if key == 'login_delay' %><p class="form-hint">2–60 seconds, default 5. Failed attempts pause retries from the same IP on that host, stream portal or console. Users behind the same gateway may share a delay.</p><% end %>
               <% if key == 'port' && web && admin %>
                 <div class="form-hint" id="console-port-hint" hidden>For this gateway’s own console, choose <strong>Management console</strong> under Host type.</div>

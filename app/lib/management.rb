@@ -88,6 +88,7 @@ module Management
       Proxy.validate_tuning!(row['tuning']) if row.key?('tuning')
       Proxy.port(row.fetch('acme_port', 80)) if row['acme_passthrough']
       LocationPolicy.validate!(row)
+      Proxy.validate_keepalive!(row) if row['type'] == 'proxy'
       Proxy.upstream_version(row) if row['type'] == 'proxy'
       raise ArgumentError, 'Enter at least one domain' if Array(row['domains']).empty?
       raise ArgumentError, 'Invalid host type' unless %w[proxy redirect dead management].include?(row['type'])
@@ -143,7 +144,7 @@ module Management
       raise Forbidden unless permitted?(user,kind,old)
       raise Forbidden unless user['admin'] || RESOURCES.include?(kind)
       if !user['admin']
-        %w[manager_ids advanced locations tuning basic_credentials].each do |key|
+        %w[manager_ids advanced locations tuning basic_credentials proxy_request_buffering upstream_keepalive].each do |key|
           raise Forbidden if input.key?(key) && input[key] != old[key]
         end
       end
@@ -152,7 +153,7 @@ module Management
       row = (old || {}).merge(input)
       if kind == 'hosts'
         if row['type'] != 'proxy'
-          row.delete('upstream_http_version')
+          %w[upstream_http_version upstream_keepalive proxy_request_buffering].each { |key| row.delete(key) }
         elsif !input.key?('upstream_http_version') && !Proxy.upstream_tls?(row) && row.key?('upstream_http_version')
           # Partial edits can remove TLS without resubmitting the selector.
           # Explicitly requesting an incompatible protocol still fails validation.
@@ -164,7 +165,7 @@ module Management
         row['force_ssl'] = true
         # A console host has a fixed internal destination. Discard inactive
         # proxy fields when converting an existing host in the editor.
-        %w[target scheme port websockets cache proxy_redirect proxy_buffering tuning
+        %w[target scheme port websockets cache proxy_redirect proxy_buffering proxy_request_buffering upstream_keepalive tuning
            acme_passthrough acme_port forward_auth persist_access_log access_log_url access_log_paths
            redirect_url redirect_code preserve_path].each { |key| row.delete(key) }
       end
@@ -238,6 +239,7 @@ module Management
         raise ArgumentError, 'Login delay must be 2–60 seconds.' unless delay.is_a?(Integer) && (2..60).cover?(delay)
         raise ArgumentError, 'Choose 444 or 403 for blocked connections.' unless %w[444 403].include?(row.fetch('blocked_response', '444'))
         raise ArgumentError, 'Choose a response for unmatched requests.' unless DEFAULT_SITES.include?(row.fetch('default_site', 'block'))
+        Proxy.performance_settings!(row)
         Access.validate_settings!(row)
         AccessURL.markers(row)
         if row.values_at('geoip_source', 'geoip_url') != old.values_at('geoip_source', 'geoip_url')

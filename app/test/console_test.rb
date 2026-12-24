@@ -66,6 +66,29 @@ class ConsoleTest < GateTest
     end
   end
 
+  def test_angie_performance_settings_are_admin_only_and_persist
+    admin = Store.save('users', 'username'=>'operator', 'admin'=>true, 'enabled'=>true)
+    token = Identity.issue('admin', Store.settings, admin)
+    manager_token = Identity.issue('admin', Store.settings, @owner)
+    page = request('GET','/settings',token:token)
+    assert_equal 200, page.status
+    assert_includes page.body, 'Low Memory (1 worker)'
+    assert_match(/id="f-worker_count"[^>]+min="1" max="8"/, page.body)
+    assert_includes page.body, 'Native Angie monitoring counters'
+    assert_equal 403, request('GET','/settings',token:manager_token).status
+    changes = {'id'=>1,'worker_mode'=>'low_memory','worker_count'=>1,'native_metrics'=>false,
+               'quic_gso'=>true,'tls_session_cache'=>true}
+    assert_raises(Management::Forbidden, Sequel::DatabaseError) { Management.save('settings', changes, @owner) }
+    Proxy.stub(:apply, true) do
+      Management.save('settings', changes, admin)
+      assert_equal 1, Proxy.workers(Store.settings)
+      refute Proxy.native_monitoring?(Store.settings)
+      assert Store.settings['quic_gso']
+      assert_raises(Proxy::ConfigError, Sequel::DatabaseError) { Management.save('settings', changes.merge('worker_count'=>9), admin) }
+      assert_equal 1, Store.settings['worker_count']
+    end
+  end
+
   def test_login_cooldown_does_not_consume_a_slot_or_cross_scopes
     ip = '192.0.2.234'
     scope = 'hosts:7283'

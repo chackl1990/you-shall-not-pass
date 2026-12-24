@@ -249,6 +249,19 @@ function askAction(message, action = 'Continue', danger = false) {
       if (auto) event.formData.set(cert.name, 'auto');
     });
   }
+  for (const button of document.querySelectorAll('[data-upload-preset]')) {
+    button.addEventListener('click', () => {
+      const form = button.form;
+      const buffer = form.querySelector('#f-client_body_buffer_size');
+      const enabled = form.querySelector('input[name="tuning[client_body_buffer_size][enabled]"]');
+      const buffering = form.querySelector('input[type="checkbox"][name="proxy_request_buffering"]');
+      if (!buffer || !enabled || !buffering) return;
+      enabled.checked = true;
+      enabled.dispatchEvent(new Event('change'));
+      buffer.value = button.dataset.uploadPreset === 'upload' ? '256k' : '128k';
+      buffering.checked = button.dataset.uploadPreset !== 'streaming';
+    });
+  }
   for (const row of document.querySelectorAll('.proxy-tuning')) {
     const toggle = row.querySelector('[type=checkbox]');
     const value = row.querySelector('[type=text]');
@@ -383,6 +396,14 @@ function askAction(message, action = 'Continue', danger = false) {
     const scheme = document.getElementById('f-scheme');
     const version = document.getElementById('f-upstream_http_version');
     const websocket = hostType.form.elements.websockets;
+    const readTimeout = document.getElementById('f-proxy_read_timeout');
+    const syncNewTimeout = () => {
+      if (hostType.form.hasAttribute('data-new-host') && readTimeout &&
+          ['3600s', '120s'].includes(readTimeout.value)) {
+        readTimeout.value = websocket.checked ? '3600s' : '120s';
+      }
+    };
+    websocket.addEventListener('change', syncNewTimeout);
     const fields = hostType.form.elements;
     const force = fields.force_ssl;
     const hint = document.getElementById('upstream-version-hint');
@@ -423,6 +444,7 @@ function askAction(message, action = 'Continue', danger = false) {
         savedUpgrade = undefined;
         websocket.disabled = false;
       }
+      syncNewTimeout();
     };
     for (const field of [version, scheme, force, fields.login, fields.certificate_id, fields.locations]) {
       field?.addEventListener('change', syncProtocols);

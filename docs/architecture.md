@@ -45,7 +45,7 @@ These are the main file permissions when Landlock is enforced. They apply inside
 
 | Process | Access while running |
 | --- | --- |
-| Angie master and workers | Read generated configuration, default HTML, the system CA bundle, TLS key pairs in `/data/certificates/live` and HTTP-01 challenges. Write PID and socket files under `/data/nginx-run` and temporary logs and buffers in a private tmpfs directory. No access to SQLite, `master.key`, ACME accounts or backups. |
+| Angie master and workers | Read generated configuration, default HTML, the system CA bundle, TLS key pairs in `/data/certificates/live` and HTTP-01 challenges (read-only). Write PID and socket files under `/data/nginx-run` and temporary logs and buffers in a private tmpfs directory. No access to SQLite, `master.key`, ACME accounts or backups. |
 | Ruby-Management | Read `/app` and the optional `/migration` source. Read and write `/data`, including the database, encryption key, certificates, logs and backups. Read system counters and use temporary event files for monitoring. |
 | Ruby-Public | Load forms and assets first, then serve them from memory. No further file opens. A separate seccomp filter restricts system calls. |
 | Ruby-Relay | Read resolver settings and system libraries. Receive routes and access decisions over private channels. |
@@ -76,7 +76,7 @@ Ruby-Management launches [Ruby-Public](../app/bin/portal) with a fresh Ruby inte
 
 Portal workers wait for connections and each uses a dedicated channel for decisions. Both ends block on I/O while idle. Ordinary host access checks skip this exchange. SQLite reuses prepared queries and indexes locks by scope. Each check reads current policy, including global blocks and session revocations. No access decision is cached.
 
-Ruby-Public loads its templates and public assets before accepting traffic. A fixed number of worker threads handle requests. A Linux seccomp allowlist lets those workers accept connections on the inherited listener, read and write messages and render responses. It blocks opening files, creating sockets, connecting to other services and starting new processes. The processes share the container and user ID. This design still relies on trusted startup code, templates and management code.
+Ruby-Public loads its templates and public assets before accepting traffic. A bounded startup-configurable number of worker threads handle requests (eight by default, two to eight via `YSNP_PORTAL_WORKERS`). The worker readiness barrier runs before seccomp is applied; client acceptance starts only after the filter is installed. A Linux seccomp allowlist lets those workers accept connections on the inherited listener, read and write messages and render responses. It blocks opening files, creating sockets, connecting to other services and starting new processes. The processes share the container and user ID. This design still relies on trusted startup code, templates and management code.
 
 Native deployments require the filter. The ARM64 QEMU smoke test in [docker_smoke.sh](../dockerbuild/test/docker_smoke.sh) uses a test-only startup flag to skip the guest filter. The same emulated test permits Compatibility mode for first installation. Never use the emulation flag in a deployment.
 

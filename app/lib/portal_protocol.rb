@@ -7,7 +7,8 @@ require_relative 'auth_form'
 # No URL routing, Rack environments, client bodies or caller-supplied user IDs.
 module PortalProtocol
   extend self
-  WORKERS = 8
+  WORKERS = Integer(ENV.fetch('YSNP_PORTAL_WORKERS', '8'), 10)
+  raise ArgumentError, 'YSNP_PORTAL_WORKERS must be 2–8' unless (2..8).cover?(WORKERS)
   REQUEST_LIMIT = 48 * 1024
   RESPONSE_LIMIT = 256 * 1024
   ACTIONS = {

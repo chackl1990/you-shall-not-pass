@@ -311,6 +311,109 @@ class ProxyTest < GateTest
     end
   end
 
+  def test_performance_settings_and_legacy_compatibility
+    assert_equal 2, Proxy.workers({})
+    assert_equal 1, Proxy.workers('worker_mode'=>'low_memory')
+    assert_equal 3, Proxy.workers('worker_mode'=>'custom', 'worker_count'=>3)
+    [{ 'worker_count'=>0 }, { 'worker_count'=>9 }, { 'worker_count'=>'2' },
+     { 'worker_mode'=>'auto' }, { 'quic_gso'=>'on; return 200' }].each do |bad|
+      assert_raises(Proxy::ConfigError) { Proxy.workers(bad) }
+    end
+    assert_equal '128k', Proxy.new_host.dig('tuning', 'client_body_buffer_size', 'value')
+    assert_equal '120s', Proxy.new_host(websockets: false).dig('tuning', 'proxy_read_timeout', 'value')
+    old = {'tuning'=>{'client_body_buffer_size'=>{'enabled'=>true,'value'=>'10m'},
+                     'proxy_connect_timeout'=>{'enabled'=>true,'value'=>'3600s'}}}
+    assert_includes Proxy.proxy_settings(old, {}), 'client_body_buffer_size 10m;'
+    assert_includes Proxy.proxy_settings(old, {}), 'proxy_connect_timeout 3600s;'
+    assert_includes Proxy.proxy_settings({'proxy_request_buffering'=>false}, {}), 'proxy_request_buffering off;'
+    assert_raises(ArgumentError) { RamEvents.directives('acme_client local https://ca.test/directory;') }
+    assert_raises(ArgumentError) { RamEvents.directives("server { acme local; }") }
+    assert_equal "set $acme_example ok;", RamEvents.directives("set $acme_example ok;")
+    Store.save('settings', Store.settings.merge('worker_mode'=>'low_memory', 'native_metrics'=>false,
+                                               'tls_session_cache'=>true, 'quic_gso'=>true))
+    Store.save('hosts', proxy_record.merge('force_ssl'=>true))
+    config = Proxy.preview
+    assert_includes config, 'worker_processes 1;'
+    assert_includes config, 'ssl_session_cache shared:ysnp_tls:2m;'
+    assert_includes config, 'quic_gso on;' if Proxy.http3_supported?
+    refute_includes config, 'native_http_status'
+    refute_includes config, 'metric_zone ysnp_protocol'
+    refute_includes config, 'acme_client'
+  end
+
+  def test_bounded_keepalive_restricts_protocol_and_advanced_directives
+    item = proxy_record.merge('id'=>1, 'login'=>'none', 'scheme'=>'http',
+                              'proxy_redirect'=>false, 'upstream_keepalive'=>true)
+    assert_includes Proxy.pool_configs([item], {}), 'keepalive 2;'
+    assert_equal 'http://ysnp_pool_1_0/foo/', Proxy.pooled_target(item, 'http://127.0.0.1:9999/foo/', 0)
+    [{'scheme'=>'https'}, {'proxy_redirect'=>true}, {'forward_auth'=>true},
+     {'upstream_http_version'=>'2'}, {'advanced'=>'proxy_ssl_verify off;'}].each do |bad|
+      assert_raises(Proxy::ConfigError) { Proxy.validate_keepalive!(item.merge(bad), {}) }
+    end
+    assert_raises(Proxy::ConfigError) { Proxy.validate_keepalive!(item, 'advanced_http'=>'proxy_set_header X-Test 1;') }
+    assert_raises(Proxy::ConfigError) { Proxy.pool_configs((1..65).map { |id| item.merge('id'=>id) }, {}) }
+  end
+
+  def test_live_keepalive_reuses_only_the_selected_host_pool
+    skip 'Angie required' unless system('angie', '-v', out: File::NULL, err: File::NULL)
+    @checks = AccessListener.new
+    target = TCPServer.new('127.0.0.1', 0)
+    accepted = []
+    workers = []
+    Store.save('settings', Store.settings.merge('worker_mode'=>'low_memory'))
+    %w[a b].each do |name|
+      Store.save('hosts', proxy_record.merge('domains'=>["#{name}.test"], 'login'=>'none',
+                'scheme'=>'http', 'target'=>'127.0.0.1/base', 'port'=>target.local_address.ip_port,
+                'proxy_redirect'=>false, 'upstream_keepalive'=>true))
+    end
+    Proxy.apply(bootstrap:true)
+    pid = spawn('angie', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf', '-g', 'daemon off;')
+    acceptor = Thread.new do
+      loop do
+        peer = target.accept
+        accepted << peer
+        connection_id = accepted.size
+        workers << Thread.new(peer, connection_id) do |socket, id|
+          while (request = socket.gets)
+            headers = {}
+            while (line = socket.gets) && line != "\r\n"
+              key, value = line.split(':', 2)
+              headers[key.downcase] = value.to_s.strip
+            end
+            body = "#{id} #{request.split[1]} #{headers['host']}"
+            socket.write("HTTP/1.1 200 OK\r\nContent-Length: #{body.bytesize}\r\nConnection: keep-alive\r\n\r\n#{body}")
+          end
+        rescue IOError, SystemCallError
+          nil
+        ensure
+          socket.close
+        end
+      end
+    rescue IOError, SystemCallError
+      nil
+    end
+    Timeout.timeout(10) do
+      revision = File.read("#{Proxy.directory}/nginx.conf")[/return 200 "([a-f0-9]{24})"/, 1]
+      sleep(0.01) until Proxy.serving?(revision)
+      # Separate frontend sessions must still share a pool for one host.
+      %w[a a b a].zip([1, 1, 2, 1]).each do |host, expected|
+        response = Net::HTTP.new('127.0.0.1', Proxy.http_port, nil).get('/document', 'Host'=>"#{host}.test")
+        assert_equal '200', response.code
+        assert_equal "#{expected} /base/document #{host}.test", response.body
+      end
+      assert_equal 2, accepted.size
+    end
+  ensure
+    target&.close
+    acceptor&.kill&.join
+    accepted&.each { |peer| peer.close unless peer.closed? }
+    workers&.each { |thread| thread.kill.join }
+    if pid
+      Process.kill('TERM', pid)
+      Process.wait(pid)
+    end
+  end
+
   def test_generated_proxy_settings
     item = Proxy.new_host
     config = Proxy.proxy_settings(item, {})
@@ -783,6 +886,8 @@ class ProxyTest < GateTest
       Store.save('hosts', proxy_record.merge('tuning'=>Proxy.new_host['tuning'], 'domains'=>["#{login}.example.test"], 'login'=>login,
                                              'port'=>target.local_address.ip_port, 'user_list_ids'=>[list['id']]))
     end
+    Store.save('hosts', proxy_record.merge('tuning'=>Proxy.new_host['tuning'], 'domains'=>['upload.example.test'],
+      'login'=>'basic', 'port'=>target.local_address.ip_port, 'user_list_ids'=>[list['id']], 'proxy_request_buffering'=>false))
     Store.save('hosts', proxy_record.merge(Proxy.new_host).merge('domains'=>['device.example.test/sub'],
       'target'=>'127.0.0.1/base', 'scheme'=>'https', 'port'=>5001, 'login'=>'gui',
       'acme_passthrough'=>true, 'acme_port'=>target.local_address.ip_port, 'user_list_ids'=>[list['id']]))
@@ -839,6 +944,27 @@ class ProxyTest < GateTest
       request.body = payload
       assert_equal '204', client.request(request).code
       assert payload == upload.value, 'Proxied upload was modified or truncated'
+
+      streaming = Net::HTTP.new('upload.example.test', Proxy.https_port, nil)
+      streaming.ipaddr = '127.0.0.1'
+      streaming.use_ssl = true
+      streaming.verify_mode = OpenSSL::SSL::VERIFY_NONE
+      assert_equal '401', streaming.post('/upload', 'denied').code
+      refute target.wait_readable(0), 'Denied streaming request reached upstream'
+      upload = Thread.new do
+        peer = target.accept
+        peer.gets("\r\n\r\n")
+        data = peer.read(payload.bytesize)
+        peer.write("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+        data
+      ensure
+        peer&.close
+      end
+      streamed_request = Net::HTTP::Post.new('/upload')
+      streamed_request.basic_auth('sample', password)
+      streamed_request.body = payload
+      assert_equal '204', streaming.request(streamed_request).code
+      assert payload == upload.value, 'Streamed upload was modified or truncated'
 
       failed = Net::HTTP::Get.new('/')
       failed.basic_auth('sample', 'invalid')

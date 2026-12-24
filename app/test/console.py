@@ -321,7 +321,16 @@ def smoke(token):
         assert not limit.is_editable()
         body_switch.check()
         limit.fill("125m")
-        assert page.input_value("#f-client_body_buffer_size") == "10m"
+        assert page.input_value("#f-client_body_buffer_size") == "128k"
+        buffering = page.locator('input[type=checkbox][name=proxy_request_buffering]')
+        page.get_by_role("button", name="Upload · 256 KiB").click()
+        assert page.input_value("#f-client_body_buffer_size") == "256k"
+        assert buffering.is_checked()
+        page.get_by_role("button", name="Streaming", exact=True).click()
+        assert not buffering.is_checked()
+        page.get_by_role("button", name="Standard · 128 KiB").click()
+        assert buffering.is_checked()
+        assert page.input_value("#f-client_body_buffer_size") == "128k"
         assert page.input_value("#f-proxy_read_timeout") == "3600s"
         page.get_by_role("tab", name="General").click()
         port = page.locator("#f-port").bounding_box()

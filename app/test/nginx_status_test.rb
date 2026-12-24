@@ -109,6 +109,15 @@ class NginxStatusTest < GateTest
       duration = JSON.parse(entries.first).fetch('duration')
       assert_kind_of Numeric, duration
       assert_operator duration, :>=, 0
+
+      native = AngieMetrics.read
+      assert native, 'Native status API did not return valid counters'
+      assert_equal 1, native[:protocols]['http']
+      assert_equal 1, native[:servers]['default_http'][:responses]['404']
+      assert_equal 0, native[:protocols]['http3']
+      public_api = Net::HTTP.new('127.0.0.1', Proxy.http_port, nil).get('/native_http_status')
+      assert_equal '404', public_api.code
+      refute_includes public_api.body, 'metric_zones'
     end
   ensure
     public_worker&.stop

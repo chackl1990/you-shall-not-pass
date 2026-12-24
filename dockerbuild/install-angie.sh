@@ -27,12 +27,18 @@ events {}
 stream {}
 http {
   http3 on;
+  metric_zone build_check:512k count;
   more_clear_headers Server;
   server {
     listen 127.0.0.1:19081;
+    status_zone build_check;
+    error_log stderr warn;
+    error_log stderr info "filter=message:handshake rejected";
+    metric build_check test=1 on=end;
     location /h2 { proxy_pass http://127.0.0.1:19082; proxy_http_version 2; }
     location /h3 { proxy_pass https://127.0.0.1:19082; proxy_http_version 3; }
     location /status { stub_status; }
+    location = /native { api /status/http/; }
     location /private { auth_request /check; scgi_pass 127.0.0.1:19083; }
   }
 }

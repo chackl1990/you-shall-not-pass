@@ -5,6 +5,7 @@ require_relative 'isolation'
 require_relative 'identity'
 require_relative 'access'
 require_relative 'nginx_status'
+require_relative 'angie_metrics'
 require_relative 'live_traffic'
 require_relative 'resource_stats'
 require_relative 'updates'
@@ -138,8 +139,8 @@ class Monitoring
   # Remember an automatic mount even if it vanishes before the first scrape.
   external_token?
 
-  def initialize(traffic: LiveTraffic.new, status: NginxStatus)
-    @traffic, @status = traffic, status
+  def initialize(traffic: LiveTraffic.new, status: NginxStatus, native: AngieMetrics)
+    @traffic, @status, @native_reader = traffic, status, native
     @guard = Mutex.new
     @sampled_at = 0
   end
@@ -213,7 +214,8 @@ class Monitoring
 
   def sample_system(now, pid)
     status = @status.read
-    @guard.synchronize { @sampled_at, @sampled_pid, @nginx = now, pid, status }
+    native = @native_reader.read if status && pid && Proxy.native_monitoring?(Store.settings)
+    @guard.synchronize { @sampled_at, @sampled_pid, @nginx, @native = now, pid, status, native }
     return unless pid
     @system = @resources.sample(pid, public_pid: @portal_pid, relay_pid: @streams.pid)
     @system_at = now
@@ -225,10 +227,12 @@ class Monitoring
     @traffic.tick(now: Time.now.to_i, interval: Logbook.log_interval, hosts: Logbook.host_ids)
   end
 
-  def latest(now)
+  def latest(now, native: false)
     @guard.synchronize do
       fresh = (now - @sampled_at).between?(0, 4)
-      [@sampled_at, fresh ? @nginx : nil]
+      result = [@sampled_at, fresh ? @nginx : nil]
+      result << (fresh ? @native : nil) if native
+      result
     end
   end
 
@@ -287,7 +291,7 @@ class Monitoring
   private :certificate_metrics
 
   def prometheus(now: Time.now.to_i)
-    at, status = latest(now)
+    at, status, native = latest(now, native: true)
     output = +''
     write = lambda do |name, type, help, value|
       output << "# HELP #{name} #{help}\n# TYPE #{name} #{type}\n#{name} #{value}\n"
@@ -310,6 +314,10 @@ class Monitoring
     write.call('nginx_up', :gauge, 'Whether the latest private Angie status probe succeeded.', status ? 1 : 0)
     if status
       NGINX.each { |field, metadata| write.call(*metadata, status.fetch(field)) }
+    end
+    if Proxy.native_monitoring?(Store.settings)
+      write.call('angie_native_metrics_up', :gauge, 'Whether the latest private native Angie API sample succeeded.', native ? 1 : 0)
+      output << AngieMetrics.prometheus(native, Logbook.block_labels.keys) if native
     end
     write.call('youshallnotpass_last_sample_timestamp_seconds', :gauge,
                'Unix timestamp of the most recent probe attempt.', at)

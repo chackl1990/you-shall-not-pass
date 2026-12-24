@@ -412,7 +412,8 @@ If you selected Docker-managed storage, identify the exact data volume before sh
 - [Develop without rebuilding](docs/development.md) with a separate checkout and data directory. Keep executable gem caches private and separate between CPU architectures. Restart Ruby after Ruby code changes.
 - For a new named volume, use `docker compose -f compose.yaml -f compose.volume.yaml up -d --build gate`. Keep both files for subsequent operations.
 - For Linux host networking, use `docker compose -f compose.yaml -f compose.host.yaml up -d --build gate`. Port mappings no longer apply. Restrict management and metrics at the host before launch.
-- Compose provides a 64 MiB tmpfs at `/tmp` and equal memory and memory-plus-swap limits (512 MiB by default, configurable via `YSNP_MEMORY_LIMIT`). For direct Docker runs include `--tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777 --memory=512m --memory-swap=512m`. On hosts without swap accounting, disable swap if temporary data must stay off disk.
+- [Performance settings](docs/proxy.md#global-performance-settings) provide a configurable Angie worker count, optional bounded HTTP connection reuse, upload streaming, QUIC GSO and a shared TLS cache. New hosts use smaller body buffers and shorter connect/send timeouts. [Native monitoring counters](docs/monitoring.md#native-angie-metrics) are enabled by default; existing logs and metrics are preserved. Certificate issuance, renewal and storage stay in Ruby; Angie reads the live certificate pairs under its read-only Landlock rules.
+- Compose provides a 128 MiB tmpfs at `/tmp` and equal memory and memory-plus-swap limits (512 MiB by default, configurable via `YSNP_MEMORY_LIMIT`). For direct Docker runs include `--tmpfs /tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777 --memory=512m --memory-swap=512m`. Recreate an existing container to apply the larger mount: `docker compose up -d --force-recreate gate`. The mount ceiling is not preallocated; it shares the container memory limit. On hosts without swap accounting, disable swap if temporary data must stay off disk.
 
 </details>
 
@@ -439,7 +440,7 @@ docker compose build gate
 docker run --rm you-shall-not-pass:local bundle exec ruby -Itest -e 'Dir["test/*_test.rb"].sort.each { |f| require_relative f }'
 ```
 
-For local development use Linux with libseccomp2, Ruby 4.0.10, Bundler 4, Angie with SCGI, auth_request, stub_status, HTTP/3, headers-more and stream support. The checkout includes Tabler 1.8.5 in `app/public/`. With Chromium and Python Playwright available, run the browser checks **sequentially** in an isolated environment. They share test ports and temporarily ignore self-signed TLS for the disposable installation.
+For local development use Linux with libseccomp2, Ruby 4.0.10, Bundler 4, Angie with SCGI, auth_request, stub_status, the native API and metric module, HTTP/3, headers-more and stream support. The checkout includes Tabler 1.8.5 in `app/public/`. With Chromium and Python Playwright available, run the browser checks **sequentially** in an isolated environment. They share test ports and temporarily ignore self-signed TLS for the disposable installation.
 
 ```sh
 cd app

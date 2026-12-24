@@ -84,6 +84,13 @@ class NginxIsolationTest < GateTest
     File.write(config, text)
     report, status = check.call
     assert status.success?, report
+    # The Angie's certificate directory may be read, never used for writes.
+    forbidden = File.join(Certificates.live_directory, 'forbidden.log')
+    File.write(config, "error_log #{forbidden} warn;\n" + text)
+    report, status = check.call
+    refute status.success?, report
+    refute File.exist?(forbidden)
+    assert_includes report, 'Permission denied'
     File.write(config, text + "include #{private_file};\n")
     report, status = check.call
     refute status.success?, report

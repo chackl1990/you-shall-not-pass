@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-abort unless (ENV.keys - %w[LANG RUBYLIB LD_LIBRARY_PATH]).empty?
+abort unless (ENV.keys - %w[LANG RUBYLIB LD_LIBRARY_PATH YSNP_PORTAL_WORKERS]).empty?
 require_relative '../lib/public_portal'
 require 'fiddle'
 require_relative '../lib/isolation'
@@ -50,6 +50,7 @@ end
 listener = Socket.for_fd(3)
 accept_lock = Mutex.new
 ready = Queue.new
+started = Queue.new
 Digest::SHA256.hexdigest('scope')
 JSON.parse(JSON.generate({'ready'=>true}))
 isolate = ARGV.delete('--landlock')
@@ -62,6 +63,7 @@ workers = Array.new(PortalProtocol::WORKERS) do |index|
   # unrelated workers. Closing the management end wakes the blocked read.
   portal = PublicPortal.new(channel)
   Thread.new do
+    started << true
     ready.pop
     loop do
       begin
@@ -83,6 +85,10 @@ workers = Array.new(PortalProtocol::WORKERS) do |index|
     exit! 1
   end
 end
+# Thread.new returns before the native thread has finished initializing.
+# Wait for every worker to reach the Ruby barrier before TSYNC seals the
+# process; the second barrier still prevents any pre-sandbox client access.
+workers.size.times { started.pop }
 Sandbox.install unless ARGV == ['--emulated-smoke']
 workers.size.times { ready << true }
 STDOUT.sync = true

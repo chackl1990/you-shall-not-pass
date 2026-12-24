@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="974" viewBox="0 0 1200 974" role="img" aria-labelledby="title desc">
+<title id="title">TCP and UDP stream access</title>
+<desc id="desc">Ruby-Relay checks the source IP through Ruby-Management. Authenticated streams always require a live browser grant for the same IP. Approved TCP and UDP traffic goes directly to the target unless Angie terminates TCP TLS.</desc>
+<defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#08786f"/></marker></defs>
+<g font-family="DejaVu Sans, sans-serif">
+<rect x="0" y="0" width="1200" height="974" rx="18" fill="#f1f6f7"/>
+<text x="36" y="51" font-size="32" fill="#102e3c" font-weight="700">How TCP and UDP streams reach a target</text>
+<rect x="36" y="80" width="266" height="124" rx="14" fill="#102e3c"/>
+<text x="54" y="116" font-size="23" fill="white" font-weight="700">Stream client</text>
+<text x="54" y="150" font-size="19" fill="#b8f5e8" font-weight="400">TCP connection or</text>
+<text x="54" y="179" font-size="19" fill="#e1eff0" font-weight="400">UDP datagram</text>
+<rect x="350" y="80" width="412" height="124" rx="14" fill="#102e3c"/>
+<text x="368" y="116" font-size="23" fill="white" font-weight="700">Ruby-Relay</text>
+<text x="368" y="150" font-size="19" fill="#b8f5e8" font-weight="400">Listen on the stream port</text>
+<text x="368" y="179" font-size="19" fill="#e1eff0" font-weight="400">Ask management about the peer IP</text>
+<rect x="810" y="80" width="354" height="124" rx="14" fill="#102e3c"/>
+<text x="828" y="116" font-size="23" fill="white" font-weight="700">Ruby-Management</text>
+<text x="828" y="150" font-size="19" fill="#b8f5e8" font-weight="400">Check rules and grants</text>
+<text x="828" y="179" font-size="19" fill="#e1eff0" font-weight="400">Recheck active clients</text>
+<path d="M302 142H344" fill="none" stroke="#08786f" stroke-width="3" marker-end="url(#arrow)"/>
+<path d="M762 142H804" fill="none" stroke="#08786f" stroke-width="3" marker-end="url(#arrow)"/>
+<path d="M986 204V233" fill="none" stroke="#08786f" stroke-width="3" marker-end="url(#arrow)"/>
+<rect x="36" y="240" width="1128" height="127" rx="14" fill="white"/>
+<text x="58" y="277" font-size="23" fill="#102e3c" font-weight="700">1   Check the source IP</text>
+<text x="58" y="314" font-size="20" fill="#365566" font-weight="400">Apply the stream’s Allow and Deny lists. Use “If conflict” for both</text>
+<text x="58" y="342" font-size="20" fill="#365566" font-weight="400">matches and “Default rule” for no match.</text>
+<rect x="805" y="255" width="339" height="96" rx="14" fill="#ffe9e9"/>
+<text x="825" y="288" font-size="21" fill="#a32b3c" font-weight="700">Always stop first</text>
+<text x="825" y="323" font-size="19" fill="#a32b3c" font-weight="400">Global block or active hard lock</text>
+<path d="M600 367V395" fill="none" stroke="#08786f" stroke-width="3" marker-end="url(#arrow)"/>
+<rect x="36" y="402" width="1128" height="212" rx="14" fill="white"/>
+<text x="58" y="439" font-size="23" fill="#102e3c" font-weight="700">2   Apply the stream login policy</text>
+<text x="60" y="476" font-size="19" fill="#365566" font-weight="700">Login mode</text>
+<text x="340" y="476" font-size="19" fill="#365566" font-weight="700">IP allowed</text>
+<text x="750" y="476" font-size="19" fill="#365566" font-weight="700">IP denied</text>
+<rect x="52" y="488" width="1096" height="37" rx="4" fill="#eff5f6"/>
+<text x="60" y="514" font-size="20" fill="#102e3c" font-weight="700">No login</text>
+<text x="340" y="514" font-size="20" fill="#07695e" font-weight="400">Forward directly</text>
+<text x="750" y="514" font-size="20" fill="#a32b3c" font-weight="400">Stop</text>
+<rect x="52" y="527" width="1096" height="37" rx="4" fill="#f7fafa"/>
+<text x="60" y="553" font-size="20" fill="#102e3c" font-weight="700">AND</text>
+<text x="340" y="553" font-size="20" fill="#102e3c" font-weight="400">Browser grant + login*</text>
+<text x="750" y="553" font-size="20" fill="#a32b3c" font-weight="400">Stop</text>
+<rect x="52" y="566" width="1096" height="37" rx="4" fill="#eff5f6"/>
+<text x="60" y="592" font-size="20" fill="#102e3c" font-weight="700">OR</text>
+<text x="340" y="592" font-size="20" fill="#102e3c" font-weight="400">Browser grant only</text>
+<text x="750" y="592" font-size="20" fill="#102e3c" font-weight="400">Browser grant + login</text>
+<rect x="36" y="629" width="1128" height="145" rx="14" fill="#d7f0eb"/>
+<text x="58" y="663" font-size="22" fill="#07695e" font-weight="700">Authenticated streams only</text>
+<text x="58" y="696" font-size="21" fill="#102e3c" font-weight="700">Browser  →  HTTPS through Angie  →  Authorize stream  →  Keep the tab connected</text>
+<text x="58" y="729" font-size="19" fill="#365566" font-weight="400">* A login bypass skips credentials. The browser grant is still required for the same source IP.</text>
+<text x="58" y="756" font-size="19" fill="#a32b3c" font-weight="700">Everyone sharing that IP can use the stream while the grant is active.</text>
+<rect x="36" y="792" width="1128" height="154" rx="14" fill="white"/>
+<text x="58" y="828" font-size="23" fill="#102e3c" font-weight="700">3   Forward approved traffic</text>
+<text x="58" y="866" font-size="20" fill="#07695e" font-weight="700">TCP or UDP</text>
+<text x="415" y="866" font-size="20" fill="#102e3c" font-weight="400">Ruby-Relay   →   Target on the configured port</text>
+<text x="58" y="899" font-size="20" fill="#07695e" font-weight="700">TCP with TLS termination</text>
+<text x="415" y="899" font-size="20" fill="#102e3c" font-weight="400">Ruby-Relay   →   Angie OSS   →   Plain TCP to target</text>
+<text x="58" y="930" font-size="19" fill="#365566" font-weight="400">If a recheck denies access, Ruby-Relay closes the TCP connection or drops the UDP association.</text>
+</g></svg>

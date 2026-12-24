@@ -53,6 +53,16 @@ In **Hosts → Access**, select Allow and Deny lists and set the rules for confl
 
 Use **AND** when a local IP denial must stop the request. With **OR**, allowed addresses skip login and other addresses can still authenticate. Global blocks, required Cloudflare checks and effective hard locks take precedence. [See the evaluation order and exceptions](docs/access.md#evaluation-order).
 
+### Traffic to TCP and UDP streams
+
+[![TCP and UDP stream access through Ruby-Relay, IP Allow and Deny lists, browser authorization and optional TCP TLS termination](docs/stream-traffic.svg)](docs/stream-traffic.svg)
+
+With **No authentication**, the network rules decide whether Ruby-Relay forwards traffic. With **AND**, a denied IP cannot sign in. With **OR**, a denied IP can still qualify by signing in. Global blocks and effective hard locks take precedence.
+
+**Every authenticated stream requires a live browser grant**, even when a network rule skips credentials. Open **Authorize stream** from the same source IP as the stream client and keep the tab connected. Everyone sharing that IP can use the stream while the grant is active.
+
+[Stream routing and revocation](docs/proxy.md#tcp-and-udp) · [IP rules and login exceptions](docs/access.md#evaluation-order)
+
 ## Screenshots
 
 These screenshots show the development console with fictional services, simulated traffic and a sample SQLite database. The overview shows one minute of simulated activity sampled every ten seconds.

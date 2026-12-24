@@ -90,6 +90,38 @@ Click a name to open the site in another tab. Click the rest of the row to edit 
 
 </details>
 
+<details>
+<summary><strong>TCP and UDP streams</strong> · Configure the port, IP rules and authentication</summary>
+
+This loopback example uses one incoming port for both protocols. For a deployment, publish the port for both TCP and UDP and choose a trusted certificate for the authorization hostname.
+
+![Stream General tab with TCP and UDP enabled, the destination, authorization hostname and browser timeout](docs/screenshots/stream-general.png)
+
+**Access** uses Default Deny and AND. The Home network is allowed. Blocked devices are denied even if they also match Home.
+
+![Stream Access tab with Home allowed, Blocked devices denied and Deny wins selected](docs/screenshots/stream-access.png)
+
+**Login** requires membership in the Streaming application list. Home skips the TOTP code only. The password and live browser grant are still required.
+
+![Stream Login tab with GUI login and TOTP, the Streaming user list and Home OTP exemption](docs/screenshots/stream-login.png)
+
+</details>
+
+<details>
+<summary><strong>Browser authorization</strong> · Sign in, keep the stream active and revoke access</summary>
+
+Choose **Authorize stream** in the Streams table. The public sign-in page opens in a separate tab without the management sidebar.
+
+![Streams table with the Authorize stream link under the TCP and UDP forwarding rule](docs/screenshots/stream-list.png)
+
+| Sign in from the stream client's source IP | Keep the authorization tab open |
+| --- | --- |
+| ![Public stream sign-in with empty username and password fields](docs/screenshots/stream-signin.png) | ![Active TCP and UDP grant with shared IP warning and Revoke access and sign out button](docs/screenshots/stream-active.png) |
+
+**Other devices sharing this IP can use the stream.** Select **Revoke access and sign out** to end this grant. [How stream permissions are rechecked](docs/proxy.md#tcp-and-udp)
+
+</details>
+
 See the [SQLite import preview](#preview-and-review) for the migration screen.
 
 ## Installation

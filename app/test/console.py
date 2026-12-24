@@ -284,7 +284,7 @@ def smoke(token):
             page.wait_for_url(BASE + "/certificates?saved=1")
         check("/hosts/new")
         page.fill("#f-domains", "test.device.example.org/path")
-        for name in ("websockets", "block_exploits", "force_ssl", "http3"):
+        for name in ("websockets", "block_exploits", "force_ssl", "http2", "http3"):
             assert page.locator(f"[name={name}]").is_checked(), name
         for name in ("proxy_redirect", "proxy_buffering", "acme_passthrough"):
             assert not page.locator(f"[name={name}]").is_checked(), name
@@ -461,6 +461,10 @@ def smoke(token):
         version = page.get_by_label("Upstream HTTP version", exact=True)
         upgrade = page.locator("[name=websockets]")
         assert version.input_value() == "1.1" and upgrade.is_checked()
+        clients = [page.locator("[name=http2]"), page.locator("[name=http3]")]
+        assert version.is_disabled()
+        assert all(client.is_checked() and client.is_enabled() for client in clients)
+        page.select_option("#f-scheme", "https")
         version.select_option(label="HTTP/2")
         assert upgrade.is_disabled() and not upgrade.is_checked()
         assert version.evaluate("el => el.checkValidity()")
@@ -468,16 +472,26 @@ def smoke(token):
         assert upgrade.is_enabled() and upgrade.is_checked()
         version.select_option(label="HTTP/3 (QUIC)")
         assert upgrade.is_disabled() and not upgrade.is_checked()
-        assert "HTTPS" in version.evaluate("el => el.validationMessage")
+        page.select_option("#f-scheme", "http")
+        assert version.is_disabled() and version.input_value() == "1.1"
+        assert all(client.is_checked() and client.is_enabled() for client in clients)
         page.select_option("#f-scheme", "https")
-        assert version.evaluate("el => el.checkValidity()")
+        version.select_option("3")
         page.get_by_role("tab", name="TLS", exact=True).click()
+        page.select_option("#f-certificate_id", "")
+        page.uncheck("[name=force_ssl]")
+        assert all(not client.is_checked() and client.is_disabled() for client in clients)
+        assert version.is_disabled() and version.input_value() == "1.1"
+        page.check("[name=force_ssl]")
+        assert all(client.is_checked() and client.is_enabled() for client in clients)
         page.uncheck("[name=http3]")
+        page.get_by_role("tab", name="General", exact=True).click()
+        version.select_option("3")
         save("/hosts")
         page.locator("tr[data-edit]").filter(has_text="QUIC test").locator(".record-id").click()
         assert version.input_value() == "3" and page.input_value("#f-scheme") == "https"
         assert upgrade.is_disabled() and not upgrade.is_checked()
-        assert not page.is_checked("[name=http3]")
+        assert page.is_checked("[name=http2]") and not page.is_checked("[name=http3]")
         # Save directly from General, without waiting for a TLS preview.
         check("/hosts/new")
         page.fill("#f-name", "Wildcard match")

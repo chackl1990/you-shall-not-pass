@@ -175,6 +175,11 @@ class ProxyTest < GateTest
         target.close
         assert_equal '502', http.get('/', headers.merge('CF-Connecting-IP'=>'198.51.100.3')).code
       end
+      # Angie can finish sending the 502 before its access-log phase runs.
+      # Drain the workers before checking all six entries.
+      Process.kill('QUIT', pid)
+      Process.wait(pid)
+      pid = nil
       rows = File.foreach("#{Proxy.directory}/access.log").filter_map do |line|
         event = JSON.parse(line)
         assert_equal 'https', event['scheme'] if event['scope'] == "hosts:#{host['id']}"
@@ -220,13 +225,16 @@ class ProxyTest < GateTest
     end
     invalid = host.merge('upstream_http_version'=>'3', 'locations'=>[route.merge('scheme'=>'http')])
     assert_raises(Proxy::ConfigError) { Proxy.locations(invalid) }
-    assert_raises(Proxy::ConfigError) { Proxy.validate_upstream_version!(invalid) }
+    assert_raises(Proxy::ConfigError) { Proxy.upstream_version(invalid) }
     ['1.0', '2.0', 3, nil, '3; return 200'].each do |bad|
       assert_raises(Proxy::ConfigError) { Proxy.locations(host.merge('upstream_http_version'=>bad)) }
     end
-    h2c = Proxy.locations(legacy.merge('upstream_http_version'=>'2', 'websockets'=>false))
-    assert_includes h2c, 'proxy_http_version 2;'
-    refute_includes h2c, 'proxy_ssl_verify'
+    %w[2 3].each do |version|
+      selected = host.merge('upstream_http_version'=>version)
+      assert_raises(Proxy::ConfigError) { Proxy.locations(selected.merge('scheme'=>'http')) }
+      assert_raises(Proxy::ConfigError) { Proxy.locations(selected.merge('login'=>'none')) }
+      assert_raises(Proxy::ConfigError) { Proxy.locations(invalid.merge('upstream_http_version'=>version)) }
+    end
     Store.save('hosts', host.except('id').merge('upstream_http_version'=>'3', 'http3'=>false))
     Proxy.stub(:http3_supported?, false) { assert_raises(Proxy::ConfigError) { Proxy.preview } }
     Proxy.stub(:http3_supported?, true) do
@@ -234,6 +242,19 @@ class ProxyTest < GateTest
       assert_includes config, 'proxy_http_version 3;'
       refute_includes config, ' quic reuseport'
     end
+  end
+
+  def test_host_client_protocols_default_on_for_https_even_with_a_plain_origin
+    item = proxy_record.except('http2').merge('id'=>1, 'login'=>'none', 'scheme'=>'http')
+    plain = Proxy.server(item, 'site.test', quic:true)
+    refute_match(/http2 on|http3 on|add_header Alt-Svc|listen .* quic/, plain)
+    secure = item.merge('force_ssl'=>true)
+    %w[http2 http3].each do |key|
+      assert Proxy.new_host[key]
+      assert_includes Proxy.server(secure, 'site.test', quic:true), "#{key} on;"
+      refute_includes Proxy.server(secure.merge(key=>false), 'site.test', quic:true), "#{key} on;"
+    end
+    assert_includes Proxy.server(secure, 'site.test', quic:true), 'proxy_http_version 1.1;'
   end
 
   def test_live_angie_upstream_protocols_and_tls_identity
@@ -257,7 +278,7 @@ class ProxyTest < GateTest
     versions.each do |name, version|
       tls_name = name == 'mismatch' ? 'wrong.test' : 'backend.test'
       host = proxy_record.merge('login'=>'none', 'domains'=>["#{name}.test"], 'scheme'=>'https',
-                                'http3'=>false, 'websockets'=>false, 'port'=>port,
+                                'certificate_id'=>cert['id'], 'http3'=>false, 'websockets'=>false, 'port'=>port,
                                 'advanced'=>"proxy_ssl_name #{tls_name};")
       host['upstream_http_version'] = version unless name == 'legacy'
       Store.save('hosts', host)

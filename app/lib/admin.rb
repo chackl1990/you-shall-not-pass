@@ -342,6 +342,12 @@ module Admin
                       value.to_s.strip
                     end
     end
+    # Disabled TLS switches are omitted by the browser. Preserve any previous
+    # preference and use the enabled defaults when TLS is first configured.
+    if @kind == 'hosts' && !Proxy.https_enabled?(@record.to_h.merge(result))
+      result.delete('http2')
+      result.delete('http3')
+    end
     if @kind == 'hosts' && result['type'] == 'management'
       raise Management::Forbidden unless @user['admin']
       result['force_ssl'] = true

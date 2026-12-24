@@ -449,7 +449,13 @@ module ApiRoutes
     if row['locations']
       row['locations'] = row['locations'].map { |l| l.slice('scheme','target','path','port') }
     end
-    row['http3'] = record.fetch('http3', true) unless type
+    if record.key?('type')
+      secure = Proxy.https_enabled?(record)
+      row['http2'] = secure && record.fetch('http2', true)
+      row['http3'] = secure && record.fetch('http3', true)
+    elsif !type
+      row['http3'] = record.fetch('http3', true)
+    end
     row['upstream_http_version'] = record.fetch('upstream_http_version', '1.1') if !type && record['type'] == 'proxy'
     return row unless type
     output = {'id'=>row['id'], 'meta'=>{}}

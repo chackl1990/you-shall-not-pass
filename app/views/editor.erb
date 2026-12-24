@@ -23,7 +23,7 @@
          ['block_exploits','Block common exploits',:check],
          ['proxy_redirect','Proxy redirects',:check,true],['proxy_buffering','Proxy buffering',:check,true],['redirect_url','Redirect destination'],['redirect_code','HTTP status',%w[301 302 303 307 308]],
          ['preserve_path','Preserve path and query',:check]]
-       sections['TLS'] = [['certificate_id','Certificate',certs],['force_ssl','Force HTTPS',:check],['acme_passthrough',"Let's Encrypt port 80 passthrough",:check],['acme_port','HTTP challenge destination port',:number,80],['http2','HTTP/2',:check],['http3','HTTP/3',:check,true],['hsts','HSTS',:check],['hsts_subdomains','HSTS subdomains',:check]]
+       sections['TLS'] = [['certificate_id','Certificate',certs],['force_ssl','Force HTTPS',:check],['acme_passthrough',"Let's Encrypt port 80 passthrough",:check],['acme_port','HTTP challenge destination port',:number,80],['http2','HTTP/2',:check,true],['http3','HTTP/3',:check,true],['hsts','HSTS',:check],['hsts_subdomains','HSTS subdomains',:check]]
      else
        sections['General'] += [['incoming_port','Incoming port',:number],['target','Destination hostname or IP'],['port','Destination port',:number],
          ['tcp','TCP',:check,true],['udp','UDP',:check],['stream_tls','Terminate TLS on TCP port',:check],
@@ -192,9 +192,11 @@
             </fieldset>
           <% elsif mode == :check %>
             <label class="form-check form-switch mb-0"><input class="form-check-input" type="checkbox" name="<%= key %>" value="1" <%= 'checked' if value %> <%= %(aria-describedby="#{hints[key]}") if hints.key?(key) %>><span class="form-check-label"><%= label %></span></label>
-            <% if key == 'http3' %>
+            <% if key == 'http2' %>
+              <div class="form-hint">Browser to Angie. Available when the host serves HTTPS, even with an HTTP destination.</div>
+            <% elsif key == 'http3' %>
               <div class="form-hint" id="http3-hint">
-                <%= web ? 'Applies only when HTTPS is active.' : 'Applies only to the HTTPS sign-in page. Stream forwarding is unchanged.' %>
+                <%= web ? 'Browser to Angie. Available when the host serves HTTPS.' : 'Applies only to the HTTPS sign-in page. Stream forwarding is unchanged.' %>
                 Publish UDP port 443 alongside TCP 443. Clients can still use HTTPS over TCP.
                 <% unless Proxy.http3_supported? %><strong class="text-warning-emphasis">This Angie build lacks HTTP/3 support. Only TCP is available.</strong><% end %>
               </div>
@@ -245,7 +247,11 @@
                 <% mode.each do |v,text| %><option value="<%= h v %>" <%= 'selected' if Array(value).map(&:to_s).include?(v.to_s) %>><%= h(text || v) %></option><% end %>
               </select>
               <% if key == 'upstream_http_version' %>
-                <p class="form-hint mb-0">Applies to the destination and all custom locations. HTTP/3 requires HTTPS and UDP. HTTP/2 and HTTP/3 verify HTTPS certificates and disable WebSocket upgrade.</p>
+                <p class="form-hint mb-0" id="upstream-version-hint"
+                   data-location-tls="<%= Array(r['locations']).all? { |route| route.is_a?(Hash) && route['scheme'] == 'https' } %>"
+                   data-location-basic="<%= Array(r['locations']).any? { |route| route.is_a?(Hash) && route['access'].is_a?(Hash) && route['access']['login'] == 'basic' } %>">
+                  Angie to destination. HTTP/2 and HTTP/3 require HTTPS on the host, destination and all custom locations. Both verify certificates and disable WebSocket upgrade. HTTP/3 also requires UDP.
+                </p>
               <% elsif key == 'blocked_response' %>
                 <p class="form-hint mb-1">Global blocks, hard locks, failed Cloudflare requirements and network denials use this response. Sign-in failures and backend responses are unchanged.</p>
                 <p class="form-hint mb-1">With 444 (default), Angie closes the connection without an HTTP response. On HTTPS the TLS handshake has already completed. Cloudflare may show error 520.</p>

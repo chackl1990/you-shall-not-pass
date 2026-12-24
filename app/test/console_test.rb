@@ -237,7 +237,7 @@ class ConsoleTest < GateTest
     assert_includes page, '<option value="1.1" selected>HTTP/1.1 (default)</option>'
     assert_includes page, 'HTTP/3 (QUIC)'
     Proxy.stub(:apply,true) do
-      params = {'type'=>'proxy','scheme'=>'https','domains'=>['app.test'],'upstream_http_version'=>'3'}
+      params = {'type'=>'proxy','scheme'=>'https','domains'=>['app.test'],'force_ssl'=>'1','upstream_http_version'=>'3'}
       assert_equal 303, request('POST',path,token:token,params:params).status
       assert_equal '3', Store.get('hosts',original['id'])['upstream_http_version']
       revision = Store.all('revisions').last.fetch('id')

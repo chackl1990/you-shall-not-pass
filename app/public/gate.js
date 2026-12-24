@@ -200,7 +200,10 @@ function askAction(message, action = 'Continue', danger = false) {
     const reset = () => {
       revision++;
       last = null;
-      if (auto) cert.value = 'auto';
+      if (auto) {
+        cert.value = 'auto';
+        cert.dispatchEvent(new Event('input'));
+      }
       hint.textContent = auto ? originalHint : 'Manual selection. Choose Automatic to match the domains again.';
     };
     const preview = async () => {
@@ -220,6 +223,7 @@ function askAction(message, action = 'Continue', danger = false) {
         if (revision !== current) return;
         const match = id && [...cert.options].find(option => option.value === String(id));
         cert.value = match ? match.value : 'auto';
+        cert.dispatchEvent(new Event('input'));
         hint.textContent = match ? 'Selected automatically for all domains. Matching wildcard certificates take priority.'
           : id ? 'The certificate list changed. The match will be checked on save.'
           : 'No matching certificate. Automatic will use the default self-signed certificate.';
@@ -379,12 +383,37 @@ function askAction(message, action = 'Continue', danger = false) {
     const scheme = document.getElementById('f-scheme');
     const version = document.getElementById('f-upstream_http_version');
     const websocket = hostType.form.elements.websockets;
+    const fields = hostType.form.elements;
+    const force = fields.force_ssl;
+    const hint = document.getElementById('upstream-version-hint');
+    const clientVersions = [fields.http2, fields.http3];
     let savedUpgrade;
-    const syncUpstream = () => {
+    const syncProtocols = () => {
       const proxy = hostType.value === 'proxy';
-      version.disabled = !proxy;
-      version.setCustomValidity(proxy && version.value === '3' && scheme.value !== 'https'
-        ? 'Select HTTPS for an HTTP/3 upstream.' : '');
+      // Managers cannot edit locations. Only two aggregate flags are exposed.
+      let locationsTLS = hint.dataset.locationTls === 'true';
+      let basic = hint.dataset.locationBasic === 'true';
+      if (fields.locations) {
+        try {
+          const routes = JSON.parse(fields.locations.value || '[]');
+          locationsTLS = routes.every(route => route.scheme === 'https');
+          basic = routes.some(route => route.access?.login === 'basic');
+        } catch { return; } // Leave the selection intact during incomplete JSON edits.
+      }
+      const secure = hostType.value === 'management' || force.checked || (proxy && basic) ||
+        !['', 'none'].includes(fields.login.value) || Number(fields.certificate_id.value) > 0;
+      for (const toggle of clientVersions) {
+        if (toggle.disabled === !secure) continue;
+        if (!secure) {
+          toggle.dataset.preference = String(toggle.checked);
+          toggle.checked = false;
+        } else {
+          toggle.checked = toggle.dataset.preference !== 'false';
+        }
+        toggle.disabled = !secure;
+      }
+      version.disabled = !proxy || !secure || scheme.value !== 'https' || !locationsTLS;
+      if (proxy && version.disabled) version.value = '1.1';
       if (proxy && version.value !== '1.1') {
         savedUpgrade ??= websocket.checked;
         websocket.checked = false;
@@ -395,12 +424,14 @@ function askAction(message, action = 'Continue', danger = false) {
         websocket.disabled = false;
       }
     };
-    version.addEventListener('change', syncUpstream);
-    scheme.addEventListener('change', syncUpstream);
+    for (const field of [version, scheme, force, fields.login, fields.certificate_id, fields.locations]) {
+      field?.addEventListener('change', syncProtocols);
+    }
+    fields.certificate_id.addEventListener('input', syncProtocols);
+    fields.locations?.addEventListener('input', syncProtocols);
     const routing = document.getElementById('acme-routing');
     const consoleHint = document.getElementById('console-port-hint');
     const conflict = document.getElementById('console-conflict');
-    const force = hostType.form.elements.force_ssl;
     let previousForce;
     const describePorts = () => {
       if (!routing || !port || !forward || !scheme) return;
@@ -416,7 +447,6 @@ function askAction(message, action = 'Continue', danger = false) {
       const proxy = hostType.value === 'proxy';
       const consoleHost = hostType.value === 'management';
       const form = hostType.form;
-      syncUpstream();
       form.querySelectorAll('[data-console-only]').forEach(node => { node.hidden = !consoleHost; });
       form.querySelectorAll('[data-non-console]').forEach(node => { node.hidden = consoleHost; });
       // Keep unsaved settings intact if the operator switches back to a proxy.
@@ -428,6 +458,7 @@ function askAction(message, action = 'Continue', danger = false) {
         previousForce = undefined;
       }
       force.disabled = consoleHost;
+      syncProtocols();
       if (conflict) {
         const blocked = consoleHost && (document.getElementById('f-manager_ids').selectedOptions.length > 0 ||
           form.elements.advanced.value.trim() !== '' || !/^\s*\[\s*\]\s*$/.test(form.elements.locations.value));

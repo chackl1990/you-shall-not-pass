@@ -90,7 +90,8 @@ class ApiTest < GateTest
       api('GET', "nginx/dead-hosts/#{id}",expect:404)
       api('POST',"nginx/proxy-hosts/#{id}/disable")
       refute api('GET',"v1/hosts/#{id}")['enabled']
-      assert_equal true, api('GET',"v1/hosts/#{id}")['http3']
+      assert_equal [false, false], api('GET',"v1/hosts/#{id}").values_at('http2','http3')
+      assert_equal [true, true], api('PUT',"v1/hosts/#{id}",{'force_ssl'=>true}).values_at('http2','http3')
       api('PUT', "v1/hosts/#{id}", {'http3'=>'false'}, expect:422)
       assert_equal false, api('PUT',"v1/hosts/#{id}",{'http3'=>false})['http3']
       assert_equal false, api('GET',"v1/hosts/#{id}")['http3']
@@ -117,9 +118,10 @@ class ApiTest < GateTest
       refute host['http3']
       refute host['websockets']
       assert_equal '3', api('GET',path)['upstream_http_version']
-      [{'websockets'=>true}, {'scheme'=>'http'}, {'upstream_http_version'=>3},
+      [{'websockets'=>true}, {'scheme'=>'http','upstream_http_version'=>'3'}, {'upstream_http_version'=>3},
        {'upstream_http_version'=>'1.0'}, {'upstream_http_version'=>'2; return 200'},
-       {'locations'=>[{'path'=>'/a','port'=>80,'scheme'=>'http','target'=>'backend.test'}]}].each do |bad|
+       {'upstream_http_version'=>'2','force_ssl'=>false},
+       {'upstream_http_version'=>'3','locations'=>[{'path'=>'/a','port'=>80,'scheme'=>'http','target'=>'backend.test'}]}].each do |bad|
         api('PUT',path,bad,expect:422)
       end
       assert_equal '3', api('GET',path)['upstream_http_version']
@@ -135,6 +137,12 @@ class ApiTest < GateTest
       updated = api('PUT',path,{'upstream_http_version'=>'2'})
       assert_equal '2', updated['upstream_http_version']
       refute updated['http3']
+      changed = api('PUT',path,{'scheme'=>'http'})
+      assert_equal ['1.1',true,false], changed.values_at('upstream_http_version','http2','http3')
+      api('PUT',path,{'scheme'=>'https','upstream_http_version'=>'3','http3'=>true})
+      plain = api('PUT',path,{'force_ssl'=>false})
+      assert_equal ['1.1',false,false], plain.values_at('upstream_http_version','http2','http3')
+      api('PUT',path,{'upstream_http_version'=>'3'},expect:422)
     end
   end
 

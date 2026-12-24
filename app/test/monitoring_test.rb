@@ -532,6 +532,28 @@ class MonitoringTest < GateTest
     refute_includes request('/logs?log=login_logs', user:@manager).body, 'id="log-search"'
   end
 
+  def test_client_protocol_links_filter_exactly_and_keep_scope_and_ip
+    scope = "hosts:#{@owned['id']}"
+    AccessArchive.setup
+    AccessArchive.configure([scope], startup:true)
+    protocols = %w[http https http2 http3]
+    protocols.each do |protocol|
+      AccessArchive.append('at'=>@now, 'scope'=>scope, 'ip'=>'192.0.2.1', 'status'=>200,
+                           'method'=>'GET', 'bytes'=>10, 'scheme'=>protocol)
+    end
+    AccessArchive.flush
+    url = "/logs?log=access&scope=hosts%3A#{@owned['id']}&ip=192.0.2.1"
+    page = request(url, user:@manager)
+    assert_includes page.body, 'aria-label="Client protocol"'
+    protocols.each do |protocol|
+      link = "#{url}&search=#{protocol}"
+      assert_includes page.body, %(href="/logs?#{Rack::Utils.escape_html(link.split('?').last)}">#{protocol}</a>)
+      lines = JSON.parse(request("#{link}&format=lines", user:@manager).body)
+      assert_equal [protocol], lines.map { |_, text| text.split[1] }
+    end
+    refute_includes request('/logs?log=login_logs', user:@manager).body, 'aria-label="Client protocol"'
+  end
+
   def test_private_process_logs
     %w[ruby_management ruby_public ruby_relay].each do |kind|
       Logbook.event(kind, 'Test event')

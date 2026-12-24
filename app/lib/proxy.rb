@@ -32,7 +32,7 @@ module Proxy
   }.freeze
 
   def new_host
-    {'force_ssl'=>true, 'upstream_http_version'=>'1.1', 'http3'=>true, 'websockets'=>true, 'block_exploits'=>true,
+    {'force_ssl'=>true, 'upstream_http_version'=>'1.1', 'http2'=>true, 'http3'=>true, 'websockets'=>true, 'block_exploits'=>true,
      'proxy_redirect'=>false, 'proxy_buffering'=>false,
      'tuning'=>TUNING.transform_values { |value| {'enabled'=>true, 'value'=>value} }}
   end
@@ -116,20 +116,20 @@ module Proxy
 
   # The JSON-backed host record needs no schema migration. Legacy and imported
   # hosts default to HTTP/1.1, independently of client-side HTTP/3.
-  def upstream_version(item, route = item)
+  def upstream_tls?(item)
+    https_enabled?(item) && item['scheme'] == 'https' &&
+      Array(item['locations']).all? { |route| route.is_a?(Hash) && route['scheme'] == 'https' }
+  end
+
+  def upstream_version(item)
     version = item.fetch('upstream_http_version', '1.1')
     raise ConfigError, 'Choose upstream HTTP/1.1, HTTP/2 or HTTP/3' unless UPSTREAM_VERSIONS.key?(version)
     return version if version == '1.1'
     raise ConfigError, 'Disable WebSocket upgrade for HTTP/2 or HTTP/3 upstreams' if item['websockets']
-    if version == '3' && route['scheme'] != 'https'
-      raise ConfigError, 'HTTP/3 requires HTTPS on the destination and all custom locations.'
+    unless upstream_tls?(item)
+      raise ConfigError, 'Upstream HTTP/2 and HTTP/3 require HTTPS on the host, destination and all custom locations.'
     end
     version
-  end
-
-  def validate_upstream_version!(item)
-    upstream_version(item)
-    Array(item['locations']).each { |route| upstream_version(item, route) }
   end
 
   def redirect(record)
@@ -702,18 +702,17 @@ module Proxy
     directives.map { |key, value| "#{key} #{value};" }.join("\n      ")
   end
 
-  def location(item, route, index, prefixes)
+  def location(item, route, index, prefixes, version)
     policy = index.zero? ? nil : LocationPolicy.policy(route)
     effective = policy || item
     uri = "/_nrg/check/#{index}"
     scope = "hosts:#{Integer(item['id'])}"
     selector = LocationPolicy.selector(item, index)
-    version = upstream_version(item, route)
     upgrade = item['websockets']
     # Keep existing HTTPS/1.1 deployments unchanged. Verify the destination
     # name for new TLS modes and never resume an unverified HTTP/1.1 session
     # cached for the same backend address.
-    verify = version != '1.1' && route['scheme'] == 'https'
+    verify = version != '1.1'
     check = <<~NGINX
       location = #{uri} {
         internal;
@@ -765,10 +764,11 @@ module Proxy
   def locations(item, prefixes = [''])
     case item['type']
     when 'proxy'
+      version = upstream_version(item)
       routes = Array(item['locations'])
-      blocks = routes.each_with_index.map { |r, i| location(item, r, i + 1, prefixes) }
+      blocks = routes.each_with_index.map { |r, i| location(item, r, i + 1, prefixes, version) }
       unless routes.any? { |r| r['path'] == '/' }
-        blocks << location(item, item.merge('path' => '/', 'advanced' => ''), 0, prefixes)
+        blocks << location(item, item.merge('path' => '/', 'advanced' => ''), 0, prefixes, version)
       end
       unless prefixes.include?('')
         blocks << 'location / { return 404; }'
@@ -819,6 +819,12 @@ module Proxy
       end)
   end
 
+  # A fallback certificate is served only when the host requires HTTPS.
+  # The client connection is independent of every upstream scheme.
+  def https_enabled?(item)
+    !!(item['certificate_id'] || requires_https?(item))
+  end
+
   # Use a public source, never the private upstream or redirect destination.
   def public_host_url(item)
     source = Array(item['domains']).find { |entry| entry.is_a?(String) && !entry.start_with?('*.') }
@@ -826,7 +832,7 @@ module Proxy
     name, slash, suffix = source.partition('/')
     address = endpoint(host(name))
     prefix = slash.empty? ? '' : folder("/#{suffix}")
-    secure = item['certificate_id'] || requires_https?(item)
+    secure = https_enabled?(item)
     scheme, number, standard = secure ? ['https', https_port, 443] : ['http', http_port, 80]
     "#{scheme}://#{address}#{":#{number}" unless number == standard}#{prefix}"
   rescue ConfigError
@@ -852,7 +858,7 @@ module Proxy
     console = !stream && item['type'] == 'management'
     LocationPolicy.validate!(item, references: false) if item['type'] == 'proxy'
     force = stream || requires_https?(item)
-    secure = force || item['certificate_id']
+    secure = stream || https_enabled?(item)
     # Explicit Force SSL follows NPM. An implicit portal upgrade retains the method.
     upgrade_code = item['force_ssl'] ? 301 : 308
     secure_port = https_port == 443 ? '' : ":#{https_port}"
@@ -881,7 +887,7 @@ module Proxy
         #{listen(https_port, 'ssl') if secure}
         #{http3_listener(item) if secure && quic}
         #{tls(item['certificate_id']) if secure}
-        #{'http2 on;' if secure && item['http2']}
+        #{'http2 on;' if secure && item.fetch('http2', !stream)}
         #{"add_header Strict-Transport-Security \"max-age=31536000#{'; includeSubDomains' if item['hsts_subdomains']}\" always;" if hsts}
         #{exploits if item['block_exploits']}
         location ^~ /_nrg/ { return 404; }
@@ -1105,7 +1111,7 @@ module Proxy
       raise ConfigError, 'This Angie build does not support HTTP/3 upstreams.'
     end
     quic = (portals.any? { |s| s.fetch('http3', true) } ||
-            hosts.any? { |h| h.fetch('http3', true) && (h['certificate_id'] || requires_https?(h)) }) && http3_supported?
+            hosts.any? { |h| h.fetch('http3', true) && https_enabled?(h) }) && http3_supported?
     portals.each do |stream|
       name = host(stream['auth_domain'])
       domains << name

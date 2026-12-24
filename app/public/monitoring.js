@@ -128,7 +128,12 @@
   }
   countryPanel?.addEventListener('toggle', showCountries);
 
-  function updateEngine(nginx, system = {}, protocols = {}, rejected, breakdown, at) {
+  const nativeFields = panel.querySelectorAll('[data-native]');
+  function updateEngine(nginx, system = {}, protocols = {}, rejected, breakdown, at, native) {
+    for (const field of nativeFields) {
+      const value = native?.[field.dataset.native];
+      field.textContent = nginx?.up && valid(value) ? number.format(value) : '—';
+    }
     if (!engine) return;
     countries = breakdown;
     showCountries();
@@ -233,7 +238,7 @@
     }
     if (lastAt !== at) lastFresh = performance.now();
     lastAt = at;
-    updateEngine(nginx, data.system, data.protocols, data.tls_handshakes_rejected, data.countries, at);
+    updateEngine(nginx, data.system, data.protocols, data.tls_handshakes_rejected, data.countries, at, data.angie);
     time.hidden = false;
     time.dateTime = new Date(stamp).toISOString();
     time.textContent = clock.format(stamp);

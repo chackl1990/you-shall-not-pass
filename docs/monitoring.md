@@ -48,21 +48,28 @@ Each graph uses its own vertical scale. Compare the axis values when checking up
 
 Hover over a segment or tap it to see that host’s values. Focus a bar with the keyboard to read the interval total and the contributing hosts. Managers see only their assigned hosts. Stream sign-in pages contribute to the summary only, so its totals can exceed the sum of the host bars. The three graphs share one history query and work with persistent access logs switched off.
 
-![Three stacked charts with the same five host colors and a large peak for Files in Received](screenshots/http-history.png)
-
-In this 24-hour example with simulated traffic, **Photos** accounts for most bytes sent. **Files** has a large upload around midnight. Its request count stays close to the surrounding hours.
+![Hourly requests and bytes by service](screenshots/http-history.png)
 
 ## Native Angie metrics
 
-**Settings → Angie → Native Angie monitoring counters** enables (default on) native server zones and a single fixed-cardinality protocol metric zone. The Ruby monitor samples the native API over the existing private status socket, with bounded response size and timeout. The raw Angie API is never published on HTTP, HTTPS, the management console or the public metrics port. Only validated numeric values and fixed protocol / configured service ID labels are exported through the existing authenticated/restricted Prometheus endpoint:
+**Settings → Angie → Native Angie monitoring counters** is on by default. Ruby-Management reads the private Angie status API every three seconds with a timeout and response size limit. Dashboard refreshes and protected Prometheus scrapes share the sample. The raw API stays private.
 
-- `angie_native_metrics_up` — freshness/availability of the native sample.
-- `angie_http_protocol_requests_total{protocol="http|https|http2|http3"}` — native incoming request counts for service hosts, stream authorization pages and the default site.
-- `angie_http_requests_total`, `angie_http_requests_processing`, `angie_http_requests_discarded_total`, `angie_http_responses_total` — service counters and per-status response counts.
-- `angie_http_wire_bytes_received_total` and `angie_http_wire_bytes_sent_total` — native wire-byte totals, including HTTP headers.
+| Angie series | What it measures |
+| --- | --- |
+| `angie_native_metrics_up` | Availability of a fresh sample |
+| `angie_http_protocol_requests_total` | Client protocol groups http, https, http2 and http3. See access logs for the exact HTTP/1.x version. |
+| `angie_http_requests_total`, `angie_http_requests_processing`, `angie_http_requests_discarded_total`, `angie_http_responses_total` | Service activity and status codes. Discarded requests can lack a response. |
+| `angie_http_wire_bytes_received_total`, `angie_http_wire_bytes_sent_total` | Traffic including headers |
+| `angie_request_duration_seconds`, `angie_upstream_duration_seconds` | Histograms for completed requests and the final timed upstream attempt |
+| `angie_upstream_failures_total` | Estimated failures based on upstream 502 or 504 without header timing |
+| `angie_tls_handshaked_total`, `angie_tls_reuses_total`, `angie_tls_failed_total`, `angie_tls_timedout_total` | TLS outcomes in monitored server zones |
+| `angie_slab_pages` | Used and free shared memory pages across slab zones, separate from process RSS |
 
-The native counters can reset when Angie restarts or zones are recreated. They may differ from existing access-log counters (including wire vs body bytes, unfinished requests and sample timing). The existing `nginx_*` / `youshallnotpass_*` metrics, access logs, exact security-event counts and dashboard history remain unchanged. Protocol aggregation now runs natively without additional Ruby per-request parsing; the legacy aggregate parser is still needed for those existing features. The native feature is disabled with monitoring. Turning off the native switch preserves the legacy monitor.
+The administrator overview estimates p50, p95 and p99 by interpolation over cumulative histogram buckets. A dash indicates missing data or a percentile above the last finite bound (60 seconds). For a rolling five-minute p95 use `histogram_quantile(0.95, sum by (le) (rate(angie_request_duration_seconds_bucket[5m])))`.
 
+Angie counts final statuses including 444 and 499, request bytes, response body bytes and duration per service. Ruby derives live rates from successive samples and skips duplicate live aggregation in the log reader. Restarts and zone recreation can reset counters. The first sample sets a baseline. Turning off native counters restores log-based live totals. Turning off monitoring stops both paths.
+
+Ruby still processes buffered events for exact UTC hourly history, policy block reasons, country counts and detailed logs. These can arrive after the native totals. Ruby also tracks rejected SNI, relay traffic, managed certificates, updates, sandbox state and Linux resources. Angie peer, cache and rate-limit statistics require corresponding configured zones and are outside this export.
 
 ## Process and stream graphs
 
@@ -94,7 +101,7 @@ Under **Hosts** or **Streams**, open a service to change **General → Persist a
 
 For traffic without an assigned host, administrators can enable **Persist Unassigned HTTP logs** and **Persist TLS rejected logs** independently under **Monitoring**. Both default to on, including after an upgrade if no choice was saved. Explicit off settings are preserved. Each writes direct peer IPs and country codes to disk, which can increase write load. Only new events are saved. Open the corresponding **Logs** tab or click its column heading in the dashboard country table.
 
-**Unassigned HTTP** records UTC time, the incoming protocol (`http`, `https`, `http2` or `http3`), the label `unassigned-http`, country code, peer IP, method, status and response bytes. **TLS rejected** records UTC observation time, event type, country code, peer IP and the reason for the rejection. Neither file stores incoming hostnames, raw handshake messages or query strings.
+**Unassigned HTTP** records UTC time, the incoming protocol (`http`, `https`, `http1.1`, `https1.1`, `http2` or `http3`), the label `unassigned-http`, country code, peer IP, method, status and response bytes. **TLS rejected** records UTC observation time, event type, country code, peer IP and the reason for the rejection. Neither file stores incoming hostnames, raw handshake messages or query strings.
 
 ```text
 2026-12-23T03:05:21Z TLS rejected ZZ 192.0.2.15  No matching HTTPS host (SNI missing or unrecognized)
@@ -119,18 +126,18 @@ The default HTTPS listener rejected the connection before an HTTP request existe
 
 Files appear when an event is written. Each diagnostic has its own line. Angie errors show the configured name and stable ID when the server matches a known host or stream. Older ID-only lines stay unchanged. New proxy hosts use a 100 MiB request body limit. For existing hosts, open [Advanced → client_max_body_size](proxy.md) to set the limit. With the switch off, Angie inherits the configured limit (1 MiB by default). The `client_body_buffer_size` setting controls buffering only. The GUI reads these text files directly, including the ACME panel on **Certificates**. The process files contain selected application diagnostics. Raw console output can contain setup secrets. Changes are recorded after a successful transaction. Host and stream entries preserve the name at the time of the change, followed by a stable identifier such as `example.org [Host 39]`. Scope filters also match older ID-only entries. Managers only see changes on assigned services, with other operators anonymized. Sign-ins remain in a separate table.
 
-The field immediately after the UTC timestamp shows the protocol received by Angie. Plain HTTP uses `http`, HTTPS over HTTP/1.x uses `https`, HTTP/2 uses `http2` and HTTP/3 uses `http3`. A CDN such as Cloudflare can use a different protocol to reach Angie than the visitor used to reach the CDN. The field is independent of the upstream protocol and URL logging. Saved URLs keep their original `http://` or `https://` scheme. Raw TCP and UDP traffic and rejected TLS handshakes have no HTTP scheme. Older lines remain readable without this field.
+The field immediately after the UTC timestamp shows the protocol received by Angie. HTTP/1.1 uses `http1.1` over plain TCP and `https1.1` over TLS. Earlier versions such as HTTP/1.0 retain `http` and `https`. Historical entries with these two labels can include HTTP/1.1. HTTP/2 and HTTP/3 use `http2` and `http3`. Search for `http1.1 | https1.1` to include both transports. A CDN such as Cloudflare can use a different protocol to reach Angie than the visitor used to reach the CDN. The field is independent of the upstream protocol and URL logging. Saved URLs keep their original `http://` or `https://` scheme. Raw TCP and UDP traffic and rejected TLS handshakes have no HTTP scheme. Older lines remain readable without this field.
 
 The remaining host and stream access fields are the hostname from the log folder without its ID, two-letter country code, IP address, method or relay protocol, status, bytes, an optional error source, an optional block reason and an optional HTTP URL. The writer uses the local country database and cached IP results. A lookup never sends the address to an external service. Private or unknown addresses and a missing database produce `ZZ`. The console preserves the original text of older lines, including IP-first entries and lines with internal service IDs. For a host with **Require Cloudflare connection**, the access check supplies the visitor IP after verifying the Cloudflare peer. Requests without a verified visitor address use the direct peer IP. TCP and UDP events have no URL.
 
 New HTTP 4xx and 5xx entries include the source after the byte count. `access-denied` means the access check returned 401 or 403. `upstream` means the upstream returned response headers. `nginx` covers local responses, client disconnects and gateway failures without complete upstream headers. Older entries remain unchanged.
 
 ```text
-2026-12-23T03:05:19Z http unassigned-http CN 192.0.2.14 GET 499 0 nginx
+2026-12-23T03:05:19Z http1.1 unassigned-http CN 192.0.2.14 GET 499 0 nginx
 2026-12-23T03:05:20Z https example.org AT 192.0.2.15 GET 403 9 upstream https://example.org/
 2026-12-23T18:54:08Z http2 mail.example.org ZZ 10.100.0.254 GET 301 162 https://mail.example.org/
 2026-12-23T18:54:09Z http3 mail.example.org ZZ 10.100.0.254 GET 444 0 access-denied reason=deny_list https://mail.example.org/
-2026-12-23T18:54:10Z http unassigned-http ZZ 192.0.2.14 GET 444 0 nginx reason=unassigned_host
+2026-12-23T18:54:10Z http1.1 unassigned-http ZZ 192.0.2.14 GET 444 0 nginx reason=unassigned_host
 ```
 
 ### Choosing how much of a URL to save
@@ -152,7 +159,7 @@ Matching is case-insensitive. Built-in terms cover `token`, `password`, `secret`
 
 ### Searching access logs
 
-Use **Quick search by client protocol** under **Logs → Access** to select `http`, `https`, `http2` or `http3`. These links replace the search text and keep the selected scope and IP filter. **All** clears the search text. The labels describe the incoming connection even if the upstream uses another protocol.
+Use **Quick search by client protocol** under **Logs → Access** to select `http`, `https`, `http1.1`, `https1.1`, `http2` or `http3`. These links replace the search text and keep the selected scope and IP filter. **All** clears the search text. The labels describe the incoming connection even if the upstream uses another protocol.
 
 For a more specific search, combine protocols, country codes, URL fragments and HTTP status codes in **Search**. Separate terms with a space to require all of them. Use `|` between alternatives. The scope and IP filters apply to every alternative, including during live refresh and when loading older entries. Hover over the information icon for examples.
 

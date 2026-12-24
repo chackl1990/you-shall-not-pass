@@ -116,7 +116,7 @@ class ProxyTest < GateTest
       refute_includes raw, 'private'
       events = raw.lines.map { |line| JSON.parse(line) }
       expected = cases.map { |mode, _, path| path ? "http://#{mode}.test#{path}" : '' }
-      assert_equal ['http'], events.map { |event| event['scheme'] }.uniq
+      assert_equal ['http1.1'], events.map { |event| event['scheme'] }.uniq
       assert raw.lines.all? { |line| LiveTraffic::NGINX_LINE.match?(line) }
       assert_equal expected, events.map { |event| event['url'] }
       events.each { |event| RamEvents.record(event, Time.now.to_i) }
@@ -182,7 +182,7 @@ class ProxyTest < GateTest
       pid = nil
       rows = File.foreach("#{Proxy.directory}/access.log").filter_map do |line|
         event = JSON.parse(line)
-        assert_equal 'https', event['scheme'] if event['scope'] == "hosts:#{host['id']}"
+        assert_equal 'https1.1', event['scheme'] if event['scope'] == "hosts:#{host['id']}"
         event.values_at('ip', 'source') if event['scope'] == "hosts:#{host['id']}"
       end
       assert_equal [['127.0.0.1','access-denied'], ['198.51.100.2','upstream'],
@@ -402,6 +402,9 @@ class ProxyTest < GateTest
         assert_equal "#{expected} /base/document #{host}.test", response.body
       end
       assert_equal 2, accepted.size
+      histograms = AngieMetrics.read.fetch(:histograms)
+      assert_equal 4, histograms.fetch("upstream")[:buckets].last
+      assert_equal 4, histograms.fetch("request")[:buckets].last
     end
   ensure
     target&.close

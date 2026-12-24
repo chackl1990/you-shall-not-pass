@@ -54,7 +54,7 @@ Both custom and Let’s Encrypt PEM pairs become imported certificates. Their re
 
 ## Review and cut over
 
-Review proxies, redirects, 404 hosts and TCP/UDP streams individually. Verify domain and port conflicts, wildcard coverage, destination, HTTPS behavior, WebSockets and published stream protocols. Source enabled flags are informational. Treat imported Nginx fragments as privileged code. Translate unavailable includes, check client IP trust and inspect any disabled access logging. A recognized legacy check for a missing Cloudflare client header adds a Cloudflare peer restriction. Verify the origin path and trusted proxies before enabling it.
+Review proxies, redirects, 404 hosts and TCP/UDP streams individually. Verify domain and port conflicts, wildcard coverage, destination, HTTPS behavior, WebSockets and published stream protocols. Source enabled flags are informational. Treat imported NPM configuration fragments as privileged code. Translate unavailable includes, check client IP trust and inspect any disabled access logging. A recognized legacy check for a missing Cloudflare client header adds a Cloudflare peer restriction. Verify the origin path and trusted proxies before enabling it.
 
 When the service editor requires review, an administrator must check the box labeled **I have checked the destination, access rules, custom directives and TLS settings.** Saving a review and activating a service are separate decisions. The API cannot dismiss this review.
 

@@ -145,6 +145,27 @@
         <% end %>
       </dl>
     </div>
+    <% if Proxy.native_monitoring?(Store.settings) %>
+      <section id="angie-native" class="border-top p-3" aria-label="Angie metrics">
+        <h3 class="card-title mb-1">Angie · Traffic and TLS</h3>
+        <p class="small text-secondary mb-3">Latency estimates in milliseconds since counters started. Upstream time covers the last attempt. A dash indicates missing data or a percentile above 60 seconds.</p>
+        <div class="row g-3">
+          <% {'Request latency'=>%w[request_mean request_p50 request_p95 request_p99],
+              'Upstream latency'=>%w[upstream_mean upstream_p50 upstream_p95 upstream_p99],
+              'TLS handshakes'=>%w[handshaked reuses failed timedout],
+              'Server activity'=>%w[processing failures pages capacity]}.each do |title, keys| %>
+            <div class="col-6 col-xl-3"><h4 class="mb-2"><%= title %></h4>
+              <dl class="mb-0">
+                <% keys.each do |key|
+                     label = {'handshaked'=>'Successful','reuses'=>'Resumed','timedout'=>'Timed out','failed'=>'Failed','processing'=>'In flight','failures'=>'Upstream failures','pages'=>'Slab pages used','capacity'=>'Total slab pages'}[key] || key.split('_').last.upcase %>
+                  <div class="d-flex justify-content-between gap-2"><dt class="text-secondary fw-normal"><%= label %></dt><dd class="mb-1 fw-semibold" data-native="<%= key %>">—</dd></div>
+                <% end %>
+              </dl>
+            </div>
+          <% end %>
+        </div>
+      </section>
+    <% end %>
   <% end %>
   <% if @user['admin'] || !hosts.empty? %>
     <div class="border-top p-3 pb-2 d-flex flex-wrap gap-2 align-items-center">

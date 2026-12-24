@@ -5,7 +5,7 @@ This is an acceptance checklist. Check a box only after a corresponding NPM fixt
 
 ## Local comparisons
 
-The following checks use disposable databases and loopback Angie processes. Run them with the same dependencies as the Ruby suite, an unprivileged user and a trusted source checkout. The HTTP comparison uses source templates as executable Nginx configuration. Do not point it at an untrusted repository. For an independent reference, set `NPM_REFERENCE_BINARY` to the absolute path of the reference server. The recorded comparisons predate the Angie migration and must be repeated with Angie.
+The following checks use disposable databases and loopback Angie processes. Run them with the same dependencies as the Ruby suite, an unprivileged user and a trusted source checkout. The HTTP comparison uses source templates as executable Angie configuration. Do not point it at an untrusted repository. For an independent reference, set `NPM_REFERENCE_BINARY` to the absolute path of the reference server. See the [Angie validation notes](angie.md) for the comparison environment.
 
 ```sh
 cd app
@@ -15,7 +15,7 @@ NPM_SOURCE=/path/to/nginx-proxy-manager-2.17.1 bundle exec ruby test/compare/htt
 
 | Result | Scope | Boundaries |
 | --- | --- | --- |
-| 3,276 matching decisions | 52 synthetic SQLite policies, 21 client addresses and three credential states | Compares imported network and password decisions to Nginx directives equivalent to the NPM access template. Includes overlaps, IPv4-mapped IPv6, implicit deny and both satisfy modes. No browser sessions. |
+| 3,276 matching decisions | 52 synthetic SQLite policies, 21 client addresses and three credential states | Compares imported network and password decisions to Angie directives equivalent to the NPM access template. Includes overlaps, IPv4-mapped IPv6, implicit deny and both satisfy modes. No browser sessions. |
 | 136 matching responses | 34 redirect and 404 hosts over HTTP and HTTPS with two request paths each | Compares status and Location against the NPM templates rendered with a limited Liquid interpreter. Covers force SSL, preserving paths, query strings, percent encoding, schemes and trailing slashes. The harness changes file paths and listeners. |
 
 These are repeatable checks for specific behaviors. A full side-by-side rehearsal using the operator’s deployment and snapshots remains separate acceptance work.
@@ -43,7 +43,7 @@ These are repeatable checks for specific behaviors. A full side-by-side rehearsa
 | [ ] | Redirections | Fixed and automatic schemes, destination path, preserve original URI and query, each supported status code |
 | [ ] | Dead hosts | 404 over HTTP and HTTPS, aliases, forced SSL and custom configuration |
 | [ ] | Default site | Welcome, 404, 444, custom HTML and redirect for unmatched names |
-| [ ] | Nginx configuration | Server and location snippets, custom global includes, invalid configuration rollback, offline status and recovery |
+| [ ] | Angie configuration | Server and location snippets, custom global includes, invalid configuration rollback, offline status and recovery |
 | [ ] | Streams | TCP, UDP, both on one port, TCP SSL termination, separate logs, IPv6 listeners and DNS targets |
 | [ ] | Access lists | Reuse, multiple Basic accounts, username conflicts, forwarded Authorization, IP/CIDR, first match, implicit deny all, satisfy all/any |
 | [ ] | Certificate lifecycle | Custom chain and key validation, upload, download, expiry, rotation, deletion protection, ACME terms and HTTP test |
@@ -63,7 +63,7 @@ Anonymous responses omit gateway revision details. Operators must also review up
 ### Source map
 
 * [Database migrations](https://github.com/NginxProxyManager/nginx-proxy-manager/tree/v2.17.1/backend/migrations) cover table names and schema revisions up to `20260906220000_user_permission_meta.js`.
-* [Nginx templates](https://github.com/NginxProxyManager/nginx-proxy-manager/tree/v2.17.1/backend/templates) cover HTTP hosts, locations, streams, certificates, default site, security and access policies.
+* [NPM templates](https://github.com/NginxProxyManager/nginx-proxy-manager/tree/v2.17.1/backend/templates) cover HTTP hosts, locations, streams, certificates, default site, security and access policies.
 * [Backend services](https://github.com/NginxProxyManager/nginx-proxy-manager/tree/v2.17.1/backend/internal) and [frontend dialogs](https://github.com/NginxProxyManager/nginx-proxy-manager/tree/v2.17.1/frontend/src/modals) establish runtime and UI behavior.
 * [Migration guide](migration.md) describes the actual conversion boundaries and test procedure.
 

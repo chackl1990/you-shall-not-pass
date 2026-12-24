@@ -588,7 +588,7 @@ class LogbookTest < GateTest
     AccessArchive.flush
     expected = "#{stamp} https mail.example.org ZZ 10.100.0.254 GET 301 162 https://mail.example.org/\n"
     assert_equal expected, File.read(access_files.first)
-    %w[http2 http3].each do |transport|
+    %w[http2 http3 http1.1 https1.1].each do |transport|
       sample = raw.sub('"scheme":"https"', %("scheme":"#{transport}"))
       assert_match LiveTraffic::NGINX_LINE, sample
       @meter.send(:record, sample, @now)
@@ -601,9 +601,10 @@ class LogbookTest < GateTest
     expected << "#{stamp} http mail.example.org ZZ 192.0.2.1 GET 200 42\n"
     assert_equal expected, File.read(access_files.first)
     assert_equal expected, Logbook.text('access', @manager, search:'ZZ 3xx | 200').map(&:last).join
-    assert_equal expected.lines.values_at(0,1,3), Logbook.text('access', @manager, search:'-http3').map(&:last)
+    assert_equal expected.lines.values_at(0,1,3,4,5), Logbook.text('access', @manager, search:'-http3').map(&:last)
     assert_equal expected.lines[2], Logbook.text('access', @manager, search:'HTTP3 ZZ 3xx').map(&:last).join
-    assert_equal %w[http http2 http3 https], Access.recent_log('saved_access', @manager).map { |r| r['scheme'] }.sort
+    %w[http1.1 https1.1 http].each_with_index { |term,i| assert_equal expected.lines[i+3], Logbook.text("access", @manager, search:term).map(&:last).join }
+    assert_equal %w[http http1.1 http2 http3 https https1.1], Access.recent_log('saved_access', @manager).map { |r| r['scheme'] }.sort
   end
 
   def test_error_source_and_visitor_country_survive_fast_parser_and_archive_filter

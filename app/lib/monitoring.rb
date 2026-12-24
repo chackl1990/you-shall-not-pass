@@ -214,7 +214,10 @@ class Monitoring
 
   def sample_system(now, pid)
     status = @status.read
-    native = @native_reader.read if status && pid && Proxy.native_monitoring?(Store.settings)
+    enabled = !!pid && Proxy.native_monitoring?(Store.settings)
+    native = @native_reader.read if status && enabled
+    @traffic.native_sample(enabled, native&.dig(:traffic), now) if pid
+    native[:summary] = AngieMetrics.summary(native) if native
     @guard.synchronize { @sampled_at, @sampled_pid, @nginx, @native = now, pid, status, native }
     return unless pid
     @system = @resources.sample(pid, public_pid: @portal_pid, relay_pid: @streams.pid)
@@ -240,12 +243,13 @@ class Monitoring
     # Re-evaluate the user's assignments at request time, not at page load.
     scopes = Access.scope_labels(user).keys.grep(/\A(?:hosts|streams):/)
     scopes << 'default' if user['admin'] == true
-    at, status = latest(now)
+    at, status, native = latest(now, native: true)
     hosts = {}
     traffic = @traffic.snapshot(scopes: scopes, now: now, hosts: hosts)
     data = {at: at, traffic: traffic, hosts: hosts}
     if user['admin'] == true
       countries = Logbook.countries.snapshot
+      data[:angie] = native[:summary] if native
       data[:countries] = countries
       data[:tls_handshakes_rejected] = countries.sum { |_, counts| counts[:tls_rejected] }
       data[:restart_required] = !Maintenance.required.empty?

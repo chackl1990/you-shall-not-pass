@@ -96,6 +96,8 @@ The relay uses a fresh interpreter with a minimal environment and no inherited a
 
 The image disables periodic Docker probes. Compose also sets `healthcheck.disable: true` for existing images. Recreate the service with `docker compose up -d --no-build --force-recreate gate` to apply the updated Compose configuration. A container restart alone preserves its existing health check. Recreating the service interrupts active connections and sessions and removes temporary in-container patches.
 
+Angie stores per-service totals and shared latency histograms in memory. Ruby-Management samples them over the private status socket once every three seconds. The dashboard and Prometheus share this sample. Ruby reads individual events for hourly history, access policies and country statistics. See [native monitoring](monitoring.md#native-angie-metrics).
+
 Startup checks, process supervision, Angie reload validation and optional status monitoring are independent. Docker reports the running state without a health status. The private `/health` handler and `bin/healthcheck` remain for older images and application updaters that require these files.
 
 ### Storage

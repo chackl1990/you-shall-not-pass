@@ -402,6 +402,9 @@ class ProxyTest < GateTest
         assert_equal "#{expected} /base/document #{host}.test", response.body
       end
       assert_equal 2, accepted.size
+      histograms = AngieMetrics.read.fetch(:histograms)
+      assert_equal 4, histograms.fetch("upstream")[:buckets].last
+      assert_equal 4, histograms.fetch("request")[:buckets].last
     end
   ensure
     target&.close

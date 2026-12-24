@@ -123,7 +123,7 @@
   <g id="internal-sockets">
     <path d="M455 489V349" class="wire rpc" stroke="#674498" marker-end="url(#arrow-rpc)"/>
     <text x="470" y="394" class="socket" style="fill:#674498" text-anchor="start">status.sock</text>
-    <text x="470" y="423" class="note" style="fill:#405e6d" text-anchor="start">Status query</text>
+    <text x="470" y="423" class="note" style="fill:#405e6d" text-anchor="start">Metrics API</text>
     <text x="470" y="452" class="note" style="fill:#405e6d" text-anchor="start">Revision check</text>
     <path d="M616 349V489" class="wire rpc" stroke="#674498" marker-end="url(#arrow-rpc)"/>
     <text x="631" y="394" class="socket" style="fill:#674498" text-anchor="start">checks.sock</text>
@@ -250,7 +250,7 @@
     <text x="643" y="1481" class="name" style="fill:#126443" text-anchor="start">Ruby-Management</text>
     <text x="643" y="1515" class="body" style="fill:#405e6d" text-anchor="start">Read-only access to /app and /migration.</text>
     <text x="643" y="1544" class="body" style="fill:#405e6d" text-anchor="start">Reads and writes /data, including SQLite.</text>
-    <text x="643" y="1573" class="body" style="fill:#405e6d" text-anchor="start">Reads system counters for monitoring.</text>
+    <text x="643" y="1573" class="body" style="fill:#405e6d" text-anchor="start">Joins Angie and OS counters.</text>
     <rect x="1240" y="1444" width="478" height="153" rx="16" fill="#fff" stroke="#c2d5dd" stroke-width="2"/>
     <rect x="1241" y="1461" width="6" height="119" rx="3" fill="#126443" stroke="none" stroke-width="2"/>
     <text x="1263" y="1481" class="name" style="fill:#126443" text-anchor="start">Ruby-Relay</text>

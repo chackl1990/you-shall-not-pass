@@ -29,6 +29,7 @@ def smoke(token):
         page.wait_for_url(BASE + "/")
 
         panel = page.locator("#monitoring")
+        page.locator("#angie-native").wait_for()
         page.locator('#monitoring[data-state=live]').wait_for()
         assert panel.locator("[data-relay]").is_hidden()
         assert panel.locator("a[href='/monitoring']").count() == 1
@@ -65,6 +66,8 @@ def smoke(token):
         assert "tls_handshakes_rejected" not in limited.request.get(live).json()
         assert "countries" not in limited.request.get(live).json()
         assert not other.locator("#country-events, .resource-chart").count()
+        assert "angie" not in limited.request.get(live).json()
+        assert other.locator("#angie-native").count() == 0
         assert "nginx" not in limited.request.get(live).json()
         assert not other.locator('[data-host-scope="default"]').count()
         assert "default" not in limited.request.get(live).json()["hosts"]

@@ -48,32 +48,28 @@ Each graph uses its own vertical scale. Compare the axis values when checking up
 
 Hover over a segment or tap it to see that host’s values. Focus a bar with the keyboard to read the interval total and the contributing hosts. Managers see only their assigned hosts. Stream sign-in pages contribute to the summary only, so its totals can exceed the sum of the host bars. The three graphs share one history query and work with persistent access logs switched off.
 
-![Three stacked charts with the same five host colors and a large peak for Files in Received](screenshots/http-history.png)
-
-In this 24-hour example with simulated traffic, **Photos** accounts for most bytes sent. **Files** has a large upload around midnight. Its request count stays close to the surrounding hours.
+![Hourly requests and bytes by service](screenshots/http-history.png)
 
 ## Native Angie metrics
 
-**Settings → Angie → Native Angie monitoring counters** enables (default on) native server zones and a single fixed-cardinality protocol metric zone. The Ruby monitor samples the native API over the existing private status socket, with bounded response size and timeout. The raw Angie API is never published on HTTP, HTTPS, the management console or the public metrics port. Only validated numeric values and fixed protocol / configured service ID labels are exported through the existing authenticated/restricted Prometheus endpoint:
+**Settings → Angie → Native Angie monitoring counters** is on by default. Ruby-Management reads the private Angie status API every three seconds with a timeout and response size limit. Dashboard refreshes and protected Prometheus scrapes share the sample. The raw API stays private.
 
-- `angie_native_metrics_up` — freshness/availability of the native sample.
-- `angie_http_protocol_requests_total{protocol="http|https|http2|http3"}` — native incoming request counts for service hosts, stream authorization pages and the default site.
-- `angie_http_requests_total`, `angie_http_requests_processing`, `angie_http_requests_discarded_total`, `angie_http_responses_total` — service counters and per-status response counts.
-- `angie_http_wire_bytes_received_total` and `angie_http_wire_bytes_sent_total` — native wire-byte totals, including HTTP headers.
+| Angie series | What it measures |
+| --- | --- |
+| `angie_native_metrics_up` | Availability of a fresh sample |
+| `angie_http_protocol_requests_total` | Client protocol groups http, https, http2 and http3. See access logs for the exact HTTP/1.x version. |
+| `angie_http_requests_total`, `angie_http_requests_processing`, `angie_http_requests_discarded_total`, `angie_http_responses_total` | Service activity and status codes. Discarded requests can lack a response. |
+| `angie_http_wire_bytes_received_total`, `angie_http_wire_bytes_sent_total` | Traffic including headers |
+| `angie_request_duration_seconds`, `angie_upstream_duration_seconds` | Histograms for completed requests and the final timed upstream attempt |
+| `angie_upstream_failures_total` | Estimated failures based on upstream 502 or 504 without header timing |
+| `angie_tls_handshaked_total`, `angie_tls_reuses_total`, `angie_tls_failed_total`, `angie_tls_timedout_total` | TLS outcomes in monitored server zones |
+| `angie_slab_pages` | Used and free shared memory pages across slab zones, separate from process RSS |
 
-The native counters can reset when Angie restarts or zones are recreated. They may differ from existing access-log counters (including wire vs body bytes, unfinished requests and sample timing). The existing `nginx_*` / `youshallnotpass_*` metrics, access logs, exact security-event counts and dashboard history remain unchanged. Protocol aggregation now runs natively without additional Ruby per-request parsing; the legacy aggregate parser is still needed for those existing features. The native feature is disabled with monitoring. Turning off the native switch preserves the legacy monitor.
+The administrator overview estimates p50, p95 and p99 by interpolation over cumulative histogram buckets. A dash indicates missing data or a percentile above the last finite bound (60 seconds). For a rolling five-minute p95 use `histogram_quantile(0.95, sum by (le) (rate(angie_request_duration_seconds_bucket[5m])))`.
 
+Angie counts final statuses including 444 and 499, request bytes, response body bytes and duration per service. Ruby derives live rates from successive samples and skips duplicate live aggregation in the log reader. Restarts and zone recreation can reset counters. The first sample sets a baseline. Turning off native counters restores log-based live totals. Turning off monitoring stops both paths.
 
-### What the gateway exports
-
-Angie can render [Prometheus templates](https://en.angie.software/angie/docs/configuration/modules/http/http_prometheus/) from the status API. This deployment reads a subset through the private socket. Ruby serves the protected `/metrics` endpoint. The four protocol series keep HTTP/1.1 in `http` or `https` for dashboard compatibility.
-
-| Source | Available here | Additional possibilities |
-| --- | --- | --- |
-| Angie | Connections, request totals, per-service requests in progress, discards, response codes, bytes and four protocol groups | Per-upstream peer state, selections, failures, retries, traffic, cache activity, rate limits, TLS and stream statistics where configured |
-| Gateway | Login and network policy block reasons, service IDs and names, rejected TLS handshakes by country, update availability, Landlock and seccomp state | These depend on application policy, local data and supervisor state |
-| Ruby and Linux | CPU and memory for the container, Ruby processes and Angie, relay admissions and TCP/UDP traffic | The relay owns these connections. Angie stream counters only cover traffic handled by Angie |
-| Certificate manager | Ruby certificate inventory, lifecycle state and expiration | Angie can report loaded TLS certificates. Ruby also tracks managed records outside the active configuration |
+Ruby still processes buffered events for exact UTC hourly history, policy block reasons, country counts and detailed logs. These can arrive after the native totals. Ruby also tracks rejected SNI, relay traffic, managed certificates, updates, sandbox state and Linux resources. Angie peer, cache and rate-limit statistics require corresponding configured zones and are outside this export.
 
 ## Process and stream graphs
 

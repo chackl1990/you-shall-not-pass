@@ -194,6 +194,19 @@ def smoke(token):
         assert current["server_errors"] == 0
         assert current["received_per_second"] > 0
         assert current["average_ms"] is not None
+        snapshot = context.request.get(BASE+"/monitoring/live").json()
+        assert "angie" in snapshot
+        page.goto(BASE + "/")
+        page.locator('[data-host-scope] [data-field="client_errors"]').filter(has_text="4").wait_for()
+        unassigned = page.locator('[data-host-scope="default"]')
+        assert unassigned.locator("td").nth(6).inner_text() == "1"
+        assert unassigned.locator("td").last.get_attribute("data-field") == "bytes"
+        # Native totals can precede the buffered security event log.
+        while time.monotonic() - start < 32:
+            data = context.request.get(BASE+"/monitoring/live").json()
+            if data.get("tls_handshakes_rejected") == 2 and data.get("countries", {}).get("ZZ", {}).get("host_4xx") == count:
+                break
+            time.sleep(0.5)
         info = context.request.get(BASE+"/monitoring/live").json()
         metrics_text = anonymous.get("http://127.0.0.1:18092/metrics", headers={"Authorization": f"Bearer {rotated}"}).text()
         assert metric(metrics_text, "youshallnotpass_unassigned_http_requests_total") == 1
@@ -206,8 +219,8 @@ def smoke(token):
         assert info["countries"] == {"ZZ":expected_counts}
         for event, value in expected_counts.items():
             assert f'youshallnotpass_country_events_total{{country="ZZ",event="{event}"}} {value}' in metrics_text
-        assert info["hosts"]["default"]["requests"] == 1
-        assert info["hosts"]["default"]["received"] > 0
+        assert snapshot["hosts"]["default"]["requests"] == 1
+        assert snapshot["hosts"]["default"]["received"] > 0
         for key in ["nginx", "ruby_management", "ruby_public"]:
             for suffix in ["cpu_percent", "rss_bytes"]:
                 name = f"youshallnotpass_{key}_{suffix}"
@@ -219,11 +232,7 @@ def smoke(token):
         assert info["protocols"]["udp"]["active"] == 0
         assert info["protocols"]["tcp"]["active"] == 0
         page.goto(BASE + "/")
-        page.locator('[data-host-scope] [data-field="client_errors"]').filter(has_text="4").wait_for()
-        unassigned = page.locator('[data-host-scope="default"]')
-        assert page.locator('[data-metric="tls-rejected"]').inner_text() == "2"
-        assert unassigned.locator("td").nth(6).inner_text() == "1"
-        assert unassigned.locator("td").last.get_attribute("data-field") == "bytes"
+        page.locator('[data-metric="tls-rejected"]').filter(has_text="2").wait_for()
         page.locator("#country-events summary").click()
         page.locator("#country-rows tr").wait_for()
         assert page.locator("#country-rows td").all_text_contents() == ["Unknown or private","2","1","4","0"]

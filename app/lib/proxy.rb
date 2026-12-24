@@ -929,7 +929,41 @@ module Proxy
   def native_zone(scope, enabled)
     return '' unless enabled
     # Fixed generated IDs, never Host headers, paths or client addresses.
-    "status_zone #{scope};\nmetric ysnp_protocol $event_protocol=1 on=end;"
+    <<~CONF
+      status_zone #{scope};
+      metric ysnp_protocol $event_protocol=1 on=end;
+      metric ysnp_totals #{scope}_$ysnp_class=1 on=end;
+      metric ysnp_totals #{scope}_bytes=$body_bytes_sent on=end;
+      metric ysnp_totals #{scope}_received=$request_length on=end;
+      metric ysnp_totals #{scope}_seconds=$request_time on=end;
+      metric ysnp_latency request=$request_time on=end;
+      metric ysnp_latency $ysnp_origin=$ysnp_last_time on=end;
+      metric ysnp_totals $ysnp_failure=1 on=end;
+    CONF
+  end
+
+  def native_config(count)
+    # Eight keys per scope, with room for allocator overhead and retired IDs.
+    size = 512
+    size *= 2 while size < count * 4
+    <<~'CONF'.sub('SIZE', size.to_s)
+      metric_zone ysnp_protocol:512k count;
+      metric_zone ysnp_totals:SIZEk gauge;
+      metric_complex_zone ysnp_latency:512k {
+        hist histogram 0.001 0.005 0.01 0.025 0.05 0.1 0.25 0.5 1 2.5 5 10 30 60 inf;
+        sum gauge;
+      }
+      map $status $ysnp_class { ~^1 info; ~^2 success; ~^3 redirect; ~^4 client_errors; default server_errors; }
+      map $upstream_response_time $ysnp_last_time {
+        default "";
+        "~(?<ysnp_seconds>[0-9]+[.][0-9]+)$" $ysnp_seconds;
+      }
+      map $ysnp_last_time $ysnp_origin { "" ""; default upstream; }
+      map "$upstream_status:$upstream_header_time" $ysnp_failure {
+        default "";
+        "~(502|504):.*-$" failures;
+      }
+    CONF
   end
 
   def server(item, names, stream: false, prefixes: [''], quic: false, native: false)
@@ -1235,7 +1269,6 @@ module Proxy
       error_log stderr #{monitoring ? 'warn' : 'emerg'};
       events { worker_connections 2048; }
       http {
-        #{'metric_zone ysnp_protocol:512k count;' if native}
         server_tokens off;
         more_clear_headers 'Server' 'X-Powered-By' 'X-AspNet-Version' 'X-AspNetMvc-Version' 'X-Runtime'
                            'X-Generator' 'X-Backend-Server' 'X-Server' 'X-Server-Version' 'X-Drupal-Cache'
@@ -1248,6 +1281,7 @@ module Proxy
         uwsgi_temp_path #{events_dir}/uwsgi;
         scgi_temp_path #{events_dir}/scgi;
         map_hash_bucket_size 128;
+        #{native_config(hosts.size + portals.size + 1) if native}
         #{authority_map(quic)}
         map "$host|$gate_authority" $forward_host {
           "~*^(?<gate_name>[^|]+)\\|\\k<gate_name>(?<gate_port>:[0-9]+)$" "$host$gate_port";
@@ -1302,7 +1336,7 @@ module Proxy
           listen #{listener('NRG_STATUS_PORT', "#{runtime}/status.sock")};
           access_log off;
           location = /stub_status { stub_status; }
-          #{'location = /native_http_status { api /status/http/; }' if native}
+          #{'location = /native_http_status { api /status/; }' if native}
           location = /health {
             proxy_pass_request_headers off;
             proxy_pass_request_body off;

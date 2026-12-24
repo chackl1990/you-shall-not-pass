@@ -37,6 +37,8 @@ Angie asks **Ruby-Management** to check network rules and sessions directly thro
 
 The lower diagram shows how the **supervisor** starts Angie, Ruby-Management and temporary update jobs. It accepts fixed commands over a private socket pair. Ruby-Management starts Ruby-Public and the optional relay.
 
+Angie counts HTTP traffic by service and protocol and records request and upstream timings. Ruby-Management reads the private status socket every three seconds, adds operating system and policy data and serves the [dashboard and Prometheus metrics](docs/monitoring.md#native-angie-metrics). Only administrators see global Angie statistics in the console.
+
 When **Linux Landlock** is enforced, Ruby-Management can read application files and write to `/data`. Angie can read the live TLS keys but cannot open the database or the installation key. The supervisor retains the rights needed to activate updates. See the [file permissions for each process](docs/architecture.md#filesystem-access) and check **Settings → Security** for the actual status.
 
 In this example only Internet traffic crosses the edge firewall. Trusted LAN clients connect directly to Angie for the console and API (HTTPS on port 81) and Prometheus (HTTP on port 82). Angie forwards these requests to Ruby-Management. Keep both ports restricted to trusted networks. See [process communication and data boundaries](docs/architecture.md).
@@ -45,16 +47,16 @@ To reach this console on a dedicated HTTPS hostname, choose [**Management consol
 
 ## Screenshots
 
-These screenshots predate the Angie migration. They show the development console with fictional services, simulated traffic and a sample SQLite database.
+These screenshots show the development console with fictional services, simulated traffic and a sample SQLite database.
 
-![Overview with nine hosts, two streams, HTTP traffic, process CPU and memory, and TCP and UDP throughput](docs/screenshots/overview.png)
+![Overview with HTTP traffic, process resources, relay traffic and Angie latency and TLS metrics](docs/screenshots/overview.png)
 
 [View the per-host charts with sample traffic](docs/screenshots/http-history.png) · [How to read the charts](docs/monitoring.md#http-history-by-host)
 
 <details>
 <summary><strong>Hosts</strong> · Compare domains, status, routing and authentication</summary>
 
-![Hosts table with proxy hosts, a redirect and a disabled test environment](docs/screenshots/hosts.png)
+![Hosts table with six proxy hosts and their authentication settings](docs/screenshots/hosts.png)
 
 Click a name to open the site in another tab. Click the rest of the row to edit it.
 
@@ -263,11 +265,11 @@ docker compose up -d --no-build --force-recreate gate
 Sign in as an administrator and choose **Operations → NPM import → Check source and preview**. The menu entry appears only while the snapshot directory is mounted. Preview does not modify either installation.
 
 <details>
-<summary><strong>See the migration preview</strong> · Four hosts, one missing wildcard certificate</summary>
+<summary><strong>See the migration preview</strong> · Review services and missing TLS files</summary>
 
-![NPM import preview for four example hosts showing which services need TLS files](docs/screenshots/migration.png)
+![NPM import preview for example services showing which services need TLS files](docs/screenshots/migration.png)
 
-In this example three hosts reference a single wildcard certificate. The database contains its metadata, but the PEM files are missing from the snapshot.
+Check the certificate status for each service before enabling HTTPS.
 
 </details>
 

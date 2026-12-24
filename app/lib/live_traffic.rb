@@ -131,6 +131,48 @@ class LiveTraffic
     @guard.synchronize { @blocked.transform_values(&:dup) }
   end
 
+  # Native cumulative counters are shared across workers. Only the sampler
+  # computes deltas. A missing sample leaves a gap instead of replaying logs.
+  def native_sample(enabled, rows, now)
+    @guard.synchronize do
+      if @native_mode != enabled
+        @native_mode = enabled
+        @last_native = nil
+        @buckets.clear
+        @totals = EMPTY.dup
+        @unassigned = RESPONSE_FIELDS.dup
+        @host_counts.clear
+        @counts_by_scope.clear
+      end
+      return unless enabled
+      @native_ok = !!rows
+      return unless rows
+      @totals = EMPTY.dup
+      @unassigned = RESPONSE_FIELDS.dup
+      @host_counts = {}
+      bucket = {}
+      rows.each do |scope, row|
+        if scope == 'default'
+          @unassigned = row.slice(*RESPONSE_FIELDS.keys)
+        else
+          EMPTY.each_key { |key| @totals[key] += row[key] }
+          @host_counts[scope.split(':').last.to_i] = row.values_at(*CLASSES) if scope.start_with?('hosts:')
+        end
+        previous = @last_native&.[](scope)
+        next unless @last_native
+        next if previous && row[:requests] == previous[:requests] && row[:bytes] == previous[:bytes]
+        bucket[scope] = row.to_h do |field, n|
+          before = previous&.fetch(field, 0) || 0
+          [field, n < before ? n : n - before]
+        end
+      end
+      @last_native = rows
+      @native_at = now
+      @buckets.delete_if { |at, _| !at.between?(now - @window, now) }
+      @buckets[now-1] = bucket unless bucket.empty?
+    end
+  end
+
   def tick(now:, interval: 1, hosts: nil)
     @guard.synchronize do
       return if @closed
@@ -140,7 +182,7 @@ class LiveTraffic
         @block_labels = Logbook.block_labels
         @blocked.delete_if { |scope, _| !@block_labels.key?(scope) }
       end
-      if hosts
+      if hosts && !@native_mode
         @host_counts = hosts.to_h { |id| [id, @host_counts[id] || Array.new(5, 0)] }
         @counts_by_scope = @host_counts.transform_keys { |id| "hosts:#{id}" }
       end
@@ -172,7 +214,8 @@ class LiveTraffic
   def snapshot(scopes:, now:, hosts: nil)
     @guard.synchronize do
       return unless @last_tick && now.between?(@last_tick, @last_tick + @interval - 1 + STALE_AFTER)
-      now = @last_tick # Never include seconds that were incomplete at sampling.
+      return if @native_mode && (!@native_ok || !(now - @native_at).between?(0, 4))
+      now = @native_mode ? @native_at : @last_tick
       return if @overflow_at && @overflow_at >= now - @window
       result = EMPTY.dup
       allowed = scopes.uniq
@@ -237,7 +280,8 @@ class LiveTraffic
       blocked = count_block(scope, status, $11, $13) if $13
       return if scope == 'metrics'
       RamEvents.http(scope, at, status, bytes, $2, $4, $8, received, $11, $12, blocked) if @events
-      tally(scope, at, status, bytes, $6.to_f, now, $2, $9 == '1', received) unless scope == 'admin'
+      return if scope == 'admin' || (@native_mode && scope != 'default' && status < 400)
+      tally(scope, at, status, bytes, $6.to_f, now, $2, $9 == '1', received)
       return
     end
 
@@ -276,6 +320,7 @@ class LiveTraffic
     index = status / 100 - 1
     if scope == 'default'
       Logbook.countries&.record(:unassigned_http, peer)
+      return if @native_mode
       @unassigned[:requests] += 1
       @unassigned[:received] += received
       @unassigned[:bytes] += bytes
@@ -284,6 +329,7 @@ class LiveTraffic
       if index >= 3 && !gateway_failure && scope.start_with?('hosts:')
         Logbook.countries&.record(index == 3 ? :host_4xx : :host_5xx, peer)
       end
+      return if @native_mode
       counts = @counts_by_scope[scope]
       counts[index] += 1 if counts
       add(@totals, index, bytes, duration, received)

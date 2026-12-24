@@ -21,6 +21,8 @@ module AngieMetrics
 
   def parse(body)
     data = JSON.parse(body, max_nesting: 12)
+    root = data
+    data = root.fetch('http', root)
     zones = data.fetch('server_zones')
     metric = data.fetch('metric_zones').fetch('ysnp_protocol')
     return unless zones.is_a?(Hash) && metric.is_a?(Hash) && metric['discarded'] == 0
@@ -45,9 +47,101 @@ module AngieMetrics
                        discarded: requests['discarded'], received: bytes['received'],
                        sent: bytes['sent'], responses: responses}
     end
-    {protocols: PROTOCOLS.to_h { |name| [name, protocols.fetch(name, 0)] }, servers: servers}
+    extras = root.equal?(data) ? {} : extra(root, data, servers)
+    return unless extras
+    extras.merge(protocols: PROTOCOLS.to_h { |name| [name, protocols.fetch(name, 0)] }, servers: servers)
   rescue JSON::ParserError, KeyError, TypeError, NoMethodError, ArgumentError
     nil
+  end
+
+  TLS = %w[handshaked reuses failed timedout].freeze
+  LIMITS = %w[0.001 0.005 0.01 0.025 0.05 0.1 0.25 0.5 1 2.5 5 10 30 60 inf].freeze
+  def extra(root, data, servers)
+    zones = data.fetch('metric_zones')
+    totals = zones.fetch('ysnp_totals')
+    latency = zones.fetch('ysnp_latency')
+    return unless [totals, latency].all? { |z| z['discarded'] == 0 && z['metrics'].is_a?(Hash) }
+    values = totals['metrics']
+    traffic = {}
+    tls = TLS.to_h { |key| [key, 0] }
+    servers.each_key do |name|
+      ssl = data['server_zones'][name]['ssl'] || {}
+      TLS.each do |key|
+        n = ssl.fetch(key, 0)
+        return unless counter?(n)
+        tls[key] += n
+      end
+      row = {}
+      %i[info success redirect client_errors server_errors bytes received seconds].each do |field|
+        n = values.fetch("#{name}_#{field}", 0)
+        return unless counter?(n) || (field == :seconds && n.is_a?(Float) && n.finite? && n >= 0)
+        row[field] = n
+      end
+      row[:duration_seconds] = row.delete(:seconds)
+      row[:requests] = row[:timed_requests] = row.values_at(:info,:success,:redirect,:client_errors,:server_errors).sum
+      traffic[name == 'default_http' ? 'default' : name.tr('_', ':')] = row
+    end
+    failures = values.fetch('failures', 0)
+    return unless counter?(failures)
+    pages = {used: 0, free: 0}
+    root.fetch('slabs').each_value do |slab|
+      pages.each_key do |key|
+        n = slab.fetch('pages').fetch(key.to_s)
+        return unless counter?(n)
+        pages[key] += n
+      end
+    end
+    histograms = {}
+    %w[request upstream].each do |key|
+      entry = latency['metrics'][key]
+      next unless entry
+      hist = entry.fetch('hist')
+      buckets = LIMITS.map { |le| hist.fetch(le) }
+      sum = entry.fetch('sum')
+      return unless buckets.all? { |n| counter?(n) } && buckets.each_cons(2).all? { |a,b| b >= a }
+      return unless sum.is_a?(Numeric) && sum.finite? && sum >= 0
+      histograms[key] = {buckets: buckets, sum: sum}
+    end
+    {traffic: traffic, tls: tls, pages: pages, failures: failures, histograms: histograms}
+  end
+
+  def summary(sample)
+    return unless sample && sample[:traffic]
+    pages = sample[:pages]
+    result = sample[:tls].merge(failures: sample[:failures], pages: pages[:used],
+      capacity: pages.values.sum, processing: sample[:servers].values.sum { |s| s[:processing] })
+    sample[:histograms].each do |kind, hist|
+      counts = hist[:buckets]
+      next if counts.last.zero?
+      result["#{kind}_mean"] = (1000 * hist[:sum] / counts.last.to_f).round(2)
+      [50,95,99].each do |q|
+        i = counts.index { |n| n * 100 >= q * counts.last }
+        next if i == LIMITS.size - 1
+        low = i.zero? ? 0 : LIMITS[i-1].to_f
+        before = i.zero? ? 0 : counts[i-1]
+        fraction = (counts.last * q / 100.0 - before) / (counts[i] - before)
+        result["#{kind}_p#{q}"] = ((low + fraction * (LIMITS[i].to_f - low)) * 1000).round(2)
+      end
+    end
+    result
+  end
+
+  def export_extra(output, sample)
+    sample[:tls].each do |key, value|
+      name = "angie_tls_#{key}_total"
+      output << "# TYPE #{name} counter\n#{name} #{value}\n"
+    end
+    output << "# TYPE angie_slab_pages gauge\n"
+    sample[:pages].each { |key,n| output << %(angie_slab_pages{state="#{key}"} #{n}\n) }
+    output << "# TYPE angie_upstream_failures_total counter\nangie_upstream_failures_total #{sample[:failures]}\n"
+    sample[:histograms].each do |key, hist|
+      name = "angie_#{key}_duration_seconds"
+      output << "# TYPE #{name} histogram\n"
+      LIMITS.zip(hist[:buckets]).each do |le, count|
+        output << %(#{name}_bucket{le="#{le == 'inf' ? '+Inf' : le}"} #{count}\n)
+      end
+      output << "#{name}_count #{hist[:buckets].last}\n#{name}_sum #{hist[:sum]}\n"
+    end
   end
 
   def counter?(value) = value.is_a?(Integer) && INTEGER.cover?(value)
@@ -78,6 +172,7 @@ module AngieMetrics
         end
       end
     end
+    export_extra(output, sample) if sample[:traffic]
     output
   end
 end

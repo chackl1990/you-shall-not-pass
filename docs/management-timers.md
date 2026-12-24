@@ -1,20 +1,22 @@
 # Ruby-Management scheduling
 
-These are application defaults, not observations of a particular installation. No polling interval changed with the native IP checks. Some workers wait after each run, so a slow task can extend the interval. Several jobs share a wakeup.
+These are application defaults, not observations of a particular installation. Some workers wait after each run, so a slow task can extend the interval. Several jobs share a wakeup.
 
 ## Background work
 
 | Work | Default | When it runs |
 | --- | --- | --- |
-| Angie status, native statistics, process CPU/RSS, cgroup and relay samples | 3 s | Monitoring enabled. One sampler shares results with the dashboard and Prometheus. A missing status or changed PID triggers an earlier retry. |
-| RAM access log reader | 15 s, configurable 1–60 s | Shares the sampler. Checks for new data, records history, countries and block reasons, queues saved logs. First read, backlog or missing file can trigger 1 s retries. |
+| Angie status, native statistics, process CPU/RSS, cgroup and relay samples | 5 s | Monitoring enabled. One sampler shares results with the dashboard and Prometheus. A missing status or changed PID triggers an earlier retry. |
+| RAM access log reader | 30 s, configurable 1–60 s | Saved intervals still apply. Shares the sampler. Checks for new data, records history, countries and block reasons, queues saved logs. First read, backlog or missing file can trigger 1 s retries. |
 | Monitoring disabled | 1 s and 60 s | The two monitoring threads check the enable flag only. No status or access log reads. |
 | Temporary access log rotation | At a completed read | Rotate a nonempty file at 2 MiB or after 60 s. Reopen via USR1. |
-| Log maintenance | 60 s | Flush hourly aggregates in batches of 128, flag the country database for a lazy version check and prune old records. When monitoring is off the retention worker handles pruning. |
+| Traffic history | 60 s | Flush hourly aggregates in batches of 128 while monitoring is enabled. |
+| GeoIP file version for monitoring | 5 min | Flag the local file for a check on the next country lookup. This does not change policy checks or feed downloads. |
 | Archive writer | On log read or each 4,096 queued rows | Sleeps on a queue. Rotation and gzip run at the first daily pass after midnight UTC. File pruning follows the retention cutoff day. |
 | Process health and restart checks | Up to 5 s | Signals, policy edits and restart deadlines wake the loop early. Recheck after 0.3 s when certificate work delays a due restart. Puma thread reaping is configured at 5 s. |
-| Retention | Startup, then 60 s | Expire sessions, form keys, used OTP records older than 120 s, stream grants and old login/audit records. Retention defaults to 30 days. |
-| Backup scheduler | Startup, then 60 s | Off by default. Hourly, daily or weekly if configured. Busy jobs retry next pass, failures after 15 min. |
+| Security cleanup | Startup, then 60 s | Expire sessions, form keys, used OTP records older than 120 s and stream grants. The same worker updates the access archive cutoff each pass. |
+| Historical database cleanup | Startup, then hourly | Delete expired login, audit, Angie error and hourly traffic records even with monitoring disabled. Retention defaults to 30 days. Expired database records can remain until the next pass. |
+| Backup scheduler | Startup, then 5 min | Off by default. Hourly, daily or weekly if configured. Busy jobs retry next pass. Failed jobs retry on the first pass after 15 min. |
 | Feed scheduler | Startup, then 60 s | Check due sources, including DNS names in lists, locks and trusted proxies. The feed worker also applies an hourly login-log cutoff by event timestamp. |
 | DNS | Shortest DNS TTL, minimum 60 s | Next due feed pass. DNS errors normally retry after 60 s. |
 | Cloudflare ranges | 6 h when needed | Next due feed pass. A failed refresh normally retries after 60 s. |

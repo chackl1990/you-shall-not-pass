@@ -9,6 +9,8 @@ require_relative 'logbook'
 # No history queries, per-client dimensions or database writes.
 class LiveTraffic
   WINDOW = 10
+  PROBE_INTERVAL = 5
+  PROBE_MAX_AGE = PROBE_INTERVAL + 1
   STALE_AFTER = 2
   CLASSES = %i[info success redirect client_errors server_errors].freeze
   # The exact scalar format emitted by Proxy.preview. Accept only canonical
@@ -215,7 +217,7 @@ class LiveTraffic
   def snapshot(scopes:, now:, hosts: nil)
     @guard.synchronize do
       return unless @last_tick && now.between?(@last_tick, @last_tick + @interval - 1 + STALE_AFTER)
-      return if @native_mode && (!@native_ok || !(now - @native_at).between?(0, 4))
+      return if @native_mode && (!@native_ok || !(now - @native_at).between?(0, PROBE_MAX_AGE))
       now = @native_mode ? @native_at : @last_tick
       return if @overflow_at && @overflow_at >= now - @window
       result = EMPTY.dup

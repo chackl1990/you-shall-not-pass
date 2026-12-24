@@ -97,7 +97,7 @@ class BlockStatsTest < GateTest
     assert_empty Logbook.text('default', ADMIN)
     Store.delete('hosts', @host['id'])
     Logbook.refresh_servers
-    @now += 16
+    @now += Logbook.log_interval
     body = collect
     refute_includes body, 'reason="default_deny"'
     assert_equal ['default'], @traffic.blocked_counts.keys

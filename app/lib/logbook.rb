@@ -14,6 +14,9 @@ require_relative 'nginx_diagnostic'
 # text can include request lines, auth information and local file names.
 module Logbook
   extend self
+  DEFAULT_LOG_INTERVAL = 30
+  GEOIP_CHECK_INTERVAL = 300
+  RETENTION_INTERVAL = 3600
   SCOPE = /\A(?:admin|default|(?:hosts|streams):[1-9]\d{0,18})\z/
   METHODS = %w[GET HEAD POST PUT DELETE OPTIONS CONNECT TRACE PATCH COPY LOCK MKCOL MOVE PROPFIND PROPPATCH UNLOCK].freeze
   STATS = %i[requests client_errors server_errors bytes received].freeze
@@ -140,6 +143,7 @@ module Logbook
     @denials = {}
     @countries&.close
     @countries = CountryCounters.new
+    @geoip_checked_at = @pruned_at = nil
     @servers = {}
     Store.db.create_table?(:nginx_errors) do
       Integer :at, null: false
@@ -163,7 +167,7 @@ module Logbook
   end
 
   # Only map known server names to internal IDs. Never persist header values.
-  def log_interval = @log_interval || 15
+  def log_interval = @log_interval || DEFAULT_LOG_INTERVAL
   def metric_label(value) = value.to_s.gsub(/["\\\n]/) { |c| c == "\n" ? '\n' : "\\#{c}" }.freeze
   def host_names = @host_names || {}
   def host_ids = host_names.keys
@@ -199,7 +203,7 @@ module Logbook
     @servers = servers.freeze
     @host_names = labels.freeze
     @block_labels = block_labels.freeze
-    @log_interval = Integer(settings.fetch('log_interval', 15)).clamp(1, 60)
+    @log_interval = Integer(settings.fetch('log_interval', DEFAULT_LOG_INTERVAL)).clamp(1, 60)
     RamEvents.logging = monitoring && (settings['access_log'] != false || !saved_scopes.empty?)
     AccessArchive.configure(saved_scopes, startup: startup)
   end
@@ -332,16 +336,23 @@ module Logbook
   end
 
   def maintain(now)
-    @countries.check_database
-    cutoff = now - 86_400 * Integer(Store.settings.fetch('retention', 30)).clamp(1, 365)
-    prune(cutoff)
+    unless @geoip_checked_at && (now - @geoip_checked_at).between?(0, GEOIP_CHECK_INTERVAL - 1)
+      @countries.check_database
+      @geoip_checked_at = now
+    end
     RamEvents.flush
   end
 
-  def prune(cutoff)
+  # Called by the retention worker even when monitoring is disabled.
+  def retention(now:)
+    cutoff = now - 86_400 * Integer(Store.settings.fetch('retention', 30)).clamp(1, 365)
+    AccessArchive.prune(cutoff)
+    return if @pruned_at && (now - @pruned_at).between?(0, RETENTION_INTERVAL - 1)
+
+    Store.db[:records].where(kind: %w[login_logs audit]).where { updated < cutoff }.delete
     Store.db[:nginx_errors].where { at < cutoff }.delete
     Store.db[:http_hours].where { at < cutoff }.delete
-    AccessArchive.prune(cutoff)
+    @pruned_at = now
   end
 
   # Only HTTP traffic for currently assigned services is included. This excludes

@@ -139,7 +139,7 @@ def smoke(token):
             data = response.json()
             assert data["at"] and data["nginx"]["up"] is True and data["nginx"]["active"] >= 1
             traffic = data["traffic"]
-            assert traffic["window_seconds"] == 15
+            assert traffic["window_seconds"] == 30
             for key in ("requests_per_second", "bytes_per_second", "client_errors", "server_errors"):
                 assert traffic[key] >= 0, key
             assert traffic["average_ms"] is None or traffic["average_ms"] >= 0
@@ -180,7 +180,7 @@ def smoke(token):
         expect_silent_close("/unknown", "unassigned.example.test")
         for index in range(count):
             assert local_get(18090, f"/missing-{index}", DOMAIN)[0] == 404
-        while time.monotonic() - start < 32:
+        while time.monotonic() - start < 45:
             current = live()
             new_nginx, new_service = scrape(rotated)
             assert new_nginx >= nginx and new_service >= service
@@ -191,7 +191,7 @@ def smoke(token):
             time.sleep(0.2)
         else:
             raise AssertionError(f"Monitoring lagged: {current}, service requests={service}")
-        assert time.monotonic() - start < 32
+        assert time.monotonic() - start < 45
         assert current["server_errors"] == 0
         assert current["received_per_second"] > 0
         assert current["average_ms"] is not None
@@ -203,7 +203,7 @@ def smoke(token):
         assert unassigned.locator("td").nth(6).inner_text() == "1"
         assert unassigned.locator("td").last.get_attribute("data-field") == "bytes"
         # Native totals can precede the buffered security event log.
-        while time.monotonic() - start < 32:
+        while time.monotonic() - start < 45:
             data = context.request.get(BASE+"/monitoring/live").json()
             if data.get("tls_handshakes_rejected") == 2 and data.get("countries", {}).get("ZZ", {}).get("host_4xx") == count:
                 break
@@ -409,6 +409,8 @@ def smoke(token):
         while len(saved := saved_lines()) < 3 and time.monotonic() < deadline:
             time.sleep(0.2)
         assert len(saved) == 3 and lines[0] in saved, saved
+        while scrape(rotated)[1] == resumed and time.monotonic() < deadline:
+            time.sleep(0.2)
         assert scrape(rotated)[1] == resumed + 1
         # Reserve a port without listening so Angie itself generates the 502.
         with socket.socket() as offline:

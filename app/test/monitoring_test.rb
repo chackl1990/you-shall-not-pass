@@ -363,15 +363,15 @@ class MonitoringTest < GateTest
     assert_equal 1,info['hosts'].values.first['client_errors']
     assert_equal 1,info.dig('traffic','client_errors')
     assert_equal 0,info.dig('traffic','server_errors')
-    assert_equal 1.0 / 15,info.dig('traffic','requests_per_second')
+    assert_equal 1.0 / 30,info.dig('traffic','requests_per_second')
     rest = JSON.parse(request('/monitoring/live',user:@admin).body)
     assert_equal 8,rest.dig('nginx','active')
     assert_equal 0, rest['tls_handshakes_rejected']
     assert_equal({'tls_rejected'=>0, 'unassigned_http'=>0, 'host_4xx'=>1, 'host_5xx'=>0}, rest.dig('countries','ZZ'))
     assert_includes @monitor.prometheus, "youshallnotpass_tls_handshakes_rejected_total 0\n"
     assert_equal 1,rest.dig('traffic','server_errors')
-    assert_equal 20.0 / 15,rest.dig('traffic','bytes_per_second')
-    assert_equal 200.0 / 15,rest.dig("traffic","received_per_second")
+    assert_equal 20.0 / 30,rest.dig('traffic','bytes_per_second')
+    assert_equal 200.0 / 30,rest.dig("traffic","received_per_second")
     Store.save('hosts',@owned.merge('manager_ids'=>[]))
     assert_equal 403,request('/monitoring/live',user:@manager).status
   end
@@ -424,7 +424,7 @@ class MonitoringTest < GateTest
 
   def test_unassigned_responses_are_separate_and_admin_only
     assert_includes @monitor.prometheus(now:@now), "youshallnotpass_unassigned_http_requests_total 0\n"
-    @now += 15
+    @now += 30
     [101, 200, 307, 444, 503].each { |code| add('default', code) }
     add('admin', 404)
     @monitor.sample(now:@now)
@@ -439,19 +439,19 @@ class MonitoringTest < GateTest
     assert_equal 0, data[:traffic][:requests_per_second]
     assert_equal [5,1,1,1,1,1,500,50], data[:hosts]['default'].values
     refute @monitor.dashboard(@manager, now:@now)[:hosts].key?('default')
-    @monitor.sample(now:@now+15)
-    assert_equal 0, @monitor.dashboard(@admin, now:@now+15)[:hosts]['default'][:requests]
-    assert_includes @monitor.prometheus(now:@now+15), "youshallnotpass_unassigned_http_requests_total 5\n"
+    @monitor.sample(now:@now+30)
+    assert_equal 0, @monitor.dashboard(@admin, now:@now+30)[:hosts]['default'][:requests]
+    assert_includes @monitor.prometheus(now:@now+30), "youshallnotpass_unassigned_http_requests_total 5\n"
   end
 
   def test_batched_counts_cover_every_class_and_host
     idle = Store.save('hosts', 'enabled'=>false, 'name'=>'idle.example')
     Logbook.refresh_servers
     [101, 200, 307, 401, 599].each { |code| add("hosts:#{@owned['id']}", code) }
-    @monitor.sample(now:@now+14)
-    assert_includes @monitor.prometheus(now:@now+14), "youshallnotpass_http_requests_total 2\n"
-    @monitor.sample(now:@now+15)
-    text = @monitor.prometheus(now:@now+15)
+    @monitor.sample(now:@now+29)
+    assert_includes @monitor.prometheus(now:@now+29), "youshallnotpass_http_requests_total 2\n"
+    @monitor.sample(now:@now+30)
+    text = @monitor.prometheus(now:@now+30)
     assert_includes text, "youshallnotpass_http_requests_total 7\n"
     assert_equal 10, text.lines.grep(/^youshallnotpass_host_http_responses_total/).size
     [1,1,1,2,1].each_with_index do |count, index|
@@ -462,8 +462,8 @@ class MonitoringTest < GateTest
     assert_includes text, 'host_name="idle.example"'
     Store.save('settings', Store.settings.merge('log_interval'=>3))
     Logbook.refresh_servers
-    @monitor.sample(now:@now+16)
-    assert_equal 10, @monitor.dashboard(@admin,now:@now+16)[:traffic][:window_seconds]
+    @monitor.sample(now:@now+31)
+    assert_equal 10, @monitor.dashboard(@admin,now:@now+31)[:traffic][:window_seconds]
     [0,61].each { |i| assert_raises(ArgumentError) { Access.validate_settings!('log_interval'=>i) } }
   end
 
@@ -472,31 +472,31 @@ class MonitoringTest < GateTest
     Logbook.refresh_servers
     add("hosts:#{@owned['id']}", 200)
     @probe.read = nil
-    [1, 2].each do |offset|
+    [1, 2, 3, 4].each do |offset|
       @monitor.sample(now: @now + offset)
       assert_equal [@now, @engine], @monitor.latest(@now + offset)
     end
     assert_equal 3, @traffic.totals[:requests]
-    @monitor.sample(now: @now + 3)
-    assert_equal [@now + 3, nil], @monitor.latest(@now + 3)
+    @monitor.sample(now: @now + 5)
+    assert_equal [@now + 5, nil], @monitor.latest(@now + 5)
     @probe.read = @engine
-    @monitor.sample(now: @now + 4)
-    assert_equal [@now + 4, @engine], @monitor.latest(@now + 4)
+    @monitor.sample(now: @now + 6)
+    assert_equal [@now + 6, @engine], @monitor.latest(@now + 6)
     @monitor.sample(now: @now - 1)
     assert_equal [@now - 1, @engine], @monitor.latest(@now - 1)
   end
 
   def test_sampler_sleeps_until_the_next_probe_or_log_read
-    Time.stub(:now, Time.at(@now)) { assert_equal 3, @monitor.send(:next_delay) }
+    Time.stub(:now, Time.at(@now)) { assert_equal 5, @monitor.send(:next_delay) }
     Store.save('settings', Store.settings.merge('log_interval'=>2))
     Logbook.refresh_servers
     @monitor.sample(now: @now)
     Time.stub(:now, Time.at(@now)) { assert_equal 2, @monitor.send(:next_delay) }
     @monitor.sample(now: @now + 2)
-    Time.stub(:now, Time.at(@now + 2)) { assert_equal 1, @monitor.send(:next_delay) }
+    Time.stub(:now, Time.at(@now + 2)) { assert_equal 2, @monitor.send(:next_delay) }
     @probe.read = nil
-    @monitor.sample(now: @now + 3)
-    Time.stub(:now, Time.at(@now + 3)) { assert_equal 1, @monitor.send(:next_delay) }
+    @monitor.sample(now: @now + 5)
+    Time.stub(:now, Time.at(@now + 5)) { assert_equal 1, @monitor.send(:next_delay) }
   end
 
   def test_access_search_precedes_page_limit_and_respects_scope_and_ip_on_every_request
@@ -582,10 +582,12 @@ class MonitoringTest < GateTest
     @monitor.sample(now: @now)
     refute_includes @monitor.prometheus(now: @now), 'youshallnotpass_ruby_relay_'
     assert_includes body, 'youshallnotpass_nginx_rss_bytes'
-    refute_includes @monitor.prometheus(now: @now + 5), 'youshallnotpass_nginx_rss_bytes'
+    refute_includes @monitor.prometheus(now: @now + 7), 'youshallnotpass_nginx_rss_bytes'
   end
 
   def test_missing_and_stale_probes_never_fabricate_zero_traffic
+    assert_equal [@now, @engine], @monitor.latest(@now + 6)
+    assert_nil @monitor.latest(@now + 7).last
     stale = @monitor.prometheus(now:@now+10)
     assert_includes stale,"nginx_up 0\n"
     assert_includes stale,"youshallnotpass_access_log_up 0\n"
@@ -593,8 +595,8 @@ class MonitoringTest < GateTest
     refute_includes stale, "angie_connections_active"
     refute_includes stale,'youshallnotpass_http_requests_total'
     @probe.read = nil
-    @monitor.sample(now:@now+3)
-    info = @monitor.dashboard(@admin,now:@now+3)
+    @monitor.sample(now:@now+5)
+    info = @monitor.dashboard(@admin,now:@now+5)
     assert_equal({up:false},info[:nginx])
     assert_equal 250,info[:traffic][:average_ms]
   end

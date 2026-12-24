@@ -453,9 +453,9 @@ class LogbookTest < GateTest
     assert_empty Logbook.text('saved_access', @manager, ip: 'db8')
     Store.save('hosts', @host.merge('manager_ids' => []))
     assert_empty Access.recent_log('saved_access', @manager)
-    Logbook.tick(now: at + 86_401)
+    Logbook.retention(now: at + 86_401)
     assert_empty Logbook.text('access', @admin)
-    Logbook.tick(now: at + 2 * 86_400)
+    Logbook.retention(now: at + 2 * 86_400)
     assert_empty access_files
   end
 
@@ -929,6 +929,42 @@ class LogbookTest < GateTest
     refute_match(/secret|private/, rows.to_s)
   end
 
+  def test_database_retention_is_hourly_but_archive_cutoff_tracks_each_pass
+    Store.save('settings', Store.settings.merge('retention' => 1))
+    Logbook.retention(now: @now)
+    %w[audit login_logs].each { |kind| Store.save(kind, 'at' => @now - 90_000) }
+    rows = Store.db[:records].where(kind: %w[audit login_logs])
+    rows.update(updated: @now - 90_000)
+    cutoffs = []
+    AccessArchive.stub(:prune, ->(at) { cutoffs << at }) do
+      Logbook.retention(now: @now + 3599)
+      assert_equal 2, rows.count
+      Logbook.retention(now: @now + 3600)
+      assert_equal 0, rows.count
+    end
+    assert_equal [@now + 3599 - 86_400, @now + 3600 - 86_400], cutoffs
+  end
+
+  def test_geoip_refresh_does_not_slow_history_flushes
+    checks = flushes = 0
+    Logbook.countries.stub(:check_database, -> { checks += 1 }) do
+      RamEvents.stub(:flush, -> { flushes += 1 }) do
+        [0, 60, 120, 180, 240, 299].each { |offset| Logbook.tick(now: @now + offset) }
+        assert_equal 1, checks
+        Logbook.tick(now: @now + 300)
+        assert_equal 2, checks
+        assert_equal 7, flushes
+      end
+    end
+  end
+
+  def test_saved_log_interval_survives_default_change
+    assert_equal 30, Logbook.log_interval
+    Store.save('settings', Store.settings.merge('log_interval' => 15))
+    Logbook.setup
+    assert_equal 15, Logbook.log_interval
+  end
+
   def test_retention_and_unmanaged_files
     Store.save('settings', Store.settings.merge('retention' => 1))
     File.write(Logbook.active,line)
@@ -936,7 +972,7 @@ class LogbookTest < GateTest
     Logbook.consume(StringIO.new('nginx: [warn] failed'))
     Logbook.tick
     assert_equal 1, Store.db[:http_hours].count
-    Logbook.tick(now: @now + 90_000)
+    Logbook.retention(now: @now + 90_000)
     assert_empty Store.db[:http_hours].all
     assert_empty Store.db[:nginx_errors].all
     assert_equal 1, RamEvents.recent.size

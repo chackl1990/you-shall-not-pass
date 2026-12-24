@@ -37,7 +37,7 @@ Angie evaluates [static IP rules](docs/access.md#native-ip-checks) locally on el
 
 The lower diagram shows how the **supervisor** starts Angie, Ruby-Management and temporary update jobs. It accepts fixed commands over a private socket pair. Ruby-Management starts Ruby-Public and the optional relay.
 
-Angie counts HTTP traffic by service and protocol and records request and upstream timings. Ruby-Management reads the private status socket every three seconds, adds operating system and policy data and serves the [dashboard and Prometheus metrics](docs/monitoring.md#native-angie-metrics). Only administrators see global Angie statistics in the console. See [management tasks and polling intervals](docs/management-timers.md).
+Angie counts HTTP traffic by service and protocol and records request and upstream timings. Ruby-Management reads the private status socket every five seconds, adds operating system and policy data and serves the [dashboard and Prometheus metrics](docs/monitoring.md#native-angie-metrics). Only administrators see global Angie statistics in the console. See [management tasks and polling intervals](docs/management-timers.md).
 
 When **Linux Landlock** is enforced, Ruby-Management can read application files and write to `/data`. Angie can read the live TLS keys but cannot open the database or the installation key. The supervisor retains the rights needed to activate updates. See the [file permissions for each process](docs/architecture.md#filesystem-access) and check **Settings → Security** for the actual status.
 

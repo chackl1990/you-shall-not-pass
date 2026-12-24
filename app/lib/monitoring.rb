@@ -14,8 +14,7 @@ require_relative 'maintenance'
 # One process samples Angie independently of dashboard visitors and scrapers.
 # Only the fixed allowlist below is exposed, including configured host names and numeric IDs.
 class Monitoring
-  # Stay within the four-second freshness limit, with time for a slow probe.
-  PROBE_INTERVAL = 3
+  PROBE_INTERVAL = LiveTraffic::PROBE_INTERVAL
   SECRET_FILE = '/run/secrets/metrics_token'
   TOKEN = /\A[A-Za-z0-9_-]{32,128}\z/
   TYPE = 'text/plain; version=0.0.4; charset=utf-8'
@@ -232,7 +231,7 @@ class Monitoring
 
   def latest(now, native: false)
     @guard.synchronize do
-      fresh = (now - @sampled_at).between?(0, 4)
+      fresh = (now - @sampled_at).between?(0, LiveTraffic::PROBE_MAX_AGE)
       result = [@sampled_at, fresh ? @nginx : nil]
       result << (fresh ? @native : nil) if native
       result
@@ -326,7 +325,7 @@ class Monitoring
     end
     write.call('youshallnotpass_last_sample_timestamp_seconds', :gauge,
                'Unix timestamp of the most recent probe attempt.', at)
-    ready = (now - at).between?(0, 4) && @traffic.snapshot(scopes: [], now: now)
+    ready = (now - at).between?(0, LiveTraffic::PROBE_MAX_AGE) && @traffic.snapshot(scopes: [], now: now)
     write.call('youshallnotpass_access_log_up', :gauge, 'Whether service log samples are current.', ready ? 1 : 0)
     if ready
       unassigned = @traffic.unassigned
@@ -364,7 +363,7 @@ class Monitoring
       end
     end
     # Process counters come from the kernel, independently of stub_status.
-    if @system_at && (now - @system_at).between?(0, 4)
+    if @system_at && (now - @system_at).between?(0, LiveTraffic::PROBE_MAX_AGE)
       @system.each do |field,value|
         kind = field.to_s.end_with?('_total') ? :counter : :gauge
         write.call("youshallnotpass_#{field}", kind, field.to_s.tr('_',' '), value)

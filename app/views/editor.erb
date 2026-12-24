@@ -59,7 +59,7 @@
      sections['Network'] = [['global_ids','Global blocklist · overrides every exemption',lists],
        ['trusted_proxies','Trusted reverse proxies',:area],['dns_grace','DNS failure grace in seconds',:number,300],['geoip_source','Country source',{'ipdeny'=>'IPdeny · OpenWrt banIP · every 6 hours','mmdb'=>'Custom MMDB URL','paused'=>'Keep local data · no downloads'}],
        ['geoip_url','Country MMDB update URL']]
-     sections['Angie'] = [['worker_mode','Worker mode',Proxy::WORKER_MODES,'balanced'],['worker_count','Custom worker count (1–8)',:number,2],['quic_gso','QUIC segmentation offload (Linux UDP_SEGMENT)',:check,false],['tls_session_cache','Shared TLS session cache (2 MiB)',:check,false],['native_metrics','Native Angie monitoring counters',:check,true],['log_interval','Read Angie access logs every (seconds, 1–60)',:number,15],
+     sections['Angie'] = [['worker_mode','Worker mode',Proxy::WORKER_MODES,'balanced'],['worker_count','Custom worker count (1–8)',:number,2],['quic_gso','QUIC segmentation offload (Linux UDP_SEGMENT)',:check,false],['tls_session_cache','Shared TLS session cache (2 MiB)',:check,false],['native_metrics','Native Angie monitoring counters',:check,true],['log_interval','Read Angie access logs every (seconds, 1–60)',:number,Logbook::DEFAULT_LOG_INTERVAL],
        ['stream_check_interval','TCP/UDP permission check interval (seconds)',:decimal,Access::DEFAULT_STREAM_CHECK_INTERVAL],
        ['default_site','Unmatched requests',Admin::UNMATCHED_RESPONSES,'block'],['default_redirect_url','Default redirect URL'],['default_html','Default site HTML',:area],['advanced_http','HTTP directives',:area]]
      sections['Security'] = [['blocked_response','Blocked connection handling',Admin::BLOCKED_RESPONSES,'444'],

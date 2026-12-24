@@ -143,7 +143,7 @@ def smoke(token):
         page.locator("#log-status").filter(has_text="Updated").wait_for(timeout=9000)
         assert not page.is_checked("#log-follow")
         check("/settings")
-        assert page.input_value("#f-log_interval") == "15"
+        assert page.input_value("#f-log_interval") == "30"
         page.get_by_role("tab", name="Security", exact=True).click()
         blocked = page.get_by_label("Blocked connection handling", exact=True)
         assert blocked.input_value() == "444"

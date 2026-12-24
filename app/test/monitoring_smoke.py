@@ -26,7 +26,7 @@ ADMIN = "metrics-smoke-admin"
 DOMAIN = "smoke-monitor.example.test"
 HOST = "Synthetic monitoring target"
 SERVICE_COUNTER = "youshallnotpass_http_requests_total"
-NGINX_COUNTER = "nginx_http_requests_total"
+ANGIE_COUNTER = "angie_http_listener_requests_total"
 
 
 def local_get(port, path, host="127.0.0.1"):
@@ -125,13 +125,16 @@ def smoke(token):
             assert all(value not in text for value in private), "Exporter leaked private information"
             if text_string_to_metric_families:
                 assert list(text_string_to_metric_families(text))
-            assert metric(text, "nginx_up") == 1
+            assert metric(text, "angie_up") == 1
             assert metric(text, "angie_native_metrics_up") == 1
             for protocol in ("http", "https", "http2", "http3"):
                 assert f'angie_http_protocol_requests_total{{protocol="{protocol}"}} ' in text
-            assert metric(text, "nginx_connections_active") >= 1
-            assert metric(text, "angie_connections_active") == metric(text, "nginx_connections_active")
-            return metric(text, NGINX_COUNTER), metric(text, SERVICE_COUNTER)
+            assert metric(text, "angie_connections_active") >= 1
+            assert "nginx" not in text.lower()
+            types = [line.split()[2] for line in text.splitlines() if line.startswith("# TYPE ")]
+            assert len(types) == len(set(types)), "Duplicate metric family"
+            assert "angie_http_requests_total" in types
+            return metric(text, ANGIE_COUNTER), metric(text, SERVICE_COUNTER)
 
         def live():
             response = context.request.get(BASE + "/monitoring/live", max_redirects=0, timeout=2500)
@@ -224,7 +227,8 @@ def smoke(token):
         assert snapshot["hosts"]["default"]["received"] > 0
         for key in ["nginx", "ruby_management", "ruby_public"]:
             for suffix in ["cpu_percent", "rss_bytes"]:
-                name = f"youshallnotpass_{key}_{suffix}"
+                component = "angie" if key == "nginx" else key
+                name = f"youshallnotpass_{component}_{suffix}"
                 assert f"# TYPE {name} gauge" in metrics_text
                 assert float(metrics_text.split(f"\n{name} ")[1].splitlines()[0]) >= 0
             assert info["system"][key + "_rss_bytes"] > 0

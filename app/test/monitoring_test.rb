@@ -245,6 +245,17 @@ class MonitoringTest < GateTest
     File.stub(:lstat, missing) { refute instance.authorized?(nil) }
   end
 
+  def test_angie_export_uses_distinct_listener_and_service_names
+    Isolation.stub(:states, {nginx: true}) do
+      body = @monitor.prometheus(now: @now)
+      refute_match(/nginx/i, body)
+      assert_includes body, 'youshallnotpass_landlock_enabled{process="angie"} 1'
+      assert_equal 1, body.lines.grep(/^angie_connections_active /).size
+      assert_includes body, "angie_http_listener_requests_total 42\n"
+      refute_includes body, "# TYPE angie_http_requests_total "
+    end
+  end
+
   def test_separate_scrape_credentials_rotation_and_no_secret_echo
     assert_equal 403,request('/metrics',bearer:@password).status
     File.write(@path, @password+"\n")
@@ -263,7 +274,7 @@ class MonitoringTest < GateTest
     assert_nil result['set-cookie']
     refute_match(/192\.0|other\.site|operator|owner/,result.body)
     refute_includes result.body,@password
-    assert_includes result.body,"nginx_http_requests_total 42\n"
+    assert_includes result.body,"angie_http_listener_requests_total 42\n"
     assert_includes result.body,"youshallnotpass_http_requests_total 2\n"
     assert_includes result.body,"youshallnotpass_http_request_duration_seconds_total 0.5\n"
     assert_equal 403,request('/monitoring/live',bearer:@password).status
@@ -574,24 +585,23 @@ class MonitoringTest < GateTest
     @monitor.instance_variable_set(:@streams, stats)
     2.times { @monitor.sample(now: @now) }
     body = @monitor.prometheus(now: @now)
-    assert_includes body, "nginx_up 0\n"
+    assert_includes body, "angie_up 0\n"
     assert_includes body, 'youshallnotpass_ruby_management_cpu_percent'
     assert_includes body, 'youshallnotpass_ruby_relay_cpu_percent'
     assert_includes body, 'youshallnotpass_ruby_relay_rss_bytes'
     stats.disconnect
     @monitor.sample(now: @now)
     refute_includes @monitor.prometheus(now: @now), 'youshallnotpass_ruby_relay_'
-    assert_includes body, 'youshallnotpass_nginx_rss_bytes'
-    refute_includes @monitor.prometheus(now: @now + 7), 'youshallnotpass_nginx_rss_bytes'
+    assert_includes body, 'youshallnotpass_angie_rss_bytes'
+    refute_includes @monitor.prometheus(now: @now + 7), 'youshallnotpass_angie_rss_bytes'
   end
 
   def test_missing_and_stale_probes_never_fabricate_zero_traffic
     assert_equal [@now, @engine], @monitor.latest(@now + 6)
     assert_nil @monitor.latest(@now + 7).last
     stale = @monitor.prometheus(now:@now+10)
-    assert_includes stale,"nginx_up 0\n"
+    assert_includes stale,"angie_up 0\n"
     assert_includes stale,"youshallnotpass_access_log_up 0\n"
-    refute_includes stale,'nginx_connections_active'
     refute_includes stale, "angie_connections_active"
     refute_includes stale,'youshallnotpass_http_requests_total'
     @probe.read = nil

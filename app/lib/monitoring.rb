@@ -18,14 +18,14 @@ class Monitoring
   SECRET_FILE = '/run/secrets/metrics_token'
   TOKEN = /\A[A-Za-z0-9_-]{32,128}\z/
   TYPE = 'text/plain; version=0.0.4; charset=utf-8'
-  NGINX = {
-    active:   ['nginx_connections_active', :gauge, 'Active client connections, including idle connections.'],
-    reading:  ['nginx_connections_reading', :gauge, 'Connections reading request headers.'],
-    writing:  ['nginx_connections_writing', :gauge, 'Connections writing responses.'],
-    waiting:  ['nginx_connections_waiting', :gauge, 'Idle client connections.'],
-    accepted: ['nginx_connections_accepted_total', :counter, 'Connections accepted by Angie.'],
-    handled:  ['nginx_connections_handled_total', :counter, 'Connections handled by Angie.'],
-    requests: ['nginx_http_requests_total', :counter, 'HTTP requests on all Angie listeners, including monitoring.']
+  ANGIE_STATUS = {
+    active:   ['angie_connections_active', :gauge, 'Active client connections, including idle connections.'],
+    reading:  ['angie_connections_reading', :gauge, 'Connections reading request headers.'],
+    writing:  ['angie_connections_writing', :gauge, 'Connections writing responses.'],
+    waiting:  ['angie_connections_waiting', :gauge, 'Idle client connections.'],
+    accepted: ['angie_connections_accepted_total', :counter, 'Connections accepted by Angie.'],
+    handled:  ['angie_connections_handled_total', :counter, 'Connections handled by Angie.'],
+    requests: ['angie_http_listener_requests_total', :counter, 'HTTP requests on all Angie listeners, including monitoring.']
   }.freeze
   STATUS_CLASSES = ['Info (1xx)', 'Success (2xx)', 'Redirect (3xx)', 'Client-Error (4xx)', 'Server-Error (5xx)'].freeze
   TRAFFIC = {
@@ -306,7 +306,7 @@ class Monitoring
     output << "# HELP youshallnotpass_landlock_enabled Landlock enforced by this running process. Idle processes are omitted.\n# TYPE youshallnotpass_landlock_enabled gauge\n"
     %i[management nginx public relay gems updater].each do |process|
       enforced = Isolation.states[process]
-      output << %(youshallnotpass_landlock_enabled{process="#{process}"} #{enforced ? 1 : 0}\n) unless enforced.nil?
+      output << %(youshallnotpass_landlock_enabled{process="#{process == :nginx ? :angie : process}"} #{enforced ? 1 : 0}\n) unless enforced.nil?
     end
     write.call('youshallnotpass_public_seccomp_enabled', :gauge, 'Whether Ruby-Public reports its seccomp filter active.', Isolation.states[:seccomp] ? 1 : 0)
     certificate_metrics(output, now)
@@ -314,10 +314,9 @@ class Monitoring
     output << Logbook.countries.metrics(countries) unless countries.empty?
     write.call('youshallnotpass_tls_handshakes_rejected_total', :counter,
                'TLS handshakes explicitly rejected by the Angie default HTTPS server before HTTP.', countries.sum { |_, counts| counts[:tls_rejected] })
-    write.call('nginx_up', :gauge, 'Whether the latest private Angie status probe succeeded.', status ? 1 : 0)
+    write.call('angie_up', :gauge, 'Whether the latest private Angie status probe succeeded.', status ? 1 : 0)
     if status
-      NGINX.each { |field, metadata| write.call(*metadata, status.fetch(field)) }
-      write.call('angie_connections_active', :gauge, NGINX.fetch(:active).last, status.fetch(:active))
+      ANGIE_STATUS.each { |field, metadata| write.call(*metadata, status.fetch(field)) }
     end
     if Store.native_metrics?
       write.call('angie_native_metrics_up', :gauge, 'Whether the latest private native Angie API sample succeeded.', native ? 1 : 0)
@@ -365,8 +364,9 @@ class Monitoring
     # Process counters come from the kernel, independently of stub_status.
     if @system_at && (now - @system_at).between?(0, LiveTraffic::PROBE_MAX_AGE)
       @system.each do |field,value|
-        kind = field.to_s.end_with?('_total') ? :counter : :gauge
-        write.call("youshallnotpass_#{field}", kind, field.to_s.tr('_',' '), value)
+        name = field.to_s.sub(/\Anginx_/, 'angie_')
+        kind = name.end_with?('_total') ? :counter : :gauge
+        write.call("youshallnotpass_#{name}", kind, name.tr('_',' '), value)
       end
     end
     if status

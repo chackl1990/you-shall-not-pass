@@ -1,6 +1,6 @@
 # Angie monitoring
 
-The private status socket now reports Angie counters. Existing Prometheus metric names (`nginx_*` and `youshallnotpass_nginx_*`) and JSON keys remain stable. HTTP version in access history describes the client connection. Use the backend log to verify the upstream protocol.
+The private status socket now reports Angie counters. The dashboard JSON keys remain stable. See [Prometheus migration](#prometheus-migration) before upgrading. HTTP version in access history describes the client connection. Use the backend log to verify the upstream protocol.
 
 Administrators can switch off **Operations → Monitoring → Enable monitoring**. It is on by default. Confirming **Turn off monitoring** stops all access logging, even for services with persistence enabled. Angie disables access logging and the samplers, archive writer and Angie error reader stop. The gateway removes the temporary `access.log` and `access.log.old` from its private RAM directory. Existing archives are preserved. Angie can still use tmpfs for temporary request and response buffers. Custom file logging or external Angie includes can override the logging policy. Remove them before turning monitoring off. The dashboard hides measurements and stops polling. Both `/metrics` and `/monitoring/live` return 404, even with a valid key. The key and log preferences are retained. The existing history still follows the log retention policy.
 
@@ -57,7 +57,7 @@ Hover over a segment or tap it to see that host’s values. Focus a bar with the
 | Angie series | What it measures |
 | --- | --- |
 | `angie_native_metrics_up` | Availability of a fresh sample |
-| `angie_connections_active` | All active client connections including idle ones. The old metric name reads the same sample for dashboard compatibility. |
+| `angie_connections_active` | All active client connections including idle ones. Available even when native counters are disabled. |
 | `angie_http_protocol_requests_total` | Client protocol groups http, https, http2 and http3. See access logs for the exact HTTP/1.x version. |
 | `angie_http_requests_total`, `angie_http_requests_processing`, `angie_http_requests_discarded_total`, `angie_http_responses_total` | Service activity and status codes. Discarded requests can lack a response. |
 | `angie_http_wire_bytes_received_total`, `angie_http_wire_bytes_sent_total` | Traffic including headers |
@@ -89,7 +89,7 @@ Additional series use the `youshallnotpass_` prefix.
 | `ruby_management_cpu_percent`, `ruby_management_rss_bytes` | Puma, access checks, session validation and background jobs |
 | `ruby_public_cpu_percent`, `ruby_public_rss_bytes` | Portal forms, assets and sign-in page rendering |
 | `ruby_relay_cpu_percent`, `ruby_relay_rss_bytes` | TCP/UDP forwarding process while running |
-| `nginx_cpu_percent`, `nginx_rss_bytes` | Angie process group |
+| `angie_cpu_percent`, `angie_rss_bytes` | Angie process group |
 | `container_cpu_percent`, `container_cpu_seconds_total` | CPU consumption and cumulative seconds |
 | `container_memory_bytes`, `container_memory_limit_bytes` | Memory usage and finite limit |
 | `tcp_active`, `udp_active` | Current connections and associations |
@@ -222,7 +222,7 @@ scrape_configs:
       - targets: ["proxy.example.test:82"]
 ```
 
-4. Validate with `promtool check config /etc/prometheus/prometheus.yml` and reload Prometheus. Check `up == 1` for scrape success and `nginx_up == 1` for a healthy Angie probe.
+4. Validate with `promtool check config /etc/prometheus/prometheus.yml` and reload Prometheus. Check `up == 1` for scrape success and `angie_up == 1` for a healthy Angie probe.
 
 The gateway generates the key once and encrypts it in `gate.sqlite` with the installation key. Protect backups because they include both the database and `master.key`. Restarting the gateway preserves the key and your access choice. Turning **Require API key** off and on reuses the same key. The key grants access only to metrics.
 
@@ -253,6 +253,20 @@ The Compose override explicitly sets `YSNP_METRICS_TOKEN_FILE` to `/run/secrets/
 
 Rotate both copies together. Recreate any container whose bind mount still points to an old inode after atomic replacement. Removing both the external configuration and the mount and restarting the gateway restores the saved local choice. Check **Require API key** before exposing the listener.
 
+## Prometheus migration
+
+Update alert rules, recording rules and dashboards when upgrading. The exporter emits only the new names. Historical samples remain under their original names until Prometheus expires them.
+
+| Previous selector | Current selector |
+| --- | --- |
+| `nginx_up` | `angie_up` |
+| `nginx_connections_*` | `angie_connections_*` with the same suffix. Use the existing active gauge only once. |
+| `nginx_http_requests_total` | `angie_http_listener_requests_total` across all listeners including monitoring |
+| `youshallnotpass_nginx_cpu_percent`, `youshallnotpass_nginx_rss_bytes` | `youshallnotpass_angie_cpu_percent`, `youshallnotpass_angie_rss_bytes` |
+| `youshallnotpass_landlock_enabled{process="nginx"}` | `youshallnotpass_landlock_enabled{process="angie"}` |
+
+The existing `angie_http_requests_total{scope="…"}` counter remains per service. Adding it to the listener total would count service requests twice.
+
 ## Exported metrics
 
 The endpoint returns [Prometheus text format 0.0.4](https://prometheus.io/docs/instrumenting/exposition_formats/) with HELP and TYPE records. The endpoint exposes host and certificate IDs, display names, certificate status and HTTP status classes. Display names may contain domains or internal information. Restrict access or configure a scrape token. Use Prometheus target labels for instance and environment.
@@ -262,10 +276,10 @@ The endpoint returns [Prometheus text format 0.0.4](https://prometheus.io/docs/i
 | `youshallnotpass_certificate_validity_days` | Gauge | Original lifetime from start to expiry in fractional days |
 | `youshallnotpass_certificate_remaining_days` | Gauge | Days until expiry, negative after expiration |
 | `youshallnotpass_certificate_status` | Gauge | Value 1 for the current `status` label, e.g. `ready`, `expired`, `queued`, `waiting_for_dns_timeout` or `error` |
-| `nginx_up` | Gauge | Latest private status read succeeded and is fresh |
-| `nginx_connections_active`, `nginx_connections_reading`, `nginx_connections_writing`, `nginx_connections_waiting` | Gauges | Current connection counts by state |
-| `nginx_connections_accepted_total`, `nginx_connections_handled_total` | Counters | Accepted and handled connections |
-| `nginx_http_requests_total` | Counter | Requests across all Angie listeners |
+| `angie_up` | Gauge | Latest private status read succeeded and is fresh |
+| `angie_connections_active`, `angie_connections_reading`, `angie_connections_writing`, `angie_connections_waiting` | Gauges | Current connection counts by state |
+| `angie_connections_accepted_total`, `angie_connections_handled_total` | Counters | Accepted and handled connections |
+| `angie_http_listener_requests_total` | Counter | Requests across all Angie listeners |
 | `youshallnotpass_update_available` | Gauge | 1 when the stored check reports an available app update, including one staged for restart. 0 when current, unchecked or the check failed. Scraping never contacts GitHub. |
 | `youshallnotpass_last_sample_timestamp_seconds` | Gauge | Unix time of the latest probe attempt |
 | `youshallnotpass_access_log_up` | Gauge | RAM log available and collector caught up, regardless of persistence |
@@ -375,7 +389,7 @@ The following gauges use boot results and child status messages. A scrape perfor
 | --- | --- |
 | `youshallnotpass_landlock_available` | 1 when the enforcement probe at boot passed. |
 | `youshallnotpass_landlock_abi` | Reported kernel ABI, or 0 if unavailable. |
-| `youshallnotpass_landlock_enabled{process="public"}` | 1 when the child confirms enforcement, 0 when running without it. The same gauge reports `nginx`, `management`, `relay`, `updater` and `gems`. Idle processes are omitted. |
+| `youshallnotpass_landlock_enabled{process="public"}` | 1 when the child confirms enforcement, 0 when running without it. The same gauge reports `angie`, `management`, `relay`, `updater` and `gems`. Idle processes are omitted. |
 | `youshallnotpass_public_seccomp_enabled` | 1 when Ruby-Public reports its seccomp filter active. |
 
 For the selected mode and installation restrictions see [Landlock and gem installation](updates.md#landlock-and-gem-installation).

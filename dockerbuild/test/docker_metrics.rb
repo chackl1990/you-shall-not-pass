@@ -33,15 +33,15 @@ begin
   20.times do
     result = http.get('/metrics', 'Authorization'=>"Bearer #{token}")
     abort 'Unexpected metrics response' unless result.code == '200' && result.content_type == 'text/plain'
-    if result.body.lines.include?("nginx_up 1\n") && result.body.lines.include?("youshallnotpass_access_log_up 1\n")
-      abort 'Missing resource metrics' unless result.body.include?('youshallnotpass_nginx_rss_bytes ') &&
+    if result.body.lines.include?("angie_up 1\n") && result.body.lines.include?("youshallnotpass_access_log_up 1\n")
+      abort 'Missing resource metrics' unless result.body.include?('youshallnotpass_angie_rss_bytes ') &&
                                               result.body.include?('youshallnotpass_ruby_management_rss_bytes ') &&
                                               result.body.include?('youshallnotpass_ruby_public_rss_bytes ') &&
                                               result.body.include?('youshallnotpass_tcp_active ') &&
                                               result.body.include?('youshallnotpass_udp_active ')
       abort 'Access log on persistent volume' if File.exist?('/data/nginx/access.log')
       abort 'Missing RAM event file' if ENV['YSNP_CONTAINER'] && Dir.glob('/tmp/ysnp-*/access.log').empty?
-      puts 'Private Nginx probe and authenticated service metrics passed'
+      puts 'Private Angie probe and authenticated service metrics passed'
       exit 0
     end
     sleep 1

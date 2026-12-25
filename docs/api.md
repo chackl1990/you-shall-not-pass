@@ -96,7 +96,7 @@ Use `/api/nginx/certificates` for the compatibility format and `/api/v1/certific
 | Method | Suffix | Behavior |
 | --- | --- | --- |
 | GET | `/dns-providers` | Enumerate installed scripts and empty JSON credential templates |
-| POST | `/test-http` | Check HTTP-01 routing through the local Angie listener for up to 20 names in `domains`. External routing, DNS and firewalls need independent checks |
+| POST | `/test-http` | Check HTTP-01 routing through the local Angie listener for up to 20 names in `domains`. Each domain gets a temporary in-memory proof open to all IPs for that exact token, ahead of device passthrough. Concurrent tests return 503. Check public DNS and firewall reachability separately |
 | POST | `/validate` | Validate supplied certificate files without changing stored material |
 | POST | `/{id}/upload` | Upload or replace an imported certificate. On renewal the existing key may be reused |
 | GET | `/{id}/download` | Download a ZIP of the public certificate and chain. Private-key export requires `include_private_key=true` and a fresh password in the `X-Confirm-Password` header. Protect this header from logging |

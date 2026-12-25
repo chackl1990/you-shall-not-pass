@@ -45,7 +45,7 @@ These are the main file permissions when Landlock is enforced. They apply inside
 
 | Process | Access while running |
 | --- | --- |
-| Angie master and workers | Read generated configuration, default HTML, the system CA bundle, TLS key pairs in `/data/certificates/live` and HTTP-01 challenges (read-only). Write PID and socket files under `/data/nginx-run` and temporary logs and buffers in a private tmpfs directory. No access to SQLite, `master.key`, ACME accounts or backups. |
+| Angie master and workers | Read generated configuration, default HTML, the system CA bundle, TLS key pairs in `/data/certificates/live` (read-only). Write PID and socket files under `/data/nginx-run` and temporary logs and buffers in a private tmpfs directory. No access to SQLite, `master.key`, ACME accounts or backups. |
 | Ruby-Management | Read `/app` and the optional `/migration` source. Read and write `/data`, including the database, encryption key, certificates, logs and backups. Read system counters and use temporary event files for monitoring. |
 | Ruby-Public | Load forms and assets first, then serve them from memory. No further file opens. A separate seccomp filter restricts system calls. |
 | Ruby-Relay | Read resolver settings and system libraries. Receive routes and access decisions over private channels. |
@@ -70,7 +70,7 @@ Angie uses three private Unix sockets under `/data/run`. Each has a separate rol
 | --- | --- | --- |
 | `checks.sock` | Ruby-Management, SCGI | Check network rules, locks, host sessions and Basic credentials. The listener accepts only authorization checks. |
 | `public.sock` | Ruby-Public, SCGI | Serve host and stream sign-in pages, forms and assets, including browser requests to keep a stream grant active. |
-| `management.sock` | Ruby-Management, HTTP via Puma | Handle the console, API, metrics and private health probes. |
+| `management.sock` | Ruby-Management, HTTP via Puma | Handle HTTP-01 lookups, the console, API, metrics and private health probes. |
 
 Ruby-Management launches [Ruby-Public](../app/bin/portal) with a fresh Ruby interpreter and `--disable=all`. It passes in the bound `public.sock` listener and private socket pairs for communicating with Ruby-Management. The portal has no published TCP port or SQLite connection. Restart Ruby after an application update to activate the new listeners and regenerate the Angie configuration.
 
@@ -113,7 +113,6 @@ Startup checks, process supervision, Angie reload validation and optional status
 | /data/run | Private sockets for access checks, sign-in portals, Puma and first-time setup |
 | /data/certificates/live | Named TLS key pair directories, including management and fallback certificates |
 | /data/certificates | Local CA and ACME account state outside the live key directory |
-| /data/acme | HTTP-01 challenges |
 | /data/providers/dns | Operator-installed Ruby extensions |
 | /data/country.mmdb | Optional country database |
 | /migration | Optional read-only source snapshot |
@@ -122,10 +121,18 @@ The service migrates existing named certificate pairs into `/data/certificates/l
 
 ## Request path
 
+### HTTP-01 on port 80
+
+![HTTP-01 validation and passthrough](http01-traffic.svg)
+
+Angie checks the original HTTP request for GET or HEAD and a single token of 1–256 ASCII letters, digits, underscores or hyphens. It rejects query strings and encoded paths. It sets the private scope and passthrough flag itself and uses `proxy_pass` over `management.sock`. The handler has no console or API dispatch. It looks up the lowercased hostname and case-sensitive token in RAM.
+
+An active match returns the proof to any IP. On a miss with passthrough enabled, private status 461 selects the device location for any IP. Otherwise global checks run before a 404. Errors do not select the device. Neither a reload nor a file write is needed to register a proof.
+
 ### Application requests
 
 1. Angie selects the host and location. Its internal `auth_request` sends limited metadata directly to Ruby-Management over `checks.sock`. This includes the selected scope, network context and relevant cookie data. The check omits the original URL and request body, including uploads. Only a Basic authentication policy needs the `Authorization` header for the check.
-2. Ruby-Management resolves the client address and checks global blocks, locks and the selected network policy. These checks also apply when the host uses **No authentication**. The default HTTP site, HTTP-to-HTTPS redirects and HTTP-01 challenges use [global checks](access.md#global-checks-through-cloudflare) before serving a response or contacting a device.
+2. Ruby-Management resolves the client address and checks global blocks, locks and the selected network policy. These checks also apply when the host uses **No authentication**. The default HTTP site and HTTP-to-HTTPS redirects use [global checks](access.md#global-checks-through-cloudflare).
 3. If the policy requires a login, Ruby-Management verifies the session or Basic credentials. Angie uses the result to allow access, deny it or request sign-in. It removes internal session cookies before forwarding an approved application request to its backend.
 
 ### Browser sign-in

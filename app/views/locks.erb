@@ -12,7 +12,7 @@
     <div class="ms-auto text-secondary">Your IP · <code><%= h @ip %></code></div>
   </div>
   <div class="card-body">
-    <p>Soft locks stop new sign-ins. Hard locks deny access. Whitelisting only exempts addresses from these locks. The global blocklist always applies.</p>
+    <p>Soft locks stop new sign-ins. Hard locks deny access. Whitelisting only exempts addresses from these locks. Global blocks still apply. Active HTTP-01 proofs and enabled port 80 challenge passthrough accept all source IPs.</p>
     <% if @user['admin'] %>
       <form method="post" class="row g-2 align-items-end" action="/locks" data-confirm-lock>
         <%= csrf_field %>

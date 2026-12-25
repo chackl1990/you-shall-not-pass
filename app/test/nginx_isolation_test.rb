@@ -24,7 +24,7 @@ class NginxIsolationTest < GateTest
       assert_equal Isolation::READ, paths.fetch('/etc/ssl/certs/ca-certificates.crt')
     end
     assert_equal Isolation::READ, paths.fetch(Certificates.live_directory)
-    assert_equal Isolation::READ, paths.fetch(File.join(@tmp, 'acme/.well-known/acme-challenge'))
+    refute paths.keys.any? { |path| path.start_with?(File.join(@tmp, 'acme')) }
     assert_equal [@events, @runtime].sort, paths.select { |path, mask|
       path.start_with?(@tmp) && (mask & Isolation::WRITE).positive?
     }.keys.sort

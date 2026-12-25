@@ -31,7 +31,11 @@ The internal CA has a ten-year lifetime. Trusting it permits this server to issu
 
 ### Domain validation
 
-HTTP-01 requires public port 80 to reach YouShallNotPass for every listed domain. Angie serves challenges under `/.well-known/acme-challenge/` before normal host authentication. DNS-01 supports wildcards. Use one DNS zone per order with the DNS scripts below. Specify the propagation delay in seconds (0–900). Some providers require several minutes. Where possible restrict token privileges to DNS updates in that zone.
+HTTP-01 requires public port 80 to reach YouShallNotPass for every listed domain. Angie proxies `/.well-known/acme-challenge/<token>` to Ruby-Management. [All IPs can fetch the matching proof](access.md#evaluation-order), even when blocked. A local proof takes priority over [device passthrough](proxy.md). Ruby removes the proof after success or failure. Lookups expire after five minutes at most. A management restart clears pending proofs. Issued certificates remain on disk.
+
+![HTTP-01 validation](screenshots/acme-validation.png)
+
+DNS-01 supports wildcards. Use one DNS zone per order with the DNS scripts below. Specify the propagation delay in seconds (0–900). Some providers require several minutes. Where possible restrict token privileges to DNS updates in that zone.
 
 | Provider | Required fields |
 | --- | --- |
@@ -93,9 +97,9 @@ Under **Certificates**, choose **Renew at remaining lifetime** and **Save thresh
 
 **Check certificates now** queues an administrator check without changing the hourly schedule. Open the certificate log and select **Refresh log** for the result. The log retains the latest 100 events including the threshold, records checked, due or pending records, installations and failures. Manual checks respect the Let's Encrypt switch. The separate per-certificate renewal action can still request an early renewal.
 
-New orders, resumed requests and retries wake the worker independently of the hourly check. Failed attempts use increasing delays up to twelve hours. Check the certificate status and retry after correcting configuration. A request failure does not replace the live certificate. A forced shutdown during validation can leave challenge data behind. Verify the exact TXT record before removing it to avoid affecting another pending order.
+New orders, resumed requests and retries wake the worker independently of the hourly check. Failed attempts use increasing delays up to twelve hours. Check the certificate status and retry after correcting configuration. A request failure does not replace the live certificate. A forced shutdown during DNS-01 validation can leave a TXT record behind. Verify the exact TXT record before removing it to avoid affecting another pending order.
 
-Ruby remains responsible for creating, renewing, revoking and atomically replacing certificates and ACME challenges. Angie does not run its native ACME client or write certificate files; Landlock enforces read-only access to the live pairs when enabled. Without enforced isolation, filesystem confinement cannot be guaranteed. Angie reads `/data/certificates/live/<name>--<id>/fullchain.pem` and `privkey.pem`. Names come from the certificate display name, which defaults to the first domain. A wildcard becomes `wildcard`, unsafe characters are replaced and the ID keeps duplicate names separate. For example, `*.example.org` with ID 12 uses `wildcard.example.org--12`. Built-in certificates use `management` and `fallback`.
+Ruby remains responsible for creating, renewing, revoking and atomically replacing certificates. Ruby also handles ACME challenges. Angie does not run its native ACME client or write certificate files. Landlock enforces read-only access to the live pairs when enabled. Without enforced isolation, filesystem confinement cannot be guaranteed. Angie reads `/data/certificates/live/<name>--<id>/fullchain.pem` and `privkey.pem`. Names come from the certificate display name, which defaults to the first domain. A wildcard becomes `wildcard`, unsafe characters are replaced and the ID keeps duplicate names separate. For example, `*.example.org` with ID 12 uses `wildcard.example.org--12`. Built-in certificates use `management` and `fallback`.
 
 Back up the volume before upgrading. The first startup moves existing named pairs into `live/`. Update external file consumers to include this new directory. CA and ACME account files remain outside it. A conflict at the destination stops migration to avoid overwriting a key. At startup the application converts legacy links to regular directories, keeps previous archives under `.versions` and retires the old links after Angie accepts the new paths. Update any external consumers of the old numeric paths. Renewals use a Linux atomic directory exchange (`renameat2` with `RENAME_EXCHANGE`) on the data filesystem. The old pair remains available for rollback until the transaction commits. Use a volume that supports this operation.
 

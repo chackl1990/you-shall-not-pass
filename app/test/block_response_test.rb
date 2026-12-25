@@ -158,7 +158,7 @@ class BlockResponseTest < GateTest
       assert_match(/\AHTTP\/1\.1 403 /, exchange('metrics', '/metrics', nil))
       Store.save('settings', Store.settings.merge('global_ids'=>[@list]))
       expect_response('gui', status, 'global_block')
-      expect_response('app', status, 'global_block', path:'/.well-known/acme-challenge/test')
+      expect_response('deny', status, 'global_block', path:'/.well-known/acme-challenge/test')
       expect_response('unknown', status, 'global_block')
       expect_response('admin', status, 'global_block', path:'/login', sni:'admin')
       expect_response('metrics', status, 'global_block', path:'/metrics')

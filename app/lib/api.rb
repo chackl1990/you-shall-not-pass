@@ -186,7 +186,7 @@ module ApiRoutes
   end
 
   def api_error(status)
-    text = {401=>'Authentication required',403=>'Access denied',404=>'Unknown endpoint or resource',
+    text = {503=>'HTTP-01 test already running',401=>'Authentication required',403=>'Access denied',404=>'Unknown endpoint or resource',
             405=>'Unsupported method',422=>'Invalid request, unsupported field or unsafe configuration'}
     json({error: {code: status, message: text.fetch(status)}}, status)
   end

@@ -52,7 +52,7 @@ module NginxIsolation
     # Grant on stable parents so atomic replacements of nginx.conf and
     # certificate pairs remain readable on reload. Reject redirected roots.
     rules = []
-    %w[nginx certificates/live acme/.well-known/acme-challenge].each do |name|
+    %w[nginx certificates/live].each do |name|
       path = File.join(data, name)
       # Missing roots must defer a warm start until setup has recreated
       # them. A running master cannot receive rules for paths added later.

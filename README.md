@@ -51,7 +51,24 @@ To reach this console on a dedicated HTTPS hostname, choose [**Management consol
 
 In **Hosts → Access**, select Allow and Deny lists and set the rules for conflicting or missing matches. Choose the authentication method under **Login**. Individual paths can have their own rules.
 
-Use **AND** when a local IP denial must stop the request. With **OR**, allowed addresses skip login and other addresses can still authenticate. Global blocks, required Cloudflare checks and effective hard locks take precedence. [See the evaluation order and exceptions](docs/access.md#evaluation-order).
+Use **AND** when a local IP denial must stop the request. With **OR**, allowed addresses skip login and other addresses can still authenticate. For ordinary host traffic, global blocks, required Cloudflare checks and effective hard locks take precedence. [See the evaluation order and exceptions](docs/access.md#evaluation-order).
+
+### Let's Encrypt on TCP port 80
+
+[![HTTP-01 request through Angie to Ruby-Management or a trusted device](docs/http01-traffic.svg)](docs/http01-traffic.svg)
+
+**IP deny exception.** All source IPs, including blocked addresses, can fetch an active HTTP-01 proof for the matching domain and token. With **Hosts → TLS → Let's Encrypt port 80 passthrough** enabled, this also applies to valid challenge paths for that host between tests. Only GET and HEAD without a query string qualify. Other paths keep their access rules.
+
+Angie asks Ruby-Management first. A local test or validation takes priority over the device. Only an explicit miss can reach the [configured HTTP challenge port](docs/proxy.md). Enable passthrough only for a device you trust to obtain certificates for that hostname.
+
+<details>
+<summary><strong>HTTP-01 screenshots</strong> · Validation and device passthrough</summary>
+
+| Certificates → Let's Encrypt | Hosts → TLS |
+| --- | --- |
+| ![HTTP-01 validation with staging selected](docs/screenshots/acme-validation.png) | ![Passthrough to HTTP port 8080 with the application on HTTPS port 5001](docs/screenshots/acme-passthrough.png) |
+
+</details>
 
 ### Traffic to TCP and UDP streams
 
@@ -85,8 +102,8 @@ Click a name to open the site in another tab. Click the rest of the row to edit 
 
 | Network access | Application sign-in |
 | --- | --- |
-| ![Access editor requiring Cloudflare, default deny and three allowed lists](docs/screenshots/angie-access.png) | ![Login editor with TOTP for two user lists and a code exemption for the office network](docs/screenshots/angie-login.png) |
-| The connection must come through Cloudflare. Deny rules take precedence. | Only members of Engineering or Operations may sign in. The office network skips the code and still requires a password. |
+| ![Host deny list with the HTTP-01 exception](docs/screenshots/angie-access.png) | ![Login editor with TOTP for two user lists and a code exemption for the office network](docs/screenshots/angie-login.png) |
+| The Access tab shows when HTTP-01 requests are exempt from IP denials. | Only members of Engineering or Operations may sign in. The office network skips the code and still requires a password. |
 
 </details>
 

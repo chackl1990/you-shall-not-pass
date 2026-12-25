@@ -9,6 +9,7 @@ require 'net/http'
 require_relative 'store'
 require_relative 'certificate_lifecycle'
 require_relative 'acme_requests'
+require_relative 'http_challenge'
 
 module Certificates
   extend self
@@ -49,7 +50,6 @@ module Certificates
   def setup
     raise 'Unsafe certificate directory' if File.symlink?(directory) || File.symlink?(live_directory)
     FileUtils.mkdir_p(live_directory, mode: 0o700)
-    FileUtils.mkdir_p(challenge_dir, mode: 0o755)
     # Providers are executable, trusted operator-supplied code. Never require a request parameter.
     [File.expand_path('../providers/dns', __dir__), File.join(Store.data, 'providers/dns')].each do |base|
       Dir.glob(File.join(base, '*.rb')).sort.each { |file| require file }
@@ -252,10 +252,6 @@ module Certificates
 
   def registry
     @registry ||= {}
-  end
-
-  def challenge_dir
-    File.join(Store.data, 'acme/.well-known/acme-challenge')
   end
 
   def lock(name, nonblocking: false)
@@ -523,14 +519,11 @@ module Certificates
 
   def http_challenge(auth)
     challenge = auth.http
-    raise OrderError, 'Missing HTTP-01 challenge' unless challenge && /\A[A-Za-z0-9_-]+\z/.match?(challenge.token)
-    file = File.join(challenge_dir, challenge.token)
-    File.write(file, challenge.file_content, perm: 0o644)
-    File.chmod(0o644, file)
-    challenge.request_validation
-    poll(challenge, 'valid')
-  ensure
-    FileUtils.rm_f(file) if file
+    raise OrderError, 'Missing HTTP-01 challenge' unless challenge && HttpChallenge::TOKEN.match?(challenge.token)
+    HttpChallenge.with_token(auth.domain, challenge.token, challenge.file_content) do
+      challenge.request_validation
+      poll(challenge, 'valid')
+    end
   end
 
   def dns_challenge(auth, provider, propagation, row = nil)

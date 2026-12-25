@@ -313,12 +313,28 @@ class CertificatesTest < GateTest
     end
     auth = Struct.new(:domain, :http, :dns).new('example.org', challenge, challenge)
     assert_raises(RuntimeError) { Certificates.send(:http_challenge, auth) }
-    refute File.exist?(File.join(@tmp, 'acme/.well-known/acme-challenge/proof'))
+    assert_nil HttpChallenge.lookup(auth.domain, challenge.token)
+    refute File.exist?(File.join(@tmp, 'acme'))
     provider = Minitest::Mock.new
     provider.expect(:create_txt, 3, ['_acme-challenge.example.org', 'val'])
     provider.expect(:delete_txt, true, [3])
     assert_raises(RuntimeError) { Certificates.send(:dns_challenge, auth, provider, 0) }
     provider.verify
+  end
+
+  def test_http_proofs_are_scoped_and_expire
+    HttpChallenge.with_token('Example.org', 'Proof', 'first') do
+      assert_nil HttpChallenge.lookup('example.org', 'proof')
+      assert_nil HttpChallenge.lookup('other.org', 'Proof')
+      assert_raises(ArgumentError) { HttpChallenge.with_token('example.org', 'Proof', 'second') {} }
+      HttpChallenge.with_token('other.org', 'Proof', 'other') do
+        assert_equal 'other', HttpChallenge.lookup('other.org', 'Proof')
+        assert_equal 'first', HttpChallenge.lookup('example.org', 'Proof')
+      end
+      future = Process.clock_gettime(Process::CLOCK_MONOTONIC) + HttpChallenge::TTL + 1
+      Process.stub(:clock_gettime, future) { assert_nil HttpChallenge.lookup('example.org', 'Proof') }
+    end
+    assert_nil HttpChallenge.lookup('example.org', 'Proof')
   end
 
   def test_successful_acme_exchange_with_local_ca
@@ -330,10 +346,9 @@ class CertificatesTest < GateTest
     assert_equal 'pending', row['status']
     challenge = Struct.new(:token, :file_content, :status).new('proof', 'file-contents', 'pending')
     def challenge.request_validation
-      file = File.join(Store.data, 'acme/.well-known/acme-challenge', token)
-      self.status = File.read(file) == file_content ? 'valid' : 'invalid'
+      self.status = HttpChallenge.lookup('example.org', token) == file_content ? 'valid' : 'invalid'
     end
-    auth = Struct.new(:status, :http).new('pending', challenge)
+    auth = Struct.new(:status, :http, :domain).new('pending', challenge, 'example.org')
     order = Struct.new(:authorizations, :status, :certificate).new([auth], 'ready')
     order.define_singleton_method(:finalize) do |csr:|
       raise unless challenge.status == 'valid' && csr.csr.verify(csr.csr.public_key)

@@ -93,8 +93,8 @@ docker compose start gate
 
 The CLI validates the copied SQLite database and key, discards browser
 sessions, API tokens, pending form challenges and stream grants, and writes a checksum
-manifest. It omits generated Angie files, runtime sockets and transient
-ACME challenge files. Raw Angie access logs are omitted, while database log
+manifest. It omits generated Angie files, runtime sockets and legacy
+ACME challenge files. Active HTTP-01 proofs exist only in management RAM. Raw Angie access logs are omitted, while database log
 records are preserved. Angie is regenerated on startup. New certificates use regular directories. Older snapshots can contain the
 application's legacy certificate links. Startup converts those links after restore.
 Other symbolic links are rejected.

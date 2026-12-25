@@ -129,7 +129,7 @@ module Isolation
 
   def bind_override?(role)
     roots = case role
-            when :nginx then %w[/data /data/nginx /data/nginx-run /data/certificates /data/certificates/live /data/acme]
+            when :nginx then %w[/data /data/nginx /data/nginx-run /data/certificates /data/certificates/live]
             when :updater, :gems then %w[/app /app/gems]
             else return false
             end

@@ -57,7 +57,7 @@
           </select>
         </div>
         <div class="col-12" id="http-description">
-          Ensure each domain points to this installation. The public HTTP challenge path must be reachable on port 80.
+          Ensure each domain points to this installation. Allow public TCP port 80. During validation, all source IPs can request the matching token, even if blocked. Ruby-Management serves HTTP-01 proofs from memory through Angie.
         </div>
         <div class="col-12" id="dns-settings" hidden>
           <% Certificates.providers.each do |slug, provider| %>

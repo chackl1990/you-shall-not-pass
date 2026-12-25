@@ -8,6 +8,7 @@ require_relative '../lib/proxy'
 require_relative '../nginx/relay'
 require_relative '../lib/relay_process'
 require 'net/http'
+require 'puma'
 require 'timeout'
 
 class ProxyTest < GateTest
@@ -81,6 +82,7 @@ class ProxyTest < GateTest
   end
 
   def teardown
+    @puma&.stop(true)
     @public&.stop
     @checks&.stop
     (PORTS + ['NRG_IPV6']).each { |key| ENV[key] = @old_env[key] }
@@ -91,6 +93,13 @@ class ProxyTest < GateTest
     %w[Server X-Powered-By X-AspNet-Version Via].each { |header| assert_nil response[header] }
     refute_match(/nginx|angie|puma|ruby|tabler/i, response.body.to_s)
     response
+  end
+
+  def start_challenges
+    @puma = Puma::Server.new(App.new, nil, min_threads: 0, max_threads: 3)
+    @puma.add_tcp_listener('127.0.0.1', 0)
+    ENV['NRG_PUMA_PORT'] = @puma.connected_ports.first.to_s
+    @puma.run
   end
 
   def start_public
@@ -104,6 +113,7 @@ class ProxyTest < GateTest
   end
 
   def test_access_url_modes_filter_the_original_uri_before_the_ram_log
+    start_challenges
     @checks = AccessListener.new
     Store.save('settings', Store.settings.merge('access_log_redact_terms'=>['ticket.id']))
     %w[sanitized domain disabled allowlist].each do |mode|
@@ -587,7 +597,7 @@ class ProxyTest < GateTest
     refute_includes config, 'proxy_pass http://gate/_gate/check;'
     management = Proxy.management(Store.settings)
     assert_equal 3, management.scan('proxy_pass http://gate;').size
-    assert_equal 3, config.scan('proxy_pass http://gate;').size
+    assert_equal 3 + config.scan('proxy_set_header X-Gate-Scope acme;').size, config.scan('proxy_pass http://gate;').size
     assert_match %r{location /login \{\s+client_max_body_size 32k;}, management
     assert_match %r{location /_gate/ \{\s+client_max_body_size 32k;}, management
     assert_includes config, 'scgi_param HAS_QUERY $is_args;'
@@ -791,6 +801,7 @@ class ProxyTest < GateTest
   def test_only_http01_reaches_the_challenge_destination
     skip 'Angie required' unless system('angie', '-v', out: File::NULL, err: File::NULL)
     start_public
+    start_challenges
     listeners = %w[application challenge].to_h { |name| [name, fixture_listener] }
     requests = Queue.new
     workers = listeners.map do |name, server|
@@ -824,6 +835,7 @@ class ProxyTest < GateTest
     Timeout.timeout(10) do
       version = File.read("#{Proxy.directory}/nginx.conf")[/return 200 "([a-f0-9]{24})"/, 1]
       sleep(0.01) until Proxy.serving?(version)
+      deny = Store.save('lists', 'name'=>'deny', 'type'=>'ip', 'entries'=>['127.0.0.1'], 'enabled'=>true)
       token = '/.well-known/acme-challenge/valid-Token_123'
       %w[plain secure].each do |label|
         domain = "#{label}.example.test"
@@ -832,7 +844,9 @@ class ProxyTest < GateTest
         http.ipaddr = https.ipaddr = '127.0.0.1'
         https.use_ssl = true
         https.verify_mode = OpenSSL::SSL::VERIFY_NONE
+        Store.save('settings', Store.settings.merge('global_ids'=>[deny['id']]))
         assert_equal 'challenge', http.get(token).body
+        Store.save('settings', Store.settings.merge('global_ids'=>[]))
         assert_equal ['challenge', token], requests.pop
         assert_equal '404', https.get(token).code
         redirect = token.sub('valid-Token_123', 'redirect')
@@ -926,6 +940,7 @@ class ProxyTest < GateTest
     Store.save('settings', Store.settings.merge('login_delay'=>2, 'blocked_response'=>'403', 'default_site'=>'404'))
     start_public
     target = fixture_listener
+    start_challenges
     app = upload = nil
     password = SecureRandom.hex(16)
     list = Store.save('user_lists', 'name'=>'Visitors', 'type'=>'local', 'enabled'=>true)
@@ -1037,10 +1052,15 @@ class ProxyTest < GateTest
         assert_equal 'Request failed', body
       end
       challenge = '/.well-known/acme-challenge/test-token'
-      File.write("#{Store.data}/acme#{challenge}", 'test-response')
-      assert_equal 'test-response', http.get(challenge).body
       headers = {'Host'=>'device.example.test', 'Cookie'=>'secret=private', 'Authorization'=>'Bearer private'}
-      assert_equal 'test-response', http.get(challenge, headers).body
+      HttpChallenge.with_token('device.example.test', 'test-token', 'test-response') do
+        assert_equal '404', http.get(challenge).code
+        response = http.get(challenge, headers)
+        assert_equal 'test-response', response.body
+        assert_nil response['Set-Cookie']
+        assert_equal '200', http.head(challenge, headers).code
+        refute target.wait_readable(0)
+      end
       token = "#{challenge}_2"
       assert_equal '404', http.get("#{token}?x", headers).code
       assert_equal '404', http.get("#{token}/other", headers).code
@@ -1051,13 +1071,14 @@ class ProxyTest < GateTest
         client = target.accept
         request = +''
         request << client.readpartial(4096) until request.include?("\r\n\r\n")
-        client.write("HTTP/1.1 200 OK\r\nContent-Length: 6\r\nSet-Cookie: test=1\r\nConnection: close\r\n\r\ndevice")
+        client.write("HTTP/1.1 200 OK\r\nContent-Length: 6\r\nX-Gate-Block: global_block\r\nSet-Cookie: test=1\r\nConnection: close\r\n\r\ndevice")
         client.close
         request
       end
       response = http.get(token, headers)
       assert_equal 'device', response.body
       assert_nil response['Set-Cookie']
+      assert_nil response['X-Gate-Block']
       assert_includes device.value, "GET #{token} "
       assert_includes device.value, 'Host: device.example.test'
       refute_match(/private|Cookie:|Authorization:/i, device.value)
@@ -1077,21 +1098,27 @@ class ProxyTest < GateTest
       blocked = Store.save('lists', 'name'=>'deny', 'type'=>'ip', 'entries'=>['127.0.0.1'], 'enabled'=>true)
       Store.save('settings', Store.settings.merge('global_ids'=>[blocked['id']]))
       assert_equal '403', private_response(http.get('/')).code
-      assert_equal '403', http.get(challenge).code
-      assert_equal '403', http.get(token, headers).code
       assert_equal '403', http.get('/', 'Host'=>'gui.example.test').code
-
-      # Use the local Angie fixture as a known edge. Global policy also
-      # applies before redirects, local challenge files and device handoff.
-      Feeds.update('cloudflare', ['127.0.0.1/32'], 3600)
-      Store.save('lists', blocked.merge('entries'=>['203.0.113.12']))
-      visitor = {'CF-Connecting-IP'=>'203.0.113.12'}
-      assert_equal '403', http.get('/', visitor).code
-      assert_equal '403', http.get('/', visitor.merge('Host'=>'force.example.test')).code
-      assert_equal '403', http.get(challenge, visitor).code
-      assert_equal '403', http.get(token, visitor.merge('Host'=>'device.example.test')).code
-      refute target.wait_readable(0), 'A denied challenge reached the test device'
-      assert_equal 'test-response', http.get(challenge, 'CF-Connecting-IP'=>'203.0.113.13').body
+      force = {'Host'=>'force.example.test', 'X-Gate-Passthrough'=>'1'}
+      HttpChallenge.with_token('force.example.test', 'test-token', 'local') do
+        assert_equal 'local', http.get(challenge, force).body
+        assert_equal '403', http.get(token, force).code
+      end
+      assert_equal '403', http.get(challenge, force).code
+      HttpChallenge.with_token('device.example.test', 'test-token', 'test-response') do
+        assert_equal 'test-response', http.get(challenge, headers).body
+        Feeds.update('cloudflare', ['127.0.0.1/32'], 3600)
+        Store.save('lists', blocked.merge('entries'=>['203.0.113.12']))
+        visitor = {'CF-Connecting-IP'=>'203.0.113.12'}
+        assert_equal '403', http.get('/', visitor).code
+        assert_equal '403', http.get('/', visitor.merge('Host'=>'force.example.test')).code
+        assert_equal 'test-response', http.get(challenge, headers.merge(visitor)).body
+        refute target.wait_readable(0)
+      end
+      @puma.stop(true)
+      @puma = nil
+      assert_equal '502', http.get(token, headers).code
+      refute target.wait_readable(0), 'Management failure must not trigger device passthrough'
     end
   ensure
     app&.kill&.join

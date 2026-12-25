@@ -46,7 +46,7 @@ Keep each domain in one enabled host record. Disjoint paths on the same domain m
 | Allow | Require login unless an exemption applies | Allow without login |
 | Deny | Reject the request | Allow a successful login |
 
-With login disabled, only network rules apply. Global blocks, hard locks and required Cloudflare connections still take precedence. With **OR**, even a client on a service deny list can authenticate. **Default allow** with **OR** can expose the service without a password.
+The [HTTP-01 exception](access.md#evaluation-order) is shown below the deny lists. For regular traffic with login disabled, only network rules apply. Global blocks, hard locks and required Cloudflare connections still take precedence. With **OR**, even a client on a service deny list can authenticate. **Default allow** with **OR** can expose the service without a password.
 
 For example, to allow an office network without a password and require everyone else to sign in, set **Default deny**, select the office list under **Allow lists**, choose **OR** and enable a login method. To restrict access to signed-in office users, keep the same network settings and choose **AND** without exemptions.
 

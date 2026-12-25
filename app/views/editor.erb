@@ -56,7 +56,7 @@
    elsif @kind == 'settings'
      sections['Management'] = [['management_domain','Restrict console to this hostname (optional)'],['management_certificate_id','Certificate',certs],
        ['timezone','Server time zone',Admin::SERVER_ZONES,'Europe/Vienna'],['retention','Log retention in days, including saved access',:number,30]]
-     sections['Network'] = [['global_ids','Global blocklist · overrides every exemption',lists],
+     sections['Network'] = [['global_ids','Global IP blocklist',lists],
        ['trusted_proxies','Trusted reverse proxies',:area],['dns_grace','DNS failure grace in seconds',:number,300],['geoip_source','Country source',{'ipdeny'=>'IPdeny · OpenWrt banIP · every 6 hours','mmdb'=>'Custom MMDB URL','paused'=>'Keep local data · no downloads'}],
        ['geoip_url','Country MMDB update URL']]
      sections['Angie'] = [['worker_mode','Worker mode',Proxy::WORKER_MODES,'balanced'],['worker_count','Custom worker count (1–8)',:number,2],['quic_gso','QUIC segmentation offload (Linux UDP_SEGMENT)',:check,false],['tls_session_cache','Shared TLS session cache (2 MiB)',:check,false],['native_metrics','Native Angie monitoring counters',:check,true],['log_interval','Read Angie access logs every (seconds, 1–60)',:number,Logbook::DEFAULT_LOG_INTERVAL],
@@ -103,7 +103,7 @@
     <% sections.each_with_index do |(section,fields),i| %>
       <section id="panel-<%= i %>" class="tab-pane <%= 'active show' if i.zero? %>">
       <% case section
-         when 'Access' %><p class="text-secondary">Global blocks and hard locks always apply. <span data-non-console>Without authentication, only network rules decide access.</span><span data-console-only hidden>These rules apply before the console sign-in. Restrict access to trusted networks.</span></p>
+         when 'Access' %><p class="text-secondary">Global blocks and hard locks apply to <%= web ? 'regular host requests' : 'all stream connections' %>. <span data-non-console>Without authentication, only network rules decide access.</span><span data-console-only hidden>These rules apply before the console sign-in. Restrict access to trusted networks.</span></p>
       <% when 'Authentication source' %><p><strong>Authentication source</strong> · <%= r['id'] ? (r['type']=='ldap' ? 'LDAP over TLS' : 'Local passwords') : 'Choose once when creating this list' %></p><p class="text-secondary">Local passwords are stored here. LDAP checks passwords against your directory over TLS. Only listed members can sign in to assigned services. Management accounts are separate.</p>
       <% when 'Login' %><p class="alert alert-warning">An OTP exception retains the password on GUI logins. In TOTP-only mode it skips the only sign-in check for matching addresses.</p>
         <p data-non-console class="text-secondary">Leave authentication off for public access. A TOTP-only key identifies the key, not the person. The setup code appears once after saving.</p>
@@ -207,7 +207,7 @@
                 <% unless Proxy.http3_supported? %><strong class="text-warning-emphasis">This Angie build lacks HTTP/3 support. Only TCP is available.</strong><% end %>
               </div>
             <% elsif key == 'acme_passthrough' %>
-              <div class="form-hint">Only HTTP requests for <code>/.well-known/acme-challenge/&lt;token&gt;</code> can use this port. Local tokens take priority. This path skips sign-in, host access rules and Force HTTPS. Global blocks still apply.</div>
+              <div class="form-hint">Only HTTP requests for <code>/.well-known/acme-challenge/&lt;token&gt;</code> can use this port. Ruby-Management checks its in-memory tokens first. Only a missing token can reach the device. This path skips sign-in, host access rules and Force HTTPS. Any source IP can reach this path, including globally blocked and hard-locked addresses.</div>
             <% elsif %w[proxy_redirect proxy_buffering].include?(key) %>
               <div class="form-hint"><code><%= key %></code> · <%= key == 'proxy_redirect' ? 'Rewrite upstream Location and Refresh headers.' : 'Buffer upstream responses before sending them to clients.' %></div>
             <% elsif key == 'upstream_keepalive' %>
@@ -258,7 +258,9 @@
               <select id="f-<%= key %>" <%= 'disabled' if key == 'landlock_mode' && Isolation.overridden? %> class="form-select" <%= %(aria-label="#{label}") if effect %> name="<%= key %><%= '[]' if multiple %>" <%= 'multiple size="5"' if multiple %>>
                 <% mode.each do |v,text| %><option value="<%= h v %>" <%= 'selected' if Array(value).map(&:to_s).include?(v.to_s) %>><%= h(text || v) %></option><% end %>
               </select>
-              <% if key == 'upstream_http_version' %>
+              <% if key == 'global_ids' || (web && key == 'deny_ids') %>
+                <div class="form-hint"><strong>HTTP-01 exception.</strong> All source IPs, including blocked IPs, can use GET or HEAD on TCP port 80 at <code>/.well-known/acme-challenge/&lt;token&gt;</code> during a matching test or validation, or while Let's Encrypt port 80 passthrough is enabled for that host. Other paths keep their access rules.</div>
+              <% elsif key == 'upstream_http_version' %>
                 <p class="form-hint mb-0" id="upstream-version-hint"
                    data-location-tls="<%= Array(r['locations']).all? { |route| route.is_a?(Hash) && route['scheme'] == 'https' } %>"
                    data-location-basic="<%= Array(r['locations']).any? { |route| route.is_a?(Hash) && route['access'].is_a?(Hash) && route['access']['login'] == 'basic' } %>">

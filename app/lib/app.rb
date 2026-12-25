@@ -11,6 +11,8 @@ require_relative 'api'
 require_relative 'monitoring'
 require_relative 'portal_process'
 require_relative 'request_block'
+require_relative 'portal_protocol'
+require_relative 'http_challenge'
 
 class App
   include AuthRoutes
@@ -57,8 +59,30 @@ class App
     Logbook.management "Ruby: management form challenge failed (HTTP #{status}). Check the browser origin and cookies."
   end
 
+  # No session, API or form dispatch is reachable from this scope.
+  def acme_response(env)
+    @req = Rack::Request.new(env)
+    path = @req.path_info
+    token = path.delete_prefix(HttpChallenge::PREFIX)
+    return denied unless (@req.get? || @req.head?) && @req.query_string.empty? &&
+                         path.start_with?(HttpChallenge::PREFIX) && HttpChallenge::TOKEN.match?(token)
+    if (content = HttpChallenge.lookup(env.fetch('HTTP_HOST'), token))
+      headers = HEADERS.merge('content-type'=>'text/plain', 'content-length'=>content.bytesize.to_s)
+      return [200, headers, @req.head? ? [] : [content]]
+    end
+    return [HttpChallenge::MISS, HEADERS.dup, []] if env['HTTP_X_GATE_PASSTHROUGH'] == '1'
+
+    data = {'scope'=>'global', 'op'=>'global', 'peer'=>env['HTTP_X_GATE_IP'],
+            'xff'=>env['HTTP_X_GATE_XFF'], 'real'=>env['HTTP_X_GATE_REAL'], 'cf'=>env['HTTP_X_GATE_CF']}.compact
+    return denied unless PortalProtocol.valid?(data)
+    decision = Access.check_global(*data.values_at('peer','xff','real','cf')) { |reason| return policy_denial(reason) }
+    return denied unless decision == :allow
+    [404, HEADERS.dup, []]
+  end
+
   def handle(env)
     @scope = env.fetch('HTTP_X_GATE_SCOPE','')
+    return acme_response(env) if @scope == 'acme'
     return denied unless (@scope == 'admin' && env['HTTP_X_GATE_CHECK'].to_s.empty?) || @scope == 'metrics'
     @req = Rack::Request.new(env)
     @path = @req.path_info

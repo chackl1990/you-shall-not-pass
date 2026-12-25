@@ -432,12 +432,13 @@ class ApiTest < GateTest
     end
   end
 
-  def test_local_http_validation_writes_and_removes_a_unique_file
+  def test_local_http_validation_uses_temporary_memory
     @token = login['token']
     client = Object.new
     def client.get(path, headers)
       raise ArgumentError unless headers['Host'] == 'test.example'
-      Struct.new(:code,:body).new('200',File.read(File.join(Store.data,'acme',path)))
+      @token = path.delete_prefix(HttpChallenge::PREFIX)
+      Struct.new(:code,:body).new('200', HttpChallenge.lookup(headers['Host'], @token))
     end
     def client.open_timeout=(value)
       @open = value
@@ -451,10 +452,14 @@ class ApiTest < GateTest
     end
     Net::HTTP.stub(:new,receiver) do
       route = 'nginx/certificates/test-http'
+      ApiRoutes::HTTP_TEST.synchronize do
+        api('POST',route,{'domains'=>['test.example']},expect:503)
+      end
       assert_equal 'ok',api('POST',route,{'domains'=>['test.example']})['test.example']
       api('POST',route,{'domains'=>["invalid\nname"]},expect:422)
     end
-    assert_empty Dir.children(File.join(Store.data,'acme/.well-known/acme-challenge'))
+    assert_nil HttpChallenge.lookup('test.example', client.instance_variable_get(:@token))
+    refute File.exist?(File.join(Store.data, 'acme'))
   end
 
   def test_private_version_check_uses_only_operator_metadata

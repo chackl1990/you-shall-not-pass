@@ -151,25 +151,28 @@ module ApiRoutes
 
   # Internal routing test only. Never let a management request select a
   # network destination. It cannot establish external DNS or reachability.
+  # Leave Puma capacity for the callback through Angie.
+  HTTP_TEST = Mutex.new
   def api_http_challenge
     domains = api_fields!(api_payload,['domains']).fetch('domains')
     raise ArgumentError unless domains.is_a?(Array) && domains.length.between?(1,20)
     domains.each { |domain| raise ArgumentError unless domain.is_a?(String) && Access.dns?(domain) }
-    nonce = SecureRandom.hex(32)
-    path = "/.well-known/acme-challenge/#{SecureRandom.hex(32)}"
-    file = File.join(Store.data,'acme',path)
-    File.open(file,'wx',0o644) { |io| io.write(nonce) }
+    return api_error(503) unless HTTP_TEST.try_lock
     begin
       http = Net::HTTP.new('127.0.0.1',Proxy.http_port,nil)
       http.open_timeout = http.read_timeout = 2
       results = domains.to_h do |name|
-        response = http.get(path, 'Host'=>name)
+        token = SecureRandom.hex(32)
+        nonce = SecureRandom.hex(32)
+        response = HttpChallenge.with_token(name, token, nonce) do
+          http.get(HttpChallenge::PREFIX + token, 'Host'=>name)
+        end
         status = response.code == '200' ? (response.body == nonce ? 'ok' : 'other:Invalid response') : response.code
         [name,status]
       end
       json(results)
     ensure
-      FileUtils.rm_f(file)
+      HTTP_TEST.unlock
     end
   rescue SystemCallError, IOError, Timeout::Error
     api_error(422)

@@ -219,7 +219,7 @@ module Access
     end
   end
 
-  # Redirects also check host policy. The default site and HTTP-01 only
+  # Redirects also check host policy. The default site and inactive HTTP-01 routes only
   # use these global checks. A verified
   # Cloudflare visitor must pass the global rules in addition to the edge.
   # Use the same settings snapshot for both and never trust a stale feed.

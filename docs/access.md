@@ -32,6 +32,13 @@ Changing the policy invalidates the active rules before writing to SQLite. A pri
 
 ## Evaluation order
 
+**IP deny exception for HTTP-01.** On TCP port 80, all source IPs can request `/.well-known/acme-challenge/<token>` with GET or HEAD and no query when either condition holds.
+
+- A test, issuance or renewal is active for this exact domain and token.
+- **Let's Encrypt port 80 passthrough** is enabled for this proxy host. This includes the time between tests.
+
+Global blocks, host deny lists, hard locks, required Cloudflare connections and sign-in do not restrict these requests. [Local proofs take priority](http01-traffic.svg). For other paths the usual evaluation order applies.
+
 1. A global blocklist match denies access, even to administrators and whitelisted addresses. Test a new list before assigning it here. Keep a local recovery path outside the web interface.
 2. Cloudflare-only hosts require a verified connection address in Cloudflare's published proxy networks. This check alone does not establish which Cloudflare account forwarded a request. Consider additional origin authentication.
 3. A matching whitelist exempts a client from hard and soft locks. A hard lock denies a request, including requests carrying an existing session. Soft locks apply to new sign-ins.
@@ -73,7 +80,7 @@ Only trusted peers may supply the client IP. The forwarded chain is traversed fr
 
 ### Global checks through Cloudflare
 
-The default site and HTTP-01 challenges use global rules, including when a device receives the challenge. HTTP-to-HTTPS redirects and the root of a stream sign-in page also enforce the service's network rules, hard locks and Cloudflare requirement.
+The default site and unmatched HTTP-01 tokens without passthrough use global rules. HTTP-to-HTTPS redirects and the root of a stream sign-in page also enforce the service's network rules, hard locks and Cloudflare requirement.
 
 With a global blocklist or active global hard lock, the gateway verifies the direct peer against Cloudflare's published ranges before using `CF-Connecting-IP`. Both the verified edge and the visitor must pass the global checks. A whitelist cannot override a global blocklist. Other peers and requests without the header follow the usual trusted proxy rules.
 

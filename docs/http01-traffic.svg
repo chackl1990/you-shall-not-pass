@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img" aria-labelledby="title description">
+  <title id="title">HTTP-01 validation on TCP port 80</title>
+  <desc id="description">Angie asks Ruby-Management for a matching domain and token. All IPs can fetch active proofs or use enabled passthrough. Without either, global checks apply. Failures never trigger passthrough.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4 0 8Z" fill="#466479"/></marker>
+    <style>
+      text {font-family:Arial,sans-serif; font-size:20px;fill:#284557}
+      .title {font-size:32px;font-weight:bold;fill:#102e40}
+      .heading {font-size:23px;font-weight:bold;fill:#102e40}
+      .label {font-size:16px;font-weight:bold;letter-spacing:1.6px;fill:#007368}
+      .light {fill:#fff}
+      .line {stroke:#466479;stroke-width:3;fill:none;marker-end:url(#arrow)}
+    </style>
+  </defs>
+  <rect width="1200" height="630" rx="22" fill="#eff5f7"/>
+  <text x="36" y="52" class="title">HTTP-01 validation</text>
+  <text x="1164" y="48" text-anchor="end" class="label">LET’S ENCRYPT   /   TCP 80</text>
+  <rect x="36" y="80" width="500" height="156" rx="15" fill="#102e40"/>
+  <rect x="664" y="80" width="500" height="156" rx="15" fill="#102e40"/>
+  <g text-anchor="middle">
+    <text x="286" y="122" class="heading light">Angie OSS · public HTTP</text>
+    <text x="286" y="165" class="light">GET or HEAD · no query string</text>
+    <text x="286" y="201" class="light">/.well-known/acme-challenge/&lt;token&gt;</text>
+    <path d="M536 158H657" class="line"/>
+    <text x="600" y="142" style="font:16px monospace">proxy_pass</text>
+    <text x="914" y="122" class="heading light">Ruby-Management · private socket</text>
+    <text x="914" y="165" class="light">Look up the domain and token in RAM</text>
+    <text x="914" y="201" class="light">Local tests and orders take priority</text>
+    <path d="M914 236V268H212V345" class="line"/>
+    <path d="M600 268V345" class="line"/>
+    <path d="M914 268H988V345" class="line"/>
+    <rect x="36" y="352" width="352" height="154" rx="15" fill="#d4f4e9" stroke="#52b89b"/>
+    <rect x="424" y="352" width="352" height="154" rx="15" fill="#d4f4e9" stroke="#52b89b"/>
+    <rect x="812" y="352" width="352" height="154" rx="15" fill="#fff" stroke="#abc2d0"/>
+    <g fill="#eff5f7">
+      <rect x="45" y="290" width="334" height="32"/><rect x="433" y="290" width="334" height="32"/><rect x="821" y="290" width="334" height="32"/>
+    </g>
+    <text x="212" y="312" class="label">ACTIVE MATCH</text>
+    <text x="600" y="312" class="label">MISS · PASSTHROUGH ON</text>
+    <text x="988" y="312" class="label">MISS · PASSTHROUGH OFF</text>
+    <text x="212" y="395" class="heading">200 · Local proof</text>
+    <text x="212" y="435">All source IPs allowed</text>
+    <text x="212" y="471">No device request</text>
+    <text x="600" y="395" class="heading">Angie → trusted device</text>
+    <text x="600" y="435">All source IPs allowed</text>
+    <text x="600" y="471">HTTP challenge port · default 80</text>
+    <text x="988" y="395" class="heading">Global checks</text>
+    <text x="988" y="435">Deny blocked requests</text>
+    <text x="988" y="471">Otherwise return 404</text>
+    <path d="M36 542H1164" stroke="#abc2d0"/>
+    <text x="600" y="588">Management errors never trigger passthrough. Other application paths keep their access rules.</text>
+  </g>
+</svg>

@@ -14,6 +14,7 @@ require_relative 'location_policy'
 require_relative 'nginx_isolation'
 require_relative 'request_block'
 require_relative 'native_access'
+require_relative 'http_challenge'
 
 # Only administrator-authored advanced sections are allowed to contain raw
 # Angie directives. Everything else is rendered from validated scalar values.
@@ -310,35 +311,51 @@ module Proxy
   def challenge(item = nil)
     passthrough = item && item['type'] == 'proxy' && item['acme_passthrough'] == true
     local = <<~NGINX
-      location = /_nrg/global {
-        internal;
-        #{scgi_backend('global', check: true)}
-      }
       location ^~ /.well-known/acme-challenge/ {
-        auth_request /_nrg/global;
-        root #{Store.data}/acme;
-        default_type text/plain;
-        try_files $uri #{passthrough ? '@device_challenge' : '=404'};
+        error_log /dev/null emerg;
+        if ($scheme != http) { return 404; }
+        if ($request_method !~ ^(GET|HEAD)$) { return 404; }
+        if ($request_uri !~ "^/[.]well-known/acme-challenge/[A-Za-z0-9_-]{1,256}$") { return 404; }
+        #{private_policy('proxy')}
+        error_page #{HttpChallenge::MISS} #{passthrough ? '= @device_challenge' : '=404 @generic_error'};
+        proxy_pass_request_headers off;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Gate-Scope acme;
+        proxy_set_header X-Gate-Passthrough #{passthrough ? 1 : 0};
+        proxy_set_header X-Gate-Blocks 1;
+        proxy_set_header X-Gate-IP $realip_remote_addr;
+        proxy_set_header X-Gate-XFF $http_x_forwarded_for;
+        proxy_set_header X-Gate-Real $http_x_real_ip;
+        proxy_set_header X-Gate-CF $http_cf_connecting_ip;
+        proxy_cache off;
+        proxy_ignore_headers X-Accel-Redirect;
+        proxy_hide_header Set-Cookie;
+        proxy_pass http://gate;
       }
     NGINX
     return local unless passthrough
 
-    # Only the authorized local file lookup can jump to this named location.
+    # Only an explicit management miss can jump to this named location.
     # Check the original URI too, so no encoding, query or rewrite can expand
     # this exception into a general-purpose route around host access controls.
     address = endpoint(host(item.fetch('target').partition('/').first))
     local + <<~NGINX
       location @device_challenge {
+        error_log /dev/null emerg;
         if ($scheme != http) { return 404; }
         if ($request_method !~ ^(GET|HEAD)$) { return 404; }
         if ($request_uri !~ "^/[.]well-known/acme-challenge/[A-Za-z0-9_-]{1,256}$") { return 404; }
         proxy_pass http://#{address}:#{port(item.fetch('acme_port', 80))};
+        proxy_cache off;
         proxy_pass_request_headers off;
         proxy_pass_request_body off;
         proxy_set_header Content-Length "";
         proxy_set_header Host $host;
         proxy_ignore_headers X-Accel-Redirect;
         proxy_hide_header Set-Cookie;
+        proxy_hide_header X-Gate-Block;
         proxy_hide_header Alt-Svc;
         proxy_redirect off;
       }

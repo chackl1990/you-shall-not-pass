@@ -64,6 +64,15 @@
               <select id="test-domain" class="form-select"></select>
             </label>
             <%= partial('http_test_controls') %>
+            <div id="http-domain-results" class="mt-2" hidden aria-live="polite">
+              <div class="table-responsive http-domain-results">
+                <table class="table table-sm mb-1">
+                  <thead><tr><th>Domain</th><th>Status</th><th>Local</th><th>External</th></tr></thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+              <p class="form-hint mb-0">Either test can pass. Failed, warning or untested domains trigger a warning before saving, but you can continue.</p>
+            </div>
           </div>
         </div>
         <div class="col-12" id="dns-settings" hidden>

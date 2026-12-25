@@ -2,6 +2,8 @@
   <section class="card card-body mb-3" id="http-test-result" aria-label="Latest HTTP-01 test">
     <div class="d-flex flex-wrap gap-2 align-items-center">
       <strong><%= report[:external] ? 'Let’s Debug' : 'Local HTTP-01 test' %> · <%= h report[:domain] %></strong>
+      <% label, color = {'passed'=>['Passed','green'], 'failed'=>['Failed','red'], 'warning'=>['Warning','orange']}.fetch(report[:outcome], ['Unknown','secondary']) %>
+      <span class="badge bg-<%= color %>-lt"><%= label %></span>
       <time class="text-secondary ms-auto" data-time="<%= report[:at] %>"></time>
     </div>
     <div><%= h report[:message] %></div>

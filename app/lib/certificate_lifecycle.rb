@@ -87,21 +87,23 @@ module Certificates
   # Pass { Proxy.apply } so an Nginx validation/reload failure rolls back the
   # active keypair together with its SQLite record.
   def replace(id, fullchain:, private_key: nil, &activate)
-    certificate_transaction do
-      row = certificate!(id)
-      raise ArgumentError, 'Only imported certificates can be replaced' unless row['type'] == 'import'
-      if private_key.nil?
-        raise ArgumentError, 'A private key is required for the initial upload' if row['status'] == 'awaiting_upload'
-        private_key = read_pem(paths(row['id']).last)
+    CertificateActivity.work! do
+      certificate_transaction do
+        row = certificate!(id)
+        raise ArgumentError, 'Only imported certificates can be replaced' unless row['type'] == 'import'
+        if private_key.nil?
+          raise ArgumentError, 'A private key is required for the initial upload' if row['status'] == 'awaiting_upload'
+          private_key = read_pem(paths(row['id']).last)
+        end
+        key = parse_private_key(private_key)
+        if row.fetch('domains').empty?
+          names = validate_import(fullchain: fullchain).fetch('domains')
+          row['domains'] = normalize(names)
+        end
+        assigned = assigned_names(row['id'])
+        checked_chain(fullchain, key, assigned) unless assigned.empty?
+        install(row, fullchain, key, &activate)
       end
-      key = parse_private_key(private_key)
-      if row.fetch('domains').empty?
-        names = validate_import(fullchain: fullchain).fetch('domains')
-        row['domains'] = normalize(names)
-      end
-      assigned = assigned_names(row['id'])
-      checked_chain(fullchain, key, assigned) unless assigned.empty?
-      install(row, fullchain, key, &activate)
     end
   end
 
@@ -147,29 +149,31 @@ module Certificates
   # network I/O. Revoking is durable, so a failed or interrupted request cannot
   # trigger renewal or assignment. Retrying is safe even if the CA already acted.
   def revoke(id, reason: 0)
-    require 'acme-client'
-    raise ArgumentError, 'Invalid revocation reason' unless REVOCATION_REASONS.map(&:to_s).include?(reason.to_s)
-    raise ArgumentError, 'Revocation requires its own transaction' if Store.db.in_transaction?
-    result = lock('renewal', nonblocking: true) do
-      raise ArgumentError, "Let's Encrypt requests are switched off. Enable them before revoking." unless requests_enabled?
-      record, leaf = reserve_revocation(id, reason.to_i)
-      next record if record['status'] == 'revoked'
-      begin
-        ok = client_for(record).revoke(certificate: leaf, reason: record.fetch('revocation_reason'))
-      rescue Acme::Client::Error::AlreadyRevoked
-        ok = true
-      rescue StandardError
-        ok = false
+    CertificateActivity.work! do
+      require 'acme-client'
+      raise ArgumentError, 'Invalid revocation reason' unless REVOCATION_REASONS.map(&:to_s).include?(reason.to_s)
+      raise ArgumentError, 'Revocation requires its own transaction' if Store.db.in_transaction?
+      result = lock('renewal', nonblocking: true) do
+        raise ArgumentError, "Let's Encrypt requests are switched off. Enable them before revoking." unless requests_enabled?
+        record, leaf = reserve_revocation(id, reason.to_i)
+        next record if record['status'] == 'revoked'
+        begin
+          ok = client_for(record).revoke(certificate: leaf, reason: record.fetch('revocation_reason'))
+        rescue Acme::Client::Error::AlreadyRevoked
+          ok = true
+        rescue StandardError
+          ok = false
+        end
+        if ok
+          Store.save('certificates', record.merge('status' => 'revoked', 'revoked_at' => Time.now.to_i))
+        else
+          message = 'Revocation could not be confirmed. Verify the issuing account and retry.'
+          Store.save('certificates', record.merge('status' => 'revoke_failed', 'error' => message))
+          raise ArgumentError, message
+        end
       end
-      if ok
-        Store.save('certificates', record.merge('status' => 'revoked', 'revoked_at' => Time.now.to_i))
-      else
-        message = 'Revocation could not be confirmed. Verify the issuing account and retry.'
-        Store.save('certificates', record.merge('status' => 'revoke_failed', 'error' => message))
-        raise ArgumentError, message
-      end
+      result || raise(ArgumentError, 'Certificate worker busy. Retry shortly.')
     end
-    result || raise(ArgumentError, 'Certificate worker busy. Retry shortly.')
   end
 
   private

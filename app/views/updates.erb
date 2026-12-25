@@ -5,6 +5,7 @@
    locked = busy || !Maintenance.enabled?
    required = Maintenance.required
    restarting = Maintenance.restart_target
+   certificate_busy = Maintenance.certificate_busy?
    services = {
      'ruby' => ['Ruby', 'restart_ruby', pending ? 'Activate the prepared application update and any staged gems.' : (RuntimePatch.prepared?('ruby') ? 'Activate the prepared Ruby interpreter.' : 'Activate prepared gems.'),
                 'Management, public sign-in and any active relay restart. Sessions end, streams disconnect and new HTTP authorizations pause briefly. Angie keeps running.'],
@@ -29,18 +30,24 @@
       <% end %>
     </div>
   <% end %>
+  <% if Maintenance.enabled? %>
+    <div class="alert alert-warning mb-2" data-certificate-busy role="status" <%= 'hidden' unless certificate_busy %>>
+      Certificate tests or issuance are running. Ruby, Angie and Docker restarts are unavailable until they finish.
+    </div>
+  <% end %>
   <div class="row row-cols-3 g-2">
     <% services.each do |target, (name, action, _, warning)|
          needed = required.include?(target) && !restarting %>
       <form class="col" method="post" action="/updates" <%= 'data-restart-required' if needed %>>
         <%= csrf_field %>
         <button class="btn btn-sm w-100 h-100 text-wrap <%= needed ? 'btn-danger' : 'btn-outline-secondary' %>" type="submit" name="action" value="<%= action %>"
-          <%= 'disabled' if locked || restarting %> data-confirm="<%= h warning %>">Restart <%= name %></button>
+          <%= 'data-managed-restart' if Maintenance.enabled? %> <%= 'disabled' if locked || restarting || certificate_busy %> data-confirm="<%= h warning %>">Restart <%= name %></button>
       </form>
     <% end %>
   </div>
   <% unless Maintenance.enabled? %><div class="mt-2">Service controls require the managed Docker container.</div><% end %>
   <details class="mt-2"><summary>Restart from Docker host</summary>
+    <p class="mt-2 mb-1">Wait for certificate work to finish first. A restart forced from the Docker host cannot be blocked by the application.</p>
     <pre class="mt-2"><code>docker compose restart gate</code></pre>
   </details>
 </section>

@@ -2,6 +2,7 @@
 
 require 'fileutils'
 require_relative 'logbook'
+require_relative 'certificate_activity'
 
 module Certificates
   # Coalesce wakeups even when a certificate is currently being issued.
@@ -31,6 +32,14 @@ module Certificates
   private :schedule_marker, :remaining_interval
 
   def run_worker(now: Process.clock_gettime(Process::CLOCK_MONOTONIC))
+    CertificateActivity.work do
+      changed = run_pass(now)
+      yield if changed && block_given?
+      changed
+    end
+  end
+
+  def run_pass(now)
     manual = !MANUAL_CHECK.empty?
     @next_check ||= now + remaining_interval
     scheduled = now >= @next_check
@@ -60,6 +69,8 @@ module Certificates
     certificate_event(nil, "#{reason || 'Pending'} certificate check failed. Retrying in five minutes.")
     raise
   end
+
+  private :run_pass
 
   def wait_for_work
     now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
@@ -107,6 +118,7 @@ module Certificates
   end
 
   def ordering? = !!@active_order_id
+  def resume_worker = wake_worker
 
   def request_log
     AccessArchive.current('acme', {'admin'=>true}).last(100).reverse.map do |_, line|

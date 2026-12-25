@@ -13,7 +13,7 @@ These are application defaults, not observations of a particular installation. S
 | Traffic history | 60 s | Flush hourly aggregates in batches of 128 while monitoring is enabled. |
 | GeoIP file version for monitoring | 5 min | Flag the local file for a check on the next country lookup. This does not change policy checks or feed downloads. |
 | Archive writer | On log read or each 4,096 queued rows | Sleeps on a queue. Rotation and gzip run at the first daily pass after midnight UTC. File pruning follows the retention cutoff day. |
-| Process health and restart checks | Up to 5 s | Signals, policy edits and restart deadlines wake the loop early. Recheck after 0.3 s when certificate work delays a due restart. Puma thread reaping is configured at 5 s. |
+| Process health and restart checks | Up to 5 s | Signals, policy edits and restart deadlines wake the loop early. Certificate activity and restart admission are coordinated in memory. An active certificate operation rejects a managed restart before it is scheduled. Puma thread reaping is configured at 5 s. |
 | Security cleanup | Startup, then 60 s | Expire sessions, form keys, used OTP records older than 120 s and stream grants. The same worker updates the access archive cutoff each pass. |
 | Database cleanup and backup check | Startup, then 60 min after each run | One worker deletes expired login, audit, Angie error and traffic history records, then immediately checks for a due backup. Login records expire by event or update time. Retention defaults to 30 days even with monitoring disabled. Backups default to off. Busy or failed jobs wait for the next eligible pass. |
 | Feed scheduler | Startup, then 60 s | Check due sources, including DNS names in lists, locks and trusted proxies. |
@@ -36,7 +36,7 @@ These are application defaults, not observations of a particular installation. S
 | Visible dashboard | 10 s per tab | Uses shared samples and current assignments. No new Angie probe per viewer. |
 | Log viewer | Access read interval or 5 s | Only for auto-updating views. Optional table auto-refresh checks every 10 s. |
 | Certificate status badges | First after 2 s, then 5 s | Visible pages with status badges. |
-| Update progress | First after 2.5 s or 5 s for restart, then 5 s | During active work on the visible page. |
+| Update progress and restart availability | First after 2.5 s or 5 s for restart, then 5 s during updates or restart; 15 s on idle managed Updates page | Only visible pages. The status includes the in-memory certificate activity flag; backend protection is immediate. |
 | Prometheus | External scrape interval | No built-in scrape timer. Token validation and response formatting run per scrape. |
 
 ## Bounded waits and retries

@@ -41,7 +41,9 @@ An older running updater can still activate a pending download. For the first ma
 
 ## Service controls
 
-A red dot next to **Updates** means a restart is required. The panel at the top lists the affected services and provides a confirmation button for each. The same operations are also available without a pending update. Only management administrators can start them. Wait for running installations and certificate orders to finish.
+A red dot next to **Updates** means a restart is required. The panel at the top lists the affected services and provides a confirmation button for each. The same operations are also available without a pending update. Only management administrators can start them. Wait for running installations and certificate work to finish.
+
+All three managed restart buttons are disabled while certificate tests, issuance, renewal, replacement or revocation are running. The backend rejects restart requests (including a backup restore requiring a Docker restart), even if the page has not refreshed yet. Once a restart is reserved, new active certificate work cannot start until it finishes. Certificate work queued for later does not prevent restarts. The check is shared in memory; no additional background job polls certificate state. Forced restarts or termination from the Docker host, an orchestrator or the operating system cannot be prevented by management. Wait for the certificate operations to finish before invoking those externally.
 
 | Button | Activates | Effect |
 | --- | --- | --- |

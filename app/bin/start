@@ -119,9 +119,7 @@ worker('Database cleanup and backups', wait: -> { sleep Backups::CHECK_INTERVAL 
 end
 worker('Feeds') { Feeds.tick }
 worker('Certificates', wait: Certificates.method(:wait_for_work)) do
-  if !Maintenance.restarting? && Certificates.run_worker
-    Store.db.transaction(mode: :immediate) { Proxy.apply }
-  end
+  Certificates.run_worker { Store.db.transaction(mode: :immediate) { Proxy.apply } }
 end
 worker('Retention') do
   Identity.cleanup

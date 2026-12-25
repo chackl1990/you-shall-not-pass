@@ -6,6 +6,7 @@ require 'openssl'
 require 'securerandom'
 require 'timeout'
 require_relative 'http_challenge'
+require_relative 'certificate_activity'
 
 # No scheduler or long-lived client. Only an authenticated POST starts a test.
 module HttpDiagnostics
@@ -27,16 +28,18 @@ module HttpDiagnostics
   def local(domains)
     return unless LOCAL.try_lock
     begin
-      http = Net::HTTP.new('127.0.0.1', Proxy.http_port, nil)
-      http.open_timeout = http.read_timeout = 2
-      domains.to_h do |name|
-        token = SecureRandom.hex(32)
-        nonce = SecureRandom.hex(32)
-        response = HttpChallenge.with_token(name, token, nonce) do
-          http.get(HttpChallenge::PREFIX + token, 'Host'=>name)
+      CertificateActivity.work do
+        http = Net::HTTP.new('127.0.0.1', Proxy.http_port, nil)
+        http.open_timeout = http.read_timeout = 2
+        domains.to_h do |name|
+          token = SecureRandom.hex(32)
+          nonce = SecureRandom.hex(32)
+          response = HttpChallenge.with_token(name, token, nonce) do
+            http.get(HttpChallenge::PREFIX + token, 'Host'=>name)
+          end
+          status = response.code == '200' ? (response.body == nonce ? 'ok' : 'other:Invalid response') : response.code
+          [name, status]
         end
-        status = response.code == '200' ? (response.body == nonce ? 'ok' : 'other:Invalid response') : response.code
-        [name, status]
       end
     ensure
       LOCAL.unlock
@@ -47,18 +50,19 @@ module HttpDiagnostics
     if external
       return unless EXTERNAL.try_lock
       begin
-        result = external_test(domain)
+        result = CertificateActivity.work { external_test(domain) }
+        return unless result
       ensure
         EXTERNAL.unlock
       end
     else
       checks = local([domain])
       return unless checks
-      result = checks[domain] == 'ok' ? {message:'Local proof matched.'} : {message:'Local proof did not match.'}
+      result = checks[domain] == 'ok' ? {outcome:'passed', message:'Local proof matched.'} : {outcome:'failed', message:'Local proof did not match.'}
     end
     @latest = result.merge(domain:domain, external:external, at:Time.now.to_i).freeze
   rescue SystemCallError, IOError, Timeout::Error, SocketError
-    @latest = {domain:domain, external:external, at:Time.now.to_i, message:'Connection failed or timed out.'}.freeze
+    @latest = {domain:domain, external:external, at:Time.now.to_i, outcome:'failed', message:'Connection failed or timed out.'}.freeze
   end
 
   private
@@ -82,7 +86,7 @@ module HttpDiagnostics
           raise InvalidReport unless report.values_at('id', 'domain', 'method') == [id, domain, 'http-01']
           case report['status']
           when 'Queued', 'Processing' then next
-          when 'Cancelled' then return {message:'Let’s Debug cancelled this test.'}
+          when 'Cancelled' then return {outcome:'failed', message:'Let’s Debug cancelled this test.'}
           when 'Complete' then return summary(report['result']).merge(url:"https://#{HOST}#{path}")
           else raise InvalidReport
           end
@@ -90,15 +94,15 @@ module HttpDiagnostics
       end
     end
   rescue RateLimited
-    {message:'Let’s Debug rate limit reached. Try again later.'}
+    {outcome:'failed', message:'Let’s Debug rate limit reached. Try again later.'}
   rescue InvalidReport, JSON::ParserError, Net::ProtocolError, Net::HTTPBadResponse, OpenSSL::SSL::SSLError
-    {message:'Could not verify the Let’s Debug response.'}
+    {outcome:'failed', message:'Could not verify the Let’s Debug response.'}
   end
 
   # Do not expose remote error bodies, traces, echoed proofs or arbitrary URLs.
   def summary(result)
     raise InvalidReport unless result.is_a?(Hash)
-    return {message:'Let’s Debug could not finish the checks.'} unless result['error'].to_s.empty?
+    return {outcome:'failed', message:'Let’s Debug could not finish the checks.'} unless result['error'].to_s.empty?
     problems = result.fetch('problems', [])
     raise InvalidReport unless problems.is_a?(Array)
     findings = problems.filter_map do |problem|
@@ -109,14 +113,16 @@ module HttpDiagnostics
       name = 'See report' unless name.match?(/\A[A-Za-z][A-Za-z0-9_]{0,59}\z/)
       "#{level} · #{name}"
     end
-    message = if findings.any? { |item| item.start_with?('Error ', 'Fatal ') }
-                'Let’s Debug reported errors. Check the public report before requesting a certificate.'
-              elsif findings.any? { |item| item.start_with?('Warning ') }
-                'Let’s Debug reported warnings.'
-              else
-                'Let’s Debug reported no errors or warnings.'
-              end
-    {message:message, findings:findings.uniq.first(12)}
+    outcome, message = if findings.any? { |item| item.start_with?('Error ', 'Fatal ') }
+                         ['failed', 'Let’s Debug reported errors. Check the public report before requesting a certificate.']
+                       elsif findings.any? { |item| item.start_with?('Warning ') }
+                         ['warning', 'Let’s Debug reported warnings.']
+                       elsif result['ok'] == true
+                         ['passed', 'Let’s Debug reported no errors or warnings.']
+                       else
+                         ['failed', 'Let’s Debug could not confirm a successful test.']
+                       end
+    {outcome:outcome, message:message, findings:findings.uniq.first(12)}
   end
 
   def exchange(request)

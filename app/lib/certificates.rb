@@ -10,6 +10,7 @@ require_relative 'store'
 require_relative 'certificate_lifecycle'
 require_relative 'acme_requests'
 require_relative 'http_challenge'
+require_relative 'certificate_activity'
 
 module Certificates
   extend self
@@ -146,30 +147,32 @@ module Certificates
 
   # Only ACME operations are asynchronous. An unvalidated upload never becomes visible to Nginx.
   def issue(options)
-    names = options.fetch('domains', [])
-    if options['type'] == 'import' && Array(names).empty?
-      names = validate_import(fullchain: options['fullchain']).fetch('domains')
+    CertificateActivity.work! do
+      names = options.fetch('domains', [])
+      if options['type'] == 'import' && Array(names).empty?
+        names = validate_import(fullchain: options['fullchain']).fetch('domains')
+      end
+      domains = normalize(names)
+      row = { 'name' => options['name'].to_s.strip, 'domains' => domains, 'type' => options['type'],
+              'status' => 'pending', 'generation' => SecureRandom.hex(16) }
+      row['name'] = domains.first if row['name'].empty?
+      case row['type']
+      when 'acme'
+        configure_acme(row, options)
+        saved = queue_request(row)
+        wake_worker unless saved['deferred']
+        return saved
+      when 'self_signed', 'internal'
+        cert, key = generate(domains, internal: row['type'] == 'internal')
+        chain = cert.to_pem
+      when 'import'
+        key = parse_private_key(options['private_key'])
+        chain = options['fullchain'].to_s
+      else
+        raise ArgumentError, 'Invalid certificate type'
+      end
+      install(row, chain, key)
     end
-    domains = normalize(names)
-    row = { 'name' => options['name'].to_s.strip, 'domains' => domains, 'type' => options['type'],
-            'status' => 'pending', 'generation' => SecureRandom.hex(16) }
-    row['name'] = domains.first if row['name'].empty?
-    case row['type']
-    when 'acme'
-      configure_acme(row, options)
-      saved = queue_request(row)
-      wake_worker unless saved['deferred']
-      return saved
-    when 'self_signed', 'internal'
-      cert, key = generate(domains, internal: row['type'] == 'internal')
-      chain = cert.to_pem
-    when 'import'
-      key = parse_private_key(options['private_key'])
-      chain = options['fullchain'].to_s
-    else
-      raise ArgumentError, 'Invalid certificate type'
-    end
-    install(row, chain, key)
   rescue OpenSSL::OpenSSLError
     raise ArgumentError, 'Invalid certificate or private key. Use PEM and an unencrypted private key.'
   end

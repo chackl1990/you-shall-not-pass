@@ -332,7 +332,43 @@ function askAction(message, action = 'Continue', danger = false) {
     const external = controls.querySelector('[data-test-mode=external]');
     const local = controls.querySelector('[data-test-mode=local]');
     const status = controls.querySelector('[role=status]');
-    const tested = new Set();
+    const results = new Map();
+    const table = root.querySelector('#http-domain-results');
+    const labels = {passed:'Passed', failed:'Failed', warning:'Warning', untested:'Not tested'};
+    const colors = {passed:'green', failed:'red', warning:'orange', untested:'secondary'};
+    function outcome(domain) {
+      const values = Object.values(results.get(domain) || {});
+      return ['failed', 'warning', 'passed'].find(state => values.includes(state)) || 'untested';
+    }
+    function renderResults() {
+      if (!table) return;
+      const domains = names();
+      table.hidden = !domains.length;
+      const rows = domains.slice(0, 100).map(domain => {
+        const row = document.createElement('tr');
+        const name = document.createElement('td');
+        name.className = 'text-break';
+        name.textContent = domain;
+        row.append(name);
+        const modes = results.get(domain) || {};
+        for (const state of [outcome(domain), modes.local || 'untested', modes.external || 'untested']) {
+          const cell = document.createElement('td');
+          const badge = document.createElement('span');
+          badge.className = 'badge bg-' + colors[state] + '-lt';
+          badge.textContent = labels[state];
+          cell.append(badge);
+          row.append(cell);
+        }
+        return row;
+      });
+      table.querySelector('tbody').replaceChildren(...rows);
+    }
+    function record(domain, mode, state) {
+      const modes = results.get(domain) || {};
+      modes[mode] = state;
+      results.set(domain, modes);
+      renderResults();
+    }
     const names = () => [...new Set((form ? field.value.split(/[\s,]+/) : [field.value])
       .map(name => name.trim().toLowerCase().replace(/\.$/, '')).filter(Boolean))];
     function reset() {
@@ -344,7 +380,13 @@ function askAction(message, action = 'Continue', danger = false) {
       reset();
       if (!choice) return;
       const domains = names();
+      const selected = choice.value;
+      for (const domain of results.keys()) {
+        if (!domains.includes(domain)) results.delete(domain);
+      }
       choice.replaceChildren(...domains.slice(0, 100).map(domain => new Option(domain, domain)));
+      if (domains.includes(selected)) choice.value = selected;
+      renderResults();
       root.querySelector('#test-domain-choice').hidden = domains.length < 2;
     }
     field.addEventListener('input', update);
@@ -372,8 +414,8 @@ function askAction(message, action = 'Continue', danger = false) {
         const response = await fetch('/certificates/http-test', {method:'POST', body, redirect:'error'});
         if (!response.ok) throw new Error();
         const report = await response.json();
-        if (report.domain !== domain) throw new Error();
-        tested.add(domain);
+        if (report.domain !== domain || !['passed', 'failed', 'warning'].includes(report.outcome)) throw new Error();
+        record(domain, mode, report.outcome);
         if (!form) root.querySelector('#http-test-result')?.remove();
         status.textContent = [domain, report.message, ...(report.findings || [])].join(' · ');
         if (report.url) {
@@ -385,6 +427,7 @@ function askAction(message, action = 'Continue', danger = false) {
           status.append(' ', link);
         }
       } catch {
+        record(domain, mode, 'failed');
         status.textContent = 'Test could not start or finish. Check the hostname and try again.';
       } finally {
         field.readOnly = false;
@@ -393,9 +436,14 @@ function askAction(message, action = 'Continue', danger = false) {
     });
     form?.addEventListener('submit', event => {
       if (form.elements.type.value !== 'acme' || form.elements.dns_provider.value) return;
-      const missing = names().filter(name => !tested.has(name));
-      if (local.disabled || (missing.length && !confirm('No HTTP-01 test in this form for ' +
-          missing.slice(0, 3).join(', ') + (missing.length > 3 ? ' and others' : '') + '. Continue anyway?'))) {
+      const warnings = ['failed', 'warning', 'untested'].flatMap(state => {
+        const domains = names().filter(name => outcome(name) === state);
+        if (!domains.length) return [];
+        const label = {failed:'Failed HTTP-01 test', warning:'HTTP-01 warnings', untested:'No HTTP-01 test'}[state];
+        return [label + ': ' + domains.slice(0, 3).join(', ') +
+          (domains.length > 3 ? ' and ' + (domains.length - 3) + ' more' : '')];
+      });
+      if (local.disabled || (warnings.length && !confirm(warnings.join('\n') + '\n\nContinue anyway?'))) {
         event.preventDefault();
         event.stopImmediatePropagation();
       }
@@ -622,6 +670,8 @@ function askAction(message, action = 'Continue', danger = false) {
     const restarting = !!document.querySelector('[data-restarting]');
     const destination = location.pathname === '/backups' ? '/backups' : '/updates';
     const busy = !!document.querySelector('[data-update-busy]');
+    const certificateNotice = document.querySelector('[data-certificate-busy]');
+    const managedButtons = document.querySelectorAll('[data-managed-restart]');
     let active = restarting || busy || dot.hasAttribute('data-busy');
     let timer, pending;
     const refresh = async () => {
@@ -639,6 +689,10 @@ function askAction(message, action = 'Continue', danger = false) {
         const status = await response.json();
         dot.hidden = !status.required.length;
         active = status.busy || status.restarting;
+        if (certificateNotice) certificateNotice.hidden = !status.certificate_busy;
+        for (const button of managedButtons) {
+          button.disabled = !!(active || status.certificate_busy);
+        }
         if (busy && !active && !status.required.length && /^#runtime-(ruby|nginx)$/.test(location.hash)) {
           location.reload();
         } else if ((busy && !active) || (restarting && !status.restarting)) {
@@ -647,10 +701,10 @@ function askAction(message, action = 'Continue', danger = false) {
       } catch { /* The listener may be down while the service starts. */ }
       finally {
         pending = false;
-        if (active && !document.hidden) timer = setTimeout(refresh, 5000);
+        if ((active || certificateNotice) && !document.hidden) timer = setTimeout(refresh, active ? 5000 : 15000);
       }
     };
-    if (active) timer = setTimeout(refresh, restarting ? 5000 : 2500);
+    if (active || certificateNotice) timer = setTimeout(refresh, active ? (restarting ? 5000 : 2500) : 15000);
     document.addEventListener('visibilitychange', refresh);
   }
   const source = document.querySelector('#update-source');

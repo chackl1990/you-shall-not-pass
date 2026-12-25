@@ -105,7 +105,7 @@ module Admin
       end
       Management.audit(@user, "Requested #{mode} HTTP-01 test", 'admin')
       report = HttpDiagnostics.run(domain, external:external)
-      return error_page('A test of this type is already running.') unless report
+      return error_page('A test of this type is already running or a restart is pending.') unless report
       return json(report) if @params['inline'] == '1'
       return redirect('/certificates?diagnostics=1#http-test')
     when '/certificates/status'
@@ -201,7 +201,7 @@ module Admin
     when '/locks' then return render('locks','Security') if @req.get?
     when '/updates/status'
       raise Management::Forbidden unless @req.get? && @user['admin']
-      return json({required: Maintenance.required, busy: Updates.busy?, restarting: Maintenance.restart_target})
+      return json({required: Maintenance.required, busy: Updates.busy?, certificate_busy: Maintenance.certificate_busy?, restarting: Maintenance.restart_target})
     when '/updates'
       raise Management::Forbidden unless @user['admin']
       if @req.post?

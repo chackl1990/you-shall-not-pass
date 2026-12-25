@@ -5,6 +5,7 @@ require_relative 'isolation'
 require_relative 'supervisor'
 require_relative 'updates'
 require_relative 'runtime_patch'
+require_relative 'certificate_activity'
 
 module Maintenance
   extend self
@@ -31,8 +32,9 @@ module Maintenance
   end
 
   def restarting? = !!@deadline
+  def certificate_busy? = CertificateActivity.busy? || Certificates.ordering?
   def due?
-    @deadline && Process.clock_gettime(Process::CLOCK_MONOTONIC) >= @deadline && !Certificates.ordering?
+    @deadline && Process.clock_gettime(Process::CLOCK_MONOTONIC) >= @deadline && !certificate_busy?
   end
   def progress = @progress
   def building? = !!@building
@@ -53,6 +55,7 @@ module Maintenance
     @progress = message
     @deadline = @target = nil
     Updates.release
+    Certificates.resume_worker
     Logbook.event('ruby_management', message)
   end
 
@@ -111,9 +114,11 @@ module Maintenance
     raise ArgumentError, 'An update task is already running.' unless Updates.reserve
     begin
       raise ArgumentError, 'Activate prepared updates before restoring a snapshot.' unless required.empty?
-      raise ArgumentError, 'Wait for certificate validation to finish.' if Certificates.ordering?
-      yield
-      schedule('docker', delay: 2)
+      CertificateActivity.reserve_restart do
+        raise ArgumentError, 'Wait for certificate tests and issuance to finish.' if Certificates.ordering?
+        yield
+        schedule('docker', delay: 2)
+      end
     ensure
       Updates.release unless restarting?
     end
@@ -205,18 +210,20 @@ module Maintenance
       elsif %w[patch check_patch].include?(action)
         worker = prepare_patch(params, user)
       else
-        raise ArgumentError, 'Wait for certificate validation to finish.' if Certificates.ordering?
-        target = TARGETS.fetch(action)
-        if target == 'ruby'
-          begin
-            UpdateFiles.new.verify_pending(discard: false)
-          rescue UpdateFiles::Invalid, JSON::ParserError, KeyError, TypeError, SystemCallError
-            raise ArgumentError, 'Staged update failed verification. Ruby is still running. Check the update files.'
+        CertificateActivity.reserve_restart do
+          raise ArgumentError, 'Wait for certificate tests and issuance to finish.' if Certificates.ordering?
+          target = TARGETS.fetch(action)
+          if target == 'ruby'
+            begin
+              UpdateFiles.new.verify_pending(discard: false)
+            rescue UpdateFiles::Invalid, JSON::ParserError, KeyError, TypeError, SystemCallError
+              raise ArgumentError, 'Staged update failed verification. Ruby is still running. Check the update files.'
+            end
           end
+          Management.audit(user, "Requested #{target} restart", 'admin')
+          # Let the POST and redirect finish before interrupting the listener.
+          schedule(target, delay: 2)
         end
-        Management.audit(user, "Requested #{target} restart", 'admin')
-        # Let the POST and redirect finish before interrupting the listener.
-        schedule(target, delay: 2)
       end
     ensure
       Updates.release unless worker || restarting?

@@ -154,3 +154,5 @@ pre.log-window{
 .column-sort:hover,th[aria-sort] .column-sort{color:var(--tblr-primary)}
 th[aria-sort=ascending] .column-sort::after{content:"↑";opacity:1}
 th[aria-sort=descending] .column-sort::after{content:"↓";opacity:1}
+
+.http-domain-results{max-height:12rem;overflow:auto}

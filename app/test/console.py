@@ -107,10 +107,20 @@ def smoke(token):
             assert switch.is_checked() == enabled
         check("/certificates/new")
         assert page.input_value("#certificate-type") == "acme"
-        page.fill("#certificate-domains", "one.example.test, two.example.test")
+        page.fill("#certificate-domains", "one.example.test, two.example.test, three.example.test")
+        page.select_option("#test-domain", "one.example.test")
+        page.route("**/certificates/http-test", lambda route: route.fulfill(json={
+            "domain":"one.example.test", "outcome":"failed", "message":"Local proof did not match."
+        }))
+        page.click("#new-cert [data-test-mode=local]")
+        page.locator("#new-cert [role=status]").filter(has_text="Local proof did not match").wait_for()
+        page.unroute("**/certificates/http-test")
+        assert "Failed" in page.locator("#http-domain-results tr").filter(has_text="one.example.test").inner_text()
         page.select_option("#test-domain", "two.example.test")
         page.click("#new-cert [data-test-mode=local]")
         page.locator("#new-cert [role=status]").filter(has_text="two.example.test · Local proof matched").wait_for()
+        assert "Passed" in page.locator("#http-domain-results tr").filter(has_text="two.example.test").inner_text()
+        assert "Not tested" in page.locator("#http-domain-results tr").filter(has_text="three.example.test").inner_text()
         page.fill("#acme-email", "admin@example.org")
         page.check("#acme-terms")
         warnings = []
@@ -120,6 +130,11 @@ def smoke(token):
         page.once("dialog", cancel_warning)
         page.click("#new-cert button[type=submit]")
         assert len(warnings) == 1 and "one.example.test" in warnings[0] and "two.example.test" not in warnings[0]
+        assert "Failed HTTP-01 test" in warnings[0] and "No HTTP-01 test: three.example.test" in warnings[0]
+        page.select_option("#test-domain", "one.example.test")
+        page.click("#new-cert [data-test-mode=local]")
+        page.locator("#new-cert [role=status]").filter(has_text="Local proof matched").wait_for()
+        assert "Passed" in page.locator("#http-domain-results tr").filter(has_text="one.example.test").inner_text()
 
         page.fill("#certificate-domains", "*.site.example.org")
         page.fill("#acme-email", "admin@example.org")

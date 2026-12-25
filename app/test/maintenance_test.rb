@@ -47,6 +47,97 @@ class MaintenanceTest < GateTest
     Updates.release
   end
 
+  def test_all_restarts_and_restore_are_blocked_by_active_certificate_work
+    previous = HttpDiagnostics.instance_variable_get(:@latest)
+    entered = Queue.new
+    release = Queue.new
+    wait = ->(_domain) { entered << true; release.pop; {outcome:'passed', message:'Done'} }
+    Maintenance.stub(:enabled?, true) do
+      HttpDiagnostics.stub(:external_test, wait) do
+        thread = Thread.new { HttpDiagnostics.run('app.example.org', external:true) }
+        Timeout.timeout(3) { entered.pop }
+        begin
+          assert Maintenance.certificate_busy?
+          # A second operation may overlap and must not clear the first one's guard.
+          CertificateActivity.work { assert Maintenance.certificate_busy? }
+          Maintenance::TARGETS.each_key do |action|
+            response = post(@admin, action)
+            assert_equal 422, response.status
+            assert_includes response.body, 'Wait for certificate tests and issuance to finish.'
+            refute Updates.busy?
+          end
+          assert_raises(ArgumentError) { Maintenance.restore { flunk 'restore started' } }
+          refute Maintenance.restarting?
+        ensure
+          release << true
+          thread.value
+        end
+      end
+      refute Maintenance.certificate_busy?
+      Maintenance::TARGETS.each_key do |action|
+        assert_equal 303, post(@admin, action).status
+        assert_nil HttpDiagnostics.local(['app.example.org'])
+        assert_nil HttpDiagnostics.run('app.example.org', external:true)
+        assert_nil Certificates.run_worker { flunk 'worker started' }
+        assert_raises(ArgumentError) { Certificates.issue('type'=>'self_signed', 'domains'=>['app.example.org']) }
+        Maintenance.finished('Done')
+      end
+    end
+  ensure
+    HttpDiagnostics.instance_variable_set(:@latest, previous)
+    Maintenance.instance_variable_set(:@deadline,nil)
+    Updates.release
+  end
+
+  def test_local_test_keeps_restart_locked_until_the_proof_is_removed
+    client = Struct.new(:open_timeout, :read_timeout).new
+    client.define_singleton_method(:get) do |path, headers|
+      token = path.delete_prefix(HttpChallenge::PREFIX)
+      proof = HttpChallenge.lookup(headers.fetch('Host'), token)
+      raise 'missing proof' unless proof
+      Maintenance::TARGETS.each_key do |action|
+        begin
+          Maintenance.submit({'action'=>action}, {'admin'=>true})
+          raise 'restart accepted during local test'
+        rescue ArgumentError => error
+          raise unless error.message.include?('certificate tests and issuance')
+        end
+      end
+      Struct.new(:code, :body).new('200', proof)
+    end
+    Maintenance.stub(:enabled?, true) do
+      Net::HTTP.stub(:new, client) do
+        assert_equal({'app.example.org'=>'ok'}, HttpDiagnostics.local(['app.example.org']))
+      end
+      refute Maintenance.certificate_busy?
+      refute Maintenance.restarting?
+      refute Updates.busy?
+    end
+  end
+
+  def test_restart_reservation_and_worker_activation_are_mutually_exclusive
+    Maintenance.stub(:enabled?, true) do
+      Certificates.stub(:run_pass, ->(_now) { true }) do
+        Certificates.run_worker do
+          assert Maintenance.certificate_busy?
+          Maintenance::TARGETS.each_key do |action|
+            assert_raises(ArgumentError) { Maintenance.submit({'action'=>action}, @admin) }
+          end
+        end
+      end
+      refute Maintenance.certificate_busy?
+      assert_raises(IOError) do
+        CertificateActivity.reserve_restart do
+          assert_nil CertificateActivity.work { flunk 'work started during reservation' }
+          raise IOError
+        end
+      end
+      assert_equal :resumed, CertificateActivity.work { :resumed }
+      assert_raises(IOError) { CertificateActivity.work { raise IOError } }
+      refute Maintenance.certificate_busy?
+    end
+  end
+
   def test_restart_targets_and_admin_status
     request = lambda do |user, path|
       token = Identity.issue('admin', Store.settings, user)

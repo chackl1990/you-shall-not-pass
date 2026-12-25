@@ -81,12 +81,27 @@ class HttpDiagnosticsTest < GateTest
       {'severity'=>'Debug', 'name'=>'secret'}
     ]})
     data = simulate(submission, report('Queued'), report('Processing'), complete)
+    assert_equal 'failed', data[:outcome]
     assert_match(/reported errors/, data[:message])
     assert_equal "https://letsdebug.net/#{DOMAIN}/42", data[:url]
     assert_equal ['Error · UnexpectedHttpResponse', 'Warning · See report'], data[:findings]
     refute_includes data.to_s, 'secret'
     assert_equal data, HttpDiagnostics.latest
     Time.stub(:now, Time.at(data[:at] + 901)) { assert_nil HttpDiagnostics.latest }
+  end
+
+  def test_outcomes_distinguish_warnings_unconfirmed_and_mismatched_local_proof
+    warning = simulate(submission, report('Complete').merge('result'=>{'ok'=>false, 'problems'=>[
+      {'severity'=>'Warning', 'name'=>'UnusualDns'}
+    ]}))
+    assert_equal 'warning', warning[:outcome]
+    assert_equal 'failed', simulate(submission, report('Complete').merge('result'=>{'ok'=>false}))[:outcome]
+    HttpDiagnostics.stub(:local, {DOMAIN=>'ok'}) do
+      assert_equal 'passed', HttpDiagnostics.run(DOMAIN, external:false)[:outcome]
+    end
+    HttpDiagnostics.stub(:local, {DOMAIN=>'404'}) do
+      assert_equal 'failed', HttpDiagnostics.run(DOMAIN, external:false)[:outcome]
+    end
   end
 
   def test_transport_failures_and_untrusted_reports_clear_proof
@@ -100,7 +115,8 @@ class HttpDiagnosticsTest < GateTest
     assert_match(/cancelled/, simulate(submission, report('Cancelled'))[:message])
     assert_match(/verify/, simulate(submission, report('Complete').merge('id'=>43))[:message])
     assert_match(/verify/, simulate(submission, report('Complete').merge('result'=>[]))[:message])
-    success = simulate(submission, report('Complete').merge('result'=>{}))
+    success = simulate(submission, report('Complete').merge('result'=>{'ok'=>true}))
+    assert_equal 'passed', success[:outcome]
     assert_empty success[:findings]
     assert_match(/no errors or warnings/, success[:message])
     HttpDiagnostics::EXTERNAL.synchronize { assert_nil HttpDiagnostics.run(DOMAIN, external:true) }

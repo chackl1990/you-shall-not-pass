@@ -324,7 +324,7 @@ class ConsoleTest < GateTest
     token = Identity.issue('admin', Store.settings, admin)
     fields = {'domain'=>'App.example.org', 'mode'=>'external', 'consent'=>'1'}
     calls = []
-    HttpDiagnostics.stub(:external_test, ->(domain) { calls << domain; {message:'Diagnostic complete'} }) do
+    HttpDiagnostics.stub(:external_test, ->(domain) { calls << domain; {outcome:'passed', message:'Diagnostic complete'} }) do
       assert_equal 403, request('POST', path, token:manager, params:fields.dup).status
       assert_equal 405, request('GET', path, token:token).status
       assert_equal 403, request('POST', path, token:token, csrf:false, params:fields.dup).status

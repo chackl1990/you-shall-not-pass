@@ -41,6 +41,7 @@
       </div>
       <div class="text-secondary small mt-1">Checked hourly. The fraction applies to the original validity period. A manual check renews only due certificates and respects the Let's Encrypt switch. Imported certificates require replacement.</div>
     </div>
+    <%= partial('http_tests') if @user['admin'] %>
     <details class="card-footer" <%= 'open' if @params['log'] == '1' %>>
       <summary class="fw-semibold">Certificate checks · ACME &amp; DNS request log · <%= events.size %> events</summary>
       <div class="d-flex align-items-center gap-2 mt-2">

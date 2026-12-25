@@ -1,0 +1,15 @@
+<% if @user['admin'] && (report = HttpDiagnostics.latest) %>
+  <section class="card card-body mb-3" id="http-test-result" aria-label="Latest HTTP-01 test">
+    <div class="d-flex flex-wrap gap-2 align-items-center">
+      <strong><%= report[:external] ? 'Let’s Debug' : 'Local HTTP-01 test' %> · <%= h report[:domain] %></strong>
+      <time class="text-secondary ms-auto" data-time="<%= report[:at] %>"></time>
+    </div>
+    <div><%= h report[:message] %></div>
+    <% if report[:findings]&.any? %>
+      <ul class="mb-1"><% report[:findings].each do |finding| %><li><%= h finding %></li><% end %></ul>
+    <% end %>
+    <% if report[:url] %>
+      <a href="<%= h report[:url] %>" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Open public report on letsdebug.net ↗</a>
+    <% end %>
+  </section>
+<% end %>

@@ -323,6 +323,13 @@ function askAction(message, action = 'Continue', danger = false) {
 })();
 (() => {
 
+  document.querySelectorAll('#http-test form').forEach(form => {
+    form.addEventListener('submit', () => {
+      form.querySelector('button').disabled = true;
+      form.querySelector('[role=status]').textContent = form.id === 'http-external'
+        ? 'Waiting for Let’s Debug… This can take up to 40 seconds.' : 'Checking local routing…';
+    });
+  });
   document.querySelector('#acme-enabled')?.addEventListener('change', event => {
     event.target.form.requestSubmit();
   });

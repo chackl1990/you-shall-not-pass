@@ -16,6 +16,29 @@ While paused, new requests and due renewals stay queued. An order already underw
 
 Open **ACME & DNS request log** and use **Refresh log** to see up to 500 lines from `/data/logs/acme/acme.log`. Use **View ACME history** to load earlier days. These also appear in the container output. Logs show the domain, validation method, provider, staging or production, pauses, TXT creation, propagation wait, validation and cleanup. The log excludes DNS credentials, TXT contents and raw provider responses. Restrict access to container logs because they include domain names.
 
+## Test HTTP-01 routing
+
+As an administrator, open **Certificates → Test HTTP-01 routing**. Enter one hostname without a scheme, port, path or wildcard. Use the ASCII form of international domain names.
+
+| Test | What it checks |
+| --- | --- |
+| **Run local test** | Ruby calls the local Angie HTTP listener over loopback with the selected Host header. A matching response verifies the local route. This does not check public DNS, NAT or firewalls. |
+| **Run external test** | After consent, Ruby sends a request to the [Let’s Debug API](https://github.com/letsdebug/letsdebug#web-api-usage). Let’s Debug checks the domain from outside your network and compares the response to a temporary random value. |
+
+Both tests work while certificate orders are paused. They do not enable orders, issue a certificate, change DNS or reload Angie. Each test has its own temporary token in Ruby-Management RAM. The exact proof is available to all source IPs on TCP port 80, including globally blocked IPs. It takes priority over device passthrough. To check a device’s own renewal, inspect [HTTP-01 response sources](monitoring.md#http-01-response-sources) during that renewal.
+
+### Before sending an external test
+
+Use only a public domain you control. **Recent tests and results are publicly searchable by domain.** The provider receives the hostname, a random test path and expected response and can see your outbound IP. It may contact Let’s Encrypt staging and publish DNS and network diagnostics. Never submit internal names. The test does not send account keys, credentials or active ACME proofs. The consent checkbox applies to one submission.
+
+Allow outbound HTTPS to `letsdebug.net` on TCP 443. Check public A and AAAA records and allow incoming HTTP on TCP 80 through any firewall, CDN or load balancer. If the local test succeeds but the external test fails, compare the public addresses and check whether each routes to this installation.
+
+### Reading the result
+
+The latest summary is visible to administrators under **Certificates** and on the **Overview** dashboard for 15 minutes. Reload an already open dashboard to see a new result. A new test replaces the summary. Restarting management clears it. Completed external reports include a link to the public provider report. Review the listed findings there. A successful diagnostic cannot guarantee issuance.
+
+Only one external test runs at a time. Management checks its status every three seconds for up to 40 seconds. No scheduled task or background polling runs afterward. A timeout ends local polling and removes the proof, but the provider may still finish or publish the test. Wait before retrying a rate-limited request. The local test shares its concurrency limit with the local API.
+
 ## Add a certificate
 
 Use an administrator account. Enter a comma- or whitespace-separated list of names. International names must be supplied in ASCII (Punycode) form.

@@ -316,6 +316,36 @@ class ConsoleTest < GateTest
     Certificates::MANUAL_CHECK.clear
   end
 
+  def test_external_http_test_requires_admin_post_csrf_and_explicit_consent
+    previous = HttpDiagnostics.instance_variable_get(:@latest)
+    path = '/certificates/http-test'
+    manager = Identity.issue('admin', Store.settings, @owner)
+    admin = Store.save('users', 'username'=>'operator', 'admin'=>true, 'enabled'=>true)
+    token = Identity.issue('admin', Store.settings, admin)
+    fields = {'domain'=>'App.example.org', 'mode'=>'external', 'consent'=>'1'}
+    calls = []
+    HttpDiagnostics.stub(:external_test, ->(domain) { calls << domain; {message:'Diagnostic complete'} }) do
+      assert_equal 403, request('POST', path, token:manager, params:fields.dup).status
+      assert_equal 405, request('GET', path, token:token).status
+      assert_equal 403, request('POST', path, token:token, csrf:false, params:fields.dup).status
+      assert_equal 403, request('POST', path, token:token, params:fields.except('consent')).status
+      assert_equal 403, request('POST', path+'?consent=1', token:token, params:fields.except('consent')).status
+      %w[*.example.org 127.0.0.1 localhost app.internal http://example.org foo.example.org/a].each do |domain|
+        assert_equal 422, request('POST', path, token:token, params:fields.merge('domain'=>domain)).status
+      end
+      assert_includes request('GET','/certificates',token:token).body, 'Privacy notice'
+      assert_empty calls
+      assert_equal 303, request('POST', path, token:token, params:fields.dup).status
+      assert_includes request('GET','/',token:token).body, 'Diagnostic complete'
+      assert_includes request('GET','/certificates',token:token).body, 'Diagnostic complete'
+      refute_includes request('GET','/',token:manager).body, 'Diagnostic complete'
+      assert_equal ['app.example.org'], calls
+      refute Certificates.requests_enabled?
+    end
+  ensure
+    HttpDiagnostics.instance_variable_set(:@latest, previous)
+  end
+
   def test_only_admin_with_csrf_can_toggle_acme
     path = '/certificates/requests'
     token = Identity.issue('admin', Store.settings, @owner)

@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'updates'
+require_relative 'http_diagnostics'
 require_relative 'maintenance'
 require_relative 'backups'
 require_relative 'import_review'
@@ -88,6 +89,23 @@ module Admin
       raise Management::Forbidden unless @user['admin']
       return json({error:'Method not allowed'},405) unless @req.post?
       return json({id: Certificates.preferred(host_domains)})
+    when '/certificates/http-test'
+      raise Management::Forbidden unless @user['admin']
+      return json({error:'Method not allowed'},405) unless @req.post?
+      raise Management::Forbidden unless @req.query_string.empty?
+      mode = @params['mode']
+      raise ArgumentError, 'Choose a test.' unless %w[local external].include?(mode)
+      external = mode == 'external'
+      raise Management::Forbidden if external && @params['consent'] != '1'
+      domain = @params['domain']
+      raise ArgumentError, 'Enter one DNS hostname.' unless domain.is_a?(String) && domain.ascii_only? && Access.dns?(domain)
+      domain = domain.downcase
+      if external && domain.match?(/\.(?:localhost|local|internal|test|invalid|example|home|lan|arpa|onion|[0-9]+)\z/)
+        raise ArgumentError, 'Use a public hostname for external tests.'
+      end
+      Management.audit(@user, "Requested #{mode} HTTP-01 test", 'admin')
+      return error_page('A test of this type is already running.') unless HttpDiagnostics.run(domain, external:external)
+      return redirect('/certificates?diagnostics=1#http-test')
     when '/certificates/status'
       raise Management::Forbidden unless @req.get? && @user['admin']
       return json(Store.all('certificates').to_h { |row| [row['id'], Certificates.display_status(row)] })

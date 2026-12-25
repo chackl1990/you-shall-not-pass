@@ -91,6 +91,13 @@ def smoke(token):
         assert not page.is_visible("#update-tag")
         assert "docker compose restart gate" in page.locator("main").text_content()
         check("/certificates")
+        page.locator("#http-test summary").click()
+        assert "Recent tests and results are public" in page.locator("#http-external").inner_text()
+        assert page.locator("#http-external [name=consent]").evaluate("el => el.required && !el.checked")
+        page.fill("#http-local-domain", "diagnostic.example.test")
+        page.click("#http-local button")
+        page.wait_for_url("**/certificates?diagnostics=1#http-test")
+        assert "Local proof matched" in page.locator("#http-test-result").inner_text()
         switch = page.locator("#acme-enabled")
         assert not switch.is_checked()
         for enabled in (True, False):

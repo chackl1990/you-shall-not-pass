@@ -1,3 +1,4 @@
+<%= partial('http_test_result') if @user['admin'] && HttpDiagnostics.latest %>
 <% hosts = visible('hosts')
    streams = visible('streams')
    services = hosts + streams

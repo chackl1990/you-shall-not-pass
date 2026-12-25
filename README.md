@@ -61,7 +61,9 @@ Use **AND** when a local IP denial must stop the request. With **OR**, allowed a
 
 Angie asks Ruby-Management first. A local test or validation takes priority over the device. Only an explicit miss can reach the [configured HTTP challenge port](docs/proxy.md). Enable passthrough only for a device you trust to obtain certificates for that hostname.
 
-Administrators can open **Certificates → Test HTTP-01 routing** for a local check or an [external test with Let’s Debug](docs/certificates.md#test-http-01-routing). The external test requires explicit consent. **The hostname and results are public.** The latest summary appears on the admin dashboard and under Certificates for 15 minutes.
+New certificates default to **Let’s Encrypt → HTTP-01**. Run either test directly from **Domain names**. If you enter several names, select one per test. Before submitting, you can review untested names or continue anyway.
+
+Under **Certificates → Test HTTP-01 routing**, administrators can use one shared domain field for a local check or an [external test with Let’s Debug](docs/certificates.md#test-http-01-routing). The external test requires explicit consent. **The hostname and results are public.** The latest summary appears on the admin dashboard and under Certificates for 15 minutes.
 
 With **Persist access logs** enabled, open **Logs → Access → [HTTP-01 source](docs/monitoring.md#http-01-response-sources)**. Filter for `acme-ruby` (local proof), `acme-passthrough` (device response) or `acme-missing` (no proof and passthrough off). Challenge tokens stay hidden.
 
@@ -93,7 +95,7 @@ Administrators see the latest result at the top of **Overview** for 15 minutes. 
 
 | Certificates → Let's Encrypt | Hosts → TLS |
 | --- | --- |
-| ![HTTP-01 validation with staging selected](docs/screenshots/acme-validation.png) | ![Passthrough to HTTP port 8080 with the application on HTTPS port 5001](docs/screenshots/acme-passthrough.png) |
+| ![New certificate with staging selected, both HTTP-01 tests and a successful local proof](docs/screenshots/acme-validation.png) | ![Passthrough to HTTP port 8080 with the application on HTTPS port 5001](docs/screenshots/acme-passthrough.png) |
 
 </details>
 

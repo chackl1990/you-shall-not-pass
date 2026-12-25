@@ -18,7 +18,7 @@
           <option value="self_signed">Self-signed</option>
           <option value="internal">Internal certificate authority</option>
           <option value="import" <%= 'selected' if @plan&.dig('provider')=='import' %>>Import PEM files</option>
-          <option value="acme" <%= 'selected' if @plan&.dig('provider')=='acme' %>>Let's Encrypt</option>
+          <option value="acme" <%= 'selected' if !@plan || @plan['provider']=='acme' %>>Let's Encrypt</option>
         </select>
       </div>
       <div class="col-12">
@@ -58,6 +58,13 @@
         </div>
         <div class="col-12" id="http-description">
           Ensure each domain points to this installation. Allow public TCP port 80. During validation, all source IPs can request the matching token, even if blocked. Ruby-Management serves HTTP-01 proofs from memory through Angie.
+          <div class="border rounded p-2 mt-2">
+            <strong>Test HTTP-01 routing</strong>
+            <label id="test-domain-choice" class="form-label mt-2" hidden>Domain to test
+              <select id="test-domain" class="form-select"></select>
+            </label>
+            <%= partial('http_test_controls') %>
+          </div>
         </div>
         <div class="col-12" id="dns-settings" hidden>
           <% Certificates.providers.each do |slug, provider| %>

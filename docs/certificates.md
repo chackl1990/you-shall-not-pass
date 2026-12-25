@@ -18,7 +18,7 @@ Open **ACME & DNS request log** and use **Refresh log** to see up to 500 lines f
 
 ## Test HTTP-01 routing
 
-As an administrator, open **Certificates → Test HTTP-01 routing**. Enter one hostname without a scheme, port, path or wildcard. Use the ASCII form of international domain names.
+As an administrator, open **Certificates → Test HTTP-01 routing**. Both buttons use the same domain field. Enter one hostname without a scheme, port, path or wildcard. Use the ASCII form of international domain names.
 
 | Test | What it checks |
 | --- | --- |
@@ -40,6 +40,10 @@ The latest summary is visible to administrators under **Certificates** and on th
 Only one external test runs at a time. Management checks its status every three seconds for up to 40 seconds. No scheduled task or background polling runs afterward. A timeout ends local polling and removes the proof, but the provider may still finish or publish the test. Wait before retrying a rate-limited request. The local test shares its concurrency limit with the local API.
 
 ## Add a certificate
+
+New certificates default to **Let’s Encrypt** with **HTTP-01** validation. Import plans retain their selected source. Both test buttons use the names already entered in the certificate form. For several names, select one at a time. Only the selected name goes to the test service. Results appear in the form without saving the certificate.
+
+When you submit, the browser warns about names without a completed test request in this form. Cancel to test them or confirm to continue. Either test counts, even if it reports an error. Review the result before continuing. DNS-01 and other certificate sources skip this warning.
 
 Use an administrator account. Enter a comma- or whitespace-separated list of names. International names must be supplied in ASCII (Punycode) form.
 

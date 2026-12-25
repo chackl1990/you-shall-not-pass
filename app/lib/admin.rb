@@ -104,7 +104,9 @@ module Admin
         raise ArgumentError, 'Use a public hostname for external tests.'
       end
       Management.audit(@user, "Requested #{mode} HTTP-01 test", 'admin')
-      return error_page('A test of this type is already running.') unless HttpDiagnostics.run(domain, external:external)
+      report = HttpDiagnostics.run(domain, external:external)
+      return error_page('A test of this type is already running.') unless report
+      return json(report) if @params['inline'] == '1'
       return redirect('/certificates?diagnostics=1#http-test')
     when '/certificates/status'
       raise Management::Forbidden unless @req.get? && @user['admin']

@@ -323,13 +323,84 @@ function askAction(message, action = 'Continue', danger = false) {
 })();
 (() => {
 
-  document.querySelectorAll('#http-test form').forEach(form => {
-    form.addEventListener('submit', () => {
-      form.querySelector('button').disabled = true;
-      form.querySelector('[role=status]').textContent = form.id === 'http-external'
-        ? 'Waiting for Let’s Debug… This can take up to 40 seconds.' : 'Checking local routing…';
+  for (const controls of document.querySelectorAll('[data-http-controls]')) {
+    const form = controls.closest('#new-cert');
+    const root = form || controls.closest('#http-test');
+    const field = root.querySelector(form ? '#certificate-domains' : '#http-domain');
+    const choice = root.querySelector('#test-domain');
+    const consent = controls.querySelector('[data-consent]');
+    const external = controls.querySelector('[data-test-mode=external]');
+    const local = controls.querySelector('[data-test-mode=local]');
+    const status = controls.querySelector('[role=status]');
+    const tested = new Set();
+    const names = () => [...new Set((form ? field.value.split(/[\s,]+/) : [field.value])
+      .map(name => name.trim().toLowerCase().replace(/\.$/, '')).filter(Boolean))];
+    function reset() {
+      consent.checked = false;
+      external.disabled = true;
+      status.replaceChildren();
+    }
+    function update() {
+      reset();
+      if (!choice) return;
+      const domains = names();
+      choice.replaceChildren(...domains.slice(0, 100).map(domain => new Option(domain, domain)));
+      root.querySelector('#test-domain-choice').hidden = domains.length < 2;
+    }
+    field.addEventListener('input', update);
+    choice?.addEventListener('change', reset);
+    consent.addEventListener('change', () => { external.disabled = !consent.checked; });
+    update();
+    controls.addEventListener('click', async event => {
+      const mode = event.target.dataset.testMode;
+      if (!mode || local.disabled || (mode === 'external' && !consent.checked)) return;
+      const domain = choice ? choice.value : names()[0];
+      if (!domain || domain.includes('*') || names().length > 100) {
+        status.textContent = 'Enter a domain name. Wildcards require DNS-01.';
+        return;
+      }
+      const body = new URLSearchParams({domain, mode, _csrf:root.querySelector('[name=_csrf]').value});
+      if (mode === 'external') body.set('consent', '1');
+      body.set('inline', '1');
+      reset();
+      const locked = [local, consent, ...(form ? [choice, form.querySelector('[type=submit]'),
+        form.elements.type, form.elements.dns_provider] : [])];
+      locked.forEach(el => { el.disabled = true; });
+      field.readOnly = true;
+      status.textContent = mode === 'external' ? 'Waiting for Let’s Debug… Up to 40 seconds.' : 'Checking local routing…';
+      try {
+        const response = await fetch('/certificates/http-test', {method:'POST', body, redirect:'error'});
+        if (!response.ok) throw new Error();
+        const report = await response.json();
+        if (report.domain !== domain) throw new Error();
+        tested.add(domain);
+        if (!form) root.querySelector('#http-test-result')?.remove();
+        status.textContent = [domain, report.message, ...(report.findings || [])].join(' · ');
+        if (report.url) {
+          const link = document.createElement('a');
+          link.href = report.url;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          link.textContent = 'Open public report';
+          status.append(' ', link);
+        }
+      } catch {
+        status.textContent = 'Test could not start or finish. Check the hostname and try again.';
+      } finally {
+        field.readOnly = false;
+        locked.forEach(el => { el.disabled = false; });
+      }
     });
-  });
+    form?.addEventListener('submit', event => {
+      if (form.elements.type.value !== 'acme' || form.elements.dns_provider.value) return;
+      const missing = names().filter(name => !tested.has(name));
+      if (local.disabled || (missing.length && !confirm('No HTTP-01 test in this form for ' +
+          missing.slice(0, 3).join(', ') + (missing.length > 3 ? ' and others' : '') + '. Continue anyway?'))) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    }, true);
+  }
   document.querySelector('#acme-enabled')?.addEventListener('change', event => {
     event.target.form.requestSubmit();
   });

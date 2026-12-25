@@ -2,26 +2,8 @@
   <summary class="fw-semibold">Test HTTP-01 routing · Local or Let’s Debug</summary>
   <p class="text-secondary mt-2">Both tests serve a temporary proof on TCP port 80. All IPs can request that exact token, including blocked IPs. The local proof takes priority over device passthrough. Neither test changes your certificates.</p>
   <%= partial('http_test_result') %>
-  <div class="row g-3">
-    <% %w[local external].each do |mode| %>
-      <form class="col-md-6" method="post" action="/certificates/http-test" id="http-<%= mode %>">
-        <%= csrf_field %>
-        <input type="hidden" name="mode" value="<%= mode %>">
-        <label class="form-label" for="http-<%= mode %>-domain"><%= mode == 'local' ? 'Local routing' : 'External routing · Let’s Debug' %></label>
-        <input class="form-control mb-2" id="http-<%= mode %>-domain" type="text" name="domain" required maxlength="253" placeholder="app.example.org" autocomplete="off" spellcheck="false">
-        <% if mode == 'local' %>
-          <p>Checks Angie on this installation. Public DNS and firewalls are outside this test.</p>
-          <button type="submit" class="btn">Run local test</button>
-        <% else %>
-          <p><strong>Privacy notice.</strong> Let’s Debug receives the hostname, a random test path and expected value, and sees your server’s public IP. It may contact Let’s Encrypt staging. Recent tests and results are public. Use only a public domain you control.</p>
-          <label class="form-check">
-            <input class="form-check-input" type="checkbox" name="consent" value="1" autocomplete="off" required>
-            <span class="form-check-label">I agree to send this test to letsdebug.net and make the result public.</span>
-          </label>
-          <button type="submit" class="btn btn-primary">Run external test</button>
-        <% end %>
-        <span class="form-hint" role="status"></span>
-      </form>
-    <% end %>
-  </div>
+  <label class="form-label" for="http-domain">Domain name</label>
+  <input class="form-control" id="http-domain" type="text" required maxlength="253" placeholder="app.example.org" autocomplete="off" spellcheck="false">
+  <%= csrf_field %>
+  <%= partial('http_test_controls') %>
 </details>

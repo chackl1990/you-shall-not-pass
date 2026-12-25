@@ -92,12 +92,12 @@ def smoke(token):
         assert "docker compose restart gate" in page.locator("main").text_content()
         check("/certificates")
         page.locator("#http-test summary").click()
-        assert "Recent tests and results are public" in page.locator("#http-external").inner_text()
-        assert page.locator("#http-external [name=consent]").evaluate("el => el.required && !el.checked")
-        page.fill("#http-local-domain", "diagnostic.example.test")
-        page.click("#http-local button")
-        page.wait_for_url("**/certificates?diagnostics=1#http-test")
-        assert "Local proof matched" in page.locator("#http-test-result").inner_text()
+        assert "Recent tests and results are public" in page.locator("#http-test").inner_text()
+        assert page.locator("#http-test [data-test-mode=external]").is_disabled()
+        page.fill("#http-domain", "diagnostic.example.test")
+        page.click("#http-test [data-test-mode=local]")
+        page.locator("#http-test [role=status]").filter(has_text="Local proof matched").wait_for()
+        assert page.input_value("#http-domain") == "diagnostic.example.test"
         switch = page.locator("#acme-enabled")
         assert not switch.is_checked()
         for enabled in (True, False):
@@ -106,10 +106,25 @@ def smoke(token):
             check("/certificates")
             assert switch.is_checked() == enabled
         check("/certificates/new")
-        page.select_option("#certificate-type", "acme")
+        assert page.input_value("#certificate-type") == "acme"
+        page.fill("#certificate-domains", "one.example.test, two.example.test")
+        page.select_option("#test-domain", "two.example.test")
+        page.click("#new-cert [data-test-mode=local]")
+        page.locator("#new-cert [role=status]").filter(has_text="two.example.test · Local proof matched").wait_for()
+        page.fill("#acme-email", "admin@example.org")
+        page.check("#acme-terms")
+        warnings = []
+        def cancel_warning(dialog):
+            warnings.append(dialog.message)
+            dialog.dismiss()
+        page.once("dialog", cancel_warning)
+        page.click("#new-cert button[type=submit]")
+        assert len(warnings) == 1 and "one.example.test" in warnings[0] and "two.example.test" not in warnings[0]
+
         page.fill("#certificate-domains", "*.site.example.org")
         page.fill("#acme-email", "admin@example.org")
         page.select_option("#dns-provider", "cloudflare")
+        assert not page.locator("#new-cert [data-http-controls]").is_visible()
         page.fill('[data-provider="cloudflare"] [data-credential="api_token"]', "test-only-private")
         page.check("#acme-terms")
         page.click("#new-cert button[type=submit]")

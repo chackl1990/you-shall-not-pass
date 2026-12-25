@@ -29,6 +29,43 @@ class ProxyTest < GateTest
     ENV['NRG_IPV6'] = '0'
   end
 
+  # Setup releases the service ports so Angie can bind them later. Keep any
+  # collisions open while choosing another port so the OS cannot reuse them.
+  def fixture_listener
+    reserved = ENV.values_at(*PORTS)
+    collisions = []
+    loop do
+      socket = TCPServer.new('127.0.0.1', 0)
+      return socket unless reserved.include?(socket.local_address.ip_port.to_s)
+      collisions << socket
+    end
+  ensure
+    collisions.each(&:close)
+  end
+
+  def fixture_port
+    socket = fixture_listener
+    socket.local_address.ip_port
+  ensure
+    socket&.close
+  end
+
+  def test_fixture_listener_leaves_service_ports_available
+    conflict = TCPServer.new('127.0.0.1', 0)
+    ENV['NRG_HTTP_PORT'] = conflict.local_address.ip_port.to_s
+    available = fixture_listener
+    sockets = [conflict, available]
+    TCPServer.stub(:new, ->(*_) { sockets.shift }) do
+      assert_same available, fixture_listener
+    end
+    assert conflict.closed?
+    refute available.closed?
+    TCPServer.open('127.0.0.1', Proxy.http_port) { |server| assert_equal Proxy.http_port, server.local_address.ip_port }
+  ensure
+    conflict&.close
+    available&.close
+  end
+
   def test_public_host_links_use_public_sources_and_listener_ports
     item = {'type'=>'proxy', 'domains'=>['*.test', 'public.test/sub/app'], 'scheme'=>'https', 'target'=>'internal'}
     assert_equal "http://public.test:#{ENV['NRG_HTTP_PORT']}/sub/app", Proxy.public_host_url(item)
@@ -76,7 +113,7 @@ class ProxyTest < GateTest
       host['access_log_paths'] = %w[/Public/v1.0+ /key/private] if mode == 'allowlist'
       Store.save('hosts', host)
     end
-    stream_port = TCPServer.open('127.0.0.1', 0) { |s| s.addr[1] }
+    stream_port = fixture_port
     Store.save('streams', 'incoming_port'=>stream_port, 'tcp'=>true, 'port'=>6543, 'target'=>'127.0.0.1',
                           'login'=>'gui', 'enabled'=>true, 'auth_domain'=>'portal.test', 'access_log_url'=>'domain')
     cases = [
@@ -132,7 +169,7 @@ class ProxyTest < GateTest
   def test_cloudflare_visitor_forwarding_and_error_sources
     Store.save('settings', Store.settings.merge('blocked_response'=>'403'))
     @checks = AccessListener.new
-    target = TCPServer.new('127.0.0.1', 0)
+    target = fixture_listener
     host = Store.save('hosts', proxy_record.merge('login'=>'none', 'force_ssl'=>true,
       'cloudflare_only'=>true, 'port'=>target.local_address.ip_port, 'persist_access_log'=>true))
     Proxy.apply(bootstrap:true)
@@ -261,7 +298,7 @@ class ProxyTest < GateTest
     skip 'Angie required' unless system('angie', '-v', out: File::NULL, err: File::NULL)
     @checks = AccessListener.new
     cert = Certificates.issue('type'=>'internal', 'domains'=>['backend.test'])
-    port = TCPServer.open('127.0.0.1', 0) { |s| s.addr[1] }
+    port = fixture_port
     # The disposable backend reports the actual transport it received.
     backend = <<~CONF
       server {
@@ -365,7 +402,7 @@ class ProxyTest < GateTest
   def test_live_keepalive_reuses_only_the_selected_host_pool
     skip 'Angie required' unless system('angie', '-v', out: File::NULL, err: File::NULL)
     @checks = AccessListener.new
-    target = TCPServer.new('127.0.0.1', 0)
+    target = fixture_listener
     accepted = []
     workers = []
     Store.save('settings', Store.settings.merge('worker_mode'=>'low_memory'))
@@ -618,7 +655,7 @@ class ProxyTest < GateTest
   def test_large_proxied_response_to_a_paused_reader_does_not_spill
     skip 'Angie required' unless system('angie', '-v', out: File::NULL, err: File::NULL)
     start_public
-    target = TCPServer.new('127.0.0.1', 0)
+    target = fixture_listener
     Store.save('hosts', proxy_record.merge('login'=>'none', 'port'=>target.local_address.ip_port))
     Proxy.apply(bootstrap: true)
     error_log = "#{Proxy.directory}/test-stderr.log"
@@ -754,7 +791,7 @@ class ProxyTest < GateTest
   def test_only_http01_reaches_the_challenge_destination
     skip 'Angie required' unless system('angie', '-v', out: File::NULL, err: File::NULL)
     start_public
-    listeners = %w[application challenge].to_h { |name| [name, TCPServer.new('127.0.0.1', 0)] }
+    listeners = %w[application challenge].to_h { |name| [name, fixture_listener] }
     requests = Queue.new
     workers = listeners.map do |name, server|
       Thread.new do
@@ -831,7 +868,7 @@ class ProxyTest < GateTest
   def test_api_login_body_and_bearer_through_unauthenticated_proxy
     skip 'Angie required' unless system('angie', '-v', out: File::NULL, err: File::NULL)
     start_public
-    target = TCPServer.new('127.0.0.1', 0)
+    target = fixture_listener
     hosts = {'pass.example.test'=>true, 'strip.example.test'=>false}
     hosts.each do |name, forward|
       Store.save('hosts', proxy_record.merge('domains'=>[name], 'login'=>'none', 'force_ssl'=>true,
@@ -888,7 +925,7 @@ class ProxyTest < GateTest
     skip 'Angie required' unless system('angie', '-v', out: File::NULL, err: File::NULL)
     Store.save('settings', Store.settings.merge('login_delay'=>2, 'blocked_response'=>'403', 'default_site'=>'404'))
     start_public
-    target = TCPServer.new('127.0.0.1', 0)
+    target = fixture_listener
     app = upload = nil
     password = SecureRandom.hex(16)
     list = Store.save('user_lists', 'name'=>'Visitors', 'type'=>'local', 'enabled'=>true)
@@ -1070,7 +1107,7 @@ class ProxyTest < GateTest
     Store.save('settings', Store.settings.merge('blocked_response'=>'403'))
     skip 'Angie required' unless system('angie', '-v', out: File::NULL, err: File::NULL)
     start_public
-    target = TCPServer.new('127.0.0.1', 0)
+    target = fixture_listener
     credentials = SecureRandom.hex(16)
     visitors = Store.save('user_lists', 'name'=>'Visitors', 'type'=>'local', 'enabled'=>true)
     member = Store.save('members', 'list_id'=>visitors['id'], 'enabled'=>true, 'username'=>'sample',
@@ -1198,7 +1235,7 @@ class ProxyTest < GateTest
     skip 'Angie required' unless system('angie', '-v', out: File::NULL, err: File::NULL)
     stream_module = ENV.fetch('NGINX_STREAM_MODULE','builtin')
     skip 'Angie stream module required' unless stream_module == 'builtin' || File.file?(stream_module)
-    target = TCPServer.new('127.0.0.1', 0)
+    target = fixture_listener
     cert = Certificates.issue('type'=>'self_signed', 'domains'=>['tcp.example.test'])
     stream = Store.save('streams', 'name'=>'TLS fixture', 'enabled'=>true, 'stream_tls'=>true, 'tcp'=>true,
                         'incoming_port'=>25454, 'target'=>'127.0.0.1', 'port'=>target.local_address.ip_port,
@@ -1211,7 +1248,7 @@ class ProxyTest < GateTest
       UNIXServer.open("#{Proxy.directory}/probe.sock", &:close)
     rescue Errno::EPERM
       # In sandboxes without AF_UNIX, expose only this test listener on loopback.
-      port = TCPServer.open('127.0.0.1', 0) { |s| s.local_address.ip_port }
+      port = fixture_port
       text = text.sub("listen unix:#{endpoint} ssl;", "listen 127.0.0.1:#{port} ssl;")
     end
     candidate = "#{Proxy.directory}/test.conf"
@@ -1260,7 +1297,7 @@ class ProxyTest < GateTest
     rescue Errno::EPERM
       # In sandboxes without Unix listeners, give each versioned private
       # path its own loopback port on both sides of the TLS hop.
-      ports = Hash.new { |map, path| map[path] = TCPServer.open('127.0.0.1', 0) { |s| s.local_address.ip_port } }
+      ports = Hash.new { |map, path| map[path] = fixture_port }
       original = Proxy.method(:preview)
       preview = lambda do |version:|
         original.call(version: version).gsub(/listen unix:(\S+\/tls-\w+\.sock) ssl;/) do
@@ -1280,9 +1317,9 @@ class ProxyTest < GateTest
   end
 
   def exercise_tls_switch(relay)
-    first = TCPServer.new('127.0.0.1', 0)
-    second = TCPServer.new('127.0.0.1', 0)
-    port = TCPServer.open('127.0.0.1', 0) { |s| s.local_address.ip_port }
+    first = fixture_listener
+    second = fixture_listener
+    port = fixture_port
     cert = Certificates.issue('type'=>'self_signed', 'domains'=>['tcp.example.test'])
     stream = Store.save('streams', 'name'=>'tls', 'tcp'=>true, 'stream_tls'=>true, 'enabled'=>true,
                         'incoming_port'=>port, 'target'=>'127.0.0.1', 'port'=>first.local_address.ip_port,
@@ -1401,7 +1438,7 @@ class ProxyTest < GateTest
   end
 
   def test_relay_retries_unavailable_ports_and_closes_deleted_listener
-    blocker = TCPServer.new('127.0.0.1', 0)
+    blocker = fixture_listener
     port = blocker.local_address.ip_port
     relay = Relay.new
     relay.send(:review)
@@ -1460,7 +1497,7 @@ class ProxyTest < GateTest
   end
 
   def test_relay_child_follows_committed_listeners_and_recovers
-    port = TCPServer.open('127.0.0.1', 0) { |s| s.local_address.ip_port }
+    port = fixture_port
     row = Store.save('streams', 'enabled'=>false, 'port'=>80, 'target'=>'127.0.0.1',
                                 'incoming_port'=>port, 'tcp'=>true, 'login'=>'none', 'secret'=>'not-for-relay')
     supervisor = RelayProcess.new { false }
@@ -1488,11 +1525,11 @@ class ProxyTest < GateTest
   end
 
   def test_stream_revocation_disconnects_tcp_and_udp
-    target = TCPServer.new('127.0.0.1', 0)
+    target = fixture_listener
     port = target.local_address.ip_port
     datagrams = UDPSocket.new
     datagrams.bind('127.0.0.1', port)
-    listen = TCPServer.open('127.0.0.1', 0) { |s| s.local_address.ip_port }
+    listen = fixture_port
     row = Store.save('streams', 'name'=>'Both', 'enabled'=>true, 'port'=>port, 'incoming_port'=>listen, 'tcp'=>true, 'udp'=>true,
                                 'target'=>'127.0.0.1', 'login'=>'gui', 'auth_domain'=>'stream.example.test')
     permitted = true

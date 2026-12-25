@@ -160,21 +160,29 @@
     for (const key of connectionNames) metric(key, available ? nginx[key] : null);
   }
 
-  const hostRows = panel.querySelectorAll('[data-host-scope]');
+  // The host table is fixed until navigation. Keep cell references when
+  // rows move during a sort and skip formatting unchanged counters.
+  const hostRows = [...panel.querySelectorAll('[data-host-scope]')].map(row => ({
+    scope: row.dataset.hostScope, cells: row.querySelectorAll('[data-field]')
+  }));
+  const hostTable = panel.querySelector('[data-host-scope]')?.closest('table');
+  const hostWindow = panel.querySelector('#host-window');
   function updateHosts(hosts, seconds) {
-    const label = panel.querySelector('#host-window');
-    if (label) label.textContent = seconds ? 'Last ' + seconds + 's of sampled access events' : 'No current sample';
-    for (const row of hostRows) {
-      const sample = hosts?.[row.dataset.hostScope];
-      for (const cell of row.querySelectorAll('[data-field]')) {
+    if (hostWindow) hostWindow.textContent = seconds ? 'Last ' + seconds + 's of sampled access events' : 'No current sample';
+    let changed = false;
+    for (const {scope, cells} of hostRows) {
+      const sample = hosts?.[scope];
+      for (const cell of cells) {
         const key = cell.dataset.field;
         const value = sample?.[key];
-        const text = !valid(value) ? '—' : ['received','bytes'].includes(key) ? volume(value) : number.format(value);
-        if (cell.textContent !== text) cell.textContent = text;
-        if (cell.dataset.sortValue !== String(value ?? '')) cell.dataset.sortValue = value ?? '';
+        const raw = valid(value) ? String(value) : '';
+        if (cell.dataset.sortValue === raw) continue;
+        cell.textContent = raw === '' ? '—' : key === 'received' || key === 'bytes' ? volume(value) : number.format(value);
+        cell.dataset.sortValue = raw;
+        changed = true;
       }
     }
-    hostRows[0]?.closest('table').dispatchEvent(new CustomEvent('rows-updated', {detail:{firstChanged:2}}));
+    if (changed) hostTable?.dispatchEvent(new CustomEvent('rows-updated', {detail:{firstChanged:2}}));
   }
 
   function clearTraffic(mode, message) {

@@ -28,6 +28,8 @@ module Feeds
   ].map { |s| IPAddr.new(s) }.freeze
 
   def setup
+    close_country_reader
+    @scheduled_lists = nil
     @cache = {}
     @ipdeny = nil
     @guard = Mutex.new
@@ -43,6 +45,12 @@ module Feeds
       Integer :removed, default: 0
       Integer :count, default: 0
     end
+    # Reuse the query plans, never a DNS answer or a decision. Fully consume
+    # each SQLite cursor to avoid retaining an old transaction snapshot.
+    sources = Store.db[:access_sources].where(key: :$key)
+    @versions = sources.select(:version, :expires_at).prepare(:select, :feed_version)
+    @answers = sources.select(:entries, :expires_at).prepare(:select, :dns_answer)
+    @due = sources.select(:refresh_at).prepare(:select, :feed_due)
   end
 
   def catalog
@@ -178,7 +186,7 @@ module Feeds
   end
 
   def index(key)
-    row = source(key).select(:version, :expires_at).first
+    row = @versions.call(key:key.encode(Encoding::UTF_8)).first
     raise Access::Unavailable unless row && row[:version]
     raise Access::Unavailable if key == 'cloudflare' && row[:expires_at] < Time.now.to_i
     cached = @guard.synchronize { @cache[key] }
@@ -208,7 +216,7 @@ module Feeds
   end
 
   def dns(name)
-    row = source("dns:#{name.downcase}").first
+    row = @answers.call(key:"dns:#{name.downcase}".encode(Encoding::UTF_8)).first
     return [] unless row && row[:expires_at] > Time.now.to_i
     JSON.parse(row[:entries])
   end
@@ -246,17 +254,37 @@ module Feeds
     index
   end
 
+  # Unlike monitoring's periodic GeoIP refresh, policy checks must notice
+  # replacement immediately. Hold the lock through get so a concurrent
+  # switch cannot close a reader that is still in use.
+  COUNTRY_LOCK = Mutex.new
+  def close_country_reader
+    COUNTRY_LOCK.synchronize do
+      @country_reader&.close
+      @country_reader = @country_version = nil
+    end
+  end
+  private :close_country_reader
+
   def country(ip)
     if File.file?(ipdeny_path)
       address = ip.is_a?(IPAddr) ? ip : Access.address(ip)
       return ipdeny_index(File.stat(ipdeny_path)).lookup(address)
     end
-    reader = MaxMind::DB.new(mmdb)
-    reader.get(ip.to_s)&.dig('country', 'iso_code')
+    COUNTRY_LOCK.synchronize do
+      path = mmdb
+      stat = File.stat(path)
+      version = [stat.dev, stat.ino, stat.size, stat.mtime, stat.ctime]
+      if @country_version != version
+        reader = MaxMind::DB.new(path)
+        @country_reader&.close
+        @country_reader = reader
+        @country_version = version
+      end
+      @country_reader.get(ip)&.dig('country', 'iso_code')
+    end
   rescue StandardError
     raise Access::Unavailable
-  ensure
-    reader&.close
   end
 
   def country_url(template, now = Time.now.utc)
@@ -295,6 +323,7 @@ module Feeds
       file.flush
       publish_ipdeny(version) do
         File.rename(file.path, ipdeny_path)
+        close_country_reader
         stat = file.stat
         @ipdeny = [[stat.dev, stat.ino, stat.mtime], index].freeze
       end
@@ -351,22 +380,54 @@ module Feeds
   end
 
   def due?(key)
-    source(key).get(:refresh_at).to_i <= Time.now.to_i
+    @due.call(key:key.encode(Encoding::UTF_8)).first&.fetch(:refresh_at).to_i <= Time.now.to_i
   end
 
+  # The scheduler only needs DNS names and external feed keys. Rebuild
+  # those inputs on list edits, without retaining large IP lists or URLs.
+  # Locks, trusted proxies, deadlines and DNS answers remain live.
+  def scheduled_lists
+    revision = Store.list_revision
+    cache = @scheduled_lists
+    transaction = Store.db.in_transaction?
+    return cache.last if !transaction && cache && cache.first.equal?(revision)
+
+    names = []
+    feeds = {}
+    Store.db[:records].where(kind:'lists').order(:id)
+      .where(Sequel.function(:json_extract, :payload, '$.type') => %w[dns mixed feed])
+      .select(:payload).each do |row|
+      list = JSON.parse(row[:payload])
+      next if list['enabled'] == false
+      if list['type'] == 'feed'
+        feeds[list.fetch('id')] = key_for(list)
+      else
+        Array(list['entries']).each { |name| names << name.downcase if Access.dns?(name) }
+      end
+    end
+    result = [names.uniq.freeze, feeds.freeze]
+    @scheduled_lists = [revision, result] unless transaction
+    result
+  end
+  private :scheduled_lists
+
   def tick
-    lists = Store.all('lists').select { |list| list['enabled'] != false }
+    names, feeds = scheduled_lists
     settings = Store.settings
-    names = lists.select { |l| %w[dns mixed].include?(l['type']) }.flat_map { |l| Array(l['entries']) }
-    names.concat(Store.all('locks').map { |l| l['rule'] }).concat(Array(settings['trusted_proxies']))
-    names.select { |s| Access.dns?(s) }.map(&:downcase).uniq.each do |name|
+    rules = Store.all('locks').map { |l| l['rule'] }.concat(Array(settings['trusted_proxies']))
+    names.union(rules.select { |s| Access.dns?(s) }.map(&:downcase)).each do |name|
       resolve(name) if due?("dns:#{name}")
     end
     if due?('cloudflare')
-      needed = Access.global_filter?(settings) || %w[hosts streams].any? { |kind| Store.all(kind).any? { |h| h['cloudflare_only'] } }
+      needed = Access.global_filter?(settings) || Store.db[:records].where(kind:%w[hosts streams])
+        .where(Sequel.lit("json_type(payload, '$.cloudflare_only') NOT IN ('false', 'null')")).get(:id)
       refresh_cloudflare if needed
     end
-    lists.each { |list| refresh(list) if list['type'] == 'feed' && due?(key_for(list)) }
+    feeds.each do |id, key|
+      next unless due?(key)
+      list = Store.get('lists', id)
+      refresh(list) if list && list['enabled'] != false && list['type'] == 'feed' && key_for(list) == key
+    end
     case country_source(settings)
     when 'ipdeny'
       geo = source('geoip').first

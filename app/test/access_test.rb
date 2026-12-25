@@ -57,6 +57,32 @@ class AccessTest < GateTest
     assert_raises(ArgumentError) { list('mixed', 'example.org', '10.0.0.0/55') }
   end
 
+  def test_feed_schedule_tracks_edits_rollbacks_and_disabled_lists
+    Store.save('settings', Store.settings.merge('geoip_source'=>'paused'))
+    mixed = list('mixed', '10.0.0.0/8', 'office.example.org')
+    feed = list('feed', url:'https://example.org/feed')
+    calls = []
+    Feeds.stub(:resolve, ->(name) { calls << name }) do
+      Feeds.stub(:refresh, ->(row) { calls << row['url'] }) do
+        2.times { Feeds.tick }
+        assert_equal %w[office.example.org https://example.org/feed] * 2, calls
+        calls.clear
+        Store.db.transaction(rollback: :always) do
+          Store.save('lists', mixed.merge('entries'=>['temp.example.org']))
+          Store.delete('lists', feed['id'])
+          Feeds.tick
+        end
+        Feeds.tick
+        assert_equal %w[temp.example.org office.example.org https://example.org/feed], calls
+        calls.clear
+        Store.save('lists', mixed.merge('enabled'=>false))
+        Store.save('lists', feed.merge('url'=>'https://example.org/other'))
+        Feeds.tick
+        assert_equal ['https://example.org/other'], calls
+      end
+    end
+  end
+
   def test_no_lists_preinstalled
     assert_empty Store.all('lists')
     Store.save('settings', Store.settings.merge('geoip_source'=>'paused'))
@@ -96,6 +122,21 @@ class AccessTest < GateTest
     lock('white')
     assert_equal :deny, decide(host)
     assert_equal :deny, Access.check(nil, IP, scope: 'admin')
+  end
+
+  def test_compact_ranges_merge_overlaps_and_adjacency_within_each_family
+    entries = %w[192.0.2.8-192.0.2.10 192.0.2.0/29 192.0.2.2 192.0.2.15
+                 2001:db8::4-2001:db8::a 2001:db8::/125 ::ffff:192.0.2.11]
+    index = Access::Ranges.new(entries)
+    ranges = entries.map { |value| Access.range(value) }
+    %w[192.0.1.255 192.0.2.0 192.0.2.7 192.0.2.8 192.0.2.11 192.0.2.12 192.0.2.15 192.0.2.16
+       :: 2001:db8:: 2001:db8::a 2001:db8::b].each do |ip|
+      address = Access.address(ip)
+      expected = ranges.any? { |r| r.begin.family == address.family && r.cover?(address) }
+      assert_equal expected, index.include?(address), ip
+    end
+    refute Access::Ranges.new([]).include?(Access.address('::1'))
+    assert_raises(ArgumentError) { Access::Ranges.new(['::ffff:192.0.2.0/120']) }
   end
 
   def test_network_forms_and_dual_stack

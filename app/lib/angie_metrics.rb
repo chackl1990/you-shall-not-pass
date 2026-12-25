@@ -8,9 +8,18 @@ module AngieMetrics
   REQUEST = "GET /native_http_status HTTP/1.0\r\nConnection: close\r\n\r\n"
   LIMIT = 1_048_576
   PROTOCOLS = %w[http https http2 http3].freeze
-  INTEGER = 0..(2**63 - 1)
+  MAX_COUNTER = 2**63 - 1
   ZONE = /\A(?:hosts|streams)_[1-9]\d{0,18}\z/
   CODE = /\A[1-5]\d{2}\z/
+
+  REQUEST_FIELDS = %w[total processing discarded].freeze
+  BYTE_FIELDS = %w[received sent].freeze
+  TRAFFIC_FIELDS = %i[info success redirect client_errors server_errors bytes received seconds].freeze
+  HTTP_FIELDS = {
+    requests: ['requests_total', 'counter'], processing: ['requests_processing', 'gauge'],
+    discarded: ['requests_discarded_total', 'counter'], received: ['wire_bytes_received_total', 'counter'],
+    sent: ['wire_bytes_sent_total', 'counter'], responses: ['responses_total', 'counter']
+  }.freeze
 
   def read
     body = NginxStatus.response(REQUEST, limit: LIMIT)
@@ -45,19 +54,27 @@ module AngieMetrics
       responses = row['responses']
       bytes = row['data']
       return unless requests.is_a?(Hash) && responses.is_a?(Hash) && bytes.is_a?(Hash)
-      return unless %w[total processing discarded].all? { |key| counter?(requests[key]) }
-      return unless %w[received sent].all? { |key| counter?(bytes[key]) }
+      return unless REQUEST_FIELDS.all? { |key| counter?(requests[key]) }
+      return unless BYTE_FIELDS.all? { |key| counter?(bytes[key]) }
       # Angie may report an unknown status separately. Export only numeric
       # response codes; do not make a label out of arbitrary input.
-      responses = responses.select { |code, _| CODE.match?(code) }
-      return unless responses.values.all? { |value| counter?(value) }
-      servers[name] = {requests: requests['total'], processing: requests['processing'],
+      filtered = {}
+      responses.each do |code, value|
+        next unless CODE.match?(code)
+        return unless counter?(value)
+        filtered[code] = value
+      end
+      scope = name == 'default_http' ? 'default' : name.tr('_', ':').freeze
+      servers[name] = {scope: scope, requests: requests['total'], processing: requests['processing'],
                        discarded: requests['discarded'], received: bytes['received'],
-                       sent: bytes['sent'], responses: responses}
+                       sent: bytes['sent'], responses: filtered}
     end
     extras = root.equal?(data) ? {} : extra(root, data, servers)
     return unless extras
     result = extras.merge(protocols: PROTOCOLS.to_h { |name| [name, protocols.fetch(name, 0)] }, servers: servers)
+    # The dashboard summary has exactly the same lifetime as the native
+    # counters. Reuse both on idle polls, including the histogram estimates.
+    result[:summary] = summary(result) if inputs
     @previous = [inputs, result] if inputs
     result
   rescue JSON::ParserError, KeyError, TypeError, NoMethodError, ArgumentError
@@ -74,22 +91,24 @@ module AngieMetrics
     values = totals['metrics']
     traffic = {}
     tls = TLS.to_h { |key| [key, 0] }
-    servers.each_key do |name|
-      ssl = data['server_zones'][name]['ssl'] || {}
-      TLS.each do |key|
-        n = ssl.fetch(key, 0)
-        return unless counter?(n)
-        tls[key] += n
+    servers.each do |name, server|
+      if (ssl = data['server_zones'][name]['ssl'])
+        TLS.each do |key|
+          n = ssl.fetch(key, 0)
+          return unless counter?(n)
+          tls[key] += n
+        end
       end
       row = {}
-      %i[info success redirect client_errors server_errors bytes received seconds].each do |field|
+      TRAFFIC_FIELDS.each do |field|
         n = values.fetch("#{name}_#{field}", 0)
         return unless counter?(n) || (field == :seconds && n.is_a?(Float) && n.finite? && n >= 0)
         row[field] = n
       end
       row[:duration_seconds] = row.delete(:seconds)
-      row[:requests] = row[:timed_requests] = row.values_at(:info,:success,:redirect,:client_errors,:server_errors).sum
-      traffic[name == 'default_http' ? 'default' : name.tr('_', ':')] = row
+      row[:requests] = row[:timed_requests] =
+        row[:info] + row[:success] + row[:redirect] + row[:client_errors] + row[:server_errors]
+      traffic[server[:scope]] = row
     end
     failures = values.fetch('failures', 0)
     return unless counter?(failures)
@@ -119,7 +138,7 @@ module AngieMetrics
     return unless sample && sample[:traffic]
     pages = sample[:pages]
     result = sample[:tls].merge(failures: sample[:failures], pages: pages[:used],
-      capacity: pages.values.sum, processing: sample[:servers].values.sum { |s| s[:processing] })
+      capacity: pages[:used] + pages[:free], processing: sample[:servers].values.sum { |server| server[:processing] })
     sample[:histograms].each do |kind, hist|
       counts = hist[:buckets]
       next if counts.last.zero?
@@ -147,38 +166,40 @@ module AngieMetrics
     sample[:histograms].each do |key, hist|
       name = "angie_#{key}_duration_seconds"
       output << "# TYPE #{name} histogram\n"
-      LIMITS.zip(hist[:buckets]).each do |le, count|
-        output << %(#{name}_bucket{le="#{le == 'inf' ? '+Inf' : le}"} #{count}\n)
+      LIMITS.each_with_index do |le, i|
+        output << %(#{name}_bucket{le="#{le == 'inf' ? '+Inf' : le}"} #{hist[:buckets][i]}\n)
       end
       output << "#{name}_count #{hist[:buckets].last}\n#{name}_sum #{hist[:sum]}\n"
     end
   end
 
-  def counter?(value) = value.is_a?(Integer) && INTEGER.cover?(value)
+  def counter?(value) = value.is_a?(Integer) && value >= 0 && value <= MAX_COUNTER
   private :counter?
 
   # Preserve existing log-based metric semantics. Native wire-byte totals,
   # native counters (including reload/restart resets) and status counts have
   # their own names. Export only current configured scopes, no host strings.
-  def prometheus(sample, scopes)
-    return '' unless sample
-    allowed = scopes.to_h { |scope| [scope.tr(':', '_'), true] }.merge('default_http'=>true)
-    output = +"# TYPE angie_http_protocol_requests_total counter\n"
+  def prometheus(sample, scopes, output = +'')
+    return output unless sample
+    # Filter once per scrape using the current label map. Avoid mapping and
+    # copying every configured key on each pass through the metric families.
+    servers = sample[:servers].select do |name, server|
+      name == 'default_http' || scopes.include?(server[:scope])
+    end
+    output << "# TYPE angie_http_protocol_requests_total counter\n"
     sample[:protocols].each { |name, value| output << %(angie_http_protocol_requests_total{protocol="#{name}"} #{value}\n) }
-    fields = {
-      requests: ['requests_total', 'counter'], processing: ['requests_processing', 'gauge'],
-      discarded: ['requests_discarded_total', 'counter'], received: ['wire_bytes_received_total', 'counter'],
-      sent: ['wire_bytes_sent_total', 'counter'], responses: ['responses_total', 'counter']
-    }.freeze
-    fields.each do |key, (name, type)|
+    HTTP_FIELDS.each do |key, (name, type)|
       metric = "angie_http_#{name}"
       output << "# TYPE #{metric} #{type}\n"
-      sample[:servers].each do |scope, row|
-        next unless allowed.include?(scope)
+      prefix = metric + '{scope="'
+      servers.each do |scope, row|
         if key == :responses
-          row[key].each { |code, count| output << %(#{metric}{scope="#{scope}",status="#{code}"} #{count}\n) }
+          row[key].each do |code, count|
+            output << prefix << scope << '",status="' << code << '"} ' << count.to_s << "\n"
+          end
         else
-          output << %(#{metric}{scope="#{scope}"} #{row.fetch(key)}\n)
+          count = row.fetch(key)
+          output << prefix << scope << '"} ' << (count.zero? ? '0' : count.to_s) << "\n"
         end
       end
     end

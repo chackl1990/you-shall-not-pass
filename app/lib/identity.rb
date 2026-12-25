@@ -55,6 +55,19 @@ module Identity
     end
     Store.db.run('CREATE INDEX IF NOT EXISTS form_keys_by_binding ON form_keys(binding)')
     identities.exclude(boot: nil).exclude(boot: BOOT).delete # previous short sessions
+    # Check current assignments in SQLite without decoding every host and
+    # stream (including custom locations) into Ruby for every private asset.
+    # Preserve numeric comparison: string IDs and object values do not match.
+    services = Store.db[:records].where(kind: %w[hosts streams])
+    assigned = services.where(Sequel.lit(<<~SQL, :$uid))
+        json_type(payload, '$.manager_ids') IN ('array', 'integer', 'real')
+        AND EXISTS (SELECT 1 FROM json_each(payload, '$.manager_ids') AS entry
+                    WHERE entry.type IN ('integer', 'real') AND entry.value = ?)
+      SQL
+    @assignment = assigned.select(:id).limit(1).prepare(:select, :manager_assignment)
+    scope = Sequel.join([:kind, ':', :id]).as(:scope)
+    @all_scopes = services.select(scope).order(:kind, :id).prepare(:select, :service_scopes)
+    @assigned_scopes = assigned.select(scope).order(:kind, :id).prepare(:select, :assigned_service_scopes)
     @session_query = identities.where(verifier: :$verifier, scope: :$scope).prepare(:select, :session_by_token)
     cleanup
   end
@@ -85,9 +98,21 @@ module Identity
   end
 
   def manager?(user)
-    user && !user.key?('list_id') && user['enabled'] && (user['admin'] || %w[hosts streams].any? do |kind|
-      Store.all(kind).any? { |record| Array(record['manager_ids']).include?(user['id']) }
-    end)
+    user && !user.key?('list_id') && user['enabled'] &&
+      (user['admin'] || (user['id'].is_a?(Integer) && !@assignment.call(uid:user['id']).empty?))
+  end
+
+  # The monitoring endpoint has already authenticated this management user.
+  # Project current IDs only, with the same assignment predicate as manager?.
+  def service_scopes(user)
+    return [] if user.key?('list_id') || !user['enabled']
+    if user['admin'] == true
+      @all_scopes.call.map { |row| row[:scope] }
+    elsif user['id'].is_a?(Integer)
+      @assigned_scopes.call(uid:user['id']).map { |row| row[:scope] }
+    else
+      []
+    end
   end
 
   def member_list(user)

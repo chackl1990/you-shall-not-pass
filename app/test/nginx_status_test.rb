@@ -30,7 +30,7 @@ class NginxStatusTest < GateTest
     super
   end
 
-  def sample(*fragments, stall: false)
+  def sample(*fragments, stall: false, limit: nil)
     server = TCPServer.new('127.0.0.1', Integer(ENV.fetch('NRG_STATUS_PORT')))
     responder = Thread.new do
       client = server.accept
@@ -42,7 +42,9 @@ class NginxStatusTest < GateTest
     ensure
       client&.close
     end
-    reading = Timeout.timeout(2) { NginxStatus.read }
+    reading = Timeout.timeout(2) do
+      limit ? NginxStatus.response(NginxStatus::REQUEST, limit: limit) : NginxStatus.read
+    end
     assert_equal "GET /stub_status HTTP/1.0\r\n", responder.value unless stall
     reading
   ensure
@@ -59,6 +61,12 @@ class NginxStatusTest < GateTest
     assert_nil sample(ok, STUB.chop)
     assert_nil sample("HTTP/1.0 200 OK\r\n\r\n", "unexpected body\n")
     assert_nil sample("HTTP/1.0 200 OK\r\n\r\n", STUB, ' ' * NginxStatus::LIMIT)
+  end
+
+  def test_large_status_response_preserves_every_chunk
+    body = 'a' * 16_384 + 'b' * 16_384 + 'tail'
+    header = "HTTP/1.1 200 OK\r\nContent-Length: #{body.bytesize}\r\n\r\n"
+    assert_equal body, sample(header, body, limit: AngieMetrics::LIMIT)
   end
 
   def test_unavailable_and_stalled_status

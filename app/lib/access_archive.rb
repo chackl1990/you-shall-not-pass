@@ -324,21 +324,44 @@ module AccessArchive
 
   # Read complete lines backwards, with bounded memory even on a busy server.
   # An incomplete tail is ignored until the next refresh.
-  def reverse_lines(file, budget)
-    offset = file.size
+  def reverse_lines(file, budget, ending: file.size, chunks: nil, ip: '')
+    offset = cursor = ending
     suffix = +''.b
     while offset.positive? && budget.positive?
-      size = [offset, budget, 64 * 1024].min
+      # Gzip is sequential. Read its bounded window in reverse block order
+      # without joining it into another multi-megabyte string.
+      if chunks
+        block = chunks.pop
+        break unless block
+        size = [budget, block.bytesize].min
+        block = block.byteslice(-size, size) if size < block.bytesize
+      else
+        size = [offset, budget, 64 * 1024].min
+        block = file.pread(size, offset - size)
+        break unless block.bytesize == size
+      end
       offset -= size
       budget -= size
-      block = file.pread(size, offset)
-      break unless block.bytesize == size
-      lines = (block << suffix).lines
-      suffix = offset.zero? ? +''.b : lines.shift
-      suffix = +''.b if suffix.bytesize > 10_000
-      lines.reverse_each { |line| return budget if yield(line) == :stop }
+      block << suffix
+      if !ip.empty? && ip.ascii_only? && !block.include?(ip)
+        # Keep the first fragment; the IP itself can straddle two blocks.
+        prefix = block.index("\n")
+        suffix = offset.zero? ? +''.b : (prefix ? block.byteslice(0, prefix + 1) : block)
+        cursor = offset + suffix.bytesize
+      else
+        lines = block.lines
+        suffix = offset.zero? ? +''.b : lines.shift
+        lines.reverse_each do |line|
+          cursor -= line.bytesize
+          return [budget, cursor] if yield(line) == :stop
+        end
+      end
+      if suffix.bytesize > 10_000
+        cursor -= suffix.bytesize
+        suffix = +''.b
+      end
     end
-    budget
+    [budget, cursor]
   end
   private :reverse_lines
 
@@ -379,10 +402,13 @@ module AccessArchive
       next if allowed && !allowed.key?(key)
       next unless ip.empty? || match[:ip].include?(ip)
       next if filter && !filter.match?(match)
-      if last_stamp != match[:stamp]
+      # The validated timestamp is the fixed-width prefix on every layout.
+      # Do not materialize the identical capture on each row in a burst.
+      unless last_stamp && line.start_with?(last_stamp)
         begin
-          at = Time.iso8601(match[:stamp]).to_i
-          last_stamp = match[:stamp]
+          stamp = match[:stamp]
+          at = Time.iso8601(stamp).to_i
+          last_stamp = stamp
         rescue ArgumentError
           next
         end
@@ -407,7 +433,7 @@ module AccessArchive
       parse = reader(scope, ip, service, allowed, raw, path, filter)
       before = rows.size
       open_log(path) do |file|
-        budget = reverse_lines(file, budget) do |line|
+        budget, = reverse_lines(file, budget, ip: ip) do |line|
           row = parse.call(line)
           next unless row
           rows << row
@@ -425,32 +451,24 @@ module AccessArchive
     rows.first(500)
   end
 
-  # Read a bounded window ending at an uncompressed byte offset. Never
-  # create a decompressed file. Only explicit history requests open gzip.
-  def window(file, compressed, ending)
-    if compressed
-      chunks = []
-      total = 0
-      Zlib::GzipReader.wrap(file) do |gzip|
-        while !ending || total < ending
-          size = ending ? [ending - total, 65_536].min : 65_536
-          chunk = gzip.read(size)
-          break if !chunk || chunk.empty?
-          chunks << chunk
-          chunks.shift if chunks.size > MAX_READ / 65_536 + 1
-          total += chunk.bytesize
-        end
+  # Only explicit history requests open gzip. Keep the last window in
+  # memory; an uncompressed file supports reading backwards directly.
+  def gzip_window(file, ending)
+    chunks = []
+    total = 0
+    Zlib::GzipReader.wrap(file) do |gzip|
+      while !ending || total < ending
+        size = ending ? [ending - total, 65_536].min : 65_536
+        chunk = gzip.read(size)
+        break if !chunk || chunk.empty?
+        chunks << chunk
+        chunks.shift if chunks.size > MAX_READ / 65_536 + 1
+        total += chunk.bytesize
       end
-      data = chunks.join
-      data = data.byteslice(-MAX_READ, MAX_READ) if data.bytesize > MAX_READ
-    else
-      total = [ending || file.size, file.size].min
-      size = [total, MAX_READ].min
-      data = size.zero? ? +''.b : file.pread(size, total - size)
     end
-    [data, total]
+    [chunks, total]
   end
-  private :window
+  private :gzip_window
 
   def file_reader(kind, user, scope)
     raise Management::Forbidden unless user['admin'] || kind == 'audit'
@@ -492,7 +510,8 @@ module AccessArchive
   end
 
   def history(user, scopes, scope:, ip:, cursor:, kind: 'access', search: '')
-    if %w[access saved_access].include?(kind)
+    access = %w[access saved_access].include?(kind)
+    if access
       filter = Search.new(search) unless search.empty?
       files = candidates(user, scopes, scope, history: true)
     else
@@ -513,17 +532,21 @@ module AccessArchive
     name, service, allowed, path = files.shift
     ending = offset.to_i if key == name && offset && offset.match?(/\A[1-9]\d{0,17}\z/)
     parse ||= reader(scope, ip, service, allowed, true, path, filter)
-    data, pos = open_log(path) { |file| window(file, name.end_with?('.gz'), ending) }
-    lines = data.lines
-    lines.shift if pos > data.bytesize
     rows = []
-    lines.reverse_each do |line|
-      pos -= line.bytesize
-      row = parse.call(line)
-      rows << row.last if row
-      break if rows.size == 500
+    pos = initial = nil
+    open_log(path) do |file|
+      if name.end_with?('.gz')
+        chunks, initial = gzip_window(file, ending)
+      else
+        initial = [ending || file.size, file.size].min
+      end
+      _, pos = reverse_lines(file, MAX_READ, ending: initial, chunks: chunks, ip: access ? ip : '') do |line|
+        row = parse.call(line)
+        rows << row.last if row
+        :stop if rows.size == 500
+      end
     end
-    more = pos.positive? && !lines.empty? ? "#{name}:#{pos}" : files.first&.first
+    more = pos.positive? && pos < initial ? "#{name}:#{pos}" : files.first&.first
     {lines: rows.reverse!, cursor: more, day: name[0,10]}
   end
 end

@@ -23,14 +23,38 @@ class AngieMetricsTest < GateTest
     read = -> { AngieMetrics.parse(JSON.generate(root), reuse: true) }
     first = read.call
     assert first
+    assert_equal 1, first[:summary][:processing]
     root['timestamp'] = 1
     assert_same first, read.call
+    root['http']['server_zones']['hosts_1']['requests']['processing'] = 10
+    assert_equal 10, read.call[:summary][:processing]
     zones['ysnp_totals']['metrics']['hosts_1_success'] = 7
     assert_equal 7, read.call[:traffic]['hosts:1'][:requests]
     zones['ysnp_totals']['discarded'] = 1
     assert_nil read.call
     root.delete('slabs')
     assert_nil read.call
+  end
+
+  def test_export_appends_to_the_response_and_rechecks_configured_scopes
+    document = data
+    zones = document['server_zones']
+    zones['default_http'] = zones['streams_2'] = zones['hosts_1']
+    sample = AngieMetrics.parse(JSON.generate(document))
+    output = +'prefix'
+    labels = {'hosts:1'=>'configured', 'streams:2'=>'configured'}
+    assert_same output, AngieMetrics.prometheus(sample, labels, output)
+    assert_equal 'prefix' + AngieMetrics.prometheus(sample, labels.keys), output
+    assert_includes output, 'scope="hosts_1"'
+    assert_includes output, 'scope="streams_2"'
+    labels.delete('hosts:1')
+    changed = AngieMetrics.prometheus(sample, labels)
+    refute_includes changed, 'scope="hosts_1"'
+    assert_includes changed, 'scope="streams_2"'
+    assert_includes changed, 'scope="default_http"'
+    assert_equal 1, changed.scan('angie_http_responses_total{scope="streams_2",status="404"} 1').size
+    zones['hosts_1']['responses']['404'] = 2**63
+    assert_nil AngieMetrics.parse(JSON.generate(document))
   end
 
   def test_native_samples_are_bounded_and_only_export_known_scopes_and_labels

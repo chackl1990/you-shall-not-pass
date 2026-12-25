@@ -2,7 +2,7 @@
 <% hosts = visible('hosts')
    streams = visible('streams')
    services = hosts + streams
-   attempts = Access.recent_log('login_logs',@user,scope:'',ip:'',result:'') %>
+   attempts = Access.recent_log('login_logs', @user, limit: 6) %>
 <div class="row row-cards mb-4">
   <% [['Hosts', hosts.size, '/hosts', 'blue'],['Streams',streams.size,'/streams','azure'],['Active services',services.count { |s| s['enabled'] },'/hosts','teal'],['Sign-in locks',visible('locks').count { |l| l['type']!='white' },'/locks','orange']].each do |label,count,url,color| %>
   <div class="col-6 col-xl-3"><a class="card card-link" href="<%= url %>"><div class="card-body">
@@ -249,7 +249,7 @@
   <div class="col-xl-4">
     <div class="card"><div class="card-header"><h2 class="card-title">Ruby-Management · Sign-ins</h2><a href="/logs" class="ms-auto">View log</a></div>
     <% if attempts.empty? %><div class="card-body text-secondary">No sign-in attempts recorded.</div><% end %>
-    <% attempts.first(6).each do |e| %>
+    <% attempts.each do |e| %>
     <div class="card-body py-3 d-flex align-items-center justify-content-between">
       <div><%= h e['ip'] %><br><time class="small text-secondary" data-time="<%= e['at'] %>"></time></div>
       <span class="badge bg-<%= e['success'] ? 'green' : 'red' %>-lt"><%= e['success'] ? 'Success' : 'Failed' %></span>

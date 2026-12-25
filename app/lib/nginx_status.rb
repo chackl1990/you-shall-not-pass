@@ -18,7 +18,10 @@ module NginxStatus
   def read
     body = response(REQUEST, limit: LIMIT)
     match = STATUS.match(body) if body
-    FIELDS.zip(match.captures.map(&:to_i)).to_h if match
+    return unless match
+    result = {}
+    FIELDS.each_with_index { |field, i| result[field] = match[i+1].to_i }
+    result
   end
 
   # Request strings are constants owned by the two monitoring readers.
@@ -28,12 +31,15 @@ module NginxStatus
     Proxy.status_address.connect(timeout: TIMEOUT) do |io|
       return unless io.write_nonblock(request, exception: false) == request.bytesize
       buffer = +''.b
+      # Large API responses span several reads. Reuse a single scratch
+      # buffer for this connection, keeping the deadline and byte cap.
+      chunk = +''.b
       while buffer.bytesize < limit
         remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
         return unless remaining.positive? && io.wait_readable(remaining)
-        chunk = io.read_nonblock([limit - buffer.bytesize, 16_384].min, exception: false)
-        return response_body(buffer) if chunk.nil?
-        buffer << chunk unless chunk == :wait_readable
+        read = io.read_nonblock([limit - buffer.bytesize, 16_384].min, chunk, exception: false)
+        return response_body(buffer) if read.nil?
+        buffer << read unless read == :wait_readable
       end
       nil
     end

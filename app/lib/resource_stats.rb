@@ -46,7 +46,8 @@ class ResourceStats
           next unless stats && stats[id]
           _, user, kernel, start, pages = stats[id]
         else
-          data = read("#{@proc}/#{id}/stat")&.rpartition(') ')&.last&.split
+          # RSS is field 22 after the process name. Leave the unused tail unsplit.
+          data = read("#{@proc}/#{id}/stat")&.rpartition(') ')&.last&.split(' ', 23)
           next unless data && data.length >= 22
           user, kernel, start, pages = data.values_at(11, 12, 19, 21)
         end

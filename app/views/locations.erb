@@ -1,6 +1,6 @@
 <% if @user['admin']
-     lists = Store.all('lists')
-     accounts = Store.all('user_lists') %>
+     lists = @editor_lists
+     accounts = @editor_accounts %>
 <link rel="stylesheet" href="/_gate/locations.css">
 <div class="col-12" id="custom-locations">
   <div class="d-flex gap-2 flex-wrap align-items-center">

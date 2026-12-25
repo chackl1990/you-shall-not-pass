@@ -68,6 +68,24 @@ class LiveTrafficTest < Minitest::Test
     refute_match(/private|192\.0|hosts:|streams:/, [sample(@host), @meter.totals].inspect)
   end
 
+  def test_native_deltas_handle_resets_and_new_scopes_without_changing_samples
+    start
+    append('')
+    build = lambda do |n|
+      LiveTraffic::RESPONSE_FIELDS.merge(requests:n, success:n, bytes:10*n,
+                                         timed_requests:n, duration_seconds:n*0.25).freeze
+    end
+    @meter.native_sample(true, {@host=>build.call(10)}, @now - 6)
+    @meter.native_sample(true, {@host=>build.call(12)}, @now - 4)
+    @meter.native_sample(true, {@host=>build.call(1), @stream=>build.call(3)}, @now)
+    @meter.tick(now:@now)
+    assert_equal 0.3, sample(@host)[:requests_per_second]
+    assert_equal 0.6, sample(@host, @stream)[:requests_per_second]
+    assert_equal 6.0, sample(@host, @stream)[:bytes_per_second]
+    assert_equal 250, sample(@host, @stream)[:average_ms]
+    assert_equal [0,1,0,0,0], @meter.host_counts.fetch(2)
+  end
+
   def test_sampling_boundary_does_not_drop_the_first_request_of_the_new_second
     start
     append(line(at: @now + 1))

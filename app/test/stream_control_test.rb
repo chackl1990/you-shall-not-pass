@@ -67,6 +67,37 @@ class StreamControlTest < GateTest
     [client, peer]
   end
 
+  def test_interleaved_tcp_and_udp_preserve_pending_bytes_and_datagram_boundaries
+    server = UDPSocket.new
+    @sockets << server
+    server.bind('127.0.0.1', @stream['port'])
+    Store.save('streams', @stream.merge('udp'=>true))
+    start
+    Timeout.timeout(8) do
+      first, first_app = open_flow
+      second, second_app = open_flow('127.0.0.2')
+      udp, peer = datagram('127.0.0.1', server)
+      payload = ("\x00\xffBYTES".b * 12_000)
+      first.write(payload)
+      second.write('short')
+      first_app.write('reverse')
+      ["\x00\xfe".b * 15_000, 'small', ''].each do |packet|
+        udp.send(packet, 0)
+        data, address = server.recvfrom(65_535)
+        assert_equal [packet, peer], [data, address]
+        server.send(packet, 0, peer[3], peer[1])
+        assert_equal packet, udp.recv(65_535)
+      end
+      assert_equal 'short', second_app.read(5)
+      assert_equal payload, first_app.read(payload.bytesize)
+      assert_equal 'reverse', first.read(7)
+      first.close_write
+      assert_nil first_app.read(1)
+      first_app.write('after EOF')
+      assert_equal 'after EOF', first.read(9)
+    end
+  end
+
   def test_committed_list_change_rechecks_each_peer_and_preserves_eligible_tcp_and_udp
     server = UDPSocket.new
     @sockets << server

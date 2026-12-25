@@ -35,7 +35,7 @@ class PortalPolicy
       return [204, {}, nil] if op == 'global'
     end
     kind, id = @scope.split(':')
-    @resource = Store.get(kind, id)
+    @resource, settings = Store.service_policy(kind, id)
     return denied(:host_inactive) unless @resource && @resource['enabled']
     if op == 'check' || (op == 'redirect' && data['selector'])
       return denied(:import_pending) if @resource['migration_blocked']
@@ -44,7 +44,6 @@ class PortalPolicy
     elsif op != 'redirect'
       return denied unless Proxy.login?(@resource)
     end
-    settings = Store.settings
     @ip = if @resource['cloudflare_only']
             Access.client_ip(peer, nil, data['cf'], cloudflare:true) { |ip| @verified_visitor = ip }
           else

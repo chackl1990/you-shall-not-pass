@@ -161,15 +161,19 @@ class LiveTraffic
           @unassigned = row.slice(*RESPONSE_FIELDS.keys)
         else
           EMPTY.each_key { |key| @totals[key] += row[key] }
-          @host_counts[scope.split(':').last.to_i] = row.values_at(*CLASSES) if scope.start_with?('hosts:')
+          @host_counts[scope.delete_prefix('hosts:').to_i] = row.values_at(*CLASSES) if scope.start_with?('hosts:')
         end
         previous = @last_native&.[](scope)
         next unless @last_native
         next if previous && row[:requests] == previous[:requests] && row[:bytes] == previous[:bytes]
-        bucket[scope] = row.to_h do |field, n|
-          before = previous&.fetch(field, 0) || 0
-          [field, n < before ? n : n - before]
+        delta = row.dup
+        if previous
+          row.each do |field, n|
+            before = previous.fetch(field, 0)
+            delta[field] = n - before if n >= before
+          end
         end
+        bucket[scope] = delta
       end
       @last_native = rows
       @buckets[now-1] = bucket unless bucket.empty?
@@ -282,9 +286,15 @@ class LiveTraffic
       status = $7.to_i
       blocked = count_block(scope, status, $11, $13) if $13
       return if scope == 'metrics'
-      RamEvents.http(scope, at, status, bytes, $2, $4, $8, received, $11, $12, blocked) if @events
+      peer = $2
+      if @events
+        # Anonymous lines still contribute to counters. Do not materialize
+        # display fields and protocol strings without a peer to log.
+        RamEvents.http(scope, at, status, bytes, peer, peer && $4, peer && $8, received,
+                       peer && $11, peer && $12, blocked)
+      end
       return if scope == 'admin' || (@native_mode && scope != 'default' && status < 400)
-      tally(scope, at, status, bytes, $6.to_f, now, $2, $9 == '1', received)
+      tally(scope, at, status, bytes, $6.to_f, now, peer, $9 == '1', received)
       return
     end
 

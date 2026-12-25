@@ -15,7 +15,8 @@ class ResourceStatsTest < GateTest
     File.write("#{@tmp}/20/task/20/children",'21')
     process = lambda do |id,cpu|
       FileUtils.mkdir_p("#{@tmp}/#{id}")
-      fields = Array.new(22,0)
+      fields = Array.new(50,0) # Include the unused fields after RSS.
+      fields[22] = 12345
       fields[11] = cpu * ResourceStats::HZ
       fields[21] = 5
       File.write("#{@tmp}/#{id}/stat","#{id} (nginx worker) #{fields.join(' ')}")

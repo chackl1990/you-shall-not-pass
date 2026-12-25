@@ -38,6 +38,7 @@ class Monitoring
     duration_seconds: ['http_request_duration_seconds_total', 'Total duration of measured service requests in seconds.']
   }.freeze
 
+  NO_RESPONSES = [0, 0, 0, 0, 0].freeze
   LIFECYCLE = Mutex.new
 
   class << self
@@ -216,7 +217,6 @@ class Monitoring
     enabled = !!pid && Store.native_metrics?
     native = @native_reader.read if status && enabled
     @traffic.native_sample(enabled, native&.dig(:traffic), now) if pid
-    native = native.merge(summary: AngieMetrics.summary(native)) if native
     @guard.synchronize { @sampled_at, @sampled_pid, @nginx, @native = now, pid, status, native }
     return unless pid
     @system = @resources.sample(pid, public_pid: @portal_pid, relay_pid: @streams.pid)
@@ -240,7 +240,7 @@ class Monitoring
 
   def dashboard(user, now: Time.now.to_i)
     # Re-evaluate the user's assignments at request time, not at page load.
-    scopes = Access.scope_labels(user).keys.grep(/\A(?:hosts|streams):/)
+    scopes = Identity.service_scopes(user)
     scopes << 'default' if user['admin'] == true
     at, status, native = latest(now, native: true)
     hosts = {}
@@ -320,7 +320,7 @@ class Monitoring
     end
     if Store.native_metrics?
       write.call('angie_native_metrics_up', :gauge, 'Whether the latest private native Angie API sample succeeded.', native ? 1 : 0)
-      output << AngieMetrics.prometheus(native, Logbook.block_labels.keys) if native
+      AngieMetrics.prometheus(native, Logbook.block_labels, output) if native
     end
     write.call('youshallnotpass_last_sample_timestamp_seconds', :gauge,
                'Unix timestamp of the most recent probe attempt.', at)
@@ -341,9 +341,10 @@ class Monitoring
       output << "# HELP #{name} Logged HTTP responses by configured host ID and status class.\n# TYPE #{name} counter\n"
       counters = @traffic.host_counts
       Logbook.host_names.each do |id, label|
-        counts = counters[id] || [0, 0, 0, 0, 0]
+        counts = counters[id] || NO_RESPONSES
+        prefix = %(#{name}{host_id="#{id}",host_name="#{label}",status_class=")
         counts.each_with_index do |count, i|
-          output << "#{name}{host_id=\"#{id}\",host_name=\"#{label}\",status_class=\"#{STATUS_CLASSES.fetch(i)}\"} #{count}\n"
+          output << prefix << STATUS_CLASSES.fetch(i) << '"} ' << (count.zero? ? '0' : count.to_s) << "\n"
         end
       end
       name = 'youshallnotpass_http_blocked_requests_total'

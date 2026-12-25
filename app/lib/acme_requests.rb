@@ -117,6 +117,20 @@ module Certificates
     row['status']
   end
 
+  # Cache just the badge fields per committed certificate revision. Validation
+  # and DNS waits can change without writes, so resolve them on each request.
+  def statuses
+    revision = Store.certificate_revision
+    cache = @status_rows
+    transaction = Store.db.in_transaction?
+    if transaction || !cache || !cache.first.equal?(revision)
+      rows = Store.all('certificates').map { |row| row.slice('id', 'status', 'deferred') }
+      cache = [revision, rows]
+      @status_rows = cache unless transaction
+    end
+    cache.last.to_h { |row| [row['id'], display_status(row)] }
+  end
+
   def ordering? = !!@active_order_id
   def resume_worker = wake_worker
 

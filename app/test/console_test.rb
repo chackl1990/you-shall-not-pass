@@ -137,6 +137,20 @@ class ConsoleTest < GateTest
     assert_equal 403, @app.get('https://portal.test/_gate/check', env).status
   end
 
+  def test_list_counts_change_without_caching_member_rows_or_permissions
+    admin = Store.save('users', 'username'=>'operator', 'admin'=>true, 'enabled'=>true)
+    token = Identity.issue('admin', Store.settings, admin)
+    Store.save('user_lists', 'name'=>'Empty', 'enabled'=>true, 'type'=>'local')
+    Store.save('members', 'username'=>'other', 'list_id'=>@secret_list['id'])
+    page = request('GET','/user_lists',token:token)
+    assert_includes page.body, 'local · 2 members'
+    assert_includes page.body, 'local · 0 members'
+    Store.delete('members', @member['id'])
+    assert_includes request('GET','/user_lists',token:token).body, 'local · 1 members'
+    Store.save('users', admin.merge('enabled'=>false))
+    refute_includes request('GET','/user_lists',token:token).body, 'Accounting'
+  end
+
   def test_dashboard_after_login_renders_utf8_traffic
     admin = Store.save('users', 'username'=>'operator', 'admin'=>true, 'enabled'=>true)
     token = Identity.issue('admin', Store.settings, admin)
@@ -212,6 +226,7 @@ class ConsoleTest < GateTest
   def test_template_syntax_error_keeps_backtrace_private
     token = Identity.issue('admin', Store.settings, @owner)
     response = nil
+    App::FILE_LOCK.synchronize { App::FILES.clear }
     capture_io do
       ERB.stub(:new, ->(*args) { raise SyntaxError, '(erb):133: private detail' }) do
         response = request('GET','/',token:token)

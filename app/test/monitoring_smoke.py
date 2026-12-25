@@ -454,9 +454,17 @@ def smoke(token):
         page.goto(BASE + "/")
         page.locator("#country-events summary").click()
         page.locator("#country-rows td:last-child").filter(has_text=re.compile("^1$")).wait_for(timeout=22000)
-        metrics_text = anonymous.get("http://127.0.0.1:18092/metrics", headers=headers).text()
+        # The country log runs every second in this fixture. The native
+        # counters update on their own five-second clock.
+        expected_class = 'host_name="Offline backend",status_class="Server-Error (5xx)"} 2'
+        deadline = time.monotonic() + 10
+        while True:
+            metrics_text = anonymous.get("http://127.0.0.1:18092/metrics", headers=headers).text()
+            if expected_class in metrics_text or time.monotonic() >= deadline:
+                break
+            time.sleep(0.25)
         assert 'youshallnotpass_country_events_total{country="ZZ",event="host_5xx"} 1' in metrics_text
-        assert 'host_name="Offline backend",status_class="Server-Error (5xx)"} 2' in metrics_text
+        assert expected_class in metrics_text
         page.goto(BASE + "/monitoring")
         for key in ("persist_tls_rejected", "persist_unassigned_http"):
             field = page.locator(f'input[type=checkbox][name="{key}"]')

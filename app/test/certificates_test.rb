@@ -91,19 +91,37 @@ class CertificatesTest < GateTest
     end
   end
 
+  def test_statuses_follow_commits_and_never_publish_rolled_back_changes
+    row = Store.save('certificates', 'status'=>'pending')
+    id = row['id']
+    assert_equal 'pending', Certificates.statuses[id]
+    Store.db.transaction(rollback: :always) do
+      Store.save('certificates', row.merge('deferred'=>true))
+      assert_equal 'Queued', Certificates.statuses[id]
+    end
+    assert_equal 'pending', Certificates.statuses[id]
+    Store.save('certificates', row.merge('status'=>'issued'))
+    assert_equal 'issued', Certificates.statuses[id]
+    Store.delete('certificates', id)
+    refute Certificates.statuses.key?(id)
+  end
+
   def test_dns_timeout_changes_apply_to_an_active_wait
     row = Store.save('certificates', 'type'=>'acme','dns_provider'=>'cloudflare','propagation'=>60,'status'=>'pending')
+    assert_equal 'pending', Certificates.statuses[row['id']]
     worker = Thread.new { Certificates.send(:wait_for_dns, row, 60) }
     100.times do
       break if Certificates.display_status(row) == 'Waiting for DNS Timeout'
       sleep 0.01
     end
     assert_equal 'Waiting for DNS Timeout', Certificates.display_status(row)
+    assert_equal 'Waiting for DNS Timeout', Certificates.statuses[row['id']]
     assert_raises(ArgumentError) { Certificates.change_timeout(row['id'], '901') }
     Certificates.change_timeout(row['id'], '0')
     assert worker.join(1)
     worker.value
     assert_equal 'pending', Certificates.display_status(row)
+    assert_equal 'pending', Certificates.statuses[row['id']]
     assert_equal 0, Store.get('certificates', row['id'])['propagation']
   ensure
     worker&.kill

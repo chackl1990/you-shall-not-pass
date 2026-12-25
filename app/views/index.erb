@@ -84,14 +84,15 @@
       <% if @user['admin'] %><th scope="col" data-no-sort class="text-end"><%= hosts ? 'Delete' : 'Actions' %></th><% end %>
     </tr></thead>
     <tbody>
-    <% @items.each do |r|
+    <% counts = member_counts if @kind == 'user_lists'
+       @items.each do |r|
          url = "/#{@kind}/#{r['id']}"
          label = r['name'].to_s.empty? ? r['username'] : r['name']
          public_url = hosts && Proxy.public_host_url(r)
          info = case @kind
           when 'streams' then "#{%w[tcp udp].select { |p| r[p] }.join(' / ').upcase} #{r['incoming_port']} → #{r['target']}:#{r['port']}"
           when 'users' then "#{r['username']} · #{r['admin'] ? 'Administrator' : Identity.manager?(r) ? 'Manager' : 'No assignments'}"
-          when 'user_lists' then "#{r['type']} · #{Store.all('members').count { |m| m['list_id']==r['id'] }} members" 
+          when 'user_lists' then "#{r['type']} · #{counts.fetch(r['id'], 0)} members"
           when 'lists' then "#{list_type_label(r['type'])} · #{r['type']=='feed' ? Feeds.status(r).values_at('status','count').join(' · ') : Array(r[r['type']=='combined' ? 'list_ids' : 'entries']).size}"
           when 'certificates' then "#{r['type']} · #{r['domains'].join(', ')}"
          end %>

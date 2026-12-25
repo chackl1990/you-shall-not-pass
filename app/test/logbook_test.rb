@@ -434,6 +434,41 @@ class LogbookTest < GateTest
     assert_empty Dir[File.join(@tmp, 'logs', '{hosts,streams,legacy}', '**', '*.log.gz')]
   end
 
+  def test_ip_search_across_blocks_and_history_page_boundaries_before_and_after_gzip
+    AccessArchive.configure([@scope], startup: true)
+    RamEvents.record(JSON.parse(line), @now - 86_400)
+    AccessArchive.flush
+    path = access_files.first
+    miss = File.binread(path)
+    ip = '203.0.113.42'
+    hit = miss.sub('192.0.2.1', ip)
+    # Split the requested IP across a 64 KiB block boundary. The newer
+    # block has no other matches and the newest 4 MiB contain none at all.
+    block = 65_536
+    data = hit * 500
+    pad = lambda do |size|
+      count, extra = size.divmod(miss.bytesize)
+      data << miss * count << "\n" * extra
+    end
+    pad.call(2 * block - data.bytesize - hit.index(ip) - 5)
+    data << hit
+    pad.call(3 * block + AccessArchive::MAX_READ - data.bytesize)
+    File.binwrite(path, data)
+    page = ->(cursor) { AccessArchive.history(@manager, [@scope], scope: @scope, ip: ip, cursor: cursor) }
+    2.times do |pass|
+      AccessArchive.rotate if pass == 1
+      empty = page.call('')
+      assert_empty empty[:lines]
+      refute_nil empty[:cursor]
+      latest = page.call(empty[:cursor])
+      assert_equal 500, latest[:lines].length
+      refute_nil latest[:cursor]
+      first = page.call(latest[:cursor])
+      assert_nil first[:cursor]
+      assert_equal hit * 501, (first[:lines] + latest[:lines]).join
+    end
+  end
+
   def test_saved_host_and_stream_events_obey_current_permissions_and_retention
     Store.save('settings', Store.settings.merge('retention' => 1))
     stream = Store.save('streams', 'name' => 'TCP')
@@ -559,6 +594,19 @@ class LogbookTest < GateTest
     metadata = "\xe4\x4anode_count\xa1\x18\x4brecord_size\xa1\x18\x4aip_version\xa1\x04\x4ddatabase_type\x47Country".b
     record = "\xe1\x47country\xe1\x48iso_code\x42".b + code
     File.binwrite(Feeds.mmdb, nodes + "\0" * 16 + record + "\xab\xcd\xefMaxMind.com".b + metadata)
+  end
+
+  def test_policy_reader_detects_country_database_replacement_and_removal
+    ip = Access.address('8.42.1.1')
+    country_fixture('AT')
+    assert_equal 'AT', Feeds.country(ip)
+    File.rename(Feeds.mmdb, Feeds.mmdb + '.old')
+    country_fixture('DE')
+    assert_equal 'DE', Feeds.country(ip)
+    File.delete(Feeds.mmdb)
+    assert_raises(Access::Unavailable) { Feeds.country(ip) }
+    File.binwrite(Feeds.mmdb, 'invalid')
+    assert_raises(Access::Unavailable) { Feeds.country(ip) }
   end
 
   def test_access_log_uses_configured_hostname_and_cached_country_without_counting

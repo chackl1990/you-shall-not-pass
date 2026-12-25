@@ -41,9 +41,9 @@ module Gate
   end
 
   def stream_allowed?(id, ip)
-    stream = Store.get('streams', id)
+    stream, settings = Store.service_policy('streams', id)
     return false unless stream && stream['enabled']
-    decision = Access.check(stream, ip, scope: "streams:#{id}")
+    decision = Access.check(stream, ip, scope: "streams:#{id}", settings: settings)
     return false unless %i[allow login].include?(decision)
     return decision == :allow unless Proxy.login?(stream)
     now = Time.now.to_i

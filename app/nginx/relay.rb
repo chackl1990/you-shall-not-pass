@@ -23,6 +23,9 @@ class Relay
     @associations = {}
     @next_review = 0
     @denied = {}
+    # The event loop sends datagrams synchronously and copies pending TCP
+    # data into each flow before reading again. One scratch buffer suffices.
+    @read_buffer = +''.b
     @stopped = false
   end
 
@@ -54,7 +57,8 @@ class Relay
       return
     end
 
-    readable = @listeners.values.to_h { |l| [l.socket, l] }
+    readable = {}
+    @listeners.each_value { |listener| readable[listener.socket] = listener }
     writable = {}
     @flows.each_value do |flow|
       if flow.pending
@@ -62,10 +66,14 @@ class Relay
       elsif flow.client.nil?
         readable[flow.backend] = flow
       else
-        [flow.client, flow.backend].each do |io|
-          readable[io] = flow if !flow.eof[io] && flow.buffers[opposite(flow, io)].empty?
-          writable[io] = flow unless flow.buffers[io].empty?
-        end
+        client = flow.client
+        backend = flow.backend
+        to_client = !flow.buffers[client].empty?
+        to_backend = !flow.buffers[backend].empty?
+        readable[client] = flow unless to_backend || flow.eof[client]
+        writable[client] = flow if to_client
+        readable[backend] = flow unless to_client || flow.eof[backend]
+        writable[backend] = flow if to_backend
       end
     end
     readable[@wake] = nil if @wake
@@ -223,7 +231,7 @@ class Relay
   end
 
   def packet(listener)
-    incoming = listener.socket.recvfrom_nonblock(65_535, exception: false)
+    incoming = listener.socket.recvfrom_nonblock(65_535, 0, @read_buffer, exception: false)
     return if incoming == :wait_readable
     data, peer = incoming
     key = [listener.socket, peer.to_sockaddr]
@@ -247,14 +255,14 @@ class Relay
 
   def receive(flow, source)
     unless flow.client
-      packet = source.recv_nonblock(65_535, exception: false)
+      packet = source.recv_nonblock(65_535, 0, @read_buffer, exception: false)
       return if packet == :wait_readable
       sent = flow.listener.socket.send(packet, Socket::MSG_DONTWAIT, flow.peer)
       @stats.change("udp",:downstream_bytes_total,sent)
       return
     end
 
-    data = source.read_nonblock(CHUNK, exception: false)
+    data = source.read_nonblock(CHUNK, @read_buffer, exception: false)
     return if data == :wait_readable
     destination = opposite(flow, source)
     if data.nil?
@@ -284,7 +292,7 @@ class Relay
     sent = destination.write_nonblock(bytes, exception: false)
     return if sent == :wait_writable
     @stats.change("tcp", destination == flow.client ? :downstream_bytes_total : :upstream_bytes_total, sent)
-    bytes.slice!(0,sent)
+    sent == bytes.bytesize ? bytes.clear : bytes.slice!(0,sent)
   rescue SystemCallError, IOError
     drop(flow)
   end

@@ -387,6 +387,22 @@ class MonitoringTest < GateTest
     assert_equal 403,request('/monitoring/live',user:@manager).status
   end
 
+  def test_admin_dashboard_reads_current_service_ids_without_decoding_configuration
+    # Disabled services keep their zero-valued dashboard rows. A committed
+    # addition or removal must be visible even before another sampler pass.
+    host = Store.save('hosts', 'name'=>'idle', 'enabled'=>false)
+    read = Store.method(:all)
+    Store.stub(:all, ->(kind) { refute_includes %w[hosts streams], kind; read.call(kind) }) do
+      assert_equal ["hosts:#{@owned['id']}"], @monitor.dashboard(@manager, now:@now)[:hosts].keys
+      Store.save('hosts', @owned.merge('manager_ids'=>[]))
+      assert_empty @monitor.dashboard(@manager, now:@now)[:hosts]
+      scopes = @monitor.dashboard(@admin, now:@now)[:hosts].keys
+      assert_equal ["hosts:#{@owned['id']}", "hosts:#{host['id']}", 'default'], scopes
+      Store.delete('hosts', host['id'])
+      refute_includes @monitor.dashboard(@admin, now:@now)[:hosts].keys, "hosts:#{host['id']}"
+    end
+  end
+
   def test_certificate_metrics_are_cached_and_expiry_is_live
     now = Time.now.to_i
     row = Store.save('certificates', 'name'=>"A\"b\nc", 'status'=>'ready', 'valid_from'=>now-86400, 'expires_at'=>now+43200)

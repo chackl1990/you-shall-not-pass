@@ -40,13 +40,20 @@ module Store
         index %i[kind id]
         index %i[kind updated]
       end
-      # Reuse the two hot query plans, never their results. Each decision
+      # Reuse the hot query plans, never their results. Each decision
       # sees current policy and revocations, including in transactions.
       payloads = db[:records].select(:payload)
       # Always exhaust SQLite's cursor. A prepared :first can keep a WAL
       # snapshot open on this connection after another thread commits.
       @record = payloads.where(kind: :$kind, id: :$id).prepare(:select, :record_by_id)
       @records = payloads.where(kind: :$kind).order(:id).prepare(:select, :records_by_kind)
+      # A service decision needs both records. Use two primary-key lookups
+      # in one statement, keeping both inputs on the same SQLite snapshot.
+      @service = db.from(Sequel.as(:records, :service))
+        .join(Sequel.as(:records, :settings), id: 1, kind: 'settings')
+        .where(Sequel[:service][:kind] => :$kind, Sequel[:service][:id] => :$id)
+        .select(Sequel[:service][:payload].as(:resource), Sequel[:settings][:payload].as(:settings))
+        .prepare(:select, :service_policy)
       save('settings', {'name'=>'Settings', 'timezone'=>ENV.fetch('TZ', 'Europe/Vienna'),
                         'global_ids'=>[], 'trusted_proxies'=>[], 'blocked_response'=>'444',
                         'monitoring_enabled'=>true}) unless get('settings', 1)
@@ -109,6 +116,11 @@ module Store
       return unless id
       s = @record.call(kind:kind.to_s.encode(Encoding::UTF_8), id:Integer(id)).first&.fetch(:payload)
       JSON.parse(s) if s
+    end
+
+    def service_policy(kind, id)
+      row = @service.call(kind:kind.to_s.encode(Encoding::UTF_8), id:Integer(id)).first
+      [JSON.parse(row[:resource]), JSON.parse(row[:settings])] if row
     end
 
     def save(kind, hash)

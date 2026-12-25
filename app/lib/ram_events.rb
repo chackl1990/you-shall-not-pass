@@ -85,7 +85,9 @@ module RamEvents
   end
 
   def recent
-    @guard.synchronize { @ring.rotate(@index).reverse.compact }
+    rows = @guard.synchronize { @ring.rotate(@index) }
+    rows.compact!
+    rows.reverse!
   end
 
   # Intern the few valid pairs once. Never expose a raw log value as a label
@@ -123,12 +125,14 @@ module RamEvents
     if ip && global?
       # Do not keep an entire access-log chunk alive for a long IPv6 value.
       ip = +''.b << ip if ip.bytesize > 20
-      event = {'at'=>at, 'scope'=>scope, 'status'=>status, 'bytes'=>bytes,
-           'ip'=>ip, 'method'=>Logbook::METHODS.include?(method) ? method : 'OTHER'}
+      # Share recurring validated labels across the RAM ring and writer queue.
+      # Never intern an IP address, URL or unrecognised method.
+      event = {'at'=>at, 'scope'=>-scope, 'status'=>status, 'bytes'=>bytes,
+               'ip'=>ip, 'method'=>Logbook::METHODS.include?(method) ? -method : 'OTHER'}
       # Keep the incoming protocol even when URL storage is disabled.
-      event['scheme'] = scheme if AccessArchive::SCHEME_PREFIX.key?(scheme)
+      event['scheme'] = -scheme if AccessArchive::SCHEME_PREFIX.key?(scheme)
       if source && (AccessArchive::ACME_SOURCES.include?(source) || (status >= 400 && AccessArchive::ERROR_SOURCES.include?(source)))
-        event['source'] = source
+        event['source'] = -source
       end
       event['block'] = blocked.last if blocked
       event['url'] = url if url && !url.eql?('')

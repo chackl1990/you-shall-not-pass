@@ -100,7 +100,7 @@ class App
     return [404, HEADERS.dup, []] if @scope == 'admin' && @path == '/metrics'
     @resource = Store.settings
     @peer = env.fetch('HTTP_X_GATE_IP')
-    @ip = Access.client_ip(@peer,env['HTTP_X_FORWARDED_FOR'],env['HTTP_X_REAL_IP'])
+    @ip = Access.client_ip(@peer,env['HTTP_X_FORWARDED_FOR'],env['HTTP_X_REAL_IP'], settings:@resource)
     decision = Access.check(nil, @ip, scope:'admin', peer:@peer, settings:@resource) { |reason| return policy_denial(reason) }
     return denied unless decision == :allow
     return denied unless @req.ssl?
@@ -115,7 +115,9 @@ class App
     file = @path.delete_prefix(login_asset ? '/login/' : '/_gate/')
     if login_asset ? PUBLIC_ASSETS.include?(file) : @path.start_with?('/_gate/') && asset_allowed?(file)
       type = Rack::Mime.mime_type(File.extname(file))
-      return [200, HEADERS.merge('content-type'=>type), [File.binread(File.join(ROOT,'public',file))]]
+      path = File.join(ROOT,'public',file)
+      bytes = App.cached_file(path) { File.binread(path).freeze }
+      return [200, HEADERS.merge('content-type'=>type), [bytes]]
     end
 
     if @scope == 'admin' && @path.start_with?('/api/')
@@ -196,8 +198,31 @@ class App
     [RequestBlock::INTERNAL, HEADERS.merge(headers), []]
   end
 
+  # Only fixed templates and allowlisted static assets enter this cache. Never
+  # retain a binding, a rendered response or request state. Recheck the file
+  # on every use, including atomic replacements in a development checkout.
+  FILE_LOCK = Mutex.new
+  FILES = {}
+  def self.cached_file(path)
+    FILE_LOCK.synchronize do
+      stat = File.stat(path)
+      version = [stat.dev, stat.ino, stat.size, stat.mtime, stat.ctime]
+      cached = FILES[path]
+      return cached.last if cached && cached.first == version
+      value = yield
+      FILES[path] = [version, value]
+      value
+    end
+  end
+
   def partial(name)
-    ERB.new(File.read(File.join(ROOT,'views',"#{name}.erb"), encoding: Encoding::UTF_8),trim_mode:'-').result(binding)
+    path = File.join(ROOT, 'views', "#{name}.erb")
+    template = App.cached_file(path) do
+      mod = Module.new
+      ERB.new(File.read(path, encoding: Encoding::UTF_8), trim_mode:'-').def_method(mod, 'render_view', path)
+      mod.instance_method(:render_view)
+    end
+    template.bind_call(self)
   end
 
   def render(name,title)

@@ -74,6 +74,11 @@ module Admin
     links
   end
 
+  def member_counts
+    list_id = Sequel.function(:json_extract, :payload, '$.list_id')
+    Store.db[:records].where(kind:'members').group_and_count(list_id.as(:list_id)).to_hash(:list_id, :count)
+  end
+
   def visible(kind)
     Store.all(kind).select { |row| Management.permitted?(@user,kind,row) }
   end
@@ -110,7 +115,7 @@ module Admin
       return redirect('/certificates?diagnostics=1#http-test')
     when '/certificates/status'
       raise Management::Forbidden unless @req.get? && @user['admin']
-      return json(Store.all('certificates').to_h { |row| [row['id'], Certificates.display_status(row)] })
+      return json(Certificates.statuses)
     when '/certificates/check', '/certificates/threshold'
       raise Management::Forbidden unless @user['admin']
       return json({error:'Method not allowed'},405) unless @req.post?

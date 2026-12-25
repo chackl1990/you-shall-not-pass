@@ -496,6 +496,7 @@ If you selected Docker-managed storage, identify the exact data volume before sh
 | Route subpaths to other upstreams | [Custom locations](docs/locations.md) |
 | Preview a SQLite migration | [Import procedure](docs/migration.md) |
 | Scrape metrics and interpret the dashboard | [Monitoring](docs/monitoring.md) |
+| Compare CPU time, memory use and benchmark workloads | [Performance measurements](docs/performance.md) |
 | Automate changes | [Native and NPM-style APIs](docs/api.md) |
 | Back up or restore an installation | [Scheduled snapshots, console restore and offline recovery](docs/backup.md) |
 | Resolve lockout from the Docker host | [Local recovery](docs/recovery.md) |

@@ -2,17 +2,19 @@
    admin = @user['admin']
    service = %w[hosts streams].include?(@kind)
    web = @kind == 'hosts'
-   users = Store.all('users')
    opts = ->(items) { items.to_h { |o| [o['id'], o['username'] || o['name']] } }
-   users_opt = opts.call(users)
-   lists = opts.call(Store.all('lists'))
-   certs = {''=>'Default self-signed certificate'}.merge(opts.call(Store.all('certificates').select { |c| c['status']=='ready' }.sort_by { |c| c['name'].to_s.downcase }))
-   certs = {'auto'=>'Automatic · Match domains'}.merge(certs) if web && !r['id']
+   if service || @kind == 'settings'
+     @editor_lists = Store.all('lists')
+     lists = opts.call(@editor_lists)
+     certs = {''=>'Default self-signed certificate'}.merge(opts.call(Store.all('certificates').select { |c| c['status']=='ready' }.sort_by { |c| c['name'].to_s.downcase }))
+     certs = {'auto'=>'Automatic · Match domains'}.merge(certs) if web && !r['id']
+   end
    local_password = @kind=='users' || (@kind=='members' && @parent['type']=='local')
    hints = {'http3'=>'http3-hint', 'cloudflare_only'=>'cloudflare-rule-hint',
             'persist_access_log'=>'persist-hint persist-warning'}
    sections = {}
    if service
+     @editor_accounts = Store.all('user_lists')
      sections['General'] = [['name','Service name'],['enabled','Enabled',:check],['persist_access_log','Persist access logs',:check,LogFiles.persist?(r)]]
      if web
        types = admin ? Admin::HOST_TYPES : Admin::HOST_TYPES.except('management')
@@ -34,10 +36,10 @@
        ['logic','Combine network and login',{'and'=>'AND · Network and login','or'=>'OR · Network or login'}],['bypass_ids','Skip login for permitted clients on these lists',lists]]
      sections['Access'].unshift(['cloudflare_only','Require Cloudflare connection',:check]) if web
      sections['Login'] = [['login','Authentication',Admin::LOGIN_METHODS],
-       ['user_list_ids','Application user lists',opts.call(Store.all('user_lists'))],
-       ['otp_bypass_ids','Skip OTP only · IP and network lists',opts.call(Store.all('lists').select { |l| %w[ip network].include?(l['type']) })],['new_key','Create a named TOTP-only key']]
+       ['user_list_ids','Application user lists',opts.call(@editor_accounts)],
+       ['otp_bypass_ids','Skip OTP only · IP and network lists',opts.call(@editor_lists.select { |l| %w[ip network].include?(l['type']) })],['new_key','Create a named TOTP-only key']]
      sections['Login'] << ['forward_auth','Pass Authorization to upstream',:check] if web
-     sections['Managers'] = [['manager_ids','Assigned managers',users_opt]] if admin
+     sections['Managers'] = [['manager_ids','Assigned managers',opts.call(Store.all('users'))]] if admin
      sections['Advanced'] = [['upstream_keepalive','Reuse HTTP/1.1 upstream connections',:check,false],['proxy_request_buffering','Buffer request bodies before forwarding',:check,true],['tuning','Proxy settings',:area],['locations','Custom locations · JSON array',:area,[]],['advanced','Custom Angie configuration · Server directives',:area]] if admin && web
    elsif %w[users members].include?(@kind)
      sections['Account'] = [['username','Username'],['name','Display name'],['email','Email'],['enabled','Active',:check]]

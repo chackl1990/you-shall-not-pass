@@ -13,6 +13,7 @@ module Access
 
   def setup
     @compiled_lists = {}
+    @static_rules = {}
     Feeds.setup
     Logbook.setup
     # Keep locks for other hosts out of the hot path, even when automatic
@@ -40,14 +41,14 @@ module Access
   end
 
   def range(value)
-    first, last = value.split('-', 2)
-    if last
+    if value.include?('-')
+      first, last = value.split('-', 2)
       left, right = address(first), address(last)
       raise ArgumentError, 'Invalid IP range' unless left.family == right.family && left.to_i <= right.to_i
       left..right
     elsif value.include?('/')
       raise ArgumentError, 'Expected CIDR' unless value.match?(/\A[\da-fA-F.:]+\/\d{1,3}\z/)
-      raise ArgumentError, 'Use IPv4 CIDR instead' if IPAddr.new(value.split('/').first).ipv4_mapped?
+      raise ArgumentError, 'Use IPv4 CIDR instead' if value.include?(':') && IPAddr.new(value.split('/').first).ipv4_mapped?
       IPAddr.new(value).to_range
     else
       ip = address(value)
@@ -58,22 +59,35 @@ module Access
   # Binary search over disjoint intervals, shared by feed and local list matching.
   class Ranges
     def initialize(values)
-      @by_family = values.map { |value| Access.range(value) }.group_by { |r| r.begin.family }
+      # Drop the IPAddr/Range objects immediately. Keep two dense integer
+      # arrays per family instead of one heap object per retained interval.
+      @by_family = {}
+      values.each do |value|
+        r = Access.range(value)
+        (@by_family[r.begin.family] ||= []) << [r.begin.to_i, r.end.to_i]
+      end
       @by_family.transform_values! do |ranges|
-        ranges.sort_by { |r| r.begin.to_i }.each_with_object([]) do |r, result|
-          if !result.empty? && result.last[1] + 1 >= r.begin.to_i
-            result.last[1] = [result.last[1], r.end.to_i].max
+        starts = []
+        ends = []
+        ranges.sort_by!(&:first)
+        ranges.each do |first, last|
+          if !ends.empty? && first <= ends.last + 1
+            ends[-1] = last if last > ends.last
           else
-            result << [r.begin.to_i, r.end.to_i]
+            starts << first
+            ends << last
           end
         end
+        [starts, ends]
       end
     end
 
     def include?(ip)
+      starts, ends = @by_family[ip.family]
+      return false unless ends
       value = ip.to_i
-      found = @by_family[ip.family]&.bsearch { |_, last| last >= value }
-      !!found && value >= found.first
+      index = ends.bsearch_index { |last| last >= value }
+      !index.nil? && value >= starts[index]
     end
   end
 
@@ -179,13 +193,21 @@ module Access
     settings
   end
 
+  # Cache only parsed address bounds, keyed by the exact rule text. Lock
+  # type, expiry, scope, assignments and DNS answers are checked afresh.
+  RULE_LOCK = Mutex.new
   def matches?(rule, ip)
-    if dns?(rule)
-      Feeds.dns(rule).include?(ip.to_s)
-    else
+    bounds = RULE_LOCK.synchronize { @static_rules[rule] }
+    unless bounds
+      return Feeds.dns(rule).include?(ip.to_s) if dns?(rule)
       r = range(rule)
-      r.begin.family == ip.family && r.cover?(ip)
+      bounds = [r.begin.family, r.begin.to_i, r.end.to_i].freeze
+      RULE_LOCK.synchronize do
+        @static_rules.shift if @static_rules.size >= 1024
+        @static_rules[rule] = bounds
+      end
     end
+    ip.family == bounds[0] && ip.to_i.between?(bounds[1], bounds[2])
   end
 
   # Walk from the TCP peer inward. Untrusted peers cannot choose the visitor address.
@@ -201,6 +223,7 @@ module Access
       return visitor
     end
     trusted = Array((settings || Store.settings)['trusted_proxies'])
+    return current.to_s if trusted.empty?
     chain.split(',', -1).reverse_each do |hop|
       break unless trusted.any? { |rule| matches?(rule, current) }
       current = address(hop.strip)
@@ -430,10 +453,10 @@ module Access
   # The NPM log API filters this projection by authorized scope.
   def http_log = Logbook.recent_http
 
-  def recent_log(kind, user, scope: '', ip: '', result: '')
+  def recent_log(kind, user, scope: '', ip: '', result: '', limit: 500)
     return Logbook.errors(user) if kind == 'errors'
     raise ArgumentError, 'Unknown log' unless %w[access saved_access login_logs audit].include?(kind)
-    labels = scope_labels(user)
+    labels = scope_labels(user) unless user['admin'] && %w[login_logs audit].include?(kind)
     if kind == 'saved_access'
       return AccessArchive.recent(user, labels.keys, scope: scope, ip: ip)
     end
@@ -452,7 +475,7 @@ module Access
         query = query.where(Sequel.function(:json_extract, :payload, '$.success') => (result == 'success' ? 1 : 0))
       end
     end
-    query.reverse_order(:id).limit(500).select_map(:payload).map do |s|
+    query.reverse_order(:id).limit(limit).select_map(:payload).map do |s|
       row = JSON.parse(s)
       if kind == 'login_logs'
         row.slice('at', 'ip', 'scope', 'success', 'setup')

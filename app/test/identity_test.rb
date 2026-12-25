@@ -40,6 +40,38 @@ class IdentityTest < GateTest
     refute Identity.password_user(@scope, @host, 'owner', PASSWORD)
   end
 
+  def test_assignment_query_preserves_numeric_ids_and_immediate_revocation
+    manager = Store.save('users', 'username'=>'manager', 'enabled'=>true)
+    id = manager['id']
+    [[id.to_s], [true], {'other'=>id}, nil].each do |invalid|
+      Store.save('hosts', @host.merge('manager_ids'=>invalid))
+      refute Identity.manager?(manager)
+    end
+    Store.db.transaction(rollback: :always) do
+      Store.save('hosts', @host.merge('manager_ids'=>[id]))
+      assert Identity.manager?(manager)
+    end
+    refute Identity.manager?(manager)
+    stream = Store.save('streams', 'manager_ids'=>[id])
+    assert Identity.manager?(manager)
+    refute Identity.manager?(manager.merge('list_id'=>1))
+    Thread.new { Store.delete('streams', stream['id']) }.value
+    refute Identity.manager?(manager)
+  end
+
+  def test_service_policy_uses_current_service_and_settings
+    id = @host['id']
+    assert_equal [@host, Store.settings], Store.service_policy('hosts'.b, id.to_s)
+    Store.db.transaction(rollback: :always) do
+      settings = Store.save('settings', Store.settings.merge('global_ids'=>[9]))
+      changed = Store.save('hosts', @host.merge('enabled'=>false))
+      assert_equal [changed, settings], Store.service_policy('hosts', id)
+    end
+    assert_equal [@host, Store.settings], Store.service_policy('hosts', id)
+    Thread.new { Store.delete('hosts', id) }.value
+    assert_nil Store.service_policy('hosts', id)
+  end
+
   def test_basic_passwords_are_local_to_each_assigned_list
     second = Store.save('user_lists', @list.merge('id'=>nil,'name'=>'Other'))
     other = Store.save('members', @user.merge('id'=>nil,'list_id'=>second['id'],

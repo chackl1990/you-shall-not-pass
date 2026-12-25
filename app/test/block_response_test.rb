@@ -5,6 +5,7 @@ require_relative '../lib/app'
 require_relative 'portal_client'
 require 'puma'
 require 'timeout'
+require 'uri'
 
 # A 444 must be an empty connection on the wire, never an HTTP 444 reply.
 # Read Angie's own access log so that the tests cover internal redirects too.
@@ -295,8 +296,13 @@ class BlockResponseTest < GateTest
       assert_includes h2, 'version=2'
       logs = File.readlines(Logbook.active).map { |line| JSON.parse(line) }
       assert_equal %w[http1.1 http2 http3 https1.1], logs.map { |row| row['scheme'].split('-').first }.uniq.sort
-      assert logs.any? { |row| row['scheme'] == 'http3-http1.1' && row['url'].start_with?('https://quic.test') }
-      assert logs.any? { |row| row['scheme'] == 'http2-http1.1' && row['url'].start_with?('https://tcp.test') }
+      targets = logs.filter_map do |row|
+        next unless row['url']
+        uri = URI.parse(row['url'])
+        [row['scheme'], uri.scheme, uri.host]
+      end
+      assert_includes targets, %w[http3-http1.1 https quic.test]
+      assert_includes targets, %w[http2-http1.1 https tcp.test]
     end
   end
 

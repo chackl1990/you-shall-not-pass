@@ -152,9 +152,10 @@ class LiveTrafficTest < Minitest::Test
     countries.define_singleton_method(:record) { |event, peer| events << [event, peer] }
     rows = [502, 504].flat_map do |status|
       [0, 1].map do |gateway|
-        row = nginx_line(code: status).sub('}', %Q(,"gateway":#{gateway}}))
+        event = JSON.parse(nginx_line(code: status)).merge('gateway'=>gateway)
+        row = JSON.generate(event) + "\n"
         assert LiveTraffic::NGINX_LINE.match?(row)
-        status == 502 ? row : row.sub('{"scope"', '{ "scope"')
+        status == 502 ? row : row.insert(1, ' ')
       end
     end
     append(rows.join + nginx_line(code: 500))
@@ -196,7 +197,7 @@ class LiveTrafficTest < Minitest::Test
     invalid = [nginx_line(scope:'hosts:02'), nginx_line(scope:'streams:0'),
                nginx_line(bytes:2**53 + 1), nginx_line(bytes:-1), nginx_line(bytes:'043'),
                nginx_line(code:600), nginx_line(at:@now + 2), nginx_line(duration:'00.333'),
-               nginx_line.sub('}', '}junk'), nginx_line.sub('GET','broken"field')]
+               nginx_line.chomp + "junk\n", nginx_line(method:'broken"field')]
     append(invalid.join)
     @meter.tick(now:@now, hosts:[2])
     assert_equal 0, @meter.totals[:requests]

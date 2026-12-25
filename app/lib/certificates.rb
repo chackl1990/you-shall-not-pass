@@ -444,7 +444,13 @@ module Certificates
 
   def configure_acme(row, options)
     raise ArgumentError, 'Accept the ACME terms of service' unless options['terms'] == true
-    raise ArgumentError, 'Supply a valid account email' unless /\A[^\s@]+@[^\s@]+\.[^\s@]+\z/.match?(options['email'].to_s)
+    email = options['email']
+    local, _, domain = email.to_s.partition('@')
+    dot = domain.index('.', 1)
+    unless email.is_a?(String) && !local.empty? && dot && dot < domain.length - 1 &&
+           !domain.include?('@') && !email.match?(/\s/)
+      raise ArgumentError, 'Supply a valid account email'
+    end
     raise ArgumentError, 'ACME requires DNS names' if row['domains'].any? { |name| ip?(name) }
     row.merge!('email' => options['email'], 'staging' => options['staging'] == true,
                'dns_provider' => options['dns_provider'].to_s, 'terms' => true)

@@ -66,6 +66,29 @@ Administrators can open **Certificates → Test HTTP-01 routing** for a local ch
 With **Persist access logs** enabled, open **Logs → Access → [HTTP-01 source](docs/monitoring.md#http-01-response-sources)**. Filter for `acme-ruby` (local proof), `acme-passthrough` (device response) or `acme-missing` (no proof and passthrough off). Challenge tokens stay hidden.
 
 <details>
+<summary><strong>HTTP-01 diagnostics</strong> · Local test, Let’s Debug and dashboard results</summary>
+
+### Local test
+
+**Run local test** checks whether Angie returns the temporary proof from Ruby-Management. The example shows a successful loopback request. Check public DNS and firewall rules separately.
+
+[![Certificates page with the sidebar and a successful local HTTP-01 test for photos.example.org](docs/screenshots/http01-local.png)](docs/screenshots/http01-local.png)
+
+### External test
+
+Read the privacy notice and confirm before selecting **Run external test**. This example uses a simulated Let’s Debug response. The warning indicates that different IP addresses returned inconsistent responses. No domain was submitted for these screenshots.
+
+[![Certificates page showing the Let’s Debug privacy notice, consent checkbox and simulated warning about multiple IP addresses](docs/screenshots/http01-external.png)](docs/screenshots/http01-external.png)
+
+### Dashboard result
+
+Administrators see the latest result at the top of **Overview** for 15 minutes. A completed external test links to the public report. The screenshot shows the same simulated warning and one minute of sample traffic.
+
+[![Overview dashboard with the sidebar, latest HTTP-01 result and one minute of sample traffic](docs/screenshots/http01-dashboard.png)](docs/screenshots/http01-dashboard.png)
+
+</details>
+
+<details>
 <summary><strong>HTTP-01 screenshots</strong> · Validation and device passthrough</summary>
 
 | Certificates → Let's Encrypt | Hosts → TLS |

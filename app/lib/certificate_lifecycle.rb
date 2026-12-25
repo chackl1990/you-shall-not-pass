@@ -4,8 +4,10 @@
 # before accessing these methods. Never serialize complete records in responses.
 module Certificates
   INACTIVE = %w[awaiting_upload revoking revoke_failed revoked].freeze
-  CERTIFICATE_PEM = /-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+\/=\s]+-----END CERTIFICATE-----/
-  KEY_PEM = /\A\s*-----BEGIN ((?:RSA |EC )?PRIVATE KEY)-----\s+[A-Za-z0-9+\/=\s]+-----END \1-----\s*\z/
+  # Separate the header whitespace from the first base64 byte. Anchor each
+  # certificate at the previous block's end so malformed input fails in place.
+  CERTIFICATE_PEM = /\G\s*(-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+\/=][A-Za-z0-9+\/=\s]*-----END CERTIFICATE-----)/
+  KEY_PEM = /\A\s*-----BEGIN ((?:RSA |EC )?PRIVATE KEY)-----\s+[A-Za-z0-9+\/=][A-Za-z0-9+\/=\s]*-----END \1-----\s*\z/
   REVOCATION_REASONS = [0, 1, 4, 5].freeze
 
   # NPM creates a certificate record before sending a separate multipart upload.
@@ -233,8 +235,13 @@ module Certificates
     unless input.is_a?(String) && input.bytesize <= 524_288 && input.ascii_only?
       raise ArgumentError, 'Expected a PEM certificate chain of at most 512 KiB'
     end
-    blocks = input.scan(CERTIFICATE_PEM)
-    unless (1..20).cover?(blocks.size) && input.gsub(CERTIFICATE_PEM, '').strip.empty?
+    blocks = []
+    offset = 0
+    while blocks.size < 20 && (match = CERTIFICATE_PEM.match(input, offset))
+      blocks << match[1]
+      offset = match.end(0)
+    end
+    unless blocks.any? && input.byteslice(offset..).match?(/\A\s*\z/)
       raise ArgumentError, 'Expected one PEM server certificate followed by optional intermediates'
     end
     certs = blocks.map { |pem| OpenSSL::X509::Certificate.new(pem) }

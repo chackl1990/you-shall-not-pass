@@ -165,6 +165,7 @@ def smoke(token):
         start = time.monotonic()
         # Rejections before HTTP must not affect host or default HTTP totals.
         tls = ssl.create_default_context()
+        tls.minimum_version = ssl.TLSVersion.TLSv1_2
         tls.check_hostname = False
         with socket.create_connection(("127.0.0.1", 18092), timeout=3) as sock:
             try:

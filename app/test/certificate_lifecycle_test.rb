@@ -63,6 +63,28 @@ class CertificateLifecycleTest < GateTest
     end
   end
 
+  def test_pem_boundaries_and_whitespace
+    pem, key = pair
+    chain = "\r\n" + pem.gsub("\n", "\r\n") + " \t\n" + Certificates.ca_pem + "\n"
+    assert_includes Certificates.validate_import(fullchain: chain, private_key: key)['domains'], 'example.org'
+    ["-----BEGIN CERTIFICATE-----" + ' ' * 520_000 + '!', pem + "\0", pem * 21].each do |bad|
+      assert_raises(ArgumentError) { Certificates.validate_import(fullchain: bad) }
+    end
+    bad_key = "-----BEGIN PRIVATE KEY-----" + ' ' * 65_000 + '!'
+    assert_raises(ArgumentError) { Certificates.validate_key(bad_key) }
+  end
+
+  def test_acme_email_requires_one_at_and_an_interior_domain_dot
+    fields = {'terms'=>true}
+    ['@example.org', 'a@localhost', 'a@.com', 'a@example.', 'a@@example.org',
+     "a@bad host.com", 'a@' + 'a' * 50_000 + '.' + 'b' * 50_000 + '@'].each do |bad|
+      assert_raises(ArgumentError) { Certificates.send(:configure_acme, {}, fields.merge('email'=>bad)) }
+    end
+    row = {'domains'=>['example.org']}
+    Certificates.send(:configure_acme, row, fields.merge('email'=>'admin+home@sub.example.org'))
+    assert_equal 'admin+home@sub.example.org', row['email']
+  end
+
   def test_covers_checks_dns_identity_and_fingerprint
     id = imported.fetch('id')
     %w[example.org EXAMPLE.org. www.example.org *.example.org].each { |name| assert Certificates.covers?(id, name) }

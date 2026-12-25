@@ -395,6 +395,10 @@ def smoke(token):
         page.fill("#f-redirect_url","https://127.0.0.1:18444")
         page.get_by_role("tab", name="Login").click()
         page.select_option("#f-login","gui")
+        full_bypass = page.locator("#f-bypass_ids + .choices")
+        otp_bypass = page.locator("#f-otp_bypass_ids + .choices")
+        assert full_bypass.is_visible() and otp_bypass.is_visible()
+        assert full_bypass.bounding_box()["y"] < otp_bypass.bounding_box()["y"]
         page.locator("#f-user_list_ids + .choices").get_by_role("checkbox", name="Staff", exact=True).check()
         save("/hosts")
         row = page.locator("tr[data-edit]").filter(has_text="Private service")

@@ -286,6 +286,27 @@ class ConsoleTest < GateTest
     end
   end
 
+  def test_host_login_tab_places_full_login_exception_before_otp_exception
+    admin = Store.save('users', 'username'=>'admin', 'admin'=>true, 'enabled'=>true)
+    token = Identity.issue('admin', Store.settings, admin)
+    body = request('GET','/hosts/new',token:token).body
+    login_panel = body.scan(/<section id="panel-\d+"[^>]*>.*?<\/section>/m).find do |panel|
+      panel.include?('id="f-otp_bypass_ids"')
+    end
+    refute_nil login_panel
+    assert_includes login_panel, 'id="f-bypass_ids"'
+    assert_operator login_panel.index('id="f-bypass_ids"'), :<, login_panel.index('id="f-otp_bypass_ids"')
+    assert_equal 1, body.scan('id="f-bypass_ids"').size
+
+    stream = request('GET',"/streams/#{@service['id']}",token:token).body
+    stream_login = stream.scan(/<section id="panel-\d+"[^>]*>.*?<\/section>/m).find do |panel|
+      panel.include?('id="f-otp_bypass_ids"')
+    end
+    refute_nil stream_login
+    refute_includes stream_login, 'id="f-bypass_ids"'
+    assert_equal 1, stream.scan('id="f-bypass_ids"').size
+  end
+
   def test_host_table_explains_type_and_authentication_in_separate_columns
     admin = Store.save('users', 'username'=>'admin', 'admin'=>true, 'enabled'=>true)
     Store.save('hosts', 'name'=>'Example', 'domains'=>['test.example/app', 'other.example'],

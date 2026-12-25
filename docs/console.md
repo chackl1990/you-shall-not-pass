@@ -39,7 +39,7 @@ Keep each domain in one enabled host record. Disjoint paths on the same domain m
 
 **Managers** assigns management accounts to a service. Management permission does not grant application access.
 
-**Access** controls the network decision. **Login** selects authentication and eligible application user lists. **Combine network and login** applies when a login method is active.
+**Access** controls the network decision. **Login** selects authentication and eligible application user lists. For hosts, **Skip login for permitted clients on these lists** appears in Login immediately before **Skip OTP only · IP and network lists**. Streams keep the full login exception in Access. **Combine network and login** applies when a login method is active.
 
 | Network decision | AND | OR |
 | --- | --- | --- |

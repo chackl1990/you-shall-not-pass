@@ -33,11 +33,14 @@
      end
      sections['Access'] = [['default_rule','Default rule',:rule,'allow'],
        ['conflict','If conflict',:rule,'deny'],['deny_ids','Deny lists',lists],['allow_ids','Allow lists',lists],
-       ['logic','Combine network and login',{'and'=>'AND · Network and login','or'=>'OR · Network or login'}],['bypass_ids','Skip login for permitted clients on these lists',lists]]
+       ['logic','Combine network and login',{'and'=>'AND · Network and login','or'=>'OR · Network or login'}]]
+     login_bypass = ['bypass_ids','Skip login for permitted clients on these lists',lists]
+     sections['Access'] << login_bypass unless web
      sections['Access'].unshift(['cloudflare_only','Require Cloudflare connection',:check]) if web
      sections['Login'] = [['login','Authentication',Admin::LOGIN_METHODS],
-       ['user_list_ids','Application user lists',opts.call(@editor_accounts)],
-       ['otp_bypass_ids','Skip OTP only · IP and network lists',opts.call(@editor_lists.select { |l| %w[ip network].include?(l['type']) })],['new_key','Create a named TOTP-only key']]
+       ['user_list_ids','Application user lists',opts.call(@editor_accounts)]]
+     sections['Login'] << login_bypass if web
+     sections['Login'] += [['otp_bypass_ids','Skip OTP only · IP and network lists',opts.call(@editor_lists.select { |l| %w[ip network].include?(l['type']) })],['new_key','Create a named TOTP-only key']]
      sections['Login'] << ['forward_auth','Pass Authorization to upstream',:check] if web
      sections['Managers'] = [['manager_ids','Assigned managers',opts.call(Store.all('users'))]] if admin
      sections['Advanced'] = [['upstream_keepalive','Reuse HTTP/1.1 upstream connections',:check,false],['proxy_request_buffering','Buffer request bodies before forwarding',:check,true],['tuning','Proxy settings',:area],['locations','Custom locations · JSON array',:area,[]],['advanced','Custom Angie configuration · Server directives',:area]] if admin && web

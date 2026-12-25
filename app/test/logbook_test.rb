@@ -625,6 +625,24 @@ class LogbookTest < GateTest
     assert_equal %w[http http1.1 http2 http3 https https1.1], Access.recent_log('saved_access', @manager).map { |r| r['scheme'] }.sort
   end
 
+  def test_acme_sources_survive_without_urls_and_filter_by_field
+    Store.save('hosts', @host.merge('domains'=>['acme-ruby'], 'access_log_url'=>'disabled'))
+    AccessArchive.configure([@scope], startup: true)
+    %w[acme-ruby acme-passthrough acme-missing upstream].zip([200, 404, 404, 500]).each do |source, status|
+      raw = %({"scope":"#{@scope}","ip":"192.0.2.1","time":"#{@now}.000","method":"GET","bytes":42,"duration":0.001,"status":#{status},"source":"#{source}","scheme":"http1.1"}\n)
+      assert_match LiveTraffic::NGINX_LINE, raw
+      @meter.send(:record, raw, @now)
+    end
+    AccessArchive.flush
+    sources = ->(query) { Logbook.text('access', @manager, search:query).map { |_, text| text.split.last } }
+    assert_equal %w[acme-ruby], sources.call('ACME-RUBY 200')
+    assert_equal %w[acme-passthrough], sources.call('404 -acme-missing')
+    assert_equal %w[acme-ruby acme-missing], sources.call('acme-ruby | acme-missing')
+    assert_empty sources.call('acme-ruby 500')
+    assert_equal %w[acme-ruby acme-passthrough acme-missing upstream], sources.call('')
+    assert_equal sources.call('').reverse, Access.recent_log('saved_access', @manager).map { |r| r['source'] }
+  end
+
   def test_error_source_and_visitor_country_survive_fast_parser_and_archive_filter
     country_fixture('AT')
     Logbook.countries.check_database

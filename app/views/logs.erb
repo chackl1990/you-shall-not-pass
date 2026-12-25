@@ -56,7 +56,7 @@
         </label>
       <% end %>
       <% if access_view
-           help = "Search by protocol (http, https, http1.1, https1.1, http2, http3), country code (DE), URL fragment (/api) or status (404, 5xx, 5XX or 5**). Spaces mean AND. | means OR. Use -word to exclude matching lines within one group. Try http3 -favicon | US -5xx. Use url:js for short URL fragments." %>
+           help = "Search by protocol (http, https, http1.1, https1.1, http2, http3), country code (DE), URL fragment (/api) or status (404, 5xx, 5XX or 5**). Spaces mean AND. | means OR. Use -word to exclude matching lines within one group. Try http3 -favicon | US -5xx or acme-passthrough 404. Use url:js for short URL fragments." %>
         <div class="col-md">
           <div class="form-label">
             <label for="log-search">Search</label>
@@ -102,13 +102,23 @@
              href="/logs?<%= h Rack::Utils.build_query(query) %>"><%= protocol.empty? ? 'All' : protocol %></a>
         <% end %>
       </nav>
+      <nav class="d-flex flex-wrap gap-2 align-items-center mt-2" aria-label="HTTP-01 source">
+        <span class="text-secondary">HTTP-01 source</span>
+        <% AccessArchive::ACME_SOURCES.each do |source|
+             query = filters.slice('log', 'scope', 'ip').merge('search'=>source)
+             current = @log_search.downcase == source %>
+          <a class="btn btn-sm <%= current ? 'btn-primary' : 'btn-outline-secondary' %>" <%= 'aria-current="page"' if current %>
+             href="/logs?<%= h Rack::Utils.build_query(query) %>"><%= source %></a>
+        <% end %>
+      </nav>
       <div class="form-hint">
+        <code>acme-ruby</code> means a local proof, <code>acme-passthrough</code> a device response and <code>acme-missing</code> a missing local proof with passthrough off.
         HTTP/1.1 uses <code>http1.1</code> for plain traffic and <code>https1.1</code> for TLS. Older versions and historical entries use <code>http</code> or <code>https</code>.
         <code>http3-http1.1</code> means HTTP/3 from the client and HTTP/1.1 to the upstream. Search for the pair or use a client filter. The suffix requires upstream response headers.
         Showing original UTC lines from per-service daily <code>/data/logs/hosts/</code> and <code>/data/logs/streams/</code> files.
         <% unless Store.monitoring? %><strong>Monitoring is off. New writes and live refresh are paused.</strong><% end %>
         Country codes use the verified Cloudflare visitor IP when available, otherwise the direct peer IP. ZZ means private or unknown.
-        HTTP errors show <code>upstream</code> for a response from the destination, <code>access-denied</code> for a rejected access check or <code>angie</code> for a local error.
+        Other HTTP errors show <code>upstream</code> for a response from the destination, <code>access-denied</code> for a rejected access check or <code>angie</code> for a local error.
         <% if Feeds.source('geoip').get(:version) == 'db-ip' %><a href="https://db-ip.com/" target="_blank" rel="noreferrer">IP Geolocation by DB-IP</a><% end %>
         To save events, enable <strong>Persist access logs</strong> in the host or stream's General tab.
         Live view shows today's UTC files. Load previous days from <code>.log.gz</code> archives in batches of up to 500 lines. Reading history pauses live refresh.

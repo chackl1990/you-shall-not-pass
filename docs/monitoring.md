@@ -131,9 +131,29 @@ The field immediately after the UTC timestamp shows the protocol received by Ang
 
 For proxy hosts, Angie appends `-http1.1`, `-http2` or `-http3` when it receives complete response headers from the final upstream attempt, including error responses. The suffix uses the active route’s `proxy_http_version` and describes the HTTP version only. For example, `http3-http1.1` means the client used HTTP/3 and Angie used HTTP/1.1 to the backend, with or without upstream TLS. Local replies, access denials, cache hits without an upstream exchange and connection failures without response headers retain just the client protocol. Existing files are unchanged.
 
-The remaining host and stream access fields are the hostname from the log folder without its ID, two-letter country code, IP address, method or relay protocol, status, bytes, an optional error source, an optional block reason and an optional HTTP URL. The writer uses the local country database and cached IP results. A lookup never sends the address to an external service. Private or unknown addresses and a missing database produce `ZZ`. The console preserves the original text of older lines, including IP-first entries and lines with internal service IDs. For a host with **Require Cloudflare connection**, the access check supplies the visitor IP after verifying the Cloudflare peer. Requests without a verified visitor address use the direct peer IP. TCP and UDP events have no URL.
+The remaining host and stream access fields are the hostname from the log folder without its ID, two-letter country code, IP address, method or relay protocol, status, bytes, an optional response source, an optional block reason and an optional HTTP URL. The writer uses the local country database and cached IP results. A lookup never sends the address to an external service. Private or unknown addresses and a missing database produce `ZZ`. The console preserves the original text of older lines, including IP-first entries and lines with internal service IDs. For a host with **Require Cloudflare connection**, the access check supplies the visitor IP after verifying the Cloudflare peer. Requests without a verified visitor address use the direct peer IP. TCP and UDP events have no URL.
 
-New HTTP 4xx and 5xx entries include the source after the byte count. `access-denied` means the access check returned 401 or 403. `upstream` means the upstream returned response headers. `angie` covers local responses, client disconnects and gateway failures without complete upstream headers. Older entries remain unchanged.
+### HTTP-01 response sources
+
+Enable **Persist access logs** on the host. Open **Logs → Access → HTTP-01 source** to filter by the final response. Angie writes one label after the byte count, even when URL storage is disabled. The initial Ruby lookup for a device request does not create a second entry.
+
+| Source | Meaning |
+| --- | --- |
+| `acme-ruby` | Ruby-Management found an active proof for the domain and token and returned 200. This includes local tests and HEAD requests. |
+| `acme-passthrough` | Angie sent HTTP/1.1 to the [configured device](proxy.md) and received response headers, including redirects and errors. Check the status to see whether it served the proof. |
+| `acme-missing` | No local proof matched and passthrough was off. Management returned 404 without contacting a device. |
+
+```text
+2026-12-25T10:01:00Z http1.1 nas.example.org ZZ 192.0.2.4 GET 200 87 acme-ruby
+2026-12-25T10:01:02Z http1.1-http1.1 nas.example.org ZZ 192.0.2.4 GET 404 14 acme-passthrough
+2026-12-25T10:01:05Z http1.1 lab.example.org ZZ 192.0.2.4 GET 404 0 acme-missing
+```
+
+These examples omit URLs. In sanitized URL mode, the challenge token appears as `[redacted]`. A 200 describes the HTTP response only. Check **Logs → ACME** for the certificate order result. Historical lines without a label cannot identify the responder.
+
+### Other response sources
+
+Other HTTP 4xx and 5xx entries include the source after the byte count. `access-denied` means the access check returned 401 or 403. `upstream` means the upstream returned response headers. `angie` covers local responses, client disconnects and gateway failures without complete upstream headers. Older entries remain unchanged.
 
 ```text
 2026-12-23T03:05:19Z http1.1 unassigned-http CN 192.0.2.14 GET 499 0 angie
@@ -163,6 +183,8 @@ Matching is case-insensitive. Built-in terms cover `token`, `password`, `secret`
 ### Searching access logs
 
 Use **Quick search by client protocol** under **Logs → Access** to select `http`, `https`, `http1.1`, `https1.1`, `http2` or `http3`. These links replace the search text and keep the selected scope and IP filter. **All** clears the search text. A client filter such as `http3` includes historical `http3` lines and all `http3-…` pairs. Enter `http3-http1.1` in **Search** for that exact pair. A request logged as `http2-http3` matches the `http2` client filter.
+
+The [HTTP-01 source](#http-01-response-sources) buttons also keep the scope and IP filter. Search for `acme-passthrough 404` to find device-side misses or `acme-ruby | acme-passthrough` for both response paths. These terms match the source field only. To search for the same text inside a URL, use `url:acme-ruby`.
 
 For a more specific search, combine protocols, country codes, URL fragments and HTTP status codes in **Search**. Separate terms with a space to require all of them. Use `|` between alternatives. The scope and IP filters apply to every alternative, including during live refresh and when loading older entries. Hover over the information icon for examples.
 

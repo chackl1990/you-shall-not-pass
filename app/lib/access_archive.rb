@@ -27,7 +27,10 @@ module AccessArchive
   SERVICE_PREFIX = /#{STAMP}(?: (?<scheme>#{PROTOCOL_PATTERN}))? (?<label>[a-zA-Z0-9][a-zA-Z0-9._-]{0,119})/
   IP = /(?<ip>[a-fA-F0-9.:]{2,45})/
   EVENT_FIELDS = /(?<method>[A-Z]{2,12}) (?<status>\d{1,3}) (?<bytes>\d{1,20})/
-  SOURCE = /(?: (?:upstream|access-denied|angie|nginx))?(?: reason=(?<block>#{Regexp.union(RequestBlock::REASONS)}))?/
+  ACME_SOURCES = %w[acme-ruby acme-passthrough acme-missing].freeze
+  ERROR_SOURCES = %w[upstream access-denied angie nginx].freeze
+  SOURCE_PATTERN = Regexp.union(ERROR_SOURCES + ACME_SOURCES)
+  SOURCE = /(?: (?<source>#{SOURCE_PATTERN}))?(?: reason=(?<block>#{Regexp.union(RequestBlock::REASONS)}))?/
   ENDING = /(?: (?<url>#{AccessURL::URL}))?\n\z/
   LINE = /#{SERVICE_PREFIX} (?<country>[A-Z]{2}) #{IP} #{EVENT_FIELDS}#{SOURCE}#{ENDING}/
   IP_FIRST_LINE = /#{SERVICE_PREFIX} #{IP} (?:(?:[🇦-🇿]{2}|🌐) )?(?<country>[A-Z]{2}) #{EVENT_FIELDS}#{SOURCE}#{ENDING}/
@@ -52,6 +55,7 @@ module AccessArchive
         field, term = positive.find { |key, _| key == :status } || positive.first
         case field
         when :status then term.length == 1 ? / #{term}\d\d \d/ : / #{term} \d/
+        when :source then " #{term}"
         when :country then " #{term} "
         when :protocol then / #{Regexp.escape(term)}(?: |-)/
         when :url then /#{Regexp.escape(term)}/i
@@ -65,6 +69,8 @@ module AccessArchive
       @groups.any? do |group|
         group.all? do |field, term, exclude|
           found = case field
+                  when :source
+                    row.regexp != LEGACY_LINE && row[:source] == term
                   when :protocol
                     row.regexp != LEGACY_LINE && (row[:scheme] == term || row[:scheme]&.start_with?("#{term}-"))
                   when :country
@@ -90,6 +96,7 @@ module AccessArchive
       term = word.delete_prefix('-')
       raise ArgumentError, 'Enter a term after the minus sign.' if term.empty?
       case term
+      when *ACME_SOURCES then [:source, term, exclude]
       when *SCHEME_PREFIX.keys then [:protocol, term, exclude]
       when /\A[a-z]{2}\z/ then [:country, term.upcase, exclude]
       when /\A\d{3}\z/ then [:status, term, exclude]
@@ -384,6 +391,7 @@ module AccessArchive
       next [at, line] if raw
       {'at'=>at, 'scope'=>key, 'ip'=>match[:ip], 'method'=>match[:method],
        'scheme'=>(match[:scheme] unless match.regexp == LEGACY_LINE),
+       'source'=>(match[:source] unless match.regexp == LEGACY_LINE),
        'block'=>(match[:block] unless match.regexp == LEGACY_LINE),
        'status'=>match[:status].to_i, 'bytes'=>match[:bytes].to_i, 'url'=>match[:url]}.compact
     end

@@ -61,6 +61,8 @@ Use **AND** when a local IP denial must stop the request. With **OR**, allowed a
 
 Angie asks Ruby-Management first. A local test or validation takes priority over the device. Only an explicit miss can reach the [configured HTTP challenge port](docs/proxy.md). Enable passthrough only for a device you trust to obtain certificates for that hostname.
 
+With **Persist access logs** enabled, open **Logs → Access → [HTTP-01 source](docs/monitoring.md#http-01-response-sources)**. Filter for `acme-ruby` (local proof), `acme-passthrough` (device response) or `acme-missing` (no proof and passthrough off). Challenge tokens stay hidden.
+
 <details>
 <summary><strong>HTTP-01 screenshots</strong> · Validation and device passthrough</summary>
 

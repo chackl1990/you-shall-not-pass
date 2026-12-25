@@ -33,6 +33,8 @@ The internal CA has a ten-year lifetime. Trusting it permits this server to issu
 
 HTTP-01 requires public port 80 to reach YouShallNotPass for every listed domain. Angie proxies `/.well-known/acme-challenge/<token>` to Ruby-Management. [All IPs can fetch the matching proof](access.md#evaluation-order), even when blocked. A local proof takes priority over [device passthrough](proxy.md). Ruby removes the proof after success or failure. Lookups expire after five minutes at most. A management restart clears pending proofs. Issued certificates remain on disk.
 
+To diagnose a 404, use the [HTTP-01 source filters](monitoring.md#http-01-response-sources) under **Logs → Access**. A response marked `acme-passthrough` came from the device. A response marked `acme-missing` means the local proof was absent and passthrough was disabled. Enable **Persist access logs** on the host before testing.
+
 ![HTTP-01 validation](screenshots/acme-validation.png)
 
 DNS-01 supports wildcards. Use one DNS zone per order with the DNS scripts below. Specify the propagation delay in seconds (0–900). Some providers require several minutes. Where possible restrict token privileges to DNS updates in that zone.

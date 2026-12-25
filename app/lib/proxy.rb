@@ -316,6 +316,7 @@ module Proxy
         if ($scheme != http) { return 404; }
         if ($request_method !~ ^(GET|HEAD)$) { return 404; }
         if ($request_uri !~ "^/[.]well-known/acme-challenge/[A-Za-z0-9_-]{1,256}$") { return 404; }
+        set $gate_acme_route local;
         #{private_policy('proxy')}
         error_page #{HttpChallenge::MISS} #{passthrough ? '= @device_challenge' : '=404 @generic_error'};
         proxy_pass_request_headers off;
@@ -347,6 +348,9 @@ module Proxy
         if ($scheme != http) { return 404; }
         if ($request_method !~ ^(GET|HEAD)$) { return 404; }
         if ($request_uri !~ "^/[.]well-known/acme-challenge/[A-Za-z0-9_-]{1,256}$") { return 404; }
+        set $gate_acme_route device;
+        set $gate_proxy_suffix "-http1.1";
+        proxy_http_version 1.1;
         proxy_pass http://#{address}:#{port(item.fetch('acme_port', 80))};
         proxy_cache off;
         proxy_pass_request_headers off;
@@ -1234,7 +1238,23 @@ module Proxy
           499 angie;
           ~^[45] $checked_source;
         }
-        #{url_maps}log_format safe escape=json '{"scope":"$gate_log_scope","ip":"$event_ip","time":"$msec","method":"$event_method","bytes":$body_bytes_sent,"duration":$request_time,"status":$status#{url_field},"gateway":$gateway_failure,"received":$request_length,"source":"$error_source","scheme":"$log_protocol$log_proxy_suffix","block":"$event_block"}';
+        # Only the final handler can identify a proof. Keep policy and
+        # transport failures on the existing error path.
+        map $gate_acme_route $log_source {
+          default $error_source;
+          local $acme_local_source;
+          device $acme_device_source;
+        }
+        map $status $acme_local_source {
+          default $error_source;
+          200 acme-ruby;
+          404 acme-missing;
+        }
+        map $log_proxy_suffix $acme_device_source {
+          default $error_source;
+          -http1.1 acme-passthrough;
+        }
+        #{url_maps}log_format safe escape=json '{"scope":"$gate_log_scope","ip":"$event_ip","time":"$msec","method":"$event_method","bytes":$body_bytes_sent,"duration":$request_time,"status":$status#{url_field},"gateway":$gateway_failure,"received":$request_length,"source":"$log_source","scheme":"$log_protocol$log_proxy_suffix","block":"$event_block"}';
         access_log #{events_dir}/access.log safe#{RamEvents.active? ? ' buffer=32k flush=500ms' : ''} if=$event_needed;
     NGINX
   end
@@ -1338,6 +1358,7 @@ module Proxy
         map $scheme $x_forwarded_scheme { default $scheme; }
         map $scheme $x_forwarded_proto { default $scheme; }
         map $request $gate_log_scope { default default; }
+        map $request $gate_acme_route { default ""; }
         map $request $gate_proxy_suffix { default ""; }
         # App-only cookies pass straight through. Only mixed cookies need
         # session selection and removal of private cookies in the check.

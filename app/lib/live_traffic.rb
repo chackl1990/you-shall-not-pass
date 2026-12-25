@@ -23,7 +23,7 @@ class LiveTraffic
     "method":"([A-Z]{1,16})?",
     "bytes":(0|[1-9]\d{0,15}),
     "duration":((?:0|[1-9]\d{0,11})\.\d{3}),
-    "status":([1-5]\d{2})(?:,"url":"([^"\\]+)?")?(?:,"gateway":([01]))?(?:,"received":(0|[1-9]\d{0,15}))?(?:,"source":"(upstream|access-denied|angie|nginx)?")?
+    "status":([1-5]\d{2})(?:,"url":"([^"\\]+)?")?(?:,"gateway":([01]))?(?:,"received":(0|[1-9]\d{0,15}))?(?:,"source":"(#{AccessArchive::SOURCE_PATTERN})?")?
     (?:,"scheme":"(#{AccessArchive::PROTOCOL_PATTERN})")?(?:,"block":"([a-z_]{1,32})?")?\}\n\z
   /x
   RESPONSE_FIELDS = {requests:0, info:0, success:0, redirect:0, client_errors:0, server_errors:0, received:0, bytes:0}.freeze

@@ -556,6 +556,11 @@ class MonitoringTest < GateTest
     url = "/logs?log=access&scope=hosts%3A#{@owned['id']}&ip=192.0.2.1"
     page = request(url, user:@manager)
     assert_includes page.body, 'aria-label="Client protocol"'
+    assert_includes page.body, 'aria-label="HTTP-01 source"'
+    %w[acme-ruby acme-passthrough acme-missing].each do |source|
+      link = "#{url}&search=#{source}"
+      assert_includes page.body, %(href="/logs?#{Rack::Utils.escape_html(link.split('?').last)}">#{source}</a>)
+    end
     protocols.each do |protocol|
       link = "#{url}&search=#{protocol}"
       assert_includes page.body, %(href="/logs?#{Rack::Utils.escape_html(link.split('?').last)}">#{protocol}</a>)

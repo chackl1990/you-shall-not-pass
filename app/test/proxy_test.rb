@@ -814,7 +814,9 @@ class ProxyTest < GateTest
           end
           path = first.split[1]
           requests << [name, path]
-          if path.end_with?('/redirect')
+          if path.end_with?('/missing')
+            client.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+          elsif path.end_with?('/redirect')
             client.write("HTTP/1.1 301 Moved Permanently\r\nLocation: http://device.example.test:80/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
           else
             client.write("HTTP/1.1 200 OK\r\nContent-Length: #{name.size}\r\nConnection: close\r\n\r\n#{name}")
@@ -830,6 +832,7 @@ class ProxyTest < GateTest
         'port'=>listeners['application'].local_address.ip_port, 'acme_passthrough'=>true,
         'acme_port'=>listeners['challenge'].local_address.ip_port))
     end
+    Store.save('hosts', 'domains'=>['local.example.test'], 'type'=>'dead', 'enabled'=>true)
     Proxy.apply(bootstrap: true)
     pid = spawn('angie', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf', '-g', 'daemon off;')
     Timeout.timeout(10) do
@@ -845,10 +848,18 @@ class ProxyTest < GateTest
         https.use_ssl = true
         https.verify_mode = OpenSSL::SSL::VERIFY_NONE
         Store.save('settings', Store.settings.merge('global_ids'=>[deny['id']]))
+        HttpChallenge.with_token(domain, 'valid-Token_123', 'local-proof') do
+          assert_equal 'local-proof', http.get(token).body
+          assert_equal '200', http.head(token).code
+        end
         assert_equal 'challenge', http.get(token).body
         Store.save('settings', Store.settings.merge('global_ids'=>[]))
         assert_equal ['challenge', token], requests.pop
         assert_equal '404', https.get(token).code
+        assert_equal '404', http.get(token, 'Host'=>'local.example.test').code
+        missing = token.sub('valid-Token_123', 'missing')
+        assert_equal '404', http.get(missing).code
+        assert_equal ['challenge', missing], requests.pop
         redirect = token.sub('valid-Token_123', 'redirect')
         response = http.get(redirect)
         assert_equal ['challenge', redirect], requests.pop
@@ -868,6 +879,25 @@ class ProxyTest < GateTest
         end
         assert requests.empty?
       end
+      Process.kill('QUIT', pid)
+      Process.wait(pid)
+      pid = nil
+      rows = File.readlines(Logbook.active).filter_map do |line|
+        refute_match(/valid-Token_123|local-proof/, line)
+        event = JSON.parse(line)
+        next unless event['source'].start_with?('acme-')
+        assert_match LiveTraffic::NGINX_LINE, line
+        event.values_at('source', 'status', 'scheme', 'method')
+      end
+      expected = [
+        ['acme-ruby', 200, 'http1.1', 'GET'],
+        ['acme-ruby', 200, 'http1.1', 'HEAD'],
+        ['acme-passthrough', 200, 'http1.1-http1.1', 'GET'],
+        ['acme-missing', 404, 'http1.1', 'GET'],
+        ['acme-passthrough', 404, 'http1.1-http1.1', 'GET'],
+        ['acme-passthrough', 301, 'http1.1-http1.1', 'GET']
+      ]
+      assert_equal (expected * 2).tally, rows.tally
     end
   ensure
     workers&.each(&:kill)

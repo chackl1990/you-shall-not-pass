@@ -313,6 +313,15 @@ def smoke(token):
         page.click('#log-live')
         assert page.locator('pre#log-text').text_content() == content
 
+        missing = next(line for _, line in lines if ' acme-missing ' in line)
+        page.get_by_role('link', name='acme-missing', exact=True).click()
+        page.wait_for_url('**/logs?*search=acme-missing')
+        assert page.locator('#log-text').text_content() == missing
+        page.click('#log-older')
+        page.locator('#log-status').filter(has_text=yesterday).wait_for()
+        assert page.locator('#log-text').text_content() == missing.replace(content[:10], yesterday) + missing
+        page.click('#log-live')
+
         examples = page.get_by_role('button', name='Search examples')
         examples.hover()
         page.get_by_role('tooltip').filter(has_text='Spaces mean AND').wait_for()

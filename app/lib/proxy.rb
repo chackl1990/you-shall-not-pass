@@ -308,14 +308,16 @@ module Proxy
     NGINX
   end
 
+  # Local guards must supply a body: private_policy defines error_page at
+  # location scope, so a bare return could render Angie's built-in page.
   def challenge(item = nil)
     passthrough = item && item['type'] == 'proxy' && item['acme_passthrough'] == true
     local = <<~NGINX
       location ^~ /.well-known/acme-challenge/ {
         error_log /dev/null emerg;
-        if ($scheme != http) { return 404; }
-        if ($request_method !~ ^(GET|HEAD)$) { return 404; }
-        if ($request_uri !~ "^/[.]well-known/acme-challenge/[A-Za-z0-9_-]{1,256}$") { return 404; }
+        if ($scheme != http) { return 404 'Request failed'; }
+        if ($request_method !~ ^(GET|HEAD)$) { return 404 'Request failed'; }
+        if ($request_uri !~ "^/[.]well-known/acme-challenge/[A-Za-z0-9_-]{1,256}$") { return 404 'Request failed'; }
         set $gate_acme_route local;
         #{private_policy('proxy')}
         error_page #{HttpChallenge::MISS} #{passthrough ? '= @device_challenge' : '=404 @generic_error'};
@@ -345,9 +347,9 @@ module Proxy
     local + <<~NGINX
       location @device_challenge {
         error_log /dev/null emerg;
-        if ($scheme != http) { return 404; }
-        if ($request_method !~ ^(GET|HEAD)$) { return 404; }
-        if ($request_uri !~ "^/[.]well-known/acme-challenge/[A-Za-z0-9_-]{1,256}$") { return 404; }
+        if ($scheme != http) { return 404 'Request failed'; }
+        if ($request_method !~ ^(GET|HEAD)$) { return 404 'Request failed'; }
+        if ($request_uri !~ "^/[.]well-known/acme-challenge/[A-Za-z0-9_-]{1,256}$") { return 404 'Request failed'; }
         set $gate_acme_route device;
         set $gate_proxy_suffix "-http1.1";
         proxy_http_version 1.1;
@@ -464,7 +466,7 @@ module Proxy
       #{protocol}_intercept_errors on;
       error_page #{RequestBlock::INTERNAL} = @gate_blocked;
       error_page 400 414 505 /_nrg/request-error;
-      error_page 413 502 504 @generic_error;
+      error_page 408 411 413 431 502 504 @generic_error;
       error_page 494 495 496 497 =400 @generic_error;
     NGINX
   end
@@ -516,8 +518,9 @@ module Proxy
         #{privacy}
         set $gate_log_scope metrics;
         location = /metrics {
-          if ($request_uri != /metrics) { return 403; }
-          if ($request_method != GET) { return 403; }
+          # Keep local rejections neutral without intercepting the exporter's JSON 403.
+          if ($request_uri != /metrics) { return 403 'Request failed'; }
+          if ($request_method != GET) { return 403 'Request failed'; }
           proxy_pass_request_headers off;
           proxy_pass_request_body off;
           proxy_set_header Content-Length "";
@@ -1320,7 +1323,8 @@ module Proxy
       events { worker_connections 2048; }
       http {
         server_tokens off;
-        more_clear_headers 'Server' 'X-Powered-By' 'X-AspNet-Version' 'X-AspNetMvc-Version' 'X-Runtime'
+        more_clear_headers 'Server' 'X-Angie' 'X-Angie-*' 'X-Nginx' 'X-Nginx-*'
+                           'X-Powered-By' 'X-AspNet-Version' 'X-AspNetMvc-Version' 'X-Runtime'
                            'X-Generator' 'X-Backend-Server' 'X-Server' 'X-Server-Version' 'X-Drupal-Cache'
                            'X-Drupal-Dynamic-Cache' 'X-Varnish' 'Via' 'X-Puma-Worker' 'X-Application-Version'
                            'X-Framework' 'X-Version' 'X-Backend' 'X-Served-By' 'X-Cache-Hits' 'Server-Timing';

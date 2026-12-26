@@ -37,7 +37,7 @@ class BlockResponseTest < GateTest
         @requests << request
         # A regular upstream cannot supply the private policy decision.
         status = request.start_with?('GET /bad-request ') ? '400 Bad Request' : '403 Forbidden'
-        peer.write("HTTP/1.1 #{status}\r\nX-Gate-Block: global_block\r\nContent-Length: 8\r\nConnection: close\r\n\r\nUpstream")
+        peer.write("HTTP/1.1 #{status}\r\nX-Gate-Block: global_block\r\nServer: Angie\r\nX-Angie-Version: test\r\nX-Nginx: test\r\nX-Nginx-Version: test\r\nContent-Length: 8\r\nConnection: close\r\n\r\nUpstream")
       ensure
         peer&.close
       end
@@ -82,7 +82,7 @@ class BlockResponseTest < GateTest
     @scopes[name] = "hosts:#{row['id']}"
   end
 
-  def exchange(name, path, sni, connection: 'close', version: '1.1')
+  def exchange(name, path, sni, connection: 'close', version: '1.1', method: 'GET')
     port = case name
            when 'admin' then Proxy.admin_port
            when 'metrics' then Proxy.metrics_port
@@ -99,7 +99,7 @@ class BlockResponseTest < GateTest
         io.hostname = "#{sni}.test"
         io.connect
       end
-      io.write("GET #{path} HTTP/#{version}\r\nHost: #{name}.test\r\nConnection: #{connection}\r\n\r\n")
+      io.write("#{method} #{path} HTTP/#{version}\r\nHost: #{name}.test\r\nConnection: #{connection}\r\n\r\n")
       io.read
     ensure
       io.close if sni
@@ -113,12 +113,77 @@ class BlockResponseTest < GateTest
     else
       assert_match(/\AHTTP\/1\.1 #{status} /, wire, "#{name}#{path}")
       refute_match(/^X-Gate-/i, wire)
+      assert_unbranded(wire)
       refute_includes wire, reason unless reason.empty?
     end
     protocol = sni ? 'https1.1' : 'http1.1'
     protocol = "#{protocol}-http1.1" if path == '/backend'
     @events << [@scopes.fetch(name, 'default'), protocol, status, reason]
     wire
+  end
+
+  def assert_unbranded(wire)
+    headers, body = wire.split("\r\n\r\n", 2)
+    refute_match(/^(?:Server|X-(?:Angie|Nginx)(?:-[^:]+)?):/i, headers)
+    refute_match(/\b(?:angie|nginx)\b/i, body.to_s)
+  end
+
+  def test_public_challenge_and_metrics_errors_do_not_identify_gateway
+    host('secure', 'force_ssl'=>true)
+    Store.save('settings', Store.settings.merge('blocked_response'=>'403', 'default_site'=>'block'))
+    challenge = '/.well-known/acme-challenge/test-token'
+    with_nginx do
+      %w[unknown deny upgrade app].each do |name|
+        [[challenge + '?extra=1', 'GET'], [challenge + '/extra', 'GET'], [challenge, 'POST']].each do |path, method|
+          wire = exchange(name, path, nil, method: method)
+          assert_match(/\AHTTP\/1\.1 404 /, wire)
+          assert_unbranded(wire)
+          assert_equal 'Request failed', wire.split("\r\n\r\n", 2).last
+        end
+      end
+      wire = exchange('secure', challenge, 'secure')
+      assert_match(/\AHTTP\/1\.1 404 /, wire)
+      assert_unbranded(wire)
+      [['/metrics?extra=1', 'GET'], ['/metrics', 'POST']].each do |path, method|
+        wire = exchange('metrics', path, nil, method: method)
+        assert_match(/\AHTTP\/1\.1 403 /, wire)
+        assert_unbranded(wire)
+        assert_equal 'Request failed', wire.split("\r\n\r\n", 2).last
+      end
+      denied = exchange('metrics', '/metrics', nil)
+      assert_unbranded(denied)
+      assert_equal '{"error":"Access denied"}', denied.split("\r\n\r\n", 2).last
+      assert_empty @requests
+      # Real proofs and passthrough payloads are not rewritten.
+      HttpChallenge.with_token('app.test', 'test-token', 'Local proof') do
+        assert_equal 'Local proof', exchange('app', challenge, nil).split("\r\n\r\n", 2).last
+      end
+      wire = exchange('app', challenge, nil)
+      assert_unbranded(wire)
+      assert_equal 'Upstream', wire.split("\r\n\r\n", 2).last
+      assert_equal "GET #{challenge} HTTP/1.1\r\n", @requests.pop
+      wire = exchange('app', '/backend', nil)
+      assert_unbranded(wire)
+      assert_equal 'Upstream', wire.split("\r\n\r\n", 2).last
+      assert_equal "GET /backend HTTP/1.1\r\n", @requests.pop
+
+      # TLS, HTTP/2 and HTTP/3 use the same filter and neutral error paths.
+      next unless system('curl', '-V', out: File::NULL, err: File::NULL)
+      features = Open3.capture3('curl', '-V').first
+      {'HTTP2'=>'--http2', 'HTTP3'=>'--http3-only'}.each do |feature, flag|
+        next unless features.split.include?(feature)
+        next if feature == 'HTTP3' && !Proxy.http3_supported?
+        port = Proxy.https_port
+        response, error, result = Open3.capture3('curl', '-ksS', flag, '--noproxy', '*', '--max-time', '3',
+                                                '--resolve', "secure.test:#{port}:127.0.0.1",
+                                                '-D', '-', '-w', 'version=%{http_version}',
+                                                "https://secure.test:#{port}#{challenge}")
+        assert result.success?, error
+        assert_includes response, "version=#{feature[-1]}"
+        assert_match(/\AHTTP\/#{feature[-1]} 404/, response)
+        assert_unbranded(response)
+      end
+    end
   end
 
   def with_nginx

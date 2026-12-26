@@ -26,7 +26,7 @@
          ['proxy_redirect','Proxy redirects',:check,true],['proxy_buffering','Proxy buffering',:check,true],['redirect_url','Redirect destination'],['redirect_code','HTTP status',%w[301 302 303 307 308]],
          ['preserve_path','Preserve path and query',:check]]
        sections['Availability'] = [
-         ['offline_action','When the destination is unavailable',Proxy::AVAILABILITY_ACTIONS,'neutral'],
+         ['offline_action','When the destination is unavailable',Proxy::AVAILABILITY_ACTIONS.merge('neutral'=>'Default error page'),'neutral'],
          ['offline_scheme','Offline alternative protocol',%w[http https],'http'],
          ['offline_target','Offline alternative hostname or IP'],
          ['offline_port','Offline alternative port',:number,80],
@@ -37,6 +37,7 @@
          ['maintenance_target','Maintenance alternative hostname or IP'],
          ['maintenance_port','Maintenance alternative port',:number,80],
          ['maintenance_html','Maintenance custom HTML',:area,'']]
+       sections['Error pages'] = [['error_page_mode','Gateway error page',Proxy::HOST_ERROR_PAGE_MODES,'inherit'],['error_html','Custom error HTML',:area,'']]
        sections['TLS'] = [['certificate_id','Certificate',certs],['force_ssl','Force HTTPS',:check],['acme_passthrough',"Let's Encrypt port 80 passthrough",:check],['acme_port','HTTP challenge destination port',:number,80],['http2','HTTP/2',:check,true],['http3','HTTP/3',:check,true],['hsts','HSTS',:check],['hsts_subdomains','HSTS subdomains',:check]]
      else
        sections['General'] += [['incoming_port','Incoming port',:number],['target','Destination hostname or IP'],['port','Destination port',:number],
@@ -79,6 +80,7 @@
      sections['Angie'] = [['worker_mode','Worker mode',Proxy::WORKER_MODES,'balanced'],['worker_count','Custom worker count (1–8)',:number,2],['quic_gso','QUIC segmentation offload (Linux UDP_SEGMENT)',:check,false],['tls_session_cache','Shared TLS session cache (2 MiB)',:check,false],['native_metrics','Native Angie monitoring counters',:check,true],['log_interval','Read Angie access logs every (seconds, 1–60)',:number,Logbook::DEFAULT_LOG_INTERVAL],
        ['stream_check_interval','TCP/UDP permission check interval (seconds)',:decimal,Access::DEFAULT_STREAM_CHECK_INTERVAL],
        ['default_site','Unmatched requests',Admin::UNMATCHED_RESPONSES,'block'],['default_redirect_url','Default redirect URL'],['default_html','Default site HTML',:area],['advanced_http','HTTP directives',:area]]
+     sections['Error pages'] = [['error_page_mode','Global gateway error page',Proxy::ERROR_PAGE_MODES,'neutral'],['error_html','Custom error HTML',:area,'']]
      sections['Security'] = [['blocked_response','Blocked connection handling',Admin::BLOCKED_RESPONSES,'444'],
        ['login_delay','Login delay (seconds)',:number,5],
        ['landlock_mode','Landlock enforcement',Isolation::MODES,Isolation.overridden? ? Isolation.mode : Isolation.requested],
@@ -112,7 +114,7 @@
   <% if @parent %><input type="hidden" name="list_id" value="<%= @parent['id'] %>"><p class="p-3 mb-0">Application member of <strong><%= h @parent['name'] %></strong> · <%= h @parent['type'] %></p><% end %>
   <% if sections.size > 1 %>
   <div class="card-header flex-wrap"><ul class="nav nav-tabs card-header-tabs">
-    <% sections.keys.each_with_index do |section,i| %><li class="nav-item" <%= 'data-non-console' if web && %w[Managers Advanced].include?(section) %> <%= 'data-proxy-only' if web && section == 'Availability' %>><button type="button" class="nav-link <%= 'active' if i.zero? %>" data-bs-toggle="tab" data-bs-target="#panel-<%= i %>"><%= section %></button></li><% end %>
+    <% sections.keys.each_with_index do |section,i| %><li class="nav-item" <%= 'data-non-console' if web && ['Managers','Advanced','Error pages'].include?(section) %> <%= 'data-proxy-only' if web && section == 'Availability' %>><button type="button" class="nav-link <%= 'active' if i.zero? %>" data-bs-toggle="tab" data-bs-target="#panel-<%= i %>"><%= section %></button></li><% end %>
     <% if service %><li class="nav-item"><button type="button" class="nav-link" data-bs-toggle="tab" data-bs-target="#panel-protection">Sign-in protection</button></li><% end %>
   </ul></div>
   <% end %>
@@ -312,7 +314,9 @@
                 <div class="alert alert-warning mt-2 mb-0" id="or-warning" hidden><div>Default <%= rule_caption('allow') %> with OR lets unmatched IPs in without signing in.</div></div>
               <% end %>
             <% elsif mode==:area %>
-              <% if %w[offline_html maintenance_html].include?(key) %>
+              <% if key == 'error_html' %>
+                <p class="form-hint">Up to 256 KiB. Angie serves this static page for gateway errors with their original status. Inline CSS and data images are allowed; scripts and external resources are blocked. Upstream responses, sign-in prompts and silent 444 blocks are unchanged. Explicit offline fallbacks and maintenance pages take priority.</p>
+              <% elsif %w[offline_html maintenance_html].include?(key) %>
                 <p class="form-hint mb-1">Up to 256 KiB. Scripts and external resources are disabled. For an alternative destination, leave blank to use the neutral fallback page.</p>
               <% elsif key == 'advanced' %>
                 <p class="form-hint mb-1">Inserted inside this host's <code>server { … }</code> block. For one path, use Custom locations. Raw directives can override access controls.</p>
@@ -322,7 +326,7 @@
                 <p class="form-hint mb-1">Add up to 32 literal terms, one per line. Use 1–64 letters (A–Z), digits, dots, underscores or hyphens. Matching ignores case and can include part of a word.</p>
                 <p class="form-hint mb-1">Adding <code>ticket</code> turns <code>/ticket/123</code> into <code>/ticket/[redacted]</code>. Built-in terms stay active. Changes apply to new entries across all services.</p>
               <% end %>
-              <textarea class="form-control font-monospace" id="f-<%= key %>" name="<%= key %>" spellcheck="false" rows="<%= %w[advanced advanced_http locations offline_html maintenance_html].include?(key) ? 8 : 3 %>"><%= h(key=='locations' ? JSON.pretty_generate(value || []) : Array(value).join("\n")) %></textarea>
+              <textarea class="form-control font-monospace" id="f-<%= key %>" name="<%= key %>" spellcheck="false" rows="<%= %w[advanced advanced_http locations offline_html maintenance_html error_html].include?(key) ? 8 : 3 %>"><%= h(key=='locations' ? JSON.pretty_generate(value || []) : Array(value).join("\n")) %></textarea>
             <% elsif mode==:decimal %>
               <input id="f-<%= key %>" type="text" inputmode="decimal" class="form-control" name="<%= key %>" value="<%= h value.to_s.delete_suffix('.0') %>" required aria-describedby="stream-check-hint">
               <div id="stream-check-hint" class="form-hint">0.1–60 seconds. Use a comma or a point, e.g. 0,5 or 0.5. New connections are checked immediately. A longer interval can delay disconnection after access is revoked.</div>

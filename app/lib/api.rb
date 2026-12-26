@@ -107,12 +107,12 @@ module ApiRoutes
     'stream'=>{'incoming_port'=>'incoming_port','forwarding_host'=>'target','forwarding_port'=>'port',
                'tcp_forwarding'=>'tcp','udp_forwarding'=>'udp','certificate_id'=>'certificate_id','enabled'=>'enabled'}
   }.freeze
-  TEXT = %w[offline_action offline_scheme offline_target maintenance_action maintenance_scheme maintenance_target name type scheme upstream_http_version target redirect_url auth_domain login default_rule conflict logic path].freeze
+  TEXT = %w[error_page_mode offline_action offline_scheme offline_target maintenance_action maintenance_scheme maintenance_target name type scheme upstream_http_version target redirect_url auth_domain login default_rule conflict logic path].freeze
   NUMBERS = %w[offline_port maintenance_port port acme_port incoming_port timeout redirect_code certificate_id].freeze
   FLAGS = %w[maintenance_enabled enabled proxy_redirect proxy_buffering acme_passthrough tcp udp stream_tls websockets cache block_exploits forward_auth force_ssl http2 http3 hsts
              hsts_subdomains preserve_path cloudflare_only].freeze
   IDS = %w[allow_ids deny_ids bypass_ids otp_bypass_ids user_list_ids manager_ids].freeze
-  PUBLIC_FIELDS = (TEXT + NUMBERS + FLAGS + IDS + %w[domains locations offline_html maintenance_html]).freeze
+  PUBLIC_FIELDS = (TEXT + NUMBERS + FLAGS + IDS + %w[domains locations offline_html maintenance_html error_html]).freeze
 
   PREVIEW_READS = %r{\A/api/(?:(?:v1/)?(?:users/me|reports/hosts)|logs/(?:sources|tail)|(?:v1/(?:hosts|streams)|nginx/(?:proxy-hosts|redirection-hosts|dead-hosts|streams))(?:/[1-9]\d{0,16})?)\z}
 
@@ -352,6 +352,9 @@ module ApiRoutes
     if attrs.keys.intersect?(Proxy::AVAILABILITY_FIELDS)
       raise ArgumentError unless kind == 'hosts' && attrs.fetch('type', current&.dig('type')) == 'proxy'
     end
+    if attrs.keys.intersect?(Proxy::ERROR_PAGE_FIELDS)
+      raise ArgumentError unless kind == 'hosts' && %w[proxy redirect dead].include?(attrs.fetch('type', current&.dig('type')))
+    end
     if attrs.key?('upstream_http_version')
       raise ArgumentError unless kind == 'hosts' && attrs.fetch('type', current&.dig('type')) == 'proxy'
       # For a new proxy, do not add a conflicting WebSocket default.
@@ -388,9 +391,9 @@ module ApiRoutes
   def api_validate!(attrs, kind)
     raise ArgumentError unless (attrs.keys - PUBLIC_FIELDS).empty?
     attrs.each do |key, value|
-      raise ArgumentError if Proxy::AVAILABILITY_FIELDS.include?(key) && kind != 'hosts'
+      raise ArgumentError if (Proxy::AVAILABILITY_FIELDS.include?(key) || Proxy::ERROR_PAGE_FIELDS.include?(key)) && kind != 'hosts'
       valid = case key
-              when 'offline_html', 'maintenance_html' then value.is_a?(String) && value.bytesize <= 262_144
+              when 'offline_html', 'maintenance_html', 'error_html' then value.is_a?(String) && value.bytesize <= 262_144
               when *TEXT then value.is_a?(String) && value.bytesize <= 2048
               when *NUMBERS then (key == 'certificate_id' && value.nil?) || value.is_a?(Integer)
               when *FLAGS then value == true || value == false
@@ -451,7 +454,7 @@ module ApiRoutes
 
   def api_present(record, type)
     row = record.slice('id', *PUBLIC_FIELDS)
-    row = row.except(*Proxy::AVAILABILITY_FIELDS) if type
+    row = row.except(*Proxy::AVAILABILITY_FIELDS, *Proxy::ERROR_PAGE_FIELDS) if type
     if row['locations']
       row['locations'] = row['locations'].map { |l| l.slice('scheme','target','path','port') }
     end

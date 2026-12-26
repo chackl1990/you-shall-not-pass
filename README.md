@@ -27,6 +27,8 @@ Over the Christmas holidays, those small decisions became an AI-assisted project
 
 **Host availability:** Per-proxy offline fallback and maintenance mode support a neutral page, custom HTML or an alternative destination, after access checks and required sign-in. [Configuration and limits](docs/proxy.md#availability-and-maintenance).
 
+**Custom error pages:** Set global gateway-error HTML in Settings or inherit, disable or override it per HTTP host. Angie serves the static page directly; no Ruby-Public request is needed. [Details](docs/proxy.md#custom-gateway-error-pages).
+
 ## Architecture
 
 [![Angie OSS client and upstream protocols, supervision and Landlock inside the Docker container](docs/architecture.svg)](docs/architecture.svg)

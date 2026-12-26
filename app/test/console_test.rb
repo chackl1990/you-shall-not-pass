@@ -330,6 +330,25 @@ class ConsoleTest < GateTest
     end
   end
 
+  def test_gateway_error_page_editor
+    admin = Store.save('users', 'username'=>'admin', 'admin'=>true, 'enabled'=>true)
+    token = Identity.issue('admin', Store.settings, admin)
+    html = "<h1>Gateway error</h1>\n"
+    assert_includes request('GET','/settings',token:token).body, '>Error pages</button>'
+    host = Store.save('hosts', 'domains'=>['errors.test'], 'type'=>'dead', 'enabled'=>true)
+    path = "/hosts/#{host['id']}"
+    assert_includes request('GET',path,token:token).body, 'Use global settings'
+    Proxy.stub(:apply,true) do
+      assert_equal 303, request('POST','/settings',token:token,params:{'error_page_mode'=>'html','error_html'=>html}).status
+      assert_equal html, Store.settings['error_html']
+      assert_equal 422, request('POST','/settings',token:token,params:{'error_page_mode'=>'inherit'}).status
+      assert_equal 303, request('POST',path,token:token,params:{'type'=>'dead','domains'=>['errors.test'],'enabled'=>'1',
+                    'error_page_mode'=>'html','error_html'=>html}).status
+      assert_equal html, Store.get('hosts',host['id'])['error_html']
+      assert_includes request('GET',path,token:token).body, '&lt;h1&gt;Gateway error&lt;/h1&gt;'
+    end
+  end
+
   def test_host_login_tab_places_full_login_exception_before_otp_exception
     admin = Store.save('users', 'username'=>'admin', 'admin'=>true, 'enabled'=>true)
     token = Identity.issue('admin', Store.settings, admin)

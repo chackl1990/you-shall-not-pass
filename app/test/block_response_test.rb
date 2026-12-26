@@ -280,6 +280,52 @@ class BlockResponseTest < GateTest
     end
   end
 
+  def test_global_and_host_custom_gateway_errors
+    global_html = '<h1>Global error</h1><p>$uri</p>'
+    host_html = '<h1>Host error</h1>'
+    settings = Store.settings.merge('error_page_mode'=>'html', 'error_html'=>global_html,
+                                    'default_site'=>'404', 'blocked_response'=>'403')
+    Store.save('settings', settings)
+    unavailable = TCPServer.open(LOOPBACK, 0) { |socket| socket.addr[1] }
+    host('inherit-errors', 'port'=>unavailable)
+    host('own-errors', 'port'=>unavailable, 'error_page_mode'=>'html', 'error_html'=>host_html)
+    host('neutral-errors', 'port'=>unavailable, 'error_page_mode'=>'neutral')
+    host('explicit-offline', 'port'=>unavailable, 'offline_action'=>'html', 'offline_html'=>'<h1>Offline</h1>')
+    host('custom-maintenance', 'maintenance_enabled'=>true, 'login'=>'gui')
+    with_nginx do
+      body = ->(wire) { wire.split("\r\n\r\n", 2).last }
+      wire = exchange('unknown', '/', nil)
+      assert_match(/\AHTTP\/1\.1 404 /, wire)
+      assert_equal global_html, body.call(wire)
+      wire = exchange('inherit-errors', '/', nil)
+      assert_match(/\AHTTP\/1\.1 502 /, wire)
+      assert_equal global_html, body.call(wire)
+      assert_match(/^Content-Security-Policy: sandbox/i, wire)
+      assert_match(/^Cache-Control: no-store/i, wire)
+      assert_equal host_html, body.call(exchange('own-errors', '/', nil))
+      refute_includes body.call(exchange('neutral-errors', '/', nil)), global_html
+      assert_equal '<h1>Offline</h1>', body.call(exchange('explicit-offline', '/', nil))
+      assert_equal 'Upstream', body.call(exchange('app', '/backend-502', nil))
+      wire = exchange('deny', '/', nil)
+      assert_match(/\AHTTP\/1\.1 403 /, wire)
+      assert_equal global_html, body.call(wire)
+      assert_match(/\AHTTP\/1\.1 303 /, exchange('custom-maintenance', '/', 'custom-maintenance'))
+      wire = exchange('own-errors', '/_nrg/custom-error', nil)
+      assert_match(/\AHTTP\/1\.1 404 /, wire)
+      refute_includes exchange('metrics', '/not-metrics', nil), global_html
+      Store.save('settings', settings.merge('blocked_response'=>'444'))
+      Proxy.apply
+      assert_empty exchange('deny', '/', nil)
+    end
+  end
+
+  def test_custom_error_page_validation
+    assert_raises(Proxy::ConfigError) { Proxy.validate_error_page!({'error_page_mode'=>'inherit'}, global:true) }
+    assert_raises(Proxy::ConfigError) { Proxy.validate_error_page!({'error_page_mode'=>'html'}) }
+    assert_raises(Proxy::ConfigError) { Proxy.validate_error_page!({'error_html'=>'x' * 262_145}) }
+    assert_nil Proxy.error_html({}, global:{})
+  end
+
   def with_nginx
     Proxy.apply(bootstrap:true)
     pid = spawn('angie', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf', '-g', 'daemon off;')

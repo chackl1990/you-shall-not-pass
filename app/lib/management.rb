@@ -85,6 +85,7 @@ module Management
       raise ArgumentError, 'Assign a valid certificate covering the imported service.'
     end
     if kind == 'hosts'
+      Proxy.validate_error_page!(row) unless row['type'] == 'management'
       Proxy.validate_tuning!(row['tuning']) if row.key?('tuning')
       Proxy.port(row.fetch('acme_port', 80)) if row['acme_passthrough']
       LocationPolicy.validate!(row)
@@ -162,6 +163,7 @@ module Management
         end
       end
       if kind == 'hosts' && row['type'] == 'management'
+        Proxy::ERROR_PAGE_FIELDS.each { |key| row.delete(key) }
         raise Forbidden unless user['admin']
         row['force_ssl'] = true
         # A console host has a fixed internal destination. Discard inactive
@@ -240,6 +242,7 @@ module Management
         raise ArgumentError, 'Login delay must be 2–60 seconds.' unless delay.is_a?(Integer) && (2..60).cover?(delay)
         raise ArgumentError, 'Choose 444 or 403 for blocked connections.' unless %w[444 403].include?(row.fetch('blocked_response', '444'))
         raise ArgumentError, 'Choose a response for unmatched requests.' unless DEFAULT_SITES.include?(row.fetch('default_site', 'block'))
+        Proxy.validate_error_page!(row, global: true)
         Proxy.performance_settings!(row)
         Access.validate_settings!(row)
         AccessURL.markers(row)

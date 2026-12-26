@@ -63,6 +63,30 @@ module Proxy
      'tuning'=>TUNING.merge('proxy_read_timeout'=>websockets ? '3600s' : '120s').transform_values { |value| {'enabled'=>true, 'value'=>value} }}
   end
 
+  ERROR_PAGE_FIELDS = %w[error_page_mode error_html].freeze
+  ERROR_PAGE_MODES = {'neutral'=>'Neutral page', 'html'=>'Custom HTML'}.freeze
+  HOST_ERROR_PAGE_MODES = {'inherit'=>'Use global settings'}.merge(ERROR_PAGE_MODES).freeze
+
+  def validate_error_page!(row, global: false)
+    modes = global ? ERROR_PAGE_MODES : HOST_ERROR_PAGE_MODES
+    mode = row.fetch('error_page_mode', global ? 'neutral' : 'inherit')
+    html = row.fetch('error_html', '')
+    raise ConfigError, 'Choose an error page mode' unless modes.key?(mode)
+    raise ConfigError, 'Custom HTML must be text of at most 256 KiB' unless html.is_a?(String) && html.bytesize <= 262_144
+    raise ConfigError, 'Enter custom HTML' if mode == 'html' && html.strip.empty?
+  end
+
+  def error_html(row, global: nil)
+    validate_error_page!(row, global: global.nil?)
+    mode = row.fetch('error_page_mode', global ? 'inherit' : 'neutral')
+    return error_html(global) if mode == 'inherit'
+    row['error_html'] if mode == 'html'
+  end
+
+  def error_filename(html)
+    "error-#{Digest::SHA256.hexdigest(html)}.html"
+  end
+
   AVAILABILITY_ACTIONS = {'neutral'=>'Neutral page', 'target'=>'Alternative destination', 'html'=>'Custom HTML'}.freeze
   AVAILABILITY_FIELDS = (%w[maintenance_enabled] + %w[offline maintenance].flat_map do |mode|
     %w[action scheme target port html].map { |field| "#{mode}_#{field}" }
@@ -593,22 +617,46 @@ module Proxy
   # Include explicit fallbacks beside per-host authorization overrides.
   # A request-line error can precede URI parsing. Angie cannot enter a
   # named location with an empty URI, so give these errors a fixed URI.
-  def errors(except: [], unassigned: false)
+  def errors(except: [], unassigned: false, custom: false)
     statuses = [401, 402, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413,
                 415, 416, 417, 421, 422, 423, 424, 425, 426, 428, 429, 431, 451,
                 500, 501, 502, 503, 504, 506, 507, 508]
     <<~NGINX
       error_page 301 302 303 307 308 @generic_redirect;
-      #{unassigned ? 'error_page 400 =444 /_nrg/invalid-request; error_page 414 505 /_nrg/request-error;' : 'error_page 400 414 505 /_nrg/request-error;'}
-      #{'error_page 403 = @gate_forbidden;' unless except.include?(403)}
-      error_page #{(statuses - except).join(' ')} @generic_error;
+      #{unassigned ? 'error_page 400 =444 /_nrg/invalid-request;' : ''}
+      error_page #{unassigned ? '414 505' : '400 414 505'} #{custom ? '/_nrg/custom-error' : '/_nrg/request-error'};
+      #{(custom ? 'error_page 403 /_nrg/custom-forbidden;' : 'error_page 403 = @gate_forbidden;') unless except.include?(403)}
+      error_page #{(statuses - except).join(' ')} #{custom ? '/_nrg/custom-error' : '@generic_error'};
       error_page 494 495 496 497 =400 @generic_error;
     NGINX
   end
 
-  def privacy(unassigned: false)
+  def privacy(unassigned: false, custom_html: nil, item: nil, quic: false)
     <<~NGINX
-      #{errors(unassigned: unassigned)}
+      #{errors(unassigned: unassigned, custom: !!custom_html)}
+      #{if custom_html
+          <<~CONF
+            location = /_nrg/custom-error {
+              internal;
+              default_type text/html;
+              add_header Cache-Control 'no-store' always;
+              add_header Content-Security-Policy "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; frame-ancestors 'none'" always;
+              #{'add_header Alt-Svc $gate_alt_svc always;' if quic && item && https_enabled?(item) && item.fetch('http3', true)}
+              #{"add_header Strict-Transport-Security \"max-age=31536000#{'; includeSubDomains' if item['hsts_subdomains']}\" always;" if item && item['hsts'] && https_enabled?(item)}
+              alias #{directory}/#{error_filename(custom_html)};
+            }
+            location = /_nrg/custom-forbidden {
+              internal;
+              if ($gate_close) { return 444; }
+              default_type text/html;
+              add_header Cache-Control 'no-store' always;
+              add_header Content-Security-Policy "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; frame-ancestors 'none'" always;
+              #{'add_header Alt-Svc $gate_alt_svc always;' if quic && item && https_enabled?(item) && item.fetch('http3', true)}
+              #{"add_header Strict-Transport-Security \"max-age=31536000#{'; includeSubDomains' if item['hsts_subdomains']}\" always;" if item && item['hsts'] && https_enabled?(item)}
+              alias #{directory}/#{error_filename(custom_html)};
+            }
+          CONF
+        end}
       # An early bad request can have no URI and never reach the default
       # site's normal access check. Close locally and label it separately.
       #{'location = /_nrg/invalid-request { internal; set $gate_block invalid_request; return 444; }' if unassigned}
@@ -804,7 +852,7 @@ module Proxy
     NGINX
   end
 
-  def access(item, uri: '/_nrg/check', inherit: true, extra_errors: [])
+  def access(item, uri: '/_nrg/check', inherit: true, extra_errors: [], custom: false)
     # A rewrite-phase "return" would skip the access phase. For redirects
     # and 404s, try_files jumps to the final handler *after* authorization.
     basic = item['login'] == 'basic'
@@ -813,7 +861,7 @@ module Proxy
       auth_request #{uri};
       #{"auth_delay #{Integer(Store.settings.fetch('login_delay', 5)).clamp(2, 60)}s;" if basic}
       recursive_error_pages on;
-      #{errors(except: (gui ? [401, 403] : [403]) + extra_errors)}
+      #{errors(except: (gui ? [401, 403] : [403]) + extra_errors, custom: custom)}
       auth_request_set $gate_visitor $upstream_http_x_gate_visitor;
       auth_request_set $gate_auth_status $upstream_status;
       auth_request_set $gate_block $acl_reason;
@@ -825,7 +873,7 @@ module Proxy
         elsif basic
           'error_page 403 = @basic_denied;'
         else
-          'error_page 403 = @gate_forbidden;'
+          custom ? 'error_page 403 /_nrg/custom-forbidden;' : 'error_page 403 = @gate_forbidden;'
         end}
     NGINX
   end
@@ -918,7 +966,7 @@ module Proxy
     directives.map { |key, value| "#{key} #{value};" }.join("\n      ")
   end
 
-  def location(item, route, index, prefixes, version, acl)
+  def location(item, route, index, prefixes, version, acl, custom: false)
     policy = index.zero? ? nil : LocationPolicy.policy(route)
     effective = policy || item
     uri = "/_nrg/check/#{index}"
@@ -942,7 +990,7 @@ module Proxy
       return check + mappings(route, prefixes).map do |match, _|
         <<~CONF
           location #{match} {
-            #{access(effective, uri: uri, inherit: policy.nil?)}
+            #{access(effective, uri: uri, inherit: policy.nil?, custom: custom)}
             root #{directory}/empty;
             try_files /_never_exists @availability_maintenance;
           }
@@ -958,7 +1006,7 @@ module Proxy
     check + mappings(route, prefixes).map do |match, target|
       <<~NGINX
         location #{match} {
-          #{access(effective, uri: uri, inherit: policy.nil?, extra_errors: recovery.empty? ? [] : [502, 504])}
+          #{access(effective, uri: uri, inherit: policy.nil?, extra_errors: recovery.empty? ? [] : [502, 504], custom: custom)}
           #{recovery}
           proxy_pass #{pooled_target(item, target, index)};
           proxy_http_version #{version};
@@ -997,21 +1045,21 @@ module Proxy
     end.join
   end
 
-  def locations(item, prefixes = [''], acl = nil)
+  def locations(item, prefixes = [''], acl = nil, custom: false)
     case item['type']
     when 'proxy'
       version = upstream_version(item)
       routes = Array(item['locations'])
-      blocks = routes.each_with_index.map { |r, i| location(item, r, i + 1, prefixes, version, acl) }
+      blocks = routes.each_with_index.map { |r, i| location(item, r, i + 1, prefixes, version, acl, custom: custom) }
       unless routes.any? { |r| r['path'] == '/' }
-        blocks << location(item, item.merge('path' => '/', 'advanced' => ''), 0, prefixes, version, acl)
+        blocks << location(item, item.merge('path' => '/', 'advanced' => ''), 0, prefixes, version, acl, custom: custom)
       end
       unless prefixes.include?('')
         blocks << 'location / { return 404; }'
         if login?(item) && item['login'] != 'basic'
           blocks << <<~NGINX
             location = / {
-              #{access(item)}
+              #{access(item, custom: custom)}
               root #{directory}/empty;
               try_files /_never_exists @source;
             }
@@ -1024,7 +1072,7 @@ module Proxy
       response = item['type'] == 'dead' ? 'return 404;' : redirect(item)
       <<~NGINX
         location / {
-          #{access(item)}
+          #{access(item, custom: custom)}
           root #{directory}/empty;
           try_files /_never_exists @destination;
         }
@@ -1132,7 +1180,7 @@ module Proxy
     CONF
   end
 
-  def server(item, names, stream: false, prefixes: [''], quic: false, native: false, acl: nil)
+  def server(item, names, stream: false, prefixes: [''], quic: false, native: false, acl: nil, custom_html: nil)
     id = Integer(item['id'])
     scope = "#{stream ? 'streams' : 'hosts'}:#{id}"
     console = !stream && item['type'] == 'management'
@@ -1154,7 +1202,7 @@ module Proxy
         set $gate_log_scope #{console ? 'admin' : scope};
         #{native_zone(scope.tr(':', '_'), native && !console)}
         server_name #{names};
-        #{privacy}
+        #{privacy(custom_html: custom_html, item: item, quic: quic)}
         #{challenge(item)}
         #{guarded_response("return #{upgrade_code} https://$host#{secure_port}$request_uri;", scope: scope, item: item, prefixes: prefixes)}
       }
@@ -1165,7 +1213,7 @@ module Proxy
         set $gate_log_scope #{console ? 'admin' : scope};
         #{native_zone(scope.tr(':', '_'), native && !console)}
         server_name #{names};
-        #{privacy}
+        #{privacy(custom_html: custom_html, item: item, quic: quic)}
         #{challenge(force ? nil : item)}
         #{listen(https_port, 'ssl') if secure}
         #{http3_listener(item) if secure && quic}
@@ -1190,17 +1238,19 @@ module Proxy
         location @basic_denied {
           if ($gate_close) { return 444; }
           #{basic_prompt}
+          #{custom_html ? 'recursive_error_pages on; error_page 403 /_nrg/custom-forbidden;' : ''}
           return 403;
         }
         location @denied {
           if ($gate_close) { return 444; }
           #{basic_prompt}
           if ($gate_redirect = change) { return 303 /_gate/login; }
+          #{custom_html ? 'recursive_error_pages on; error_page 403 /_nrg/custom-forbidden;' : ''}
           return 403;
         }
         #{compatibility_variables(item)}
         #{RamEvents.directives(item['advanced'])}
-        #{locations(item, prefixes, acl)}
+        #{locations(item, prefixes, acl, custom: !!custom_html)}
         #{availability_config(item, quic: quic) if item['type'] == 'proxy'}
       NGINX
     end
@@ -1407,6 +1457,7 @@ module Proxy
 
   def preview(version: 'preview')
     settings = performance_settings!(Store.settings)
+    global_error_html = error_html(settings)
     monitoring = settings.fetch('monitoring_enabled', true)
     native = native_monitoring?(settings)
     events_dir = safe_file(Logbook.directory)
@@ -1443,7 +1494,7 @@ module Proxy
       end
       domains.concat(groups.keys)
       groups.keys.group_by { |name| groups[name] }.each do |prefixes, names|
-        servers << server(item, names.join(' '), prefixes: prefixes, quic: quic, native: native, acl: acl)
+        servers << server(item, names.join(' '), prefixes: prefixes, quic: quic, native: native, acl: acl, custom_html: item['type'] == 'management' ? nil : error_html(item, global: settings))
       end
     end
     if domains.uniq.size != domains.size || streams.any? { |s| login?(s) && host(s['auth_domain']) == restricted }
@@ -1552,7 +1603,7 @@ module Proxy
         server {
           #{listen(http_port, 'default_server')}
           #{native_zone('default_http', native)}
-          #{privacy(unassigned: true)}
+          #{privacy(unassigned: true, custom_html: global_error_html)}
           #{challenge}
           #{default_site(settings)}
         }
@@ -1560,7 +1611,7 @@ module Proxy
           #{listen(https_port, 'ssl default_server')}
           #{native_zone('default_http', native)}
           #{listen(https_port, 'quic reuseport default_server') if quic}
-          #{privacy(unassigned: true)}
+          #{privacy(unassigned: true, custom_html: global_error_html)}
           #{"error_log stderr warn;\n#{RuntimeDirectory::TLS_FILTERED_LOG.join(' ')};" if monitoring}
           ssl_reject_handshake on;
           #{default_site(settings)}
@@ -1640,8 +1691,16 @@ module Proxy
         File.write(temp, settings.fetch('default_html', ''), perm: 0o600)
         File.rename(temp, "#{dir}/#{default_page(settings)}")
       end
-      Store.all('hosts').each do |item|
-        next unless item.fetch('enabled', true) && item['type'] == 'proxy'
+      hosts = Store.all('hosts').select { |item| item.fetch('enabled', true) }
+      pages = [error_html(settings), *hosts.reject { |item| item['type'] == 'management' }.map { |item| error_html(item, global: settings) }]
+      pages.compact.uniq.each do |html|
+        destination = "#{dir}/#{error_filename(html)}"
+        next if File.file?(destination) && File.read(destination) == html
+        File.write(temp, html, perm: 0o600)
+        File.rename(temp, destination)
+      end
+      hosts.each do |item|
+        next unless item['type'] == 'proxy'
         validate_availability!(item)
         mode = item['maintenance_enabled'] ? 'maintenance' : 'offline'
         next if availability_action(item, mode) == 'neutral' || availability_html(item, mode).empty?

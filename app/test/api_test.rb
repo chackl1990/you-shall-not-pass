@@ -171,6 +171,26 @@ class ApiTest < GateTest
     end
   end
 
+  def test_native_custom_error_page_round_trip_and_validation
+    @token = login.fetch('token')
+    Proxy.stub(:apply, true) do
+      html = " <h1>Gateway error</h1>\n"
+      saved = api('POST','v1/hosts',{'type'=>'proxy','domains'=>['errors.test'], 'target'=>'primary.test',
+                  'port'=>80,'scheme'=>'http','error_page_mode'=>'html','error_html'=>html},expect:201)
+      path = "v1/hosts/#{saved['id']}"
+      assert_equal html, api('GET',path)['error_html']
+      [{'error_page_mode'=>'bad'}, {'error_html'=>''}, {'error_html'=>'x' * 262_145}].each do |bad|
+        api('PUT',path,bad,expect:422)
+      end
+      assert_equal 'neutral', api('PUT',path,{'error_page_mode'=>'neutral'})['error_page_mode']
+      npm = api('PUT',"nginx/proxy-hosts/#{saved['id']}",{'forward_port'=>81})
+      refute npm.key?('error_html')
+      refute npm.key?('error_page_mode')
+      assert_equal html, api('GET',path)['error_html']
+      api('POST','v1/streams',{'error_page_mode'=>'html','error_html'=>html},expect:422)
+    end
+  end
+
   def test_new_native_hosts_use_wildcard_unless_a_certificate_is_selected
     @token = login.fetch('token')
     exact = Certificates.issue('type'=>'self_signed','domains'=>['web.example.test'])

@@ -19,6 +19,8 @@ class StreamControl
     @changed = ConditionVariable.new
     @revision = [0, 0].freeze # listener configuration, access policy
     @pauses = {}
+    @connections = {}
+    @connection_groups = {}
     @wake = Queue.new
   end
 
@@ -80,6 +82,38 @@ class StreamControl
       @applied = revision.first
       @changed.broadcast
     end
+  end
+
+  # Bounded by relay flow capacity. These are transient socket summaries,
+  # not monitoring counters or logs; available even with monitoring disabled.
+  def connection_open(fd, id, ip, generation, protocol, port, opened)
+    @guard.synchronize do
+      key = [id, ip, generation]
+      @connections[fd] = key
+      (@connection_groups[key] ||= {})[fd] = {protocol:protocol, port:port, opened:opened}.freeze
+    end
+  end
+
+  def connection_close(fd)
+    @guard.synchronize do
+      key = @connections.delete(fd)
+      if key
+        group = @connection_groups.fetch(key)
+        group.delete(fd)
+        @connection_groups.delete(key) if group.empty?
+      end
+    end
+  end
+
+  def clear_connections
+    @guard.synchronize do
+      @connections.clear
+      @connection_groups.clear
+    end
+  end
+
+  def connections(id, ip, generation)
+    @guard.synchronize { @connection_groups[[id, ip, generation]]&.values || [] }
   end
 
   private

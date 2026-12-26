@@ -655,6 +655,26 @@ class ConsoleTest < GateTest
     refute Gate.stream_allowed?(@service['id'],IP)
   end
 
+  def test_stream_manual_renew_requires_live_tab_and_csrf
+    row = Store.save('streams', @service.merge('connection_mode'=>'restricted','tcp'=>true,'udp'=>true))
+    token = Identity.issue(@scope,row,@member)
+    tab = SecureRandom.hex(32)
+    post = ->(action, id = tab, csrf = true) do
+      request('POST','/_gate/stream',token:token,scope:@scope,csrf:csrf,params:{'token'=>id,'action'=>action})
+    end
+    refute_equal 200, post.call('renew').status
+    assert_equal 200, post.call('start').status
+    Store.db[:leases].where(stream:row['id']).update(tcp_until:Gate.monotonic-1,udp_until:Gate.monotonic-1)
+    assert_equal({'tcp'=>0,'udp'=>0}, JSON.parse(post.call('pulse').body)['windows'])
+    assert_equal 403, post.call('renew',tab,false).status
+    assert_equal 422, post.call('renew',SecureRandom.hex(32)).status
+    response = post.call('renew')
+    assert_equal 200, response.status
+    assert_equal({'tcp'=>60,'udp'=>60}, JSON.parse(response.body)['windows'])
+    assert_equal 200, post.call('stop').status
+    assert_equal 422, post.call('renew').status
+  end
+
   def test_otp_exempt_session_cannot_move_to_other_ip
     list = Store.save('lists', 'type'=>'ip','name'=>'Office','entries'=>[IP])
     host = Store.save('hosts', @service.except('id').merge('login'=>'gui_totp','otp_bypass_ids'=>[list['id']]))

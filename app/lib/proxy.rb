@@ -379,6 +379,7 @@ module Proxy
     raise ConfigError, 'HTTP, HTTPS, management and metrics ports must differ' unless ports.uniq.size == ports.size
     used = {}
     streams.each do |stream|
+      raise ConfigError, 'Choose a stream connection mode' unless %w[restricted unrestricted].include?(stream.fetch('connection_mode', 'unrestricted'))
       listen = port(stream['incoming_port'])
       raise ConfigError, 'Reserved HTTP, management or metrics port' if ports.include?(listen)
       host(stream['target'])

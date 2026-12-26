@@ -171,6 +171,22 @@ class ApiTest < GateTest
     end
   end
 
+  def test_native_stream_connection_mode_and_npm_compatibility
+    @token = login.fetch('token')
+    Proxy.stub(:apply, true) do
+      attrs = {'name'=>'Stream', 'target'=>'primary.test','port'=>22,'incoming_port'=>2222,'tcp'=>true}
+      created = api('POST','v1/streams',attrs,expect:201)
+      path = "v1/streams/#{created['id']}"
+      assert_equal 'restricted', created['connection_mode']
+      assert_equal 'unrestricted', api('PUT',path,{'connection_mode'=>'unrestricted'})['connection_mode']
+      api('PUT',path,{'connection_mode'=>'invalid'},expect:422)
+      npm = api('PUT',"nginx/streams/#{created['id']}",{'forwarding_port'=>23})
+      refute npm.key?('connection_mode')
+      assert_equal 'unrestricted', api('GET',path)['connection_mode']
+      api('POST','v1/hosts',{'connection_mode'=>'restricted'},expect:422)
+    end
+  end
+
   def test_native_custom_error_page_round_trip_and_validation
     @token = login.fetch('token')
     Proxy.stub(:apply, true) do

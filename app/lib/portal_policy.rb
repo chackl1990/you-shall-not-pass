@@ -118,8 +118,7 @@ class PortalPolicy
     end
     return redirect(login_path) unless authorized?
     if @req.post?
-      Gate.touch(@resource, @ip, @params['token'], @params['action'], session:ticket.fetch(:verifier))
-      return json({active:@params['action'] != 'stop'})
+      return json(Gate.touch(@resource, @ip, @params['token'], @params['action'], session:ticket.fetch(:verifier)))
     end
     render('stream', 'Stream access')
   end
@@ -134,6 +133,7 @@ class PortalPolicy
       l: account && local_password?(account),
       t: account && !account['totp_secret'].to_s.empty?, o: stage == 'login' && @resource['login'] == 'totp',
       d: @retry_after, e: @auth_error, c: name == 'stream' && @resource['tcp'], u: name == 'stream' && @resource['udp'],
+      r: name == 'stream' && Gate.connection_mode(@resource) == 'restricted',
       q: stage == 'verify' && @qr
     }.select { |_, enabled| enabled }.keys.join
     values = {'title'=>@auth_title, 'error'=>@auth_error, 'username'=>account&.fetch('username')}.compact

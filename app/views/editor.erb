@@ -42,6 +42,7 @@
      else
        sections['General'] += [['incoming_port','Incoming port',:number],['target','Destination hostname or IP'],['port','Destination port',:number],
          ['tcp','TCP',:check,true],['udp','UDP',:check],['stream_tls','Terminate TLS on TCP port',:check],
+         ['connection_mode','Browser connection mode',Gate::CONNECTION_MODES,r['id'] ? 'unrestricted' : 'restricted'],
          ['auth_domain','Authorization hostname · e.g. play.example.org'],['certificate_id','TLS certificate',certs],['http3','HTTP/3 on the sign-in page',:check,true],['timeout','Browser timeout in seconds',:number,30]]
      end
      sections['Access'] = [['default_rule','Default rule',:rule,'allow'],
@@ -132,7 +133,7 @@
       <% when 'Advanced' %><p class="form-hint mb-2" data-proxy-only>Turn off a row to inherit the Angie setting. A matching custom directive takes precedence.</p>
       <% when 'Network' %><div class="alert alert-warning">A global block can lock you out of this console. Recovery requires local command-line access.</div>
       <% when 'Management' %><p>Leave the hostname blank to allow access by IP or hostname. To restrict access, first open this console at the exact hostname you want to keep. This will block localhost and IP access. Configure wildcard names under Certificates.</p>
-      <% when 'General' %><% unless web %><p>The authorization page grants access to the entire client IP. Keep the tab open. Publish the stream ports in Docker before use.</p><% end %>
+      <% when 'General' %><% unless web %><p>Browser authorization applies to the shared client IP and selected connection mode. Keep the tab open. Publish the stream ports in Docker before use.</p><% end %>
       <% end %>
       <div class="row g-3">
         <% fields.each do |key,label,mode,default|
@@ -297,6 +298,8 @@
                   <p class="form-hint mb-0">This hostname opens the local management console over HTTPS. Angie connects internally without a destination IP or port. Use Access to restrict who can reach the console.</p>
                   <p class="text-danger mt-1 mb-0" id="console-conflict" role="alert" hidden>Switch back to Proxy host and remove assigned managers, custom locations and server directives before using the management console type.</p>
                 </div>
+              <% elsif key == 'connection_mode' %>
+                <div class="form-hint">Only applies to streams with browser authorization. Restricted admits new TCP connections and UDP source-port associations for 60 seconds from the first admission of each protocol. Existing flows remain authorized while the browser grant is live. Unrestricted permits new flows for the entire IP grant and is insecure on shared IP addresses. Network-only streams use the configured IP rules.</div>
               <% elsif key == 'geoip_source' %>
                 <div class="form-hint">IPdeny supplies IPv4 and IPv6 ranges for country rules, access logs and monitoring. Failed updates keep the previous data.
                   <% if (geo = Feeds.source('geoip').first) %>

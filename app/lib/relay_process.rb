@@ -72,9 +72,16 @@ class RelayProcess
     [revision, Access.stream_check_interval(settings), settings.fetch('monitoring_enabled', true), routes]
   end
 
-  def authorize(revision, id, ip)
+  def authorize(revision, id, ip, protocol = nil)
     return unless revision && revision == @sent && revision == Store.stream_revision && !@stopping
-    allowed = @listeners.key?(id) && Store.db.transaction { @decision.call(id, ip) == true }
+    row = @listeners[id]
+    return [revision, false] unless row
+    # The first restricted admission can upgrade this WAL read transaction.
+    # A concurrent write fails closed rather than blocking a route pause.
+    allowed = Store.db.transaction do
+      @decision.arity == 2 ? @decision.call(id, ip) : @decision.call(id, ip, protocol)
+    end
+    allowed = false unless allowed == true || (allowed.is_a?(String) && /\A[0-9a-f]{32}\z/.match?(allowed))
     # The policy read may have overlapped a commit or a pause request.
     [revision, allowed] if !@stopping && revision == Store.stream_revision
   end
@@ -121,6 +128,12 @@ class RelayProcess
         Store.stream_control.applied(@sent) if @sent && args.first == @sent
       when 'allow'
         socket.puts(JSON.generate(authorize(*args)))
+      when 'open'
+        fd, id, ip, generation, protocol, port, opened = args
+        # The isolated relay only publishes actual, authenticated flows.
+        Store.stream_control.connection_open(fd, id, ip, generation, protocol, port, opened)
+      when 'close'
+        Store.stream_control.connection_close(args.first)
       when 'stats'
         args.first.each do |protocol, row|
           StreamStats::EMPTY.each_key { |field| @stats.change(protocol, field, row.fetch(field.to_s)) }
@@ -141,6 +154,7 @@ class RelayProcess
     @listeners = nil
     Isolation.report(:relay, nil)
     @stats.disconnect
+    Store.stream_control.clear_connections
     if pid
       begin
         Process.kill('KILL', pid)

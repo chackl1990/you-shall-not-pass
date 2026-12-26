@@ -103,7 +103,7 @@ module AuthForm
     when 'account' then params == {'action'=>'signout'} || (admin && exact?(params, %w[_sealed]))
     when 'stream'
       stream && (params == {'action'=>'confirm'} ||
-        (exact?(params, %w[action token]) && %w[start pulse stop].include?(params['action']) &&
+        (exact?(params, %w[action token]) && %w[start pulse stop renew].include?(params['action']) &&
          /\A[0-9a-f]{64}\z/.match?(params['token'])))
     else false
     end

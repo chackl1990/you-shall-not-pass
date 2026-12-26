@@ -51,6 +51,8 @@ Native proxy hosts accept `upstream_http_version` as a string (`"1.1"`, `"2"` or
 
 ## NPM-style compatibility routes
 
+For native streams, `connection_mode` is `restricted` (new native stream default) or `unrestricted` (IP-wide, insecure; legacy default). It controls new connections and associations only when browser authentication is enabled. Changing it revokes old browser grants. NPM-compatible endpoints do not expose or overwrite this field. See [TCP and UDP](proxy.md#tcp-and-udp).
+
 Disable the compatibility routes with `NPM_API=0`. Native `/api/v1/` endpoints remain available. On the NPM stream endpoints, a TCP stream with a certificate uses TLS termination. In native requests set `stream_tls` explicitly.
 
 * Token and challenge requests also accept the path prefix `/api/tokens`. The user and report endpoints accept `/api/users/me` and `/api/reports/hosts`.

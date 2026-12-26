@@ -77,7 +77,7 @@ else
 end
 # Readiness also verifies a trial runtime when monitoring is switched off.
 RuntimePatch.confirm
-relay_engine = RelayProcess.new { |id, ip| Gate.stream_allowed?(id, ip) }
+relay_engine = RelayProcess.new(&Gate.method(:stream_permission))
 Monitoring.supervise(service, relay_engine.stats, portal.pid)
 Maintenance.supervise!
 http = server.run

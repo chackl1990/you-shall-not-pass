@@ -34,7 +34,7 @@ class StreamControlTest < GateTest
   end
 
   def start(&decision)
-    @relay = RelayProcess.new(&(decision || Gate.method(:stream_allowed?)))
+    @relay = RelayProcess.new(&(decision || Gate.method(:stream_permission)))
     @thread = Thread.new { @relay.run }
   end
 
@@ -154,6 +154,205 @@ class StreamControlTest < GateTest
       Gate.touch(row, ip, token, 'stop', session:session)
       assert_nil client.read(1)
     end
+  end
+
+  def restricted_grant(mode = 'restricted')
+    list = Store.save('user_lists', 'name'=>'Visitors', 'type'=>'local', 'enabled'=>true)
+    member = Store.save('members', 'list_id'=>list['id'], 'enabled'=>true, 'username'=>'sample')
+    row = Store.save('streams', @stream.merge('login'=>'gui', 'user_list_ids'=>[list['id']],
+                     'auth_domain'=>'test.example', 'udp'=>true, 'connection_mode'=>mode))
+    session = Identity.digest(Identity.issue("streams:#{row['id']}", row, member))
+    [row, session]
+  end
+
+  def test_restricted_live_tcp_udp_windows_and_browser_connection_status
+    server = UDPSocket.new
+    @sockets << server
+    server.bind('127.0.0.1', @stream['port'])
+    row, session = restricted_grant
+    Store.save('settings', Store.settings.merge('monitoring_enabled'=>false))
+    id = row['id']
+    ip = '127.0.0.1'
+    first, second = 2.times.map { SecureRandom.hex(32) }
+    status = Gate.touch(row, ip, first, 'start', session:session)
+    assert_equal({'tcp'=>nil, 'udp'=>nil}, status[:windows])
+    start
+    Timeout.timeout(10) do
+      client, upstream = open_flow
+      client2, upstream2 = open_flow
+      udp, peer = datagram(ip, server)
+      udp2, _ = datagram(ip, server)
+      loop do
+        status = Gate.touch(row, ip, first, 'pulse', session:session)
+        break if status[:connections].size == 4
+        sleep 0.02
+      end
+      assert_equal %w[tcp tcp udp udp], status[:connections].map { |flow| flow[:protocol] }.sort
+      assert_equal [client, client2, udp, udp2].map { |io| io.local_address.ip_port }.sort,
+                   status[:connections].map { |flow| flow[:port] }.sort
+      assert status[:connections].all? { |flow| flow.keys.sort == %i[duration port protocol] }
+      assert status[:windows].values.all? { |remaining| remaining.between?(1, 60) }
+      # Simulate the passage of the independent admission windows without
+      # sleeping for a minute in CI. The real relay still owns all sockets.
+      closed_at = Gate.monotonic - 1
+      Store.db[:leases].where(stream:id, ip:ip).update(tcp_until:closed_at, udp_until:closed_at)
+      status = Gate.touch(row, ip, second, 'start', session:session)
+      assert_equal({'tcp'=>0, 'udp'=>0}, status[:windows])
+      denied = connect
+      assert_nil denied.read(1)
+      refute IO.select([@target], nil, nil, 0.1)
+      new_udp = UDPSocket.new
+      @sockets << new_udp
+      new_udp.connect(ip, @port)
+      new_udp.send('blocked', 0)
+      refute IO.select([server], nil, nil, 0.2)
+      upstream.write('ok')
+      assert_equal 'ok', client.read(2)
+      upstream2.write('ok')
+      assert_equal 'ok', client2.read(2)
+      udp.send('still open', 0)
+      assert_equal ['still open', peer], server.recvfrom(1024)
+      renewed = Gate.touch(row, ip, second, 'renew', session:session)
+      assert_equal({'tcp'=>60, 'udp'=>60}, renewed[:windows])
+      assert Gate.touch(row, ip, first, 'pulse', session:session)[:windows].values.all?(&:positive?)
+      extra, extra_app = open_flow
+      extra_app.write('ok')
+      assert_equal 'ok', extra.read(2)
+      datagram(ip, server)
+      upstream.write('ok')
+      assert_equal 'ok', client.read(2)
+      Store.db[:leases].where(stream:id, ip:ip).update(tcp_until:closed_at, udp_until:closed_at)
+      client.close
+      upstream.close
+      # Closing sockets or one of multiple browser tabs never resets a window.
+      Gate.touch(row, ip, first, 'stop', session:session)
+      assert_equal({'tcp'=>0, 'udp'=>0}, Gate.touch(row, ip, second, 'pulse', session:session)[:windows])
+      denied = connect
+      assert_nil denied.read(1)
+      Gate.touch(row, ip, second, 'stop', session:session)
+      assert_nil client2.read(1)
+      assert_nil upstream2.read(1)
+      reopened = SecureRandom.hex(32)
+      status = Gate.touch(row, ip, reopened, 'start', session:session)
+      assert_equal({'tcp'=>nil, 'udp'=>nil}, status[:windows])
+      assert_empty status[:connections]
+      fresh, fresh_app = open_flow
+      fresh_app.write('ok')
+      assert_equal 'ok', fresh.read(2)
+      datagram(ip, server)
+      # A global hard lock remains effective even for an already admitted flow.
+      Store.save('locks', 'scope'=>'global', 'type'=>'hard', 'rule'=>ip)
+      assert_nil fresh.read(1)
+      assert_nil fresh_app.read(1)
+    end
+  end
+
+  def test_independent_window_boundaries_without_live_sockets
+    row, session = restricted_grant
+    id = row['id']
+    ip = '127.0.0.1'
+    token = SecureRandom.hex(32)
+    Gate.touch(row, ip, token, 'start', session:session)
+    stamp = 100.0
+    Gate.stub(:monotonic, -> { stamp }) do
+      generation = Gate.stream_permission(id, ip, 'tcp')
+      stamp = 159.99
+      assert_equal generation, Gate.stream_permission(id, ip, 'tcp')
+      assert_equal generation, Gate.stream_permission(id, ip, 'udp')
+      stamp = 160.0
+      refute Gate.stream_permission(id, ip, 'tcp')
+      assert_equal generation, Gate.stream_permission(id, ip, 'udp')
+      assert_equal generation, Gate.stream_permission(id, ip)
+      stamp = 220.0
+      refute Gate.stream_permission(id, ip, 'udp')
+      assert_equal generation, Gate.stream_permission(id, ip)
+      Gate.touch(row, ip, token, 'stop', session:session)
+      assert_equal({'tcp'=>nil, 'udp'=>nil}, Gate.touch(row, ip, SecureRandom.hex(32), 'start', session:session)[:windows])
+      refute_equal generation, Gate.stream_permission(id, ip, 'tcp')
+    end
+  end
+
+  def test_restricted_udp_expiration_does_not_reopen_window
+    require_relative '../nginx/relay'
+    server = UDPSocket.new
+    @sockets << server
+    server.bind('127.0.0.1', @stream['port'])
+    row, session = restricted_grant
+    ip = '127.0.0.1'
+    token = SecureRandom.hex(32)
+    Gate.touch(row, ip, token, 'start', session:session)
+    stamp = 100.0
+    relay = Relay.new(&Gate.method(:stream_permission))
+    relay.stub(:now, -> { stamp }) do
+      Gate.stub(:monotonic, -> { stamp }) do
+        relay.send(:review)
+        listener = relay.instance_variable_get(:@listeners).values.find { |item| item.protocol == 'udp' }
+        client = UDPSocket.new
+        @sockets << client
+        client.connect(ip, @port)
+        client.send('one', 0)
+        relay.send(:packet, listener)
+        assert_equal 'one', server.recv(1024)
+        stamp = 159.0
+        client.send('two', 0)
+        relay.send(:packet, listener)
+        assert_equal 'two', server.recv(1024)
+        stamp = 160.0
+        client.send('three', 0)
+        relay.send(:packet, listener)
+        assert_equal 'three', server.recv(1024)
+        stamp = 220.0
+        # The next datagram after an idle timeout is a NEW association,
+        # even if it arrives just before the periodic housekeeping pass.
+        client.send('expired', 0)
+        relay.send(:packet, listener)
+        refute IO.select([server], nil, nil, 0.1)
+        assert_equal 0, Gate.touch(row, ip, token, 'pulse', session:session)[:windows]['udp']
+      end
+    end
+  ensure
+    relay&.close
+  end
+
+  def test_unrestricted_grants_and_connection_status_scope
+    row, session = restricted_grant('unrestricted')
+    id = row['id']
+    ip = '127.0.0.1'
+    token = SecureRandom.hex(32)
+    status = Gate.touch(row, ip, token, 'start', session:session)
+    assert_equal({'tcp'=>'unlimited','udp'=>'unlimited'}, status[:windows])
+    assert_raises(ArgumentError) { Gate.touch(row, ip, token, 'renew', session:session) }
+    generation = Gate.stream_permission(id, ip, 'tcp')
+    assert_equal generation, Gate.stream_permission(id, ip, 'udp')
+    refute Gate.stream_permission(id, '127.0.0.2', 'tcp')
+    control = Store.stream_control
+    control.connection_open(1, id, ip, generation, 'tcp', 12345, 50)
+    control.connection_open(2, id, '127.0.0.2', generation, 'tcp', 23456, 50)
+    control.connection_open(3, id + 1, ip, generation, 'tcp', 34567, 50)
+    control.connection_open(4, id, ip, 'old', 'tcp', 45678, 50)
+    assert_equal [12345], Gate.touch(row, ip, token, 'pulse', session:session)[:connections].map { |flow| flow[:port] }
+    control.clear_connections
+    assert_empty Gate.touch(row, ip, token, 'pulse', session:session)[:connections]
+    Proxy.stub(:apply, true) do
+      Management.save('streams', {'id'=>id, 'connection_mode'=>'restricted'}, ADMIN)
+    end
+    refute Gate.stream_allowed?(id, ip)
+  end
+
+  def test_legacy_lease_schema_migrates_additively
+    Store.db.drop_table(:leases)
+    Store.db.create_table(:leases) do
+      String :token, primary_key:true
+      Integer :stream
+      String :ip
+      String :session, null:false
+      Integer :expires
+    end
+    Store.db[:leases].insert(token:'old', stream:1, ip:'127.0.0.1', session:'old', expires:1)
+    Gate.setup
+    assert_empty %i[generation tcp_until udp_until] - Store.db[:leases].columns
+    assert_equal 'old', Store.db[:leases].first[:token]
+    assert_nil Store.db[:leases].first[:generation]
   end
 
   def test_route_change_waits_for_close_and_resumes_after_rollback_or_commit

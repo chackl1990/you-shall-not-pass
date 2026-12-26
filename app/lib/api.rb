@@ -107,7 +107,7 @@ module ApiRoutes
     'stream'=>{'incoming_port'=>'incoming_port','forwarding_host'=>'target','forwarding_port'=>'port',
                'tcp_forwarding'=>'tcp','udp_forwarding'=>'udp','certificate_id'=>'certificate_id','enabled'=>'enabled'}
   }.freeze
-  TEXT = %w[error_page_mode offline_action offline_scheme offline_target maintenance_action maintenance_scheme maintenance_target name type scheme upstream_http_version target redirect_url auth_domain login default_rule conflict logic path].freeze
+  TEXT = %w[connection_mode error_page_mode offline_action offline_scheme offline_target maintenance_action maintenance_scheme maintenance_target name type scheme upstream_http_version target redirect_url auth_domain login default_rule conflict logic path].freeze
   NUMBERS = %w[offline_port maintenance_port port acme_port incoming_port timeout redirect_code certificate_id].freeze
   FLAGS = %w[maintenance_enabled enabled proxy_redirect proxy_buffering acme_passthrough tcp udp stream_tls websockets cache block_exploits forward_auth force_ssl http2 http3 hsts
              hsts_subdomains preserve_path cloudflare_only].freeze
@@ -355,6 +355,7 @@ module ApiRoutes
     if attrs.keys.intersect?(Proxy::ERROR_PAGE_FIELDS)
       raise ArgumentError unless kind == 'hosts' && %w[proxy redirect dead].include?(attrs.fetch('type', current&.dig('type')))
     end
+    raise ArgumentError if attrs.key?('connection_mode') && kind != 'streams'
     if attrs.key?('upstream_http_version')
       raise ArgumentError unless kind == 'hosts' && attrs.fetch('type', current&.dig('type')) == 'proxy'
       # For a new proxy, do not add a conflicting WebSocket default.
@@ -369,6 +370,7 @@ module ApiRoutes
       attrs['name'] ||= attrs['domains']&.first || "Stream #{attrs['incoming_port']}"
       attrs['enabled'] = !type.nil? unless attrs.key?('enabled')
       attrs['login'] ||= 'none'
+      attrs['connection_mode'] ||= 'restricted' if !type && kind == 'streams'
       attrs['forward_auth'] = true if type == 'proxy'
       if !type && kind == 'hosts'
         attrs = Proxy.new_host(websockets: attrs.fetch('websockets', true)).merge(attrs)
@@ -454,7 +456,7 @@ module ApiRoutes
 
   def api_present(record, type)
     row = record.slice('id', *PUBLIC_FIELDS)
-    row = row.except(*Proxy::AVAILABILITY_FIELDS, *Proxy::ERROR_PAGE_FIELDS) if type
+    row = row.except(*Proxy::AVAILABILITY_FIELDS, *Proxy::ERROR_PAGE_FIELDS, 'connection_mode') if type
     if row['locations']
       row['locations'] = row['locations'].map { |l| l.slice('scheme','target','path','port') }
     end
@@ -463,6 +465,7 @@ module ApiRoutes
       row['http2'] = secure && record.fetch('http2', true)
       row['http3'] = secure && record.fetch('http3', true)
     elsif !type
+      row['connection_mode'] = Gate.connection_mode(record)
       row['http3'] = record.fetch('http3', true)
     end
     row['upstream_http_version'] = record.fetch('upstream_http_version', '1.1') if !type && record['type'] == 'proxy'

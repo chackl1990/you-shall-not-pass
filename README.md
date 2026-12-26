@@ -109,7 +109,7 @@ Administrators see the latest result at the top of **Overview** for 15 minutes. 
 
 With **No authentication**, the network rules decide whether Ruby-Relay forwards traffic. With **AND**, a denied IP cannot sign in. With **OR**, a denied IP can still qualify by signing in. Global blocks and effective hard locks take precedence.
 
-**Every authenticated stream requires a live browser grant**, even when a network rule skips credentials. Open **Authorize stream** from the same source IP as the stream client and keep the tab connected. Everyone sharing that IP can use the stream while the grant is active.
+**Every authenticated stream requires a live browser grant**, even when a network rule skips credentials. Open **Authorize stream** from the same source IP as the stream client and keep the tab connected. Clients sharing that IP can use the stream within the configured admission window.
 
 [Stream routing and revocation](docs/proxy.md#tcp-and-udp) · [IP rules and login exceptions](docs/access.md#evaluation-order)
 
@@ -145,7 +145,7 @@ Click a name to open the site in another tab. Click the rest of the row to edit 
 
 This loopback example uses one incoming port for both protocols. For a deployment, publish the port for both TCP and UDP and choose a trusted certificate for the authorization hostname.
 
-![Stream General tab with TCP and UDP enabled, the destination, authorization hostname and browser timeout](docs/screenshots/stream-general.png)
+![Stream General tab with TCP and UDP enabled, the destination, authorization hostname, restricted connection mode and browser timeout](docs/screenshots/stream-general.png)
 
 **Access** uses Default Deny and AND. The Home network is allowed. Blocked devices are denied even if they also match Home.
 
@@ -166,7 +166,11 @@ Choose **Authorize stream** in the Streams table. The public sign-in page opens 
 
 | Sign in from the stream client's source IP | Keep the authorization tab open |
 | --- | --- |
-| ![Public stream sign-in with empty username and password fields](docs/screenshots/stream-signin.png) | ![Active TCP and UDP grant with shared IP warning and Revoke access and sign out button](docs/screenshots/stream-active.png) |
+| ![Public stream sign-in with empty username and password fields](docs/screenshots/stream-signin.png) | ![Restricted browser grant with live TCP and UDP associations, admission windows, source ports and durations](docs/screenshots/stream-active.png) |
+
+Unrestricted mode explicitly warns that new flows can be opened by anyone sharing the IP throughout the grant:
+
+![Unrestricted browser grant showing the insecure warning and an active TCP connection](docs/screenshots/stream-insecure.png)
 
 **Other devices sharing this IP can use the stream.** Select **Revoke access and sign out** to end this grant. [How stream permissions are rechecked](docs/proxy.md#tcp-and-udp)
 
@@ -290,7 +294,7 @@ This example publishes a Git service and requires an approved network and a user
 
 For a Cloudflare-only host, enable **Require Cloudflare connection**. An allow list cannot bypass that check. Shared Cloudflare IPs alone do not identify your zone. See [network policies](docs/access.md).
 
-**Streams** can forward TCP and UDP independently or together. An authenticated stream needs a distinct authorization hostname and matching TLS certificate. Open **Authorize stream** and keep the tab connected. **Everyone sharing the source IP gets access while that grant is active.** Closing the tab requests revocation. Lost heartbeats expire after 30 seconds by default. See [routing and streams](docs/proxy.md).
+**Streams** can forward TCP and UDP independently or together. An authenticated stream needs a distinct authorization hostname and matching TLS certificate. Open **Authorize stream** and keep the tab connected. **Restricted mode** opens independent TCP and UDP 60-second admission windows at the first admitted flow of each protocol. Existing flows retain access while the grant and policy remain active; idle UDP associations expire after 60 seconds. The **Allow new connections for 60 seconds** button explicitly reopens both enabled windows without disconnecting existing flows. Heartbeats never reopen them. **Unrestricted (Insecure)** permits new flows throughout the IP grant. Both modes share access with clients on the same public IP. The browser panel shows active connections and remaining windows without additional polling. Closing the tab requests revocation. Lost heartbeats expire after 30 seconds by default. See [routing and streams](docs/proxy.md).
 
 ## Migrate from NPM
 

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1760" height="1688" viewBox="0 0 1760 1688" role="img" aria-labelledby="title description">
   <title id="title">YouShallNotPass · Angie OSS, upstream protocols, supervision and Landlock</title>
-  <desc id="description">Internet traffic reaches Angie through the firewall on TCP ports 80 and 443 and UDP port 443. Angie terminates HTTP/3 over QUIC for HTTPS hosts and stream sign-in pages. Angie checks access with Ruby-Management over checks.sock and forwards approved requests to each upstream using HTTP/1.1 or HTTP/2 over TCP, or HTTP/3 over QUIC and UDP. The upstream version is independent of the client connection. Only sign-in portals use Ruby-Public, which asks Management to verify credentials. Trusted LAN clients reach the console and API over TCP port 81 and metrics over TCP port 82 through Angie. Ruby-Relay checks stream access with Management and sends data to stream targets. For optional TCP TLS termination, Relay sends the encrypted connection to Angie and Angie forwards plain TCP. The trusted supervisor owns the data lock and starts Angie, Ruby-Management and temporary update jobs. Management starts Ruby-Public and the optional relay. The lower diagram describes filesystem permissions when Linux Landlock is enforced.</desc>
+  <desc id="description">Internet traffic reaches Angie through the firewall on TCP ports 80 and 443 and UDP port 443. Angie terminates HTTP/3 over QUIC for HTTPS hosts and stream sign-in pages. Angie checks access with Ruby-Management over checks.sock and forwards approved requests to each upstream using HTTP/1.1 or HTTP/2 over TCP, or HTTP/3 over QUIC and UDP. The upstream version is independent of the client connection. Only sign-in portals use Ruby-Public, which asks Management to verify credentials. Trusted LAN clients reach the console and API over TCP port 81 and metrics over TCP port 82 through Angie. Ruby-Relay checks new stream admissions and existing-flow permissions with Management, publishes active socket summaries, and sends data to stream targets. For optional TCP TLS termination, Relay sends the encrypted connection to Angie and Angie forwards plain TCP. The trusted supervisor owns the data lock and starts Angie, Ruby-Management and temporary update jobs. Management starts Ruby-Public and the optional relay. The lower diagram describes filesystem permissions when Linux Landlock is enforced.</desc>
   <defs>
     <style>
       text { font-family: "DejaVu Sans", Arial, sans-serif; fill: #113743 }
@@ -170,8 +170,8 @@
   <g id="stream-control">
     <path d="M466 804V676" class="wire rpc" stroke="#674498" marker-end="url(#arrow-rpc)"/>
     <text x="483" y="717" class="label" style="fill:#674498" text-anchor="start">Access requests</text>
-    <text x="483" y="749" class="note" style="fill:#405e6d" text-anchor="start">IP, stream ID, revision</text>
-    <text x="483" y="776" class="note" style="fill:#405e6d" text-anchor="start">Rechecks and statistics</text>
+    <text x="483" y="749" class="note" style="fill:#405e6d" text-anchor="start">IP, stream ID, admission</text>
+    <text x="483" y="776" class="note" style="fill:#405e6d" text-anchor="start">Rechecks, open/close, stats</text>
     <path d="M743 676V804" class="wire rpc" stroke="#674498" marker-end="url(#arrow-rpc)"/>
     <text x="761" y="717" class="label" style="fill:#674498" text-anchor="start">Stream control</text>
     <text x="761" y="749" class="note" style="fill:#405e6d" text-anchor="start">Socket · Routes and decisions</text>

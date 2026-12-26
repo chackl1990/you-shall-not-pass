@@ -26,7 +26,8 @@ class Portal
     @user = {'username'=>'@@username@@', 'totp_secret'=>flags.include?('t') ? 'enabled' : ''}
     @resource = {'login'=>flags.include?('o') ? 'totp' : 'gui', 'name'=>'@@name@@',
                  'incoming_port'=>'@@port@@', 'timeout'=>'@@timeout@@',
-                 'tcp'=>flags.include?('c'), 'udp'=>flags.include?('u')}
+                 'tcp'=>flags.include?('c'), 'udp'=>flags.include?('u'),
+                 'connection_mode'=>flags.include?('r') ? 'restricted' : 'unrestricted'}
     @auth_title = '@@title@@'
     @form_token = '@@form@@'
     @retry_after = '@@delay@@' if flags.include?('d')

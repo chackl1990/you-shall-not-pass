@@ -14,7 +14,7 @@ module Admin
   FIELDS = {
     'hosts'=>COMMON + Proxy::AVAILABILITY_FIELDS + Proxy::ERROR_PAGE_FIELDS + %w[type domains scheme upstream_http_version websockets cache block_exploits proxy_redirect proxy_buffering proxy_request_buffering upstream_keepalive acme_passthrough acme_port forward_auth advanced locations
                          redirect_url redirect_code preserve_path force_ssl http2 hsts hsts_subdomains cloudflare_only],
-    'streams'=>COMMON + %w[incoming_port tcp udp stream_tls auth_domain timeout],
+    'streams'=>COMMON + %w[incoming_port tcp udp stream_tls auth_domain timeout connection_mode],
     'users'=>%w[username name enabled admin totp_required email force_change],
     'user_lists'=>%w[name enabled type ldap_host ldap_port ldap_dn],
     'members'=>%w[list_id username name enabled email totp_required force_change],

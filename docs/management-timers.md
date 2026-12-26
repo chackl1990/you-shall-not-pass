@@ -31,7 +31,7 @@ These are application defaults, not observations of a particular installation. S
 | HTTP request | Per request | Angie resolves eligible static policy locally. Other checks call Ruby over SCGI. [Policy details](access.md#native-ip-checks). |
 | Policy edit | On change | Invalidate before writing. Committed changes can wake management to regenerate Angie rules. No periodic regeneration. |
 | New TCP connection or UDP association | On admission | Ruby-Relay asks management to check the peer. |
-| Active streams | 3 s, configurable 0.1–60 s | One recheck per stream and source IP per pass. Rules and grant revocation can force earlier checks. Relay housekeeping runs in the separate relay process at up to 0.5 s intervals or sooner for shorter review periods. Idle listeners can block indefinitely. |
+| Active streams | 3 s, configurable 0.1–60 s | One recheck per stream and source IP per pass. New flow admission checks the independent 60 s browser windows (renewable only by explicit authorized browser action) only at admission; socket status is reported on open/close and returned on the existing heartbeat (no extra timer). Rules and grant revocation can force earlier checks. Relay housekeeping runs in the separate relay process at up to 0.5 s intervals or sooner for shorter review periods. Idle listeners can block indefinitely. |
 | Stream authorization tab | Minimum of 10 s and 30% of timeout | 9 s at the default 30 s timeout. Closing requests immediate revocation. |
 | Visible dashboard | 10 s per tab | Uses shared samples and current assignments. No new Angie probe per viewer. |
 | Log viewer | Access read interval or 5 s | Only for auto-updating views. Optional table auto-refresh checks every 10 s. |

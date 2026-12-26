@@ -8,7 +8,7 @@ require_relative '../lib/stream_stats'
 # disconnecting other clients. No forwarded HTTP headers enter this process.
 class Relay
   Listener = Struct.new(:socket, :record, :protocol, :destination)
-  Flow = Struct.new(:listener, :client, :peer, :backend, :deadline, :pending, :buffers, :eof)
+  Flow = Struct.new(:listener, :client, :peer, :backend, :deadline, :pending, :buffers, :eof, :grant)
   CAPACITY = 384
   CHUNK = 32_768
   HOUSEKEEPING_INTERVAL = 0.5
@@ -95,18 +95,20 @@ class Relay
     Process.clock_gettime(Process::CLOCK_MONOTONIC)
   end
 
-  def permitted?(listener, peer)
-    @decision.call(listener.record['id'], peer.ip_address) == true
+  def permitted?(listener, peer, protocol = nil)
+    result = @decision.arity == 2 ? @decision.call(listener.record['id'], peer.ip_address) :
+      @decision.call(listener.record['id'], peer.ip_address, protocol)
+    result == true || result.is_a?(String) ? result : false
   rescue StandardError => e
     warn "Stream authorization unavailable (#{e.class})"
     false
   end
 
   def admit(listener, peer)
-    key = [listener.record.fetch('id'), peer.ip_address]
+    key = [listener.record.fetch('id'), peer.ip_address, listener.protocol]
     return false if @denied.key?(key)
 
-    result = @flows.size < CAPACITY && permitted?(listener, peer)
+    result = @flows.size < CAPACITY && permitted?(listener, peer, listener.protocol)
     @denied[key] = true if !result && @denied.size < CAPACITY
     @stats.change(listener.protocol, :rejected_total) unless result
     log(listener, peer, result ? 200 : 403)
@@ -142,7 +144,7 @@ class Relay
       next unless check
       key = [flow.listener.record['id'], flow.peer.ip_address]
       allowed[key] = permitted?(flow.listener, flow.peer) unless allowed.key?(key)
-      next if allowed[key]
+      next if allowed[key] && allowed[key] == (flow.grant || true)
       log(flow.listener, flow.peer, 403)
       drop(flow)
     end
@@ -224,7 +226,8 @@ class Relay
     buffers = { client => +''.b, backend => +''.b }
     @stats.change("tcp",:active)
     @stats.change("tcp",:opened_total)
-    @flows[backend] = Flow.new(listener, client, peer, backend, now + (pending ? 5 : 3600), pending, buffers, {})
+    flow = @flows[backend] = Flow.new(listener, client, peer, backend, now + (pending ? 5 : 3600), pending, buffers, {}, admitted)
+    flow_opened(flow) unless pending
   rescue SystemCallError, IOError
     client&.close
     backend&.close
@@ -236,15 +239,21 @@ class Relay
     data, peer = incoming
     key = [listener.socket, peer.to_sockaddr]
     flow = @associations[key]
+    if flow && now >= flow.deadline
+      drop(flow)
+      flow = nil
+    end
     unless flow
-      return unless admit(listener, peer)
+      grant = admit(listener, peer)
+      return unless grant
       dest = listener.destination
       backend = Socket.new(dest.afamily, :DGRAM)
       backend.connect(dest)
-      flow = Flow.new(listener, nil, peer, backend)
+      flow = Flow.new(listener, nil, peer, backend, nil, nil, nil, nil, grant)
       @stats.change("udp",:active)
       @stats.change("udp",:opened_total)
       @flows[backend] = @associations[key] = flow
+      flow_opened(flow)
     end
     flow.deadline = now + 60
     sent = flow.backend.write_nonblock(data, exception: false)
@@ -255,6 +264,7 @@ class Relay
 
   def receive(flow, source)
     unless flow.client
+      return drop(flow) if now >= flow.deadline
       packet = source.recv_nonblock(65_535, 0, @read_buffer, exception: false)
       return if packet == :wait_readable
       sent = flow.listener.socket.send(packet, Socket::MSG_DONTWAIT, flow.peer)
@@ -285,6 +295,7 @@ class Relay
     if flow.pending
       return drop(flow) if destination.getsockopt(:SOCKET, :ERROR).int != 0
       flow.pending = false
+      flow_opened(flow)
       flow.deadline = now + 3600
       return
     end
@@ -297,10 +308,15 @@ class Relay
     drop(flow)
   end
 
+  # Only the isolated child reports established sockets to Management.
+  def flow_opened(flow); end
+  def flow_closed(flow); end
+
   def drop(flow)
     return unless @flows.delete(flow.backend)
     @stats.change(flow.listener.protocol,:active,-1)
     @associations.delete([flow.listener.socket, flow.peer.to_sockaddr]) unless flow.client
+    flow_closed(flow)
     flow.backend.close
     flow.client&.close
   end

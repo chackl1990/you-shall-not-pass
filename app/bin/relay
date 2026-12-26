@@ -15,14 +15,14 @@ class SocketRelay < Relay
     @channel.sync = true
     @channel.puts(JSON.generate(['isolation', ARGV.include?('--landlock')]))
     @channel.timeout = 5
-    super do |id, ip|
-      reply = JSON.parse(exchange(['allow', @loaded, id, ip]))
+    super do |id, ip, protocol|
+      reply = JSON.parse(exchange(['allow', @loaded, id, ip, protocol]))
       # A wake can race the reply even after Management's final check.
       unless reply && reply.first == @loaded && !IO.select([@wake], [], [], 0)
         reload_configuration
         throw :stale_decision
       end
-      reply.last == true
+      reply.last
     end
   end
 
@@ -65,6 +65,22 @@ class SocketRelay < Relay
     end
     @refresh = false
     @next_check = stamp
+  end
+
+  def flow_opened(flow)
+    return unless flow.grant.is_a?(String)
+    @channel.puts(JSON.generate(['open', flow.backend.fileno, flow.listener.record['id'],
+                                 flow.peer.ip_address, flow.grant, flow.listener.protocol,
+                                 flow.peer.ip_port, now]))
+  rescue IOError, SystemCallError
+    exit 1
+  end
+
+  def flow_closed(flow)
+    return unless flow.grant.is_a?(String)
+    @channel.puts(JSON.generate(['close', flow.backend.fileno]))
+  rescue IOError, SystemCallError
+    exit 1
   end
 
   def log(listener, peer, status)

@@ -2,7 +2,25 @@
 <h1><%= h @resource['name'] %></h1>
 <p id="status" role="status">Requesting access…</p>
 <p>Authorized IP <strong><%= h @ip %></strong> · <%= h @resource['incoming_port'] %> <%= %w[tcp udp].select { |p| @resource[p] }.join(' / ').upcase %></p>
-<div class="alert alert-warning d-block"><strong>Keep this tab open.</strong> Closing it revokes your authorization. A lost connection expires after <%= @resource.fetch('timeout',30) %> seconds.<br><br>Access applies to your public IP. Other people and devices sharing this address can use the stream while any authorization is active.</div>
+<% if @resource['connection_mode'] == 'restricted' %>
+<p><strong>Restricted access</strong> · New flows are admitted for 60 seconds after the first connection or datagram of each protocol. Use the button below to open another 60-second window for this IP.</p>
+<% else %>
+<div class="alert alert-danger d-block"><strong>Unrestricted (Insecure).</strong> Any client sharing your IP can open new connections while this grant is active.</div>
+<% end %>
+<div class="alert alert-warning d-block"><strong>Keep this tab open.</strong> Closing it revokes your authorization. A lost connection expires after <%= @resource.fetch('timeout',30) %> seconds.<br><br>Access applies to your public IP. Other people and devices sharing this address can use the stream within the applicable connection window.</div>
+<h2 class="h3">Connections</h2>
+<p id="windows" class="text-secondary" role="status"></p>
+<% if @resource['connection_mode'] == 'restricted' %>
+<button id="renew" class="btn btn-primary" type="button" disabled>Allow new connections for 60 seconds</button>
+<p class="text-secondary small">This also allows new connections from other devices sharing your IP.</p>
+<% end %>
+<div class="table-responsive">
+<table class="table table-sm table-vcenter">
+<thead><tr><th>Protocol</th><th>Source port</th><th>Duration</th></tr></thead>
+<tbody id="connections"><tr><td colspan="3">No active connections</td></tr></tbody>
+</table>
+</div>
+<p class="text-secondary small">Shows active connections and UDP associations for your authorized IP, updated with each heartbeat.</p>
 <form action="/_gate/logout" method="post"><%= csrf_field %><button class="btn btn-danger w-100">Revoke access and sign out</button></form>
 </div></main>
 <script src="/_gate/stream.js" defer></script>

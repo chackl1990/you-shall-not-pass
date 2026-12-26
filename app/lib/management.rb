@@ -97,6 +97,7 @@ module Management
       Proxy.validate_console!(row) if row['type'] == 'management'
       raise ArgumentError, 'Locations must be an array of objects' unless row.fetch('locations',[]).is_a?(Array) && Array(row['locations']).all? { |a| a.is_a?(Hash) }
     else
+      raise ArgumentError, 'Choose a stream connection mode' unless Gate::CONNECTION_MODES.key?(Gate.connection_mode(row))
       raise ArgumentError, 'Choose a timeout between 5 and 3600 seconds' unless row.fetch('timeout',30).to_i.between?(5,3600)
     end
   end

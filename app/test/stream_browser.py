@@ -48,6 +48,8 @@ def smoke(token):
         page.fill("#f-incoming_port",str(incoming[1]))
         page.fill("#f-port",str(upstream.getsockname()[1]))
         page.fill("#f-auth_domain","localhost")
+        assert page.locator("#f-connection_mode").input_value() == "restricted"
+        page.fill("#f-timeout","10")
         page.get_by_role("tab", name="Login").click()
         page.select_option("#f-login","gui_totp")
         page.locator("#f-user_list_ids + .choices").get_by_role("checkbox", name="Streaming", exact=True).check()
@@ -71,6 +73,14 @@ def smoke(token):
                 target.settimeout(4)
                 client.sendall(b"hello")
                 assert target.recv(5) == b"hello"
+                portal.locator("#connections").get_by_text(str(client.getsockname()[1]), exact=True).wait_for()
+                assert "TCP: " in portal.locator("#windows").inner_text()
+                assert "Restricted access" in portal.locator("body").inner_text()
+                with portal.expect_response(lambda r: "/_gate/stream" in r.url and "action=renew" in (r.request.post_data or "")) as renewed:
+                    portal.get_by_role("button", name="Allow new connections for 60 seconds").click()
+                assert renewed.value.ok and renewed.value.json()["windows"]["tcp"] == 60
+                client.sendall(b"still open")
+                assert target.recv(10) == b"still open"
                 portal.close(run_before_unload=True)
                 page.wait_for_timeout(900)
                 assert target.recv(1) == b"", "upstream was not disconnected"

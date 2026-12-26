@@ -1,9 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="974" viewBox="0 0 1200 974" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1094" viewBox="0 0 1200 1094" role="img" aria-labelledby="title desc">
 <title id="title">TCP and UDP stream access</title>
-<desc id="desc">Ruby-Relay checks the source IP through Ruby-Management. Authenticated streams always require a live browser grant for the same IP. Approved TCP and UDP traffic goes directly to the target unless Angie terminates TCP TLS.</desc>
+<desc id="desc">Ruby-Relay checks the source IP through Ruby-Management. Authenticated streams always require a live browser grant for the same IP. Restricted admission opens separate 60-second TCP and UDP windows. The browser shows active sockets. Approved TCP and UDP traffic goes directly to the target unless Angie terminates TCP TLS.</desc>
 <defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#08786f"/></marker></defs>
 <g font-family="DejaVu Sans, sans-serif">
-<rect x="0" y="0" width="1200" height="974" rx="18" fill="#f1f6f7"/>
+<rect x="0" y="0" width="1200" height="1094" rx="18" fill="#f1f6f7"/>
 <text x="36" y="51" font-size="32" fill="#102e3c" font-weight="700">How TCP and UDP streams reach a target</text>
 <rect x="36" y="80" width="266" height="124" rx="14" fill="#102e3c"/>
 <text x="54" y="116" font-size="23" fill="white" font-weight="700">Stream client</text>
@@ -49,12 +49,16 @@
 <text x="58" y="663" font-size="22" fill="#07695e" font-weight="700">Authenticated streams only</text>
 <text x="58" y="696" font-size="21" fill="#102e3c" font-weight="700">Browser  →  HTTPS through Angie  →  Authorize stream  →  Keep the tab connected</text>
 <text x="58" y="729" font-size="19" fill="#365566" font-weight="400">* A login bypass skips credentials. The browser grant is still required for the same source IP.</text>
-<text x="58" y="756" font-size="19" fill="#a32b3c" font-weight="700">Everyone sharing that IP can use the stream while the grant is active.</text>
-<rect x="36" y="792" width="1128" height="154" rx="14" fill="white"/>
-<text x="58" y="828" font-size="23" fill="#102e3c" font-weight="700">3   Forward approved traffic</text>
-<text x="58" y="866" font-size="20" fill="#07695e" font-weight="700">TCP or UDP</text>
-<text x="415" y="866" font-size="20" fill="#102e3c" font-weight="400">Ruby-Relay   →   Target on the configured port</text>
-<text x="58" y="899" font-size="20" fill="#07695e" font-weight="700">TCP with TLS termination</text>
-<text x="415" y="899" font-size="20" fill="#102e3c" font-weight="400">Ruby-Relay   →   Angie OSS   →   Plain TCP to target</text>
-<text x="58" y="930" font-size="19" fill="#365566" font-weight="400">If a recheck denies access, Ruby-Relay closes the TCP connection or drops the UDP association.</text>
+<text x="58" y="756" font-size="19" fill="#a32b3c" font-weight="700">Everyone sharing that IP can use the stream within its admission window.</text>
+<rect x="36" y="792" width="1128" height="106" rx="14" fill="#ffffff"/>
+<text x="58" y="824" font-size="22" fill="#102e3c" font-weight="700">3   Admission mode for authenticated streams</text>
+<text x="58" y="854" font-size="19" fill="#07695e" font-weight="400">Restricted: 60-second TCP / UDP windows; renew manually from the browser, retain existing flows.</text>
+<text x="58" y="880" font-size="19" fill="#a32b3c" font-weight="400">Unrestricted (Insecure): new flows allowed for the entire IP grant. Browser shows active flows.</text>
+<rect x="36" y="912" width="1128" height="154" rx="14" fill="white"/>
+<text x="58" y="948" font-size="23" fill="#102e3c" font-weight="700">4   Forward approved traffic</text>
+<text x="58" y="986" font-size="20" fill="#07695e" font-weight="700">TCP or UDP</text>
+<text x="415" y="986" font-size="20" fill="#102e3c" font-weight="400">Ruby-Relay   →   Target on the configured port</text>
+<text x="58" y="1019" font-size="20" fill="#07695e" font-weight="700">TCP with TLS termination</text>
+<text x="415" y="1019" font-size="20" fill="#102e3c" font-weight="400">Ruby-Relay   →   Angie OSS   →   Plain TCP to target</text>
+<text x="58" y="1050" font-size="19" fill="#365566" font-weight="400">If a recheck denies access, Ruby-Relay closes the TCP connection or drops the UDP association.</text>
 </g></svg>

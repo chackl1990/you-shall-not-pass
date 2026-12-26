@@ -90,6 +90,7 @@ module Management
       LocationPolicy.validate!(row)
       Proxy.validate_keepalive!(row) if row['type'] == 'proxy'
       Proxy.upstream_version(row) if row['type'] == 'proxy'
+      Proxy.validate_availability!(row) if row['type'] == 'proxy'
       raise ArgumentError, 'Enter at least one domain' if Array(row['domains']).empty?
       raise ArgumentError, 'Invalid host type' unless %w[proxy redirect dead management].include?(row['type'])
       Proxy.validate_console!(row) if row['type'] == 'management'
@@ -153,7 +154,7 @@ module Management
       row = (old || {}).merge(input)
       if kind == 'hosts'
         if row['type'] != 'proxy'
-          %w[upstream_http_version upstream_keepalive proxy_request_buffering].each { |key| row.delete(key) }
+          (%w[upstream_http_version upstream_keepalive proxy_request_buffering] + Proxy::AVAILABILITY_FIELDS).each { |key| row.delete(key) }
         elsif !input.key?('upstream_http_version') && !Proxy.upstream_tls?(row) && row.key?('upstream_http_version')
           # Partial edits can remove TLS without resubmitting the selector.
           # Explicitly requesting an incompatible protocol still fails validation.

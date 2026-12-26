@@ -568,8 +568,41 @@ def smoke(token):
         assert ids == sorted(ids)
         page.locator("tr[data-edit]:visible").last.locator("td").nth(2).click()
         assert page.input_value("#f-name") == "Alpha 2"
-        print("PASS console, host creation, upstream HTTP versions, sorting, wildcard selection, revision, protected redirect, network denial")
+        check("/hosts/new")
+        page.fill("#f-name", "Availability test")
+        page.fill("#f-domains", "maintenance.example.org")
+        page.fill("#f-target", "127.0.0.1")
+        page.fill("#f-port", "6543")
+        page.get_by_role("tab", name="TLS", exact=True).click()
+        page.select_option("#f-certificate_id", "")
+        page.uncheck("[name=force_ssl]")
+        page.get_by_role("tab", name="Availability", exact=True).click()
+        assert page.input_value("#f-offline_action") == "neutral"
+        assert not page.locator("#f-offline_target").is_visible()
+        page.select_option("#f-offline_action", "target")
+        assert page.locator("#f-offline_target").is_visible()
+        page.fill("#f-offline_target", "127.0.0.1")
+        page.fill("#f-offline_port", "6544")
+        page.select_option("#f-offline_action", "neutral")
+        page.check('input[type="checkbox"][name="maintenance_enabled"]')
+        page.select_option("#f-maintenance_action", "html")
+        page.fill("#f-maintenance_html", "<h1>Scheduled maintenance</h1>")
+        save("/hosts")
+        page.fill("[data-filter]", "")
+        row = page.locator("tr[data-edit]").filter(has_text="Availability test")
+        assert row.get_by_text("Maintenance", exact=True).is_visible()
+        response = context.request.get("http://127.0.0.1:18090/", headers={"Host": "maintenance.example.org"})
+        assert response.status == 503 and response.text() == "<h1>Scheduled maintenance</h1>"
+        row.locator(".record-id").click()
+        page.get_by_role("tab", name="Availability", exact=True).click()
+        assert page.is_checked('input[type="checkbox"][name="maintenance_enabled"]')
+        assert page.input_value("#f-maintenance_html") == "<h1>Scheduled maintenance</h1>"
+        page.uncheck('input[type="checkbox"][name="maintenance_enabled"]')
+        save("/hosts")
+        row = page.locator("tr[data-edit]").filter(has_text="Availability test")
+        assert not row.get_by_text("Maintenance", exact=True).count()
         browser.close()
+        print("PASS console, host creation, upstream HTTP versions, availability, sorting, wildcard selection, revision, protected redirect, network denial")
 
 
 if __name__ == "__main__":

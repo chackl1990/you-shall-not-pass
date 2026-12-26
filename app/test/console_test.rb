@@ -307,6 +307,29 @@ class ConsoleTest < GateTest
     end
   end
 
+  def test_availability_editor_and_maintenance_status
+    admin = Store.save('users', 'username'=>'admin', 'admin'=>true, 'enabled'=>true)
+    token = Identity.issue('admin', Store.settings, admin)
+    original = Store.save('hosts', 'domains'=>['availability.test'], 'type'=>'proxy',
+                          'scheme'=>'http', 'target'=>'primary.test', 'port'=>80, 'enabled'=>true)
+    path = "/hosts/#{original['id']}"
+    page = request('GET',path,token:token).body
+    assert_includes page, '>Availability</button>'
+    assert_includes page, 'name="offline_action"'
+    assert_includes page, 'name="maintenance_enabled"'
+    params = {'type'=>'proxy','scheme'=>'http','domains'=>['availability.test'],'target'=>'primary.test',
+              'port'=>'80','enabled'=>'1','maintenance_enabled'=>'1','maintenance_action'=>'html',
+              'maintenance_html'=>'<h1>Maintenance</h1>', 'offline_action'=>'neutral'}
+    Proxy.stub(:apply,true) do
+      assert_equal 303, request('POST',path,token:token,params:params).status
+      assert Store.get('hosts',original['id'])['maintenance_enabled']
+      assert_includes request('GET','/hosts',token:token).body, '>Maintenance</span>'
+      assert_includes request('GET',path,token:token).body, '&lt;h1&gt;Maintenance&lt;/h1&gt;'
+      assert_equal 303, request('POST',path,token:token,params:params.merge('maintenance_enabled'=>'0')).status
+      refute Store.get('hosts',original['id'])['maintenance_enabled']
+    end
+  end
+
   def test_host_login_tab_places_full_login_exception_before_otp_exception
     admin = Store.save('users', 'username'=>'admin', 'admin'=>true, 'enabled'=>true)
     token = Identity.issue('admin', Store.settings, admin)

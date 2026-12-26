@@ -645,6 +645,28 @@ function askAction(message, action = 'Continue', danger = false) {
     update();
   }
   showFields('#f-type', {ldap_host:['ldap'], ldap_port:['ldap'], ldap_dn:['ldap']});
+  function updateAvailability() {
+    const form = document.querySelector('.resource-editor');
+    if (!form?.elements.offline_action) return;
+    const proxy = form.elements.type.value === 'proxy';
+    for (const mode of ['offline', 'maintenance']) {
+      const action = form.elements[mode+'_action'];
+      const fields = {action: true, scheme: action.value === 'target', target: action.value === 'target',
+        port: action.value === 'target', html: ['html', 'target'].includes(action.value)};
+      for (const [key, visible] of Object.entries(fields)) {
+        const input = form.elements[mode+'_'+key];
+        input.closest('.col-md-6, .col-12').hidden = !proxy || !visible;
+        // Submit stored choices even when maintenance is off, but don't
+        // require fields for options not currently displayed.
+        input.required = proxy && visible && ['target','port'].includes(key);
+      }
+    }
+  }
+  for (const input of document.querySelectorAll('#f-type, #f-offline_action, #f-maintenance_action, input[type="checkbox"][name="maintenance_enabled"]')) {
+    input.addEventListener('change', updateAvailability);
+  }
+  updateAvailability();
+
   const urlMode = document.getElementById('f-access_log_url');
   if (urlMode) {
     const updatePaths = () => {

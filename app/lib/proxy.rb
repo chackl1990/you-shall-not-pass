@@ -63,6 +63,124 @@ module Proxy
      'tuning'=>TUNING.merge('proxy_read_timeout'=>websockets ? '3600s' : '120s').transform_values { |value| {'enabled'=>true, 'value'=>value} }}
   end
 
+  AVAILABILITY_ACTIONS = {'neutral'=>'Neutral page', 'target'=>'Alternative destination', 'html'=>'Custom HTML'}.freeze
+  AVAILABILITY_FIELDS = (%w[maintenance_enabled] + %w[offline maintenance].flat_map do |mode|
+    %w[action scheme target port html].map { |field| "#{mode}_#{field}" }
+  end).freeze
+
+  def availability_action(item, mode)
+    item.fetch("#{mode}_action", 'neutral')
+  end
+
+  def availability_html(item, mode)
+    item.fetch("#{mode}_html", '')
+  end
+
+  def availability_destination(item, mode)
+    scheme = item.fetch("#{mode}_scheme", 'http')
+    raise ConfigError, 'Choose HTTP or HTTPS for the alternative destination' unless %w[http https].include?(scheme)
+    name = host(item["#{mode}_target"])
+    "#{scheme}://#{endpoint(name)}:#{port(item["#{mode}_port"])}"
+  end
+
+  def validate_availability!(item)
+    if item.key?('maintenance_enabled') && ![true, false].include?(item['maintenance_enabled'])
+      raise ConfigError, 'Invalid maintenance mode'
+    end
+    %w[offline maintenance].each do |mode|
+      action = availability_action(item, mode)
+      raise ConfigError, 'Choose an availability response' unless AVAILABILITY_ACTIONS.key?(action)
+      html = availability_html(item, mode)
+      raise ConfigError, 'Custom HTML must be text of at most 256 KiB' unless html.is_a?(String) && html.bytesize <= 262_144
+      raise ConfigError, 'Enter custom HTML' if action == 'html' && html.empty?
+      if action == 'target'
+        availability_destination(item, mode)
+        alternative = [host(item["#{mode}_target"]), port(item["#{mode}_port"])]
+        [item, *Array(item['locations'])].each do |route|
+          next if route['target'].to_s.empty? || route['port'].nil?
+          primary = [host(route['target'].partition('/').first), port(route['port'])]
+          raise ConfigError, 'Choose an alternative destination different from the primary destination and custom locations.' if alternative == primary
+        end
+      end
+    end
+    if item['maintenance_enabled'] && [item['advanced'], *Array(item['locations']).map { |r| r['advanced'] }].any? { |raw| !RuntimeDirectory.without_comments(raw.to_s).strip.empty? }
+      raise ConfigError, 'Remove custom server and location directives before enabling maintenance mode.'
+    end
+  end
+
+  def availability_page(item, mode)
+    "availability-#{Digest::SHA256.hexdigest(availability_html(item, mode))}.html"
+  end
+
+  # Internal pages are only reached after the public location's auth_request.
+  # No user-supplied HTML is interpolated into Angie directives.
+  def availability_config(item, quic:)
+    mode = item['maintenance_enabled'] ? 'maintenance' : 'offline'
+    action = availability_action(item, mode)
+    return '' if mode == 'offline' && action == 'neutral'
+    uri = "/_nrg/availability-#{mode}"
+    html = action != 'neutral' && !availability_html(item, mode).empty?
+    message = mode == 'maintenance' ? 'Service temporarily unavailable due to maintenance.' : 'Service temporarily unavailable.'
+    headers = <<~CONF
+      add_header Cache-Control 'no-store' always;
+      #{'add_header Alt-Svc $gate_alt_svc always;' if quic && https_enabled?(item) && item.fetch('http3', true)}
+      #{"add_header Strict-Transport-Security \"max-age=31536000#{'; includeSubDomains' if item['hsts_subdomains']}\" always;" if item['hsts'] && https_enabled?(item)}
+    CONF
+    page = <<~CONF
+      location = #{uri} {
+        internal;
+        #{headers}
+        #{if html
+            "default_type text/html; add_header Content-Security-Policy \"sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; frame-ancestors 'none'\" always; alias #{directory}/#{availability_page(item, mode)};"
+          else
+            "default_type text/plain; return 503 '#{message}';"
+          end}
+      }
+    CONF
+    # Rewrite-phase returns in these named locations are safe: only a previously
+    # authorized public location can jump here. Never retry a write or send
+    # client credentials/body to a second application.
+    handler = if action == 'target'
+                <<~CONF
+                  location @availability_#{mode} {
+                    recursive_error_pages on;
+                    error_page 502 503 504 =503 #{uri};
+                    if ($request_method !~ ^(GET|HEAD)$) { return 503; }
+                    #{headers}
+                    proxy_http_version 1.1;
+                    proxy_intercept_errors off;
+                    proxy_connect_timeout 3s;
+                    proxy_read_timeout 10s;
+                    proxy_send_timeout 10s;
+                    proxy_pass_request_headers off;
+                    proxy_pass_request_body off;
+                    proxy_set_header Content-Length "";
+                    proxy_set_header Host $proxy_host;
+                    proxy_set_header Connection close;
+                    proxy_hide_header Set-Cookie;
+                    proxy_hide_header Alt-Svc;
+                    proxy_ignore_headers X-Accel-Redirect;
+                    proxy_ssl_server_name on;
+                    proxy_ssl_verify on;
+                    proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+                    proxy_cache off;
+                    set $gate_proxy_suffix "-http1.1";
+                    proxy_pass #{availability_destination(item, mode)};
+                  }
+                CONF
+              elsif mode == 'maintenance'
+                <<~CONF
+                  location @availability_maintenance {
+                    error_page 503 =503 #{uri};
+                    return 503;
+                  }
+                CONF
+              else
+                ''
+              end
+    page + handler
+  end
+
   def validate_tuning!(options)
     raise ConfigError, 'Invalid proxy settings' unless options.is_a?(Hash) && (options.keys - TUNING.keys).empty?
     options.each do |key, entry|
@@ -686,7 +804,7 @@ module Proxy
     NGINX
   end
 
-  def access(item, uri: '/_nrg/check', inherit: true)
+  def access(item, uri: '/_nrg/check', inherit: true, extra_errors: [])
     # A rewrite-phase "return" would skip the access phase. For redirects
     # and 404s, try_files jumps to the final handler *after* authorization.
     basic = item['login'] == 'basic'
@@ -695,7 +813,7 @@ module Proxy
       auth_request #{uri};
       #{"auth_delay #{Integer(Store.settings.fetch('login_delay', 5)).clamp(2, 60)}s;" if basic}
       recursive_error_pages on;
-      #{errors(except: gui ? [401, 403] : [403])}
+      #{errors(except: (gui ? [401, 403] : [403]) + extra_errors)}
       auth_request_set $gate_visitor $upstream_http_x_gate_visitor;
       auth_request_set $gate_auth_status $upstream_status;
       auth_request_set $gate_block $acl_reason;
@@ -760,7 +878,7 @@ module Proxy
     pools = []
     hosts.select { |h| h['type'] == 'proxy' }.each do |item|
       validate_keepalive!(item, settings)
-      next unless item['upstream_keepalive']
+      next unless item['upstream_keepalive'] && !item['maintenance_enabled']
       routes = Array(item['locations'])
       indexed = routes.each_with_index.map { |route, i| [route, i + 1] }
       indexed << [item, 0] unless routes.any? { |r| r['path'] == '/' }
@@ -820,10 +938,28 @@ module Proxy
         #{scgi_backend(scope, check: true, selector: selector, basic: effective['login'] == 'basic')}
       }
     NGINX
+    if item['maintenance_enabled']
+      return check + mappings(route, prefixes).map do |match, _|
+        <<~CONF
+          location #{match} {
+            #{access(effective, uri: uri, inherit: policy.nil?)}
+            root #{directory}/empty;
+            try_files /_never_exists @availability_maintenance;
+          }
+        CONF
+      end.join
+    end
+    offline = availability_action(item, 'offline')
+    recovery = case offline
+               when 'target' then 'error_page 502 504 = @availability_offline; proxy_intercept_errors off;'
+               when 'html' then 'error_page 502 504 =503 /_nrg/availability-offline; proxy_intercept_errors off;'
+               else ''
+               end
     check + mappings(route, prefixes).map do |match, target|
       <<~NGINX
         location #{match} {
-          #{access(effective, uri: uri, inherit: policy.nil?)}
+          #{access(effective, uri: uri, inherit: policy.nil?, extra_errors: recovery.empty? ? [] : [502, 504])}
+          #{recovery}
           proxy_pass #{pooled_target(item, target, index)};
           proxy_http_version #{version};
           set $gate_proxy_suffix "-http#{version}";
@@ -1001,6 +1137,7 @@ module Proxy
     scope = "#{stream ? 'streams' : 'hosts'}:#{id}"
     console = !stream && item['type'] == 'management'
     LocationPolicy.validate!(item, references: false) if item['type'] == 'proxy'
+    validate_availability!(item) if item['type'] == 'proxy'
     force = stream || requires_https?(item)
     secure = stream || https_enabled?(item)
     # Explicit Force SSL follows NPM. An implicit portal upgrade retains the method.
@@ -1064,6 +1201,7 @@ module Proxy
         #{compatibility_variables(item)}
         #{RamEvents.directives(item['advanced'])}
         #{locations(item, prefixes, acl)}
+        #{availability_config(item, quic: quic) if item['type'] == 'proxy'}
       NGINX
     end
     (force ? plain : '') + config + "}\n"
@@ -1501,6 +1639,14 @@ module Proxy
       if settings['default_site'] == 'html'
         File.write(temp, settings.fetch('default_html', ''), perm: 0o600)
         File.rename(temp, "#{dir}/#{default_page(settings)}")
+      end
+      Store.all('hosts').each do |item|
+        next unless item.fetch('enabled', true) && item['type'] == 'proxy'
+        validate_availability!(item)
+        mode = item['maintenance_enabled'] ? 'maintenance' : 'offline'
+        next if availability_action(item, mode) == 'neutral' || availability_html(item, mode).empty?
+        File.write(temp, availability_html(item, mode), perm: 0o600)
+        File.rename(temp, "#{dir}/#{availability_page(item, mode)}")
       end
       candidate = preview(version: version)
       if reuse && previous

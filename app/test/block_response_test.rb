@@ -30,13 +30,21 @@ class BlockResponseTest < GateTest
     @puma.run
     @target = TCPServer.new(LOOPBACK, 0)
     @requests = Queue.new
+    @request_headers = Queue.new
     @backend = Thread.new do
       loop do
         peer = @target.accept
-        request = peer.gets("\r\n\r\n").lines.first
+        raw = peer.gets("\r\n\r\n")
+        request = raw.lines.first
+        @request_headers << raw
         @requests << request
         # A regular upstream cannot supply the private policy decision.
-        status = request.start_with?('GET /bad-request ') ? '400 Bad Request' : '403 Forbidden'
+        status = case request.split(' ')[1]
+                 when '/bad-request' then '400 Bad Request'
+                 when '/backend-502' then '502 Bad Gateway'
+                 when '/availability' then '200 OK'
+                 else '403 Forbidden'
+                 end
         peer.write("HTTP/1.1 #{status}\r\nX-Gate-Block: global_block\r\nServer: Angie\r\nX-Angie-Version: test\r\nX-Nginx: test\r\nX-Nginx-Version: test\r\nContent-Length: 8\r\nConnection: close\r\n\r\nUpstream")
       ensure
         peer&.close
@@ -82,7 +90,7 @@ class BlockResponseTest < GateTest
     @scopes[name] = "hosts:#{row['id']}"
   end
 
-  def exchange(name, path, sni, connection: 'close', version: '1.1', method: 'GET')
+  def exchange(name, path, sni, connection: 'close', version: '1.1', method: 'GET', headers: {})
     port = case name
            when 'admin' then Proxy.admin_port
            when 'metrics' then Proxy.metrics_port
@@ -99,7 +107,7 @@ class BlockResponseTest < GateTest
         io.hostname = "#{sni}.test"
         io.connect
       end
-      io.write("#{method} #{path} HTTP/#{version}\r\nHost: #{name}.test\r\nConnection: #{connection}\r\n\r\n")
+      io.write("#{method} #{path} HTTP/#{version}\r\nHost: #{name}.test\r\nConnection: #{connection}\r\n#{headers.map { |key,value| "#{key}: #{value}\r\n" }.join}\r\n")
       io.read
     ensure
       io.close if sni
@@ -183,6 +191,92 @@ class BlockResponseTest < GateTest
         assert_match(/\AHTTP\/#{feature[-1]} 404/, response)
         assert_unbranded(response)
       end
+    end
+  end
+
+  def test_host_availability_after_access_and_without_replaying_writes
+    unavailable = TCPServer.open(LOOPBACK, 0) { |socket| socket.addr[1] }
+    # Reserve both test ports until the kernel has allocated different ones.
+    second = TCPServer.open(LOOPBACK, 0) { |socket| socket.addr[1] }
+    while second == unavailable
+      second = TCPServer.open(LOOPBACK, 0) { |socket| socket.addr[1] }
+    end
+    html = '<h1>Out of service</h1><p>$uri</p>'
+    host('offline-html', 'port'=>unavailable, 'offline_action'=>'html', 'offline_html'=>html)
+    host('offline-neutral', 'port'=>unavailable)
+    host('healthy', 'offline_action'=>'html', 'offline_html'=>html)
+    host('offline-target', 'port'=>unavailable, 'offline_action'=>'target', 'offline_scheme'=>'http',
+         'offline_target'=>LOOPBACK, 'offline_port'=>@target.addr[1], 'offline_html'=>html)
+    host('offline-both', 'port'=>unavailable, 'offline_action'=>'target', 'offline_scheme'=>'http',
+         'offline_target'=>LOOPBACK, 'offline_port'=>second, 'offline_html'=>html)
+    host('maintenance-neutral', 'maintenance_enabled'=>true)
+    host('maintenance-html', 'maintenance_enabled'=>true, 'maintenance_action'=>'html', 'maintenance_html'=>html,
+         'locations'=>[{'path'=>'/private', 'target'=>LOOPBACK,'port'=>@target.addr[1],
+                        'access'=>{'login'=>'none','deny_ids'=>[@list]}}])
+    host('maintenance-target', 'port'=>unavailable, 'maintenance_enabled'=>true, 'maintenance_action'=>'target',
+         'maintenance_scheme'=>'http', 'maintenance_target'=>LOOPBACK, 'maintenance_port'=>@target.addr[1])
+    password = SecureRandom.hex(16)
+    list = Store.save('user_lists', 'name'=>'Visitors', 'type'=>'local', 'enabled'=>true)
+    member = Store.save('members', 'list_id'=>list['id'], 'enabled'=>true, 'username'=>'sample', 'password_hash'=>Identity.password_hash(password))
+    host('maintenance-login', 'maintenance_enabled'=>true, 'login'=>'basic', 'user_list_ids'=>[list['id']])
+    host('maintenance-gui', 'maintenance_enabled'=>true, 'login'=>'gui', 'user_list_ids'=>[list['id']])
+    host('maintenance-denied', 'maintenance_enabled'=>true, 'deny_ids'=>[@list])
+    with_nginx do
+      body = ->(wire) { wire.split("\r\n\r\n", 2).last }
+      wire = exchange('offline-neutral', '/', nil)
+      assert_match(/\AHTTP\/1\.1 502 /, wire)
+      wire = exchange('offline-html', '/', nil)
+      assert_match(/\AHTTP\/1\.1 503 /, wire)
+      assert_equal html, body.call(wire)
+      assert_match(/^Content-Security-Policy: sandbox/i, wire)
+      wire = exchange('healthy', '/backend-502', nil)
+      assert_match(/\AHTTP\/1\.1 502 /, wire)
+      assert_equal 'Upstream', body.call(wire)
+      assert_equal "GET /backend-502 HTTP/1.1\r\n", @requests.pop
+      @request_headers.pop
+      wire = exchange('offline-target', '/availability', nil,
+                      headers:{'Authorization'=>'Bearer private', 'Cookie'=>'secret=private'})
+      assert_match(/\AHTTP\/1\.1 200 /, wire)
+      assert_equal 'Upstream', body.call(wire)
+      assert_equal "GET /availability HTTP/1.1\r\n", @requests.pop
+      refute_match(/Authorization|Cookie|private/i, @request_headers.pop)
+      assert_equal html, body.call(exchange('offline-target', '/availability', nil, method:'POST'))
+      assert_empty @requests
+      assert_equal html, body.call(exchange('offline-both', '/', nil))
+      wire = exchange('maintenance-neutral', '/', nil)
+      assert_match(/\AHTTP\/1\.1 503 /, wire)
+      assert_includes body.call(wire), 'maintenance'
+      wire = exchange('maintenance-html', '/', nil)
+      assert_match(/\AHTTP\/1\.1 503 /, wire)
+      assert_equal html, body.call(wire)
+      assert_empty exchange('maintenance-html', '/private', nil)
+      assert_empty exchange('maintenance-denied', '/', nil)
+      assert_match(/\AHTTP\/1\.1 303 /, exchange('maintenance-gui', '/', 'maintenance-gui'))
+      gui_scope = @scopes.fetch('maintenance-gui')
+      gui = Store.get('hosts', gui_scope.split(':').last.to_i)
+      token = Identity.issue(gui_scope, gui, member, remember:true)
+      wire = exchange('maintenance-gui', '/', 'maintenance-gui',
+                      headers:{'Cookie'=>"__Host-s_#{Identity.digest(gui_scope)[0,12]}=#{token}"})
+      assert_match(/\AHTTP\/1\.1 503 /, wire)
+      assert_includes body.call(wire), 'maintenance'
+      wire = exchange('maintenance-login', '/', 'maintenance-login')
+      assert_match(/\AHTTP\/1\.1 401 /, wire)
+      refute_includes body.call(wire), 'maintenance'
+      wire = exchange('maintenance-login', '/', 'maintenance-login',
+                      headers:{'Authorization'=>"Basic #{Base64.strict_encode64("sample:#{password}")}"})
+      assert_match(/\AHTTP\/1\.1 503 /, wire)
+      assert_includes body.call(wire), 'maintenance'
+      assert_empty @requests
+      wire = exchange('maintenance-target', '/availability', nil)
+      assert_match(/\AHTTP\/1\.1 200 /, wire)
+      assert_equal "GET /availability HTTP/1.1\r\n", @requests.pop
+      assert_empty @requests
+      assert_match(/\AHTTP\/1\.1 404 /, exchange('maintenance-html', '/_nrg/availability-maintenance', nil))
+      record = Store.get('hosts', @scopes.fetch('maintenance-neutral').split(':').last.to_i)
+      Store.save('hosts', record.merge('maintenance_enabled'=>false))
+      Proxy.apply
+      assert_equal 'Upstream', body.call(exchange('maintenance-neutral', '/', nil))
+      assert_equal "GET / HTTP/1.1\r\n", @requests.pop
     end
   end
 

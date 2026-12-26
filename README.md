@@ -25,6 +25,8 @@ I also kept pasting the same directives into the **Advanced** field. I turned th
 
 Over the Christmas holidays, those small decisions became an AI-assisted project to build a new reverse proxy with its own web console. I wanted to bring my existing configuration along, so I wrote an importer for NPM’s SQLite database. [Compatibility with NPM 2.17.1](docs/npm-feature-matrix.md) is still a work in progress.
 
+**Host availability:** Per-proxy offline fallback and maintenance mode support a neutral page, custom HTML or an alternative destination, after access checks and required sign-in. [Configuration and limits](docs/proxy.md#availability-and-maintenance).
+
 ## Architecture
 
 [![Angie OSS client and upstream protocols, supervision and Landlock inside the Docker container](docs/architecture.svg)](docs/architecture.svg)

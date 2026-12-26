@@ -114,7 +114,7 @@
           <% end %>
         </td>
         <% if hosts %>
-          <td><span class="badge bg-<%= r['enabled']==false ? 'secondary' : 'green' %>-lt"><%= r['enabled']==false ? 'Disabled' : 'Active' %></span></td>
+          <td><span class="badge bg-<%= r['enabled']==false ? 'secondary' : 'green' %>-lt"><%= r['enabled']==false ? 'Disabled' : 'Active' %></span><% if @kind == 'hosts' && r['type'] == 'proxy' && r['enabled'] != false && r['maintenance_enabled'] %> <span class="badge bg-yellow-lt">Maintenance</span><% end %></td>
           <td class="text-secondary text-wrap text-break">
             <% Array(r['domains']).each do |source| %><div><%= h source %></div><% end %>
           </td>

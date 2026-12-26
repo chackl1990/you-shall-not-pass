@@ -146,6 +146,31 @@ class ApiTest < GateTest
     end
   end
 
+  def test_native_host_availability_round_trip_and_validation
+    @token = login.fetch('token')
+    Proxy.stub(:apply, true) do
+      attrs = {'type'=>'proxy','domains'=>['availability.test'], 'target'=>'primary.test','port'=>80,
+               'scheme'=>'http','maintenance_enabled'=>true,'maintenance_action'=>'html',
+               'maintenance_html'=>'<h1>Maintenance</h1>','offline_action'=>'target',
+               'offline_scheme'=>'https','offline_target'=>'backup.test','offline_port'=>443}
+      saved = api('POST','v1/hosts',attrs,expect:201)
+      path = "v1/hosts/#{saved['id']}"
+      assert_equal attrs['maintenance_html'], api('GET',path)['maintenance_html']
+      [{'maintenance_enabled'=>'true'}, {'offline_action'=>'unexpected'}, {'offline_target'=>'backup.test; return 200'},
+       {'offline_port'=>65536}, {'offline_target'=>'primary.test','offline_port'=>80},
+       {'maintenance_html'=>''}].each { |bad| api('PUT',path,bad,expect:422) }
+      assert api('GET',path)['maintenance_enabled']
+      reverted = api('PUT',path,{'maintenance_enabled'=>false})
+      refute reverted['maintenance_enabled']
+      assert_equal attrs['maintenance_html'], reverted['maintenance_html']
+      npm = api('PUT',"nginx/proxy-hosts/#{saved['id']}",{'forward_port'=>81})
+      refute npm.key?('maintenance_enabled')
+      assert_equal 'target', api('GET',path)['offline_action']
+      api('POST','v1/hosts',attrs.merge('type'=>'dead'),expect:422)
+      api('POST','v1/streams',{'maintenance_enabled'=>true},expect:422)
+    end
+  end
+
   def test_new_native_hosts_use_wildcard_unless_a_certificate_is_selected
     @token = login.fetch('token')
     exact = Certificates.issue('type'=>'self_signed','domains'=>['web.example.test'])

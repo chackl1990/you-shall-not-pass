@@ -12,7 +12,7 @@ module Admin
   COMMON = %w[name enabled persist_access_log access_log_url access_log_paths target port certificate_id http3 default_rule conflict allow_ids deny_ids bypass_ids
               logic login user_list_ids otp_bypass_ids manager_ids].freeze
   FIELDS = {
-    'hosts'=>COMMON + %w[type domains scheme upstream_http_version websockets cache block_exploits proxy_redirect proxy_buffering proxy_request_buffering upstream_keepalive acme_passthrough acme_port forward_auth advanced locations
+    'hosts'=>COMMON + Proxy::AVAILABILITY_FIELDS + %w[type domains scheme upstream_http_version websockets cache block_exploits proxy_redirect proxy_buffering proxy_request_buffering upstream_keepalive acme_passthrough acme_port forward_auth advanced locations
                          redirect_url redirect_code preserve_path force_ssl http2 hsts hsts_subdomains cloudflare_only],
     'streams'=>COMMON + %w[incoming_port tcp udp stream_tls auth_domain timeout],
     'users'=>%w[username name enabled admin totp_required email force_change],
@@ -22,9 +22,9 @@ module Admin
     'settings'=>%w[blocked_response login_delay landlock_mode timezone management_domain management_certificate_id global_ids trusted_proxies log_interval access_log_redact_terms stream_check_interval dns_grace geoip_source geoip_url retention advanced_http default_site default_redirect_url default_html worker_mode worker_count quic_gso tls_session_cache native_metrics],
     'locks'=>%w[rule type scope expires_at]
   }.freeze
-  BOOLEAN = %w[persist_access_log enabled websockets cache block_exploits proxy_redirect proxy_buffering proxy_request_buffering upstream_keepalive acme_passthrough forward_auth preserve_path force_ssl http2 http3 hsts
+  BOOLEAN = %w[maintenance_enabled persist_access_log enabled websockets cache block_exploits proxy_redirect proxy_buffering proxy_request_buffering upstream_keepalive acme_passthrough forward_auth preserve_path force_ssl http2 http3 hsts
                hsts_subdomains cloudflare_only tcp udp stream_tls admin totp_required force_change quic_gso tls_session_cache native_metrics].freeze
-  NUMBERS = %w[port acme_port ldap_port list_id incoming_port timeout redirect_code certificate_id management_certificate_id
+  NUMBERS = %w[offline_port maintenance_port port acme_port ldap_port list_id incoming_port timeout redirect_code certificate_id management_certificate_id
                dns_grace login_delay log_interval retention expires_at interval worker_count].freeze
 
   # Include aliases from the installed tzdata so saved and browser zones survive edits.
@@ -340,6 +340,7 @@ module Admin
     FIELDS.fetch(@kind).each do |key|
       next if !@user['admin'] && %w[advanced locations manager_ids proxy_request_buffering upstream_keepalive].include?(key)
       value = @params[key]
+      next if Proxy::AVAILABILITY_FIELDS.include?(key) && !@params.key?(key)
       next if %w[worker_mode worker_count quic_gso tls_session_cache native_metrics proxy_request_buffering upstream_keepalive].include?(key) && !@params.key?(key)
       next if key == 'landlock_mode' && (value.nil? || Isolation.overridden?)
       result[key] = if @kind == 'hosts' && key == 'certificate_id' && !@record && (value.nil? || value == 'auto')
@@ -361,6 +362,9 @@ module Admin
                       value.lines.map(&:strip).reject(&:empty?).uniq
                     elsif key == 'entries'
                       value.to_s.split(/[\s,]+/).reject(&:empty?).uniq
+                    elsif %w[offline_html maintenance_html].include?(key)
+                      raise ArgumentError unless value.is_a?(String)
+                      value
                     elsif key == 'locations'
                       JSON.parse(value.to_s.empty? ? '[]' : value)
                     else

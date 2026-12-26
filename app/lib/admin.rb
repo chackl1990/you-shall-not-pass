@@ -187,7 +187,7 @@ module Admin
     when '/logs'
       @scope_filter = @params['scope']
       raise Management::Forbidden unless @scope_filter.to_s.empty? || Management.scoped?(@user,@scope_filter)
-      @log_search = %w[access saved_access].include?(@params['log']) ? @params['search'].to_s.strip : ''
+      @log_search = %w[access saved_access default].include?(@params['log']) ? @params['search'].to_s.strip : ''
       if @params['format'] == 'history'
         raise ArgumentError unless %w[access saved_access].include?(@params['log']) || LogFiles::SOURCES.key?(@params['log'])
         return json(AccessArchive.history(@user, Access.scope_labels(@user).keys,

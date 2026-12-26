@@ -56,6 +56,7 @@ module AccessArchive
         case field
         when :status then term.length == 1 ? / #{term}\d\d \d/ : / #{term} \d/
         when :source then " #{term}"
+        when :reason then " reason=#{term}"
         when :country then " #{term} "
         when :protocol then / #{Regexp.escape(term)}(?: |-)/
         when :url then /#{Regexp.escape(term)}/i
@@ -71,6 +72,8 @@ module AccessArchive
           found = case field
                   when :source
                     row.regexp != LEGACY_LINE && row[:source] == term
+                  when :reason
+                    row.regexp != LEGACY_LINE && row[:block] == term
                   when :protocol
                     row.regexp != LEGACY_LINE && (row[:scheme] == term || row[:scheme]&.start_with?("#{term}-"))
                   when :country
@@ -95,6 +98,8 @@ module AccessArchive
       exclude = word.start_with?('-')
       term = word.delete_prefix('-')
       raise ArgumentError, 'Enter a term after the minus sign.' if term.empty?
+      reason = term.delete_prefix('reason=')
+      return [:reason, reason, exclude] if RequestBlock::REASONS.include?(reason)
       case term
       when *ACME_SOURCES then [:source, term, exclude]
       when *SCHEME_PREFIX.keys then [:protocol, term, exclude]
@@ -470,13 +475,20 @@ module AccessArchive
   end
   private :gzip_window
 
-  def file_reader(kind, user, scope)
+  def file_reader(kind, user, scope, search: '')
     raise Management::Forbidden unless user['admin'] || kind == 'audit'
     permitted = Access.scope_labels(user) unless user['admin']
+    filter = Search.new(search) if kind == 'default' && !search.empty?
+    candidate = filter&.candidate
     lambda do |line|
       next unless line.end_with?("\n") && line.bytesize <= 10_000
       line.force_encoding(Encoding::UTF_8)
       next unless line.valid_encoding?
+      if filter
+        next if candidate && !candidate.match?(line)
+        row = LINE.match(line) || IP_FIRST_LINE.match(line)
+        next unless row && row[:label] == 'unassigned-http' && filter.match?(row)
+      end
       if kind == 'audit'
         stamp, label, actor, action = line.chomp.split('  ', 4)
         service = LogFiles.service_scope(label)
@@ -492,8 +504,8 @@ module AccessArchive
     end
   end
 
-  def current(kind, user, scope: '')
-    parse = file_reader(kind, user, scope)
+  def current(kind, user, scope: '', search: '')
+    parse = file_reader(kind, user, scope, search: search)
     path = LogFiles.active(kind)
     return [] unless LogFiles.directory(LogFiles.root) && LogFiles.directory(File.dirname(path))
     rows = []
@@ -515,7 +527,7 @@ module AccessArchive
       filter = Search.new(search) unless search.empty?
       files = candidates(user, scopes, scope, history: true)
     else
-      parse = file_reader(kind, user, scope)
+      parse = file_reader(kind, user, scope, search: search)
       oldest = Time.at(@cutoff).utc.strftime('%F')
       files = LogFiles.archives(kind).filter_map do |date, _, path|
         ["#{date}-#{File.basename(path)}", nil, nil, path] if date >= oldest

@@ -314,7 +314,7 @@ module Logbook
                                   raw: true, search: search).reverse!
     end
     raise ArgumentError unless LogFiles::SOURCES.key?(kind)
-    AccessArchive.current(kind, user, scope: scope)
+    AccessArchive.current(kind, user, scope: scope, search: search)
   end
 
   def directory = RamEvents.root || File.join(Store.data, 'nginx')

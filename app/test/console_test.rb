@@ -264,6 +264,27 @@ class ConsoleTest < GateTest
     refute_includes body, '<table'
   end
 
+  def test_unassigned_log_reason_filters_only_for_administrators
+    admin = Store.save('users', 'username'=>'operator', 'admin'=>true, 'enabled'=>true)
+    token = Identity.issue('admin', Store.settings, admin)
+    Logbook.refresh_servers(startup:true)
+    %w[invalid_request unassigned_host].each do |reason|
+      RamEvents.record({'scope'=>'default','ip'=>'192.0.2.1','method'=>'GET','status'=>444,
+                        'bytes'=>0,'scheme'=>'http','source'=>'angie','block'=>reason}, Time.now.to_i)
+    end
+    AccessArchive.flush
+    path = '/logs?log=default&search=reason%3Dinvalid_request'
+    response = request('GET',path,token:token)
+    assert_equal 200, response.status
+    assert_includes response.body, 'aria-label="Block reason"'
+    assert_includes response.body, 'reason=invalid_request'
+    lines = JSON.parse(request('GET',path + '&format=lines',token:token).body)
+    assert_equal 1, lines.size
+    assert_includes lines.first.last, 'reason=invalid_request'
+    manager = Identity.issue('admin', Store.settings, @owner)
+    assert_equal 403, request('GET',path + '&format=lines',token:manager).status
+  end
+
   def test_host_editor_and_legacy_revision_restore_upstream_version
     admin = Store.save('users', 'username'=>'admin', 'admin'=>true, 'enabled'=>true)
     token = Identity.issue('admin', Store.settings, admin)

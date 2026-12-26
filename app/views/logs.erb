@@ -9,6 +9,7 @@
    scopes = Access.scope_labels(@user).sort_by { |id, label| [id.include?(':') ? 1 : 0, label.downcase] }.to_h
    text_view = kind != 'login_logs'
    access_view = kind == 'access'
+   default_view = kind == 'default'
    if text_view
      lines = Logbook.text(kind, @user, scope: scope, ip: ip, search: @log_search)
      if %w[audit acme].include?(kind) || Store.monitoring?
@@ -56,7 +57,7 @@
         </label>
       <% end %>
       <% if access_view
-           help = "Search by protocol (http, https, http1.1, https1.1, http2, http3), country code (DE), URL fragment (/api) or status (404, 5xx, 5XX or 5**). Spaces mean AND. | means OR. Use -word to exclude matching lines within one group. Try http3 -favicon | US -5xx or acme-passthrough 404. Use url:js for short URL fragments." %>
+           help = "Search by protocol (http, https, http1.1, https1.1, http2, http3), country code (DE), URL fragment (/api), status (404, 5xx, 5XX or 5**) or block reason (reason=deny_list). Spaces mean AND. | means OR. Use -word to exclude matching lines within one group. Try http3 -favicon | US -5xx or acme-passthrough 404. Use url:js for short URL fragments." %>
         <div class="col-md">
           <div class="form-label">
             <label for="log-search">Search</label>
@@ -122,6 +123,22 @@
         <% if Feeds.source('geoip').get(:version) == 'db-ip' %><a href="https://db-ip.com/" target="_blank" rel="noreferrer">IP Geolocation by DB-IP</a><% end %>
         To save events, enable <strong>Persist access logs</strong> in the host or stream's General tab.
         Live view shows today's UTC files. Load previous days from <code>.log.gz</code> archives in batches of up to 500 lines. Reading history pauses live refresh.
+      </div>
+    <% elsif default_view %>
+      <nav class="d-flex flex-wrap gap-2 align-items-center mb-2" aria-label="Block reason">
+        <span class="text-secondary">Block reason</span>
+        <% ['', *RequestBlock::DEFAULT].each do |reason|
+             query = {'log'=>'default'}
+             query['search'] = "reason=#{reason}" unless reason.empty?
+             current = @log_search.downcase == query['search'].to_s %>
+          <a class="btn btn-sm <%= current ? 'btn-primary' : 'btn-outline-secondary' %>" <%= 'aria-current="page"' if current %>
+             href="/logs?<%= h Rack::Utils.build_query(query) %>"><%= reason.empty? ? 'All' : reason %></a>
+        <% end %>
+      </nav>
+      <div class="form-hint">
+        <code>invalid_request</code> means Angie closed a malformed request at the default listener.
+        <code>unassigned_host</code> means a valid request reached the configured default block response.
+        <% unless interval %>Monitoring is off. Refresh manually to see available entries.<% end %>
       </div>
     <% elsif !interval %>
       <div class="form-hint">Monitoring is off. Refresh manually to see available entries.</div>

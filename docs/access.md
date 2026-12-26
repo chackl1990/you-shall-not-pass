@@ -69,6 +69,9 @@ Global blocks, host deny lists, hard locks, required Cloudflare connections and 
 | `deny_list` | A matching Deny list determined the network denial. |
 | `default_deny` | No list matched and the default rule denied access. |
 | `unassigned_host` | The [default site](proxy.md#http) handled an unmatched HTTP request with 444 or 403. |
+| `invalid_request` | Angie rejected a malformed request with 400 at the default listener and closed the connection with internal status 444. |
+
+Malformed requests that reach the default listener's HTTP 400 error handler always close silently, including when a different default site or 403 response is configured. This runs before normal network policy evaluation when parsing fails early. Configured host and upstream HTTP 400 responses keep their original handling. Other protocol error statuses and TLS handshake rejections are unchanged.
 
 ### Require Cloudflare connection
 

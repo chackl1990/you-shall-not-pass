@@ -67,6 +67,37 @@ class BlockStatsTest < GateTest
     assert_includes Logbook.text('default', ADMIN).first.last, '444 0 nginx reason=unassigned_host'
   end
 
+  def test_invalid_requests_have_separate_counters_and_filterable_archives
+    Store.save('settings', Store.settings.merge('persist_unassigned_http'=>true))
+    Logbook.refresh_servers
+    invalid = event('invalid_request', scope:'default', source:'angie')
+    unassigned = event('unassigned_host', scope:'default', source:'angie')
+    body = collect(invalid, unassigned,
+                   event('invalid_request', scope:'default', source:'angie', code:400),
+                   event('invalid_request', scope:'default', source:'upstream'),
+                   event('invalid_request', source:'angie'))
+    assert_includes body, %(#{METRIC}{scope="default",reason="invalid_request",status="444"} 1\n)
+    assert_includes body, %(#{METRIC}{scope="default",reason="unassigned_host",status="444"} 1\n)
+    assert_equal 2, @traffic.blocked_counts.fetch('default').size
+    %w[invalid_request unassigned_host].each do |reason|
+      lines = Logbook.text('default', ADMIN, search:"reason=#{reason}").map(&:last)
+      assert_equal 1, lines.size
+      assert_includes lines.first, "reason=#{reason}"
+      refute_includes lines.first, 'upstream'
+    end
+    assert_raises(Management::Forbidden) { Logbook.text('default', {'id'=>88}, search:'invalid_request') }
+    # Network archives rotate by the active file's UTC modification day.
+    yesterday = Time.at(@now - 86_400)
+    File.utime(yesterday, yesterday, LogFiles.active('default'))
+    AccessArchive.rotate(now:@now)
+    history = AccessArchive.history(ADMIN, [], scope:'', ip:'', cursor:'', kind:'default', search:'reason=invalid_request')
+    assert_equal 1, history[:lines].length
+    assert_includes history[:lines].first, 'reason=invalid_request'
+    assert_raises(Management::Forbidden) do
+      AccessArchive.history({'id'=>88}, [], scope:'', ip:'', cursor:'', kind:'default', search:'invalid_request')
+    end
+  end
+
   def test_untrusted_or_missing_reasons_cannot_create_series_or_leak_into_logs
     rows = [event('deny_list', source:'upstream', code:403), event('unknown_secret'),
             event('hard_lock', code:401), event('global_block', code:200), event(''),

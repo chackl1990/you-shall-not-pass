@@ -488,6 +488,25 @@ def smoke(token):
             contents = (config.parent.parent / "logs" / "nginx" / (filename + ".log")).read_text()
             assert log.text_content() == contents
             assert len(contents.splitlines()) == 1 and "hidden" not in contents and "unknown.example" not in contents
+        with socket.create_connection(("127.0.0.1", 18090), timeout=3) as sock:
+            sock.sendall(b"GET\r\n\r\n")
+            assert sock.recv(64) == b""
+        page.goto(BASE + "/logs?log=default")
+        page.get_by_role("link", name="invalid_request", exact=True).click()
+        log = page.locator("#log-text")
+        log.filter(has_text="444 0 angie reason=invalid_request").wait_for()
+        assert "reason=unassigned_host" not in log.text_content()
+        page.get_by_role("link", name="unassigned_host", exact=True).click()
+        log.filter(has_text="444 0 angie reason=unassigned_host").wait_for()
+        assert "reason=invalid_request" not in log.text_content()
+        expected = 'youshallnotpass_http_blocked_requests_total{scope="default",reason="invalid_request",status="444"} 1'
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            metrics_text = anonymous.get("http://127.0.0.1:18092/metrics", headers=headers).text()
+            if expected in metrics_text:
+                break
+            time.sleep(0.25)
+        assert expected in metrics_text
         browser.close()
         print("PASS exporter authentication, rotation, privacy, live counters, access logs and monitoring toggle")
 

@@ -102,7 +102,7 @@ Under **Hosts** or **Streams**, open a service to change **General → Persist a
 
 For traffic without an assigned host, administrators can enable **Persist Unassigned HTTP logs** and **Persist TLS rejected logs** independently under **Monitoring**. Both default to on, including after an upgrade if no choice was saved. Explicit off settings are preserved. Each writes direct peer IPs and country codes to disk, which can increase write load. Only new events are saved. Open the corresponding **Logs** tab or click its column heading in the dashboard country table.
 
-**Unassigned HTTP** records UTC time, the incoming protocol (`http`, `https`, `http1.1`, `https1.1`, `http2` or `http3`), the label `unassigned-http`, country code, peer IP, method, status and response bytes. **TLS rejected** records UTC observation time, event type, country code, peer IP and the reason for the rejection. Neither file stores incoming hostnames, raw handshake messages or query strings.
+**Unassigned HTTP** records UTC time, the incoming protocol (`http`, `https`, `http1.1`, `https1.1`, `http2` or `http3`), the label `unassigned-http`, country code, peer IP, method, status, response bytes, and optional source and reason. Use **Logs → Unassigned HTTP → Block reason** to distinguish `invalid_request` from `unassigned_host` in current and archived logs. **TLS rejected** records UTC observation time, event type, country code, peer IP and the reason for the rejection. Neither file stores incoming hostnames, raw handshake messages or query strings.
 
 ```text
 2026-12-23T03:05:21Z TLS rejected ZZ 192.0.2.15  No matching HTTPS host (SNI missing or unrecognized)
@@ -161,6 +161,7 @@ Other HTTP 4xx and 5xx entries include the source after the byte count. `access-
 2026-12-23T18:54:08Z http3-http1.1 mail.example.org ZZ 10.100.0.254 GET 301 162 https://mail.example.org/
 2026-12-23T18:54:09Z http3 mail.example.org ZZ 10.100.0.254 GET 444 0 access-denied reason=deny_list https://mail.example.org/
 2026-12-23T18:54:10Z http1.1 unassigned-http ZZ 192.0.2.14 GET 444 0 angie reason=unassigned_host
+2026-12-26T09:05:45Z http unassigned-http ZZ 192.0.2.15 GET 444 0 angie reason=invalid_request
 ```
 
 ### Choosing how much of a URL to save
@@ -369,7 +370,7 @@ The Angie error reader caches up to 128 diagnostic fingerprints and their classi
 
 ## Blocked HTTP requests
 
-When monitoring is enabled, `youshallnotpass_http_blocked_requests_total` counts [gateway decisions](access.md#blocked-connections) independently of file persistence. Only observed combinations appear. The labels are `reason`, `status` (444 or 403) and `scope`. Host and stream scopes include `host_id` and `host_name` or `stream_id` and `stream_name`. The other scopes are `default`, `admin` and `metrics`. IP addresses, URLs and access list names never appear in these labels.
+When monitoring is enabled, `youshallnotpass_http_blocked_requests_total` counts [gateway decisions](access.md#blocked-connections) independently of file persistence. Only observed combinations appear. The default listener reports malformed HTTP requests it would otherwise reject with 400 as `invalid_request` with status 444, separately from `unassigned_host`. Older 400 entries remain unchanged. The labels are `reason`, `status` (444 or 403) and `scope`. Host and stream scopes include `host_id` and `host_name` or `stream_id` and `stream_name`. The other scopes are `default`, `admin` and `metrics`. IP addresses, URLs and access list names never appear in these labels.
 
 ```promql
 sum by (scope, reason, status) (increase(youshallnotpass_http_blocked_requests_total[5m]))
@@ -389,7 +390,7 @@ An HTTP 403 can also originate in an Angie directive or in the application behin
 
 **Proxy header hash** means Angie could not build an optimal lookup table for proxy headers. The generated HTTP configuration uses `proxy_headers_hash_max_size 1024` and `proxy_headers_hash_bucket_size 128`. Explicit HTTP overrides take precedence for each setting separately.
 
-**Empty request URI** means Angie tried to use a named error handler before it had a URI. The generated configuration routes early request-line errors through a fixed internal URI and keeps the original HTTP status. A malformed request alone does not identify a bot.
+**Empty request URI** means Angie tried to use a named error handler before it had a URI. The generated configuration routes early request-line errors through a fixed internal URI. Default-listener HTTP 400 errors close silently and log `reason=invalid_request`; other request-line errors retain the original HTTP status. A malformed request alone does not identify a bot.
 
 Open **Logs → Angie errors** as an administrator or read `/data/logs/nginx/error.log`. Each warning, error, critical message, alert or emergency includes the Angie diagnostic after the summary. **Other Angie diagnostic** means that no category matched. Read the text at the end of the line for the actual reason. **Reading client request** identifies the processing phase. A dash means that part of the summary was unavailable. The discarded details of older entries cannot be recovered.
 

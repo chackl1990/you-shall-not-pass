@@ -97,8 +97,9 @@ module RamEvents
   end.freeze
 
   def block_key(scope, status, source, reason)
-    if reason == 'unassigned_host'
+    if RequestBlock::DEFAULT.include?(reason)
       return unless scope == 'default' && %w[angie nginx].include?(source)
+      return if reason == 'invalid_request' && status != 444
     else
       return unless source == 'access-denied'
     end

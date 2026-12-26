@@ -33,9 +33,11 @@ class BlockResponseTest < GateTest
     @backend = Thread.new do
       loop do
         peer = @target.accept
-        @requests << peer.gets("\r\n\r\n").lines.first
+        request = peer.gets("\r\n\r\n").lines.first
+        @requests << request
         # A regular upstream cannot supply the private policy decision.
-        peer.write("HTTP/1.1 403 Forbidden\r\nX-Gate-Block: global_block\r\nContent-Length: 8\r\nConnection: close\r\n\r\nUpstream")
+        status = request.start_with?('GET /bad-request ') ? '400 Bad Request' : '403 Forbidden'
+        peer.write("HTTP/1.1 #{status}\r\nX-Gate-Block: global_block\r\nContent-Length: 8\r\nConnection: close\r\n\r\nUpstream")
       ensure
         peer&.close
       end
@@ -179,6 +181,35 @@ class BlockResponseTest < GateTest
       [*event.values_at('scope', 'scheme', 'status'), event['block'].to_s]
     end
     assert_equal @events.tally, actual.tally
+  end
+
+  def test_invalid_default_requests_close_and_have_a_distinct_reason
+    with_nginx do
+      [
+        "GET\r\n\r\n",
+        "GET / HTTP/1.1\r\nConnection: close\r\n\r\n",
+        "GET / HTTP/1.1\r\nHost: invalid?host.test\r\nConnection: close\r\n\r\n"
+      ].each do |request|
+        Socket.tcp(LOOPBACK, Proxy.http_port) do |socket|
+          socket.write(request)
+          assert_empty socket.read
+        end
+      end
+      expect_response('unknown', 444, 'unassigned_host')
+      # After selecting a configured host, malformed headers stay a local 400.
+      Socket.tcp(LOOPBACK, Proxy.http_port) do |socket|
+        socket.write("GET / HTTP/1.1\r\nHost: app.test\r\nHost: duplicate.test\r\nConnection: close\r\n\r\n")
+        assert_match(/\AHTTP\/1\.1 400 /, socket.read)
+      end
+      assert_match(/\AHTTP\/1\.1 400 /, exchange('app', '/bad-request', nil))
+      assert_equal "GET /bad-request HTTP/1.1\r\n", @requests.pop
+      assert_empty @requests
+    end
+    rows = File.readlines(Logbook.active).map { |line| JSON.parse(line) }
+    assert_equal 3, rows.count { |row| row.values_at('scope','status','bytes','source','block') == ['default',444,0,'angie','invalid_request'] }
+    assert_equal 1, rows.count { |row| row.values_at('scope','status','source','block') == ['default',444,'angie','unassigned_host'] }
+    assert_equal 2, rows.count { |row| row['status'] == 400 && row['block'].to_s.empty? }
+    assert_equal 1, rows.count { |row| row.values_at('status','source') == [400,'upstream'] }
   end
 
   def test_native_ip_rules_and_immediate_invalidation

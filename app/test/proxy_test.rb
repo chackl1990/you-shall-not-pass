@@ -154,8 +154,13 @@ class ProxyTest < GateTest
       Net::HTTP.start('127.0.0.1', Proxy.http_port, nil) do |http|
         cases.each do |mode, path, _|
           # Angie rejects a malformed Host before selecting the wildcard server.
-          code = {'portal'=>'308', 'foo?private.sanitized'=>'400'}.fetch(mode, '404')
-          assert_equal code, http.get(path, 'Host'=>"#{mode}.test").code
+          if mode == 'foo?private.sanitized'
+            http.max_retries = 0
+            assert_raises(EOFError) { http.get(path, 'Host'=>"#{mode}.test") }
+          else
+            code = mode == 'portal' ? '308' : '404'
+            assert_equal code, http.get(path, 'Host'=>"#{mode}.test").code
+          end
         end
       end
       sleep(0.01) until File.foreach(Logbook.active).count >= cases.size
@@ -1074,12 +1079,11 @@ class ProxyTest < GateTest
       http = Net::HTTP.new('127.0.0.1', Proxy.http_port, nil)
       assert_equal '404', private_response(http.get('/')).code
       assert_equal '404', private_response(http.get('/_nrg/request-error')).code
-      # Invalid request lines need the generic error even before a URI exists.
+      assert_equal '404', private_response(http.get('/_nrg/invalid-request')).code
+      # Invalid request lines close silently even before a URI exists.
       TCPSocket.open('127.0.0.1', Proxy.http_port) do |socket|
         socket.write("GET\r\n\r\n")
-        status, body = socket.read.split("\r\n\r\n", 2)
-        assert_match(/\AHTTP\/1\.\d 400 /, status)
-        assert_equal 'Request failed', body
+        assert_empty socket.read
       end
       challenge = '/.well-known/acme-challenge/test-token'
       headers = {'Host'=>'device.example.test', 'Cookie'=>'secret=private', 'Authorization'=>'Bearer private'}

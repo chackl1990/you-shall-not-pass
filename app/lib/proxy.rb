@@ -473,22 +473,25 @@ module Proxy
   # Include explicit fallbacks beside per-host authorization overrides.
   # A request-line error can precede URI parsing. Angie cannot enter a
   # named location with an empty URI, so give these errors a fixed URI.
-  def errors(except: [])
+  def errors(except: [], unassigned: false)
     statuses = [401, 402, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413,
                 415, 416, 417, 421, 422, 423, 424, 425, 426, 428, 429, 431, 451,
                 500, 501, 502, 503, 504, 506, 507, 508]
     <<~NGINX
       error_page 301 302 303 307 308 @generic_redirect;
-      error_page 400 414 505 /_nrg/request-error;
+      #{unassigned ? 'error_page 400 =444 /_nrg/invalid-request; error_page 414 505 /_nrg/request-error;' : 'error_page 400 414 505 /_nrg/request-error;'}
       #{'error_page 403 = @gate_forbidden;' unless except.include?(403)}
       error_page #{(statuses - except).join(' ')} @generic_error;
       error_page 494 495 496 497 =400 @generic_error;
     NGINX
   end
 
-  def privacy
+  def privacy(unassigned: false)
     <<~NGINX
-      #{errors}
+      #{errors(unassigned: unassigned)}
+      # An early bad request can have no URI and never reach the default
+      # site's normal access check. Close locally and label it separately.
+      #{'location = /_nrg/invalid-request { internal; set $gate_block invalid_request; return 444; }' if unassigned}
       location = /_nrg/request-error { internal; default_type text/plain; return 200 'Request failed'; }
       location @generic_redirect { default_type text/plain; return 200 'Redirect'; }
       location @generic_error { default_type text/plain; return 200 'Request failed'; }
@@ -1224,6 +1227,7 @@ module Proxy
         map $event_block $block_source {
           "" $checked_source;
           unassigned_host angie;
+          invalid_request angie;
           default access-denied;
         }
         map $status $error_source {
@@ -1406,7 +1410,7 @@ module Proxy
         server {
           #{listen(http_port, 'default_server')}
           #{native_zone('default_http', native)}
-          #{privacy}
+          #{privacy(unassigned: true)}
           #{challenge}
           #{default_site(settings)}
         }
@@ -1414,7 +1418,7 @@ module Proxy
           #{listen(https_port, 'ssl default_server')}
           #{native_zone('default_http', native)}
           #{listen(https_port, 'quic reuseport default_server') if quic}
-          #{privacy}
+          #{privacy(unassigned: true)}
           #{"error_log stderr warn;\n#{RuntimeDirectory::TLS_FILTERED_LOG.join(' ')};" if monitoring}
           ssl_reject_handshake on;
           #{default_site(settings)}

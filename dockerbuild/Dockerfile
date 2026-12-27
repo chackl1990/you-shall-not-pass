@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 ARG BASE_IMAGE=base
-ARG RUBY_IMAGE=ruby:trixie
+ARG RUBY_IMAGE=ruby:4.0-trixie
 FROM ${RUBY_IMAGE} AS base
 COPY dockerbuild/install-angie.sh /install-angie.sh
 RUN sh /install-angie.sh && rm /install-angie.sh

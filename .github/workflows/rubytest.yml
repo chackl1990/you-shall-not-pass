@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     container:
-      image: ruby:trixie
+      image: ruby:4.0-trixie
       options: --tmpfs /tmp:rw,nosuid,nodev,size=256m,mode=1777
     env:
       YSNP_CONTAINER: '1'

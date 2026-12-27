@@ -137,7 +137,7 @@ After a successful pull, continue with [version checks](#check-versions-and-recr
 
 ### Build locally
 
-If a suitable published image is unavailable, use a current checkout with `dockerbuild/Dockerfile` and the `RUBY_IMAGE` build argument. The example selects the 4.0 series. The default build uses `ruby:trixie`.
+If a suitable published image is unavailable, use a current checkout with `dockerbuild/Dockerfile` and the `RUBY_IMAGE` build argument. Both CI and the default build use `ruby:4.0-trixie` to receive patch releases within the supported Ruby series. Check native gem compatibility before changing the minor version.
 
 ```sh
 export YSNP_IMAGE=you-shall-not-pass:local

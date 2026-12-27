@@ -227,7 +227,7 @@ class GemMaintenance
       GemPaths.activate(ARGV.fetch(0))
       require './lib/app'
       require './lib/relay_process'
-      require './nginx/relay'
+      require './lib/stream_relay'
       require 'puma'
       require 'nio'
       require 'fiddle'

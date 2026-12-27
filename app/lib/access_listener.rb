@@ -3,7 +3,7 @@
 require_relative 'scgi'
 require_relative 'portal_policy'
 
-# Private NGINX auth_request listener in Ruby-Management. It has no Rack
+# Private Angie auth_request listener in Ruby-Management. It has no Rack
 # router, form parser or public API. Workers sleep in accept or on the lock.
 class AccessListener
   def initialize
@@ -69,7 +69,7 @@ class AccessListener
       # original Content-Length. There are never any body bytes to wait for.
       failure = :malformed_frame
       fields = read_fields(client)
-      # Workers using the previous config can include NGINX's implicit
+      # Workers using the previous config can include Angie's implicit
       # HTTP_HOST. Never use a request hostname to select the access policy.
       fields.delete('HTTP_HOST')
       failure = :check_fields
@@ -115,7 +115,7 @@ class AccessListener
       policy = PortalPolicy.new
       status, headers = policy.call(data, access: true)
       # Signal the first Basic challenge separately so only failures incur
-      # the event-driven NGINX delay. Older configs still expect a 401.
+      # the event-driven Angie delay. Older configs still expect a 401.
       if status == 401 && headers['www-authenticate'] && fields['BASIC_PROMPT'] == '1' && fields['AUTHORIZATION'].to_s.empty?
         status = 403
         headers = {'x-gate-redirect'=>'prompt'}

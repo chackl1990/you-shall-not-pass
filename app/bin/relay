@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require 'json'
-require_relative '../nginx/relay'
+require_relative '../lib/stream_relay'
 require_relative '../lib/isolation'
 
 Isolation.drop_caps!(:relay) if Isolation::PRCTL

@@ -182,7 +182,7 @@
     Recreating the container removes temporary patches. Verify both versions afterwards.
   </div>
   <% if RuntimePatch.active? %><p class="text-danger fw-bold">A temporary patch is active. Update the image now.</p><% end %>
-  <% force = Maintenance.nginx_current?
+  <% force = Maintenance.angie_current?
      runtime_header = lambda do |component, label, version, source|
        state, color = {current: ['✅ Up to date','success'], checking: ['Checking…','secondary'],
                        available: ['Update available','warning'], failed: ['Check or update failed','danger'],
@@ -197,7 +197,7 @@
       </form>
     </div>
   <% end
-     runtime_header.call('nginx', 'Angie', RuntimePatch.nginx_version, 'APT') %>
+     runtime_header.call('nginx', 'Angie', RuntimePatch.angie_version, 'APT') %>
   <p>Prepare the newest available patch in this stable series from the signed Angie OSS repository.
      The matching headers-more package is verified alongside the server. After validation, select <strong>Restart Angie</strong> above.
      Active connections can close.</p>

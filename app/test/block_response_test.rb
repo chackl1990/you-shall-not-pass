@@ -140,7 +140,7 @@ class BlockResponseTest < GateTest
     host('secure', 'force_ssl'=>true)
     Store.save('settings', Store.settings.merge('blocked_response'=>'403', 'default_site'=>'block'))
     challenge = '/.well-known/acme-challenge/test-token'
-    with_nginx do
+    with_angie do
       %w[unknown deny upgrade app].each do |name|
         [[challenge + '?extra=1', 'GET'], [challenge + '/extra', 'GET'], [challenge, 'POST']].each do |path, method|
           wire = exchange(name, path, nil, method: method)
@@ -221,7 +221,7 @@ class BlockResponseTest < GateTest
     host('maintenance-login', 'maintenance_enabled'=>true, 'login'=>'basic', 'user_list_ids'=>[list['id']])
     host('maintenance-gui', 'maintenance_enabled'=>true, 'login'=>'gui', 'user_list_ids'=>[list['id']])
     host('maintenance-denied', 'maintenance_enabled'=>true, 'deny_ids'=>[@list])
-    with_nginx do
+    with_angie do
       body = ->(wire) { wire.split("\r\n\r\n", 2).last }
       wire = exchange('offline-neutral', '/', nil)
       assert_match(/\AHTTP\/1\.1 502 /, wire)
@@ -292,7 +292,7 @@ class BlockResponseTest < GateTest
     host('neutral-errors', 'port'=>unavailable, 'error_page_mode'=>'neutral')
     host('explicit-offline', 'port'=>unavailable, 'offline_action'=>'html', 'offline_html'=>'<h1>Offline</h1>')
     host('custom-maintenance', 'maintenance_enabled'=>true, 'login'=>'gui')
-    with_nginx do
+    with_angie do
       body = ->(wire) { wire.split("\r\n\r\n", 2).last }
       wire = exchange('unknown', '/', nil)
       assert_match(/\AHTTP\/1\.1 404 /, wire)
@@ -329,7 +329,7 @@ class BlockResponseTest < GateTest
   def test_rejected_handshake_logs_only_the_matching_sni
     Logbook.refresh_servers(startup:true)
     reader, writer = IO.pipe
-    with_nginx(binary:'angie-debug', err:writer) do
+    with_angie(binary:'angie-debug', err:writer) do
       ['Unknown.Example.test', nil, '192.0.2.1'].each do |name|
         Socket.tcp(LOOPBACK, Proxy.https_port) do |socket|
           tls = OpenSSL::SSL::SSLSocket.new(socket)
@@ -347,7 +347,7 @@ class BlockResponseTest < GateTest
     writer&.close
   end
 
-  def with_nginx(binary:'angie', err:STDERR)
+  def with_angie(binary:'angie', err:STDERR)
     Proxy.apply(bootstrap:true)
     pid = spawn(binary, '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf', '-g', 'daemon off;', err:err)
     Timeout.timeout(10) do
@@ -363,7 +363,7 @@ class BlockResponseTest < GateTest
   end
 
   def exercise(status)
-    with_nginx do
+    with_angie do
       expect_response('unknown', status, 'unassigned_host')
       expect_response('unknown', status, 'unassigned_host', sni:'gui')
       expect_response('deny', status, 'deny_list')
@@ -395,7 +395,7 @@ class BlockResponseTest < GateTest
       assert_equal "GET /backend HTTP/1.1\r\n", @requests.pop
     end
     actual = File.foreach(Logbook.active).map do |line|
-      assert_match LiveTraffic::NGINX_LINE, line
+      assert_match LiveTraffic::ANGIE_LINE, line
       event = JSON.parse(line)
       if event['block'] == 'unassigned_host'
         assert_equal 'angie', event['source']
@@ -410,7 +410,7 @@ class BlockResponseTest < GateTest
   end
 
   def test_invalid_default_requests_close_and_have_a_distinct_reason
-    with_nginx do
+    with_angie do
       [
         "GET\r\n\r\n",
         "GET / HTTP/1.1\r\nConnection: close\r\n\r\n",
@@ -449,7 +449,7 @@ class BlockResponseTest < GateTest
     host('both', 'allow_ids'=>[@list], 'deny_ids'=>[@list], 'conflict'=>'allow', 'default_rule'=>'deny')
     host('either', 'login'=>'gui', 'logic'=>'or', 'allow_ids'=>[@list], 'default_rule'=>'deny')
     host('challenge', 'login'=>'gui', 'logic'=>'or', 'deny_ids'=>[@list])
-    with_nginx do
+    with_angie do
       # Prove the internal Angie request really avoids Ruby for these paths.
       calls = Queue.new
       original = PortalPolicy.method(:new)
@@ -502,7 +502,7 @@ class BlockResponseTest < GateTest
   end
 
   def test_native_hard_lock_revokes_access_without_reload
-    with_nginx do
+    with_angie do
       assert_includes exchange('app', '/', nil), 'Upstream'
       Store.save('locks', 'scope'=>@scopes.fetch('app'), 'type'=>'hard', 'rule'=>LOOPBACK)
       assert_empty exchange('app', '/', nil)
@@ -511,7 +511,7 @@ class BlockResponseTest < GateTest
 
   def test_keep_alive_requests_close_even_when_monitoring_is_off
     Store.save('settings', Store.settings.merge('monitoring_enabled'=>false))
-    with_nginx do
+    with_angie do
       assert_empty exchange('unknown', '/', nil, connection:'keep-alive')
       assert_empty exchange('deny', '/', nil, connection:'keep-alive')
       assert_empty exchange('blocked', '/_gate/login', 'blocked', connection:'keep-alive')
@@ -532,7 +532,7 @@ class BlockResponseTest < GateTest
     assert_equal 1, config.scan(/listen \d+ quic reuseport/).size
     assert_includes config, 'http3 off;'
     assert_includes config, 'http2 on;'
-    with_nginx do
+    with_angie do
       assert_match(/^Alt-Svc: h3=":443"; ma=3600/i, exchange('quic', '/', 'quic'))
       refute_match(/^Alt-Svc:/i, exchange('tcp', '/', 'tcp'))
       refute_match(/^Alt-Svc:/i, exchange('quic', '/', nil))
@@ -588,7 +588,7 @@ class BlockResponseTest < GateTest
       }
     CONF
     Store.save('settings', Store.settings.merge('advanced_http'=>client))
-    with_nginx do
+    with_angie do
       assert_includes exchange('wire', '/', nil, version:'1.0'), 'Upstream'
       assert_includes exchange('wire', '/', nil), 'Upstream'
       assert_includes exchange('wire', '/', 'wire'), 'Upstream'

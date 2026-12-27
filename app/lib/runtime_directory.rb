@@ -15,12 +15,12 @@ module RuntimeDirectory
 
   # PID files and Unix listener names have to be created and removed by
   # Angie. Do not grant those permissions in the configuration directory.
-  def nginx(data)
+  def angie(data)
     File.join(data, 'nginx-run')
   end
 
-  def prepare_nginx(data)
-    path = nginx(data)
+  def prepare_angie(data)
+    path = angie(data)
     FileUtils.mkdir_p(path, mode: 0o700)
     raise 'Unsafe Angie runtime directory' unless File.realpath(path) == File.expand_path(path)
     path
@@ -28,11 +28,11 @@ module RuntimeDirectory
 
   # Angie starts a comment only at a token boundary. Consume quoted values
   # (which can span lines), escapes and unquoted words before the next '#'.
-  NGINX_TOKEN = /#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{};]|(?:\\.|[^\s;{\\])+/m
+  ANGIE_TOKEN = /#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{};]|(?:\\.|[^\s;{\\])+/m
 
   def without_comments(config)
     return config unless config.include?('#')
-    config.gsub(NGINX_TOKEN) { |token| token.start_with?('#') ? '' : token }
+    config.gsub(ANGIE_TOKEN) { |token| token.start_with?('#') ? '' : token }
   end
 
   # Warm starts must not revive an old per-location override or an Angie
@@ -56,7 +56,7 @@ module RuntimeDirectory
     scope = []
     words = []
     pid = errors = access = nil
-    config.scan(NGINX_TOKEN) do |token|
+    config.scan(ANGIE_TOKEN) do |token|
       next if token.start_with?('#')
       case token
       when '{' then scope << words.first

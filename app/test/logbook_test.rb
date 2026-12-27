@@ -88,7 +88,7 @@ class LogbookTest < GateTest
     assert_equal 'Updated', events.first['action']
   end
 
-  def test_nginx_method_whitelist_anonymous_traffic_and_hour_rollover
+  def test_angie_method_whitelist_anonymous_traffic_and_hour_rollover
     ip = '2001:db8:0:1:1234:5678:ab12:cd34'
     hour = @now / 3600 * 3600
     line = %Q({"scope":"#{@scope}","ip":"#{ip}","time":"#{hour}.123","method":"GET","bytes":25,"duration":0.001,"status":404}\n)
@@ -700,7 +700,7 @@ class LogbookTest < GateTest
     protocols = %w[http3 http3-http1.1 http3-http2 http2-http3]
     protocols.each do |protocol|
       raw = %({"scope":"#{@scope}","ip":"192.0.2.1","time":"#{@now}.000","method":"GET","bytes":42,"duration":0.001,"status":200,"scheme":"#{protocol}"}\n)
-      assert_match LiveTraffic::NGINX_LINE, raw
+      assert_match LiveTraffic::ANGIE_LINE, raw
       @meter.send(:record, raw, @now)
     end
     AccessArchive.flush
@@ -717,14 +717,14 @@ class LogbookTest < GateTest
     AccessArchive.configure([@scope], startup: true)
     stamp = Time.at(@now).utc.iso8601
     raw = %({"scope":"#{@scope}","ip":"10.100.0.254","time":"#{@now}.000","method":"GET","bytes":162,"duration":0.001,"status":301,"url":"https://mail.example.org/","gateway":0,"received":10,"source":"","scheme":"https"}\n)
-    assert_match LiveTraffic::NGINX_LINE, raw
+    assert_match LiveTraffic::ANGIE_LINE, raw
     @meter.send(:record, raw, @now)
     AccessArchive.flush
     expected = "#{stamp} https mail.example.org ZZ 10.100.0.254 GET 301 162 https://mail.example.org/\n"
     assert_equal expected, File.read(access_files.first)
     %w[http2 http3 http1.1 https1.1].each do |transport|
       sample = raw.sub('"scheme":"https"', %("scheme":"#{transport}"))
-      assert_match LiveTraffic::NGINX_LINE, sample
+      assert_match LiveTraffic::ANGIE_LINE, sample
       @meter.send(:record, sample, @now)
       expected << "#{stamp} #{transport} mail.example.org ZZ 10.100.0.254 GET 301 162 https://mail.example.org/\n"
     end
@@ -746,7 +746,7 @@ class LogbookTest < GateTest
     AccessArchive.configure([@scope], startup: true)
     %w[acme-ruby acme-passthrough acme-missing upstream].zip([200, 404, 404, 500]).each do |source, status|
       raw = %({"scope":"#{@scope}","ip":"192.0.2.1","time":"#{@now}.000","method":"GET","bytes":42,"duration":0.001,"status":#{status},"source":"#{source}","scheme":"http1.1"}\n)
-      assert_match LiveTraffic::NGINX_LINE, raw
+      assert_match LiveTraffic::ANGIE_LINE, raw
       @meter.send(:record, raw, @now)
     end
     AccessArchive.flush
@@ -767,7 +767,7 @@ class LogbookTest < GateTest
     url = 'https://example.org/'
     expected = %w[upstream access-denied angie nginx].map do |source|
       raw = %({"scope":"#{@scope}","ip":"#{ip}","time":"#{@now}.000","method":"GET","bytes":14,"duration":0.001,"status":403,"url":"#{url}","gateway":0,"received":10,"source":"#{source}"}\n)
-      assert_match LiveTraffic::NGINX_LINE, raw
+      assert_match LiveTraffic::ANGIE_LINE, raw
       @meter.send(:record, raw, @now)
       "#{Time.at(@now).utc.iso8601} Managed AT #{ip} GET 403 14 #{source} #{url}\n"
     end.join
@@ -1133,11 +1133,11 @@ class LogbookTest < GateTest
     assert_empty RamEvents.recent
   end
 
-  def test_real_nginx_reopens_after_rotation
+  def test_real_angie_reopens_after_rotation
     skip 'Angie required' unless system('angie', '-v', out: File::NULL, err: File::NULL)
     port = TCPServer.open('127.0.0.1', 0) { |s| s.addr[1] }
     config = File.join(Logbook.directory, 'rotation.conf')
-    File.write(config, <<~NGINX)
+    File.write(config, <<~ANGIE)
       # Match the container worker identity when reopening the private log.
       #{'user root root;' if Process.euid.zero? && ENV['YSNP_CONTAINER'] == '1'}
       worker_processes 1;
@@ -1157,7 +1157,7 @@ class LogbookTest < GateTest
           location / { return 200 "test"; }
         }
       }
-    NGINX
+    ANGIE
     pid = spawn('angie', '-e', 'stderr', '-p', Logbook.directory, '-c', config, '-g', 'daemon off;')
     Timeout.timeout(8) do
       http = Net::HTTP.new('127.0.0.1', port, nil)

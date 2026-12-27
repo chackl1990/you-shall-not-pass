@@ -18,7 +18,7 @@ if !defined?(Bundler) && ENV['GEM_HOME'] == File.expand_path('../gems', __dir__)
   GemPaths.activate(File.expand_path('../gems/.runtime/load-paths', __dir__))
 end
 
-require_relative '../lib/nginx_service'
+require_relative '../lib/angie_service'
 require_relative '../lib/app'
 require 'puma'
 require_relative '../lib/relay_process'
@@ -31,8 +31,8 @@ FileUtils.mkdir_p(data)
 unless File.writable?(data)
   abort "Data directory is not writable. Grant UID #{Process.uid} write access to the /data mount."
 end
-require_relative '../lib/managed_nginx'
-service = ManagedNginx.new
+require_relative '../lib/managed_angie'
+service = ManagedAngie.new
 restore = BackupRestore.activate(File.expand_path(data))
 Store.setup(data)
 RamEvents.start
@@ -137,7 +137,7 @@ begin
       break unless Maintenance.restart_target == 'nginx'
       master = service.pid
       begin
-        Monitoring.restart_nginx
+        Monitoring.restart_angie
       rescue StandardError => e
         # Only recover a failure before the working master has been replaced.
         raise unless service.pid == master && service.alive? && Maintenance.restart_target == 'nginx'

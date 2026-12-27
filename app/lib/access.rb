@@ -439,7 +439,7 @@ module Access
     refused(:invalid_rule, &)
   end
 
-  # Only the internal NGINX listener needs a reason. Keep the public decision
+  # Only the internal Angie listener needs a reason. Keep the public decision
   # unchanged and never re-run a rule or fetch a second policy snapshot.
   def refused(reason)
     yield reason if block_given?

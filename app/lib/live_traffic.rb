@@ -16,7 +16,7 @@ class LiveTraffic
   # The exact scalar format emitted by Proxy.preview. Accept only canonical
   # JSON tokens here. Older configs, escaped fields and other layouts go
   # through the regular JSON parser below.
-  NGINX_LINE = /
+  ANGIE_LINE = /
     \A\{"scope":"(admin|metrics|default|(?:hosts|streams):[1-9]\d{0,18})",
     "ip":"([0-9a-fA-F.:]{2,45})?",
     "time":"(\d{10})\.\d{3}",
@@ -273,7 +273,7 @@ class LiveTraffic
 
   def record(line, now)
     return unless line.start_with?('{')
-    if NGINX_LINE =~ line
+    if ANGIE_LINE =~ line
       received = $10.to_i
       return if received > MAX_NUMBER
       bytes = $5.to_i

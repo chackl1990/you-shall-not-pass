@@ -84,7 +84,7 @@ module Certificates
     }
   end
 
-  # Pass { Proxy.apply } so an Nginx validation/reload failure rolls back the
+  # Pass { Proxy.apply } so an Angie validation/reload failure rolls back the
   # active keypair together with its SQLite record.
   def replace(id, fullchain:, private_key: nil, &activate)
     CertificateActivity.work! do

@@ -48,7 +48,7 @@ class BlockedSettingsTest < GateTest
     end
   end
 
-  def test_invalid_or_unprivileged_changes_never_reach_nginx
+  def test_invalid_or_unprivileged_changes_never_reach_angie
     manager = Store.save('users', 'username'=>'manager', 'enabled'=>true)
     before = Store.settings
     Proxy.stub(:apply, -> { flunk 'Invalid response reached NGINX' }) do

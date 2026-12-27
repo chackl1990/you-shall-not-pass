@@ -105,7 +105,7 @@ module Isolation
     when :gems
       raise 'Unexpected gem directory' unless home == File.realpath(home)
       app = File.dirname(home)
-      %w[Gemfile Gemfile.lock lib nginx bin/prepare-gems].each do |name|
+      %w[Gemfile Gemfile.lock lib bin/prepare-gems].each do |name|
         path = File.join(app, name)
         raise 'Invalid gem validation path' unless File.realpath(path) == path
         yield path, READ
@@ -124,12 +124,12 @@ module Isolation
   # Children may only relinquish capabilities. no_new_privs prevents a
   # subsequent exec as uid 0 from recovering the parent's permitted set.
   # Keep DAC_OVERRIDE for a manager serving a bind owned by another UID.
-  CAP_MASKS = {nginx: (1 << 10) | (1 << 6), management: (1 << 10) | (1 << 1),
+  CAP_MASKS = {angie: (1 << 10) | (1 << 6), management: (1 << 10) | (1 << 1),
                relay: 1 << 10, public: 0, updater: 0, gems: 0}.freeze
 
   def bind_override?(role)
     roots = case role
-            when :nginx then %w[/data /data/nginx /data/nginx-run /data/certificates /data/certificates/live]
+            when :angie then %w[/data /data/nginx /data/nginx-run /data/certificates /data/certificates/live]
             when :updater, :gems then %w[/app /app/gems]
             else return false
             end

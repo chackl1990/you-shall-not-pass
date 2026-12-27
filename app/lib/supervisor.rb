@@ -33,7 +33,7 @@ module Supervisor
     end
   end
 
-  def nginx(command)
+  def angie(command)
     LOCK.synchronize do
       @connection.send(command, 0)
       response = @connection.recv(MAX)

@@ -25,7 +25,7 @@ class PortalPolicy
     @access = access
     @scope = data['scope'] if data.is_a?(Hash)
     return denied(:invalid_metadata) unless PortalProtocol.valid?(data)
-    # The inherited form channels cannot issue NGINX access checks or vice versa.
+    # The inherited form channels cannot issue Angie access checks or vice versa.
     return denied(:wrong_channel) unless access == %w[check global redirect].include?(data['op'])
     op = data.fetch('op')
     peer = data.fetch('peer')
@@ -51,7 +51,7 @@ class PortalPolicy
           end
     decision = Access.check(@resource, @ip, scope:@scope, peer:peer, settings:settings) { |reason| return denied(reason) }
     return denied unless %i[allow login].include?(decision)
-    # Redirects are fixed by NGINX and never authorize a backend or a login.
+    # Redirects are fixed by Angie and never authorize a backend or a login.
     return [204, {}, nil] if op == 'redirect'
     return [200, {}, nil] if op == 'asset'
     return approved if op == 'check' && decision == :allow

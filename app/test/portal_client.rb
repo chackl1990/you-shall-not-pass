@@ -5,7 +5,7 @@ require 'uri'
 require_relative '../lib/portal_process'
 require_relative '../lib/access_listener'
 
-# Exercise the isolated child with the same SCGI fields NGINX emits.
+# Exercise the isolated child with the same SCGI fields Angie emits.
 module PortalClient
   Response = Struct.new(:status, :headers, :body) do
     def [](name) = headers[name.downcase]

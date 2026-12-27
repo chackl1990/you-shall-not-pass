@@ -375,6 +375,7 @@ def smoke(token):
                 dialog = page.locator("#action-dialog")
                 assert "stops all access logs" in dialog.inner_text()
                 dialog.locator("[value=cancel]").click()
+                page.locator('#monitoring-enabled:checked').wait_for(state='attached')
                 assert monitoring.is_checked() and raw_log.is_file()
                 monitoring.uncheck()
                 page.click("#monitoring-collection button")

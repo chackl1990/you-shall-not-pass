@@ -3,7 +3,7 @@
 require 'digest/sha2'
 require 'socket'
 
-# NGINX creates one bounded SCGI netstring per connection. Only the portal
+# Angie creates one bounded SCGI netstring per connection. Only the portal
 # reader consumes a request body. Access checks are always metadata only.
 module Scgi
   class Invalid < StandardError; end

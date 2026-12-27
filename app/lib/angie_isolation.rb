@@ -6,7 +6,7 @@ require_relative 'runtime_directory'
 
 # Executed once per Angie launch or configuration test, before Angie opens
 # files or loads modules. Workers inherit the master's profile across HUP.
-module NginxIsolation
+module AngieIsolation
   extend self
   REMOVE_DIR = 1 << 4
   REMOVE_FILE = 1 << 5
@@ -71,7 +71,7 @@ module NginxIsolation
       raise 'Unsafe Angie input' unless File.directory?(path) && File.realpath(path) == path
       rules << [path, Isolation::READ]
     end
-    runtime = RuntimeDirectory.nginx(data)
+    runtime = RuntimeDirectory.angie(data)
     [runtime, events].each do |path|
       raise 'Unsafe Angie runtime path' unless File.realpath(path) == path && File.directory?(path)
     end
@@ -96,8 +96,8 @@ module NginxIsolation
 
   def run(data, events, binary, *args)
     enabled = ENV.fetch('YSNP_REQUIRE_ISOLATION') == '1'
-    Isolation.drop_caps!(:nginx) if ENV['YSNP_CONTAINER']
-    Isolation.apply_profile!(:nginx, paths(data, events, binary)) if enabled
+    Isolation.drop_caps!(:angie) if ENV['YSNP_CONTAINER']
+    Isolation.apply_profile!(:angie, paths(data, events, binary)) if enabled
     if (fd = ENV['YSNP_NGINX_CONFIRM'])
       pipe = IO.for_fd(Integer(fd), 'w')
       pipe.close_on_exec = true
@@ -109,4 +109,4 @@ module NginxIsolation
   end
 end
 
-NginxIsolation.run(*ARGV) if $PROGRAM_NAME == __FILE__
+AngieIsolation.run(*ARGV) if $PROGRAM_NAME == __FILE__

@@ -283,7 +283,7 @@ class ConsoleTest < GateTest
     [@owner,admin].each do |actor|
       token = Identity.issue('admin',Store.settings,actor)
       %w[1.30.0 1.30.1].each do |version|
-        RuntimePatch.stub(:nginx_version, version) do
+        RuntimePatch.stub(:angie_version, version) do
           body = request('GET','/',token:token).body
           assert_includes body, '<dl class="sidebar-versions"'
           assert_includes body, "<dt>YouShallNotPass</dt><dd>#{Updates.sidebar_version}</dd>"

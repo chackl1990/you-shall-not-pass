@@ -4,7 +4,7 @@ require_relative 'proxy'
 
 # The only endpoint is the same private listener used for reload checks.
 # Return nil when unavailable so monitoring can distinguish gaps from zeros.
-module NginxStatus
+module AngieStatus
   extend self
   FIELDS = %i[active accepted handled requests reading writing waiting].freeze
   LIMIT = 4096

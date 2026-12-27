@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-# Fixed vocabulary shared by policy, the NGINX generator and monitoring.
+# Fixed vocabulary shared by policy, the Angie generator and monitoring.
 # Never copy a list name, request header or backend error into this field.
 module RequestBlock
   POLICY = %w[global_block deny_list hard_lock cloudflare_required default_deny].freeze
@@ -8,7 +8,7 @@ module RequestBlock
   REASONS = (POLICY + DEFAULT).freeze
   HEADER = 'x-gate-block'
   # Only main requests to built-in listeners use this internal status.
-  # auth_request subrequests always keep the 403 required by NGINX.
+  # auth_request subrequests always keep the 403 required by Angie.
   INTERNAL = 460
 
   def self.status(settings)

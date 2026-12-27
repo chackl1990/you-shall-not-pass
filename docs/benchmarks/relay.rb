@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require './nginx/relay'
+require './lib/stream_relay'
 require 'objspace'
 
 class BenchRelay < Relay

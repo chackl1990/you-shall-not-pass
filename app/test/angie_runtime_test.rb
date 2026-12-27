@@ -3,7 +3,7 @@
 require 'minitest/autorun'
 require 'tmpdir'
 require_relative '../lib/runtime_patch'
-require_relative '../lib/nginx_isolation'
+require_relative '../lib/angie_isolation'
 load File.expand_path('../bin/healthcheck', __dir__)
 
 class AngieRuntimeTest < Minitest::Test
@@ -45,9 +45,9 @@ class AngieRuntimeTest < Minitest::Test
       Open3.stub(:capture2e, [banner, result]) do
         runtime = Class.new(RuntimePatch)
         if expected
-          assert_equal expected, runtime.nginx_version
+          assert_equal expected, runtime.angie_version
         else
-          assert_nil runtime.nginx_version
+          assert_nil runtime.angie_version
         end
       end
     end
@@ -57,22 +57,22 @@ class AngieRuntimeTest < Minitest::Test
     original = ENV['YSNP_CONTAINER']
     ENV['YSNP_CONTAINER'] = '1'
     ['/usr/sbin/nginx', '/tmp/angie', '/opt/ysnp/nginx.next/bin/nginx'].each do |path|
-      assert_raises(RuntimeError) { NginxIsolation.command('/data', path) }
+      assert_raises(RuntimeError) { AngieIsolation.command('/data', path) }
     end
     [true, false].each do |debug|
       target = debug ? '/usr/sbin/angie-debug' : '/usr/sbin/angie-nodebug'
       File.stub(:executable?, debug) do
         File.stub(:realpath, target) do
-          assert_equal target, NginxIsolation.command('/data', '/usr/sbin/angie').last
+          assert_equal target, AngieIsolation.command('/data', '/usr/sbin/angie').last
         end
       end
     end
     File.stub(:realpath, '/tmp/angie-nodebug') do
-      assert_raises(RuntimeError) { NginxIsolation.command('/data', '/usr/sbin/angie') }
+      assert_raises(RuntimeError) { AngieIsolation.command('/data', '/usr/sbin/angie') }
     end
-    assert_match NginxIsolation::PATCH, '/opt/ysnp/nginx-20261224-abc/bin/angie'
-    refute_match NginxIsolation::PATCH, '/opt/ysnp/nginx-20261224-abc/bin/nginx'
-    refute_match NginxIsolation::PATCH, '/opt/ysnp/nginx-20261224-abc/other/bin/angie'
+    assert_match AngieIsolation::PATCH, '/opt/ysnp/nginx-20261224-abc/bin/angie'
+    refute_match AngieIsolation::PATCH, '/opt/ysnp/nginx-20261224-abc/bin/nginx'
+    refute_match AngieIsolation::PATCH, '/opt/ysnp/nginx-20261224-abc/other/bin/angie'
   ensure
     ENV['YSNP_CONTAINER'] = original
   end

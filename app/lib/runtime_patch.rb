@@ -23,7 +23,7 @@ class RuntimePatch
     @confirmed = true
   end
 
-  def self.confirm_nginx
+  def self.confirm_angie
     confirm_trials(['nginx'], 'patch-nginx-confirm')
   end
 
@@ -36,7 +36,7 @@ class RuntimePatch
     end
   end
 
-  def self.activate_nginx
+  def self.activate_angie
     if supervised?
       raise IOError unless Supervisor.request('patch-nginx-activate') == 'ok'
     else
@@ -44,11 +44,11 @@ class RuntimePatch
     end
     ENV['PATH'] = ["#{ROOT}/nginx/bin", *ENV.fetch('PATH').split(':')].uniq.join(':')
     ENV['NGINX_HEADERS_MODULE'] = "#{ROOT}/nginx/ngx_http_headers_more_filter_module.so"
-    @nginx_version = nil
+    @angie_version = nil
   end
 
-  def self.nginx_version
-    @nginx_version ||= begin
+  def self.angie_version
+    @angie_version ||= begin
       binary = 'angie'
       if ENV['YSNP_CONTAINER']
         active = "#{ROOT}/nginx/bin/angie"
@@ -66,7 +66,7 @@ class RuntimePatch
     @component = component
     @force = force
     return if component == 'ruby'
-    @current = self.class.nginx_version
+    @current = self.class.angie_version
     raise ArgumentError, 'Unknown Angie version.' unless @current&.match?(/\A\d+\.\d+\.\d+\z/)
   end
 
@@ -93,7 +93,7 @@ class RuntimePatch
   # worker never publishes a runtime or writes through its active symlink.
   def prepare(work, target = nil)
     if @component == 'nginx'
-      target ? prepare_nginx(work, target) : prepare_nginx(work, work, mode: 'check')
+      target ? prepare_angie(work, target) : prepare_angie(work, work, mode: 'check')
     elsif target
       prepare_ruby(work, target)
     else
@@ -117,7 +117,7 @@ class RuntimePatch
     Isolation.report(:updater, nil)
   end
 
-  def prepare_nginx(work, target, mode: @force ? 'force' : 'update')
+  def prepare_angie(work, target, mode: @force ? 'force' : 'update')
     env = {'PATH'=>'/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin', 'HOME'=>work,
            'LANG'=>'C.UTF-8', 'TMPDIR'=>work}
     script = File.expand_path('../bin/build-patch', __dir__)
@@ -155,7 +155,7 @@ class RuntimePatch
       abort unless File.realpath(RbConfig::CONFIG.fetch('rubylibdir')).start_with?("#{prefix}/")
       require 'bundler/setup'
       require './lib/app'
-      require './nginx/relay'
+      require './lib/stream_relay'
       require 'puma'
       require 'fiddle'
       worker = PortalProcess.new(public_socket: File.join(ENV.fetch('DATA'), 'portal.sock'))

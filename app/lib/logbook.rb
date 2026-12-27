@@ -8,7 +8,7 @@ require 'time'
 require_relative 'store'
 require_relative 'ram_events'
 require_relative 'country_counters'
-require_relative 'nginx_diagnostic'
+require_relative 'angie_diagnostic'
 
 # Capture only the minimum fields needed by the console. Angie diagnostic
 # text can include request lines, auth information and local file names.
@@ -271,7 +271,7 @@ module Logbook
         elsif (rejected = TLS_REJECTED.match(line))
           connection, name = names.delete(rejected[1])
           name = '/' unless connection == rejected[2]
-          client = NginxDiagnostic.context(line.chomp, rejected.end(0))['client']
+          client = AngieDiagnostic.context(line.chomp, rejected.end(0))['client']
           peer = client.to_s[/\A\[?([0-9a-fA-F:.]{2,45})\]?\z/, 1]
           @countries.record(:tls_rejected, peer)
           if peer && Store.monitoring? && AccessArchive.saving?('tls_rejected')
@@ -282,7 +282,7 @@ module Logbook
       end
       line.chomp!
       start = header.end(0)
-      stop = line.index(NginxDiagnostic::BOUNDARY, start) || line.bytesize
+      stop = line.index(AngieDiagnostic::BOUNDARY, start) || line.bytesize
       message = line.byteslice(start, stop - start)
       fingerprint = Digest::SHA256.digest(message)
       labels = cache[fingerprint]
@@ -291,11 +291,11 @@ module Logbook
         cache[fingerprint] = labels = classify(message)
       end
       category, detail, phase = labels
-      context = NginxDiagnostic.context(line, stop)
+      context = AngieDiagnostic.context(line, stop)
       service = @servers[context['server']&.downcase]
       scope = service ? LogFiles.service_scope(service) : 'default'
       policy = AccessArchive.saving?(scope) ? AccessArchive.url_policy(scope) : nil
-      diagnostic = NginxDiagnostic.render(header[0], message, context, policy)
+      diagnostic = AngieDiagnostic.render(header[0], message, context, policy)
       diagnostic << ' [truncated]' if continuation
       hint = HINTS[category]
       fields = [header[1], service, category, detail, phase, hint, diagnostic].map { |field| field || '-' }

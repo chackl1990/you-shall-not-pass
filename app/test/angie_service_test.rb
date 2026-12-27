@@ -2,16 +2,16 @@
 
 require_relative 'helper'
 require_relative '../lib/certificates'
-require_relative '../lib/nginx_service'
-require_relative '../lib/nginx_status'
+require_relative '../lib/angie_service'
+require_relative '../lib/angie_status'
 require_relative '../lib/maintenance'
 require 'timeout'
 
-class NginxServiceTest < GateTest
+class AngieServiceTest < GateTest
   def setup
     super
     @old_data, ENV['DATA'] = ENV['DATA'], @tmp
-    @service = NginxService.new
+    @service = AngieService.new
     @root = File.join(@tmp, 'ysnp-test')
     FileUtils.mkdir_p([Proxy.directory, @root])
     @config = File.join(Proxy.directory, 'nginx.conf')
@@ -54,7 +54,7 @@ class NginxServiceTest < GateTest
   end
 
   def disabled_config
-    <<~NGINX
+    <<~ANGIE
       #{'user root root;' if Process.euid.zero? && ENV['YSNP_CONTAINER'] == '1'}
       worker_processes 1;
       pid #{Proxy.runtime}/nginx.pid;
@@ -65,7 +65,7 @@ class NginxServiceTest < GateTest
         access_log off;
         #{RuntimeDirectory::BUFFER_PATHS.map { |key, path| "#{key}_temp_path #{@root}/#{path};" }.join("\n")}
       }
-    NGINX
+    ANGIE
   end
 
   def accepts_warm_start?(config)
@@ -130,10 +130,10 @@ class NginxServiceTest < GateTest
     end
     messages = []
     RuntimePatch.stub(:prepared?, true) do
-      RuntimePatch.stub(:activate_nginx, -> { flunk 'Activated invalid runtime' }) do
+      RuntimePatch.stub(:activate_angie, -> { flunk 'Activated invalid runtime' }) do
         Proxy.stub(:validate, check) do
           Maintenance.stub(:finished, ->(message) { messages << message }) do
-            @service.stub(:stop, -> { flunk 'Stopped the running master' }) { @service.restart_nginx(nil) }
+            @service.stub(:stop, -> { flunk 'Stopped the running master' }) { @service.restart_angie(nil) }
           end
         end
       end
@@ -157,11 +157,11 @@ class NginxServiceTest < GateTest
   end
 
   def check_restart(enforce)
-    NginxStatus.stub(:read, true) do
+    AngieStatus.stub(:read, true) do
       assert @service.ready?
       before = @service.pid
       RuntimePatch.stub(:prepared?, false) do
-        Maintenance.stub(:finished, true) { @service.restart_nginx(nil) }
+        Maintenance.stub(:finished, true) { @service.restart_angie(nil) }
       end
       refute_equal before, @service.pid
       assert_equal enforce, @service.isolated?

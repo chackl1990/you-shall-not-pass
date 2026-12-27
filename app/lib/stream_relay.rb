@@ -2,10 +2,10 @@
 
 require 'socket'
 require 'ipaddr'
-require_relative '../lib/stream_stats'
+require_relative 'stream_stats'
 
 # A dedicated event loop owns stream sockets so browser revocation can tear down
-# one IP's live TCP sessions and UDP associations without reloading Nginx or
+# one IP's live TCP sessions and UDP associations without reloading Angie or
 # disconnecting other clients. No forwarded HTTP headers enter this process.
 class Relay
   Listener = Struct.new(:socket, :record, :protocol, :destination)

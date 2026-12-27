@@ -1,21 +1,21 @@
 # frozen_string_literal: true
 
 require_relative 'helper'
-require_relative '../lib/nginx_isolation'
+require_relative '../lib/angie_isolation'
 require_relative '../lib/certificates'
 require 'open3'
 
-class NginxIsolationTest < GateTest
+class AngieIsolationTest < GateTest
   def setup
     super
-    @runtime = RuntimeDirectory.prepare_nginx(@tmp)
+    @runtime = RuntimeDirectory.prepare_angie(@tmp)
     @events = File.join(@tmp, 'ysnp-events')
     @config = File.join(@tmp, 'nginx')
     FileUtils.mkdir_p([@events, @config])
   end
 
-  def test_management_paths_are_outside_nginx_profile
-    paths = NginxIsolation.paths(@tmp, @events, '/usr/sbin/angie').to_h
+  def test_management_paths_are_outside_angie_profile
+    paths = AngieIsolation.paths(@tmp, @events, '/usr/sbin/angie').to_h
     assert_equal Isolation::READ, paths.fetch(@config)
     assert_equal Isolation::READ_FILE | Isolation::EXEC, paths.fetch('/usr/sbin/angie')
     refute paths.key?('/usr/sbin/nginx')
@@ -28,7 +28,7 @@ class NginxIsolationTest < GateTest
     assert_equal [@events, @runtime].sort, paths.select { |path, mask|
       path.start_with?(@tmp) && (mask & Isolation::WRITE).positive?
     }.keys.sort
-    assert_equal [@runtime], paths.select { |_, rights| (rights & NginxIsolation::MAKE_SOCK).positive? }.keys
+    assert_equal [@runtime], paths.select { |_, rights| (rights & AngieIsolation::MAKE_SOCK).positive? }.keys
     %w[master.key gate.sqlite certificates/ca.json certificates/account-private.json backups logs providers run].each do |name|
       file = File.join(@tmp, name)
       refute paths.keys.any? { |dir| file == dir || file.start_with?("#{dir}/") }, name
@@ -40,23 +40,23 @@ class NginxIsolationTest < GateTest
   def test_symlinked_runtime_and_input_directories_do_not_widen_policy
     Dir.rmdir(@runtime)
     File.symlink(@tmp, @runtime)
-    assert_raises(RuntimeError) { RuntimeDirectory.prepare_nginx(@tmp) }
-    assert_raises(RuntimeError) { NginxIsolation.paths(@tmp, @events, '/usr/sbin/angie') }
+    assert_raises(RuntimeError) { RuntimeDirectory.prepare_angie(@tmp) }
+    assert_raises(RuntimeError) { AngieIsolation.paths(@tmp, @events, '/usr/sbin/angie') }
     File.unlink(@runtime)
-    RuntimeDirectory.prepare_nginx(@tmp)
+    RuntimeDirectory.prepare_angie(@tmp)
     Dir.rmdir(@config)
     File.symlink(@tmp, @config)
-    assert_raises(RuntimeError) { NginxIsolation.paths(@tmp, @events, '/usr/sbin/angie') }
+    assert_raises(RuntimeError) { AngieIsolation.paths(@tmp, @events, '/usr/sbin/angie') }
   end
 
-  def test_nginx_config_check_uses_real_profile_when_available
+  def test_angie_config_check_uses_real_profile_when_available
     return unless Isolation.kernel_abi >= 3
     return unless system('angie', '-v', out: File::NULL, err: File::NULL)
     config = File.join(@config, 'check.conf')
     private_file = File.join(@tmp, 'private.conf')
     File.write(private_file, "# syntactically valid but outside the profile\n")
     pem, key = Certificates.paths(nil)
-    text = <<~NGINX
+    text = <<~ANGIE
       #{'user root root;' if Process.euid.zero? && ENV['YSNP_CONTAINER'] == '1'}
       pid #{@runtime}/nginx.pid;
       error_log stderr warn;
@@ -76,9 +76,9 @@ class NginxIsolationTest < GateTest
           }
         }
       }
-    NGINX
+    ANGIE
     command = Isolation.stub(:available?, true) do
-      RuntimeDirectory.stub(:events, @events) { NginxIsolation.command(@tmp) }
+      RuntimeDirectory.stub(:events, @events) { AngieIsolation.command(@tmp) }
     end
     check = -> { Open3.capture2e(*command, '-t', '-p', "#{@config}/", '-e', 'stderr', '-c', config, unsetenv_others: true) }
     File.write(config, text)

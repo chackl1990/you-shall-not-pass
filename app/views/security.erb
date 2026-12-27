@@ -5,7 +5,7 @@
   <table class="table table-sm mb-2">
     <thead><tr><th>Process</th><th>Landlock</th><th>Additional filter</th></tr></thead>
     <tbody>
-      <% {nginx:'Angie',management:'Ruby-Management',public:'Ruby-Public',relay:'Ruby-Relay',gems:'Gem installer',updater:'Update worker'}.each do |key, label|
+      <% {angie:'Angie',management:'Ruby-Management',public:'Ruby-Public',relay:'Ruby-Relay',gems:'Gem installer',updater:'Update worker'}.each do |key, label|
            state = Isolation.states[key] %>
         <tr><td><%= label %></td><td><%= state.nil? ? (key == :gems && Isolation.blocked? ? 'Installation blocked' : 'Idle') : (state ? 'Enforced' : 'Unprotected') %></td>
           <td><%= key == :public && !state.nil? ? (Isolation.states[:seccomp] ? 'Seccomp active' : 'Seccomp off') : '—' %></td></tr>

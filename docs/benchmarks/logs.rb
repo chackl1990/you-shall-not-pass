@@ -39,7 +39,7 @@ Dir.mktmpdir do |dir|
   event={scope:scope,ip:'192.0.2.1',time:"#{now-1}.012",method:'GET',bytes:490,duration:0.123,
          status:200,url:'https://example.test/hello/world',gateway:0,received:155,source:'upstream',scheme:'http3-http1.1',block:''}
   line=JSON.generate(event)+"\n"
-  raise 'layout' unless LiveTraffic::NGINX_LINE.match?(line)
+  raise 'layout' unless LiveTraffic::ANGIE_LINE.match?(line)
   anon=JSON.generate(event.merge(ip:'',method:'',url:''))+"\n"
   # Input freshly captured for each read. 4096 records per scan / archive flush.
   payload=line*4096

@@ -273,7 +273,7 @@ class StreamControlTest < GateTest
   end
 
   def test_restricted_udp_expiration_does_not_reopen_window
-    require_relative '../nginx/relay'
+    require_relative '../lib/stream_relay'
     server = UDPSocket.new
     @sockets << server
     server.bind('127.0.0.1', @stream['port'])

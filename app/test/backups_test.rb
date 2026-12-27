@@ -50,7 +50,7 @@ class BackupsTest < GateTest
   def test_online_snapshot_preserves_data_and_revokes_only_copied_sessions
     token = Identity.issue('admin', Store.settings, @admin, remember: true)
     before = File.read(Certificates.paths(nil).first)
-    runtime = RuntimeDirectory.prepare_nginx(Store.data)
+    runtime = RuntimeDirectory.prepare_angie(Store.data)
     File.write(File.join(runtime, 'nginx.pid'), '123')
     LogFiles.write('ruby_management', 'Before backup')
     action('create')

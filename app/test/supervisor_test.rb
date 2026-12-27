@@ -18,7 +18,7 @@ class SupervisorTest < GateTest
       refute paths.any? { |path, _| %w[/ /tmp /etc /var /sys /proc /run/secrets].include?(path) }
       assert_equal 0, ManagementIsolation::WORK & (Isolation::EXEC | (1 << 6) | (1 << 11))
       assert_equal 0, Isolation::CAP_MASKS[:management] & ((1 << 6) | 1)
-      assert_equal 0, Isolation::CAP_MASKS[:nginx] & ((1 << 1) | 1)
+      assert_equal 0, Isolation::CAP_MASKS[:angie] & ((1 << 1) | 1)
     ensure
       FileUtils.remove_entry_secure(app)
       FileUtils.remove_entry_secure(events)
@@ -31,7 +31,7 @@ class SupervisorTest < GateTest
     ENV.delete('TMPDIR')
     file = File.method(:file?)
     realpath = File.method(:realpath)
-    debug = NginxIsolation::DEBUG_BINARY
+    debug = AngieIsolation::DEBUG_BINARY
     File.stub(:file?, ->(path) { path == debug || file.call(path) }) do
       [debug, '/tmp/untrusted'].each do |target|
         File.stub(:realpath, ->(path) { path == debug ? target : realpath.call(path) }) do
@@ -67,9 +67,9 @@ class SupervisorTest < GateTest
       work = File.join(data, 'scratch')
       Dir.mkdir(work)
       binary = if ENV['YSNP_CONTAINER']
-                 File.executable?(NginxIsolation::DEBUG_BINARY) ? NginxIsolation::DEBUG_BINARY : NginxIsolation::INSTALLED
+                 File.executable?(AngieIsolation::DEBUG_BINARY) ? AngieIsolation::DEBUG_BINARY : AngieIsolation::INSTALLED
                else
-                 NginxIsolation.local_binary
+                 AngieIsolation.local_binary
                end
       Isolation.apply_profile!(:management, ManagementIsolation.paths(app, data, work))
       raise unless Isolation.states[:management]
@@ -108,7 +108,7 @@ class SupervisorTest < GateTest
       Supervisor.attach!
       raise unless Supervisor.connected?
       raise unless Supervisor.request('unknown') == 'unsafe'
-      raise unless Supervisor.nginx('nginx-state') == [nil, nil, nil]
+      raise unless Supervisor.angie('nginx-state') == [nil, nil, nil]
       raise unless Supervisor.request("patch-confirm\nextra") == 'unsafe'
       begin
         Supervisor.request('x' * 97)
@@ -126,7 +126,7 @@ class SupervisorTest < GateTest
     File.write(file, 'x' * 32)
     env = {'DATA'=>@tmp, 'YSNP_METRICS_TOKEN_FILE'=>file, 'CLIENT_SCRIPT'=>script, 'YSNP_CONTAINER'=>nil}
     out, err, result = Open3.capture3(env, RbConfig.ruby, '--disable=all', '-r./lib/service_supervisor',
-        '-e', "exit ServiceSupervisor.new(NginxService.new).run(RbConfig.ruby, '--disable=all', '-e', ENV.delete('CLIENT_SCRIPT'))", chdir: app)
+        '-e', "exit ServiceSupervisor.new(AngieService.new).run(RbConfig.ruby, '--disable=all', '-e', ENV.delete('CLIENT_SCRIPT'))", chdir: app)
     assert result.success?, err
     assert_empty out
     refute_includes err, 'x' * 32

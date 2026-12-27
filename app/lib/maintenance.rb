@@ -130,7 +130,7 @@ module Maintenance
     return :prepared if RuntimePatch.prepared?(component)
     @patch_status[component]
   end
-  def nginx_current? = patch_status('nginx') == :current
+  def angie_current? = patch_status('nginx') == :current
 
   def check_runtimes
     RuntimePatch::PARTS.each do |component|
@@ -153,7 +153,7 @@ module Maintenance
     component = params['component']
     force = params['force'] == '1'
     unless RuntimePatch::PARTS.include?(component) && !params.key?('version') && !params.key?('checksum') &&
-           (!force || (!check && component == 'nginx' && nginx_current?))
+           (!force || (!check && component == 'nginx' && angie_current?))
       raise ArgumentError, 'Choose a supported emergency update.'
     end
     patch = RuntimePatch.new(component, force: force)

@@ -3,7 +3,7 @@
 require 'socket'
 
 # Only the running management process holds the verifier and deadline. This
-# socket has no HTTP handler and is never referenced by the NGINX config.
+# socket has no HTTP handler and is never referenced by the Angie config.
 class SetupToken
   TTL = 10 * 60
   REQUEST = "issue\n"

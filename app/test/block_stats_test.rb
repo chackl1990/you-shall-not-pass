@@ -40,9 +40,9 @@ class BlockStatsTest < GateTest
   def test_block_metrics_and_archive_use_the_same_reason_for_both_responses
     row = event('deny_list')
     legacy = JSON.parse(row).merge('status'=>403, 'time'=>Time.at(@now).utc.iso8601)
-    assert_match LiveTraffic::NGINX_LINE, row
-    assert_match LiveTraffic::NGINX_LINE, event('')
-    refute_match LiveTraffic::NGINX_LINE, JSON.generate(legacy)
+    assert_match LiveTraffic::ANGIE_LINE, row
+    assert_match LiveTraffic::ANGIE_LINE, event('')
+    refute_match LiveTraffic::ANGIE_LINE, JSON.generate(legacy)
     body = collect(row, row, JSON.generate(legacy) + "\n", event('global_block', scope:@relay),
                    event('hard_lock', scope:'admin'), event('global_block', scope:'metrics'),
                    event('unassigned_host', scope:'default', source:'nginx'))

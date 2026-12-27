@@ -5,7 +5,7 @@ require_relative 'login_form_client'
 require_relative '../lib/app'
 require_relative '../lib/access_listener'
 require_relative '../lib/proxy'
-require_relative '../nginx/relay'
+require_relative '../lib/stream_relay'
 require_relative '../lib/relay_process'
 require 'net/http'
 require 'puma'
@@ -169,7 +169,7 @@ class ProxyTest < GateTest
       events = raw.lines.map { |line| JSON.parse(line) }
       expected = cases.map { |mode, _, path| path ? "http://#{mode}.test#{path}" : '' }
       assert_equal ['http1.1'], events.map { |event| event['scheme'] }.uniq
-      assert raw.lines.all? { |line| LiveTraffic::NGINX_LINE.match?(line) }
+      assert raw.lines.all? { |line| LiveTraffic::ANGIE_LINE.match?(line) }
       wire_urls = expected.dup
       wire_urls[cases.index { |mode,| mode == 'foo?private.sanitized' }] = '/'
       assert_equal wire_urls, events.map { |event| event['url'] }
@@ -637,12 +637,12 @@ class ProxyTest < GateTest
     skip 'Angie required' unless system('angie', '-v', out: File::NULL, err: File::NULL)
     RamEvents.start
     Store.save('hosts', proxy_record)
-    custom = <<~NGINX
+    custom = <<~ANGIE
       # proxy_max_temp_file_size 8m;
       # proxy_headers_hash_max_size 2048;
       map $host $custom_label { default "a; proxy_max_temp_file_size 2m;"; }
       server { listen 127.0.0.1:#{Proxy.http_port}; server_name other.example.test; proxy_max_temp_file_size 1m; proxy_headers_hash_bucket_size 256; }
-    NGINX
+    ANGIE
     Store.save('settings', Store.settings.merge('advanced_http'=>custom))
     Proxy.apply(bootstrap: true)
     config = File.read("#{Proxy.directory}/nginx.conf")
@@ -712,7 +712,7 @@ class ProxyTest < GateTest
     end
   end
 
-  def test_real_nginx_reloads_and_authorizes_before_redirecting
+  def test_real_angie_reloads_and_authorizes_before_redirecting
     Store.save('settings', Store.settings.merge('blocked_response'=>'403'))
     skip 'Angie required' unless system('angie', '-v', out: File::NULL, err: File::NULL)
     Store.save('hosts', proxy_record.merge('cache'=>true, 'locations'=>[{'path'=>'/media', 'target'=>'127.0.0.1/files', 'port'=>8888}]))
@@ -893,7 +893,7 @@ class ProxyTest < GateTest
         refute_match(/valid-Token_123|local-proof/, line)
         event = JSON.parse(line)
         next unless event['source'].start_with?('acme-')
-        assert_match LiveTraffic::NGINX_LINE, line
+        assert_match LiveTraffic::ANGIE_LINE, line
         event.values_at('source', 'status', 'scheme', 'method')
       end
       expected = [
@@ -972,7 +972,7 @@ class ProxyTest < GateTest
     end
   end
 
-  def test_nginx_public_basic_and_gui_boundaries
+  def test_angie_public_basic_and_gui_boundaries
     skip 'Angie required' unless system('angie', '-v', out: File::NULL, err: File::NULL)
     Store.save('settings', Store.settings.merge('login_delay'=>2, 'blocked_response'=>'403', 'default_site'=>'404'))
     start_public
@@ -1166,7 +1166,7 @@ class ProxyTest < GateTest
     end
   end
 
-  def test_custom_locations_real_nginx_overrides_and_stale_configuration
+  def test_custom_locations_real_angie_overrides_and_stale_configuration
     Store.save('settings', Store.settings.merge('blocked_response'=>'403'))
     skip 'Angie required' unless system('angie', '-v', out: File::NULL, err: File::NULL)
     start_public
@@ -1294,7 +1294,7 @@ class ProxyTest < GateTest
     ENV['NGINX_STREAM_MODULE'] = original
   end
 
-  def test_live_nginx_stream_tls_termination
+  def test_live_angie_stream_tls_termination
     skip 'Angie required' unless system('angie', '-v', out: File::NULL, err: File::NULL)
     stream_module = ENV.fetch('NGINX_STREAM_MODULE','builtin')
     skip 'Angie stream module required' unless stream_module == 'builtin' || File.file?(stream_module)

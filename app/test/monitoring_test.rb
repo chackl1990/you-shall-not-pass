@@ -251,7 +251,7 @@ class MonitoringTest < GateTest
   end
 
   def test_angie_export_uses_distinct_listener_and_service_names
-    Isolation.stub(:states, {nginx: true}) do
+    Isolation.stub(:states, {angie: true}) do
       body = @monitor.prometheus(now: @now)
       refute_match(/nginx/i, body)
       assert_includes body, 'youshallnotpass_landlock_enabled{process="angie"} 1'

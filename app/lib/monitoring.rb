@@ -4,7 +4,7 @@ require_relative 'isolation'
 
 require_relative 'identity'
 require_relative 'access'
-require_relative 'nginx_status'
+require_relative 'angie_status'
 require_relative 'angie_metrics'
 require_relative 'live_traffic'
 require_relative 'resource_stats'
@@ -75,8 +75,8 @@ class Monitoring
       end
     end
 
-    def restart_nginx
-      LIFECYCLE.synchronize { @service.restart_nginx(@current) }
+    def restart_angie
+      LIFECYCLE.synchronize { @service.restart_angie(@current) }
     end
 
     def shutdown
@@ -139,7 +139,7 @@ class Monitoring
   # Remember an automatic mount even if it vanishes before the first scrape.
   external_token?
 
-  def initialize(traffic: LiveTraffic.new, status: NginxStatus, native: AngieMetrics)
+  def initialize(traffic: LiveTraffic.new, status: AngieStatus, native: AngieMetrics)
     @traffic, @status, @native_reader = traffic, status, native
     @guard = Mutex.new
     @sampled_at = 0
@@ -147,9 +147,9 @@ class Monitoring
 
   attr_writer :pid, :portal_pid
 
-  def start(nginx, streams, portal_pid)
+  def start(angie, streams, portal_pid)
     @portal_pid = portal_pid
-    @pid, @streams, @resources = nginx, streams, ResourceStats.new
+    @pid, @streams, @resources = angie, streams, ResourceStats.new
     @stop = Queue.new
     AccessArchive.start
     @sampler = periodic('monitoring', 1) { sample; next_delay }
@@ -158,7 +158,7 @@ class Monitoring
 
   # Wake for the next due read rather than checking both clocks every second.
   def next_delay
-    return 1 unless @read_at && @nginx && @sampled_pid == @pid
+    return 1 unless @read_at && @angie && @sampled_pid == @pid
     due = [@sampled_at + PROBE_INTERVAL, @read_at + @interval].min
     (due - Time.now.to_i).clamp(1, PROBE_INTERVAL)
   end
@@ -197,7 +197,7 @@ class Monitoring
 
   def sample(now: Time.now.to_i)
     # Keep one-second log settings and backlog retries independent of probes.
-    if !@nginx || @sampled_pid != @pid || !(now - @sampled_at).between?(0, PROBE_INTERVAL - 1)
+    if !@angie || @sampled_pid != @pid || !(now - @sampled_at).between?(0, PROBE_INTERVAL - 1)
       sample_system(now, @pid)
     end
     interval = Logbook.log_interval
@@ -217,7 +217,7 @@ class Monitoring
     enabled = !!pid && Store.native_metrics?
     native = @native_reader.read if status && enabled
     @traffic.native_sample(enabled, native&.dig(:traffic), now) if pid
-    @guard.synchronize { @sampled_at, @sampled_pid, @nginx, @native = now, pid, status, native }
+    @guard.synchronize { @sampled_at, @sampled_pid, @angie, @native = now, pid, status, native }
     return unless pid
     @system = @resources.sample(pid, public_pid: @portal_pid, relay_pid: @streams.pid)
     @system_at = now
@@ -232,7 +232,7 @@ class Monitoring
   def latest(now, native: false)
     @guard.synchronize do
       fresh = (now - @sampled_at).between?(0, LiveTraffic::PROBE_MAX_AGE)
-      result = [@sampled_at, fresh ? @nginx : nil]
+      result = [@sampled_at, fresh ? @angie : nil]
       result << (fresh ? @native : nil) if native
       result
     end
@@ -304,9 +304,9 @@ class Monitoring
     write.call('youshallnotpass_landlock_available', :gauge, 'Whether the boot enforcement probe succeeded.', Isolation.available? ? 1 : 0)
     write.call('youshallnotpass_landlock_abi', :gauge, 'Landlock ABI reported at boot, zero if unavailable.', Isolation.abi)
     output << "# HELP youshallnotpass_landlock_enabled Landlock enforced by this running process. Idle processes are omitted.\n# TYPE youshallnotpass_landlock_enabled gauge\n"
-    %i[management nginx public relay gems updater].each do |process|
+    %i[management angie public relay gems updater].each do |process|
       enforced = Isolation.states[process]
-      output << %(youshallnotpass_landlock_enabled{process="#{process == :nginx ? :angie : process}"} #{enforced ? 1 : 0}\n) unless enforced.nil?
+      output << %(youshallnotpass_landlock_enabled{process="#{process}"} #{enforced ? 1 : 0}\n) unless enforced.nil?
     end
     write.call('youshallnotpass_public_seccomp_enabled', :gauge, 'Whether Ruby-Public reports its seccomp filter active.', Isolation.states[:seccomp] ? 1 : 0)
     certificate_metrics(output, now)

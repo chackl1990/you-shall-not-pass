@@ -71,7 +71,7 @@ Dir.mktmpdir('compare-http-') do |dir|
   add.call('redirect','https',302,'target.example.test',true,true)
   add.call('dead','https',302,'target.example.test',false,true)
   refdir="#{dir}/ref"; gatedir=Proxy.directory
-  RuntimeDirectory.prepare_nginx(Store.data)
+  RuntimeDirectory.prepare_angie(Store.data)
   FileUtils.mkdir_p([refdir,"#{refdir}/logs","#{refdir}/nginx/custom","#{gatedir}/empty"])
   force=File.read("#{ROOT}/docker/rootfs/etc/nginx/conf.d/include/force-ssl.conf")
   ref = tasks.map do |type,record|
@@ -80,7 +80,7 @@ Dir.mktmpdir('compare-http-') do |dir|
       .gsub(%r{/data/custom_ssl/npm-\d+/fullchain.pem},chain).gsub(%r{/data/custom_ssl/npm-\d+/privkey.pem},key)
       .gsub('/data/',"#{refdir}/")
   end.join("\n")
-  conf=<<~NGINX
+  conf=<<~ANGIE
     worker_processes 1;
     pid #{refdir}/pid;
     events {}
@@ -94,7 +94,7 @@ Dir.mktmpdir('compare-http-') do |dir|
       scgi_temp_path #{refdir}/scgi;
       #{ref}
     }
-  NGINX
+  ANGIE
   pids=[]
   begin
     checks = AccessListener.new

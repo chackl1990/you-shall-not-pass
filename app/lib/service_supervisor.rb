@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'supervisor'
-require_relative 'nginx_service'
+require_relative 'angie_service'
 require_relative 'update_job'
 
 # Keep the offline lock and Angie master outside the web interpreter. The

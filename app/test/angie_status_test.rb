@@ -3,11 +3,11 @@
 require_relative 'helper'
 require_relative '../lib/app'
 require_relative '../lib/access_listener'
-require_relative '../lib/nginx_status'
+require_relative '../lib/angie_status'
 require 'net/http'
 require 'timeout'
 
-class NginxStatusTest < GateTest
+class AngieStatusTest < GateTest
   PORTS = %w[NRG_PUMA_PORT NRG_PUBLIC_PORT NRG_CHECK_PORT NRG_STATUS_PORT NRG_HTTP_PORT NRG_HTTPS_PORT NRG_ADMIN_PORT NRG_METRICS_PORT].freeze
   STUB = "Active connections: 5 \nserver accepts handled requests\n 98 97 120 \nReading: 1 Writing: 1 Waiting: 3 \n"
 
@@ -43,7 +43,7 @@ class NginxStatusTest < GateTest
       client&.close
     end
     reading = Timeout.timeout(2) do
-      limit ? NginxStatus.response(NginxStatus::REQUEST, limit: limit) : NginxStatus.read
+      limit ? AngieStatus.response(AngieStatus::REQUEST, limit: limit) : AngieStatus.read
     end
     assert_equal "GET /stub_status HTTP/1.0\r\n", responder.value unless stall
     reading
@@ -60,7 +60,7 @@ class NginxStatusTest < GateTest
     assert_nil sample(ok, STUB.sub('98', '-1'))
     assert_nil sample(ok, STUB.chop)
     assert_nil sample("HTTP/1.0 200 OK\r\n\r\n", "unexpected body\n")
-    assert_nil sample("HTTP/1.0 200 OK\r\n\r\n", STUB, ' ' * NginxStatus::LIMIT)
+    assert_nil sample("HTTP/1.0 200 OK\r\n\r\n", STUB, ' ' * AngieStatus::LIMIT)
   end
 
   def test_large_status_response_preserves_every_chunk
@@ -71,12 +71,12 @@ class NginxStatusTest < GateTest
 
   def test_unavailable_and_stalled_status
     assert_nil sample("HTTP/1.1 200 OK\r\n", stall: true)
-    assert_nil NginxStatus.read
+    assert_nil AngieStatus.read
     ENV['NRG_STATUS_PORT'] = 'not-a-port'
-    assert_nil NginxStatus.read
+    assert_nil AngieStatus.read
     ENV.delete('NRG_STATUS_PORT')
     assert_equal "#{Proxy.runtime}/status.sock", Proxy.status_address.unix_path
-    assert_nil NginxStatus.read
+    assert_nil AngieStatus.read
   end
 
   def test_real_private_listener_and_public_duration
@@ -96,8 +96,8 @@ class NginxStatusTest < GateTest
     pid = spawn('angie', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', conf, '-g', 'daemon off;')
     Timeout.timeout(8) do
       sleep(0.01) until Proxy.serving?(version)
-      first = NginxStatus.read
-      assert_equal NginxStatus::FIELDS, first.keys
+      first = AngieStatus.read
+      assert_equal AngieStatus::FIELDS, first.keys
       assert first.values.all? { |n| n.is_a?(Integer) && n >= 0 }
       assert_operator first[:active], :>=, 1
       assert_operator first[:requests], :>=, 1
@@ -106,7 +106,7 @@ class NginxStatusTest < GateTest
       assert_equal '404', response.code
       refute_includes response.body, 'Active connections'
       assert_nil IO.select([management], [], [], 0)
-      assert_operator NginxStatus.read[:requests], :>, first[:requests]
+      assert_operator AngieStatus.read[:requests], :>, first[:requests]
       assert Proxy.serving?(version)
 
       # Angie may finish logging just after the client receives the response.

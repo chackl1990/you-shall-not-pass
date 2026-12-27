@@ -291,12 +291,12 @@ class MaintenanceTest < GateTest
           capture_io { Maintenance.submit(params.merge('component'=>'ruby'), @admin).value }
         end
         assert_equal :failed, Maintenance.patch_status('ruby')
-        assert Maintenance.nginx_current?
+        assert Maintenance.angie_current?
         patch.stub(:check, true) do
           Maintenance.submit(params.merge('component'=>'nginx'), @admin).value
         end
         assert_equal :available, Maintenance.patch_status('nginx')
-        refute Maintenance.nginx_current?
+        refute Maintenance.angie_current?
         refute Maintenance.restarting?
         refute Updates.busy?
       end
@@ -308,7 +308,7 @@ class MaintenanceTest < GateTest
 
   def test_manual_runtime_patches_require_confirmation_and_use_fixed_sources
     params = {'action'=>'patch', 'ack'=>'1', 'component'=>'nginx'}
-    RuntimePatch.stub(:nginx_version, '1.30.0') do
+    RuntimePatch.stub(:angie_version, '1.30.0') do
       patch = RuntimePatch.new
       Maintenance.stub(:enabled?, true) do
         [params.merge('component'=>'other'), params.merge('component'=>'ruby','force'=>'1'),
@@ -320,10 +320,10 @@ class MaintenanceTest < GateTest
         RuntimePatch.stub(:new, patch) do
           [[RuntimePatch::Current, '✅ Up to date'], [IOError, 'failed'], [nil, 'Restart Angie']].each do |error, text|
             patch.stub(:build, -> { raise error if error }) do
-              request = Maintenance.nginx_current? ? params.merge('force'=>'1') : params
+              request = Maintenance.angie_current? ? params.merge('force'=>'1') : params
               capture_io { Maintenance.submit(request, @admin).value }
             end
-            assert_equal(error == RuntimePatch::Current, Maintenance.nginx_current?)
+            assert_equal(error == RuntimePatch::Current, Maintenance.angie_current?)
             if error == RuntimePatch::Current
               assert_nil Maintenance.progress
             else
@@ -365,7 +365,7 @@ class MaintenanceTest < GateTest
     end
     Supervisor.stub(:connected?, true) do
       Supervisor.stub(:request, check) do
-        RuntimePatch.stub(:nginx_version, '1.30.0') do
+        RuntimePatch.stub(:angie_version, '1.30.0') do
           assert_raises(RuntimePatch::Current) { RuntimePatch.new('ruby').check }
           assert RuntimePatch.new('nginx').check
           assert RuntimePatch.new('ruby').build

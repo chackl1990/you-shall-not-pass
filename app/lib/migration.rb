@@ -369,10 +369,10 @@ class Migration
     end
   end
 
-  # Nginx evaluates ACL directives in order. Subtract already decided intervals
+  # The source proxy evaluates ACL directives in order. Subtract already decided intervals
   # so that allow and deny lists are disjoint even when the source has overlaps.
   def converted_rules(rows)
-    # Nginx checks mapped peers against IPv4 directives. Do not turn a
+    # The source proxy checks mapped peers against IPv4 directives. Do not turn a
     # mapped IPv6 rule into a new IPv4 grant when normalizing the endpoints.
     mapped = IPAddr.new('::ffff:0:0/96').to_range
     decided = {Socket::AF_INET => [], Socket::AF_INET6 => [[mapped.begin.to_i, mapped.end.to_i]]}

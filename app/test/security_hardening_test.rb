@@ -2,7 +2,7 @@
 
 require_relative 'helper'
 require_relative '../lib/app'
-require_relative '../nginx/relay'
+require_relative '../lib/stream_relay'
 require_relative 'signature_fixture'
 
 class SecurityHardeningTest < GateTest

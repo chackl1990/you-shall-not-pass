@@ -25,7 +25,7 @@ module Certificates
     File.join(Store.data, 'certificates')
   end
 
-  # NGINX may read this subtree only. Keep the CA, ACME account secrets,
+  # Angie may read this subtree only. Keep the CA, ACME account secrets,
   # locks and unpublished or retired keypairs outside the shared directory.
   def live_directory
     File.join(directory, 'live')
@@ -145,7 +145,7 @@ module Certificates
     authority.first.to_pem
   end
 
-  # Only ACME operations are asynchronous. An unvalidated upload never becomes visible to Nginx.
+  # Only ACME operations are asynchronous. An unvalidated upload never becomes visible to Angie.
   def issue(options)
     CertificateActivity.work! do
       names = options.fetch('domains', [])
@@ -188,7 +188,7 @@ module Certificates
   end
 
   # Run from a worker. A crashed worker leaves a pending request for the next run.
-  # Return true only if a new keypair needs to be loaded into Nginx.
+  # Return true only if a new keypair needs to be loaded into Angie.
   def tick(check: true, reason: nil)
     lock('renewal', nonblocking: true) do
       changed = check && ensure_management

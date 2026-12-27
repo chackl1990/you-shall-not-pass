@@ -51,7 +51,7 @@ module BackupRestore
       original = MANAGED & Dir.children(data)
       File.write(File.join(job, 'original.json'), JSON.generate(original), perm: 0o600)
       # Creating previous marks the trial. A later boot rolls it back if
-      # management, certificate setup or nginx -t never reached confirmation.
+      # management, certificate setup or angie -t never reached confirmation.
       Dir.mkdir(previous, 0o700)
       original.each { |name| File.rename(File.join(data, name), File.join(previous, name)) }
       (CONTENT & Dir.children(files)).each { |name| File.rename(File.join(files, name), File.join(data, name)) }

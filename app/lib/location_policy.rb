@@ -3,7 +3,7 @@
 require 'digest'
 require_relative 'store'
 
-# Nginx chooses a prefix after normalizing the URI. Carry that decision to
+# Angie chooses a prefix after normalizing the URI. Carry that decision to
 # the policy check with a server-generated selector. Re-matching the original
 # (possibly encoded or rewritten) request URI in Ruby would be ambiguous.
 module LocationPolicy

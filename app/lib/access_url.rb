@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-# Apply to new events only. Compile the same literal markers for NGINX and
+# Apply to new events only. Compile the same literal markers for Angie and
 # the Ruby reader at configuration time, never in the request loop.
 class AccessURL
   MODES = {'disabled'=>'Disabled URL', 'domain'=>'Domain only',
@@ -20,14 +20,14 @@ class AccessURL
   INPUT = /\A#{URL}\z/
   PATH = %r{\A/[a-zA-Z0-9._~+/,:!=-]{0,1023}\z}
 
-  def self.markers(settings, nginx: false)
+  def self.markers(settings, angie: false)
     extra = settings.fetch('access_log_redact_terms', [])
     unless extra.is_a?(Array) && extra.size <= 32 && extra.all? { |s| s.is_a?(String) && /\A[a-zA-Z0-9._-]{1,64}\z/.match?(s) }
       raise ArgumentError, 'Enter up to 32 additional URL terms, each 1–64 letters, digits, dots, underscores or hyphens.'
     end
     # Quoting the entire literal keeps even a long run of dots within the
-    # NGINX configuration token limit. Validated values cannot end the quote.
-    custom = extra.map { |s| nginx ? "\\Q#{s}\\E" : Regexp.escape(s) }
+    # Angie configuration token limit. Validated values cannot end the quote.
+    custom = extra.map { |s| angie ? "\\Q#{s}\\E" : Regexp.escape(s) }
     "(?:#{(MARKERS + custom).join('|')}|(?:auth|otp)(?=/|$))"
   end
 
@@ -78,7 +78,7 @@ class AccessURL
     return +''.b << value unless slash
     return value.byteslice(0, slash).b if @mode == 'domain'
     uri = value.byteslice(slash..)
-    # NGINX emits the fixed ACME placeholder. Reject raw challenge material
+    # Angie emits the fixed ACME placeholder. Reject raw challenge material
     # from stale or malformed input, even if it looks like a valid path.
     return if uri != ACME && %r{\A/+[.]well-known/+acme-challenge}i.match?(uri)
     filtered = path(uri)

@@ -2,7 +2,7 @@
 
 # Angie appends a variable set of request fields to its diagnostic. Rebuild
 # those fields individually. Never copy the untrusted tail into the log.
-module NginxDiagnostic
+module AngieDiagnostic
   extend self
   KEY = /client|request(?:_line)?|host|upstream|server|referrer|subrequest/
   BOUNDARY = /, #{KEY}: /

@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 # No application dependencies are needed to bring back the previous listeners.
-require_relative '../lib/nginx_service'
+require_relative '../lib/angie_service'
 require_relative '../lib/isolation'
 require_relative '../lib/service_supervisor'
 
@@ -10,10 +10,10 @@ if (stack = ENV.delete('YSNP_ORIGINAL_STACK_KB'))
 end
 $stdout.sync = true
 File.umask(0o077)
-if ENV['YSNP_CONTAINER'] && !File.executable?(NginxIsolation::INSTALLED)
+if ENV['YSNP_CONTAINER'] && !File.executable?(AngieIsolation::INSTALLED)
   abort 'This application requires Angie OSS. Rebuild and recreate the container using the matching checkout.'
 end
-service = NginxService.new
+service = AngieService.new
 Isolation.start!(inherited: service.pid)
 ENV['YSNP_BOOT_POLICY'] = Isolation.mode
 service.warm_start unless service.pid

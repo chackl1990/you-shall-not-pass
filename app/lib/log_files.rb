@@ -5,7 +5,7 @@ require 'tempfile'
 require 'zlib'
 
 # Only trusted event producers write here. Never copy process stdout,
-# renderer frames, request headers or NGINX stderr into a persistent log.
+# renderer frames, request headers or Angie stderr into a persistent log.
 module LogFiles
   extend self
   NETWORK_LOGS = {

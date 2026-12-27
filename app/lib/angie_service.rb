@@ -5,18 +5,18 @@ require 'fileutils'
 require 'io/nonblock'
 require 'rbconfig'
 require_relative 'runtime_directory'
-require_relative 'nginx_isolation'
+require_relative 'angie_isolation'
 
 # The service process owns the master even across exec. Never signal a PID
 # from a saved volume during startup, or pass descriptors to the portal.
-class NginxService
+class AngieService
   attr_reader :pid
   def error_reader = @reader
 
   def initialize
     @data = File.expand_path(ENV.fetch('DATA', '/data'))
     @dir = File.join(@data, 'nginx')
-    @runtime = RuntimeDirectory.nginx(@data)
+    @runtime = RuntimeDirectory.angie(@data)
     @config = File.join(@dir, 'nginx.conf')
     FileUtils.mkdir_p(@data)
     path = File.join(@data, '.offline.lock')
@@ -34,7 +34,7 @@ class NginxService
       inherited = ENV.delete('YSNP_NGINX_ISOLATED')
       if %w[1 0].include?(inherited) && File.file?("#{@runtime}/nginx.pid")
         @isolated = inherited == '1'
-        Isolation.report(:nginx, @isolated)
+        Isolation.report(:angie, @isolated)
       else
         stop
       end
@@ -55,13 +55,13 @@ class NginxService
     config = File.read(@config)
     root = RuntimeDirectory.events
     return unless RuntimeDirectory.managed_buffers?(config, root) && RuntimeDirectory.managed_logs?(config, root, @runtime)
-    RuntimeDirectory.prepare_nginx(@data)
+    RuntimeDirectory.prepare_angie(@data)
     # Stale sockets may remain in /data after an unclean container stop.
     sockets = %w[app management public checks].map { |name| "#{@data}/run/#{name}.sock" }
     [*Dir.glob("#{@runtime}/tls-*.sock"), "#{@runtime}/status.sock", *sockets].each do |socket|
       File.unlink(socket) if File.socket?(socket)
     end
-    unless system(*NginxIsolation.command(@data), '-t', '-e', 'stderr', '-p', "#{@dir}/", '-c', @config,
+    unless system(*AngieIsolation.command(@data), '-t', '-e', 'stderr', '-p', "#{@dir}/", '-c', @config,
                   unsetenv_others: true, out: File::NULL, err: File::NULL)
       warn 'Saved Angie configuration unavailable. Waiting for configuration generation.'
       return
@@ -73,7 +73,7 @@ class NginxService
   def launch
     @reader, writer = IO.pipe
     reader, confirm = IO.pipe
-    cmd = NginxIsolation.command(@data, confirmation: confirm)
+    cmd = AngieIsolation.command(@data, confirmation: confirm)
     @pid = spawn(*cmd, '-e', 'stderr', '-p', "#{@dir}/", '-c', 'nginx.conf', '-g', 'daemon off;',
                  confirm => confirm, err: writer, unsetenv_others: true)
     confirm.close
@@ -83,7 +83,7 @@ class NginxService
     writer.nonblock = true
     raise 'Angie isolation launch failed' unless state == cmd.first.fetch('YSNP_REQUIRE_ISOLATION')
     @isolated = state == '1'
-    Isolation.report(:nginx, @isolated)
+    Isolation.report(:angie, @isolated)
   ensure
     reader&.close
     confirm&.close
@@ -148,7 +148,7 @@ class NginxService
   def ready?
     60.times do
       return false unless alive?
-      return true if File.read("#{@runtime}/nginx.pid").strip == @pid.to_s && NginxStatus.read
+      return true if File.read("#{@runtime}/nginx.pid").strip == @pid.to_s && AngieStatus.read
       sleep 0.05
     rescue Errno::ENOENT
       sleep 0.05
@@ -159,7 +159,7 @@ class NginxService
   # Validate the selected binary/module pair before relinquishing listeners.
   # Keep the same error reader and monitoring process across Ruby restarts,
   # but attach both to the new master when Angie itself is replaced.
-  def restart_nginx(monitor)
+  def restart_angie(monitor)
     Proxy::MUTEX.synchronize do
       activate = RuntimePatch.prepared?('nginx')
       if activate
@@ -173,7 +173,7 @@ class NginxService
         end
         File.write(candidate, config, perm: 0o600)
         Proxy.validate(candidate, binary: "#{stage}/bin/angie")
-        RuntimePatch.activate_nginx
+        RuntimePatch.activate_angie
         File.write(candidate, config.sub("#{stage}/#{module_name}", ENV.fetch('NGINX_HEADERS_MODULE')))
         File.rename(candidate, @config)
       else
@@ -184,7 +184,7 @@ class NginxService
       launch
       capture_errors if monitor
       raise 'Angie did not return after restart' unless ready?
-      RuntimePatch.confirm_nginx if activate
+      RuntimePatch.confirm_angie if activate
       monitor&.pid = @pid
     ensure
       FileUtils.rm_f(candidate) if candidate

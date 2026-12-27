@@ -70,7 +70,7 @@ class MetricsBench < GateTest
     resources = Object.new
     def resources.sample(...) = {}
     monitor.instance_variable_set(:@resources, resources)
-    NginxStatus.stub(:response, body) { monitor.send(:sample_system, now, Process.pid) }
+    AngieStatus.stub(:response, body) { monitor.send(:sample_system, now, Process.pid) }
     assert_equal size + 1, monitor.dashboard(admin,now:now)[:hosts].size
     assert_equal (size + 1) / 2, monitor.dashboard(manager,now:now)[:hosts].size
     assert_includes monitor.prometheus(now:now), 'angie_native_metrics_up 1'
@@ -82,7 +82,7 @@ class MetricsBench < GateTest
     measure('Manager dashboard + JSON', n) { JSON.generate(monitor.dashboard(manager,now:now)) }
     measure('Prometheus output', n) { monitor.prometheus(now:now) }
     changing = false
-    NginxStatus.stub(:response, ->(*) { changing ? input[idx ^= 1] : body }) do
+    AngieStatus.stub(:response, ->(*) { changing ? input[idx ^= 1] : body }) do
       measure('Native idle poll', n) { monitor.send(:sample_system, now, Process.pid) }
       changing = true
       measure('Native changing poll', n) { monitor.send(:sample_system, now, Process.pid) }
@@ -99,7 +99,7 @@ class MetricsBench < GateTest
       end
     end
     measure('Native loopback response', n) do
-      actual = NginxStatus.response(AngieMetrics::REQUEST, limit: AngieMetrics::LIMIT)
+      actual = AngieStatus.response(AngieMetrics::REQUEST, limit: AngieMetrics::LIMIT)
       raise 'Unexpected response' unless body == actual
     end
     peer.kill.join

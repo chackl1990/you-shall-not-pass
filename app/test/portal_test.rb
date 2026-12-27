@@ -198,7 +198,7 @@ class PortalTest < GateTest
     assert @checks.alive?
   end
 
-  def test_nginx_default_http_host_does_not_choose_policy_or_deny_every_request
+  def test_angie_default_http_host_does_not_choose_policy_or_deny_every_request
     host = Store.save('hosts', 'enabled'=>true, 'type'=>'proxy', 'login'=>'none')
     scope = "hosts:#{host['id']}"
     fields = {'HTTP_HOST'=>'unrelated.example.test:8443'}
@@ -251,7 +251,7 @@ class PortalTest < GateTest
 
   def test_bodyless_access_check_with_original_post_length
     # NGINX 1.30 copies the main Content-Length even with scgi_pass_request_body off.
-    # Keep the sending socket open like NGINX. There are no body bytes to read.
+    # Keep the sending socket open like Angie. There are no body bytes to read.
     host = Store.save('hosts', 'enabled'=>true, 'login'=>'none')
     start_public
     check = ->(scope, size) do

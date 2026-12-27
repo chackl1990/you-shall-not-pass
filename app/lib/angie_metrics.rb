@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require 'json'
-require_relative 'nginx_status'
+require_relative 'angie_status'
 
 module AngieMetrics
   extend self
@@ -22,7 +22,7 @@ module AngieMetrics
   }.freeze
 
   def read
-    body = NginxStatus.response(REQUEST, limit: LIMIT)
+    body = AngieStatus.response(REQUEST, limit: LIMIT)
     parse(body, reuse: true) if body
   rescue StandardError
     nil

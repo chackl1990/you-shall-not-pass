@@ -11,7 +11,7 @@ require 'time'
 require_relative 'store'
 require_relative 'logbook'
 require_relative 'location_policy'
-require_relative 'nginx_isolation'
+require_relative 'angie_isolation'
 require_relative 'request_block'
 require_relative 'native_access'
 require_relative 'http_challenge'
@@ -352,7 +352,7 @@ module Proxy
   end
 
   def runtime
-    safe_file(RuntimeDirectory.nginx(Store.data))
+    safe_file(RuntimeDirectory.angie(Store.data))
   end
 
   def http_port
@@ -374,7 +374,7 @@ module Proxy
   # The packaged module is static. Probe the selected binary only once,
   # including after a runtime patch changes its real path.
   def http3_supported?
-    cmd = NginxIsolation.command(Store.data)
+    cmd = AngieIsolation.command(Store.data)
     binary = cmd.last
     return @http3_enabled if @http3_binary == binary
     output, status = Open3.capture2e(*cmd, '-V', unsetenv_others: true)
@@ -390,7 +390,7 @@ module Proxy
   # the local listener port, never an untrusted forwarded port or Origin.
   def authority_map(quic)
     fallback = quic && https_port != 443 ? "$host:#{https_port}" : '$host'
-    <<~NGINX
+    <<~ANGIE
       map $server_protocol $gate_h3_authority {
         default "";
         "HTTP/3.0" #{fallback};
@@ -400,7 +400,7 @@ module Proxy
         default $http_host;
         "" $gate_h3_authority;
       }
-    NGINX
+    ANGIE
   end
 
   def validate_streams(streams)
@@ -444,7 +444,7 @@ module Proxy
     items = streams.select { |s| s['stream_tls'] }
     return '' if items.empty?
     servers = items.map do |stream|
-      <<~NGINX
+      <<~ANGIE
         server {
           listen unix:#{stream_socket(stream)} ssl;
           #{tls(stream.fetch('certificate_id'))}
@@ -453,16 +453,16 @@ module Proxy
           proxy_connect_timeout 5s;
           proxy_timeout 1h;
         }
-      NGINX
+      ANGIE
     end
     module_path = ENV.fetch('NGINX_STREAM_MODULE', 'builtin')
-    <<~NGINX
+    <<~ANGIE
       #{"load_module #{safe_file(module_path)};" unless module_path == 'builtin'}
       stream {
         #{'error_log /dev/null emerg;' unless monitoring}
         #{servers.join("\n")}
       }
-    NGINX
+    ANGIE
   end
 
   def login?(item)
@@ -477,17 +477,17 @@ module Proxy
 
   def tls(id, admin: false)
     chain, key = id.nil? && !admin ? Certificates.fallback_paths : Certificates.paths(id)
-    <<~NGINX
+    <<~ANGIE
       ssl_certificate #{safe_file(chain)};
       ssl_certificate_key #{safe_file(key)};
-    NGINX
+    ANGIE
   end
 
   # Local guards must supply a body: private_policy defines error_page at
   # location scope, so a bare return could render Angie's built-in page.
   def challenge(item = nil)
     passthrough = item && item['type'] == 'proxy' && item['acme_passthrough'] == true
-    local = <<~NGINX
+    local = <<~ANGIE
       location ^~ /.well-known/acme-challenge/ {
         error_log /dev/null emerg;
         if ($scheme != http) { return 404 'Request failed'; }
@@ -512,14 +512,14 @@ module Proxy
         proxy_hide_header Set-Cookie;
         proxy_pass http://gate;
       }
-    NGINX
+    ANGIE
     return local unless passthrough
 
     # Only an explicit management miss can jump to this named location.
     # Check the original URI too, so no encoding, query or rewrite can expand
     # this exception into a general-purpose route around host access controls.
     address = endpoint(host(item.fetch('target').partition('/').first))
-    local + <<~NGINX
+    local + <<~ANGIE
       location @device_challenge {
         error_log /dev/null emerg;
         if ($scheme != http) { return 404 'Request failed'; }
@@ -540,13 +540,13 @@ module Proxy
         proxy_hide_header Alt-Svc;
         proxy_redirect off;
       }
-    NGINX
+    ANGIE
   end
 
   # Both entry points use the private Puma listener. A console host has
   # already verified the client through auth_request, including Cloudflare.
   def management_backend(console: false)
-    <<~NGINX
+    <<~ANGIE
       #{private_policy('proxy')}
       proxy_set_header X-Gate-Blocks 1;
       proxy_http_version 1.1;
@@ -563,7 +563,7 @@ module Proxy
       proxy_set_header Upgrade $http_upgrade;
       proxy_set_header Connection $connection_upgrade;
       proxy_pass http://gate;
-    NGINX
+    ANGIE
   end
 
   # Apply the form limit before Angie buffers a request. Keep the larger
@@ -573,13 +573,13 @@ module Proxy
     policy = "#{access(item)}\nauth_request_set $console_ip $upstream_http_x_gate_client;" if item
     backend = management_backend(console: !!item)
     locations = %w[/ /login /_gate/].map do |prefix|
-      <<~NGINX
+      <<~ANGIE
         location #{prefix} {
           #{'client_max_body_size 32k; client_body_buffer_size 32k;' unless prefix == '/'}
           #{policy}
           #{item ? "root #{directory}/empty; try_files /_never_exists @console;" : backend}
         }
-      NGINX
+      ANGIE
     end.join
     # Keep console sign-in redirects and application errors out of the
     # outer portal's auth_request error handlers.
@@ -617,7 +617,7 @@ module Proxy
       params.merge!('METHOD'=>'$request_method', 'PATH_INFO'=>'$uri', 'HAS_QUERY'=>'$is_args', 'HOST'=>'$gate_authority',
                     'ORIGIN'=>'$http_origin', 'CSRF'=>'$http_x_csrf_token', 'CONTENT_TYPE'=>'$content_type')
     end
-    <<~NGINX
+    <<~ANGIE
       #{check ? 'scgi_pass_request_body off;' : 'client_max_body_size 32k; client_body_buffer_size 32k;'}
       #{private_policy('scgi') unless check}
       scgi_pass_request_headers off;
@@ -630,20 +630,20 @@ module Proxy
       scgi_next_upstream off;
       #{params.map { |key, value| "scgi_param #{key} #{value};" }.join("\n      ")}
       scgi_pass #{listener(key, "#{Store.data}/run/#{name}.sock")};
-    NGINX
+    ANGIE
   end
 
   # Intercept this status only on our own main-request sockets. Do not
   # intercept backend responses or normal login errors and redirects.
   def private_policy(protocol)
-    <<~NGINX
+    <<~ANGIE
       #{protocol}_hide_header X-Gate-Block;
       #{protocol}_intercept_errors on;
       error_page #{RequestBlock::INTERNAL} = @gate_blocked;
       error_page 400 414 505 /_nrg/request-error;
       error_page 408 411 413 431 502 504 @generic_error;
       error_page 494 495 496 497 =400 @generic_error;
-    NGINX
+    ANGIE
   end
 
   # Defining any error_page in a location cancels error inheritance.
@@ -654,14 +654,14 @@ module Proxy
     statuses = [401, 402, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413,
                 415, 416, 417, 421, 422, 423, 424, 425, 426, 428, 429, 431, 451,
                 500, 501, 502, 503, 504, 506, 507, 508]
-    <<~NGINX
+    <<~ANGIE
       error_page 301 302 303 307 308 @generic_redirect;
       #{unassigned ? 'error_page 400 =444 /_nrg/invalid-request;' : ''}
       error_page #{unassigned ? '414 505' : '400 414 505'} #{custom ? '/_nrg/custom-error' : '/_nrg/request-error'};
       #{(custom ? 'error_page 403 /_nrg/custom-forbidden;' : 'error_page 403 = @gate_forbidden;') unless except.include?(403)}
       error_page #{(statuses - except).join(' ')} #{custom ? '/_nrg/custom-error' : '@generic_error'};
       error_page 494 495 496 497 =400 @generic_error;
-    NGINX
+    ANGIE
   end
 
   def privacy(unassigned: false, custom_html: nil, item: nil, quic: false)
@@ -688,7 +688,7 @@ module Proxy
         }
       CONF
     end
-    <<~NGINX
+    <<~ANGIE
       #{errors(unassigned: unassigned, custom: !!custom_html)}
       #{custom_locations}
       # An early bad request can have no URI and never reach the default
@@ -708,11 +708,11 @@ module Proxy
         default_type text/plain;
         return 403 'Request failed';
       }
-    NGINX
+    ANGIE
   end
 
   def metrics_server
-    <<~NGINX
+    <<~ANGIE
       server {
         #{listen(metrics_port, 'default_server')}
         #{privacy}
@@ -733,12 +733,12 @@ module Proxy
         }
         location / { access_log off; return 404; }
       }
-    NGINX
+    ANGIE
   end
 
   def management(settings)
     domain = settings['management_domain'].to_s
-    <<~NGINX
+    <<~ANGIE
       server {
         #{privacy}
         set $gate_log_scope admin;
@@ -749,7 +749,7 @@ module Proxy
         location = /metrics { return 404; }
         #{management_locations}
       }
-    NGINX
+    ANGIE
   end
 
   def default_page(settings)
@@ -768,12 +768,12 @@ module Proxy
              when 'redirect'
                redirect('redirect_code'=>302, 'redirect_url'=>settings['default_redirect_url'])
              when 'html'
-               <<~NGINX
+               <<~ANGIE
                  default_type text/html;
                  add_header Content-Security-Policy "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; frame-ancestors 'none'" always;
                  root #{directory};
                  try_files /#{default_page(settings)} =404;
-               NGINX
+               ANGIE
              when 'welcome'
                'default_type text/html; return 200 "<!doctype html><title>Welcome</title><h1>Welcome</h1>";'
              else
@@ -797,31 +797,31 @@ module Proxy
     end
     config = matches.group_by { |_, selector| selector }.map.with_index do |(selector, paths), index|
       uri = index.zero? ? '/_nrg/check' : "/_nrg/check/#{index}"
-      check = <<~NGINX
+      check = <<~ANGIE
         location = #{uri} {
           internal;
           #{scgi_backend(scope || 'global', check: true, redirect: !!scope, selector: selector, cookie: nil)}
         }
-      NGINX
+      ANGIE
       check + paths.map do |path, _|
-        <<~NGINX
+        <<~ANGIE
           location #{path} {
             auth_request #{uri};
             root #{directory}/empty;
             try_files /_never_exists @reply;
           }
-        NGINX
+        ANGIE
       end.join
     end.join
     config << "location @reply { #{action} }\n"
   end
 
   def portal(scope, prefix: '/_gate', cookie: '$http_cookie')
-    <<~NGINX
+    <<~ANGIE
       location ^~ #{prefix}/ {
         #{scgi_backend(scope, cookie: cookie)}
       }
-    NGINX
+    ANGIE
   end
 
   def validate_console!(item)
@@ -840,7 +840,7 @@ module Proxy
   # session and CSRF cookies never need to enter the outer sign-in form.
   def console_cookie_maps(id)
     session = "__Host-s_#{Digest::SHA256.hexdigest("hosts:#{id}")[0,12]}"
-    <<~NGINX
+    <<~ANGIE
       map $http_cookie $outer_session_#{id} {
         default "";
         "~(?:^|; *)(#{session}=[A-Za-z0-9_-]{43})(?:;|$)" $1;
@@ -849,13 +849,13 @@ module Proxy
         default "";
         "~(?:^|; *)(__Host-nrg_access=[a-f0-9]{64})(?:;|$)" $1;
       }
-    NGINX
+    ANGIE
   end
 
   def console_locations(item, scope)
     id = Integer(item['id'])
     cookie = login?(item) ? %Q("$outer_session_#{id}; $outer_csrf_#{id}") : nil
-    <<~NGINX
+    <<~ANGIE
       client_max_body_size 100m;
       location = /api { return 404; }
       location ^~ /api/ { return 404; }
@@ -874,16 +874,16 @@ module Proxy
         return 403;
       }
       #{management_locations(item)}
-    NGINX
+    ANGIE
   end
 
   def basic_prompt
-    <<~NGINX
+    <<~ANGIE
       if ($gate_redirect = prompt) {
         add_header WWW-Authenticate 'Basic realm="Restricted", charset="UTF-8"' always;
         return 401 'Request failed';
       }
-    NGINX
+    ANGIE
   end
 
   def access(item, uri: '/_nrg/check', inherit: true, extra_errors: [], custom: false)
@@ -891,7 +891,7 @@ module Proxy
     # and 404s, try_files jumps to the final handler *after* authorization.
     basic = item['login'] == 'basic'
     gui = login?(item) && !basic
-    <<~NGINX
+    <<~ANGIE
       auth_request #{uri};
       #{"auth_delay #{Integer(Store.settings.fetch('login_delay', 5)).clamp(2, 60)}s;" if basic}
       recursive_error_pages on;
@@ -909,7 +909,7 @@ module Proxy
         else
           custom ? 'error_page 403 /_nrg/custom-forbidden;' : 'error_page 403 = @gate_forbidden;'
         end}
-    NGINX
+    ANGIE
   end
 
   # proxy_pass with a URI replaces the matched prefix after authorization.
@@ -1016,7 +1016,7 @@ module Proxy
     expected_name = index.zero? ? upstream_tls_name(item) : ''
     ca = verify ? upstream_ca(item) : ''
     trust = ca.empty? ? '/etc/ssl/certs/ca-certificates.crt' : "#{directory}/#{upstream_ca_filename(ca)}"
-    check = <<~NGINX
+    check = <<~ANGIE
       location = #{uri} {
         internal;
         # Only the public location enforces upload size. This check receives no body.
@@ -1024,7 +1024,7 @@ module Proxy
         #{acl&.check(item, effective, index)}
         #{scgi_backend(scope, check: true, selector: selector, basic: effective['login'] == 'basic')}
       }
-    NGINX
+    ANGIE
     if item['maintenance_enabled']
       return check + mappings(route, prefixes).map do |match, _|
         <<~CONF
@@ -1043,7 +1043,7 @@ module Proxy
                else ''
                end
     check + mappings(route, prefixes).map do |match, target|
-      <<~NGINX
+      <<~ANGIE
         location #{match} {
           #{access(effective, uri: uri, inherit: policy.nil?, extra_errors: recovery.empty? ? [] : [502, 504], custom: custom)}
           #{recovery}
@@ -1081,7 +1081,7 @@ module Proxy
           #{item['cache'] ? 'expires $asset_age;' : ''}
           #{RamEvents.directives(route['advanced'])}
         }
-      NGINX
+      ANGIE
     end.join
   end
 
@@ -1097,27 +1097,27 @@ module Proxy
       unless prefixes.include?('')
         blocks << 'location / { return 404; }'
         if login?(item) && item['login'] != 'basic'
-          blocks << <<~NGINX
+          blocks << <<~ANGIE
             location = / {
               #{access(item, custom: custom)}
               root #{directory}/empty;
               try_files /_never_exists @source;
             }
             location @source { return 302 #{prefixes.first}/; }
-          NGINX
+          ANGIE
         end
       end
       blocks.join("\n")
     when 'redirect', 'dead'
       response = item['type'] == 'dead' ? 'return 404;' : redirect(item)
-      <<~NGINX
+      <<~ANGIE
         location / {
           #{access(item, custom: custom)}
           root #{directory}/empty;
           try_files /_never_exists @destination;
         }
         location @destination { #{response} }
-      NGINX
+      ANGIE
     else
       raise ConfigError, 'Unknown host type'
     end
@@ -1129,11 +1129,11 @@ module Proxy
     return unless item['type'] == 'proxy' && !item['target'].to_s.empty?
     upstream(item)
     server = endpoint(host(item['target'].to_s.split('/').first))
-    <<~NGINX
+    <<~ANGIE
       set $forward_scheme #{item.fetch('scheme', 'http')};
       set $server #{server};
       set $port #{port(item['port'])};
-    NGINX
+    ANGIE
   end
 
   def requires_https?(item)
@@ -1232,11 +1232,11 @@ module Proxy
     upgrade_code = item['force_ssl'] ? 301 : 308
     secure_port = https_port == 443 ? '' : ":#{https_port}"
     hsts = item['hsts'] && secure
-    exploits = <<~'NGINX'
+    exploits = <<~'ANGIE'
       if ($args ~* "(union.+select|base64_decode|proc/self/environ|(%3c|<)script|=\.\./|=https?://)") { return 403; }
       if ($uri ~* "/(\.env|\.git|\.svn)(/|$)") { return 403; }
-    NGINX
-    plain = <<~NGINX if force
+    ANGIE
+    plain = <<~ANGIE if force
       server {
         #{listen(http_port)}
         set $gate_log_scope #{console ? 'admin' : scope};
@@ -1246,8 +1246,8 @@ module Proxy
         #{challenge(item)}
         #{guarded_response("return #{upgrade_code} https://$host#{secure_port}$request_uri;", scope: scope, item: item, prefixes: prefixes)}
       }
-    NGINX
-    config = <<~NGINX
+    ANGIE
+    config = <<~ANGIE
       server {
         #{listen(http_port) unless force}
         set $gate_log_scope #{console ? 'admin' : scope};
@@ -1263,13 +1263,13 @@ module Proxy
         #{exploits if item['block_exploits']}
         location ^~ /_nrg/ { return 404; }
         #{login?(item) ? portal(scope) : 'location ^~ /_gate/ { return 404; }' unless console}
-    NGINX
+    ANGIE
     if stream
       config << guarded_response('return 303 /_gate/stream;', scope: scope)
     elsif console
       config << console_locations(item, scope)
     else
-      config << <<~NGINX
+      config << <<~ANGIE
         location = /_nrg/check {
           internal;
           #{scgi_backend(scope, check: true, basic: item['login'] == 'basic')}
@@ -1292,7 +1292,7 @@ module Proxy
         #{RamEvents.directives(item['advanced'])}
         #{locations(item, prefixes, acl, custom: !!custom_html)}
         #{availability_config(item, quic: quic) if item['type'] == 'proxy'}
-      NGINX
+      ANGIE
     end
     (force ? plain : '') + config + "}\n"
   end
@@ -1382,7 +1382,7 @@ module Proxy
           default $event_input;
           /[redacted] /[redacted];
           /.well-known/acme-challenge/[redacted] /.well-known/acme-challenge/[redacted];
-          "~*^(?<gate_log_prefix>.*?#{AccessURL.markers(settings, nginx: true)})" "$gate_log_prefix/[redacted]";
+          "~*^(?<gate_log_prefix>.*?#{AccessURL.markers(settings, angie: true)})" "$gate_log_prefix/[redacted]";
         }
         #{allowed_maps.join}map $gate_log_scope $scoped_event_url {
           default "";
@@ -1411,7 +1411,7 @@ module Proxy
     elsif !destinations.empty?
       url_field = ',"url":"$assigned_url"'
     end
-    <<~NGINX
+    <<~ANGIE
         # Select the incoming protocol once in Angie. Keep $scheme for
         # URLs, access checks and forwarded headers.
         map $server_protocol $event_protocol {
@@ -1506,7 +1506,7 @@ module Proxy
         }
         #{url_maps}log_format safe escape=json '{"scope":"$gate_log_scope","ip":"$event_ip","time":"$msec","method":"$event_method","bytes":$body_bytes_sent,"duration":$request_time,"status":$status#{url_field},"gateway":$gateway_failure,"received":$request_length,"source":"$log_source","scheme":"$log_protocol$log_proxy_suffix","block":"$event_block"}';
         access_log #{events_dir}/access.log safe#{RamEvents.active? ? ' buffer=32k flush=500ms' : ''} if=$event_needed;
-    NGINX
+    ANGIE
   end
   private :access_logging
 
@@ -1557,7 +1557,7 @@ module Proxy
     end
     advanced_http = RamEvents.directives(settings['advanced_http'])
     pools = pool_configs(hosts, settings)
-    config = <<~NGINX
+    config = <<~ANGIE
       load_module #{safe_file(ENV.fetch('NGINX_HEADERS_MODULE', '/usr/lib/angie/modules/ngx_http_headers_more_filter_module.so'))};
       #{stream_config(streams, monitoring: monitoring)}
       #{'user root root;' if Process.euid.zero? && ENV['YSNP_CONTAINER'] == '1'}
@@ -1677,7 +1677,7 @@ module Proxy
         #{metrics_server}
         #{servers.join("\n")}
       }
-    NGINX
+    ANGIE
     # Custom server/location directives must not re-enable a log with no reader.
     unless monitoring || RuntimeDirectory.managed_logs?(config, events_dir, runtime, monitoring: false)
       raise ConfigError, 'Remove custom log directives and external includes before disabling monitoring.'
@@ -1686,8 +1686,8 @@ module Proxy
   end
 
   def validate(file, binary: 'angie')
-    RuntimeDirectory.prepare_nginx(Store.data)
-    cmd = NginxIsolation.command(Store.data, binary)
+    RuntimeDirectory.prepare_angie(Store.data)
+    cmd = AngieIsolation.command(Store.data, binary)
     log, result = Open3.capture2e(*cmd, '-e', 'stderr', '-t', '-p', "#{directory}/", '-c', file, unsetenv_others: true)
     raise ConfigError, log.lines.first(5).join unless result.success? && !log.include?('conflicting server name')
   end

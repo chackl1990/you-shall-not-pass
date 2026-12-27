@@ -61,7 +61,7 @@ These are the main file permissions when Landlock is enforced. They apply inside
 | Gem installer | Read dependency manifests, validation code and build tools. Write to `/app/gems` and `/dev/null`. |
 | Application and runtime update workers | Read the files needed for the selected job and prepare changes in private staging directories. No access to `/data`. |
 
-The [Angie launcher](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/lib/nginx_isolation.rb) applies the profile before configuration testing and startup. Workers inherit the master’s profile, including permission to read live private keys. Configuration and certificate directories remain readable across atomic file replacements. Custom directives that require files outside this profile can fail validation or fail when serving a request.
+The [Angie launcher](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/lib/angie_isolation.rb) applies the profile before configuration testing and startup. Workers inherit the master’s profile, including permission to read live private keys. Configuration and certificate directories remain readable across atomic file replacements. Custom directives that require files outside this profile can fail validation or fail when serving a request.
 
 **Trust boundary.** The supervisor retains write access for activation. Ruby-Management can read application secrets. Installed gems and [DNS provider scripts](certificates.md) run with the permissions of the process that loads them. Keep the application mount, cache and provider code under operator control. See [remaining risks](https://github.com/chackl1990/you-shall-not-pass/blob/main/SECURITY.md#isolation-and-remaining-risks).
 

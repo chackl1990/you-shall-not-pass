@@ -58,8 +58,10 @@ class UpdatesTest < GateTest
         {'tag_name'=>'v3','prerelease'=>true,'published_at'=>'2026-02-01T00:00:00Z'},
         {'tag_name'=>'v2','prerelease'=>true,'published_at'=>'2026-01-01T00:00:00Z'}],
       "git/commits/#{SHA}"=>{'tree'=>{'sha'=>TREE}},
-      "git/trees/#{TREE}"=>{'tree'=>[{'path'=>'app','type'=>'tree','sha'=>APP}]},
-      "git/trees/#{APP}?recursive=1"=>@tree
+      "git/trees/#{TREE}?recursive=1"=>{'truncated'=>false, 'tree'=>[
+        {'path'=>'app','type'=>'tree','sha'=>APP}, {'path'=>'README.md','type'=>'blob'},
+        *@entries.map { |entry| entry.merge('path'=>"app/#{entry['path']}") }
+      ]}
     }
     %w[tags/v1 tags/v2 tags/v3 heads/main].each do |ref|
       @api["git/ref/#{ref}"] = {'object'=>{'type'=>'commit','sha'=>SHA}}
@@ -72,6 +74,115 @@ class UpdatesTest < GateTest
     @api["actions/workflows/rubytest.yml/runs?branch=main&event=push&head_sha=#{SHA}&per_page=1"] = {'workflow_runs'=>@runs}
     @api['actions/runs/7/jobs?filter=latest'] = {'jobs'=>[@job]}
     @fixture = ->(path) { @api.fetch(path) }
+  end
+
+  def github_http(host, status, headers = {}, &inspect_request)
+    response = Net::HTTPResponse::CODE_TO_OBJ.fetch(status).new('1.1',status,'test')
+    headers.each { |k,v| response[k] = v }
+    response.define_singleton_method(:read_body) { |&block| block.call('{}') }
+    http = Net::HTTP.new(host,443,nil)
+    http.define_singleton_method(:request) do |req, &block|
+      inspect_request&.call(req)
+      block.call(response)
+    end
+    http
+  end
+
+  def test_optional_secret_is_bounded_and_never_used_for_raw_downloads
+    Dir.mktmpdir do |dir|
+      path = File.join(dir,'token')
+      @github.stub(:token_path,path) { assert_nil @github.token }
+      File.write(path,"github_pat_test\n",perm:0o600)
+      client = GithubUpdates.new
+      client.stub(:token_path,path) { assert_equal 'github_pat_test', client.token }
+      ["invalid\nheader", 'a' * 513, ''].each do |bad|
+        File.write(path,bad)
+        client = GithubUpdates.new
+        client.stub(:token_path,path) do
+          assert_raises(GithubUpdates::AccessError) { client.token }
+        end
+      end
+      client = GithubUpdates.new
+      raw = github_http('raw.githubusercontent.com','403') { |req| refute req['Authorization'] }
+      client.stub(:connect, ->(_host,&block) { block.call(raw) }) do
+        error = assert_raises(GithubUpdates::AccessError) { client.signature(SHA, @manifest) }
+        assert_includes error.message, 'file download (HTTP 403)'
+      end
+    end
+  end
+
+  def test_token_is_only_sent_to_api_and_quota_does_not_contain_it
+    github = GithubUpdates.new
+    github.stub(:token,'github_pat_example') do
+      api = github_http('api.github.com','200', 'x-ratelimit-remaining'=>'37',
+                        'x-ratelimit-limit'=>'60','x-ratelimit-reset'=>'1900000000') do |req|
+        assert_equal 'Bearer github_pat_example', req['Authorization']
+      end
+      assert_equal '{}', github.request(api, '/repos/example', 100)
+      raw = github_http('raw.githubusercontent.com','200') { |req| refute req['Authorization'] }
+      github.request(raw,'/app/file',100)
+      assert_equal '37,60,1900000000,-,-,-', github.report
+      assert_equal 'ok', @github.worker_result("ok #{github.report}")
+      assert_equal github.quota, @github.quota
+      assert_raises(IOError) { @github.worker_result('failed arbitrary text') }
+    end
+  end
+
+  def test_api_denial_and_limit_are_distinct_and_cooldown_skips_network
+    now = Time.now.to_i
+    api = 'api.github.com'
+    denied = github_http(api,'403')
+    @github.stub(:token,nil) do
+      error = assert_raises(GithubUpdates::AccessError) { @github.request(denied,'/',100) }
+      assert_includes error.message, 'Access denied'
+      refute @github.quota['retry']
+      limited = github_http(api,'403', 'x-ratelimit-remaining'=>'0', 'x-ratelimit-reset'=>(now+300).to_s)
+      error = assert_raises(GithubUpdates::AccessError) { @github.request(limited,'/',100) }
+      assert_includes error.message, 'HTTP 403'
+      assert_equal now+300, @github.quota['retry']
+      assert_raises(GithubUpdates::AccessError) { @github.request(github_http(api,'200') { flunk },'/',100) }
+    end
+    client = GithubUpdates.new
+    client.stub(:token,nil) do
+      busy = github_http(api,'429','retry-after'=>'90')
+      assert_raises(GithubUpdates::AccessError) { client.request(busy,'/',100) }
+      assert_operator client.quota['retry'], :>=, now+90
+      error = assert_raises(GithubUpdates::AccessError) { @github.worker_result("failed #{client.report}") }
+      assert_includes error.message, 'HTTP 429'
+    end
+    @github.stub(:resolve, ->(*) { raise GithubUpdates::AccessError, 'Rate limited' }) do
+      Updates.perform(Updates.state, github:@github, files:@files)
+    end
+    @github.stub(:resolve, ->(*) { flunk }) do
+      row = Updates.perform(Updates.state, github:@github, files:@files)
+      assert_includes row['error'], 'paused'
+      assert_equal client.quota, row['github']
+    end
+  ensure
+    Updates.instance_variable_set(:@cooldown,nil)
+  end
+
+  def test_only_immutable_tree_is_cached_and_truncation_fails_closed
+    Updates.instance_variable_set(:@tree_cache,nil)
+    calls = []
+    @github.stub(:api, ->(path) { calls << path; @fixture.call(path) }) do
+      row = Updates.perform({'source'=>'main'}, github:@github, files:@files)
+      assert_equal SHA, row['sha']
+      assert_equal 5, calls.size
+      calls.clear
+      row = Updates.perform(row, github:@github, files:@files)
+      assert_equal SHA, row['sha']
+      assert_equal 3, calls.size
+      assert_equal 'git/ref/heads/main', calls.first
+      @run['conclusion'] = 'failure'
+      refute Updates.perform(row, github:@github, files:@files)['available']
+      @run['conclusion'] = 'success'
+      @github.tree_cache = nil
+      @api["git/trees/#{TREE}?recursive=1"]['truncated'] = true
+      assert_raises(UpdateFiles::Invalid) { @github.tested_tree(SHA) }
+    end
+  ensure
+    Updates.instance_variable_set(:@tree_cache,nil)
   end
 
   def test_ruby_patch_compatibility
@@ -278,7 +389,11 @@ class UpdatesTest < GateTest
     assert_equal 403, request.call(manager,'POST',form).status
     assert_equal 422, request.call(admin,'POST',form).status
     assert_equal 'latest', Updates.state['source']
+    Store.save('updates', Updates.state.merge('github'=>{'remaining'=>0,'limit'=>60,'reset'=>1900000000,'retry'=>1900000010}))
     page = request.call(admin,'GET',{}).body
+    assert_includes page, '0 of 60 requests remaining'
+    assert_includes page, 'Retry after'
+    assert_includes page, 'data-time="1900000010"'
     assert_includes page, 'docker compose restart gate'
     assert_match(/name="interval_hours"[^>]+value="6"/, page)
     assert_includes page, 'Automatic checks only list available changes.'

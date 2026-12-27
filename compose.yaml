@@ -33,6 +33,8 @@ services:
     volumes:
       - ./data:/data
       - ./app:/app
+      # Optional read-only GitHub REST API token for application updates
+      # - /etc/ysnp/github_token:/run/secrets/ysnp_github_token:ro
       # Mount the trusted update public key here (never the private key):
       # - ./ysnp-signing-public.pem:/etc/ysnp-update-signing.pub:ro
     environment:

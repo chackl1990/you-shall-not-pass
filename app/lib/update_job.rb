@@ -74,7 +74,7 @@ module UpdateJob
     return 'unsafe' if File.exist?(dest) || File.symlink?(dest)
     work = Dir.mktmpdir('.ysnp-download-', APP)
     status = launch(command, work, &report)
-    File.rename(work, dest) if status == 'ok'
+    File.rename(work, dest) if status.split.first == 'ok'
     status
   ensure
     FileUtils.remove_entry_secure(work) if work && File.directory?(work)
@@ -127,7 +127,12 @@ module UpdateJob
     pid = nil
     return 'failed' if LOCK.synchronize { @cancelled }
     return 'failed' unless %w[0 1].include?(state) && (!Isolation.available? || state == '1')
-    {0=>'ok', 10=>'current', 11=>'unsafe'}.fetch(code, 'failed')
+    result = {0=>'ok', 10=>'current', 11=>'unsafe'}.fetch(code, 'failed')
+    if STAGE.match?(command)
+      info = reader.read(72)
+      result += " #{info}" if info && /\A[0-9,\-]{1,71}\z/.match?(info)
+    end
+    result
   ensure
     reader&.close
     writer&.close

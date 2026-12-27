@@ -24,6 +24,8 @@ module ManagementIsolation
                                               File.realpath(tmp) == tmp && File.owned?(tmp)
       paths << [tmp, WORK]
     end
+    token = '/run/secrets/ysnp_github_token'
+    paths << [token, Isolation::READ_FILE] if File.file?(token) && !File.symlink?(token)
     read = SYSTEM + [ENV.fetch('NPM_DIR', '/migration'),
                      ENV.fetch('YSNP_METRICS_TOKEN_FILE', '/run/secrets/metrics_token')]
     executables = EXECUTABLES + [RbConfig.ruby]

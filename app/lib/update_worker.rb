@@ -21,6 +21,8 @@ module UpdateWorker
     read = Isolation::READ
     read |= Isolation::EXEC if build || (patch && patch[1] == 'nginx')
     paths = system.uniq.filter_map { |path| [path, read] if File.exist?(path) }
+    token = '/run/secrets/ysnp_github_token'
+    paths << [token, Isolation::READ_FILE] if !patch && File.file?(token) && !File.symlink?(token)
     if !patch || command == 'patch-ruby-build'
       # Source hashing and the Ruby preflight use the application tree.
       paths << [UpdateJob::APP, Isolation::READ]
@@ -57,18 +59,19 @@ module UpdateWorker
       raise 'Update isolation required'
     end
     report.write(isolated ? '1' : '0')
-    report.close
+    report.flush
     if stage
-      download(stage[1], work, main: stage[2] == 'main')
+      download(stage[1], work, main: stage[2] == 'main', report: report)
     else
+      report.close
       prepare(patch[1], patch[2], work, target)
     end
   end
 
-  def download(sha, work, main: false)
+  def download(sha, work, main: false, report: nil)
     require_relative 'updates'
+    github = GithubUpdates.new
     Timeout.timeout(300) do
-      github = GithubUpdates.new
       files = UpdateFiles.new(staging: work)
       manifest = files.manifest(github.tested_tree(sha))
       if main && UpdateSignature.unsigned_main?
@@ -78,6 +81,9 @@ module UpdateWorker
     end
   rescue UpdateFiles::Invalid
     exit 11
+  ensure
+    report.write(github.report.to_s) if report && github
+    report&.close
   end
 
   def prepare(component, action, work, target)

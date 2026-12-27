@@ -12,7 +12,40 @@ Set **Update check interval (hours)** to a whole number from 1 to 168. **Check R
 | Custom Release | Published release tag such as `v1.2.3`. Branches, repository URLs and arbitrary commit IDs are not accepted. |
 | Current main commit with passing Ruby tests | The current tip of main. The updater never falls back to an older commit. |
 
-Every source requires an Ed25519 signature (except an explicitly enabled unsigned main developer mode) and the latest matching rubytest workflow run for the exact target commit to have completed successfully on a push to main. The job and its Ruby test step must also have succeeded. The updater checks again before downloading. Missing or deleted runs, skipped steps and manual Docker builds cannot authorize updates. Checks can report that no matching release or successful test exists. Checks use HTTPS to api.github.com without credentials. A rate limit or unavailable API leaves installation disabled until a successful check. Set `YSNP_DISABLE_UPDATE_CHECK=1` to suppress scheduled app and runtime checks. Gem checks have a separate switch below.
+Every source requires an Ed25519 signature (except an explicitly enabled unsigned main developer mode) and the latest matching rubytest workflow run for the exact target commit to have completed successfully on a push to main. The job and its Ruby test step must also have succeeded. The updater checks again before downloading. Missing or deleted runs, skipped steps and manual Docker builds cannot authorize updates. Checks can report that no matching release or successful test exists. Checks use HTTPS and default to anonymous access. A rate limit or unavailable API leaves installation disabled until a successful check. Set `YSNP_DISABLE_UPDATE_CHECK=1` to suppress scheduled app and runtime checks. Gem checks have a separate switch below.
+
+## GitHub API usage
+
+**Operations → Updates** shows the last observed remaining requests, the limit and the reset time in your browser's time zone when GitHub supplies those headers. The page reads stored numbers. Opening it does not call GitHub. Another client using the same address or account can consume the same quota.
+
+| Successful main check | REST requests |
+| --- | ---: |
+| Previous implementation | 6 |
+| First check or changed commit | 5 |
+| Same commit with a cached file list | 3 |
+| During a known cooldown | 0 |
+
+Counts exclude raw file and signature downloads and the separate installation check. Release lookup and annotated tags can cost extra requests. The updater resolves the branch or tag again and checks the exact main workflow and job every time. A recursive Git tree replaces two directory requests. Truncated results fail closed. Management keeps one verified file list of up to 256 KiB in RAM. A cache hit still requires signature verification and comparison with local files. The isolated installation worker checks the commit independently. Restarting Management clears the cache and cooldown.
+
+- **HTTP 401** means authentication failed. Check the token and its expiry.
+- **HTTP 403** without quota or retry evidence indicates denied access. Check network policy and repository permissions. A 403 with zero remaining requests or a retry instruction is treated as a limit.
+- **HTTP 429** indicates throttling. The updater uses the later applicable time from `Retry-After` and an exhausted quota's `X-RateLimit-Reset`. Without usable timing information it waits 60 seconds. Check again after the displayed time or wait for the next scheduled check. There is no background retry loop.
+
+### Optional GitHub token
+
+Anonymous access remains available. To use an authenticated quota, create a dedicated [fine-grained personal access token](https://github.com/settings/personal-access-tokens/new) with a short expiry. Limit access to the public project. The updater only reads repository contents, releases and Actions runs and jobs. If granting repository permissions, choose **Contents → Read-only** and **Actions → Read-only**. Never grant write access or use the application signing key.
+
+1. On the Docker host, create a private directory `/etc/ysnp` and a root-owned regular file `/etc/ysnp/github_token` with mode `0600`. Use a secure editor to store just the token on one line. Keep it outside the checkout, the build context and the data volume.
+2. Uncomment the following entry under `services.gate.volumes` in the host's Compose file.
+
+   ```yaml
+   - /etc/ysnp/github_token:/run/secrets/ysnp_github_token:ro
+   ```
+
+3. Run `docker compose up -d --force-recreate gate` from the Compose directory. This interrupts active sessions and streams. Choose **Check Ruby App Update** and confirm the quota. “Token file configured” indicates the file exists. A successful response confirms access.
+4. To rotate the token, replace the file securely and recreate the container. To return to anonymous access, remove the mount, recreate the container and revoke the unused token.
+
+The bearer header is sent only to `api.github.com`. Public files and signatures on `raw.githubusercontent.com` remain anonymous. See [GitHub REST rate limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api).
 
 ## Prepare and restart
 

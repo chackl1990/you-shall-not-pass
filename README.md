@@ -409,6 +409,8 @@ See the [full migration guide](docs/migration.md) for identity conflicts, access
 
 **Operations → Updates** checks for app, gem, Ruby and Angie updates at startup and every 6 hours by default. Set the interval to 1–168 hours on that page. Installing updates requires administrator action. Every application source requires a successful `rubytest` run and an Ed25519 signature for the exact commit. The provided public key is built into the image; see [automatic signing after tests](docs/updates.md#automatic-application-signing). Use **Check gems** and **Update** next to one gem or **Update gems** for all. Restart Ruby to activate compatible changes. Gems remain independently updateable for emergency security fixes. The red dot indicates a pending restart.
 
+The Updates page shows the remaining GitHub API quota and reset or retry times. An unchanged main check uses three REST requests with a warm cache, down from six. [Configure an optional read-only GitHub token](docs/updates.md#optional-github-token) for authenticated checks. Anonymous checks remain the default.
+
 If you [replace the mounted application manually](docs/development.md#replace-the-mounted-application), stop the container before copying files. At startup the updated launcher [sets a prepared update aside](docs/updates.md#when-local-files-change) if managed files have changed since preparation or the original file hashes are missing.
 
 | Prepared change | Action |

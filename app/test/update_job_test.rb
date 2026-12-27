@@ -148,6 +148,10 @@ class UpdateJobTest < Minitest::Test
             end
             def tested_tree(id)
               abort if ENV['DATA'] || ENV['RUBYOPT'] || ENV['TEST_SECRET']
+              if id == 'b' * 40
+                @quota = {'remaining'=>0, 'limit'=>60, 'reset'=>1900000000, 'retry'=>1900000000, 'code'=>403}
+                raise AccessError, 'Rate limited'
+              end
               raise UpdateFiles::Invalid if id == 'a' * 40
               @data = UpdateFiles::REQUIRED.to_h { |name| [name, name == '.ruby-version' ? RUBY_VERSION : name] }
               files = UpdateFiles.new
@@ -170,6 +174,7 @@ class UpdateJobTest < Minitest::Test
         require_relative 'lib/update_files'
         Isolation.start!
         abort unless UpdateJob.run("app-stage #{'a' * 40}") == 'unsafe'
+        abort unless UpdateJob.run("app-stage #{'b' * 40}") == 'failed 0,60,1900000000,1900000000,403,-'
         abort unless Dir.glob('.ysnp-*').empty?
         sha = 'f' * 40
         state = []

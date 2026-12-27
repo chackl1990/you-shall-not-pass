@@ -86,6 +86,16 @@
     <dl class="row mb-2">
       <dt class="col-4">Installed</dt><dd class="col-8 text-break"><code><%= h Updates.running %></code></dd>
       <dt class="col-4">Last check</dt><dd class="col-8"><% if state['checked'] %><time data-time="<%= state['checked'] %>"><%= Time.at(state['checked']).utc %></time><% else %>—<% end %></dd>
+      <dt class="col-4">GitHub API</dt>
+      <dd class="col-8"><%= File.file?(GithubUpdates::TOKEN_FILE) ? 'Token file configured' : 'Anonymous' %>
+        <% quota = state['github'] || {} %>
+        <% if quota['remaining'] %> · <%= quota['remaining'].to_i %><% if quota['limit'] %> of <%= quota['limit'].to_i %><% end %> requests remaining at last response<% end %>
+      </dd>
+      <% {'reset'=>'Quota resets', 'retry'=>'Retry after'}.each do |field, label| %>
+        <% if quota[field] %>
+          <dt class="col-4"><%= label %></dt><dd class="col-8"><time data-time="<%= quota[field].to_i %>"><%= Time.at(quota[field].to_i).utc %></time></dd>
+        <% end %>
+      <% end %>
       <% if state['sha'] %>
         <dt class="col-4">Target</dt><dd class="col-8 text-break"><%= h state['label'] %> · <code><%= h state['sha'][0,12] %></code></dd>
       <% end %>

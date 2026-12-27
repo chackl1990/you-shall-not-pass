@@ -78,6 +78,16 @@
         <div class="col-12" id="dns-settings" hidden>
           <% Certificates.providers.each do |slug, provider| %>
             <div class="row g-3" data-provider="<%= h(slug) %>" hidden>
+              <% if provider['fields'].include?('exclusive') %>
+                <div class="col-12 text-warning">Use an isolated ACME zone with no other writers. This adapter may replace records. Enter yes in Exclusive to confirm.</div>
+              <% end %>
+              <% if %w[acmedns cloudxns cpanel directadmin edgedns ispconfig plesk].include?(slug) %>
+                <div class="col-12">Set YSNP_DNS_<%= h(slug.upcase) %>_HOST to the trusted HTTPS hostname on the server first.</div>
+              <% elsif slug == 'rfc2136' %>
+                <div class="col-12">Configure YSNP_DNS_RFC2136_SERVER on the server. Use a Base64 HMAC-SHA256 TSIG secret.</div>
+              <% elsif slug == 'dnsmulti' %>
+                <div class="col-12">Enter a JSON object mapping each zone to its provider slug and credentials. The longest matching zone wins.</div>
+              <% end %>
               <% provider['fields'].each do |field| %>
                 <% if slug == 'cloudflare' && field == 'zone_id' %>
                   <details class="col-md-6">

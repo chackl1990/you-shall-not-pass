@@ -1,8 +1,8 @@
 # DNS-01 adapters
 
-Use a **single authoritative zone per order**. Enter the zone as a lower-case ASCII DNS name such as `example.org`. Supply zone or domain identifiers exactly as shown in the provider control panel. For a wildcard certificate the provider receives a TXT owner such as `_acme-challenge.example.org`. The scripts handle the provider’s required relative or fully qualified name.
+Use a **single authoritative zone per order** unless you select DNS multi. Enter the zone as a lower-case ASCII DNS name such as `example.org`. Supply zone or domain identifiers exactly as shown in the provider control panel. For a wildcard certificate the provider receives a TXT owner such as `_acme-challenge.example.org`. The scripts handle the provider’s required relative or fully qualified name.
 
-See [TLS certificates](certificates.md) for the UI, storage and custom provider contract. This guide covers the additional adapters in [providers/dns](../app/providers/dns/). Each link points to a vendor reference.
+See [TLS certificates](certificates.md) for the UI, storage and custom provider contract. This guide covers the additional adapters in [providers/dns](../app/providers/dns/). The first table links to vendor references. The second links to the Ruby implementations.
 
 | Adapter | Required fields | DNS operation |
 | --- | --- | --- |
@@ -33,8 +33,86 @@ Set the container environment variable `NRG_POWERDNS_HOST` to the operator-contr
 
 Use a server with [EXTEND and PRUNE support](https://doc.powerdns.com/authoritative/changelog/5.1.html). Older servers lacking these operations cannot safely apply the narrow changes required here. Never use a zone-wide replacement for a single ACME token.
 
+## Additional native integrations
+
+Choose **Certificates → New certificate → Let's Encrypt → Validation**. All credential fields are strings. The 62 entries below complete the [NPM v2.17.1 catalog](npm-feature-matrix.md#dns-integrations-90). These are experimental integrations. No Certbot, Python runtime, downloaded provider scripts or background polling are required. Install the updated bundle before restarting Management. Existing encrypted provider records keep their format. Re-enter credentials when migrating from another product.
+
+**Protect existing DNS data.** When the form asks for `exclusive`, enter `yes` only for an isolated ACME zone with no other writers or production records. Some APIs replace a whole TXT set or release a single slot. Namecheap and EuroDNS write a whole zone. Their extra read before saving cannot prevent a concurrent update. Namecheap only accepts plain challenge TXT records here. Beget needs a pre-existing, dedicated challenge subdomain. STRATO requires an otherwise empty TXT/CNAME form. Do not run parallel orders against these zones.
+
+* Set any listed `YSNP_DNS_*_HOST` in the container environment before startup. Use a trusted hostname only, without scheme, path or port. Panel access requires HTTPS on 443 with a valid certificate. For a panel on another port, provide a trusted HTTPS endpoint. Edge DNS requires the assigned Akamai API hostname. ACME-DNS requires prior registration, the full original challenge owner in `owner` and the matching CNAME delegation.
+* RFC 2136 requires `YSNP_DNS_RFC2136_SERVER` set to the DNS server IP, TCP port 53, a fully qualified TSIG key name and a Base64 HMAC-SHA256 secret. Restrict updates to challenge TXT records. TSIG authenticates DNS traffic without encrypting it.
+* For Google, OCI and TransIP, encode the entire PEM private key as single-line Base64. Use Google service account email and managed zone ID. For OCI supply the tenancy and user OCIDs, fingerprint, commercial region and zone OCID. Route 53 uses the standard AWS partition and a hosted zone ID without the path prefix. Azure uses the public cloud and a service principal. Use narrowly scoped credentials.
+* Google Domains and CloudXNS are legacy protocols. Confirm continued service and domain ownership independently before using credentials. CloudXNS requires explicit opt-in via `YSNP_DNS_CLOUDXNS_HOST` set to `www.cloudxns.net` and uses the legacy vendor MD5 authenticator. The Hetzner names both use current Cloud credentials.
+* FreeDNS, Hurricane Electric, STRATO, Hover and 1st Domains depend on panel login behavior. Changed markup, MFA or interactive challenges may prevent operation. Keep MFA enabled and choose a scoped API or delegated validation when needed. ACME-DNS and HE-DDNS retain a value until rotation.
+* DNS multi accepts one compact JSON object in `routes_json`. The most specific matching zone selects a registered adapter. Recursion is rejected. For example, `{"example.org":{"provider":"timeweb","credentials":{"api_token":"REPLACE"}}}`. The map key supplies the zone. Do not put secrets in source control.
+
+| Adapter | Required fields | Service or environment variable |
+| --- | --- | --- |
+| [`acmedns`](../app/providers/dns/acmedns.rb) | `zone`, `username`, `password`, `subdomain`, `owner` | `YSNP_DNS_ACMEDNS_HOST` |
+| [`active24`](../app/providers/dns/active24.rb) | `zone`, `api_key`, `api_secret`, `service_id` | `rest.active24.cz` |
+| [`aliyun`](../app/providers/dns/aliyun.rb) | `zone`, `access_key_id`, `secret_key` | `alidns.aliyuncs.com` |
+| [`azure`](../app/providers/dns/azure.rb) | `zone`, `tenant_id`, `client_id`, `client_secret`, `subscription`, `resource_group`, `exclusive` | `management.azure.com` |
+| [`baidu`](../app/providers/dns/baidu.rb) | `zone`, `access_key`, `secret_key` | `dns.baidubce.com` |
+| [`beget`](../app/providers/dns/beget.rb) | `zone`, `username`, `password`, `exclusive` | `api.beget.com` |
+| [`cdmon`](../app/providers/dns/cdmon.rb) | `zone`, `api_key` | `api-domains.cdmon.services` |
+| [`cloudxns`](../app/providers/dns/cloudxns.rb) | `zone`, `api_key`, `secret`, `domain_id` | `YSNP_DNS_CLOUDXNS_HOST` |
+| [`constellix`](../app/providers/dns/constellix.rb) | `zone`, `api_key`, `secret_key`, `domain_id` | `api.dns.constellix.com` |
+| [`corenetworks`](../app/providers/dns/corenetworks.rb) | `zone`, `username`, `password` | `beta.api.core-networks.de` |
+| [`cpanel`](../app/providers/dns/cpanel.rb) | `zone`, `username`, `api_token` | `YSNP_DNS_CPANEL_HOST` |
+| [`ddnss`](../app/providers/dns/ddnss.rb) | `zone`, `api_token`, `exclusive` | `ddnss.de` |
+| [`desec`](../app/providers/dns/desec.rb) | `zone`, `api_token`, `exclusive` | `desec.io` |
+| [`directadmin`](../app/providers/dns/directadmin.rb) | `zone`, `username`, `password` | `YSNP_DNS_DIRECTADMIN_HOST` |
+| [`dnsmulti`](../app/providers/dns/dnsmulti.rb) | `routes_json` | `Zone map` |
+| [`dnspod`](../app/providers/dns/dnspod.rb) | `zone`, `login_token` | `dnsapi.cn` |
+| [`domainoffensive`](../app/providers/dns/domainoffensive.rb) | `zone`, `api_token`, `exclusive` | `my.do.de` |
+| [`duckdns`](../app/providers/dns/duckdns.rb) | `zone`, `api_token`, `exclusive` | `www.duckdns.org` |
+| [`easydns`](../app/providers/dns/easydns.rb) | `zone`, `api_token`, `api_key` | `rest.easydns.net` |
+| [`edgedns`](../app/providers/dns/edgedns.rb) | `zone`, `client_token`, `access_token`, `client_secret`, `exclusive` | `YSNP_DNS_EDGEDNS_HOST` |
+| [`edgeone`](../app/providers/dns/edgeone.rb) | `zone`, `secret_id`, `secret_key`, `zone_id` | `teo.intl.tencentcloudapi.com` |
+| [`eurodns`](../app/providers/dns/eurodns.rb) | `zone`, `app_id`, `api_key`, `exclusive` | `rest-api.eurodns.com` |
+| [`firstdomains`](../app/providers/dns/firstdomains.rb) | `zone`, `username`, `password` | `www2.1stdomains.nz` |
+| [`freedns`](../app/providers/dns/freedns.rb) | `zone`, `username`, `password`, `domain_id`, `exclusive` | `freedns.afraid.org` |
+| [`gcore`](../app/providers/dns/gcore.rb) | `zone`, `api_key`, `exclusive` | `api.gcore.com` |
+| [`google`](../app/providers/dns/google.rb) | `zone`, `project`, `managed_zone`, `client_email`, `private_key_base64`, `exclusive` | `dns.googleapis.com` |
+| [`googledomains`](../app/providers/dns/googledomains.rb) | `zone`, `access_token` | `acmedns.googleapis.com` |
+| [`he-ddns`](../app/providers/dns/he-ddns.rb) | `zone`, `password`, `exclusive` | `dyn.dns.he.net` |
+| [`he`](../app/providers/dns/he.rb) | `zone`, `username`, `password`, `zone_id` | `dns.he.net` |
+| [`hetzner`](../app/providers/dns/hetzner.rb) | `api_token`, `zone` | `api.hetzner.cloud` |
+| [`hosterby`](../app/providers/dns/hosterby.rb) | `zone`, `access_key`, `secret_key`, `order_id`, `exclusive` | `serviceapi.hoster.by` |
+| [`hostinger`](../app/providers/dns/hostinger.rb) | `zone`, `api_token`, `exclusive` | `developers.hostinger.com` |
+| [`hostingnl`](../app/providers/dns/hostingnl.rb) | `zone`, `api_key` | `api.hosting.nl` |
+| [`hover`](../app/providers/dns/hover.rb) | `zone`, `username`, `password` | `www.hover.com` |
+| [`inwx`](../app/providers/dns/inwx.rb) | `zone`, `username`, `password` | `api.domrobot.com` |
+| [`ip-projects`](../app/providers/dns/ip-projects.rb) | `zone`, `api_key` | `api.ip-projects.de` |
+| [`ispconfig`](../app/providers/dns/ispconfig.rb) | `zone`, `username`, `password`, `server_id`, `client_id`, `zone_id` | `YSNP_DNS_ISPCONFIG_HOST` |
+| [`isset`](../app/providers/dns/isset.rb) | `zone`, `api_token`, `domain_id` | `customer.isset.net` |
+| [`joker`](../app/providers/dns/joker.rb) | `zone`, `username`, `password`, `exclusive` | `svc.joker.com` |
+| [`kas`](../app/providers/dns/kas.rb) | `zone`, `username`, `password` | `kasapi.kasserver.com` |
+| [`leaseweb`](../app/providers/dns/leaseweb.rb) | `zone`, `api_key`, `exclusive` | `api.leaseweb.com` |
+| [`loopia`](../app/providers/dns/loopia.rb) | `zone`, `username`, `password` | `api.loopia.se` |
+| [`lws`](../app/providers/dns/lws.rb) | `zone`, `username`, `api_key` | `api.lws.net` |
+| [`mchost24`](../app/providers/dns/mchost24.rb) | `zone`, `api_token`, `domain_id` | `mc-host24.de` |
+| [`namecheap`](../app/providers/dns/namecheap.rb) | `zone`, `api_user`, `api_key`, `username`, `client_ip`, `exclusive` | `api.namecheap.com` |
+| [`nicru`](../app/providers/dns/nicru.rb) | `zone`, `client_id`, `client_secret`, `username`, `password`, `scope`, `service` | `api.nic.ru` |
+| [`njalla`](../app/providers/dns/njalla.rb) | `zone`, `api_token` | `njal.la` |
+| [`nsone`](../app/providers/dns/nsone.rb) | `zone`, `api_key`, `exclusive` | `api.nsone.net` |
+| [`oci`](../app/providers/dns/oci.rb) | `zone`, `region`, `zone_id`, `tenancy`, `user_id`, `fingerprint`, `private_key_base64` | `dns.<region>.oraclecloud.com` |
+| [`plesk`](../app/providers/dns/plesk.rb) | `zone`, `username`, `password`, `site_id` | `YSNP_DNS_PLESK_HOST` |
+| [`rcode0`](../app/providers/dns/rcode0.rb) | `zone`, `api_token`, `exclusive` | `my.rcodezero.at` |
+| [`regru`](../app/providers/dns/regru.rb) | `zone`, `username`, `password` | `api.reg.ru` |
+| [`rfc2136`](../app/providers/dns/rfc2136.rb) | `zone`, `key_name`, `secret` | `YSNP_DNS_RFC2136_SERVER` |
+| [`rockenstein`](../app/providers/dns/rockenstein.rb) | `zone`, `api_token`, `exclusive` | `api.rox.net` |
+| [`route53`](../app/providers/dns/route53.rb) | `zone`, `access_key_id`, `secret_access_key`, `zone_id`, `exclusive` | `route53.amazonaws.com` |
+| [`selectelv2`](../app/providers/dns/selectelv2.rb) | `zone`, `username`, `password`, `account_id`, `project_name`, `zone_id`, `exclusive` | `api.selectel.ru` |
+| [`strato`](../app/providers/dns/strato.rb) | `zone`, `username`, `password`, `package_id`, `exclusive` | `www.strato.de` |
+| [`tencentcloud`](../app/providers/dns/tencentcloud.rb) | `zone`, `secret_id`, `secret_key` | `dnspod.tencentcloudapi.com` |
+| [`timeweb`](../app/providers/dns/timeweb.rb) | `zone`, `api_token` | `api.timeweb.cloud` |
+| [`transip`](../app/providers/dns/transip.rb) | `zone`, `username`, `private_key_base64` | `api.transip.nl` |
+| [`wedos`](../app/providers/dns/wedos.rb) | `zone`, `username`, `password` | `api.wedos.com` |
+| [`zoneedit`](../app/providers/dns/zoneedit.rb) | `zone`, `username`, `api_token` | `dynamic.zoneedit.com` |
+
 ## Verification and operational limits
 
-Run `bundle exec ruby test/dns_adapters_test.rb` from `app/`. Tests intercept HTTP locally, check request methods, paths, authentication headers and JSON or form bodies, and exercise targeted cleanup including a rejected OVHcloud refresh. They do not prove successful publication at a live provider.
+Run `bundle exec ruby test/native_dns_test.rb` and `bundle exec ruby test/dns_adapters_test.rb` from `app/`. Tests intercept HTTP locally, check request methods, paths, authentication headers and JSON or form bodies, and exercise targeted cleanup including a rejected OVHcloud refresh. They do not prove successful publication at a live provider.
 
 Before production, use a test zone and ACME staging. Confirm the new value appears on every authoritative nameserver, the certificate validates, and cleanup retains other TXT values. Increase the propagation wait when required. An ambiguous timeout may leave a TXT record at the provider. Compare the exact value and name to your challenge before manual removal. Keep API credentials scoped to the intended zone and protect backups containing them.

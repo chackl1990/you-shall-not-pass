@@ -33,6 +33,17 @@ class MigrationTest < GateTest
     super
   end
 
+  def test_native_dns_import_keeps_provider_but_discards_credentials
+    @source.execute("CREATE TABLE certificate (id INTEGER,provider TEXT,domain_names TEXT,meta TEXT)")
+    metadata = JSON.generate(dns_provider: 'route53', dns_provider_credentials: 'sensitive-test-value')
+    @source.execute("INSERT INTO certificate VALUES (6,'letsencrypt',?,?)", [JSON.generate(['*.example.test']),metadata])
+    [Migration.preview,Migration.import].each do |report|
+      assert_equal 'route53', report.fetch('inventory').first.fetch('dns_provider')
+      refute_includes JSON.generate(report), 'sensitive-test-value'
+    end
+    assert_empty Store.all('certificates')
+  end
+
   def test_conflicting_credentials_are_restricted_to_the_imported_host
     @source.execute("INSERT INTO access_list_auth VALUES (1, 1, 'same', 'legacyA'), (2, 2, 'same', 'legacyB')")
     original = File.binread(@path)

@@ -66,7 +66,7 @@ To diagnose a 404, use the [HTTP-01 source filters](monitoring.md#http-01-respon
 
 ![HTTP-01 validation](screenshots/acme-validation.png)
 
-DNS-01 supports wildcards. Use one DNS zone per order with the DNS scripts below. Specify the propagation delay in seconds (0–900). Some providers require several minutes. Where possible restrict token privileges to DNS updates in that zone.
+DNS-01 supports wildcards. Use one DNS zone per order or select DNS multi to route different zones to their own adapters. Specify the propagation delay in seconds (0–900). Some providers require several minutes. Where possible restrict token privileges to DNS updates in that zone.
 
 | Provider | Required fields |
 | --- | --- |
@@ -79,7 +79,7 @@ DNS-01 supports wildcards. Use one DNS zone per order with the DNS scripts below
 | Porkbun | API key, secret API key, zone name |
 | Vultr | API token, zone name |
 
-The [additional DNS adapters](dns-providers.md) cover 20 more providers. With Cloudflare automatic discovery, the gateway tries each parent name, most specific first, and requires one active matching zone visible to the token. Use an explicit ID if the token cannot list zones. A migration records the provider name and never copies a DNS token. Supply fresh credentials for renewals.
+The [additional DNS adapters](dns-providers.md) cover the other 82 catalog entries. Review integration limits before granting DNS access. With Cloudflare automatic discovery, the gateway tries each parent name, most specific first, and requires one active matching zone visible to the token. Use an explicit ID if the token cannot list zones. A migration records the provider name and never copies a DNS token. Supply fresh credentials for renewals.
 
 ## Managing issued certificates
 
@@ -148,6 +148,6 @@ Install a trusted Ruby file in `/data/providers/dns/` and restart the service. O
 
 ## Verification and coverage
 
-From `app/`, run `bundle exec ruby test/certificates_test.rb` and `bundle exec ruby test/certificate_lifecycle_test.rb`. The suite covers real local issuance, import, rotation and a simulated ACME transaction using a local signer. DNS adapter and issuer revocation tests use simulated responses. No public ACME issuer or live DNS account was modified during testing. The eight bundled adapters cover a subset of the [reference catalog](https://github.com/NginxProxyManager/nginx-proxy-manager/blob/v2.17.1/backend/certbot/dns-plugins.json). Other providers, delegated CNAME handling, independent connection tests, multi-zone DNS credentials, ACME account management and ARI remain open.
+From `app/`, run `bundle exec ruby test/certificates_test.rb` and `bundle exec ruby test/certificate_lifecycle_test.rb`. The suite covers real local issuance, import, rotation and a simulated ACME transaction using a local signer. DNS adapter and issuer revocation tests use simulated responses. No public ACME issuer or live DNS account was modified during testing. Bundled Ruby adapters cover all 90 entries in the [reference catalog](https://github.com/NginxProxyManager/nginx-proxy-manager/blob/v2.17.1/backend/certbot/dns-plugins.json). Live acceptance, general CNAME following, independent connection tests, ACME account management and ARI remain open.
 
 Review the [Let's Encrypt integration guide](https://letsencrypt.org/docs/integration-guide/), [validation methods](https://letsencrypt.org/docs/challenge-types/) and [Ruby ACME client](https://github.com/unixcharles/acme-client).

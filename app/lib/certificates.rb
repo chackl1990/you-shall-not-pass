@@ -556,12 +556,12 @@ module Certificates
     if record
       request_event(row, 'Removing TXT record.') if row
       begin
-        provider.delete_txt(record)
+        result = provider.delete_txt(record)
       rescue StandardError
         request_event(row, 'TXT cleanup failed. Check the DNS zone.') if row
         raise
       end
-      request_event(row, 'TXT record removed.') if row
+      request_event(row, result == :retained ? 'Provider retains the TXT value until rotation.' : 'TXT record removed.') if row
     end
   end
 
@@ -576,19 +576,28 @@ module Certificates
 
     private
 
-    def request(method, path, body: nil, headers: {}, form: nil)
-      host = self.class::HOST
+    def request(method, path, body: nil, headers: {}, form: nil, raw: false, missing: false, endpoint: nil, wire: nil, media: nil, response_headers: nil, capture_redirect: false)
+      host = endpoint || self.class::HOST
       req = method.new(path, headers.merge('Content-Type' => 'application/json', 'Accept' => 'application/json'))
       raise ArgumentError, 'Cannot combine JSON and form data' if body && form
       req.body = JSON.generate(body) if body
+      req.body = wire if wire
+      req['Content-Type'] = media if media
       req.set_form_data(form) if form
       http = Net::HTTP.new(host, 443, nil)
       http.use_ssl = true
       http.open_timeout = 10
       http.read_timeout = http.write_timeout = 20
       response = http.request(req)
+      return nil if missing && response.code == '404'
+      response_headers&.merge!(response.to_hash)
+      return '' if capture_redirect && response_headers && %w[302 303].include?(response.code)
+      raise OrderError, 'DNS provider response too large' if response.body.to_s.bytesize > 4_194_304
       raise OrderError, "DNS provider returned HTTP #{response.code}" unless response.is_a?(Net::HTTPSuccess)
+      return response.body.to_s if raw
       response.body.to_s.empty? ? {} : JSON.parse(response.body)
+    rescue JSON::ParserError
+      raise OrderError, 'Malformed DNS API response'
     end
 
     def bearer
@@ -625,3 +634,5 @@ module Certificates
     end
   end
 end
+
+require_relative 'dns_native'

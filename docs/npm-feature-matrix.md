@@ -126,97 +126,97 @@ Review the [API guide](api.md) before connecting automation. Opaque bearer token
 
 ## DNS integrations (90)
 
-The [upstream plugin registry](https://github.com/NginxProxyManager/nginx-proxy-manager/blob/v2.17.1/backend/certbot/dns-plugins.json) lists 90 integrations. **28 of 90** have a bundled Ruby adapter. The remaining 62 need implementation. The word “bundled” below identifies files in [providers/dns](../app/providers/dns/). Each checkbox tracks live acceptance for that provider.
+The [upstream plugin registry](https://github.com/NginxProxyManager/nginx-proxy-manager/blob/v2.17.1/backend/certbot/dns-plugins.json) lists 90 integrations. **90 of 90** have bundled Ruby code. This includes a Hetzner Cloud alias and the DNS multi router. Legacy API availability and live interoperability remain unverified. The word “bundled” below identifies files in [providers/dns](../app/providers/dns/). Each checkbox tracks live acceptance for that provider.
 
-See [certificate setup](certificates.md) and [DNS adapter configuration](dns-providers.md). Local request tests in `test/dns_adapters_test.rb` intercept HTTP. For each provider verify scoped credentials, creation, concurrent challenges, public TXT propagation, cleanup after failure and renewal against an operator-controlled zone.
+See [certificate setup](certificates.md) and [DNS adapter configuration](dns-providers.md). Local request tests in `test/dns_adapters_test.rb` and `test/native_dns_test.rb` intercept HTTP and DNS updates. For each provider verify scoped credentials, creation, concurrent challenges, public TXT propagation, cleanup after failure and renewal against an operator-controlled zone.
 
-- [ ] `acmedns`
-- [ ] `active24`
-- [ ] `aliyun`
+- [ ] `acmedns` · bundled
+- [ ] `active24` · bundled
+- [ ] `aliyun` · bundled
 - [ ] `arvan` · bundled
-- [ ] `azure`
-- [ ] `baidu`
-- [ ] `beget`
+- [ ] `azure` · bundled
+- [ ] `baidu` · bundled
+- [ ] `beget` · bundled
 - [ ] `bunny` · bundled
-- [ ] `cdmon`
+- [ ] `cdmon` · bundled
 - [ ] `cloudflare` · bundled
 - [ ] `cloudns` · bundled
-- [ ] `cloudxns`
-- [ ] `constellix`
-- [ ] `corenetworks`
-- [ ] `cpanel`
-- [ ] `ddnss`
-- [ ] `desec`
+- [ ] `cloudxns` · bundled
+- [ ] `constellix` · bundled
+- [ ] `corenetworks` · bundled
+- [ ] `cpanel` · bundled
+- [ ] `ddnss` · bundled
+- [ ] `desec` · bundled
 - [ ] `digitalocean` · bundled
-- [ ] `directadmin`
+- [ ] `directadmin` · bundled
 - [ ] `dnsimple` · bundled
 - [ ] `dnsmadeeasy` · bundled
-- [ ] `dnsmulti`
-- [ ] `dnspod`
-- [ ] `domainoffensive`
+- [ ] `dnsmulti` · bundled
+- [ ] `dnspod` · bundled
+- [ ] `domainoffensive` · bundled
 - [ ] `domeneshop` · bundled
-- [ ] `duckdns`
+- [ ] `duckdns` · bundled
 - [ ] `dynu` · bundled
-- [ ] `easydns`
-- [ ] `edgedns`
-- [ ] `edgeone`
-- [ ] `eurodns`
-- [ ] `firstdomains`
-- [ ] `freedns`
+- [ ] `easydns` · bundled
+- [ ] `edgedns` · bundled
+- [ ] `edgeone` · bundled
+- [ ] `eurodns` · bundled
+- [ ] `firstdomains` · bundled
+- [ ] `freedns` · bundled
 - [ ] `gandi` · bundled
-- [ ] `gcore`
+- [ ] `gcore` · bundled
 - [ ] `glesys` · bundled
 - [ ] `godaddy` · bundled
-- [ ] `google`
-- [ ] `googledomains`
-- [ ] `he`
-- [ ] `he-ddns`
-- [ ] `hetzner`
+- [ ] `google` · bundled
+- [ ] `googledomains` · bundled
+- [ ] `he` · bundled
+- [ ] `he-ddns` · bundled
+- [ ] `hetzner` · bundled
 - [ ] `hetzner-cloud` · bundled
-- [ ] `hosterby`
-- [ ] `hostinger`
-- [ ] `hostingnl`
-- [ ] `hover`
+- [ ] `hosterby` · bundled
+- [ ] `hostinger` · bundled
+- [ ] `hostingnl` · bundled
+- [ ] `hover` · bundled
 - [ ] `infomaniak` · bundled
-- [ ] `inwx`
+- [ ] `inwx` · bundled
 - [ ] `ionos` · bundled
-- [ ] `ip-projects`
-- [ ] `ispconfig`
-- [ ] `isset`
-- [ ] `joker`
-- [ ] `kas`
-- [ ] `leaseweb`
+- [ ] `ip-projects` · bundled
+- [ ] `ispconfig` · bundled
+- [ ] `isset` · bundled
+- [ ] `joker` · bundled
+- [ ] `kas` · bundled
+- [ ] `leaseweb` · bundled
 - [ ] `linode` · bundled
-- [ ] `loopia`
+- [ ] `loopia` · bundled
 - [ ] `luadns` · bundled
-- [ ] `lws`
-- [ ] `mchost24`
+- [ ] `lws` · bundled
+- [ ] `mchost24` · bundled
 - [ ] `mijnhost` · bundled
-- [ ] `namecheap`
+- [ ] `namecheap` · bundled
 - [ ] `namecom` · bundled
 - [ ] `netcup` · bundled
-- [ ] `nicru`
-- [ ] `njalla`
-- [ ] `nsone`
-- [ ] `oci`
+- [ ] `nicru` · bundled
+- [ ] `njalla` · bundled
+- [ ] `nsone` · bundled
+- [ ] `oci` · bundled
 - [ ] `ovh` · bundled
-- [ ] `plesk`
+- [ ] `plesk` · bundled
 - [ ] `porkbun` · bundled
 - [ ] `powerdns` · bundled
-- [ ] `rcode0`
-- [ ] `regru`
-- [ ] `rfc2136`
-- [ ] `rockenstein`
-- [ ] `route53`
+- [ ] `rcode0` · bundled
+- [ ] `regru` · bundled
+- [ ] `rfc2136` · bundled
+- [ ] `rockenstein` · bundled
+- [ ] `route53` · bundled
 - [ ] `scaleway` · bundled
-- [ ] `selectelv2`
+- [ ] `selectelv2` · bundled
 - [ ] `simply` · bundled
 - [ ] `spaceship` · bundled
-- [ ] `strato`
-- [ ] `tencentcloud`
-- [ ] `timeweb`
-- [ ] `transip`
+- [ ] `strato` · bundled
+- [ ] `tencentcloud` · bundled
+- [ ] `timeweb` · bundled
+- [ ] `transip` · bundled
 - [ ] `vultr` · bundled
 - [ ] `websupport` · bundled
-- [ ] `wedos`
-- [ ] `zoneedit`
+- [ ] `wedos` · bundled
+- [ ] `zoneedit` · bundled

@@ -516,7 +516,7 @@ If you selected Docker-managed storage, identify the exact data volume before sh
 | Configure access rules, GeoIP, IP feeds and locks | [Network policies](docs/access.md) |
 | Configure LDAPS | [Directory lists](docs/ldap.md) |
 | Issue and replace TLS certificates | [Certificate services](docs/certificates.md) |
-| Configure additional DNS adapters | [DNS providers](docs/dns-providers.md) |
+| Configure DNS-01 for all 90 catalog entries (Ruby adapters, live verification pending) | [DNS providers](docs/dns-providers.md) |
 | Migrate from a pre-Angie image or roll back | [Angie upgrade guide](docs/angie.md) |
 | Select HTTP/1.1, HTTP/2 or HTTP/3 for the backend | [Upstream HTTP version](docs/proxy.md#upstream-http-version) |
 | Route subpaths to other upstreams | [Custom locations](docs/locations.md) |

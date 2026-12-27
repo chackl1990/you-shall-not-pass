@@ -75,7 +75,13 @@ def stage_update(app, env):
         source['.ruby-version'] = RUBY_VERSION + "\n"
         source.fetch('views/updates.erb').sub!('Before test update', 'After test update') or abort
         manifest = source.transform_values { |bytes| files.digest(bytes) }
-        files.stage(ARGV.fetch(0), manifest) { |path| source.fetch(path) }
+        key = OpenSSL::PKey.generate_key('ED25519')
+        abort unless UpdateSignature::KEY_PATH == File.expand_path('../test-key.pub', Dir.pwd)
+        File.binwrite(UpdateSignature::KEY_PATH, key.public_to_pem)
+        hashes = source.transform_values { |bytes| Digest::SHA256.hexdigest(bytes) }
+        data = JSON.generate(repository: UpdateSignature::REPOSITORY, commit: ARGV.fetch(0), files: hashes)
+        proof = {'manifest'=>[data].pack('m0'), 'signature'=>[key.sign(nil, data)].pack('m0')}
+        files.stage(ARGV.fetch(0), manifest, proof: proof) { |path| source.fetch(path) }
     '''
     subprocess.run(['ruby', '-r./lib/update_files', '-e', script, REVISION], cwd=app, env=env, check=True)
     assert 'After test update' in (app / '.ysnp-next/views/updates.erb').read_text()
@@ -87,6 +93,11 @@ def exercise(folder):
     app = folder / 'app'
     shutil.copytree(Path(__file__).resolve().parents[1], app,
                     ignore=shutil.ignore_patterns('gems', '.ysnp-*', '.bundle', '__pycache__', 'portal_templates.rb'))
+    # Redirect only the disposable copy's trust anchor to a test key outside the update.
+    verifier = app / 'lib/update_signature.rb'
+    anchor = "'/etc/ysnp-update-signing.pub'"
+    assert verifier.read_text().count(anchor) == 1
+    verifier.write_text(verifier.read_text().replace(anchor, "File.expand_path('../../test-key.pub', __dir__)"))
     with (app / 'views/updates.erb').open('a') as view:
         view.write('\n<p data-test-build>Before test update</p>\n')
     data = folder / 'data'

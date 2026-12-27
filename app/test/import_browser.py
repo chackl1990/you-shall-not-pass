@@ -34,6 +34,14 @@ def smoke(token):
         assert page.input_value("#certificate-type") == "acme"
         assert page.input_value("#dns-provider") == "cloudflare"
         assert page.input_value("#certificate-domains") == "*.example.test"
+        assert page.locator('#dns-provider option').count() >= 91
+        page.select_option('#dns-provider', 'route53')
+        assert page.locator('[data-provider=route53] [data-credential=exclusive]').is_visible()
+        assert page.locator('[data-provider=cloudflare] [data-credential=api_token]').is_disabled()
+        page.select_option('#dns-provider', 'dnsmulti')
+        assert page.locator('[data-provider=dnsmulti] [data-credential=routes_json]').is_enabled()
+        page.select_option('#dns-provider', 'cloudflare')
+        assert page.locator('[data-provider=dnsmulti] [data-credential=routes_json]').is_disabled()
         zone = page.locator('#cloudflare-zone')
         assert zone.input_value() == "" and not zone.is_visible()
         assert not zone.evaluate('field => field.required')

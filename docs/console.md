@@ -1,4 +1,13 @@
+---
+aliases:
+  - "Management console"
+tags:
+  - ysnp/setup
+---
+
 # Management console
+
+[Handbook](README.md) · [Architecture and data boundaries](architecture.md) · [Moving to Angie OSS](angie.md)
 
 ## Overview
 

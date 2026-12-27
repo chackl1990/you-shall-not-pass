@@ -1,4 +1,13 @@
+---
+aliases:
+  - "Backup and restore"
+tags:
+  - ysnp/operations
+---
+
 # Backup and restore
+
+[Handbook](README.md) · [Application updates](updates.md) · [Angie monitoring](monitoring.md)
 
 **Sensitive contents.** Snapshots are unencrypted. Each contains the master
 key, certificate keys, account records, access policies, logs stored in SQLite

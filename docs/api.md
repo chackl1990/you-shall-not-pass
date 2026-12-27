@@ -1,4 +1,13 @@
+---
+aliases:
+  - "HTTPS management API"
+tags:
+  - ysnp/development
+---
+
 # HTTPS management API
+
+[Handbook](README.md) · [Test a checkout with the published image](development.md) · [Architecture and data boundaries](architecture.md)
 
 The API listens on the management interface. Use the certificate's hostname and trust its CA. API requests do not accept GUI session cookies. Login clients use HTTPS JSON instead of the interactive form envelope. No credentials or bearer tokens belong in URLs.
 

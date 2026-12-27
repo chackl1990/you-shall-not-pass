@@ -1,4 +1,13 @@
+---
+aliases:
+  - "Application updates"
+tags:
+  - ysnp/operations
+---
+
 # Application updates
+
+[Handbook](README.md) · [Ruby-Management scheduling](management-timers.md) · [Backup and restore](backup.md)
 
 **First upgrade to Angie OSS?** Follow the [Angie migration guide](angie.md) to switch the image and mounted app together.
 Open **Operations → Updates** as a management administrator. The gateway checks GitHub, gems, Ruby on Docker Hub and Angie via APT at startup and every **6 hours** by default. Automatic checks report availability only.

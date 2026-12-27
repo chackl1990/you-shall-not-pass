@@ -1,4 +1,13 @@
+---
+aliases:
+  - "CPU and memory measurements"
+tags:
+  - ysnp/operations
+---
+
 # CPU and memory measurements
+
+[Handbook](README.md) · [Angie monitoring](monitoring.md) · [Ruby-Management scheduling](management-timers.md)
 
 The biggest savings came from removing repeated database reads in the management console, reading shorter sections of the log archive and reusing buffers in the stream relay. In a console workload with 100 hosts and 1,000 application members, peak process memory fell by **28.9 MiB** and process memory after garbage collection fell by **4.7 MiB**. A quiet installation will see a different result.
 
@@ -80,7 +89,7 @@ The warmed console retained **0.88 MiB more live Ruby objects by size** after ga
 
 ## Reproduce the workloads
 
-Use an isolated Linux development checkout with the dependencies from [Verification](../README.md#verification). Run the same scripts from this revision against both application directories. Set `BENCH` once to the absolute path of this revision's `docs/benchmarks` folder, then run the commands below from each checkout's `app` directory. The scripts use disposable databases, test data and local sockets. They require no production data.
+Use an isolated Linux development checkout with the dependencies from [Verification](https://github.com/chackl1990/you-shall-not-pass/blob/main/README.md#verification). Run the same scripts from this revision against both application directories. Set `BENCH` once to the absolute path of this revision's `docs/benchmarks` folder, then run the commands below from each checkout's `app` directory. The scripts use disposable databases, test data and local sockets. They require no production data.
 
 ```sh
 for workload in console policy feeds ranges; do

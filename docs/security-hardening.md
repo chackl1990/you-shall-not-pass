@@ -1,4 +1,13 @@
+---
+aliases:
+  - "Security hardening validation"
+tags:
+  - ysnp/access
+---
+
 # Security hardening validation
+
+[Handbook](README.md) · [Network access and sign-in protection](access.md) · [Local recovery](recovery.md)
 
 The changes are additive to the JSON-backed records and SQLite session tables. The API token and browser identity tables add nullable columns; existing normal sessions are invalidated on restart as before. Existing persistent application sessions retain their recorded expires value without further renewal. Existing API tokens without a chain deadline retain their original expiry. Existing TLS HTTP/1.1 settings remain unchanged until edited. Management persistent sessions default off. No database rows or access lists are dropped.
 

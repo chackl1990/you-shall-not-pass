@@ -1,4 +1,13 @@
+---
+aliases:
+  - "TLS certificates"
+tags:
+  - ysnp/routing
+---
+
 # TLS certificates
+
+[Handbook](README.md) · [DNS-01 adapters](dns-providers.md) · [Custom proxy locations](locations.md)
 
 ## DNS timeout
 

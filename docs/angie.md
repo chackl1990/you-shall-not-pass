@@ -1,4 +1,13 @@
+---
+aliases:
+  - "Moving to Angie OSS"
+tags:
+  - ysnp/setup
+---
+
 # Moving to Angie OSS
+
+[Handbook](README.md) · [Management console](console.md) · [Nginx Proxy Manager compatibility](npm-feature-matrix.md)
 
 Deploy the image and the application checkout together. Compose mounts `./app` over the code in the image. A Ruby restart or an emergency package update alone cannot switch engines.
 
@@ -29,7 +38,7 @@ Deploy the image and the application checkout together. Compose mounts `./app` o
 
 ## Acceptance checks
 
-Run the [Ruby and browser suites](../README.md#verification) and the manual `dockerbuild` tests before a release. Repeat on AMD64 and native ARM64, including bridge and host networks.
+Run the [Ruby and browser suites](https://github.com/chackl1990/you-shall-not-pass/blob/main/README.md#verification) and the manual `dockerbuild` tests before a release. Repeat on AMD64 and native ARM64, including bridge and host networks.
 
 | Area | Evidence from the migration | Remaining validation |
 | --- | --- | --- |

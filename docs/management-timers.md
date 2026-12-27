@@ -1,4 +1,13 @@
+---
+aliases:
+  - "Ruby-Management scheduling"
+tags:
+  - ysnp/operations
+---
+
 # Ruby-Management scheduling
+
+[Handbook](README.md) · [CPU and memory measurements](performance.md) · [Application updates](updates.md)
 
 These are application defaults, not observations of a particular installation. Some workers wait after each run, so a slow task can extend the interval. Several jobs share a wakeup.
 
@@ -45,4 +54,4 @@ During configuration reload, readiness is checked up to 50 times with a 100 ms d
 
 The access listener, setup token socket, portal channels, relay control socket, Angie error reader and service supervisor normally block on I/O or notifications. The browser's one-second authentication countdown does not issue a request every second.
 
-Sources: [startup workers](../app/bin/start), [sampling](../app/lib/monitoring.rb), [feeds](../app/lib/feeds.rb), [certificate scheduler](../app/lib/acme_requests.rb), [relay](../app/nginx/relay.rb), [browser scripts](../app/public).
+Sources: [startup workers](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/bin/start), [sampling](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/lib/monitoring.rb), [feeds](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/lib/feeds.rb), [certificate scheduler](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/lib/acme_requests.rb), [relay](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/nginx/relay.rb), [browser scripts](https://github.com/chackl1990/you-shall-not-pass/tree/main/app/public).

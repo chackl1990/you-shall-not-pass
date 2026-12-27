@@ -1,4 +1,13 @@
+---
+aliases:
+  - "Local recovery"
+tags:
+  - ysnp/access
+---
+
 # Local recovery
+
+[Handbook](README.md) · [Security hardening validation](security-hardening.md) · [Login limits and protection against account lockout](login-throttling.md)
 
 Use a trusted Docker host with the correct Compose project. Stop the service,
 restrict access to the management port at the firewall and take an

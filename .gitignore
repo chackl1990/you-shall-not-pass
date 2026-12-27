@@ -30,3 +30,7 @@ __pycache__/
 /app/gems/
 
 /app/.ysnp-*
+
+# Personal Obsidian settings and deleted notes
+/docs/.obsidian/
+/docs/.trash/

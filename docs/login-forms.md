@@ -1,4 +1,13 @@
+---
+aliases:
+  - "Reusing the login forms"
+tags:
+  - ysnp/access
+---
+
 # Reusing the login forms
+
+[Handbook](README.md) · [Login limits and protection against account lockout](login-throttling.md) · [IP filtering, locks and whitelist precedence](ip-filtering.md)
 
 Start with the [operator guide](auth.md) for enrollment and account settings. This guide follows a request from the browser to the authorization decision. Keep the form renderer, credential verifier and resource policy separate when reusing the design.
 
@@ -13,7 +22,7 @@ Start with the [operator guide](auth.md) for enrollment and account settings. Th
 
 The outer gate maps its routes to the internal gateway handlers and uses separate cookies including `__Host-nrg_access`. Passing it confers no console rights. Derive the service from the validated route and configuration. Never accept a service ID or role from a hidden field as proof of access.
 
-For public forms Angie routes to [Ruby-Public](../app/lib/public_portal.rb). It renders the fixed pages and forwards only [permitted operations](../app/lib/portal_policy.rb) over the private channel. Ruby-Management checks credentials and issues scoped tickets. Angie can ask management directly for a request decision. Recheck authorization on protected requests even if the browser skipped the login page entirely.
+For public forms Angie routes to [Ruby-Public](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/lib/public_portal.rb). It renders the fixed pages and forwards only [permitted operations](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/lib/portal_policy.rb) over the private channel. Ruby-Management checks credentials and issues scoped tickets. Angie can ask management directly for a request decision. Recheck authorization on protected requests even if the browser skipped the login page entirely.
 
 ## Select the mask
 
@@ -29,7 +38,7 @@ Use the [IP policy](ip-filtering.md) before deciding whether a login exception a
 
 ## Cross-check the browser and the server
 
-The [template](../app/views/auth.erb), [browser script](../app/public/auth.js), [form processor](../app/lib/auth_form.rb) and [routes](../app/lib/auth_routes.rb) implement one protocol. Serve the page and script over trusted HTTPS. The extra envelope relies on the integrity of the delivered script.
+The [template](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/views/auth.erb), [browser script](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/public/auth.js), [form processor](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/lib/auth_form.rb) and [routes](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/lib/auth_routes.rb) implement one protocol. Serve the page and script over trusted HTTPS. The extra envelope relies on the integrity of the delivered script.
 
 1. Render a same-origin form with hidden `_csrf` and `_form`. Secret controls start disabled. JavaScript removes their submission names before enabling them. If the script or required browser crypto fails, keep submission closed. Never accept a plaintext fallback.
 2. Issue a 104-character hexadecimal form value containing an eight-character timestamp, 32 random hex characters and a 64-character HMAC-SHA256. Bind it to the service, client IP, CSRF value, current authentication token, operation and login mode. The signing key lives in management memory. Reload after ten minutes or a management restart.
@@ -64,4 +73,4 @@ Use `/_gate/account` for self-service and POST to `/_gate/logout` to invalidate 
 - Attempt a protected request with a pending ticket. Verify denial, then complete verification and check ticket rotation.
 - Remove membership and retry with the previous cookie. Verify access is denied.
 
-Compare [form tests](../app/test/auth_form_test.rb), [login binding tests](../app/test/login_form_binding_test.rb) and [OTP binding tests](../app/test/totp_form_binding_test.rb).
+Compare [form tests](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/test/auth_form_test.rb), [login binding tests](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/test/login_form_binding_test.rb) and [OTP binding tests](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/test/totp_form_binding_test.rb).

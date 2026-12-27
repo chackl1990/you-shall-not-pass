@@ -1,4 +1,13 @@
+---
+aliases:
+  - "Test a checkout with the published image"
+tags:
+  - ysnp/development
+---
+
 # Test a checkout with the published image
+
+[Handbook](README.md) · [HTTPS management API](api.md) · [Architecture and data boundaries](architecture.md)
 
 Use a trusted checkout on a Linux Docker host with Compose 2.24.4 or newer for the port override. The container runs the local code as root. Restrict access to the test ports at the firewall before starting. The default development ports are HTTP 28080/TCP, HTTPS 28443/TCP and 28443/UDP, management HTTPS 28081/TCP and metrics HTTP 28082/TCP. Keep the same external port on both HTTPS mappings when editing `compose.dev.yaml`.
 

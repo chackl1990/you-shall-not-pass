@@ -1,4 +1,13 @@
+---
+aliases:
+  - "Login limits and protection against account lockout"
+tags:
+  - ysnp/access
+---
+
 # Login limits and protection against account lockout
+
+[Handbook](README.md) · [Local recovery](recovery.md) · [Reusing the login forms](login-forms.md)
 
 A service is the management console (`admin`), one host (`hosts:<id>`) or one stream (`streams:<id>`). Resolve the [client address](ip-filtering.md) before looking up counters. A shared proxy address would give unrelated clients the same failure history.
 
@@ -17,7 +26,7 @@ Password and OTP stages have separate budgets. Count unknown names the same way 
 
 ## How recent successful logins protect a user
 
-[FormLimits](../app/lib/auth_routes.rb) remembers up to **five distinct successful networks per service and lowercase username**. This history lives in management memory. It is separate from the audit log and the browser's Remember me setting.
+[FormLimits](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/lib/auth_routes.rb) remembers up to **five distinct successful networks per service and lowercase username**. This history lives in management memory. It is separate from the audit log and the browser's Remember me setting.
 
 1. After completed named authentication, derive the address key using `Access.rate_address`. IPv4 uses the exact address. IPv6 uses the /64 prefix.
 2. Remove an existing entry for that network and insert it at the newest position with a fresh 86,400-second monotonic deadline. A sixth distinct network evicts the least recently successful one.
@@ -43,8 +52,8 @@ Without another successful login the original exception expires at 09:00 the fol
 
 ## Persistent failures and recovery
 
-[Access.attempt](../app/lib/access.rb) updates the exact address counter in a database transaction. A successful authentication before the fifth failure clears that consecutive count. Temporary budgets retain their own deadlines. A matching lock or whitelist suppresses further automatic lock counting. The fifth recorded failure creates a soft lock with no automatic expiry. Even correct credentials then fail on a new login. Waiting a minute or restarting Ruby cannot remove that record.
+[Access.attempt](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/lib/access.rb) updates the exact address counter in a database transaction. A successful authentication before the fifth failure clears that consecutive count. Temporary budgets retain their own deadlines. A matching lock or whitelist suppresses further automatic lock counting. The fifth recorded failure creates a soft lock with no automatic expiry. Even correct credentials then fail on a new login. Waiting a minute or restarting Ruby cannot remove that record.
 
 Check [lock precedence](ip-filtering.md) first. Managers can release soft locks for assigned resources. Use an administrator for hard locks and whitelist changes. For a locked management console follow [shell recovery](recovery.md#unblock-from-the-shell).
 
-When porting, test expiry with a controlled monotonic clock, rotate six networks, repeat a success on the oldest network before eviction and verify that a restart clears only volatile state. Compare [security tests](../app/test/security_hardening_test.rb) and [access tests](../app/test/access_test.rb).
+When porting, test expiry with a controlled monotonic clock, rotate six networks, repeat a success on the oldest network before eviction and verify that a restart clears only volatile state. Compare [security tests](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/test/security_hardening_test.rb) and [access tests](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/test/access_test.rb).

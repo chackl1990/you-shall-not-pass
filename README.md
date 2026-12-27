@@ -512,6 +512,8 @@ If you selected Docker-managed storage, identify the exact data volume before sh
 
 ## Operator guides
 
+Browse the [handbook](docs/README.md) or open the `docs` folder as an Obsidian vault and start with `README.md`.
+
 | Task | Guide |
 | --- | --- |
 | Use the console, search assignments and confirm changes | [Management console](docs/console.md) |

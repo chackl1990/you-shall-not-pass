@@ -1,4 +1,13 @@
+---
+aliases:
+  - "Angie monitoring"
+tags:
+  - ysnp/operations
+---
+
 # Angie monitoring
+
+[Handbook](README.md) · [Backup and restore](backup.md) · [CPU and memory measurements](performance.md)
 
 The private status socket now reports Angie counters. The dashboard JSON keys remain stable. See [Prometheus migration](#prometheus-migration) before upgrading. Access history shows the client protocol first and the proxy HTTP version second when a backend responds.
 

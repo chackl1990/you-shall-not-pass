@@ -1,4 +1,13 @@
+---
+aliases:
+  - "Angie routing and streams"
+tags:
+  - ysnp/routing
+---
+
 # Angie routing and streams
+
+[Handbook](README.md) · [Custom proxy locations](locations.md) · [DNS-01 adapters](dns-providers.md)
 
 The database is the source of truth. `lib/proxy.rb` generates `$DATA/nginx/nginx.conf` and the management UI can preview it. Avoid editing the generated file, which is replaced on startup and configuration changes.
 
@@ -79,7 +88,7 @@ Turning off a client protocol leaves the selected upstream version unchanged. Th
 
 **Streams → General → HTTP/3 on the sign-in page** controls the web portal independently of stream data. HTTP/3 uses QUIC on the same external port as HTTPS over TCP. It does not enable TLS on a plain HTTP host. The dedicated console and metrics ports remain TCP-only.
 
-Publish both protocols in Compose and forward both at the firewall. After adding the UDP mapping, recreate the container once. See [installation](../README.md) and [verification](development.md#check-http3). A build without the [Angie HTTP/3 module](https://en.angie.software/angie/docs/configuration/modules/http/http_v3/) continues serving HTTPS over TCP and shows a warning in the editor.
+Publish both protocols in Compose and forward both at the firewall. After adding the UDP mapping, recreate the container once. See [installation](https://github.com/chackl1990/you-shall-not-pass/blob/main/README.md) and [verification](development.md#check-http3). A build without the [Angie HTTP/3 module](https://en.angie.software/angie/docs/configuration/modules/http/http_v3/) continues serving HTTPS over TCP and shows a warning in the editor.
 
 Enabled sites advertise HTTP/3 through `Alt-Svc` for one hour. Disabling it stops advertising HTTP/3 and prevents new QUIC connections for that name. A client with a cached advertisement may briefly retry UDP before using TCP. If all secure sites and portals have HTTP/3 disabled, Angie omits the UDP listener. HTTP/2 keeps its own switch.
 

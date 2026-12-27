@@ -1,4 +1,13 @@
+---
+aliases:
+  - "Architecture and data boundaries"
+tags:
+  - ysnp/setup
+---
+
 # Architecture and data boundaries
+
+[Handbook](README.md) · [Authentication](auth.md) · [Management console](console.md)
 
 [![Network routes, supervisor, process ownership and Landlock file permissions inside Docker](architecture.svg)](architecture.svg)
 
@@ -28,16 +37,16 @@ Even before a user signs in, Ruby-Management can receive a structured policy che
 
 ## Runtime
 
-The [Dockerfile](../dockerbuild/Dockerfile) uses Ruby on Debian Trixie and installs the [signed Angie OSS packages](../dockerbuild/install-angie.sh), including headers-more. The base image checks HTTP/2 and HTTP/3 proxying, stream, SCGI, access checks and status reporting with `angie -t`.
+The [Dockerfile](https://github.com/chackl1990/you-shall-not-pass/blob/main/dockerbuild/Dockerfile) uses Ruby on Debian Trixie and installs the [signed Angie OSS packages](https://github.com/chackl1990/you-shall-not-pass/blob/main/dockerbuild/install-angie.sh), including headers-more. The base image checks HTTP/2 and HTTP/3 proxying, stream, SCGI, access checks and status reporting with `angie -t`.
 
 ### Startup and supervision
 
-1. [bin/boot](../app/bin/boot) acquires the exclusive data lock and runs the [Landlock probe](updates.md#landlock-and-gem-installation). Use one replica per data directory.
+1. [bin/boot](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/bin/boot) acquires the exclusive data lock and runs the [Landlock probe](updates.md#landlock-and-gem-installation). Use one replica per data directory.
 2. On warm startup, the gateway checks the RAM buffer paths and validates the saved configuration with `angie -t`. An eligible configuration lets Angie start before gem verification. Requests requiring authorization fail closed until the decision service is ready. A pending restore skips warm startup.
-3. [prepare-gems](../app/bin/prepare-gems) checks the managed cache under an exclusive lock, installs missing locked dependencies and validates the active library paths. Automatic update checks report newer versions. Installing those versions requires an administrator action.
-4. The supervisor starts [Ruby-Management](../app/bin/start) with `--disable=all` for the managed bundle. Ruby-Management initializes SQLite, certificates and private listeners. It generates a fresh configuration if needed and starts the threaded Puma server, Ruby-Public and the optional relay.
+3. [prepare-gems](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/bin/prepare-gems) checks the managed cache under an exclusive lock, installs missing locked dependencies and validates the active library paths. Automatic update checks report newer versions. Installing those versions requires an administrator action.
+4. The supervisor starts [Ruby-Management](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/bin/start) with `--disable=all` for the managed bundle. Ruby-Management initializes SQLite, certificates and private listeners. It generates a fresh configuration if needed and starts the threaded Puma server, Ruby-Public and the optional relay.
 
-The supervisor holds the data lock and tracks the Angie master. It has no web listener and waits for work without polling. Ruby-Management can request a fixed set of maintenance actions over a private socket pair. For an app update, the [update job](../app/lib/update_job.rb) accepts a commit ID and the worker verifies the tested revision before downloading. The supervisor selects the staging directory and activates prepared app files after Ruby-Management exits. A [Ruby restart](updates.md#service-controls) can keep the Angie master running.
+The supervisor holds the data lock and tracks the Angie master. It has no web listener and waits for work without polling. Ruby-Management can request a fixed set of maintenance actions over a private socket pair. For an app update, the [update job](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/lib/update_job.rb) accepts a commit ID and the worker verifies the tested revision before downloading. The supervisor selects the staging directory and activates prepared app files after Ruby-Management exits. A [Ruby restart](updates.md#service-controls) can keep the Angie master running.
 
 ### Filesystem access
 
@@ -52,13 +61,13 @@ These are the main file permissions when Landlock is enforced. They apply inside
 | Gem installer | Read dependency manifests, validation code and build tools. Write to `/app/gems` and `/dev/null`. |
 | Application and runtime update workers | Read the files needed for the selected job and prepare changes in private staging directories. No access to `/data`. |
 
-The [Angie launcher](../app/lib/nginx_isolation.rb) applies the profile before configuration testing and startup. Workers inherit the master’s profile, including permission to read live private keys. Configuration and certificate directories remain readable across atomic file replacements. Custom directives that require files outside this profile can fail validation or fail when serving a request.
+The [Angie launcher](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/lib/nginx_isolation.rb) applies the profile before configuration testing and startup. Workers inherit the master’s profile, including permission to read live private keys. Configuration and certificate directories remain readable across atomic file replacements. Custom directives that require files outside this profile can fail validation or fail when serving a request.
 
-**Trust boundary.** The supervisor retains write access for activation. Ruby-Management can read application secrets. Installed gems and [DNS provider scripts](certificates.md) run with the permissions of the process that loads them. Keep the application mount, cache and provider code under operator control. See [remaining risks](../SECURITY.md#isolation-and-remaining-risks).
+**Trust boundary.** The supervisor retains write access for activation. Ruby-Management can read application secrets. Installed gems and [DNS provider scripts](certificates.md) run with the permissions of the process that loads them. Keep the application mount, cache and provider code under operator control. See [remaining risks](https://github.com/chackl1990/you-shall-not-pass/blob/main/SECURITY.md#isolation-and-remaining-risks).
 
 ### Local operations
 
-The [operator command](../app/bin/ysnp) runs a fixed set of local tools. Recovery, backup and migration take the same exclusive data lock as the service. Before the first management account exists, `ruby bin/ysnp setup-token` talks directly to Ruby-Management over the owner-only Unix socket `/data/run/setup.sock`. Angie has no route to this socket. Ruby-Management issues a new token only on request, keeps the verifier and 10-minute deadline in memory and closes the socket on successful [setup](auth.md).
+The [operator command](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/bin/ysnp) runs a fixed set of local tools. Recovery, backup and migration take the same exclusive data lock as the service. Before the first management account exists, `ruby bin/ysnp setup-token` talks directly to Ruby-Management over the owner-only Unix socket `/data/run/setup.sock`. Angie has no route to this socket. Ruby-Management issues a new token only on request, keeps the verifier and 10-minute deadline in memory and closes the socket on successful [setup](auth.md).
 
 ### Host and stream portal
 
@@ -72,19 +81,19 @@ Angie uses three private Unix sockets under `/data/run`. Each has a separate rol
 | `public.sock` | Ruby-Public, SCGI | Serve host and stream sign-in pages, forms and assets, including browser requests to keep a stream grant active. |
 | `management.sock` | Ruby-Management, HTTP via Puma | Handle HTTP-01 lookups, the console, API, metrics and private health probes. |
 
-Ruby-Management launches [Ruby-Public](../app/bin/portal) with a fresh Ruby interpreter and `--disable=all`. It passes in the bound `public.sock` listener and private socket pairs for communicating with Ruby-Management. The portal has no published TCP port or SQLite connection. Restart Ruby after an application update to activate the new listeners and regenerate the Angie configuration.
+Ruby-Management launches [Ruby-Public](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/bin/portal) with a fresh Ruby interpreter and `--disable=all`. It passes in the bound `public.sock` listener and private socket pairs for communicating with Ruby-Management. The portal has no published TCP port or SQLite connection. Restart Ruby after an application update to activate the new listeners and regenerate the Angie configuration.
 
 Portal workers wait for connections and each uses a dedicated channel for decisions. Both ends block on I/O while idle. Ordinary host access checks skip this exchange. SQLite reuses prepared queries and indexes locks by scope. Each check reads current policy, including global blocks and session revocations. No access decision is cached.
 
 Ruby-Public loads its templates and public assets before accepting traffic. A bounded startup-configurable number of worker threads handle requests (eight by default, two to eight via `YSNP_PORTAL_WORKERS`). The worker readiness barrier runs before seccomp is applied; client acceptance starts only after the filter is installed. A Linux seccomp allowlist lets those workers accept connections on the inherited listener, read and write messages and render responses. It blocks opening files, creating sockets, connecting to other services and starting new processes. The processes share the container and user ID. This design still relies on trusted startup code, templates and management code.
 
-Native deployments require the filter. The ARM64 QEMU smoke test in [docker_smoke.sh](../dockerbuild/test/docker_smoke.sh) uses a test-only startup flag to skip the guest filter. The same emulated test permits Compatibility mode for first installation. Never use the emulation flag in a deployment.
+Native deployments require the filter. The ARM64 QEMU smoke test in [docker_smoke.sh](https://github.com/chackl1990/you-shall-not-pass/blob/main/dockerbuild/test/docker_smoke.sh) uses a test-only startup flag to skip the guest filter. The same emulated test permits Compatibility mode for first installation. Never use the emulation flag in a deployment.
 
 Ruby-Management monitors Ruby-Public and restarts it after an exit. While the portal is unavailable, users cannot complete a new portal sign-in. Existing host sessions and network rules still go through `checks.sock`. A failed access check denies the request. Angie never retries a portal request against Puma. If Ruby-Management or another critical service exits, the supplied Compose restart policy handles container recovery.
 
 ### On-demand stream process
 
-Ruby-Management waits for committed stream or settings changes. It starts [Ruby-Relay](../app/bin/relay) with `--disable=all` when at least one stream is enabled. Disabling or deleting the last enabled stream closes its listeners and stops the child. No stream process runs on a host-only installation.
+Ruby-Management waits for committed stream or settings changes. It starts [Ruby-Relay](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/bin/relay) with `--disable=all` when at least one stream is enabled. Disabling or deleting the last enabled stream closes its listeners and stops the child. No stream process runs on a host-only installation.
 
 Management sends validated listener and destination fields, revision numbers, the monitoring flag and the review interval over a private Unix socket. It also signals configuration changes through a pipe. With no active flows or pending statistics the child sleeps in `IO.select` until a packet, connection or update arrives. The relay sends payloads directly to the target unless TCP TLS termination is enabled. In that case the relay sends the encrypted connection to a private Angie stream socket. Angie terminates TLS and forwards **plain TCP** to the target. UDP traffic always goes directly through the relay. The management process decides on admission and periodic reauthorization, receives access events and merges traffic deltas. A control connection failure closes live sockets. Management retries unexpected exits with delays from one to thirty seconds. Clients must reconnect. Counters can lose the last unreported interval.
 

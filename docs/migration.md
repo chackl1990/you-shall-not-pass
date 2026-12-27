@@ -1,4 +1,13 @@
+---
+aliases:
+  - "Migrating Nginx Proxy Manager to YouShallNotPass"
+tags:
+  - ysnp/setup
+---
+
 # Migrating Nginx Proxy Manager to YouShallNotPass
+
+[Handbook](README.md) · [Nginx Proxy Manager compatibility](npm-feature-matrix.md) · [Authentication](auth.md)
 
 Use an administrator account and a **trusted, offline SQLite snapshot**. The reference release is [NPM v2.17.1](npm-feature-matrix.md). MySQL, MariaDB and PostgreSQL sources are unsupported. The importer stages every service and management account **disabled**. It leaves the running default site unchanged.
 

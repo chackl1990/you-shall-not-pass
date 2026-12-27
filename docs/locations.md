@@ -1,4 +1,13 @@
+---
+aliases:
+  - "Custom proxy locations"
+tags:
+  - ysnp/routing
+---
+
 # Custom proxy locations
+
+[Handbook](README.md) · [TLS certificates](certificates.md) · [Angie routing and streams](proxy.md)
 
 Administrators can route selected prefixes to a different upstream under **Hosts → Edit → Advanced → Custom locations**. Add a location and enter the prefix, protocol, destination and port. The optional destination path changes how Angie forwards the matching prefix. Save the host to apply the complete configuration.
 

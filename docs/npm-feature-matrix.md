@@ -1,4 +1,13 @@
+---
+aliases:
+  - "Nginx Proxy Manager compatibility"
+tags:
+  - ysnp/setup
+---
+
 # Nginx Proxy Manager compatibility
+
+[Handbook](README.md) · [Moving to Angie OSS](angie.md) · [Migrating Nginx Proxy Manager to YouShallNotPass](migration.md)
 
 Reference [Nginx Proxy Manager v2.17.1](https://github.com/NginxProxyManager/nginx-proxy-manager/tree/v2.17.1).
 This is an acceptance checklist. Check a box only after a corresponding NPM fixture and YouShallNotPass configuration pass a side-by-side behavior test. A working UI or a successful import alone does not establish parity.
@@ -126,7 +135,7 @@ Review the [API guide](api.md) before connecting automation. Opaque bearer token
 
 ## DNS integrations (90)
 
-The [upstream plugin registry](https://github.com/NginxProxyManager/nginx-proxy-manager/blob/v2.17.1/backend/certbot/dns-plugins.json) lists 90 integrations. **90 of 90** have bundled Ruby code. This includes a Hetzner Cloud alias and the DNS multi router. Legacy API availability and live interoperability remain unverified. The word “bundled” below identifies files in [providers/dns](../app/providers/dns/). Each checkbox tracks live acceptance for that provider.
+The [upstream plugin registry](https://github.com/NginxProxyManager/nginx-proxy-manager/blob/v2.17.1/backend/certbot/dns-plugins.json) lists 90 integrations. **90 of 90** have bundled Ruby code. This includes a Hetzner Cloud alias and the DNS multi router. Legacy API availability and live interoperability remain unverified. The word “bundled” below identifies files in [providers/dns](https://github.com/chackl1990/you-shall-not-pass/tree/main/app/providers/dns/). Each checkbox tracks live acceptance for that provider.
 
 See [certificate setup](certificates.md) and [DNS adapter configuration](dns-providers.md). Local request tests in `test/dns_adapters_test.rb` and `test/native_dns_test.rb` intercept HTTP and DNS updates. For each provider verify scoped credentials, creation, concurrent challenges, public TXT propagation, cleanup after failure and renewal against an operator-controlled zone.
 

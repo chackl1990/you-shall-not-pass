@@ -1,8 +1,17 @@
+---
+aliases:
+  - "Authentication"
+tags:
+  - ysnp/setup
+---
+
 # Authentication
+
+[Handbook](README.md) · [Migrating Nginx Proxy Manager to YouShallNotPass](migration.md) · [Architecture and data boundaries](architecture.md)
 
 Implementation guides cover [login forms](login-forms.md), [IP filtering](ip-filtering.md), [login limits and recent successful networks](login-throttling.md) and [shell recovery](recovery.md#unblock-from-the-shell).
 
-Connect to the HTTPS management port (81 by default). Verify the bootstrap certificate fingerprint against the container log. When the form is ready, run `docker compose exec gate ruby bin/ysnp setup-token` in a private terminal on the Docker host. This command works only while the service is running and no management account exists. Run `docker compose exec gate ruby bin/ysnp --help` for all [operator commands](../README.md#operator-commands).
+Connect to the HTTPS management port (81 by default). Verify the bootstrap certificate fingerprint against the container log. When the form is ready, run `docker compose exec gate ruby bin/ysnp setup-token` in a private terminal on the Docker host. This command works only while the service is running and no management account exists. Run `docker compose exec gate ruby bin/ysnp --help` for all [operator commands](https://github.com/chackl1990/you-shall-not-pass/blob/main/README.md#operator-commands).
 
 The one-time token expires 10 minutes after issuance. Running the command again immediately invalidates the previous token. The service keeps only a verifier and deadline in memory. Neither startup nor expiration generates a token. If the service restarts or the token expires, run the command again. Keep the terminal output private.
 

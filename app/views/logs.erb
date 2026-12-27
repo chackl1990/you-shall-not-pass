@@ -11,7 +11,8 @@
    access_view = kind == 'access'
    default_view = kind == 'default'
    if text_view
-     lines = Logbook.text(kind, @user, scope: scope, ip: ip, search: @log_search)
+     window = AccessArchive.live_page(@user, scopes.keys, kind: kind, scope: scope, ip: ip, search: @log_search)
+     lines = window[:lines]
      if %w[audit acme].include?(kind) || Store.monitoring?
        interval = access_view ? Logbook.log_interval : 5
      end
@@ -161,7 +162,7 @@
     <% if text_view %>
       <div class="d-flex align-items-center gap-2 mt-2">
         <% if !interval && !access_view %><a class="btn btn-sm" href="<%= h link.call(0) %>">Refresh</a><% end %>
-          <button type="button" class="btn btn-sm" id="log-older">Load older entries</button>
+          <button type="button" class="btn btn-sm" id="log-older" data-cursor="<%= h window[:cursor] %>">Load older entries</button>
           <a class="btn btn-sm" id="log-live" href="<%= h link.call(0) %>" hidden>Return to latest</a>
         <small class="text-secondary" id="log-status" role="status">Last 500 entries · oldest first</small>
         <label class="form-check form-switch mb-0 ms-auto">

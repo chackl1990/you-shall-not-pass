@@ -402,6 +402,50 @@ class LogbookTest < GateTest
     assert_empty Logbook.text('audit', @admin)
   end
 
+  def test_load_older_resumes_current_log_before_yesterdays_gzip
+    kind = 'ruby_management'
+    LogFiles.write(kind, 'start')
+    path = LogFiles.active(kind)
+    yesterday = Time.at(@now-86_400).utc.strftime('%F')
+    archive = path.delete_suffix('.log')+"-#{yesterday}.log.gz"
+    Zlib::GzipWriter.open(archive) { |gz| gz.write("archive\n") }
+    File.chmod(0o600,archive)
+    expected = 1207.times.map { |i| "live #{i}\n" }
+    File.write(path,expected.join)
+    opts = {scope:'',ip:'',kind:kind}
+    page = AccessArchive.live_page(@admin,[],**opts)
+    result = page[:lines].map(&:last)
+    File.open(path,'a') { |f| f.write("after snapshot\n") }
+    [500,207,1].each do |size|
+      page = AccessArchive.history(@admin,[],cursor:page[:cursor],**opts)
+      assert_equal size,page[:lines].length
+      result = page[:lines]+result
+    end
+    assert_equal ["archive\n"]+expected,result
+    assert_nil page[:cursor]
+  end
+
+  def test_combined_live_positions_do_not_skip_filtered_service_rows
+    AccessArchive.configure([@scope,@other],startup:true)
+    row = JSON.parse(line)
+    [@scope,@other].each do |scope|
+      620.times { |i| RamEvents.record(row.merge('scope'=>scope,'bytes'=>i,'status'=>502),@now) }
+    end
+    AccessArchive.flush
+    opts = {scope:'',ip:'192.0.2.1',kind:'access',search:'5xx'}
+    page = AccessArchive.live_page(@admin,[],**opts)
+    assert_equal 500,page[:lines].size
+    result = page[:lines].map(&:last)
+    assert_raises(ArgumentError) { AccessArchive.history(@admin,[],**opts,search:'4xx',cursor:page[:cursor]) }
+    assert_raises(ArgumentError) { AccessArchive.history(@manager,[@scope],**opts,cursor:page[:cursor]) }
+    2.times do
+      page = AccessArchive.history(@admin,[],cursor:page[:cursor],**opts)
+      result = page[:lines]+result
+    end
+    assert_equal 1240,result.size
+    assert_equal access_files.flat_map { |path| File.readlines(path) }.sort,result.sort
+  end
+
   def test_gzip_rotation_paging_filters_and_retention
     AccessArchive.configure([@scope, @other], startup: true)
     yesterday = @now - 86_400

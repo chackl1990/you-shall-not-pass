@@ -132,6 +132,8 @@ module AccessArchive
     @pruned = @rotated = nil
     migrate if Store.db.table_exists?(:access_events)
     @guard = Mutex.new
+    @page_lock = Mutex.new
+    @pages = {}
     @pending = []
     @dropped = 0
     @since = {}.freeze
@@ -358,7 +360,7 @@ module AccessArchive
         suffix = offset.zero? ? +''.b : lines.shift
         lines.reverse_each do |line|
           cursor -= line.bytesize
-          return [budget, cursor] if yield(line) == :stop
+          return [budget, cursor] if yield(line, cursor) == :stop
         end
       end
       if suffix.bytesize > 10_000
@@ -521,8 +523,95 @@ module AccessArchive
     []
   end
 
+  # Positions contain only relative file identifiers and byte offsets. Recheck
+  # access and filters on every request. Never retain log contents in the cache.
+  def live_page(user, scopes, scope:, ip:, kind:, search: '', cursor: nil)
+    access = %w[access saved_access].include?(kind)
+    filter = Search.new(search) if access && !search.empty?
+    parse_file = file_reader(kind, user, scope, search: search) unless access
+    context = [user['id'], user['admin'], access ? 'access' : kind, scope, ip, search]
+    today = day = Time.now.utc.strftime('%F')
+    if cursor
+      saved = @page_lock.synchronize { @pages[cursor] }
+      raise ArgumentError, 'Log position expired. Return to latest.' unless saved && saved.first == context
+      _, day, previous = saved
+    end
+    files = if access
+              candidates(user, scopes, scope, history: day < today).select { |key,| key.start_with?(day) }
+            else
+              active = LogFiles.active(kind)
+              if day < today && cursor
+                rotated = LogFiles.archives(kind).select { |date,| date == day }.max_by(&:last)
+                [[kind,nil,nil,rotated ? rotated.last : active]]
+              elsif LogFiles.directory(LogFiles.root) && LogFiles.directory(File.dirname(active))
+                [[kind,nil,nil,active]]
+              else
+                []
+              end
+            end
+    budget = MAX_READ
+    positions = {}
+    consumed = {}
+    rows = []
+    files.each do |key, service, allowed, path|
+      key = key.delete_suffix('.gz')
+      next if previous && !previous.key?(key)
+      ending = previous && previous[key]
+      parse = parse_file || reader(scope, ip, service, allowed, true, path, filter)
+      start = rows.size
+      open_log(path) do |file|
+        if budget.zero?
+          positions[key] = ending || file.size
+          next
+        end
+        if path.end_with?('.gz')
+          chunks, initial = gzip_window(file, ending)
+        else
+          initial = [ending || file.size, file.size].min
+          chunks = nil
+          day = file.mtime.utc.strftime('%F') unless access || cursor
+        end
+        positions[key] = initial
+        budget, pos = reverse_lines(file, budget, ending: initial, chunks: chunks, ip: access ? ip : '') do |line, offset|
+          row = parse.call(line)
+          next unless row
+          rows << [row, key, offset]
+          :stop if rows.length - start == 500
+        end
+        consumed[key] = [rows.length - start, pos]
+      end
+      if start.positive? && rows.size > start
+        rows = rows.each_with_index.sort_by { |(row,_,_),index| [-row.first,index] }.first(500).map!(&:first)
+      end
+    rescue Errno::ENOENT
+      raise ArgumentError, 'Log rotated. Retry or return to latest.' if cursor
+      next
+    end
+    rows.each do |_,key,offset|
+      positions[key] = offset
+      consumed[key][0] -= 1
+    end
+    consumed.each { |key,(count,pos)| positions[key] = pos if count.zero? }
+    positions.delete_if { |_,v| v == 0 }
+    more = "archives:#{day}"
+    unless positions.empty?
+      more = "live-#{SecureRandom.hex(16)}"
+      @page_lock.synchronize do
+        @pages.shift while @pages.size >= 256
+        @pages[more] = [context, day, positions]
+      end
+    end
+    {lines: rows.reverse!.map!(&:first), cursor: more, day: day}
+  end
+
   def history(user, scopes, scope:, ip:, cursor:, kind: 'access', search: '')
     access = %w[access saved_access].include?(kind)
+    if cursor.to_s.start_with?('live-')
+      page = live_page(user, scopes, scope: scope, ip: ip, kind: kind, search: search, cursor: cursor)
+      page[:lines].map!(&:last)
+      return page
+    end
+    cutoff_day = cursor.to_s[/\Aarchives:(\d{4}-\d{2}-\d{2})\z/, 1]
     if access
       filter = Search.new(search) unless search.empty?
       files = candidates(user, scopes, scope, history: true)
@@ -534,6 +623,10 @@ module AccessArchive
       end.sort_by(&:first).reverse!
     end
     # A cursor is only a position in the newly authorized listing, never a path.
+    if cutoff_day
+      files.reject! { |name,| name[0,10] >= cutoff_day }
+      cursor = ''
+    end
     key, offset = cursor.to_s.split(':', 2)
     if key && !key.empty?
       # A plain file can have been compressed since the previous click.

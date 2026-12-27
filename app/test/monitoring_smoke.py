@@ -314,6 +314,23 @@ def smoke(token):
         page.click('#log-live')
         assert page.locator('pre#log-text').text_content() == content
 
+        # Refresh the cursor on every poll, then freeze it on the first click.
+        burst = content * 503
+        archive.write_text(burst)
+        page.goto(BASE + "/logs?log=access")
+        page.locator('#log-status').filter(has_text='Updated').wait_for()
+        assert page.locator('#log-text').text_content() == content * 250
+        for expected_count in (500, 503):
+            page.click('#log-older')
+            page.wait_for_function("n => document.querySelector('#log-text').textContent.length === n",
+                                   arg=len(content) * expected_count)
+        assert page.locator('#log-text').text_content() == burst
+        page.click('#log-older')
+        page.locator('#log-status').filter(has_text=yesterday).wait_for()
+        assert page.locator('#log-text').text_content() == history + burst
+        archive.write_text(content)
+        page.click('#log-live')
+
         missing = next(line for _, line in lines if ' acme-missing ' in line)
         page.get_by_role('link', name='acme-missing', exact=True).click()
         page.wait_for_url('**/logs?*search=acme-missing')

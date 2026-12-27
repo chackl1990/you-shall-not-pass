@@ -225,6 +225,10 @@ module Admin
           raise Management::Forbidden unless @user['admin'] || %w[access saved_access].include?(@params['log'])
           return [204, App::HEADERS.dup, []]
         end
+        if @params['window'] == '1'
+          return json(AccessArchive.live_page(@user, Access.scope_labels(@user).keys, kind: @params['log'],
+                      scope: @scope_filter.to_s, ip: @params['ip'].to_s.strip, search: @log_search))
+        end
         return json(Logbook.text(@params['log'], @user, scope: @scope_filter.to_s,
                                   ip: @params['ip'].to_s.strip, search: @log_search))
       end

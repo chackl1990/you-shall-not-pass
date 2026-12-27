@@ -134,7 +134,7 @@
   const status = document.getElementById('log-status');
   const older = document.getElementById('log-older');
   let stopped = false;
-  let cursor = '';
+  let cursor = older?.dataset.cursor || '';
   let historyStarted = false;
   older?.addEventListener('click', async () => {
     older.disabled = true;
@@ -166,6 +166,7 @@
   if (!box.dataset.interval) return;
   const url = new URL(location.href);
   url.searchParams.set('format', 'lines');
+  url.searchParams.set('window', '1');
   const delay = Number(box.dataset.interval) * 1000;
   async function refresh() {
     try {
@@ -177,8 +178,10 @@
         return;
       }
       if (!response.ok) throw new Error();
-      const lines = await response.json();
+      const page = await response.json();
       if (stopped) return;
+      const lines = page.lines;
+      cursor = page.cursor;
       const text = lines.length ? lines.map(([, line]) => line).join('') : 'No matching records.';
       if (box.textContent !== text) {
         const top = box.scrollTop;

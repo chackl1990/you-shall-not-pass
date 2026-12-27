@@ -25,6 +25,30 @@ class SupervisorTest < GateTest
     end
   end
 
+  def test_management_grants_validation_binary_execution_without_directory_access
+    container, tmp = ENV.values_at('YSNP_CONTAINER', 'TMPDIR')
+    ENV['YSNP_CONTAINER'] = '1'
+    ENV.delete('TMPDIR')
+    file = File.method(:file?)
+    realpath = File.method(:realpath)
+    debug = NginxIsolation::DEBUG_BINARY
+    File.stub(:file?, ->(path) { path == debug || file.call(path) }) do
+      [debug, '/tmp/untrusted'].each do |target|
+        File.stub(:realpath, ->(path) { path == debug ? target : realpath.call(path) }) do
+          paths = ManagementIsolation.paths(Dir.pwd, @tmp, @tmp).to_h
+          refute paths.key?('/usr/sbin')
+          if target == debug
+            assert_equal Isolation::READ_FILE | Isolation::EXEC, paths.fetch(debug)
+          else
+            refute paths.key?(debug)
+          end
+        end
+      end
+    end
+  ensure
+    ENV['YSNP_CONTAINER'], ENV['TMPDIR'] = container, tmp
+  end
+
   def test_real_management_policy_and_binding_when_kernel_available
     out, err, status = Open3.capture3({'DATA'=>@tmp, 'YSNP_LANDLOCK_MODE'=>'protected'},
       RbConfig.ruby, '--disable=all', '-r./lib/management_isolation', '-e', <<~'CODE')
@@ -42,8 +66,18 @@ class SupervisorTest < GateTest
       app = Dir.pwd
       work = File.join(data, 'scratch')
       Dir.mkdir(work)
+      binary = if ENV['YSNP_CONTAINER']
+                 File.executable?(NginxIsolation::DEBUG_BINARY) ? NginxIsolation::DEBUG_BINARY : NginxIsolation::INSTALLED
+               else
+                 NginxIsolation.local_binary
+               end
       Isolation.apply_profile!(:management, ManagementIsolation.paths(app, data, work))
       raise unless Isolation.states[:management]
+      if binary
+        File.write(File.join(work, 'check.conf'), 'pid check.pid; error_log stderr; events {}')
+        raise 'Management cannot validate Angie' unless system(binary, '-t', '-p', "#{work}/", '-e', 'stderr',
+                                                              '-c', 'check.conf', out: File::NULL)
+      end
       raise unless File.read('Gemfile').bytesize.positive?
       File.write(File.join(data, 'test'), 'ok')
       File.rename(File.join(data, 'test'), File.join(work, 'test'))

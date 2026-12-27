@@ -13,7 +13,7 @@ module ManagementIsolation
   SYSTEM = (NginxIsolation::SYSTEM + %w[/usr/local/lib /etc/ssl/certs
     /etc/ssl/cert.pem /etc/ysnp-update-signing.pub /usr/share/ca-certificates /etc/host.conf /etc/hostname
     /sys/fs/cgroup/cpu.stat /sys/fs/cgroup/memory.current /sys/fs/cgroup/memory.max]).uniq.freeze
-  EXECUTABLES = %w[/lib64/ld-linux-x86-64.so.2 /lib/ld-linux-aarch64.so.1 /usr/sbin/angie].freeze
+  EXECUTABLES = %w[/lib64/ld-linux-x86-64.so.2 /lib/ld-linux-aarch64.so.1].freeze
 
   def paths(app, data, events)
     raise 'Unsafe application or data root' unless [app, data, events].all? { |dir| File.realpath(dir) == dir }
@@ -29,13 +29,18 @@ module ManagementIsolation
     read = SYSTEM + [ENV.fetch('NPM_DIR', '/migration'),
                      ENV.fetch('YSNP_METRICS_TOKEN_FILE', '/run/secrets/metrics_token')]
     executables = EXECUTABLES + [RbConfig.ruby]
+    # The validation child inherits this profile. Its own Landlock rules
+    # cannot grant execution of a binary denied by management.
     if ENV['YSNP_CONTAINER']
+      executables << NginxIsolation::INSTALLED
+      debug = NginxIsolation::DEBUG_BINARY
+      executables << debug if File.file?(debug) && File.realpath(debug) == debug
       # A tested runtime can replace the active patch between two restarts.
       # Only the supervisor can populate this tree.
       paths << ['/opt/ysnp', Isolation::READ | Isolation::EXEC] if File.directory?('/opt/ysnp')
     else
       read += $LOAD_PATH + ENV.values_at('NGINX_HEADERS_MODULE', 'NGINX_STREAM_MODULE').compact
-      executables << ENV.fetch('PATH').split(':').map { |d| File.join(d, 'angie') }.find { |f| File.executable?(f) }
+      executables << NginxIsolation.local_binary
     end
     read.each { |p| paths << [p, Isolation::READ] if p.start_with?('/') && File.exist?(p) }
     executables.compact.each { |p| paths << [p, Isolation::READ_FILE | Isolation::EXEC] if File.file?(p) }

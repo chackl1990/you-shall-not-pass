@@ -25,6 +25,12 @@ module NginxIsolation
   CANDIDATE = '/opt/ysnp/nginx.next/bin/angie'
   PATCH = %r{\A/opt/ysnp/nginx-[a-zA-Z0-9_-]+/bin/angie\z}
 
+  def local_binary
+    binary = ENV.fetch('PATH').split(':').map { |dir| File.join(dir, 'angie') }.find { |p| File.executable?(p) }
+    return unless binary
+    File.executable?("#{binary}-debug") ? "#{binary}-debug" : binary
+  end
+
   def command(data, binary = 'angie', confirmation: nil)
     if ENV['YSNP_CONTAINER']
       # Never resolve Angie via a writable gem bin directory.
@@ -41,9 +47,8 @@ module NginxIsolation
       end
     else
       if binary == 'angie'
-        binary = ENV.fetch('PATH').split(':').map { |dir| File.join(dir, 'angie') }.find { |p| File.executable?(p) }
+        binary = local_binary
         raise Errno::ENOENT, 'Angie executable' unless binary
-        binary = "#{binary}-debug" if File.executable?("#{binary}-debug")
       end
       selected = File.realpath(binary)
     end

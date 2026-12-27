@@ -72,6 +72,8 @@ class BlockStatsTest < GateTest
     Logbook.refresh_servers
     invalid = event('invalid_request', scope:'default', source:'angie')
     unassigned = event('unassigned_host', scope:'default', source:'angie')
+    unassigned.sub!('"url":""', '"url":"unknown.test"')
+    invalid.sub!('"url":""', '"url":"bad.test/private?secret"')
     body = collect(invalid, unassigned,
                    event('invalid_request', scope:'default', source:'angie', code:400),
                    event('invalid_request', scope:'default', source:'upstream'),
@@ -82,7 +84,9 @@ class BlockStatsTest < GateTest
     %w[invalid_request unassigned_host].each do |reason|
       lines = Logbook.text('default', ADMIN, search:"reason=#{reason}").map(&:last)
       assert_equal 1, lines.size
-      assert_includes lines.first, "reason=#{reason}"
+      expected = reason == 'invalid_request' ? '/' : 'unknown.test'
+      assert_includes lines.first, "reason=#{reason} host=#{expected}"
+      refute_includes lines.first, 'private'
       refute_includes lines.first, 'upstream'
     end
     assert_raises(Management::Forbidden) { Logbook.text('default', {'id'=>88}, search:'invalid_request') }

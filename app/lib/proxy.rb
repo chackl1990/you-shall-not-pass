@@ -1389,12 +1389,27 @@ module Proxy
           #{destinations.join("\n  ")}
         }
         # A wildcard server can also accept a malformed Host header.
-        map $forward_host $event_url {
+        map $forward_host $assigned_url {
           default "";
           "~^#{AccessURL::ADDRESS.source}$" $scoped_event_url;
         }
       MAP
+    end
+    if LogFiles.persist?(settings, 'persist_unassigned_http')
+      # Evaluate $host only for the default site. Never use the raw Host header.
+      url_maps = <<~MAP
+        #{url_maps}map $host $unassigned_name {
+          default /;
+          "~^#{AccessURL::REQUEST_HOST.source.gsub('\\') { '\\\\' }}$" $host;
+        }
+        map $gate_log_scope $event_url {
+          default #{destinations.empty? ? '""' : '$assigned_url'};
+          ~^default$ $unassigned_name;
+        }
+      MAP
       url_field = ',"url":"$event_url"'
+    elsif !destinations.empty?
+      url_field = ',"url":"$assigned_url"'
     end
     <<~NGINX
         # Select the incoming protocol once in Angie. Keep $scheme for

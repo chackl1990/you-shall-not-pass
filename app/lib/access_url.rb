@@ -10,6 +10,10 @@ class AccessURL
                api-key api_key apikey key _sealed _csrf _form verification activate recover totp].freeze
   REDACTED = '/[redacted]'
   ACME = '/.well-known/acme-challenge/[redacted]'
+  # Angie normalizes $host to lowercase and strips the port and trailing dot.
+  # Require a DNS label containing a letter and bound the whole name.
+  HOST_LABEL = /[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?/
+  REQUEST_HOST = /(?=[a-z0-9.-]{1,253}\z)(?=[0-9.-]*[a-z])#{HOST_LABEL.source}(?:[.]#{HOST_LABEL.source})*/
   ADDRESS = /(?:[a-zA-Z0-9._-]{1,253}|\[[0-9a-fA-F:]{2,45}\])(?::\d{1,5})?/
   ORIGIN = %r{https?://#{ADDRESS}}
   URL = %r{#{ORIGIN}(?:/[a-zA-Z0-9._~+%/,:!=\[\]-]{0,1023})?}

@@ -170,7 +170,9 @@ class ProxyTest < GateTest
       expected = cases.map { |mode, _, path| path ? "http://#{mode}.test#{path}" : '' }
       assert_equal ['http1.1'], events.map { |event| event['scheme'] }.uniq
       assert raw.lines.all? { |line| LiveTraffic::NGINX_LINE.match?(line) }
-      assert_equal expected, events.map { |event| event['url'] }
+      wire_urls = expected.dup
+      wire_urls[cases.index { |mode,| mode == 'foo?private.sanitized' }] = '/'
+      assert_equal wire_urls, events.map { |event| event['url'] }
       events.each { |event| RamEvents.record(event, Time.now.to_i) }
       assert_equal expected.map { |url| url.empty? ? nil : url }, RamEvents.recent.reverse.map { |row| row['url'] }
     end

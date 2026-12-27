@@ -31,7 +31,8 @@ module AccessArchive
   ERROR_SOURCES = %w[upstream access-denied angie nginx].freeze
   SOURCE_PATTERN = Regexp.union(ERROR_SOURCES + ACME_SOURCES)
   SOURCE = /(?: (?<source>#{SOURCE_PATTERN}))?(?: reason=(?<block>#{Regexp.union(RequestBlock::REASONS)}))?/
-  ENDING = /(?: (?<url>#{AccessURL::URL}))?\n\z/
+  REQUEST_HOST = /\A#{AccessURL::REQUEST_HOST}\z/
+  ENDING = /(?: (?<url>#{AccessURL::URL}))?(?: host=(?:[a-z0-9.-]{1,253}|\/))?\n\z/
   LINE = /#{SERVICE_PREFIX} (?<country>[A-Z]{2}) #{IP} #{EVENT_FIELDS}#{SOURCE}#{ENDING}/
   IP_FIRST_LINE = /#{SERVICE_PREFIX} #{IP} (?:(?:[🇦-🇿]{2}|🌐) )?(?<country>[A-Z]{2}) #{EVENT_FIELDS}#{SOURCE}#{ENDING}/
   LEGACY_LINE = /#{STAMP} (?<label>(?:hosts|streams):[1-9]\d{0,18}) #{IP} #{EVENT_FIELDS}#{ENDING}/
@@ -166,8 +167,13 @@ module AccessArchive
     since = @since[row['scope']]
     # Also protect the RAM ring from stale workers and older JSON formats.
     # Do this before sharing the event with either reader or writer.
-    if row['url']
-      url = safe_url(row['url'], row['scope']) if since && row['scope'] != 'default'
+    if row['scope'] == 'default'
+      name = row.delete('url')
+      if since && row['at'] >= since
+        row['requested_host'] = name.is_a?(String) && REQUEST_HOST.match?(name) ? name : '/'
+      end
+    elsif row['url']
+      url = safe_url(row['url'], row['scope']) if since
       row['url'] = url
       row.delete('url') unless url
     end
@@ -259,7 +265,7 @@ module AccessArchive
       source = row['source'] unless legacy
       reason = row['block'] unless legacy
       protocol = SCHEME_PREFIX[row['scheme']] unless legacy
-      line = "#{stamp}#{protocol} #{label}#{" #{country}" if country} #{ip} #{row['method']} #{row['status']} #{row['bytes']}#{" #{source}" if source}#{" reason=#{reason}" if reason}#{" #{row['url']}" if row['url']}\n"
+      line = "#{stamp}#{protocol} #{label}#{" #{country}" if country} #{ip} #{row['method']} #{row['status']} #{row['bytes']}#{" #{source}" if source}#{" reason=#{reason}" if reason}#{" #{row['url']}" if row['url']}#{" host=#{row['requested_host']}" if row['requested_host']}\n"
       raise ArgumentError unless pattern.match?(line)
       services = buffers[day] ||= {}
       (services[scope] ||= +''.b) << line

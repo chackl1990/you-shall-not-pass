@@ -111,7 +111,7 @@ Under **Hosts** or **Streams**, open a service to change **General → Persist a
 
 For traffic without an assigned host, administrators can enable **Persist Unassigned HTTP logs** and **Persist TLS rejected logs** independently under **Monitoring**. Both default to on, including after an upgrade if no choice was saved. Explicit off settings are preserved. Each writes direct peer IPs and country codes to disk, which can increase write load. Only new events are saved. Open the corresponding **Logs** tab or click its column heading in the dashboard country table.
 
-**Unassigned HTTP** records UTC time, the incoming protocol (`http`, `https`, `http1.1`, `https1.1`, `http2` or `http3`), the label `unassigned-http`, country code, peer IP, method, status, response bytes, and optional source and reason. Use **Logs → Unassigned HTTP → Block reason** to distinguish `invalid_request` from `unassigned_host` in current and archived logs. **TLS rejected** records UTC observation time, event type, country code, peer IP and the reason for the rejection. Neither file stores incoming hostnames, raw handshake messages or query strings.
+**Unassigned HTTP** records UTC time, the incoming protocol (`http`, `https`, `http1.1`, `https1.1`, `http2` or `http3`), the label `unassigned-http`, country code, peer IP, method, status, response bytes, and optional source and reason. Use **Logs → Unassigned HTTP → Block reason** to distinguish `invalid_request` from `unassigned_host` in current and archived logs. **TLS rejected** records UTC observation time, event type, country code, peer IP and the reason for the rejection. New unassigned HTTP entries end with `host=example.org` for the normalized requested name without a port, or `host=/` for an IP address, missing name or invalid name. This field contains no path or query. Older entries remain readable without it. Rejected TLS handshakes still omit hostnames and raw handshake messages.
 
 ```text
 2026-12-23T03:05:21Z TLS rejected ZZ 192.0.2.15  No matching HTTPS host (SNI missing or unrecognized)
@@ -165,12 +165,12 @@ These examples omit URLs. In sanitized URL mode, the challenge token appears as 
 Other HTTP 4xx and 5xx entries include the source after the byte count. `access-denied` means the access check returned 401 or 403. `upstream` means the upstream returned response headers. `angie` covers local responses, client disconnects and gateway failures without complete upstream headers. Older entries remain unchanged.
 
 ```text
-2026-12-23T03:05:19Z http1.1 unassigned-http CN 192.0.2.14 GET 499 0 angie
+2026-12-23T03:05:19Z http1.1 unassigned-http CN 192.0.2.14 GET 499 0 angie host=/
 2026-12-23T03:05:20Z https example.org AT 192.0.2.15 GET 403 9 upstream https://example.org/
 2026-12-23T18:54:08Z http3-http1.1 mail.example.org ZZ 10.100.0.254 GET 301 162 https://mail.example.org/
 2026-12-23T18:54:09Z http3 mail.example.org ZZ 10.100.0.254 GET 444 0 access-denied reason=deny_list https://mail.example.org/
-2026-12-23T18:54:10Z http1.1 unassigned-http ZZ 192.0.2.14 GET 444 0 angie reason=unassigned_host
-2026-12-26T09:05:45Z http unassigned-http ZZ 192.0.2.15 GET 444 0 angie reason=invalid_request
+2026-12-23T18:54:10Z http1.1 unassigned-http ZZ 192.0.2.14 GET 444 0 angie reason=unassigned_host host=example.org
+2026-12-26T09:05:45Z http unassigned-http ZZ 192.0.2.15 GET 444 0 angie reason=invalid_request host=/
 ```
 
 ### Choosing how much of a URL to save

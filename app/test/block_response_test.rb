@@ -401,6 +401,12 @@ class BlockResponseTest < GateTest
         end
       end
       expect_response('unknown', 444, 'unassigned_host')
+      %w[Other.Example.:8080 192.0.2.1:80 [2001:db8::1]:80].each do |host|
+        Socket.tcp(LOOPBACK, Proxy.http_port) do |socket|
+          socket.write("GET /private?token=hidden HTTP/1.1\r\nHost: #{host}\r\nConnection: close\r\n\r\n")
+          assert_empty socket.read
+        end
+      end
       # After selecting a configured host, malformed headers stay a local 400.
       Socket.tcp(LOOPBACK, Proxy.http_port) do |socket|
         socket.write("GET / HTTP/1.1\r\nHost: app.test\r\nHost: duplicate.test\r\nConnection: close\r\n\r\n")
@@ -412,7 +418,8 @@ class BlockResponseTest < GateTest
     end
     rows = File.readlines(Logbook.active).map { |line| JSON.parse(line) }
     assert_equal 3, rows.count { |row| row.values_at('scope','status','bytes','source','block') == ['default',444,0,'angie','invalid_request'] }
-    assert_equal 1, rows.count { |row| row.values_at('scope','status','source','block') == ['default',444,'angie','unassigned_host'] }
+    assert_equal %w[unknown.test other.example / /], rows.select { |row| row['block'] == 'unassigned_host' }.map { |row| row['url'] }
+    assert_equal 4, rows.count { |row| row.values_at('scope','status','source','block') == ['default',444,'angie','unassigned_host'] }
     assert_equal 2, rows.count { |row| row['status'] == 400 && row['block'].to_s.empty? }
     assert_equal 1, rows.count { |row| row.values_at('status','source') == [400,'upstream'] }
   end

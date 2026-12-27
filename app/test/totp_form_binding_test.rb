@@ -25,7 +25,7 @@ class TotpFormBindingTest < GateTest
 
   def test_management_enrollment_and_verification_require_the_current_form_and_pending_session
     %w[enroll verify].each do |step|
-      seed = ROTP::Base32.random
+      seed = Totp.random
       user = {'admin'=>true, 'enabled'=>true, 'username'=>"user-#{step}", 'totp_required'=>true}
       user['totp_secret'] = Store.encrypt(seed) if step == 'verify'
       admin = Store.save('users', user)
@@ -39,7 +39,7 @@ class TotpFormBindingTest < GateTest
 
       challenge = console('challenge', session, params)
       assert_equal 200, challenge.status
-      code = ROTP::TOTP.new(seed).now
+      code = Totp.new(seed).now
       encrypted = seal_form_fields(JSON.parse(challenge.body), code:code)
       submit = {'_sealed'=>JSON.generate(encrypted), '_form'=>form}
       assert_equal 403, console('verify', session, submit.except('_form')).status
@@ -58,7 +58,7 @@ class TotpFormBindingTest < GateTest
   def test_public_totp_only_and_second_factor_accept_only_bound_flat_code_submissions
     list = Store.save('user_lists', 'name'=>'Visitors', 'enabled'=>true, 'type'=>'local')
     %w[hosts streams].product(%w[totp gui_totp]).each_with_index do |(kind, mode), index|
-      seed = ROTP::Base32.random
+      seed = Totp.random
       only = mode == 'totp'
       record = {'login'=>mode, 'enabled'=>true, 'user_list_ids'=>[list['id']]}
       record['totp_keys'] = [{'secret'=>Store.encrypt(seed)}] if only
@@ -87,7 +87,7 @@ class TotpFormBindingTest < GateTest
         assert_equal 200, challenge.status
         {'_form'=>form, '_sealed'=>JSON.generate(seal_form_fields(JSON.parse(challenge.body), fields))}
       end
-      code = ROTP::TOTP.new(seed).now
+      code = Totp.new(seed).now
       [{code:[code]}, {code:code, extra:'ignored'}, {code:'12345'}].each do |invalid|
         assert_equal 422, request.call(path, seal.call(invalid)).status
       end

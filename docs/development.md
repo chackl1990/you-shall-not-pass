@@ -83,3 +83,11 @@ The image installs Angie OSS and its matching headers-more package on `ruby:4.0-
 The development override uses one writable application mount. For a read-only checkout, create app/gems first and mount a separate writable volume at /app/gems. Preserve the existing /data mount. Older images using /usr/local/bundle still use their preinstalled dependencies. Build or pull the new image once to enable startup installation.
 
 Run Docker commands at the repository root using the Compose files. To build explicitly, run `docker build -f dockerbuild/Dockerfile -t you-shall-not-pass:local .`. For local Ruby and browser tests, change to app/ first.
+
+## Runtime dependencies
+
+Management starts Puma directly. Tests use Rack requests without a separate Rack test runner. The application implements authenticator codes with Ruby OpenSSL, renders enrollment QR codes in Ruby and reads country codes from MMDB files. No schema migration or new TOTP enrollment is required.
+
+The management process loads LDAP, CSV, bcrypt, ZIP, QR, MMDB, DNS update and HTML/XML support on demand. These dependencies remain available for imported accounts, backup restore, renewal and emergency updates. Avoid eagerly requiring the full bundle. Run `bundle exec ruby test/gem_maintenance_test.rb` in `app/` to check the production load path without Bundler.
+
+For Nokogiri, keep the platform packages for both `x86_64-linux-gnu` and `aarch64-linux-gnu` in the lockfile. With the supported Ruby 4.0 Debian image, Bundler uses the packaged extension. Check with `bundle exec ruby -rnokogiri -e 'puts Gem.loaded_specs.fetch("nokogiri").full_name'`. A generic package can still compile on unsupported platforms or if the environment forces the Ruby platform. Do not copy native gem caches between architectures. See the [installation guide](https://nokogiri.org/tutorials/installing_nokogiri.html).

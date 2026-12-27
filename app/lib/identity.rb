@@ -5,12 +5,13 @@ require 'base64'
 require 'json'
 require 'securerandom'
 require 'argon2'
-require 'bcrypt'
-require 'rotp'
-require 'rqrcode'
+autoload :BCrypt, 'bcrypt'
+require_relative 'totp'
 require_relative 'store'
 require_relative 'auth_form'
 require_relative 'setup_token'
+
+autoload :EnrollmentQR, File.expand_path('enrollment_qr', __dir__)
 
 module Identity
   extend self
@@ -111,7 +112,7 @@ module Identity
     when /\A\$2[aby]\$/ then BCrypt::Password.new(hash) == password
     else false
     end
-  rescue BCrypt::Errors::InvalidHash, Argon2::ArgonHashFail
+  rescue Argon2::ArgonHashFail, BCrypt::Errors::InvalidHash
     false
   end
 
@@ -213,11 +214,11 @@ module Identity
     resource['login'] == 'gui_totp' || (resource['login'] == 'gui' && user['totp_required'] == true)
   end
 
-  # ROTP returns the timestamp at the start of the matched time step.
+  # Verification returns the timestamp at the start of the matched time step.
   # An atomic update prevents concurrent replay across hosts and accounts.
   def accept_code(secret, code)
     return false unless code.to_s.match?(/\A[0-9]{6}\z/)
-    stamp = ROTP::TOTP.new(secret).verify(code, drift_behind: 30, drift_ahead: 30)
+    stamp = Totp.new(secret).verify(code.to_s)
     return false unless stamp
     key = digest(secret)
     Store.db.transaction(mode: :immediate) do

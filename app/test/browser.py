@@ -43,11 +43,14 @@ def setup_token(env, client, log, cwd=None):
 
 
 def one_time_password(secret, offset):
-    return subprocess.check_output(
-        ["bundle", "exec", "ruby", "-rrotp", "-e",
-         "print ROTP::TOTP.new(STDIN.read).at(Time.now.to_i + Integer(ARGV[0]))", str(offset)],
-        input=secret, text=True
-    )
+    # Independent reference for the Ruby verifier.
+    import base64
+    import hmac
+    counter = (int(time.time()) + offset) // 30
+    mac = hmac.digest(base64.b32decode(secret), counter.to_bytes(8, "big"), "sha1")
+    start = mac[-1] & 15
+    value = int.from_bytes(mac[start:start+4], "big") & 0x7fffffff
+    return f"{value % 1000000:06d}"
 
 
 def check_list_position(page):

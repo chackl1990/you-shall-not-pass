@@ -783,7 +783,7 @@ class LogbookTest < GateTest
     country_fixture('AT')
     reader = Object.new
     lookup = []
-    reader.define_singleton_method(:get_with_prefix_length) do |address|
+    reader.define_singleton_method(:lookup) do |address|
       lookup << address.to_s
       code, bits = case address.to_s
                    when '8.8.8.1' then ['AT', 25]
@@ -791,11 +791,11 @@ class LogbookTest < GateTest
                    when '2001:4860::1' then ['CH', 48]
                    else ['bad"label', 32]
                    end
-      [{'country'=>{'iso_code'=>code}}, bits]
+      [code, bits]
     end
     def reader.close; end
     counters = Logbook.countries
-    MaxMind::DB.stub(:new, ->(*, **){ reader }) do
+    CountryDatabase.stub(:new, ->(*, **){ reader }) do
       %w[8.8.8.1 8.8.8.200 ::ffff:8.8.8.1 8.8.8.1 2001:4860::1 2001:4860::2 1.1.1.1 127.0.0.1].each do |ip|
         counters.record(:tls_rejected, ip)
       end

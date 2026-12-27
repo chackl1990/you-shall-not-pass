@@ -56,7 +56,7 @@ class CountryCounters
 
   def close
     @guard.synchronize do
-      @reader.close if @reader.is_a?(MaxMind::DB)
+      @reader.close if @reader.respond_to?(:close)
       @reader = @version = nil
       @check_database = true
       @cache.clear
@@ -74,16 +74,14 @@ class CountryCounters
     @cache.clear
     previous = @reader
     @reader = @version = nil
-    previous.close if previous.is_a?(MaxMind::DB)
+    previous.close if previous.respond_to?(:close)
     return unless version
     if path == Feeds.ipdeny_path
       @reader = Feeds.ipdeny_index(stat)
       @version = version
       return
     end
-    # Keep small country databases in memory. Larger City databases stay file-backed.
-    mode = stat.size <= 16 * 1024 * 1024 ? MaxMind::DB::MODE_MEMORY : MaxMind::DB::MODE_FILE
-    @reader = MaxMind::DB.new(path, mode: mode)
+    @reader = CountryDatabase.new(path)
     @version = version
   end
 
@@ -105,8 +103,7 @@ class CountryCounters
         network = address.ipv4? ? address.to_i >> 8 : ~(address.to_i >> 64)
         code = @cache[network]
         unless code
-          record, depth = @reader.get_with_prefix_length(address)
-          code = record&.dig('country', 'iso_code')
+          code, depth = @reader.lookup(address)
           code = 'ZZ' unless code.is_a?(String) && /\A[A-Z]{2}\z/.match?(code)
           if depth <= prefix
             @cache.shift if @cache.size >= LIMIT

@@ -458,10 +458,10 @@ module Admin
       if !@params['new_key'].to_s.strip.empty?
         name = @params['new_key'].strip
         raise ArgumentError, 'Duplicate key name' if keys.any? { |key| key['name'] == name }
-        @secret = ROTP::Base32.random
+        @secret = Totp.random
         keys << {'name'=>name,'secret'=>Store.encrypt(@secret)}
-        uri = ROTP::TOTP.new(@secret,issuer:'YouShallNotPass').provisioning_uri(name)
-        @qr = RQRCode::QRCode.new(uri).as_svg(module_size:4,use_path:true)
+        uri = Totp.uri(@secret, name, issuer: 'YouShallNotPass')
+        @qr = EnrollmentQR.svg(uri)
       end
       result['totp_keys'] = keys
       result['review_import'] = true if @user['admin'] && @params['review_import']=='1'

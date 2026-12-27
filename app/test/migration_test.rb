@@ -135,7 +135,7 @@ class MigrationTest < GateTest
 
   def test_imported_management_account_requires_review
     hash = BCrypt::Password.create('test-password-123', cost: 4).to_s
-    secret = ROTP::Base32.random
+    secret = Totp.random
     @source.execute_batch <<~SQL
       CREATE TABLE user (id INTEGER, name TEXT, email TEXT, roles TEXT);
       CREATE TABLE auth (id INTEGER, user_id INTEGER, type TEXT, secret TEXT, meta TEXT);

@@ -46,6 +46,17 @@ class GemMaintenanceTest < Minitest::Test
         require './lib/relay_process'
         require 'puma'
         require 'nio'
+        optional = %w[net/ldap.rb csv.rb country_database.rb enrollment_qr.rb bcrypt.rb zip.rb nokogiri.rb dnsruby.rb]
+        optional.each do |feature|
+          abort "Unexpected startup load of #{feature}" if $LOADED_FEATURES.any? { |f| f.end_with?('/'+feature) }
+        end
+        abort unless CSV.parse('one,two') == [%w[one two]]
+        abort unless Zip::File && BCrypt::Password && CountryDatabase && EnrollmentQR
+        require './lib/directory'
+        Directory.validate!('type'=>'ldap','ldap_host'=>'ldap.example.org','ldap_dn'=>'uid={username},dc=org')
+        require 'dnsruby'
+        require 'nokogiri'
+        abort unless Nokogiri::XML('<root/>').root.name == 'root'
         abort 'Bundler loaded' if defined?(Bundler)
         %w[fiddle json].each do |name|
           flags = GemPaths.child(name).flat_map { |path| ['-I', path] }
@@ -57,6 +68,15 @@ class GemMaintenanceTest < Minitest::Test
       output, status = Open3.capture2e(env, RbConfig.ruby, '--disable=all', '-e', source, file,
                                       chdir: File.expand_path('..', __dir__), unsetenv_others: true)
       assert status.success?, output
+    end
+  end
+
+  def test_linux_nokogiri_packages_are_locked_for_both_deployment_architectures
+    require 'bundler'
+    lock = Bundler::LockfileParser.new(File.read(File.expand_path('../Gemfile.lock',__dir__)))
+    packages = lock.specs.select { |spec| spec.name == 'nokogiri' }
+    %w[aarch64-linux-gnu x86_64-linux-gnu].each do |platform|
+      assert packages.any? { |spec| spec.platform.to_s == platform && spec.dependencies.none? { |dep| dep.name == 'mini_portile2' } }
     end
   end
 

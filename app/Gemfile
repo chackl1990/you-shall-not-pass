@@ -1,22 +1,17 @@
 source 'https://rubygems.org'
 gem 'puma', '~> 7.0'
 gem 'rack', '~> 3.2'
-gem 'rackup'
 gem 'sqlite3', '~> 2.5'
 gem 'sequel', '~> 5.90'
 gem 'argon2', '~> 2.3'
 gem 'bcrypt'
-gem 'rotp'
-gem 'rqrcode'
 gem 'acme-client'
-gem 'maxmind-db'
 gem 'csv'
 gem 'fiddle', '1.1.8', require: false
 gem 'resolv'
 gem 'net-http'
 gem 'ipaddr'
 gem 'minitest', '~> 5.25'
-gem 'rack-test', require: false
 gem 'net-ldap', '~> 0.20'
 gem 'rubyzip', '~> 3.2'
 gem 'dnsruby', '~> 2.0', require: false

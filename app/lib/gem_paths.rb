@@ -28,7 +28,7 @@ module GemPaths
     end
     @children = CHILDREN.to_h { |name| [name, groups.fetch(name).freeze] }
     $LOAD_PATH.unshift(*groups.fetch('management'))
-    # nio4r and rqrcode use RubyGems APIs even with explicit paths.
+    # nio4r uses RubyGems APIs even with explicit paths.
     require 'rubygems'
   end
 

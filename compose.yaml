@@ -16,9 +16,9 @@ services:
       - "80:80"
       - "443:443"
       - "443:443/udp"
-      - "${YSNP_MANAGEMENT_BIND:-127.0.0.1}:81:81"
+      - "81:81"
       # HTTP only. Restrict this port to the monitoring network.
-      - "${YSNP_METRICS_BIND:-127.0.0.1}:82:82"
+      - "82:82"
       # Publish each additional stream port explicitly, for example
       # - "25565:25565/tcp"
       # - "25565:25565/udp"

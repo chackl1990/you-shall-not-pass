@@ -254,7 +254,7 @@ The container runs as **root (0:0)**, including Ruby and Angie. The writable app
 
 ### 3. Create the first administrator
 
-1. Ports 81 (management) and 82 (metrics) bind to loopback by default. Open **`https://127.0.0.1:81`** locally or use an SSH tunnel. To access management from a trusted LAN set `YSNP_MANAGEMENT_BIND` to an explicit LAN address in your Compose .env, recreate the container, then open `https://SERVER-IP:81`. Set `YSNP_METRICS_BIND` only for a trusted scraper network. Host networking requires its own firewall rules.
+1. Open **`https://SERVER-IP:81`** from a trusted network. Compose publishes ports 81 and 82 on all host interfaces without a bind variable or a `.env` file. Restrict both ports with a Docker-aware firewall before starting the container.
 2. The initial certificate is self-signed. Compare its SHA-256 fingerprint with the container log before trusting it or entering the token.
 3. When you are ready to submit the form, run this command in a private terminal on the Docker host.
 
@@ -479,11 +479,13 @@ Sign in and restore the intended restrictions before reopening traffic.
 
 ## Monitor Angie
 
+[Management startup and GeoIP benchmarks](docs/performance.md#native-ruby-components) cover on-demand loading, the country reader and prebuilt Nokogiri packages for AMD64 and ARM64.
+
 Open **Overview** for HTTP traffic, per-host responses, process CPU and memory, and TCP/UDP throughput. Live charts refresh every ten seconds. **Operations → Monitoring** controls collection, dashboard polling and `/metrics`.
 
 Under **Angie · HTTP history without Management Console**, choose **24 hours** or **7 days**. The three [per-host charts](docs/monitoring.md#http-history-by-host) show requests, bytes sent and bytes received separately. Each host keeps the same color. Select a bar segment for details or focus the bar to read the interval breakdown.
 
-Prometheus uses `http://SERVER-IP:82/metrics`. A bearer key is required by default. Copy it under **Monitoring** and select an IP allow list for the scraper. An empty selection adds no IP restriction. HTTP carries the key and metrics in clear text, including host display names. Keep port 82 on a trusted network. See [Prometheus configuration and metrics](docs/monitoring.md).
+Prometheus uses `http://SERVER-IP:82/metrics`. If an earlier deployment still publishes only on loopback, follow the [port mapping checks](docs/monitoring.md#configure-the-scraper). A bearer key is required by default. Copy it under **Monitoring** and select an IP allow list for the scraper. An empty selection adds no IP restriction. HTTP carries the key and metrics in clear text, including host display names. Keep port 82 on a trusted network. See [Prometheus configuration and metrics](docs/monitoring.md).
 
 Monitoring is on by default. Angie writes temporary access data in RAM. **Turning off monitoring stops all access logs** and removes the temporary access files. Existing archives and per-service preferences are retained. **Persist access logs** defaults to on for hosts and streams. **Monitoring** also enables persistent logs for unassigned HTTP requests and rejected TLS handshakes by default. Existing explicit choices are preserved. [Review log storage](docs/monitoring.md#saving-access-events) before upgrading. These files contain IP addresses and can include URL paths. Busy services can generate heavy disk writes.
 

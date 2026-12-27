@@ -1,11 +1,11 @@
 # frozen_string_literal: true
 
 require_relative 'ipdeny'
-require 'csv'
+autoload :CSV, 'csv'
 require 'digest'
 require 'json'
 require 'ipaddr'
-require 'maxmind/db'
+autoload :CountryDatabase, File.expand_path('country_database', __dir__)
 require 'net/http'
 require 'openssl'
 require 'resolv'
@@ -276,12 +276,12 @@ module Feeds
       stat = File.stat(path)
       version = [stat.dev, stat.ino, stat.size, stat.mtime, stat.ctime]
       if @country_version != version
-        reader = MaxMind::DB.new(path)
+        reader = CountryDatabase.new(path)
         @country_reader&.close
         @country_reader = reader
         @country_version = version
       end
-      @country_reader.get(ip)&.dig('country', 'iso_code')
+      @country_reader.lookup(ip).first
     end
   rescue StandardError
     raise Access::Unavailable
@@ -352,9 +352,9 @@ module Feeds
       file.binmode
       file.write(bytes)
       file.flush
-      reader = MaxMind::DB.new(file.path)
+      reader = CountryDatabase.new(file.path)
       begin
-        raise ArgumentError, 'Country database required' unless reader.metadata.database_type.match?(/country|city/i)
+        raise ArgumentError, 'Country database required' unless reader.database_type.match?(/country|city/i)
       ensure
         reader.close
       end

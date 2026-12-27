@@ -97,3 +97,17 @@ bundle exec ruby "$BENCH/relay.rb"
 - CPU uses `CLOCK_PROCESS_CPUTIME_ID`. Allocation counts use `GC.stat(:total_allocated_objects)`. Temporary bytes estimate Ruby heap growth over ten calls with GC paused. The relay's optional string measurement spans 100 operations. Retained object sizes use `ObjectSpace`. Linux reports current and peak RSS via `/proc/self/status`.
 
 No [polling interval](management-timers.md), authorization timeout, retention limit, Angie worker count, tmpfs size, database schema or deployment setting changed. Before extrapolating, compare [management, relay, Angie and container metrics](monitoring.md) at similar traffic rates, open stream counts and dashboard activity. ARM64, enforced Landlock, Docker startup and a live production traffic mix still require separate validation.
+
+## Native Ruby components
+
+Baseline [48d57a7](https://github.com/chackl1990/you-shall-not-pass/commit/48d57a7a1cd30645f746d845a5fdc8edb8b95477), Linux AMD64, Ruby 4.0.10. Five alternating pairs of fresh processes measured the increase from loading `lib/app` after Bundler setup. Each sample ran GC before and after the load. The median RSS increase from `/proc/self/smaps_rollup` fell from 25,232 to 20,368 KiB, saving **4.75 MiB**. Live Ruby objects fell from 52,025 to 40,653. Process CPU medians were 0.96 and 0.57 seconds, with high run-to-run variation. This measures startup only. Features loaded later retain some of that memory.
+
+The country lookup comparison used the [MaxMind test databases](https://github.com/maxmind/MaxMind-DB/tree/main/test-data). For each database, 3,008 IPv4/IPv6 addresses gave the same country and prefix length as the previous reader. The following single-process CPU samples cover 10,000 direct lookups cycling through eight addresses with warm pages, bypassing the application address cache. The old reader loaded the small test files into memory.
+
+| Fixture | Previous CPU | Ruby reader CPU | Allocated objects before → after |
+| --- | ---: | ---: | ---: |
+| GeoIP2 Country | 2.18 s | 1.21 s | 3,112,717 → 332,509 |
+| GeoLite2 Country | 1.83 s | 0.89 s | 2,773,937 → 350,011 |
+| GeoIP2 City | 2.55 s | 0.89 s | 3,989,964 → 375,024 |
+
+These measurements do not predict whole-container CPU use or cold random reads on a production database. IPdeny is unchanged. The AMD64 prebuilt Nokogiri 1.20.0 package installed locally in 1.68 seconds without compiling libxml2 or libxslt, excluding download and dependency installation.

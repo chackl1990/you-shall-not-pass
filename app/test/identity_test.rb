@@ -131,7 +131,7 @@ class IdentityTest < GateTest
 
   def test_recovery_requires_enrollment_and_codes_are_single_use
     assert_raises(ArgumentError) { Identity.generate_recovery(@user) }
-    user = @user.merge('totp_secret'=>Store.encrypt(ROTP::Base32.random))
+    user = @user.merge('totp_secret'=>Store.encrypt(Totp.random))
     codes = Identity.generate_recovery(user)
     assert_equal 8, codes.uniq.length
     refute Identity.accept_recovery(@owner, codes.first)
@@ -144,8 +144,8 @@ class IdentityTest < GateTest
   end
 
   def test_totp_step_is_single_use
-    seed = ROTP::Base32.random
-    code = ROTP::TOTP.new(seed).now
+    seed = Totp.random
+    code = Totp.new(seed).now
     assert Identity.accept_code(seed, code)
     refute Identity.accept_code(seed, code)
     refute Identity.accept_code(seed, '12345')

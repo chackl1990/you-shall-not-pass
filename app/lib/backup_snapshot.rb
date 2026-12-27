@@ -2,7 +2,7 @@
 
 require 'digest'
 require 'tmpdir'
-require 'zip'
+autoload :Zip, 'zip'
 require_relative 'store'
 
 # Shared snapshot format for stopped installations and the live worker.

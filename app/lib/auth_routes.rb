@@ -313,7 +313,7 @@ module AuthRoutes
     end
     return invalid_login(:setup, setup: true, logged: logged) unless user
     ENV['TZ'] = zone
-    return issue_login(user, step: 'enroll', pending: ROTP::Base32.random) if user['totp_required']
+    return issue_login(user, step: 'enroll', pending: Totp.random) if user['totp_required']
     issue_login(user, remember: @params['remember'] == '1')
   end
 
@@ -351,7 +351,7 @@ module AuthRoutes
 
     if Identity.totp_required?(@scope, @resource, user)
       if user['totp_secret'].to_s.empty?
-        return issue_login(user, step: 'enroll', pending: ROTP::Base32.random, remember: remember)
+        return issue_login(user, step: 'enroll', pending: Totp.random, remember: remember)
       end
       return issue_login(user, step: 'verify', remember: remember)
     end
@@ -372,8 +372,8 @@ module AuthRoutes
     enroll = ticket[:step] == 'enroll'
     secret = Store.decrypt(enroll ? ticket.fetch(:pending) : user.fetch('totp_secret'))
     if enroll
-      uri = ROTP::TOTP.new(secret, issuer: 'Authenticator').provisioning_uri(user.fetch('username'))
-      @qr = RQRCode::QRCode.new(uri).as_svg(module_size: 4, use_path: true)
+      uri = Totp.uri(secret, user.fetch('username'))
+      @qr = EnrollmentQR.svg(uri)
       @secret = secret
     end
     return auth_page(:verify, enroll ? 'Set up your authenticator' : 'Two-step verification') unless @req.post?
@@ -423,7 +423,7 @@ module AuthRoutes
     end
     return redirect('/_gate/account') unless @scope == 'admin' && current_user['totp_secret'].to_s.empty?
     return invalid_login(:account) unless Identity.matches?(current_user['password_hash'], sealed_fields(:password)['password'])
-    issue_login(current_user, step: 'enroll', pending: ROTP::Base32.random)
+    issue_login(current_user, step: 'enroll', pending: Totp.random)
   end
 
   def change_route

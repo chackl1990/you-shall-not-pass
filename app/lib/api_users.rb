@@ -167,12 +167,12 @@ module ApiRoutes
       raise Management::Forbidden unless ApiTokens.lookup(@bearer) == user
       if action == '2fa' && @req.post?
         raise ArgumentError if enabled
-        secret = ROTP::Base32.random
+        secret = Totp.random
         pending.delete
         Identity.identities.insert(uid:user['id'], step:'api_enroll', verifier:verifier,
           scope:'admin', fingerprint:Identity.fingerprint('admin',{},user), boot:Identity::BOOT,
           pending:Store.encrypt(secret), expires:Time.now.to_i+300)
-        next json({secret:secret, otpauth_url:ROTP::TOTP.new(secret,issuer:'Authenticator').provisioning_uri(user['username'])})
+        next json({secret:secret, otpauth_url:Totp.uri(secret, user['username'])})
       end
       input = api_fields!(api_payload, ['code'])
       if action == '2fa/enable'

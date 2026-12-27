@@ -1,8 +1,6 @@
 # frozen_string_literal: true
 
 require 'ipaddr'
-require 'net/ldap'
-require 'net/ldap/dn'
 require 'openssl'
 require 'timeout'
 
@@ -32,9 +30,15 @@ module Directory
            template.match?(/\A[a-z][a-z0-9-]*=\{username\}(?:,[^{}\x00-\x1f\x7f]+)?\z/i)
       raise ArgumentError, 'Use a bind DN such as uid={username},ou=People,dc=example,dc=org'
     end
+    validate_dn(template)
+    list
+  end
+
+  def validate_dn(template)
+    require 'net/ldap'
+    require 'net/ldap/dn'
     parts = Net::LDAP::DN.new(template).to_a
     raise ArgumentError, 'Missing LDAP attribute' if parts.any?(&:empty?)
-    list
   rescue Net::LDAP::InvalidDNError
     raise ArgumentError, 'Invalid LDAP bind DN'
   end

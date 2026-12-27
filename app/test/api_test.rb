@@ -63,13 +63,13 @@ class ApiTest < GateTest
   end
 
   def test_second_factor_is_single_use_and_bound_to_request_ip
-    secret = ROTP::Base32.random
+    secret = Totp.random
     Store.save('users', @user.merge('totp_secret'=>Store.encrypt(secret)))
     first = login
     assert first['requires_2fa']
     @token = first.fetch('challenge_token')
     api('GET','reports/hosts', expect:401)
-    payload = {'challenge_token'=>@token, 'code'=>ROTP::TOTP.new(secret).now}
+    payload = {'challenge_token'=>@token, 'code'=>Totp.new(secret).now}
     api('POST','tokens/2fa',payload,expect:401,ip:'192.0.2.3')
     @token = api('POST','tokens/2fa',payload).fetch('token')
     api('GET','reports/hosts')
@@ -370,7 +370,7 @@ class ApiTest < GateTest
     @token = login['token']
     refute api('GET','users/me/2fa')['enabled']
     secret = api('POST','users/me/2fa')['secret']
-    totp = ROTP::TOTP.new(secret)
+    totp = Totp.new(secret)
     api('POST','users/me/2fa/enable',{'code'=>totp.now},expect:422,ip:'192.0.2.2')
     codes = api('POST','users/me/2fa/enable',{'code'=>totp.now})['backup_codes']
     assert_equal 8,codes.size

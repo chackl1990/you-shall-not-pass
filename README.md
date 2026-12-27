@@ -517,6 +517,10 @@ If you selected Docker-managed storage, identify the exact data volume before sh
 | Use the console, search assignments and confirm changes | [Management console](docs/console.md) |
 | Understand process boundaries and stored data | [Architecture](docs/architecture.md) |
 | Sign in, enroll TOTP or change passwords | [Authentication](docs/auth.md) |
+| Reuse the browser login and challenge flow | [Login forms](docs/login-forms.md) |
+| Trace Allow, Deny, whitelist and lock decisions | [IP filtering](docs/ip-filtering.md) |
+| Understand throttling and recent successful logins | [Login limits](docs/login-throttling.md) |
+| Remove a management lock or global blocklist assignment | [Shell recovery](docs/recovery.md#unblock-from-the-shell) |
 | Configure access rules, GeoIP, IP feeds and locks | [Network policies](docs/access.md) |
 | Issue and replace TLS certificates | [Certificate services](docs/certificates.md) |
 | Configure DNS-01 for all 90 catalog entries (Ruby adapters, live verification pending) | [DNS providers](docs/dns-providers.md) |

@@ -8,6 +8,9 @@ names and lock IDs.
 
 ```sh
 docker compose stop gate
+umask 077
+mkdir -p "$PWD/backups"
+docker compose run --rm --no-deps -v "$PWD/backups:/backups" gate ruby bin/ysnp backup create "/backups/pre-recovery-$(date -u +%Y%m%dT%H%M%SZ).zip"
 docker compose run --rm --no-deps gate ruby bin/ysnp status
 ```
 
@@ -23,11 +26,43 @@ as the last argument and create an audit entry.
 | `reset-password alice --confirm` | Prompt for a new password on an interactive terminal. Revoke the enabled administrator's sessions and API tokens. |
 | `reset-password alice --reset-totp --confirm` | Additionally forget a lost TOTP device and require fresh enrollment at the next login. |
 
-For example, to remove lock 12 only and restart the service, run
+## Unblock from the shell
+
+Run the preparation commands above first. Stop if the snapshot fails. The ZIP contains the master key and private keys. Keep it outside public directories. If the offline lock is busy, find the process still using the volume before proceeding.
+
+Read the JSON from `status`. Compare the actual client address with `locks[].rule`, `scope`, `type` and `expires_at`. Separately check `settings.global_ids` against your configured lists. **Choose only the matching case.** The numbers below are examples. Neither command accepts an IP address as its identifier.
+
+### A single soft or hard lock
+
+If the matching row has scope `admin` or `global`, type `soft` or `hard` and ID 12, run
 
 ```sh
 docker compose run --rm --no-deps gate ruby bin/ysnp unlock 12 --confirm
+```
+
+Expect `Removed admin lock 12` or `Removed global lock 12`. This also clears the failure counter for the same scope and exact rule. Removing a subnet lock affects the entire subnet. The command refuses whitelist entries and host or stream locks. Manage those in the console.
+
+### A list assigned to the global blocklist
+
+If list 17 is the confirmed cause and you accept temporarily lifting that assignment for **every matching client**, run
+
+```sh
+docker compose run --rm --no-deps gate ruby bin/ysnp unblock 17 --confirm
+```
+
+Expect `Removed list 17 from global blocklist`. This retains the list, its members and its other assignments. Use the console to correct the list and reapply the global restriction before reopening access. A whitelist cannot override a global blocklist.
+
+### Verify either change
+
+```sh
+docker compose run --rm --no-deps gate ruby bin/ysnp status
+```
+
+Check that only the intended lock ID or global assignment disappeared. Review overlapping rules if necessary. A [temporary throttle](login-throttling.md) alone needs no database change. Once the offline state is correct, start the service and run the health check after startup.
+
+```sh
 docker compose start gate
+docker compose exec gate ruby bin/ysnp healthcheck
 ```
 
 Keep the original data volume and master key. This command never creates

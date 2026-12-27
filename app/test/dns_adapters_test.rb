@@ -62,6 +62,57 @@ class DNSAdaptersTest < GateTest
     requests
   end
 
+  def test_cloudns_form_authentication_and_exact_cleanup
+    credentials = HEADERS.merge('auth_type'=>'sub-auth-id', 'auth_id'=>'42', 'auth_password'=>'secret&value')
+    success = {'status'=>'Success'}
+    rows = {'17'=>{'host'=>RELATIVE, 'type'=>'TXT', 'record'=>'other'},
+            '83'=>{'host'=>RELATIVE, 'type'=>'TXT', 'record'=>VALUE},
+            '91'=>{'host'=>'other', 'type'=>'TXT', 'record'=>VALUE}}
+    create, list, remove = exchange(Certificates::ClouDNS, [success, rows, success], credentials) do |provider|
+      provider.delete_txt(provider.create_txt(NAME, VALUE))
+    end
+    assert_equal %w[/dns/add-record.json /dns/records.json /dns/delete-record.json], [create.path,list.path,remove.path]
+    [create,list,remove].each do |request|
+      assert_equal 'POST', request.method
+      assert_equal 'application/x-www-form-urlencoded', request['Content-Type']
+      fields = URI.decode_www_form(request.body).to_h
+      assert_equal 'secret&value', fields['auth-password']
+      assert_equal '42', fields['sub-auth-id']
+      assert_equal 'example.test', fields['domain-name']
+      refute_includes request.path, 'secret'
+    end
+    assert_equal VALUE, URI.decode_www_form(create.body).to_h['record']
+    assert_equal '83', URI.decode_www_form(remove.body).to_h['record-id']
+    exchange(Certificates::ClouDNS, [success, rows.merge('84'=>rows['83'])], credentials) do |provider|
+      assert_raises(Certificates::OrderError) { provider.delete_txt(provider.create_txt(NAME, VALUE)) }
+    end
+    exchange(Certificates::ClouDNS, [{'status'=>'Failed'}], credentials) do |provider|
+      assert_raises(Certificates::OrderError) { provider.create_txt(NAME, VALUE) }
+    end
+  end
+
+  def test_mijnhost_removes_only_the_exact_record_tuple
+    record = {'type'=>'TXT', 'name'=>NAME+'.', 'value'=>VALUE, 'ttl'=>300}
+    create, remove = round_trip(Certificates::MijnHost, [{'status'=>200, 'data'=>{'record'=>record}}, {'status'=>200}])
+    assert_equal '/api/v2/hosting/42/domains/example.test/dns', create.path
+    assert_equal create.path, remove.path
+    assert_equal 'api-key', create['API-key']
+    assert_equal ['POST','DELETE'], [create.method,remove.method]
+    assert_equal record.merge('name'=>RELATIVE), JSON.parse(create.body)['record']
+    assert_equal record.reject { |key,_| key=='ttl' }, JSON.parse(remove.body)['record']
+    assert_raises(ArgumentError) { Certificates::MijnHost.new(HEADERS).delete_txt(['outside.test',VALUE]) }
+  end
+
+  def test_arvancloud_creates_distinct_record_and_deletes_by_id
+    create, remove = round_trip(Certificates::Arvan, [{'data'=>{'id'=>'record-42'}}, nil])
+    assert_equal '/cdn/4.0/domains/example.test/dns-records', create.path
+    assert_equal create.path+'/record-42', remove.path
+    assert_equal ['POST','DELETE'], [create.method,remove.method]
+    assert_equal 'Apikey api-key', create['Authorization']
+    assert_equal({'type'=>'txt','name'=>RELATIVE,'value'=>{'text'=>VALUE},'ttl'=>300},JSON.parse(create.body))
+    assert_raises(Certificates::OrderError) { Certificates::Arvan.new(HEADERS).delete_txt('../other') }
+  end
+
   def test_record_id_adapters
     records = [
       ['bunny', 'PUT', '/dnszone/99/records', {'Id'=>34}, ['AccessKey','api-key'],

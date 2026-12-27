@@ -79,7 +79,7 @@ DNS-01 supports wildcards. Use one DNS zone per order with the DNS scripts below
 | Porkbun | API key, secret API key, zone name |
 | Vultr | API token, zone name |
 
-The [additional DNS adapters](dns-providers.md) cover 17 more providers. With Cloudflare automatic discovery, the gateway tries each parent name, most specific first, and requires one active matching zone visible to the token. Use an explicit ID if the token cannot list zones. A migration records the provider name and never copies a DNS token. Supply fresh credentials for renewals.
+The [additional DNS adapters](dns-providers.md) cover 20 more providers. With Cloudflare automatic discovery, the gateway tries each parent name, most specific first, and requires one active matching zone visible to the token. Use an explicit ID if the token cannot list zones. A migration records the provider name and never copies a DNS token. Supply fresh credentials for renewals.
 
 ## Managing issued certificates
 

@@ -126,21 +126,21 @@ Review the [API guide](api.md) before connecting automation. Opaque bearer token
 
 ## DNS integrations (90)
 
-The [upstream plugin registry](https://github.com/NginxProxyManager/nginx-proxy-manager/blob/v2.17.1/backend/certbot/dns-plugins.json) lists 90 integrations. **25 of 90** have a bundled Ruby adapter. The remaining 65 need implementation. The word “bundled” below identifies files in [providers/dns](../app/providers/dns/). Each checkbox tracks live acceptance for that provider.
+The [upstream plugin registry](https://github.com/NginxProxyManager/nginx-proxy-manager/blob/v2.17.1/backend/certbot/dns-plugins.json) lists 90 integrations. **28 of 90** have a bundled Ruby adapter. The remaining 62 need implementation. The word “bundled” below identifies files in [providers/dns](../app/providers/dns/). Each checkbox tracks live acceptance for that provider.
 
 See [certificate setup](certificates.md) and [DNS adapter configuration](dns-providers.md). Local request tests in `test/dns_adapters_test.rb` intercept HTTP. For each provider verify scoped credentials, creation, concurrent challenges, public TXT propagation, cleanup after failure and renewal against an operator-controlled zone.
 
 - [ ] `acmedns`
 - [ ] `active24`
 - [ ] `aliyun`
-- [ ] `arvan`
+- [ ] `arvan` · bundled
 - [ ] `azure`
 - [ ] `baidu`
 - [ ] `beget`
 - [ ] `bunny` · bundled
 - [ ] `cdmon`
 - [ ] `cloudflare` · bundled
-- [ ] `cloudns`
+- [ ] `cloudns` · bundled
 - [ ] `cloudxns`
 - [ ] `constellix`
 - [ ] `corenetworks`
@@ -191,7 +191,7 @@ See [certificate setup](certificates.md) and [DNS adapter configuration](dns-pro
 - [ ] `luadns` · bundled
 - [ ] `lws`
 - [ ] `mchost24`
-- [ ] `mijnhost`
+- [ ] `mijnhost` · bundled
 - [ ] `namecheap`
 - [ ] `namecom` · bundled
 - [ ] `netcup` · bundled

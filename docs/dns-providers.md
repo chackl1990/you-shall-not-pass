@@ -6,6 +6,9 @@ See [TLS certificates](certificates.md) for the UI, storage and custom provider 
 
 | Adapter | Required fields | DNS operation |
 | --- | --- | --- |
+| [ArvanCloud](https://www.arvancloud.ir/docs/api/cdn/4.0#operation/dns_records.create) · `arvan` | `api_key`, `zone` | Use a DNS write token for the CDN DNS API. Creates a separate TXT record; cleanup uses its ID. |
+| [ClouDNS](https://www.cloudns.net/wiki/article/58/) · `cloudns` | `auth_type`, `auth_id`, `auth_password`, `zone` | Choose `auth-id`, `sub-auth-id` or `sub-auth-user`; enter the corresponding ID or username. Uses HTTPS POST form data, and [exact record lookup](https://www.cloudns.net/wiki/article/57/) with bounded pagination before [ID-based removal](https://www.cloudns.net/wiki/article/59/). |
+| [my.host](https://mijn.host/api/doc/api-4592845) · `mijnhost` | `api_key`, `zone`, `service_id` | Hosting DNS API v2, `hosting:write` permission; service ID is the hosting account identifier. [Cleanup](https://mijn.host/api/doc/api-4592846) matches the full name, type and value. Standalone registrar DNS zones without a hosting service are not covered by this adapter. |
 | [Bunny DNS](https://bunny.net/docs/api-reference/core/dns-zone/add-dns-record) · `bunny` | `api_key`, `zone`, `zone_id` | Authorize DNS zone updates. Bunny creates one record via PUT on the records collection. Cleanup uses the returned ID. |
 | [DNS Made Easy](https://api-docs.dnsmadeeasy.com/) · `dnsmadeeasy` | `api_key`, `api_secret`, `zone`, `domain_id` | Use a numeric managed domain ID. Synchronize the clock before signing DNS requests. |
 | [Domeneshop](https://api.domeneshop.no/docs/) · `domeneshop` | `api_token`, `api_secret`, `zone`, `domain_id` | Uses the API token and secret as HTTP Basic credentials. The domain ID is numeric. |
@@ -32,6 +35,6 @@ Use a server with [EXTEND and PRUNE support](https://doc.powerdns.com/authoritat
 
 ## Verification and operational limits
 
-Run `bundle exec ruby test/dns_adapters_test.rb` from `app/`. Tests intercept HTTP locally, check request methods, paths, authentication headers and JSON bodies, and exercise targeted cleanup including a rejected OVHcloud refresh. They do not prove successful publication at a live provider.
+Run `bundle exec ruby test/dns_adapters_test.rb` from `app/`. Tests intercept HTTP locally, check request methods, paths, authentication headers and JSON or form bodies, and exercise targeted cleanup including a rejected OVHcloud refresh. They do not prove successful publication at a live provider.
 
 Before production, use a test zone and ACME staging. Confirm the new value appears on every authoritative nameserver, the certificate validates, and cleanup retains other TXT values. Increase the propagation wait when required. An ambiguous timeout may leave a TXT record at the provider. Compare the exact value and name to your challenge before manual removal. Keep API credentials scoped to the intended zone and protect backups containing them.

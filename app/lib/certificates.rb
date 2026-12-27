@@ -576,10 +576,12 @@ module Certificates
 
     private
 
-    def request(method, path, body: nil, headers: {})
+    def request(method, path, body: nil, headers: {}, form: nil)
       host = self.class::HOST
       req = method.new(path, headers.merge('Content-Type' => 'application/json', 'Accept' => 'application/json'))
+      raise ArgumentError, 'Cannot combine JSON and form data' if body && form
       req.body = JSON.generate(body) if body
+      req.set_form_data(form) if form
       http = Net::HTTP.new(host, 443, nil)
       http.use_ssl = true
       http.open_timeout = 10

@@ -23,7 +23,13 @@ I wanted to grant access to an office whose IP changes with DynDNS, authorize a 
 
 I also kept pasting the same directives into the **Advanced** field. I turned those into switches and value fields for redirects, buffering, timeouts and request body buffers. Prometheus and the dashboard let me see what the proxy is doing.
 
-Over the Christmas holidays, those small decisions became an AI-assisted project to build a new reverse proxy with its own web console. I wanted to bring my existing configuration along, so I wrote an importer for NPM’s SQLite database. [Compatibility with NPM 2.17.1](docs/npm-feature-matrix.md) is still a work in progress.
+Over the Christmas holidays, those small decisions became an AI-assisted project to build a new reverse proxy with its own web console. I bring nearly 20 years of experience in programming and IT, including 10 years developing IT concepts and supporting my own customers. AI helped me turn these requirements into working software. I wanted to bring my existing configuration along, so I developed an importer for NPM’s SQLite database. [Compatibility with NPM 2.17.1](docs/npm-feature-matrix.md) is still a work in progress.
+
+### AI-assisted development and security
+
+Security is especially important when AI helps write code. Multiple AI systems have reviewed the project, and I have also manually exercised a number of scenarios. Their findings inform the ongoing hardening and regression tests; they are not a substitute for an independent security audit.
+
+Cross-checking access and authentication through dedicated login screens is not a new idea. I asked for this approach to be implemented here, with particular attention to preventing authentication bypasses and keeping the public login flow isolated from management functionality. The login paths are also protected by IP-based blocking and failed-attempt limits. These controls are examined deliberately, and any findings are addressed and tested as development continues. See [the security model](SECURITY.md) for the controls and their limitations.
 
 **Host availability:** Per-proxy offline fallback and maintenance mode support a neutral page, custom HTML or an alternative destination, after access checks and required sign-in. [Configuration and limits](docs/proxy.md#availability-and-maintenance).
 

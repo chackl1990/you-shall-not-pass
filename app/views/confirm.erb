@@ -2,7 +2,7 @@
   <div class="card-body">
     <h2 class="card-title">Confirm sensitive actions</h2>
     <% if Identity.recently_confirmed?(ticket) %><p class="alert alert-success">Confirmation is active for this session until <%= h Time.at(ticket[:confirmed_until]).utc.iso8601 %>. It expires automatically after five minutes.</p><% end %>
-    <p>Re-enter your own management credentials before changing security settings, accounts, restoring backups or installing updates. Return to the original page after confirmation.</p>
+    <p>Re-enter your own management credentials before changing routing, access rules, security settings or accounts, restoring backups or installing updates. Return to the original page after confirmation.</p>
     <form method="post" action="/confirm" data-sealed>
       <%= csrf_field %>
       <label class="form-label">Current management password<input class="form-control" type="password" name="password" autocomplete="current-password" data-secret disabled required></label>

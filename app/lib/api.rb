@@ -293,7 +293,10 @@ module ApiRoutes
         end
       end
     end
-    return json(ApiTokens.issue(user)) if Access.attempt('admin', @ip, !!user)
+    if Access.attempt('admin', @ip, !!user)
+      form_limits.remember_success('admin', @ip, user['username'])
+      return json(ApiTokens.issue(user))
+    end
     auth_budget(name, stage, failed: true)
     login_delay
     api_error(401)
@@ -335,6 +338,7 @@ module ApiRoutes
     keys = %w[name type enabled entries list_ids format interval column]
     view = ->(row) { row.slice('id', *keys) }
     return json(id ? view.call(current) : Store.all(kind).map(&view)) if @req.get?
+    return api_error(403) unless api_recent_confirmation?
     if id && Store.all('api_acls').any? { |acl| acl.fetch('networks',{}).value?(id) }
       return api_error(422)
     end
@@ -369,6 +373,7 @@ module ApiRoutes
     end
     if action
       return api_error(405) unless @req.post?
+      return api_error(403) unless api_recent_confirmation?
       Management.save(kind, {'id'=>id, 'enabled'=>action == 'enable'}, @actor)
       return json(true)
     end
@@ -380,6 +385,7 @@ module ApiRoutes
       return json(rows.map { |r| api_present(r, type) })
     end
     if @req.delete? && id
+      return api_error(403) unless api_recent_confirmation?
       Management.delete(kind, id, @actor)
       return json(true)
     end
@@ -429,6 +435,9 @@ module ApiRoutes
     if current && current['api_acl_id']
       policy_fields = LocationPolicy::DEFAULTS.keys + ['type']
       attrs['api_acl_id'] = nil if attrs.slice(*policy_fields).any? { |key,value| current[key] != value }
+    end
+    if acl_id.positive? || !location_acls.empty? || Management.sensitive_resource_change?(current, attrs)
+      return api_error(403) unless api_recent_confirmation?
     end
     saved = Store.db.transaction(mode: :immediate) do
       raise ArgumentError if id && Store.get(kind,id) != current

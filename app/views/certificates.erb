@@ -78,6 +78,12 @@
         <div class="col-12" id="dns-settings" hidden>
           <% Certificates.providers.each do |slug, provider| %>
             <div class="row g-3" data-provider="<%= h(slug) %>" hidden>
+              <% if provider['fields'].any? { |field| field.end_with?('password') } || slug == 'dnsmulti' %>
+                <div class="col-12 alert alert-warning" role="alert" data-password-warning>
+                  This provider may require your full account password. Anyone with that password could access more than DNS records.
+                  Prefer a dedicated account or a token limited to this zone when supported.
+                </div>
+              <% end %>
               <% if provider['fields'].include?('exclusive') %>
                 <div class="col-12 text-warning">Use an isolated ACME zone with no other writers. This adapter may replace records. Enter yes in Exclusive to confirm.</div>
               <% end %>

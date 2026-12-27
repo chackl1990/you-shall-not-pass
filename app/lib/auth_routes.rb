@@ -21,6 +21,7 @@ module AuthRoutes
       @clients = {}
       @deadlines = {}
       @failures = {}
+      @successful = {}
       @lock = Mutex.new
     end
 
@@ -42,17 +43,37 @@ module AuthRoutes
       end
     end
 
+    # A completed login relaxes only the account throttle for that service.
+    # Limit storage to five networks per account and one bounded LRU table.
+    def remember_success(scope, ip, name)
+      return unless name.is_a?(String) && name.bytesize.between?(1, 512)
+      key = [scope, Identity.digest(name.downcase)]
+      network = Access.rate_address(ip)
+      now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      @lock.synchronize do
+        networks = @successful.delete(key) || {}
+        networks.delete(network)
+        networks[network] = now + 86_400
+        networks.shift if networks.size > 5
+        @successful[key] = networks
+        @successful.shift if @successful.size > CHALLENGE_CLIENT_LIMIT
+      end
+    end
+
     # Fixed 60-second windows, bounded memory, no database writes or timers.
     # Account names (including nonexistent ones) are hashed and scoped. Only
     # failures count; nobody can create a permanent account or service lock.
     def failure_budget(scope, ip, name, stage, failed: false)
-      keys = [[[:network, scope, Access.rate_address(ip), stage], 5],
-              [[:service, scope, stage], 60]]
-      if name.is_a?(String) && name.bytesize <= 512
-        keys << [[:account, scope == 'admin' ? 'management' : 'application', Identity.digest(name.downcase), stage], 5]
-      end
+      network = Access.rate_address(ip)
+      keys = [[[:network, scope, network, stage], 5], [[:service, scope, stage], 60]]
+      account = [scope, Identity.digest(name.downcase)] if name.is_a?(String) && name.bytesize <= 512
       now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       @lock.synchronize do
+        if account
+          expiry = @successful.dig(account, network)
+          known = expiry && expiry > now && (stage == 'password' || stage == 'otp')
+          keys << [[:account, *account, stage], 5] unless known
+        end
         wait = nil
         keys.each do |key, limit|
           deadline, count = @failures.delete(key) || [now + 60, 0]
@@ -137,7 +158,9 @@ module AuthRoutes
       return false
     end
     accepted = Access.attempt(@scope, @ip, !!user)
-    unless accepted
+    if accepted
+      form_limits.remember_success(@scope, @ip, user['username'])
+    else
       auth_budget(name, 'password', failed: true)
       login_delay
     end
@@ -256,7 +279,9 @@ module AuthRoutes
   end
 
   def login_delay
-    form_limits.cooldown(@scope, Access.rate_address(@ip), Store.settings.fetch('login_delay', 5).to_i.clamp(2, 60))
+    code_only = @scope != 'admin' && @resource&.dig('login') == 'totp'
+    seconds = code_only ? 5 : Store.settings.fetch('login_delay', 5).to_i.clamp(2, 60)
+    form_limits.cooldown(@scope, Access.rate_address(@ip), seconds)
   end
 
   def retry_login(seconds)
@@ -363,6 +388,7 @@ module AuthRoutes
       return issue_login(user, step: 'change')
     end
     return invalid_login(:login, logged: true) unless Access.attempt(@scope, @ip, true)
+    form_limits.remember_success(@scope, @ip, user['username']) if user
     issue_login(user, remember: remember)
   end
 

@@ -92,6 +92,9 @@
         <% if @new_url %><div class="col-auto"><a class="btn btn-primary" href="<%= h @new_url %>">+ <%= h @new_label %></a></div><% end %>
       </div></div>
       <% if @params['saved'] %><div class="alert alert-success">Changes saved.</div><% end %>
+      <% if @confirmation_needed %>
+        <div class="alert alert-warning d-block"><a href="/confirm" target="_blank" rel="noopener">Confirm sensitive actions</a> in a new tab before saving routing or access changes. Confirmation lasts five minutes.</div>
+      <% end %>
       <%= @content %>
       <% if @editor %>
         <dialog id="record-editor" aria-labelledby="editor-title">

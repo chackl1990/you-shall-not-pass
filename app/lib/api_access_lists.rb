@@ -5,6 +5,7 @@ module ApiRoutes
   # and first-match networks. It owns no extra password store.
   def api_access_lists(id)
     return api_error(403) unless @actor['admin']
+    return api_error(403) unless @req.get? || api_recent_confirmation?
     Store.db.transaction(mode: @req.get? ? :deferred : :immediate) do
       current = Store.get('api_acls',id) if id
       next api_error(404) if id && !current

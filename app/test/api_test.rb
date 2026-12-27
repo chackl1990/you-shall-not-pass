@@ -30,6 +30,27 @@ class ApiTest < GateTest
     api('POST','tokens',{'identity'=>'alice','secret'=>@password})
   end
 
+  def test_sensitive_routes_require_token_bound_confirmation_but_renaming_does_not
+    @token = login.fetch('token')
+    Proxy.stub(:apply,true) do
+      host = api('POST','v1/hosts',{'type'=>'proxy','domains'=>['demo.test'],'scheme'=>'http',
+        'port'=>80,'target'=>'old.test'},expect:201)
+      path = "v1/hosts/#{host['id']}"
+      ApiTokens.table.update(confirmed_until:Time.now.to_i-1)
+      api('PUT',path,{'name'=>'Demo'})
+      api('PUT',path,{'target'=>'new.test'},expect:403)
+      api('POST',path+'/enable',{},expect:403)
+      api('DELETE',path,expect:403)
+      api('POST','v1/lists',{},expect:403)
+      api('POST','nginx/access-lists',{},expect:403)
+      api('POST','v1/streams',{},expect:403)
+      assert_equal 'old.test', api('GET',path)['target']
+      api('PUT',path,{'target'=>'new.test'},confirm:@password)
+      assert_equal 'new.test', api('GET',path)['target']
+      api('DELETE',path)
+    end
+  end
+
   def test_management_token_issuance_has_reserved_capacity
     queues = [AuthRoutes::BASIC_SLOTS, AuthRoutes::PORTAL.sign_ins]
     queues.each { |slots| slots.max.times { slots.push(true, true) } }
@@ -232,7 +253,7 @@ class ApiTest < GateTest
     api('PUT', "v1/lists/#{id}", {'entries'=>['192.0.2.2']})
     api('DELETE', "v1/lists/#{id}")
     assert_empty api('GET','v1/lists')
-    legacy = Store.save('user_lists','name'=>'Legacy','enabled'=>true,'type'=>'ldap','bind_password'=>'secret')
+    legacy = Store.save('user_lists','name'=>'Legacy','enabled'=>true,'type'=>'unsupported','bind_password'=>'secret')
     retired = legacy.slice('id','name').merge('type'=>'retired','enabled'=>false)
     assert_equal [retired], api('GET','v1/user_lists')
     assert_equal retired, api('GET',"v1/user_lists/#{legacy['id']}")

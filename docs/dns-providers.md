@@ -1,5 +1,7 @@
 # DNS-01 adapters
 
+> **Credential warning** — Some providers, including Strato, Hover and Hurricane Electric, may require a full account password. Compromise could affect other zones or account settings. Prefer a dedicated account or a restricted token scoped to the required zone where available. The certificate form displays a warning for password fields and DNS multi. Check every nested provider before saving.
+
 Use a **single authoritative zone per order** unless you select DNS multi. Enter the zone as a lower-case ASCII DNS name such as `example.org`. Supply zone or domain identifiers exactly as shown in the provider control panel. For a wildcard certificate the provider receives a TXT owner such as `_acme-challenge.example.org`. The scripts handle the provider’s required relative or fully qualified name.
 
 See [TLS certificates](certificates.md) for the UI, storage and custom provider contract. This guide covers the additional adapters in [providers/dns](../app/providers/dns/). The first table links to vendor references. The second links to the Ruby implementations.

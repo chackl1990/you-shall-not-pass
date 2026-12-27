@@ -143,6 +143,13 @@ module Management
   end
   private :change_transaction
 
+  # New fields require confirmation by default. Names and log preferences
+  # alone cannot alter the service's routing or authorization policy.
+  ROUTINE_FIELDS = %w[id name description persist_access_log access_log_url access_log_paths].freeze
+  def sensitive_resource_change?(old, input)
+    !old || input.any? { |key, value| !ROUTINE_FIELDS.include?(key) && old[key] != value }
+  end
+
   def save(kind, input, user)
     raise Forbidden unless KINDS.include?(kind)
     change_transaction(kind) do
@@ -154,6 +161,7 @@ module Management
           raise Forbidden if input.key?(key) && input[key] != old[key]
         end
       end
+      yield if block_given? && RESOURCES.include?(kind) && sensitive_resource_change?(old, input)
       review = input.delete('review_import')
       raise Forbidden if review && !user['admin']
       row = (old || {}).merge(input)

@@ -88,7 +88,7 @@ class IdentityTest < GateTest
 
   def test_retired_source_blocks_existing_sessions_and_stale_local_passwords
     token = Identity.issue(@scope,@host,@user)
-    Store.save('user_lists', @list.merge('type'=>'ldap','bind_password'=>'private'))
+    Store.save('user_lists', @list.merge('type'=>'unsupported','bind_password'=>'private'))
     refute Identity.permitted?(@scope,@host,@user)
     refute Identity.password_user(@scope,@host,'operator',PASSWORD)
     refute Identity.session(@scope,@host,token)
@@ -201,6 +201,21 @@ class IdentityTest < GateTest
     refute Store.db[:form_keys].where(id:first[:id]).any?
     assert Store.db[:form_keys].where(id:second[:id]).any?
     assert Store.db[:form_keys].where(id:other[:id]).any?
+  end
+
+  def test_basic_success_preserves_access_during_remote_account_throttle
+    Store.save('hosts', @host.merge('login'=>'basic'))
+    limits = AuthRoutes::FormLimits.new
+    policy = PortalPolicy.new
+    policy.define_singleton_method(:form_limits) { limits }
+    data = {'scope'=>@scope, 'op'=>'check', 'peer'=>'192.0.2.21', 'tls'=>'1',
+            'basic'=>Base64.strict_encode64("operator:#{PASSWORD}")}
+    assert_equal 200, policy.call(data, access:true).first
+    5.times { |i| limits.failure_budget(@scope,"192.0.2.#{i+1}",'operator','password',failed:true) }
+    assert_equal 401, policy.call(data.merge('peer'=>'192.0.2.22'), access:true).first
+    assert_equal 200, policy.call(data, access:true).first
+    Store.save('locks','scope'=>@scope,'rule'=>data['peer'],'type'=>'soft')
+    assert_equal 401, policy.call(data, access:true).first
   end
 
   def test_native_basic_auth_and_forced_change

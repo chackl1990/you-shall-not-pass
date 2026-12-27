@@ -290,7 +290,7 @@ Use `docker compose exec gate ruby bin/ysnp COMMAND` for the running service. Fo
 
 ## Security settings
 
-Open **Settings → Security** as an administrator. The global [login delay](docs/auth.md) defaults to five seconds and accepts 2–60 seconds. A failed password check releases its Ruby worker immediately. Clients sharing a source IP can share the waiting period on the same host. Review the [Landlock mode](docs/updates.md#landlock-and-gem-installation) and each process's actual status here.
+Open **Settings → Security** as an administrator. The [login delay](docs/auth.md) defaults to five seconds and accepts 2–60 seconds. TOTP Only always waits five seconds after a wrong code. Five consecutive failures from one IP on the same service trigger a permanent soft lock until explicitly lifted. A failed password check releases its Ruby worker immediately. Clients sharing a source IP can share the waiting period on the same host. Review the [Landlock mode](docs/updates.md#landlock-and-gem-installation) and each process's actual status here.
 
 New access events use **Domain and sanitized path** by default. Choose **Domain only** for applications with sensitive URL formats. Add literal URL redaction terms under Security. [Previously written logs and backups](SECURITY.md) still need review after upgrading.
 
@@ -597,9 +597,10 @@ Read [Sections 2 and 3](LICENSE) for the full scope and conditions. The [applica
 
 ## Security hardening
 
-- IPv4/IPv6-prefix, account and service authentication budgets; persistent exact-address locks retained, no permanent account locks.
+- Temporary account throttling is scoped to each host, stream or the console. Up to five networks with successful sign-ins in the last 24 hours remain subject to credential checks and IP locks but are exempt from the temporary account throttle.
 - Manager edits cannot change domains, certificates, stream listener identities or upstream trust.
-- Five-minute sensitive-action confirmation bound to the session; absolute session and API renewal deadlines.
+- [Five-minute confirmation](docs/auth.md#sensitive-actions) for sensitive service and access-list changes in the console and API.
+- [DNS credential warnings](docs/dns-providers.md) for providers that may require full account passwords.
 - Verified HTTPS upstreams by default for new hosts, including HTTP/1.1; expected certificate DNS name and private CA support.
 - Per-client and per-stream TCP/UDP limits with shared capacity reserve.
 - Automatic Ed25519 signing after successful main tests, independent gem emergency updates, signed Angie APT packages and the existing build gate.

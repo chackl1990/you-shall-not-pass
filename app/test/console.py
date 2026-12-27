@@ -138,7 +138,11 @@ def smoke(token):
 
         page.fill("#certificate-domains", "*.site.example.org")
         page.fill("#acme-email", "admin@example.org")
+        for provider in ("strato", "hover", "he"):
+            page.select_option("#dns-provider", provider)
+            assert page.locator(f'[data-provider="{provider}"] [data-password-warning]').is_visible()
         page.select_option("#dns-provider", "cloudflare")
+        assert page.locator("[data-password-warning]:visible").count() == 0
         assert not page.locator("#new-cert [data-http-controls]").is_visible()
         page.fill('[data-provider="cloudflare"] [data-credential="api_token"]', "test-only-private")
         page.check("#acme-terms")

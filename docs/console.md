@@ -54,13 +54,15 @@ For example, to allow an office network without a password and require everyone 
 
 ## User lists and access lists
 
-In **User lists**, create a local list and add members with individual passwords. Only explicitly assigned lists grant application access. See [migration guidance](auth.md) for retired lists.
+In **User lists**, create a local list and add members with individual passwords. Only explicitly assigned lists grant application access.
 
 **Access lists** define network criteria. Choose **IP / Networks & Ranges / DNS**, **Countries** or **IP feeds**. Address lists accept mixed entries, one per line. Only lists containing exclusively static IP addresses, CIDR networks or ranges are eligible for OTP exceptions. See [network policies](access.md).
 
+Before changing routing or access, open **Access → Confirm sensitive actions** in a second tab. Complete the check and save your changes in the original tab within five minutes. See [sensitive actions](auth.md#sensitive-actions).
+
 ## Security settings
 
-Open **Settings → Security** as an administrator. **Login delay** is measured in whole seconds from 2 to 60. The default is 5. The same delay applies to Basic and form failures. [Sign-in protection](auth.md) explains the scope per source IP and service.
+Open **Settings → Security** as an administrator. **Login delay** is measured in whole seconds from 2 to 60. The default is 5. Basic and password forms use this setting. TOTP Only always waits five seconds after an incorrect code. [Sign-in protection](auth.md) explains the scope per source IP and service.
 
 **Landlock enforcement** shows the active mode and ABI, each process's last reported state and the separate Ruby-Public seccomp status. Review the Angie and Ruby-Management rows in addition to Ruby-Public. An idle relay, gem installer or update worker has no active sandbox to report. The trusted supervisor remains outside the service profiles. Restart the container from **Updates → Restart Docker** to apply a saved mode. A container override takes precedence over the selector. Review [the fallback behavior](updates.md#landlock-and-gem-installation) before selecting Strict or Compatibility.
 

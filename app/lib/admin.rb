@@ -83,8 +83,8 @@ module Admin
     Store.all(kind).select { |row| Management.permitted?(@user,kind,row) }
   end
 
-  def require_confirmation!
-    return if @user['admin'] && Identity.recently_confirmed?(ticket)
+  def require_confirmation!(assigned: false)
+    return if (@user['admin'] || assigned) && Identity.recently_confirmed?(ticket)
     raise ArgumentError, 'Confirm sensitive actions in the Access sidebar, then retry. No change was saved.'
   end
 
@@ -331,6 +331,7 @@ module Admin
       @plan = Store.get('certificate_plans', @params['plan']) if @params['plan']
       return render('certificates', 'New certificate')
     end
+    @confirmation_needed = %w[hosts streams lists].include?(@kind) && !Identity.recently_confirmed?(ticket)
     render(@kind == 'lists' ? 'lists' : 'editor', @record['id'] ? (@record['name'].to_s.empty? ? title : @record['name']) : "Add #{title.downcase.delete_suffix('s')}")
   end
 
@@ -480,7 +481,8 @@ module Admin
   end
 
   def mutate(action)
-    if %w[users members user_lists settings locks].include?(@kind) && @user['admin'] ||
+    if (%w[users members user_lists settings locks lists].include?(@kind) && @user['admin']) ||
+       (action == 'delete' && Management::RESOURCES.include?(@kind)) ||
        action == 'rollback' || (@kind == 'certificates' && (action == 'revoke' || action == 'replace' || action == 'delete' || (action == 'download' && @params['include_key']=='1')))
       require_confirmation!
     end
@@ -546,7 +548,7 @@ module Admin
       record = Certificates.issue(data.merge(sealed_fields.slice('private_key','dns_credentials')))
       Management.audit(@user,'Added certificate',"certificates:#{record['id']}")
     else
-      @record = Management.save(@kind,form_data,@user)
+      @record = Management.save(@kind,form_data,@user) { require_confirmation!(assigned: true) }
       return render('key','Save this authenticator key') if @secret
     end
     return redirect("/user_lists/#{@parent['id']}?saved=1") if @parent

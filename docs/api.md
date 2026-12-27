@@ -11,6 +11,12 @@ Send `POST /api/v1/tokens` with `Content-Type: application/json` and an object c
 * Access tokens last one hour. Revoke the current token with `DELETE /api/v1/tokens`. Rotate a valid token with `GET /api/v1/tokens`. Only one concurrent refresh can consume the old token. Account revocation and credential changes invalidate tokens.
 * Summary responses omit raw Angie directives, TOTP keys, passwords and hashes. Explicit enrollment, recovery-code generation and private-key export return sensitive data exactly for those operations. Rejected requests return JSON errors with a status of 401, 403, 404, 405 or 422.
 
+## Confirmation for service changes
+
+A fresh management token has a five-minute confirmation window. After it expires, include `X-Confirm-Password` and, when enrolled, an unused `X-Confirm-Code` in the HTTPS request. Never log these headers. Confirmation applies to the current token and does not change its role. Rotation does not extend the window.
+
+The native and NPM-compatible endpoints require confirmation for host and stream creation, deletion, activation and routing or access changes. Native list writes and NPM access-list writes also require it. A name-only service update or read needs no extra confirmation. An unconfirmed protected request returns HTTP 403 without saving the change.
+
 ## Native endpoints
 
 | Method | Path | Purpose |

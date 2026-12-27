@@ -33,13 +33,77 @@ class SecurityHardeningTest < GateTest
     Process.stub(:clock_gettime, ->(*) { clock }) do
       5.times { |i| limits.failure_budget('hosts:1',"2001:db8:1::#{i+1}",'unknown','password',failed:true) }
       assert_equal 60, limits.failure_budget('hosts:1','2001:db8:1::123','other','password')
-      assert_equal 60, limits.failure_budget('hosts:2','192.0.2.8','UNKNOWN','password')
+      assert_equal 60, limits.failure_budget('hosts:1','192.0.2.8','UNKNOWN','password')
+      refute limits.failure_budget('hosts:2','192.0.2.8','UNKNOWN','password')
       refute limits.failure_budget('admin','192.0.2.8','unknown','password')
       refute limits.failure_budget('hosts:1','192.0.2.8','unknown','otp')
       clock += 61
       refute limits.failure_budget('hosts:1','2001:db8:1::123','unknown','password')
     end
     assert_empty Store.all('locks')
+  end
+
+  def test_known_network_only_relaxes_its_own_temporary_account_budget
+    limits = AuthRoutes::FormLimits.new
+    clock = 123.0
+    Process.stub(:clock_gettime, ->(*) { clock }) do
+      scope = 'hosts:12'
+      6.times { |i| limits.remember_success(scope, "2001:db8:#{i}::1", 'alice') }
+      fail_account = lambda do |service, stage|
+        5.times { |i| limits.failure_budget(service, "192.0.2.#{i+1}", 'alice', stage, failed:true) }
+      end
+      fail_account.call(scope, 'password')
+      assert limits.failure_budget(scope,'2001:db8::1','alice','password')
+      refute limits.failure_budget(scope,'2001:db8:5::2','ALICE','password')
+      refute limits.failure_budget('streams:12','192.0.2.2','alice','password')
+      fail_account.call('streams:12', 'password')
+      assert limits.failure_budget('streams:12','2001:db8:5::2','alice','password')
+      fail_account.call(scope, 'confirmation')
+      assert limits.failure_budget(scope,'2001:db8:5::2','alice','confirmation')
+      5.times { limits.failure_budget(scope,'2001:db8:5::2','alice','password',failed:true) }
+      assert limits.failure_budget(scope,'2001:db8:5::2','alice','password')
+      clock += 86_400
+      fail_account.call(scope, 'password')
+      assert limits.failure_budget(scope,'2001:db8:5::2','alice','password')
+    end
+  end
+
+  def test_totp_only_five_second_failures_then_persistent_lock_even_with_valid_code
+    Store.save('settings', Store.settings.merge('login_delay'=>30))
+    secret = Totp.random
+    handler = Class.new do
+      include AuthRoutes
+      attr_accessor :code
+      def initialize(secret)
+        @scope, @ip = 'hosts:887', '192.0.2.88'
+        @resource = {'login'=>'totp','totp_keys'=>[{'secret'=>Store.encrypt(secret)}]}
+        @params = {}
+        @req = Rack::Request.new(Rack::MockRequest.env_for('/',method:'POST'))
+        @limits = AuthRoutes::FormLimits.new
+      end
+      def form_limits = @limits
+      def ticket = nil
+      def sealed_fields(*) = {'code'=>code}
+      def auth_page(*) = :rejected
+      def issue_login(*) = :accepted
+    end.new(secret)
+    clock = 123.0
+    Process.stub(:clock_gettime, ->(*) { clock }) do
+      totp = Totp.new(secret)
+      handler.code = (0..5).map { |i| format('%06d',i) }.find { |code| !totp.verify(code) }
+      5.times do |index|
+        assert_nil handler.login_wait
+        assert_equal :rejected, handler.login_route
+        assert_equal 5, handler.login_wait
+        assert_nil Access.lock('hosts:887','192.0.2.88') if index < 4
+        clock += 5
+      end
+      clock += 86_400
+      assert_equal :soft, Access.lock('hosts:887','192.0.2.88')
+      handler.code = totp.now
+      assert_equal :rejected, handler.login_route
+      assert Identity.accept_code(secret, handler.code), 'A locked request must not consume a valid code'
+    end
   end
 
   def test_unknown_disabled_and_unassigned_names_check_dummy

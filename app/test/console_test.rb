@@ -40,6 +40,29 @@ class ConsoleTest < GateTest
     request('POST', challenge, scope:scope, ip:ip, params:params)
   end
 
+  def test_stale_session_cannot_change_resources_or_access_lists
+    admin = Store.save('users', 'username'=>'operator', 'admin'=>true, 'enabled'=>true)
+    token = Identity.issue('admin', Store.settings, admin)
+    manager = Identity.issue('admin', Store.settings, @owner)
+    Identity.identities.update(confirmed_until:Time.now.to_i - 1)
+    stream = "/streams/#{@service['id']}"
+    assert_includes request('GET','/lists/new',token:token).body, 'in a new tab before saving'
+    assert_includes request('GET',stream,token:manager).body, 'in a new tab before saving'
+    host = Store.save('hosts','type'=>'proxy','domains'=>['test.example'],'target'=>'old.test')
+    path = "/hosts/#{host['id']}"
+    Proxy.stub(:apply,true) do
+      assert_equal 422, request('POST',path,token:token,params:{'advanced'=>'return 403;'}).status
+      assert_equal 422, request('POST',stream,token:token,params:{'login'=>'none'}).status
+      assert_equal 422, request('POST',stream,token:manager,params:{'target'=>'other.test'}).status
+      assert_equal 422, request('POST','/lists',token:token,params:{'type'=>'ip','name'=>'Blocked'}).status
+      assert_equal 422, request('POST',path+'/delete',token:token).status
+      assert_equal host, Store.get('hosts',host['id'])
+      assert_equal @service, Store.get('streams',@service['id'])
+      assert_empty Store.all('revisions')
+      assert_empty Store.all('lists')
+    end
+  end
+
   def test_security_settings_and_delay_limits
     admin = Store.save('users', 'username'=>'operator', 'admin'=>true, 'enabled'=>true)
     token = Identity.issue('admin', Store.settings, admin)

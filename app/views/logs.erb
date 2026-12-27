@@ -155,7 +155,7 @@
         <a href="/monitoring">Change under Monitoring</a>. ZZ means private or unknown.
         <% if kind == 'tls_rejected' %>
           Angie rejected the connection before HTTP. Check that the client sends a server name (SNI)
-          matching an enabled HTTPS host. Angie reports missing and unrecognized names together.
+          matching an enabled HTTPS host. The <code>sni=</code> field shows the requested name. <code>sni=/</code> means no valid name was available.
         <% end %>
       </div>
     <% end %>

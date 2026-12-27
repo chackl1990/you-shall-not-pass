@@ -504,7 +504,8 @@ def smoke(token):
             log.filter(has_text=expected).wait_for()
             contents = (config.parent.parent / "logs" / "nginx" / (filename + ".log")).read_text()
             assert log.text_content() == contents
-            assert len(contents.splitlines()) == 1 and "hidden" not in contents and "unknown.example" not in contents
+            assert len(contents.splitlines()) == 1 and "hidden" not in contents and contents.rstrip().endswith(
+                ("sni=" if kind == "tls_rejected" else "host=") + "unknown.example.test")
         with socket.create_connection(("127.0.0.1", 18090), timeout=3) as sock:
             sock.sendall(b"GET\r\n\r\n")
             assert sock.recv(64) == b""

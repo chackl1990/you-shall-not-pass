@@ -326,9 +326,30 @@ class BlockResponseTest < GateTest
     assert_nil Proxy.error_html({}, global:{})
   end
 
-  def with_nginx
+  def test_rejected_handshake_logs_only_the_matching_sni
+    Logbook.refresh_servers(startup:true)
+    reader, writer = IO.pipe
+    with_nginx(binary:'angie-debug', err:writer) do
+      ['Unknown.Example.test', nil, '192.0.2.1'].each do |name|
+        Socket.tcp(LOOPBACK, Proxy.https_port) do |socket|
+          tls = OpenSSL::SSL::SSLSocket.new(socket)
+          tls.hostname = name if name
+          assert_raises(OpenSSL::SSL::SSLError) { tls.connect }
+        end
+      end
+    end
+    writer.close
+    Logbook.consume(reader)
+    AccessArchive.flush
+    assert_equal %w[unknown.example.test / /], File.readlines(LogFiles.active('tls_rejected')).map { |line| line.chomp.split('sni=').last }
+  ensure
+    reader&.close
+    writer&.close
+  end
+
+  def with_nginx(binary:'angie', err:STDERR)
     Proxy.apply(bootstrap:true)
-    pid = spawn('angie', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf', '-g', 'daemon off;')
+    pid = spawn(binary, '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', 'nginx.conf', '-g', 'daemon off;', err:err)
     Timeout.timeout(10) do
       version = File.read("#{Proxy.directory}/nginx.conf")[/return 200 "([a-f0-9]{24})"/, 1]
       sleep(0.01) until Proxy.serving?(version)

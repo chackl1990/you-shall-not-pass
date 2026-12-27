@@ -33,6 +33,7 @@ http {
     listen 127.0.0.1:19081;
     status_zone build_check;
     error_log stderr warn;
+    error_log stderr debug format=json "filter=message:SSL server name:";
     error_log stderr info "filter=message:handshake rejected";
     metric build_check test=1 on=end;
     location /h2 { proxy_pass http://127.0.0.1:19082; proxy_http_version 2; }
@@ -43,4 +44,4 @@ http {
   }
 }
 CONF
-/usr/sbin/angie -t -c "$work/check.conf"
+/usr/sbin/angie-debug -t -c "$work/check.conf"

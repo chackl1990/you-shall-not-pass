@@ -863,7 +863,7 @@ class LogbookTest < GateTest
     end
     assert_equal 1, Logbook.text('default', @admin).size
     assert_includes File.read(LogFiles.active('default')), 'Z http unassigned-http ZZ 127.0.0.1 GET 404 42'
-    assert_match(/ TLS rejected ZZ 192[.]0[.]2[.]1  No matching HTTPS host \(SNI missing or unrecognized\)$/, File.read(LogFiles.active('tls_rejected')))
+    assert_match(/ TLS rejected ZZ 192[.]0[.]2[.]1  No matching HTTPS host \(SNI missing or unrecognized\) sni=\/$/, File.read(LogFiles.active('tls_rejected')))
     refute_includes File.read(LogFiles.active('tls_rejected')), 'secret'
   end
 
@@ -877,6 +877,23 @@ class LogbookTest < GateTest
     assert_equal 1, lines.size
     assert_includes lines.first.last, '2001:db8::1'
     refute_match(/private|secret|192[.]0[.]2[.]2/, lines.first.last)
+  end
+
+  def test_rejected_sni_is_scoped_to_worker_and_connection
+    hello = lambda do |pid, id, name|
+      JSON.generate(time:'test', level:'debug', pid:pid, tid:pid, connection:id,
+                    src:'ngx_http_request.c', message:%(SSL server name: "#{name}"))
+    end
+    reject = lambda do |pid, id|
+      %(2026/12/22 01:02:03 [info] #{pid}##{pid}: *#{id} handshake rejected while SSL handshaking, client: "192.0.2.1", server: "listener.test")
+    end
+    Logbook.consume(StringIO.new([
+      hello.call(11, 1, 'accepted.test'), hello.call(12, 1, 'Rejected.Test.'),
+      reject.call(11, 2), reject.call(12, 1), reject.call(12, 1),
+      hello.call(11, 3, "unsafe.test\nprivate"), reject.call(11, 3)
+    ].join("\n")))
+    AccessArchive.flush
+    assert_equal %w[/ rejected.test / /], File.readlines(LogFiles.active('tls_rejected')).map { |line| line.chomp.split('sni=').last }
   end
 
   def test_only_explicit_tls_rejections_are_counted_by_default

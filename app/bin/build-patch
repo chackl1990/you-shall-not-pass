@@ -92,7 +92,7 @@ test "$(dpkg-deb -f "$1" Architecture)" = "$arch"
 test "$(dpkg-deb -f "$1" Version)" = "$best"
 dpkg-deb -x "$1" package
 mkdir "$dest/bin"
-install -m 0755 package/usr/sbin/angie "$dest/bin/angie"
+install -m 0755 package/usr/sbin/angie-debug "$dest/bin/angie"
 version_output=$("$dest/bin/angie" -v 2>&1)
 case "$version_output" in
   "Angie version: Angie/${best%%-*}"|"Angie version: Angie/${best%%-*} ("*")") ;;

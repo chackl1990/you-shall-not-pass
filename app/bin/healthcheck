@@ -16,7 +16,7 @@ def healthy_processes?(root)
     args.shift if File.basename(args.first.to_s).start_with?('qemu-')
     cmd = args.first.to_s
     if cmd.start_with?('angie: master process ') ||
-       (%w[angie angie-nodebug].include?(File.basename(cmd)) && args.include?('daemon off;'))
+       (%w[angie angie-nodebug angie-debug].include?(File.basename(cmd)) && args.include?('daemon off;'))
       masters << parent
     elsif /\Aruby(?:[0-9][0-9.]*)?\z/.match?(File.basename(cmd))
       if args.any? { |arg| arg == 'bin/start' || arg.end_with?('/app/bin/start') }

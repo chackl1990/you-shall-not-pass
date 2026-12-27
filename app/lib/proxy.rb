@@ -1668,6 +1668,7 @@ module Proxy
           #{listen(https_port, 'quic reuseport default_server') if quic}
           #{privacy(unassigned: true, custom_html: global_error_html)}
           #{"error_log stderr warn;\n#{RuntimeDirectory::TLS_FILTERED_LOG.join(' ')};" if monitoring}
+          #{"#{RuntimeDirectory::TLS_SNI_LOG.join(' ')};" if monitoring && LogFiles.persist?(settings, 'persist_tls_rejected')}
           ssl_reject_handshake on;
           #{default_site(settings)}
         }

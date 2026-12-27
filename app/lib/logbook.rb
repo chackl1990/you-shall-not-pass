@@ -239,13 +239,19 @@ module Logbook
   end
 
   # Only explicit ssl_reject_handshake events. Never forward raw messages.
-  TLS_REJECTED = /\A\d{4}\/\d\d\/\d\d \d\d:\d\d:\d\d \[info\] \d+#\d+: \*\d+ handshake rejected while SSL handshaking(?=,|$)/
+  TLS_REJECTED = /\A\d{4}\/\d\d\/\d\d \d\d:\d\d:\d\d \[info\] (\d+)#\d+: \*(\d+) handshake rejected while SSL handshaking(?=,|$)/
+  # Only accept the filtered JSON record from the HTTP ClientHello callback.
+  # Bind by worker and connection, never by client IP or listener address.
+  TLS_NAME = /\A\{"time":"[^"]+","level":"debug","pid":(\d+),"tid":\d+,"connection":(\d+),"src":"ngx_http_request[.]c","message":"SSL server name: \\"([a-zA-Z0-9.-]{1,254})\\""}\n?\z/
   attr_reader :countries
 
   def consume(io)
     # Cache only fingerprints and fixed labels, never raw messages, paths or
     # request fields. Resolve the service on each line across config reloads.
     cache = {}
+    # A worker checks SNI and rejects synchronously. Retain at most one
+    # candidate per worker, bounded across reloads and discarded on EOF.
+    names = {}
     io.binmode
     continuation = false
     while (line = io.gets(DIAGNOSTIC_LIMIT))
@@ -254,12 +260,22 @@ module Logbook
       next if skip
       header = DIAGNOSTIC_HEADER.match(line)
       unless header
-        if (rejected = TLS_REJECTED.match(line))
+        if line.start_with?('{')
+          if (hello = TLS_NAME.match(line))
+            name = hello[3].downcase.delete_suffix('.')
+            if AccessArchive::REQUEST_HOST.match?(name)
+              names[hello[1]] = [hello[2], name]
+              names.shift if names.size > 64
+            end
+          end
+        elsif (rejected = TLS_REJECTED.match(line))
+          connection, name = names.delete(rejected[1])
+          name = '/' unless connection == rejected[2]
           client = NginxDiagnostic.context(line.chomp, rejected.end(0))['client']
           peer = client.to_s[/\A\[?([0-9a-fA-F:.]{2,45})\]?\z/, 1]
           @countries.record(:tls_rejected, peer)
           if peer && Store.monitoring? && AccessArchive.saving?('tls_rejected')
-            AccessArchive.append('scope'=>'tls_rejected', 'ip'=>peer, 'at'=>Time.now.to_i)
+            AccessArchive.append('scope'=>'tls_rejected', 'ip'=>peer, 'at'=>Time.now.to_i, 'sni'=>name)
           end
         end
         next

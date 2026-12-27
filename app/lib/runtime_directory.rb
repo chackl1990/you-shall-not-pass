@@ -9,6 +9,7 @@ module RuntimeDirectory
   extend self
 
   BUFFER_PATHS = {'client_body'=>'body', 'proxy'=>'proxy', 'fastcgi'=>'fastcgi', 'uwsgi'=>'uwsgi', 'scgi'=>'scgi'}.freeze
+  TLS_SNI_LOG = ['error_log', 'stderr', 'debug', 'format=json', '"filter=message:SSL server name:"'].freeze
   TLS_FILTERED_LOG = ['error_log', 'stderr', 'info', '"filter=message:handshake rejected"'].freeze
   TEMP_DIRECTIVE = /\b(?:client_body|proxy|fastcgi|uwsgi|scgi)_temp_path\b/i
 
@@ -75,7 +76,7 @@ module RuntimeDirectory
             return false unless errors.nil? && words[0, 2] == %w[error_log stderr] &&
                                 words.size == 3 && %w[warn emerg].include?(words.last)
             errors = words.last == 'warn'
-          elsif scope == %w[http server] && [%w[error_log stderr info], %w[error_log stderr warn], TLS_FILTERED_LOG].include?(words)
+          elsif scope == %w[http server] && [%w[error_log stderr info], %w[error_log stderr warn], TLS_FILTERED_LOG, TLS_SNI_LOG].include?(words)
             return false unless errors
           else
             return false unless words == %w[error_log /dev/null emerg]

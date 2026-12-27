@@ -18,7 +18,8 @@ module NginxIsolation
                                    /etc/ssl/openssl.cnf /etc/ssl/certs/ca-certificates.crt
                                    /dev/random /dev/urandom]).freeze
   INSTALLED = '/usr/sbin/angie'
-  # Official Debian packages link angie to the non-debug binary.
+  # The packaged debug build exposes ClientHello names to the filtered log.
+  DEBUG_BINARY = '/usr/sbin/angie-debug'
   INSTALLED_TARGETS = [INSTALLED, '/usr/sbin/angie-nodebug'].freeze
   ACTIVE = '/opt/ysnp/nginx/bin/angie'
   CANDIDATE = '/opt/ysnp/nginx.next/bin/angie'
@@ -31,12 +32,18 @@ module NginxIsolation
       # The patcher rotates nginx and nginx.next symlinks. Pin the target
       # for both the profile and exec and never allow arbitrary paths.
       raise 'Invalid Angie executable' unless [INSTALLED, ACTIVE, CANDIDATE].include?(binary)
-      selected = File.realpath(binary)
-      raise 'Invalid Angie executable' unless binary == INSTALLED ? INSTALLED_TARGETS.include?(selected) : PATCH.match?(selected)
+      if binary == INSTALLED && File.executable?(DEBUG_BINARY)
+        selected = File.realpath(DEBUG_BINARY)
+        raise 'Invalid Angie executable' unless selected == DEBUG_BINARY
+      else
+        selected = File.realpath(binary)
+        raise 'Invalid Angie executable' unless binary == INSTALLED ? INSTALLED_TARGETS.include?(selected) : PATCH.match?(selected)
+      end
     else
       if binary == 'angie'
         binary = ENV.fetch('PATH').split(':').map { |dir| File.join(dir, 'angie') }.find { |p| File.executable?(p) }
         raise Errno::ENOENT, 'Angie executable' unless binary
+        binary = "#{binary}-debug" if File.executable?("#{binary}-debug")
       end
       selected = File.realpath(binary)
     end

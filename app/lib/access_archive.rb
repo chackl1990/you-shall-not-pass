@@ -251,8 +251,9 @@ module AccessArchive
       if !legacy && scope == 'tls_rejected'
         next unless /\A[0-9a-fA-F.:]{2,45}\z/.match?(ip)
         services = buffers[day] ||= {}
-        # The default listener reports the same event for absent and unknown SNI.
-        (services[scope] ||= +''.b) << "#{stamp} TLS rejected #{Logbook.countries.access_code(ip)} #{ip}  No matching HTTPS host (SNI missing or unrecognized)\n"
+        name = row['sni']
+        name = '/' unless name.is_a?(String) && REQUEST_HOST.match?(name)
+        (services[scope] ||= +''.b) << "#{stamp} TLS rejected #{Logbook.countries.access_code(ip)} #{ip}  No matching HTTPS host (SNI missing or unrecognized) sni=#{name}\n"
         next
       end
       if legacy

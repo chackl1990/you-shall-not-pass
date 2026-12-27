@@ -87,6 +87,10 @@ class NginxServiceTest < GateTest
       end
     end
     filtered = RuntimeDirectory::TLS_FILTERED_LOG.join(' ') + ';'
+    sni = RuntimeDirectory::TLS_SNI_LOG.join(' ') + ';'
+    assert_includes active, sni
+    refute_includes disabled, sni
+    refute accepts_warm_start?(active.sub(sni, 'error_log stderr debug;'))
     assert_equal 1, active.scan(filtered).size
     refute_includes disabled, filtered
     refute accepts_warm_start?(active.sub(filtered, 'error_log /data/leak info;'))

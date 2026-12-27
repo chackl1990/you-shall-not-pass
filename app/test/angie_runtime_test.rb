@@ -59,8 +59,13 @@ class AngieRuntimeTest < Minitest::Test
     ['/usr/sbin/nginx', '/tmp/angie', '/opt/ysnp/nginx.next/bin/nginx'].each do |path|
       assert_raises(RuntimeError) { NginxIsolation.command('/data', path) }
     end
-    File.stub(:realpath, '/usr/sbin/angie-nodebug') do
-      assert_equal '/usr/sbin/angie-nodebug', NginxIsolation.command('/data', '/usr/sbin/angie').last
+    [true, false].each do |debug|
+      target = debug ? '/usr/sbin/angie-debug' : '/usr/sbin/angie-nodebug'
+      File.stub(:executable?, debug) do
+        File.stub(:realpath, target) do
+          assert_equal target, NginxIsolation.command('/data', '/usr/sbin/angie').last
+        end
+      end
     end
     File.stub(:realpath, '/tmp/angie-nodebug') do
       assert_raises(RuntimeError) { NginxIsolation.command('/data', '/usr/sbin/angie') }

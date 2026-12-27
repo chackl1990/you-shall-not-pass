@@ -91,6 +91,7 @@ def smoke(token):
         assert page.locator("input[name=persist_access_log]").is_checked()
         page.locator("input[name=persist_access_log]").uncheck()
         page.get_by_role("button", name="Save changes").click()
+        harness.confirm_action(page)
         page.wait_for_url(BASE + "/hosts?saved=1")
 
         status, body = local_get(18889, "/stub_status")
@@ -279,6 +280,7 @@ def smoke(token):
         page.locator("#f-geoip_url").evaluate("el => el.value = ''")
         page.fill("#f-log_interval", "1")
         page.get_by_role("button", name="Save changes").click()
+        harness.confirm_action(page)
         page.wait_for_url(BASE + "/settings?saved=1")
 
         # Opt-in takes effect at the next full second.
@@ -454,6 +456,7 @@ def smoke(token):
             page.get_by_role("tab", name="TLS", exact=True).click()
             page.uncheck("[name=force_ssl]")
             page.get_by_role("button", name="Save changes").click()
+            harness.confirm_action(page)
             page.wait_for_url(BASE + "/hosts?saved=1")
             assert local_get(18090, "/", "offline.example.test")[0] == 502
             # The same status returned by an actual backend must still count.

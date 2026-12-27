@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 import time
 
-from browser import BASE, PASSWORD, setup_sockets, setup_token, sync_playwright
+from browser import BASE, PASSWORD, confirm_action, setup_sockets, setup_token, sync_playwright
 
 REVISION = 'abc1234567' * 4
 
@@ -194,6 +194,7 @@ def exercise(folder):
                         assert page.locator('[data-restart-required] button').all_inner_texts() == ['Restart Ruby']
                     page.click(f'button[value="{action}"]')
                     page.click('#action-dialog [value=accept]')
+                    confirm_action(page)
                     page.locator('[data-restarting]').wait_for()
 
                 old_master, old_portal = pid(), portal()

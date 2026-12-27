@@ -20,6 +20,7 @@
     </label>
     <label class="form-label mt-3" for="restore-password">Current management password for <%= h @user['username'] %></label>
     <input id="restore-password" type="password" name="password" class="form-control" autocomplete="current-password" data-secret disabled required>
+      <% unless @user['totp_secret'].to_s.empty? %><label class="form-label mt-2">Current authenticator code<input class="form-control" name="code" inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code" data-secret disabled required></label><% end %>
   </div>
   <div class="card-footer d-flex justify-content-end gap-2">
     <a class="btn" href="/backups">Cancel</a>

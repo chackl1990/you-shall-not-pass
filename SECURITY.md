@@ -30,7 +30,7 @@ On installations upgraded from older builds, restrict access to historical conta
 
 The [login delay](docs/auth.md) is a short IPv4 or IPv6 /64 control. Temporary account and service/stage budgets include unknown names and expire after 60 seconds; they never create a permanent account lock. The existing five-failure automatic IP soft lock remains persistent until lifted. TOTP Only retries always wait five seconds. Known networks bypass only the temporary per-service account throttle for sign-in. Up to five networks per account and service are remembered for 24 hours after successful authentication. Credentials and IP locks still apply, including on shared networks. The in-memory tables hold up to 4,096 entries each for the console and public portals. Eviction or a restart can clear a deadline. Use persistent lock rules and network rate limits as additional controls. Verify real client IP resolution, especially behind NAT or a trusted proxy.
 
-Host and stream routing, authentication, custom directives and access-list changes require recent session or token confirmation. See [sensitive actions](docs/auth.md#sensitive-actions). A stolen session within its five-minute window can still exercise its existing privileges. Prefer zone-scoped credentials over full account passwords for [DNS validation](docs/dns-providers.md).
+Host and stream routing, authentication, custom directives and access-list changes require [per-action confirmation](docs/auth.md#sensitive-actions) in the console. API tokens retain a separate five-minute window. Prefer zone-scoped credentials over full account passwords for [DNS validation](docs/dns-providers.md).
 
 ## Isolation and remaining risks
 
@@ -43,8 +43,8 @@ Host and stream routing, authentication, custom directives and access-list chang
 
 ## Security hardening and update trust
 
-- Management actions affecting accounts, authenticators, certificate private keys, policy, backups and updates require a recent session-bound five-minute authentication confirmation. After expiration require the actor's current password and an unused enrolled TOTP code. Failed confirmation is throttled. Existing sessions are not proof of an indefinitely recent login.
-- Normal and remembered browser sessions have absolute deadlines; API rotations preserve their original chain deadline and confirmation expiry. A stolen fresh session still has its existing rights for up to five minutes.
+- Sensitive console actions require the current password and an unused enrolled TOTP code for every submission. The server checks authorization independently and throttles failed confirmations. Login and previous confirmations never grant a reusable browser approval.
+- Normal and remembered browser sessions have absolute deadlines. API rotations preserve the original chain deadline and confirmation expiry. A stolen API token can still exercise its existing privileges during its confirmation window.
 - New HTTPS proxy destinations verify certificates by default. Legacy HTTP/1.1 hosts are not silently changed. HTTP/2 and HTTP/3 always verify. Upload only public CA certificates for private trust.
 - A relay enforces per-client IPv4/IPv6-prefix and per-stream quotas and a shared reserve; this reduces, but does not eliminate, DoS risk. Basic authentication is intentionally password-only and displays a warning; choose GUI + TOTP for MFA.
 - Bridge Compose publishes ports 81 and 82 on all host interfaces and requests Docker `no-new-privileges`. Limit port 81 to administrators and port 82 to the private scraper network with Docker-aware firewall rules. A host firewall alone may miss forwarded Docker traffic. Metrics use cleartext HTTP, including the bearer key. Host networking also requires a firewall. Do not expose Management or unauthenticated metrics to the internet. Test privileges and startup on both supported architectures.

@@ -25,10 +25,12 @@ def smoke(token):
         page.wait_for_url(BASE + "/")
         page.goto(BASE + "/migration")
         page.get_by_text("Check source and preview").click()
+        harness.confirm_action(page)
         page.get_by_text("Name mismatch", exact=True).wait_for()
         assert "test-hidden-token" not in page.content()
         page.get_by_text("Import disabled services").click()
         page.click("#action-dialog [value=accept]")
+        harness.confirm_action(page)
         page.get_by_text("Import review", exact=True).wait_for()
         page.get_by_text("Prepare certificate").click()
         assert page.input_value("#certificate-type") == "acme"
@@ -85,10 +87,12 @@ def smoke(token):
         page.select_option("select[name=certificate]", index=1)
         page.get_by_role("button", name="Assign", exact=True).click()
         page.click("#action-dialog [value=accept]")
+        harness.confirm_action(page)
         page.get_by_text("Assigned a matching certificate to 1 disabled services", exact=False).wait_for()
         assert page.locator("tr[data-row]").filter(has_text="Needs review").count() == 1
         page.get_by_text("Apply source default site").click()
         page.click("#action-dialog [value=accept]")
+        harness.confirm_action(page)
         page.wait_for_url(BASE + "/migration?saved=1")
         page.goto(BASE + "/settings")
         assert page.input_value("#f-default_site") == "444"
@@ -106,6 +110,7 @@ def smoke(token):
         chosen = page.select_option("#f-certificate_id", index=1)[0]
         assert chosen
         page.get_by_role("button", name="Save changes").click()
+        harness.confirm_action(page)
         page.wait_for_url(BASE + "/hosts?saved=1")
         assert host.locator("td").nth(2).inner_text() == "Active"
         host.locator(".record-id").click()

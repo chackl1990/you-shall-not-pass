@@ -6,6 +6,15 @@ require 'openssl'
 
 # Read server-issued values from the page and submit the same envelope as auth.js.
 module LoginFormClient
+  def action_hash
+    @action_hash ||= Identity.password_hash('action-password')
+  end
+
+  def action_proof(token, path, action = '', ip: '192.0.2.1', password: 'action-password', code: '')
+    binding = JSON.generate(['admin', ip, 'a'*64, token, '/action-confirmation', Store.settings['login'], nil])
+    JSON.generate(seal_form_fields(Identity.challenge(binding), path:path, action:action, password:password, code:code))
+  end
+
   def login_form_token(page)
     token = page.body[/name="_form" value="([a-f0-9]{104})"/, 1]
     refute_nil token, 'Missing login form token'

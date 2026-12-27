@@ -41,6 +41,7 @@
     <p class="mt-2">This ZIP contains an unencrypted key. Store it in a safe location.</p>
     <form method="post" action="<%= url %>/download" data-sealed><%= csrf_field %><input type="hidden" name="include_key" value="1">
       <label class="form-label">Confirm your management password<input type="password" class="form-control" autocomplete="current-password" data-secret disabled required name="password"></label>
+      <% unless @user['totp_secret'].to_s.empty? %><label class="form-label mt-2">Current authenticator code<input class="form-control" name="code" inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code" data-secret disabled required></label><% end %>
       <button class="btn btn-warning" data-confirm="Export the unencrypted private key?">Export certificate and key</button>
     </form>
   </details>
@@ -66,6 +67,7 @@
       <p>This action invalidates the certificate at the issuer. It cannot be undone.</p>
       <label class="form-label">Reason<select class="form-select" name="reason"><option value="0">Unspecified</option><option value="1">Key compromise</option><option value="4">Superseded</option><option value="5">Cessation of operation</option></select></label>
       <label class="form-label">Confirm your management password<input type="password" class="form-control" name="password" autocomplete="current-password" data-secret disabled required></label>
+      <% unless @user['totp_secret'].to_s.empty? %><label class="form-label mt-2">Current authenticator code<input class="form-control" name="code" inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code" data-secret disabled required></label><% end %>
       <button class="btn btn-danger" data-confirm="Permanently revoke this certificate?">Revoke certificate</button>
     </form>
   <% end %>

@@ -41,6 +41,10 @@
     return JSON.stringify({ id, key: b64(await subtle.exportKey('spki', pair.publicKey)), iv: b64(iv), data: b64(data) });
   }
 
+  if (document.querySelector('#credential-dialog')) {
+    window.sealAction = (fields, csrf) => seal(fields, '/action-confirmation', csrf);
+  }
+
   const notice = document.querySelector('[data-retry-after]');
   const retryAt = notice ? performance.now() + Number(notice.dataset.retryAfter) * 1000 : 0;
   if (notice) {

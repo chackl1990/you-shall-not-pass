@@ -192,7 +192,7 @@ module AuthRoutes
     when '/_gate/setup' then @scope == 'admin' && Store.all('users').empty?
     when '/_gate/verify' then ticket && %w[verify enroll].include?(ticket[:step])
     when '/_gate/change' then basic_host? || current_user || (ticket && ticket[:step] == 'change')
-    when '/confirm' then @scope == 'admin' && current_user
+    when '/action-confirmation' then @scope == 'admin' && current_user
     when '/_gate/account' then @scope == 'admin' && current_user && current_user['totp_secret'].to_s.empty?
     when %r{\A/(?:backups|(?:users|members)(?:/[1-9]\d{0,18})?|certificates(?:/[1-9]\d{0,18}/(?:download|replace|revoke))?)\z}
       @scope == 'admin' && current_user && current_user['admin']
@@ -456,12 +456,10 @@ module AuthRoutes
     forced = ticket && ticket[:step] == 'change'
     return redirect(login_path) unless basic_host? || forced || current_user
     return redirect('/_gate/account') if !basic_host? && !local_password?(ticket[:user])
-    if @scope == 'admin' && !forced && !Identity.recently_confirmed?(ticket)
-      return redirect('/confirm')
-    end
+    verify_code = @scope == 'admin' && !forced && !current_user['totp_secret'].to_s.empty?
     return auth_page(:change, 'Change password') if @req.get?
     return denied unless @params.key?('username') == basic_host?
-    fields = sealed_fields(:change)
+    fields = sealed_fields(verify_code ? :change_with_code : :change)
     user = if basic_host?
              Identity.password_user(@scope, @resource, @params['username'], fields['password'])
            else
@@ -469,6 +467,7 @@ module AuthRoutes
            end
     allowed = user && local_password?(user) && Identity.matches?(user['password_hash'], fields['password'])
     allowed &&= user['force_change'] if basic_host?
+    allowed &&= Identity.accept_code(Store.decrypt(user['totp_secret']), fields['code']) if verify_code
     return invalid_login(:change) unless allowed && !%i[hard soft].include?(Access.lock(@scope, @ip))
     unless fields['new_password'] == fields['confirm'] && !Identity.same?(fields['new_password'], fields['password'])
       return auth_page(:change, 'Change password', 'Choose a different password and check both entries match.')

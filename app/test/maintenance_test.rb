@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'helper'
+require_relative 'login_form_client'
 require_relative '../lib/app'
 require_relative '../lib/gem_maintenance'
 require 'rack/mock'
@@ -8,9 +9,10 @@ require 'timeout'
 require 'open3'
 
 class MaintenanceTest < GateTest
+  include LoginFormClient
   def setup
     super
-    @admin = Store.save('users', 'username'=>'operator', 'admin'=>true, 'enabled'=>true)
+    @admin = Store.save('users', 'password_hash'=>action_hash, 'username'=>'operator', 'admin'=>true, 'enabled'=>true)
     @manager = Store.save('users', 'username'=>'manager', 'enabled'=>true)
     Store.save('hosts', 'manager_ids'=>[@manager['id']])
     Gate.setup
@@ -20,6 +22,7 @@ class MaintenanceTest < GateTest
     token = Identity.issue('admin', Store.settings, user)
     params = options.transform_keys(&:to_s).merge('action'=>action)
     params['_csrf'] = 'a' * 64 if csrf
+    params['_confirmation'] = action_proof(token, '/updates', action) if csrf && user == @admin
     Rack::MockRequest.new(App.new).post('https://gate.test/updates', params:params,
       'HTTP_X_GATE_SCOPE'=>'admin','HTTP_X_GATE_IP'=>'192.0.2.1',
       'HTTP_COOKIE'=>"__Host-s_#{Identity.digest('admin')[0,12]}=#{token}; __Host-csrf=#{'a'*64}")

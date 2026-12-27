@@ -17,11 +17,11 @@ def smoke(token):
             response = page.goto(BASE + url)
             assert response.status == 200, (url, response.status, page.locator("body").inner_text()[:250])
 
-        def save(url):
-            page.get_by_role("button", name="Save changes").click()
-            page.wait_for_load_state("domcontentloaded")
-            if page.url != BASE + url + "?saved=1":
-                page.wait_for_timeout(800)
+        def save(url, routine=False):
+            with page.expect_navigation(wait_until="domcontentloaded"):
+                page.get_by_role("button", name="Save changes").click()
+                if not routine:
+                    harness.confirm_action(page)
             assert page.url == BASE + url + "?saved=1", (page.url, page.locator("body").inner_text()[-400:])
 
         page.goto(BASE + "/")
@@ -251,6 +251,7 @@ def smoke(token):
         page.uncheck("#metrics-key-required")
         page.click("#metrics-key-form button")
         page.locator("#action-dialog [value=accept]").click()
+        harness.confirm_action(page)
         page.wait_for_url(BASE + "/monitoring?saved=1")
         assert context.request.get("http://127.0.0.1:18092/metrics").status == 200
         assert key not in page.content()
@@ -258,6 +259,7 @@ def smoke(token):
         page.fill("#list-editor [name=name]", "Monitoring clients")
         page.fill("#entries", "192.0.2.0/24")
         page.locator("#list-editor button[type=submit]").click()
+        harness.confirm_action(page)
         page.wait_for_url(BASE + "/lists?saved=1")
         check("/monitoring")
         allow = page.locator("#metrics-allow-form")
@@ -265,6 +267,7 @@ def smoke(token):
         box = allow.get_by_role("checkbox", name="Monitoring clients")
         box.check()
         allow.get_by_role("button").click()
+        harness.confirm_action(page)
         page.wait_for_url(BASE + "/monitoring?saved=1")
         assert box.is_checked()
         spoof = {"X-Forwarded-For": "192.0.2.1", "X-Real-IP": "192.0.2.1", "X-Gate-IP": "192.0.2.1"}
@@ -272,15 +275,18 @@ def smoke(token):
         box.uncheck()
         with page.expect_navigation():
             allow.get_by_role("button").click()
+            harness.confirm_action(page)
         assert not box.is_checked()
         assert context.request.get("http://127.0.0.1:18092/metrics").status == 200
         check("/lists")
         page.locator("tr[data-row] [data-confirm]").click()
         page.locator("#action-dialog [value=accept]").click()
+        harness.confirm_action(page)
         page.get_by_text("No records yet").wait_for()
         check("/monitoring")
         page.check("#metrics-key-required")
         page.click("#metrics-key-form button")
+        harness.confirm_action(page)
         page.locator("#metrics-key").wait_for()
         assert context.request.get("http://127.0.0.1:18092/metrics").status == 403
         assert page.input_value("#metrics-key") == key
@@ -289,6 +295,7 @@ def smoke(token):
         page.fill("#list-editor [name=name]", "Temporary")
         page.fill("#entries", "10.0.0.0/8\noffice.example.org\n192.0.2.1-192.0.2.8")
         page.locator("#list-editor button[type=submit]").click()
+        harness.confirm_action(page)
         page.wait_for_url(BASE + "/lists?saved=1")
         page.locator("tr[data-row] [data-confirm]").click()
         assert "Temporary" in page.locator("#action-dialog").inner_text()
@@ -296,6 +303,7 @@ def smoke(token):
         page.locator("#action-dialog").wait_for(state="hidden")
         page.locator("tr[data-row] [data-confirm]").click()
         page.locator("#action-dialog [value=accept]").click()
+        harness.confirm_action(page)
         page.get_by_text("No records yet").wait_for()
         check("/users/new")
         page.fill("#f-username","manager")
@@ -307,11 +315,13 @@ def smoke(token):
         assert page.locator("#f-type").count() == 0
         page.fill("#f-name","Staff")
         page.get_by_role("button", name="Save changes").click()
+        harness.confirm_action(page)
         page.get_by_text("Add member").click()
         page.fill("#f-username","gate-user")
         page.fill("#f-password",PASSWORD)
         page.fill("#f-confirm",PASSWORD)
         page.get_by_role("button", name="Save changes").click()
+        harness.confirm_action(page)
         page.get_by_text("gate-user", exact=True).wait_for()
         check("/hosts/")
         for domain in ("test.device.example.org", "*.device.example.org"):
@@ -440,7 +450,7 @@ def smoke(token):
         page.locator("#action-dialog").wait_for(state="hidden")
         page.get_by_role("tab", name="General").click()
         page.fill("#f-name","Renamed")
-        save("/hosts")
+        save("/hosts", routine=True)
         page.get_by_role("link", name=re.compile("^Edit host ID ")).first.press("Enter")
         revision = page.locator(".revision-row").first
         revision.wait_for()
@@ -496,6 +506,7 @@ def smoke(token):
         page.fill("#list-editor [name=name]","Local IP")
         page.fill("#entries","127.0.0.1")
         page.locator("#list-editor button[type=submit]").click()
+        harness.confirm_action(page)
         page.wait_for_url(BASE + "/lists?saved=1")
         check("/hosts")
         page.locator("tr[data-edit] .record-id").first.click()

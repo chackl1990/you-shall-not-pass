@@ -185,7 +185,7 @@ Unrestricted mode explicitly warns that new flows can be opened by anyone sharin
 <details>
 <summary><strong>Security hardening</strong> · Sensitive-action confirmation, upstream trust and session settings</summary>
 
-![Session-bound confirmation of sensitive actions in the management console](docs/screenshots/security-confirmation.png)
+![One-time confirmation while saving a host](docs/screenshots/security-confirmation.png)
 
 ![HTTPS upstream certificate verification and expected certificate name](docs/screenshots/security-upstream-tls.png)
 ![TCP and UDP stream connection limits](docs/screenshots/security-stream-limits.png)
@@ -605,7 +605,7 @@ Read [Sections 2 and 3](LICENSE) for the full scope and conditions. The [applica
 
 - Temporary account throttling is scoped to each host, stream or the console. Up to five networks with successful sign-ins in the last 24 hours remain subject to credential checks and IP locks but are exempt from the temporary account throttle.
 - Manager edits cannot change domains, certificates, stream listener identities or upstream trust.
-- [Five-minute confirmation](docs/auth.md#sensitive-actions) for sensitive service and access-list changes in the console and API.
+- [Per-action confirmation](docs/auth.md#sensitive-actions) in the console for sensitive changes. The API has a separate token-bound confirmation window.
 - [DNS credential warnings](docs/dns-providers.md) for providers that may require full account passwords.
 - Verified HTTPS upstreams by default for new hosts, including HTTP/1.1; expected certificate DNS name and private CA support.
 - Per-client and per-stream TCP/UDP limits with shared capacity reserve.

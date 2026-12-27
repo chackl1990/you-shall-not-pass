@@ -63,7 +63,7 @@ Pending verification or enrollment lasts five minutes. Use `/_gate/verify` for t
 
 Replace tickets on state changes. Only an active ticket grants normal access. Keep the random token in a Secure, HttpOnly, SameSite=Strict cookie with Path=/ and a scope-specific name such as `__Host-s_<12 hex characters>`. Store a digest server-side. Check expiry, boot identity and current authorization state including membership and credential changes. Default lifetimes are 12 hours or 30 days when remembered, subject to the absolute limit. Stream panels cannot use Remember me.
 
-Use `/_gate/account` for self-service and POST to `/_gate/logout` to invalidate the ticket. For sensitive management changes require a separate five-minute confirmation tied to the current session or API token. The console uses **Access → Confirm sensitive actions**. The [API](api.md) uses `X-Confirm-Password` and, where required, `X-Confirm-Code`. Confirmation leaves role restrictions intact.
+Use `/_gate/account` for self-service and POST to `/_gate/logout` to invalidate the ticket. For sensitive console actions the browser requests a separate one-use challenge with operation `/action-confirmation`. It seals the target path, action, password and optional authenticator code. Management consumes the challenge before the resource transaction and checks the path and action against the actual submission. A rollback cannot restore the challenge. Approval exists only on that request. A read-only preview can identify routine host and stream edits. The server repeats its decision inside the save transaction. The [API](api.md) retains its own token-based policy.
 
 ## Acceptance checks for another implementation
 

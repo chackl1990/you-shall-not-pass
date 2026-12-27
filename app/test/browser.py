@@ -53,11 +53,27 @@ def one_time_password(secret, offset):
     return f"{value % 1000000:06d}"
 
 
+def confirm_action(page, code=None):
+    dialog = page.locator("#credential-dialog")
+    dialog.wait_for(state="visible")
+    assert page.url.startswith(BASE + "/")
+    dialog.locator("#credential-password").fill(PASSWORD)
+    if code:
+        dialog.locator("#credential-code").fill(code)
+    with page.expect_navigation(wait_until="domcontentloaded"):
+        dialog.locator("[value=accept]").click()
+
+
 def check_list_position(page):
     page.goto(BASE + "/lists")
     csrf = page.locator("input[name=_csrf]").first.input_value()
     for i in range(25):
+        if i % 8 == 0:
+            page.wait_for_timeout(5100)  # respect the challenge budget
+        proof = page.evaluate("""([password, csrf]) => window.sealAction(
+            {path:'/lists', action:'', password, code:''}, csrf)""", [PASSWORD, csrf])
         response = page.request.post(BASE + "/lists", max_redirects=0, form={
+            "_confirmation": proof,
             "_csrf": csrf, "name": f"Office {i}" if i else "Other", "type": "addresses",
             "entries": f"192.0.2.{i + 1}", "enabled": "1"
         })
@@ -72,11 +88,13 @@ def check_list_position(page):
     row.locator("a").click()
     page.fill("#list-editor [name=name]", "Office 12 updated")
     page.click("#list-editor button[type=submit]")
+    confirm_action(page)
     page.wait_for_url(BASE + "/lists?saved=1")
     assert "Office 12 updated" in row.inner_text()
     assert abs(row.bounding_box()["y"] - top) <= 1
     row.locator("[data-confirm]").click()
     page.click("#action-dialog [value=accept]")
+    confirm_action(page)
     row.wait_for(state="detached")
     following = page.locator("tr[data-row]").filter(has_text="Office 11")
     assert abs(following.bounding_box()["y"] - top) <= 1
@@ -135,6 +153,7 @@ def smoke(token):
         page.wait_for_url(BASE + "/_gate/verify")
         # A pending login must not authorize the administration panel.
         assert context.request.get(BASE + "/", max_redirects=0).status == 303
+        used_step = int(time.time()) // 30 + 1
         page.fill("#code", one_time_password(secret, 30))
         page.click("button[type=submit]")
         page.wait_for_url(BASE + "/")
@@ -164,6 +183,9 @@ def smoke(token):
         page.select_option("#f-type", "management")
         assert not page.locator("#f-target").is_visible()
         page.get_by_role("button", name="Save changes").click()
+        while int(time.time()) // 30 < used_step:
+            page.wait_for_timeout(250)
+        confirm_action(page, one_time_password(secret, 30))
         page.wait_for_url(BASE + "/hosts?saved=1")
         site = "https://localhost:18091"
         visitor = browser.new_context(ignore_https_errors=True)
@@ -188,7 +210,6 @@ def smoke(token):
         proxy.wait_for_url(site + "/login")
         assert visitor.request.get(site + "/", max_redirects=0).status == 303
         print("PASS management host, encrypted sign-in, TOTP, assets, private endpoints and logout")
-        check_list_position(page)
         assert not errors, errors
         browser.close()
 

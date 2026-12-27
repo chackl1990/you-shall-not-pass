@@ -53,7 +53,7 @@ details>summary{cursor:pointer}
 @media(max-width:600px){.card-header{display:flex;flex-wrap:wrap}.card-header input[type=search]{max-width:55%}.card-header-tabs{margin-bottom:0}.page-wrapper header .small{display:none}}
 
 /* Compact management controls. Keep the clickable row around each switch. */
-.page-wrapper .card,#action-dialog{
+.page-wrapper .card,:is(#action-dialog,#credential-dialog){
   --tblr-card-spacer-x:1rem;--tblr-card-spacer-y:.875rem;
   --tblr-card-cap-padding-x:1rem;--tblr-card-cap-padding-y:.65rem
 }
@@ -101,10 +101,10 @@ details>summary{cursor:pointer}
 :is(.rule-deny,.rule-allow)>.choices input:checked{background-color:var(--rule-accent);border-color:var(--rule-accent)}
 :is(.rule-deny,.rule-allow)>.choices :is(.form-control,.form-check-input):focus{border-color:var(--rule-accent);box-shadow:inset 0 0 0 1px var(--rule-accent)}
 @media(max-width:420px){.rule-pair label{padding-inline:.4rem;gap:.25rem;font-size:.81rem}}
-#action-dialog{width:min(26rem,92vw);border:1px solid var(--tblr-border-color);border-radius:.75rem;padding:0;color:var(--tblr-body-color);background:var(--tblr-bg-surface);box-shadow:0 16px 70px #00181f42}
-#action-dialog::backdrop{background:rgba(6,23,33,.52)}
-#action-dialog .card-body{padding:1.25rem}
-#action-dialog .card-footer{padding:.8rem 1.25rem;border-top:1px solid var(--tblr-border-color);background:var(--tblr-bg-surface-secondary)}
+:is(#action-dialog,#credential-dialog){width:min(26rem,92vw);border:1px solid var(--tblr-border-color);border-radius:.75rem;padding:0;color:var(--tblr-body-color);background:var(--tblr-bg-surface);box-shadow:0 16px 70px #00181f42}
+:is(#action-dialog,#credential-dialog)::backdrop{background:rgba(6,23,33,.52)}
+:is(#action-dialog,#credential-dialog) .card-body{padding:1.25rem}
+:is(#action-dialog,#credential-dialog) .card-footer{padding:.8rem 1.25rem;border-top:1px solid var(--tblr-border-color);background:var(--tblr-bg-surface-secondary)}
 
 tr[data-edit]{cursor:pointer}
 tr[data-edit]:hover>td{background:rgba(var(--tblr-primary-rgb),.07)}

@@ -320,6 +320,76 @@ function askAction(message, action = 'Continue', danger = false) {
     approved.add(form);
     try { form.requestSubmit(button || undefined); } finally { approved.delete(form); }
   }, true);
+  // Preserve the original submitter through both the warning and the secure prompt.
+  const credentials = document.querySelector('#credential-dialog');
+  credentials.querySelector('[value=cancel]').addEventListener('click', () => credentials.close('cancel'));
+  const submitting = new WeakSet();
+  const confirmed = new WeakSet();
+  async function confirmAction(event) {
+    const form = event.target;
+    if (form.method !== 'post' || confirmed.delete(form) || event.defaultPrevented) return;
+    const button = event.submitter;
+    const target = new URL(form.getAttribute('action') || location.href, location.href);
+    const path = target.pathname;
+    const action = button?.name === 'action' ? button.value : form.querySelector('input[name=action]')?.value || '';
+    const edit = /^\/(hosts|streams)\/\d+$/.test(path);
+    const sensitive = edit || /^\/(hosts|streams)(\/\d+\/(delete|rollback))?$/.test(path) ||
+      /^\/(users|members|user_lists|lists|settings)(\/|$)/.test(path) ||
+      (credentials.dataset.admin === '1' && /^\/locks(\/|$)/.test(path)) ||
+      /^\/(config|migration|monitoring(\/allow)?)$/.test(path) ||
+      (path === '/updates' && !['check', 'check_patch', 'check_gems'].includes(action)) ||
+      (/^\/certificates\/\d+\/(delete|replace)$/.test(path) && !form.querySelector('[name=inspect]:checked'));
+    if (!sensitive) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (submitting.has(form) || credentials.open || target.origin !== location.origin) return;
+    submitting.add(form);
+    try {
+      let required = true;
+      if (edit) {
+        const data = new FormData(form);
+        data.set('resource_path', path);
+        const response = await fetch('/resource-confirmation', {method:'POST', body:data, redirect:'error'});
+        if (response.ok) required = (await response.json()).required !== false;
+      }
+      if (required) {
+        const label = button?.textContent.trim() || 'Save changes';
+        document.querySelector('#credential-action').textContent = label + ' · ' + path;
+        credentials.returnValue = 'cancel';
+        credentials.showModal();
+        await new Promise(resolve => credentials.addEventListener('close', resolve, {once:true}));
+        if (credentials.returnValue !== 'accept') return;
+        const fields = {path, action, password:document.querySelector('#credential-password').value,
+                        code:document.querySelector('#credential-code')?.value || ''};
+        credentials.querySelector('form').reset();
+        const proof = await window.sealAction(fields, form.elements._csrf.value);
+        form.querySelector('[name=_confirmation]')?.remove();
+        const box = document.createElement('input');
+        box.type = 'hidden';
+        box.name = '_confirmation';
+        box.value = proof;
+        form.append(box);
+      }
+      approved.add(form);
+      confirmed.add(form);
+      form.requestSubmit(button || undefined);
+    } catch {
+      alert('Could not confirm this action. Nothing was saved. Check your connection and try again.');
+    } finally {
+      credentials.querySelector('form').reset();
+      approved.delete(form);
+      confirmed.delete(form);
+      submitting.delete(form);
+    }
+  }
+  // Sealed editors encrypt at the target. For other forms let client-side
+  // validation (including custom location checks) finish before prompting.
+  document.addEventListener('submit', event => {
+    if (event.target.hasAttribute('data-sealed')) confirmAction(event);
+  }, true);
+  document.addEventListener('submit', event => {
+    if (!event.target.hasAttribute('data-sealed')) confirmAction(event);
+  });
 })();
 (() => {
 

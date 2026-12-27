@@ -1,17 +1,19 @@
 # frozen_string_literal: true
 
 require_relative 'helper'
+require_relative 'login_form_client'
 require_relative '../lib/app'
 require_relative '../lib/stream_stats'
 require 'rack/mock'
 
 class MonitoringTest < GateTest
+  include LoginFormClient
   def setup
     super
     @old_path = ENV['YSNP_METRICS_TOKEN_FILE']
     @path = ENV['YSNP_METRICS_TOKEN_FILE'] = File.join(@tmp, 'secret')
     @password = SecureRandom.hex(32)
-    @admin = Store.save('users', 'username'=>'operator', 'admin'=>true, 'enabled'=>true)
+    @admin = Store.save('users', 'password_hash'=>action_hash, 'username'=>'operator', 'admin'=>true, 'enabled'=>true)
     @manager = Store.save('users', 'username'=>'owner', 'enabled'=>true)
     @owned = Store.save('hosts', 'name'=>'private.site', 'manager_ids'=>[@manager['id']], 'enabled'=>true)
     @other = Store.save('streams', 'name'=>'other.site', 'enabled'=>true)
@@ -53,6 +55,9 @@ class MonitoringTest < GateTest
     if form
       headers['HTTP_COOKIE'] += "; __Host-csrf=#{'a'*64}"
       headers[:params] = csrf ? "_csrf=#{'a'*64}&#{form}" : form
+      if csrf && user == @admin && %w[/monitoring /monitoring/allow].include?(url)
+        headers[:params] += "&_confirmation=#{Rack::Utils.escape(action_proof(token, url))}"
+      end
       method = 'POST'
     end
     Monitoring.stub(:current, @monitor) do

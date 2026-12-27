@@ -48,7 +48,7 @@ module Backups
     end
   end
 
-  def perform(params, user, password: nil, ip: nil)
+  def perform(params, user, password: nil, code: nil, ip: nil)
     raise Management::Forbidden unless user && user['enabled'] && user['admin']
     actor = user.fetch('username')
     lock do
@@ -75,7 +75,7 @@ module Backups
           raise ArgumentError, 'Confirm the restore warning.' unless params['ack'] == '1'
           # Only the sealed form handler can supply the verified password.
           raise Management::Forbidden unless ip && password.is_a?(String)
-          valid = Identity.matches?(user['password_hash'], password)
+          valid = Identity.confirm_credentials?(user, password, code)
           raise WrongPassword unless Access.attempt('admin', ip, valid)
           Maintenance.restore do
             BackupRestore.stage(Store.data, File.join(root, name), actor) do

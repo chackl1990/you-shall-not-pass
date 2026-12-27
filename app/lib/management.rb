@@ -146,8 +146,14 @@ module Management
   # New fields require confirmation by default. Names and log preferences
   # alone cannot alter the service's routing or authorization policy.
   ROUTINE_FIELDS = %w[id name description persist_access_log access_log_url access_log_paths].freeze
+  PROXY_ONLY = (%w[upstream_http_version upstream_keepalive proxy_request_buffering upstream_verify upstream_tls_name upstream_ca_pem] + Proxy::AVAILABILITY_FIELDS).freeze
   def sensitive_resource_change?(old, input)
-    !old || input.any? { |key, value| !ROUTINE_FIELDS.include?(key) && old[key] != value }
+    return true unless old
+    # Inactive controls on non-proxy hosts are discarded by save below.
+    inactive = %w[dead redirect management].include?(old['type']) && input.fetch('type',old['type']) == old['type']
+    input.any? do |key, value|
+      !ROUTINE_FIELDS.include?(key) && old[key] != value && !(inactive && PROXY_ONLY.include?(key))
+    end
   end
 
   def save(kind, input, user)
@@ -169,7 +175,7 @@ module Management
         row['upstream_verify'] = true if !old && !row.key?('upstream_verify')
         raise ArgumentError, 'Invalid upstream certificate verification setting' if row.key?('upstream_verify') && ![true,false].include?(row['upstream_verify'])
         if row['type'] != 'proxy'
-          (%w[upstream_http_version upstream_keepalive proxy_request_buffering upstream_verify upstream_tls_name upstream_ca_pem] + Proxy::AVAILABILITY_FIELDS).each { |key| row.delete(key) }
+          PROXY_ONLY.each { |key| row.delete(key) }
         elsif !input.key?('upstream_http_version') && !Proxy.upstream_tls?(row) && row.key?('upstream_http_version')
           # Partial edits can remove TLS without resubmitting the selector.
           # Explicitly requesting an incompatible protocol still fails validation.

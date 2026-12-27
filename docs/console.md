@@ -67,7 +67,7 @@ In **User lists**, create a local list and add members with individual passwords
 
 **Access lists** define network criteria. Choose **IP / Networks & Ranges / DNS**, **Countries** or **IP feeds**. Address lists accept mixed entries, one per line. Only lists containing exclusively static IP addresses, CIDR networks or ranges are eligible for OTP exceptions. See [network policies](access.md).
 
-Before changing routing or access, open **Access → Confirm sensitive actions** in a second tab. Complete the check and save your changes in the original tab within five minutes. See [sensitive actions](auth.md#sensitive-actions).
+Choose **Save changes** or the specific operation. For [sensitive actions](auth.md#sensitive-actions), confirm in the current page with your management password and a fresh authenticator code if enrolled. Cancel to keep editing. Each approval applies to one submission.
 
 ## Security settings
 

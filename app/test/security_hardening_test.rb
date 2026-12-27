@@ -118,13 +118,10 @@ class SecurityHardeningTest < GateTest
     assert_equal 3,count
   end
 
-  def test_confirmation_is_bound_and_expires_and_session_does_not_slide
+  def test_login_does_not_confirm_actions_and_session_does_not_slide
     first = Identity.issue('admin',{},@admin)
     second = Identity.issue('admin',{},@admin)
-    Identity.identities.update(confirmed_until:Time.now.to_i - 1)
     refute Identity.recently_confirmed?(Identity.session('admin',{},first))
-    assert Identity.confirm_session(first,@admin)
-    assert Identity.recently_confirmed?(Identity.session('admin',{},first))
     refute Identity.recently_confirmed?(Identity.session('admin',{},second))
     assert Identity.confirm_credentials?(@admin,'correct-password',nil)
     refute Identity.confirm_credentials?(@admin,'incorrect',nil)

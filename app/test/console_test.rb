@@ -32,6 +32,54 @@ class ConsoleTest < GateTest
                  'HTTP_X_GATE_IP'=>ip,'HTTP_COOKIE'=>cookie,params:params)
   end
 
+  def confirmed_post(path, token:, params:)
+    request('POST',path,token:token,params:params.merge('_confirmation'=>action_proof(token,path)))
+  end
+
+  def test_confirmation_is_single_use_and_limited_to_the_submitted_action
+    admin = Store.save('users','username'=>'operator','enabled'=>true,'admin'=>true,'password_hash'=>action_hash)
+    token = Identity.issue('admin',Store.settings,admin)
+    Identity.identities.update(confirmed_until:Time.now.to_i + 300) # Legacy login
+    assert_equal 404, request('GET','/confirm',token:token).status
+    path = '/lists'
+    input = {'name'=>'Team', 'type'=>'ip', 'entries'=>'192.0.2.1'}
+    submit = ->(proof) { request('POST',path,token:token,params:input.merge('_confirmation'=>proof)) }
+    Proxy.stub(:apply,true) do
+      assert_equal 422, request('POST',path,token:token,params:input.dup).status
+      assert_equal 403, submit.call(action_proof(token,'/settings')).status
+      assert_equal 403, submit.call(action_proof(token,path,'delete')).status
+      assert_empty Store.all('lists')
+      proof = action_proof(token,path)
+      assert_equal 303, submit.call(proof).status
+      input['name'] = 'Another team'
+      assert_equal 422, submit.call(proof).status
+      assert_equal 422, request('POST',path,token:token,params:input.dup).status
+      assert_equal 1, Store.all('lists').size
+      assert_equal 303, submit.call(action_proof(token,path)).status
+    end
+  end
+
+  def test_confirmation_needs_fresh_totp_and_never_grants_another_save
+    ip = '192.0.2.203' # Isolate the intentional replay cooldown.
+    secret = Totp.random
+    admin = Store.save('users','username'=>'operator','enabled'=>true,'admin'=>true,
+                       'password_hash'=>action_hash,'totp_secret'=>Store.encrypt(secret))
+    token = Identity.issue('admin',Store.settings,admin)
+    path = '/lists'
+    input = {'name'=>'Team', 'type'=>'ip', 'entries'=>'192.0.2.1'}
+    code = Totp.new(secret).now
+    submit = lambda do
+      proof = action_proof(token, path, ip:ip, code:code)
+      request('POST',path,token:token,ip:ip,params:input.merge('_confirmation'=>proof))
+    end
+    Proxy.stub(:apply,true) do
+      assert_equal 303, submit.call.status
+      input['name'] = 'Another team'
+      assert_equal 422, submit.call.status
+      assert_equal 1, Store.all('lists').size
+    end
+  end
+
   def login_challenge(ip: IP, scope: 'admin')
     login = scope == 'admin' ? '/login' : '/_gate/login'
     challenge = scope == 'admin' ? '/login/challenge' : '/_gate/challenge'
@@ -46,8 +94,8 @@ class ConsoleTest < GateTest
     manager = Identity.issue('admin', Store.settings, @owner)
     Identity.identities.update(confirmed_until:Time.now.to_i - 1)
     stream = "/streams/#{@service['id']}"
-    assert_includes request('GET','/lists/new',token:token).body, 'in a new tab before saving'
-    assert_includes request('GET',stream,token:manager).body, 'in a new tab before saving'
+    refute_includes request('GET','/lists/new',token:token).body, 'href="/confirm"'
+    assert_includes request('GET',stream,token:manager).body, 'id="credential-dialog"'
     host = Store.save('hosts','type'=>'proxy','domains'=>['test.example'],'target'=>'old.test')
     path = "/hosts/#{host['id']}"
     Proxy.stub(:apply,true) do
@@ -309,7 +357,7 @@ class ConsoleTest < GateTest
   end
 
   def test_host_editor_and_legacy_revision_restore_upstream_version
-    admin = Store.save('users', 'username'=>'admin', 'admin'=>true, 'enabled'=>true)
+    admin = Store.save('users', 'password_hash'=>action_hash, 'username'=>'admin', 'admin'=>true, 'enabled'=>true)
     token = Identity.issue('admin', Store.settings, admin)
     original = Store.save('hosts', 'domains'=>['app.test'], 'type'=>'proxy', 'scheme'=>'https',
                            'target'=>'backend.test', 'port'=>443, 'websockets'=>true, 'enabled'=>false)
@@ -320,10 +368,10 @@ class ConsoleTest < GateTest
     assert_includes page, 'HTTP/3 (QUIC)'
     Proxy.stub(:apply,true) do
       params = {'type'=>'proxy','scheme'=>'https','domains'=>['app.test'],'force_ssl'=>'1','upstream_http_version'=>'3'}
-      assert_equal 303, request('POST',path,token:token,params:params).status
+      assert_equal 303, confirmed_post(path,token:token,params:params).status
       assert_equal '3', Store.get('hosts',original['id'])['upstream_http_version']
       revision = Store.all('revisions').last.fetch('id')
-      assert_equal 303, request('POST',"#{path}/rollback",token:token,params:{'revision'=>revision.to_s}).status
+      assert_equal 303, confirmed_post("#{path}/rollback",token:token,params:{'revision'=>revision.to_s}).status
       restored = Store.get('hosts',original['id'])
       assert_equal '1.1', restored['upstream_http_version']
       assert restored['websockets']
@@ -331,7 +379,7 @@ class ConsoleTest < GateTest
   end
 
   def test_availability_editor_and_maintenance_status
-    admin = Store.save('users', 'username'=>'admin', 'admin'=>true, 'enabled'=>true)
+    admin = Store.save('users', 'password_hash'=>action_hash, 'username'=>'admin', 'admin'=>true, 'enabled'=>true)
     token = Identity.issue('admin', Store.settings, admin)
     original = Store.save('hosts', 'domains'=>['availability.test'], 'type'=>'proxy',
                           'scheme'=>'http', 'target'=>'primary.test', 'port'=>80, 'enabled'=>true)
@@ -344,17 +392,17 @@ class ConsoleTest < GateTest
               'port'=>'80','enabled'=>'1','maintenance_enabled'=>'1','maintenance_action'=>'html',
               'maintenance_html'=>'<h1>Maintenance</h1>', 'offline_action'=>'neutral'}
     Proxy.stub(:apply,true) do
-      assert_equal 303, request('POST',path,token:token,params:params).status
+      assert_equal 303, confirmed_post(path,token:token,params:params).status
       assert Store.get('hosts',original['id'])['maintenance_enabled']
       assert_includes request('GET','/hosts',token:token).body, '>Maintenance</span>'
       assert_includes request('GET',path,token:token).body, '&lt;h1&gt;Maintenance&lt;/h1&gt;'
-      assert_equal 303, request('POST',path,token:token,params:params.merge('maintenance_enabled'=>'0')).status
+      assert_equal 303, confirmed_post(path,token:token,params:params.merge('maintenance_enabled'=>'0')).status
       refute Store.get('hosts',original['id'])['maintenance_enabled']
     end
   end
 
   def test_gateway_error_page_editor
-    admin = Store.save('users', 'username'=>'admin', 'admin'=>true, 'enabled'=>true)
+    admin = Store.save('users', 'password_hash'=>action_hash, 'username'=>'admin', 'admin'=>true, 'enabled'=>true)
     token = Identity.issue('admin', Store.settings, admin)
     html = "<h1>Gateway error</h1>\n"
     assert_includes request('GET','/settings',token:token).body, '>Error pages</button>'
@@ -362,10 +410,10 @@ class ConsoleTest < GateTest
     path = "/hosts/#{host['id']}"
     assert_includes request('GET',path,token:token).body, 'Use global settings'
     Proxy.stub(:apply,true) do
-      assert_equal 303, request('POST','/settings',token:token,params:{'error_page_mode'=>'html','error_html'=>html}).status
+      assert_equal 303, confirmed_post('/settings',token:token,params:{'error_page_mode'=>'html','error_html'=>html}).status
       assert_equal html, Store.settings['error_html']
-      assert_equal 422, request('POST','/settings',token:token,params:{'error_page_mode'=>'inherit'}).status
-      assert_equal 303, request('POST',path,token:token,params:{'type'=>'dead','domains'=>['errors.test'],'enabled'=>'1',
+      assert_equal 422, confirmed_post('/settings',token:token,params:{'error_page_mode'=>'inherit'}).status
+      assert_equal 303, confirmed_post(path,token:token,params:{'type'=>'dead','domains'=>['errors.test'],'enabled'=>'1',
                     'error_page_mode'=>'html','error_html'=>html}).status
       assert_equal html, Store.get('hosts',host['id'])['error_html']
       assert_includes request('GET',path,token:token).body, '&lt;h1&gt;Gateway error&lt;/h1&gt;'
@@ -554,8 +602,9 @@ class ConsoleTest < GateTest
   end
 
   def test_access_log_url_fields_are_service_scoped_and_terms_are_admin_only
-    admin = Store.save('users', 'username'=>'operator', 'admin'=>true, 'enabled'=>true)
+    admin = Store.save('users', 'password_hash'=>action_hash, 'username'=>'operator', 'admin'=>true, 'enabled'=>true)
     token = Identity.issue('admin', Store.settings, admin)
+    @owner = Store.save('users', @owner.merge('password_hash'=>action_hash))
     manager = Identity.issue('admin', Store.settings, @owner)
     %w[hosts streams].each do |kind|
       page = request('GET', "/#{kind}/new", token:token).body
@@ -567,33 +616,33 @@ class ConsoleTest < GateTest
     assert_includes request('GET', '/settings', token:token).body, 'name="access_log_redact_terms"'
     assert_equal 403, request('POST', '/settings', token:manager, params:terms.dup).status
     Proxy.stub(:apply, true) do
-      assert_equal 303, request('POST', '/settings', token:token, params:terms.dup).status
+      assert_equal 303, confirmed_post('/settings', token:token, params:terms.dup).status
       assert_equal %w[ticket.id voucher], Store.settings['access_log_redact_terms']
       %w[.* /foo non%20literal ";return].each do |invalid|
-        assert_equal 422, request('POST', '/settings', token:token, params:{'access_log_redact_terms'=>invalid}).status
+        assert_equal 422, confirmed_post('/settings', token:token, params:{'access_log_redact_terms'=>invalid}).status
       end
       path = "/streams/#{@service['id']}"
       input = {'access_log_url'=>'allowlist', 'access_log_paths'=>"/health\r\n/Version/1.0", 'persist_access_log'=>'1',
                'access_log_redact_terms'=>'manager'}
-      assert_equal 303, request('POST', path, token:manager, params:input.dup).status
+      assert_equal 303, confirmed_post(path, token:manager, params:input.dup).status
       row = Store.get('streams', @service['id'])
       assert_equal 'allowlist', row['access_log_url']
       assert_equal %w[/health /Version/1.0], row['access_log_paths']
       refute row.key?('access_log_redact_terms')
       assert_equal %w[ticket.id voucher], Store.settings['access_log_redact_terms']
-      assert_equal 422, request('POST', path, token:manager, params:input.merge('access_log_url'=>'all')).status
+      assert_equal 422, confirmed_post(path, token:manager, params:input.merge('access_log_url'=>'all')).status
       ['', '/*', '/a?key=x', '/a/../b', '//a', '/$host', '/a%2fb', '/a;b', 'https://x.test'].each do |invalid|
-        assert_equal 422, request('POST', path, token:manager, params:input.merge('access_log_paths'=>invalid)).status
+        assert_equal 422, confirmed_post(path, token:manager, params:input.merge('access_log_paths'=>invalid)).status
       end
       assert_equal row, Store.get('streams', @service['id'])
     end
   end
 
   def test_hostname_restriction_requires_an_exact_working_name
-    admin = Store.save('users', 'username'=>'admin', 'admin'=>true, 'enabled'=>true)
+    admin = Store.save('users', 'password_hash'=>action_hash, 'username'=>'admin', 'admin'=>true, 'enabled'=>true)
     token = Identity.issue('admin',Store.settings,admin)
     %w[admin.example.test *.example.test].each do |wrong|
-      page = request('POST','/settings',token:token,params:{'management_domain'=>wrong})
+      page = confirmed_post('/settings',token:token,params:{'management_domain'=>wrong})
       assert_equal 422, page.status
       assert_includes page.body, 'exact hostname'
       assert_nil Store.settings['management_domain']

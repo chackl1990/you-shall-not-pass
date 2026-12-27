@@ -1,6 +1,7 @@
 """Verify isolation across a management account and two local lists in Chromium."""
 import re
 import secrets
+import time
 
 import browser as harness
 from browser import BASE, PASSWORD, shutil, sync_playwright
@@ -39,11 +40,13 @@ def smoke(token):
             page.goto(BASE + "/user_lists/new")
             page.fill("#f-name", name)
             page.get_by_role("button", name="Save changes").click()
+            harness.confirm_action(page)
             page.get_by_text("Add member").click()
             page.fill("#f-username", "operator")
             page.fill("#f-password", password)
             page.fill("#f-confirm", password)
             page.get_by_role("button", name="Save changes").click()
+            harness.confirm_action(page)
             page.get_by_text("operator", exact=True).last.wait_for()
             page.wait_for_url(re.compile(r".+/user_lists/\d+\?saved=1"))
         page.goto(BASE + "/hosts/new")
@@ -55,6 +58,7 @@ def smoke(token):
         page.select_option("#f-login", "gui")
         page.locator("#f-user_list_ids + .choices").get_by_role("checkbox", name="Department B", exact=True).check()
         page.get_by_role("button", name="Save changes").click()
+        harness.confirm_action(page)
         page.wait_for_url(BASE + "/hosts?saved=1")
         anonymous = browser.new_context(ignore_https_errors=True)
         visitor = anonymous.new_page()
@@ -67,6 +71,7 @@ def smoke(token):
         encrypted_login(visitor, beta)
         visitor.wait_for_url(BASE + "/login")
         encrypted_login(visitor, beta, denied=True)
+        time.sleep(5.1)  # The failed management login also delays confirmation from this IP.
         assert anonymous.request.get(portal + "/", max_redirects=0).status == 301
         assert anonymous.request.get(BASE + "/", max_redirects=0).status == 303
         assert anonymous.request.get(BASE + "/api/version/check", max_redirects=0).status == 401
@@ -75,6 +80,7 @@ def smoke(token):
         page.locator("tr[data-edit] .record-id").first.click()
         page.select_option("#f-type", "management")
         page.get_by_role("button", name="Save changes").click()
+        harness.confirm_action(page)
         page.wait_for_url(BASE + "/hosts?saved=1")
         session = browser.new_context(ignore_https_errors=True)
         console = session.new_page()

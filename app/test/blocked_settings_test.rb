@@ -1,15 +1,18 @@
 # frozen_string_literal: true
 
 require_relative 'helper'
+require_relative 'login_form_client'
 require_relative '../lib/app'
 require 'rack/mock'
 
 class BlockedSettingsTest < GateTest
+  include LoginFormClient
   def setup
     super
     Gate.setup
-    @admin = Store.save('users', 'username'=>'operator', 'admin'=>true, 'enabled'=>true)
+    @admin = Store.save('users', 'password_hash'=>action_hash, 'username'=>'operator', 'admin'=>true, 'enabled'=>true)
     token = Identity.issue('admin', Store.settings, @admin)
+    @token = token
     @env = {'HTTP_X_GATE_SCOPE'=>'admin', 'HTTP_X_GATE_IP'=>'192.0.2.39',
             'HTTP_COOKIE'=>"__Host-s_#{Identity.digest('admin')[0,12]}=#{token}; __Host-csrf=#{'a'*64}"}
     @app = Rack::MockRequest.new(App.new)
@@ -18,7 +21,7 @@ class BlockedSettingsTest < GateTest
   def settings(changes = nil)
     url = 'https://console.test/settings'
     return @app.get(url, @env) unless changes
-    @app.post(url, @env.merge(params: changes.merge('_csrf'=>'a'*64)))
+    @app.post(url, @env.merge(params: changes.merge('_csrf'=>'a'*64, '_confirmation'=>action_proof(@token, '/settings', ip:'192.0.2.39'))))
   end
 
   def test_settings_follow_security_by_default_and_preserve_explicit_choices

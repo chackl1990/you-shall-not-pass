@@ -23,10 +23,7 @@ def smoke(token):
                 page.mouse.move(8, 8)
                 page.wait_for_timeout(350)
                 page.screenshot(path=str(out / name), animations="disabled")
-        page.goto(harness.BASE + "/confirm")
-        page.get_by_role("heading", name="Confirm sensitive actions", level=1).wait_for()
-        assert "Confirmation is active" in page.locator("main").inner_text()
-        screenshot("security-confirmation.png")
+        assert page.locator('a[href="/confirm"]').count() == 0
         page.goto(harness.BASE + "/hosts/new")
         page.fill("#f-name", "Private application")
         page.fill("#f-domains", "app.example.test")
@@ -36,6 +33,17 @@ def smoke(token):
         page.fill("#f-upstream_tls_name", "backend.example.test")
         assert page.locator('[name=upstream_verify][type=checkbox]').is_checked()
         screenshot("security-upstream-tls.png")
+        save = page.locator("form.resource-editor button[type=submit]")
+        dialog = page.locator("#credential-dialog")
+        save.click()
+        dialog.wait_for(state="visible")
+        screenshot("security-confirmation.png")
+        dialog.locator('[value=cancel]').click()
+        assert page.input_value("#f-domains") == "app.example.test"
+        save.click()
+        dialog.locator("#credential-password").fill(harness.PASSWORD)
+        dialog.locator('[value=accept]').click()
+        page.wait_for_url(harness.BASE + "/hosts?saved=1")
         page.goto(harness.BASE + "/streams/new")
         page.fill("#f-name", "Private TCP and UDP service")
         page.fill("#f-incoming_port", "25565")
@@ -52,6 +60,12 @@ def smoke(token):
         assert page.input_value("#f-remember_days") == "30"
         assert page.input_value("#f-api_token_days") == "7"
         screenshot("security-session-settings.png")
+        page.locator("form.resource-editor button[type=submit]").click()
+        dialog.wait_for(state="visible")
+        assert dialog.locator("#credential-password").input_value() == ""
+        dialog.locator('[value=cancel]').click()
+        page.set_viewport_size({"width":1280, "height":720})
+        harness.check_list_position(page)
         browser.close()
         print("PASS confirmation, upstream trust defaults, stream quota defaults and session settings")
 

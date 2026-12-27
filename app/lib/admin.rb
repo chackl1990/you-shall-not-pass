@@ -55,7 +55,7 @@ module Admin
       'Workspace'=>[['/','Overview','M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z'],
                     ['/hosts','Hosts','M3 4h18v6H3z M3 14h18v6H3z M6 7h1 M6 17h1'],
                     ['/streams','Streams','M3 7h18l-4 -4 M21 17H3l4 4']],
-      'Access'=>[['/confirm','Confirm sensitive actions','M12 3 3 6v5q1 7 9 10 8-3 9-10V6z M8 12l3 3 5-6'],['/users','Management users','M8 7a4 4 0 1 0 8 0a4 4 0 1 0 -8 0 M4 21v-2a6 5 0 0 1 6 -5h4a6 5 0 0 1 6 5v2'],
+      'Access'=>[['/users','Management users','M8 7a4 4 0 1 0 8 0a4 4 0 1 0 -8 0 M4 21v-2a6 5 0 0 1 6 -5h4a6 5 0 0 1 6 5v2'],
                  ['/user_lists','User lists','M3 7h7v5H3z M14 7h7v5h-7z M6 12v5h12v-5'],
                  ['/lists','Access lists','M9 5h12 M9 12h12 M9 19h12 M3 5h1 M3 12h1 M3 19h1'],
                  ['/locks','Security','M12 3 3 6v5q1 7 9 10 8-3 9-10V6z M8 12l3 3 5-6'],
@@ -68,7 +68,7 @@ module Admin
                      ['/updates','Updates','M3 12a9 9 0 1 1 3 6.7 M3 5v7h7 M12 7v9 M8 12l4 4 4-4'],
                      ['/settings','Settings','M4 6h16 M4 12h16 M4 18h16 M9 4v4 M16 10v4 M7 16v4']]
     }
-    links['Access'].select! { |url,*| %w[/locks /confirm].include?(url) } unless @user['admin']
+    links['Access'].select! { |url,*| url == '/locks' } unless @user['admin']
     links['Operations'].select! { |url,*| url == '/logs' } unless @user['admin']
     links['Operations'].reject! { |url,*| url == '/migration' } unless @user['admin'] && Migration.available?
     links
@@ -84,33 +84,52 @@ module Admin
   end
 
   def require_confirmation!(assigned: false)
-    return if (@user['admin'] || assigned) && Identity.recently_confirmed?(ticket)
-    raise ArgumentError, 'Confirm sensitive actions in the Access sidebar, then retry. No change was saved.'
+    return if (@user['admin'] || assigned) && @action_confirmed
+    raise ArgumentError, 'Confirm this action with your management credentials. No change was saved.'
   end
 
-  def confirm_sensitive_action
-    raise Management::Forbidden unless Identity.manager?(@user)
-    return render('confirm','Confirm sensitive actions') unless @req.post?
+  # Consume the envelope before any resource transaction. Even a failed
+  # validation or rollback must never make this confirmation reusable.
+  def confirm_submission(payload)
+    raise Management::Forbidden unless @req.ssl?
     wait = login_wait || auth_budget(@user['username'], 'confirmation')
     return retry_login(wait) if wait
     limited_auth(json({error:'Retry later'},429)) do
-      fields = sealed_fields
+      fields = Identity.unseal(form_binding('/action-confirmation'), AuthForm.envelope(payload))
+      raise Management::Forbidden unless fields['path'] == @path && fields['action'] == @params['action'].to_s
       verified = Identity.confirm_credentials?(@user, fields['password'], fields['code'])
       unless Access.attempt('admin', @ip, verified)
         auth_budget(@user['username'], 'confirmation', failed:true)
         login_delay
-        return error_page('Credentials could not be confirmed. Try again shortly.')
+        return error_page('Credentials could not be confirmed. No change was saved.')
       end
-      raise Management::Forbidden unless Identity.confirm_session(auth_token, @user)
-      redirect('/confirm?saved=1')
+      @action_confirmed = true
+      nil
     end
   end
 
+  # Read-only preview for edits that may only change a label or log preference.
+  # Management.save repeats the decision inside its transaction.
+  def resource_confirmation
+    match = %r{\A/(hosts|streams)/([1-9]\d{0,18})\z}.match(@params['resource_path'].to_s)
+    raise Management::Forbidden unless @req.post? && match
+    @kind = match[1]
+    @record = Store.get(@kind, Integer(match[2]))
+    raise Management::Forbidden unless @record && Management.permitted?(@user, @kind, @record)
+    # Generating a new key and its QR belongs only to the actual save.
+    return json({required:true}) unless @params['new_key'].to_s.strip.empty?
+    json({required: Management.sensitive_resource_change?(@record, form_data)})
+  end
+
   def admin_routes
+    if @req.post? && (payload = @params.delete('_confirmation'))
+      failure = confirm_submission(payload)
+      return failure if failure
+    end
     @path = @path.delete_suffix('/') if @req.get? && @path != '/'
     case @path
     when '/' then return render('dashboard','Overview')
-    when '/confirm' then return confirm_sensitive_action
+    when '/resource-confirmation' then return resource_confirmation
     when '/monitoring/history'
       return [404, App::HEADERS.dup, []] unless Store.monitoring? && @req.get?
       return [200, App::HEADERS.merge('content-type'=>'text/html; charset=utf-8'), [partial('http_history')]]
@@ -256,14 +275,14 @@ module Admin
     when '/backups'
       raise Management::Forbidden unless @user['admin']
       if @req.post? && @params['action'] == 'restore'
-        require_confirmation!
-        wait = login_wait
+        wait = login_wait || auth_budget(@user['username'], 'confirmation')
         return retry_login(wait) if wait
         return limited_auth(json({error:'Retry later'}, 429)) do
           fields = sealed_fields
-          Backups.perform(@params.merge('backup_id'=>fields['backup_id']), @user, password: fields['password'], ip: @ip)
+          Backups.perform(@params.merge('backup_id'=>fields['backup_id']), @user, password: fields['password'], code: fields['code'], ip: @ip)
           redirect('/backups')
         rescue Backups::WrongPassword
+          auth_budget(@user['username'], 'confirmation', failed:true)
           login_delay
           error_page("Incorrect management password. Retry in #{login_wait} seconds.")
         end
@@ -331,7 +350,6 @@ module Admin
       @plan = Store.get('certificate_plans', @params['plan']) if @params['plan']
       return render('certificates', 'New certificate')
     end
-    @confirmation_needed = %w[hosts streams lists].include?(@kind) && !Identity.recently_confirmed?(ticket)
     render(@kind == 'lists' ? 'lists' : 'editor', @record['id'] ? (@record['name'].to_s.empty? ? title : @record['name']) : "Add #{title.downcase.delete_suffix('s')}")
   end
 
@@ -472,7 +490,11 @@ module Admin
 
   def confirm_export_password!
     raise Management::Forbidden if login_wait || auth_budget(@user['username'], 'confirmation')
-    verified = limited_auth(false) { Identity.matches?(@user['password_hash'], sealed_fields['password']) }
+    verified = limited_auth(nil) do
+      fields = sealed_fields
+      Identity.confirm_credentials?(@user, fields['password'], fields['code'])
+    end
+    raise Management::Forbidden if verified.nil?
     unless Access.attempt('admin', @ip, verified)
       auth_budget(@user['username'], 'confirmation', failed:true)
       login_delay
@@ -483,7 +505,7 @@ module Admin
   def mutate(action)
     if (%w[users members user_lists settings locks lists].include?(@kind) && @user['admin']) ||
        (action == 'delete' && Management::RESOURCES.include?(@kind)) ||
-       action == 'rollback' || (@kind == 'certificates' && (action == 'revoke' || action == 'replace' || action == 'delete' || (action == 'download' && @params['include_key']=='1')))
+       action == 'rollback' || (@kind == 'certificates' && (action == 'delete' || (action == 'replace' && @params['inspect'] != '1')))
       require_confirmation!
     end
     id = @record&.fetch('id')

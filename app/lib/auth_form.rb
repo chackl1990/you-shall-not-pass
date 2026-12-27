@@ -112,6 +112,7 @@ module AuthForm
   # Only the fields on the current form may be sent inside the sealed data.
   SECRETS = {
     setup: %w[token password confirm], password: %w[password],
+    change_with_code: %w[password new_password confirm code],
     change: %w[password new_password confirm], otp: %w[code], verify: %w[code]
   }.freeze
 

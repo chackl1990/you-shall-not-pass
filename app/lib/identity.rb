@@ -280,7 +280,7 @@ module Identity
                       fingerprint: fingerprint(scope, resource, user), step: step,
                       pending: pending && Store.encrypt(pending), boot: remember ? nil : BOOT,
                       expires: Time.now.to_i + ttl,
-                      confirmed_until: scope == 'admin' && step == 'active' ? Time.now.to_i + CONFIRM_WINDOW : nil)
+                      confirmed_until: nil)
     token
   end
 
@@ -293,12 +293,6 @@ module Identity
     return true if user['totp_secret'].to_s.empty? && !user['totp_required']
     return false if user['totp_secret'].to_s.empty?
     accept_code(Store.decrypt(user['totp_secret']), code)
-  end
-
-  def confirm_session(token, user)
-    now = Time.now.to_i
-    identities.where(verifier: digest(token), scope:'admin', uid:user['id'], step:'active',
-      fingerprint:fingerprint('admin',{},user)).where { expires > now }.update(confirmed_until:now + CONFIRM_WINDOW) == 1
   end
 
   def session(scope, resource, token)

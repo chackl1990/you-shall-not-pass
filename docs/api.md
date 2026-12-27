@@ -7,7 +7,7 @@ The API listens on the management interface. Use the certificate's hostname and 
 Send `POST /api/v1/tokens` with `Content-Type: application/json` and an object containing `identity` (YouShallNotPass username) and `secret` (password). The optional `scope` must be `user`. A successful response contains an opaque `token` and an ISO 8601 `expires` timestamp. Send the token as `Authorization: Bearer <token>` for subsequent requests.
 
 * When `requires_2fa` is true, send the `challenge_token` and a six-digit string `code` to `POST /api/v1/tokens/2fa` within 120 seconds from the same IP. A challenge is consumed once. Finish TOTP enrollment and required password changes in the management GUI beforehand.
-* Management IP policy, locks, attempt logging and user assignments apply to API clients. Only management users can sign in. Local user list members and LDAP identities cannot authenticate to the management API.
+* Management IP policy, locks, attempt logging and user assignments apply to API clients. Only management users can sign in. Local user list members cannot authenticate to the management API.
 * Access tokens last one hour. Revoke the current token with `DELETE /api/v1/tokens`. Rotate a valid token with `GET /api/v1/tokens`. Only one concurrent refresh can consume the old token. Account revocation and credential changes invalidate tokens.
 * Summary responses omit raw Angie directives, TOTP keys, passwords and hashes. Explicit enrollment, recovery-code generation and private-key export return sensitive data exactly for those operations. Rejected requests return JSON errors with a status of 401, 403, 404, 405 or 422.
 

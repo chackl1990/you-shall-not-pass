@@ -665,31 +665,32 @@ module Proxy
   end
 
   def privacy(unassigned: false, custom_html: nil, item: nil, quic: false)
+    if custom_html
+      custom_locations = <<~CONF
+        location = /_nrg/custom-error {
+          internal;
+          default_type text/html;
+          add_header Cache-Control 'no-store' always;
+          add_header Content-Security-Policy "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; frame-ancestors 'none'" always;
+          #{'add_header Alt-Svc $gate_alt_svc always;' if quic && item && https_enabled?(item) && item.fetch('http3', true)}
+          #{"add_header Strict-Transport-Security \"max-age=31536000#{'; includeSubDomains' if item['hsts_subdomains']}\" always;" if item && item['hsts'] && https_enabled?(item)}
+          alias #{directory}/#{error_filename(custom_html)};
+        }
+        location = /_nrg/custom-forbidden {
+          internal;
+          if ($gate_close) { return 444; }
+          default_type text/html;
+          add_header Cache-Control 'no-store' always;
+          add_header Content-Security-Policy "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; frame-ancestors 'none'" always;
+          #{'add_header Alt-Svc $gate_alt_svc always;' if quic && item && https_enabled?(item) && item.fetch('http3', true)}
+          #{"add_header Strict-Transport-Security \"max-age=31536000#{'; includeSubDomains' if item['hsts_subdomains']}\" always;" if item && item['hsts'] && https_enabled?(item)}
+          alias #{directory}/#{error_filename(custom_html)};
+        }
+      CONF
+    end
     <<~NGINX
       #{errors(unassigned: unassigned, custom: !!custom_html)}
-      #{if custom_html
-          <<~CONF
-            location = /_nrg/custom-error {
-              internal;
-              default_type text/html;
-              add_header Cache-Control 'no-store' always;
-              add_header Content-Security-Policy "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; frame-ancestors 'none'" always;
-              #{'add_header Alt-Svc $gate_alt_svc always;' if quic && item && https_enabled?(item) && item.fetch('http3', true)}
-              #{"add_header Strict-Transport-Security \"max-age=31536000#{'; includeSubDomains' if item['hsts_subdomains']}\" always;" if item && item['hsts'] && https_enabled?(item)}
-              alias #{directory}/#{error_filename(custom_html)};
-            }
-            location = /_nrg/custom-forbidden {
-              internal;
-              if ($gate_close) { return 444; }
-              default_type text/html;
-              add_header Cache-Control 'no-store' always;
-              add_header Content-Security-Policy "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; frame-ancestors 'none'" always;
-              #{'add_header Alt-Svc $gate_alt_svc always;' if quic && item && https_enabled?(item) && item.fetch('http3', true)}
-              #{"add_header Strict-Transport-Security \"max-age=31536000#{'; includeSubDomains' if item['hsts_subdomains']}\" always;" if item && item['hsts'] && https_enabled?(item)}
-              alias #{directory}/#{error_filename(custom_html)};
-            }
-          CONF
-        end}
+      #{custom_locations}
       # An early bad request can have no URI and never reach the default
       # site's normal access check. Close locally and label it separately.
       #{'location = /_nrg/invalid-request { internal; set $gate_block invalid_request; return 444; }' if unassigned}

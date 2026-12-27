@@ -16,7 +16,7 @@ module Admin
                          redirect_url redirect_code preserve_path force_ssl http2 hsts hsts_subdomains cloudflare_only],
     'streams'=>COMMON + %w[incoming_port tcp udp stream_tls auth_domain timeout connection_mode connection_limit client_connection_limit],
     'users'=>%w[username name enabled admin totp_required email force_change],
-    'user_lists'=>%w[name enabled type ldap_host ldap_port ldap_dn],
+    'user_lists'=>%w[name enabled type],
     'members'=>%w[list_id username name enabled email totp_required force_change],
     'lists'=>%w[name type entries list_ids enabled url format column interval description],
     'settings'=>Proxy::ERROR_PAGE_FIELDS + %w[blocked_response login_delay admin_remember remember_days session_hours api_token_days landlock_mode timezone management_domain management_certificate_id global_ids trusted_proxies log_interval access_log_redact_terms stream_check_interval dns_grace geoip_source geoip_url retention advanced_http default_site default_redirect_url default_html worker_mode worker_count quic_gso tls_session_cache native_metrics],
@@ -24,7 +24,7 @@ module Admin
   }.freeze
   BOOLEAN = %w[upstream_verify admin_remember maintenance_enabled persist_access_log enabled websockets cache block_exploits proxy_redirect proxy_buffering proxy_request_buffering upstream_keepalive acme_passthrough forward_auth preserve_path force_ssl http2 http3 hsts
                hsts_subdomains cloudflare_only tcp udp stream_tls admin totp_required force_change quic_gso tls_session_cache native_metrics].freeze
-  NUMBERS = %w[offline_port maintenance_port port acme_port ldap_port list_id incoming_port timeout connection_limit client_connection_limit redirect_code certificate_id management_certificate_id
+  NUMBERS = %w[offline_port maintenance_port port acme_port list_id incoming_port timeout connection_limit client_connection_limit redirect_code certificate_id management_certificate_id
                dns_grace login_delay remember_days session_hours api_token_days log_interval retention expires_at interval worker_count].freeze
 
   # Include aliases from the installed tzdata so saved and browser zones survive edits.
@@ -306,7 +306,7 @@ module Admin
     end
     if @kind == 'members'
       @parent = Store.get('user_lists', @record&.dig('list_id') || @params['list_id'])
-      raise ArgumentError, 'Choose a user list' unless @parent
+      raise ArgumentError, 'Choose a local user list' unless @parent && (@parent['type'] == 'local' || action == 'delete')
     end
     return mutate(action) if @req.post?
     return json({error:'Method not allowed'},405) if action

@@ -83,12 +83,13 @@ module Maintenance
   end
 
   def check_gems = gem_task('--check')
-  def update_gems = gem_task('--update')
+  def update_gems(name = nil) = gem_task('--update', name)
 
-  def gem_task(mode)
+  def gem_task(mode, name = nil)
     @building = true
     @progress = mode == '--check' ? 'Checking compatible gem versions.' : 'Preparing compatible gems in the background.'
     command = mode == '--check' ? 'gems-check' : 'gems-update'
+    command = "gems-update #{name}" if name
     ok = Supervisor.request(command) { |on| Isolation.report(:gems, on) } == 'ok'
     @progress = ok ? gem_status : 'Gem update failed. Running dependencies unchanged.'
     Logbook.event('ruby_management', @progress)
@@ -201,9 +202,16 @@ module Maintenance
         raise ArgumentError, 'Restart to apply the pending update first.' if required.include?('ruby')
         check = action == 'check_gems'
         raise ArgumentError, 'Gem installation is blocked. Review Settings → Security.' if !check && Isolation.blocked?
-        Management.audit(user, check ? 'Checked available gems' : 'Requested background gem update', 'admin')
+        name = params['gem_name']
+        if params.key?('gem_name')
+          valid = !check && name.is_a?(String) && /\A[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}\z/.match?(name)
+          unless valid && gem_changes.any? { |gem, current, available| gem == name && current && available }
+            raise ArgumentError, 'Check gems and select an available update.'
+          end
+        end
+        Management.audit(user, check ? 'Checked available gems' : "Requested background gem update for #{name || 'all gems'}", 'admin')
         worker = Thread.new do
-          check ? check_gems : update_gems
+          check ? check_gems : update_gems(*Array(name))
         ensure
           Updates.release
         end

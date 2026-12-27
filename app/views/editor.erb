@@ -14,7 +14,10 @@
             'persist_access_log'=>'persist-hint persist-warning'}
    sections = {}
    if service
-     @editor_accounts = Store.all('user_lists')
+     @editor_accounts = Store.all('user_lists').filter_map do |account|
+       next account if account['type'] == 'local'
+       account.merge('name'=>"#{account['name']} (retired)") if Array(r['user_list_ids']).include?(account['id'])
+     end
      sections['General'] = [['name','Service name'],['enabled','Enabled',:check],['persist_access_log','Persist access logs',:check,LogFiles.persist?(r)]]
      if web
        types = admin ? Admin::HOST_TYPES : Admin::HOST_TYPES.except('management')
@@ -69,10 +72,7 @@
      sections['Account'] << ['totp_required', @kind=='users' ? 'Require authenticator for management' : 'Require TOTP on GUI login',:check]
      sections['Account'] << ['reset_totp','Clear authenticator enrollment',:check] if r['totp_secret']
    elsif @kind == 'user_lists'
-     sections['Authentication source'] = [['name','User list name'],['enabled','Enabled',:check]]
-     sections['Authentication source'] << ['type','Authentication source',{'local'=>'Local passwords','ldap'=>'LDAP over TLS'}] unless r['id']
-     sections['Authentication source'] += [['ldap_host','Directory hostname'],['ldap_port','LDAPS port',:number,636],
-       ['ldap_dn','Bind DN · e.g. uid={username},ou=People,dc=example,dc=org']] unless r['type']=='local'
+     sections['Local user list'] = [['name','User list name'],['enabled','Enabled',:check]]
    elsif @kind == 'settings'
      sections['Management'] = [['management_domain','Restrict console to this hostname (optional)'],['management_certificate_id','Certificate',certs],
        ['timezone','Server time zone',Admin::SERVER_ZONES,'Europe/Vienna'],['retention','Log retention in days, including saved access',:number,30]]
@@ -129,7 +129,9 @@
       <section id="panel-<%= i %>" class="tab-pane <%= 'active show' if i.zero? %>">
       <% case section
          when 'Access' %><p class="text-secondary">Global blocks and hard locks apply to <%= web ? 'regular host requests' : 'all stream connections' %>. <span data-non-console>Without authentication, only network rules decide access.</span><span data-console-only hidden>These rules apply before the console sign-in. Restrict access to trusted networks.</span></p>
-      <% when 'Authentication source' %><p><strong>Authentication source</strong> · <%= r['id'] ? (r['type']=='ldap' ? 'LDAP over TLS' : 'Local passwords') : 'Choose once when creating this list' %></p><p class="text-secondary">Local passwords are stored here. LDAP checks passwords against your directory over TLS. Only listed members can sign in to assigned services. Management accounts are separate.</p>
+      <% when 'Local user list' %>
+        <% if r['type'] == 'retired' %><p class="alert alert-warning">This retired list cannot grant access. Create a local list, replace assignments and remove the old members before deleting this list.</p>
+        <% else %><p>Only listed members can sign in to assigned services. Management accounts are separate.</p><% end %>
       <% when 'Login' %><p class="alert alert-warning">Basic authentication cannot enforce the member’s GUI authenticator requirement. Use GUI login + TOTP when a second factor is required.</p><p class="alert alert-warning">An OTP exception retains the password on GUI logins. In TOTP-only mode it skips the only sign-in check for matching addresses.</p>
         <p data-non-console class="text-secondary">Leave authentication off for public access. A TOTP-only key identifies the key, not the person. The setup code appears once after saving.</p>
         <p data-console-only hidden>The host login is optional and runs before console sign-in. The console always requires a management account and checks its own TOTP settings.</p>
@@ -377,7 +379,7 @@
   <div class="card-footer d-flex gap-2 justify-content-end">
     <% if @scope_filter && service %><a class="btn me-auto" data-non-console href="/logs?log=access&amp;scope=<%= @scope_filter %>">View logs</a><% end %>
     <a class="btn" href="/<%= @parent ? "user_lists/#{@parent['id']}" : (@kind=='settings' ? '' : @kind) %>">Cancel</a>
-    <button class="btn btn-primary" type="submit">Save changes</button>
+    <% unless @kind == 'user_lists' && r['type'] == 'retired' %><button class="btn btn-primary" type="submit">Save changes</button><% end %>
   </div>
 </form>
 <% if service && r['id'] %>
@@ -399,10 +401,10 @@
 
 <% if @kind=='user_lists' && r['id'] %>
 <div class="card mt-3"><div class="card-header"><h2 class="card-title">Members · <%= h r['type'] %></h2>
-<a class="ms-auto btn btn-primary" href="/members/new?list_id=<%= r['id'] %>">Add member</a></div>
+<% if r['type']=='local' %><a class="ms-auto btn btn-primary" href="/members/new?list_id=<%= r['id'] %>">Add member</a><% end %></div>
 <div class="table-responsive"><table data-list="/user_lists/<%= r['id'] %>" data-sort-by="1" class="table table-vcenter card-table"><thead><tr><th class="record-id">ID</th><th>Username</th><th>Status</th><th>Require OTP</th><th></th></tr></thead><tbody>
 <% Store.all('members').select { |u| u['list_id']==r['id'] }.each do |m| %>
-<tr data-edit="/members/<%= m['id'] %>"><td class="record-id"><%= h m['id'] %></td><td><a href="/members/<%= m['id'] %>"><%= h m['username'] %></a></td><td><%= m['npm_reset_required'] ? 'Reset required' : m['enabled'] ? 'Enabled' : 'Disabled' %></td><td><%= m['totp_required'] ? 'Yes' : 'No' %></td>
+<tr<% if r['type']=='local' %> data-edit="/members/<%= m['id'] %>"<% end %>><td class="record-id"><%= h m['id'] %></td><td><% if r['type']=='local' %><a href="/members/<%= m['id'] %>"><%= h m['username'] %></a><% else %><%= h m['username'] %><% end %></td><td><%= r['type']=='retired' ? 'Disabled' : m['npm_reset_required'] ? 'Reset required' : m['enabled'] ? 'Enabled' : 'Disabled' %></td><td><%= m['totp_required'] ? 'Yes' : 'No' %></td>
 <td><form method="post" action="/members/<%= m['id'] %>/delete"><%= csrf_field %><button class="btn btn-sm btn-outline-danger" data-confirm="Remove this member from this list?">Remove</button></form></td></tr>
 <% end %></tbody></table></div></div>
 <% end %>

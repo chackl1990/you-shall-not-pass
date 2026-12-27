@@ -30,7 +30,9 @@ module Store
       end
       @key = File.binread(key_path)
       raise 'Invalid master.key' unless @key.bytesize == 32
-      @db = Sequel.sqlite("#{data}/gate.sqlite", timeout: 5000, max_connections: 8)
+      # Let the current writer finish in another Ruby thread while SQLite waits.
+      @db = Sequel.sqlite("#{data}/gate.sqlite", max_connections: 8,
+                          after_connect: ->(connection) { connection.busy_handler_timeout = 5000 })
       db.run('PRAGMA journal_mode=WAL')
       db.create_table?(:records) do
         primary_key :id
@@ -104,18 +106,27 @@ module Store
       get('settings', 1)
     end
 
+    # Preserve references on upgrade and restore. Unsupported sources cannot
+    # become local accounts or expose old connection details through the API.
+    def decode_record(kind, payload)
+      record = JSON.parse(payload)
+      return record unless kind.to_s == 'user_lists' && record['type'] != 'local'
+      record.slice('id','name').merge('enabled'=>false, 'type'=>'retired')
+    end
+    private :decode_record
+
     def all(kind)
-      @records.call(kind:kind.to_s.encode(Encoding::UTF_8)).map { |row| JSON.parse(row[:payload]) }
+      @records.call(kind:kind.to_s.encode(Encoding::UTF_8)).map { |row| decode_record(kind,row[:payload]) }
     end
 
     def recent(kind, limit = 500)
-      db[:records].where(kind: kind).reverse_order(:id).limit(limit).select_map(:payload).map { |s| JSON.parse(s) }
+      db[:records].where(kind: kind).reverse_order(:id).limit(limit).select_map(:payload).map { |s| decode_record(kind,s) }
     end
 
     def get(kind, id)
       return unless id
       s = @record.call(kind:kind.to_s.encode(Encoding::UTF_8), id:Integer(id)).first&.fetch(:payload)
-      JSON.parse(s) if s
+      decode_record(kind,s) if s
     end
 
     def service_policy(kind, id)

@@ -20,7 +20,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
 
 FROM ${BASE_IMAGE} AS app
 LABEL org.opencontainers.image.title="YouShallNotPass" \
-      org.opencontainers.image.description="Self-hosted Angie OSS reverse proxy with a Ruby dashboard, automatic HTTPS, LDAP, TOTP, and TCP/UDP forwarding. Runs in Docker."
+      org.opencontainers.image.description="Self-hosted Angie OSS and Ruby reverse proxy with HTTP/3 upstreams, TCP/UDP streams, local accounts, TOTP, automatic HTTPS, Prometheus and signed application updates."
 ARG GATE_REVISION=development
 ENV GATE_REVISION=$GATE_REVISION
 COPY dockerbuild/update-signing.pub /etc/ysnp-update-signing.pub

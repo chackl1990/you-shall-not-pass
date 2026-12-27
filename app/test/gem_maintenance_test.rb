@@ -35,6 +35,24 @@ class GemMaintenanceTest < Minitest::Test
     end
   end
 
+  def test_targeted_update_uses_active_lock_and_conservative_resolution
+    with_bundle do
+      active = @active
+      @task.define_singleton_method(:versions) { |path| {'rack'=>path + '.lock' == active ? '1' : '2'} }
+      calls = []
+      @task.define_singleton_method(:command) do |path, *args, **opts|
+        calls << args
+        File.write("#{path}.lock", 'updated')
+      end
+      %w[--all unknown].each { |name| assert_raises(SystemExit) { @task.run(update: true, name: name) } }
+      @task.run(update: true, name: 'rack')
+      assert_equal [%w[update rack --conservative --jobs 1 --retry 0]], calls
+      assert_equal 'locked', File.read(@active)
+      assert_equal 'updated', File.read(@pending)
+      assert_raises(SystemExit) { @task.run(update: true, name: 'rack') }
+    end
+  end
+
   def test_management_starts_without_bundler_and_children_have_their_own_paths
     Dir.mktmpdir do |dir|
       file = File.join(dir, 'paths')
@@ -46,14 +64,12 @@ class GemMaintenanceTest < Minitest::Test
         require './lib/relay_process'
         require 'puma'
         require 'nio'
-        optional = %w[net/ldap.rb csv.rb country_database.rb enrollment_qr.rb bcrypt.rb zip.rb nokogiri.rb dnsruby.rb]
+        optional = %w[csv.rb country_database.rb enrollment_qr.rb bcrypt.rb zip.rb nokogiri.rb dnsruby.rb]
         optional.each do |feature|
           abort "Unexpected startup load of #{feature}" if $LOADED_FEATURES.any? { |f| f.end_with?('/'+feature) }
         end
         abort unless CSV.parse('one,two') == [%w[one two]]
         abort unless Zip::File && BCrypt::Password && CountryDatabase && EnrollmentQR
-        require './lib/directory'
-        Directory.validate!('type'=>'ldap','ldap_host'=>'ldap.example.org','ldap_dn'=>'uid={username},dc=org')
         require 'dnsruby'
         require 'nokogiri'
         abort unless Nokogiri::XML('<root/>').root.name == 'root'

@@ -21,7 +21,7 @@ class GemMaintenance
     @status = File.join(@dir, 'status')
   end
 
-  def run(update: false, check: false)
+  def run(update: false, check: false, name: nil)
     abort 'Gem installation blocked by Landlock policy.' if @blocked && update
     raise 'Invalid gem cache' unless File.realpath(@home) == File.expand_path(@home)
     FileUtils.mkdir_p(@dir)
@@ -37,7 +37,7 @@ class GemMaintenance
     end
     begin
       return check_versions if check
-      update ? stage : boot
+      update ? stage(name) : boot
     ensure
       FileUtils.rm_f([@candidate, "#{@candidate}.lock"])
     end
@@ -107,15 +107,24 @@ class GemMaintenance
   end
 
   # Only install additions here. Never prune gems or swap their lock in use.
-  def stage
+  def stage(name = nil)
+    if name
+      abort 'Unknown gem' unless /\A[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}\z/.match?(name) && versions(@active).key?(name)
+      abort 'Restart Ruby before another update' if File.exist?(@pending)
+    end
+    selection = name ? [name, '--conservative'] : ['--all']
     FileUtils.cp(@active, @candidate)
     FileUtils.cp("#{@active}.lock", "#{@candidate}.lock")
     puts 'Checking for compatible gem updates'
-    unless command(@candidate, 'update', '--all', '--jobs', '1', '--retry', '0', frozen: false) &&
+    unless command(@candidate, 'update', *selection, '--jobs', '1', '--retry', '0', frozen: false) &&
            (specs = usable?(@candidate))
       message = 'Gem update failed. Running dependencies unchanged.'
       File.write(@status, message)
       abort message
+    end
+    if name && versions(@candidate)[name] == versions(@active)[name]
+      File.write(@status, "No separate compatible update for #{name}. Running dependencies unchanged.")
+      return
     end
     FileUtils.rm_f(@available)
     # Bundler may rewrite metadata without changing this platform's gem set.

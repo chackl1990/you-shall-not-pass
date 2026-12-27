@@ -32,8 +32,6 @@
           <% end %>
           <% if local_password?(current_user) %>
             <a class="btn w-100" href="/_gate/change">Change password</a>
-          <% else %>
-            <p class="text-secondary">Your directory manages your password.</p>
           <% end %>
           <form method="post" action="/_gate/account" class="mt-2">
             <%= csrf_field %>

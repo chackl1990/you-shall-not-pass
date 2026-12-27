@@ -148,7 +148,7 @@ module Identity
     return false unless user && user['enabled'] && resource['enabled']
     return false unless Array(resource['user_list_ids']).include?(user['list_id'])
     list ||= member_list(user)
-    list && list['enabled'] && %w[local ldap].include?(list['type'])
+    list && list['enabled'] && list['type'] == 'local'
   end
 
   def password_user(scope, resource, username, password)
@@ -164,30 +164,21 @@ module Identity
       return
     end
 
-    # Every candidate belongs to exactly one list. A directory entry must bind
-    # successfully even if a stale local verifier is present after a conversion.
     checked_local = false
     candidates = Store.all('members').select do |member|
       next false unless member['username'] == username
       list = member_list(member)
       next false unless list && permitted?(scope, resource, member, list:list)
-      case list&.dig('type')
-      when 'local'
-        next false unless usable_password_hash?(member['password_hash'])
-        checked_local = true
-        matches?(member['password_hash'], password)
-      when 'ldap'
-        require_relative 'directory' unless defined?(Directory)
-        Directory.valid?(list, username, password)
-      else false
-      end
+      next false unless usable_password_hash?(member['password_hash'])
+      checked_local = true
+      matches?(member['password_hash'], password)
     end
     matches?(@dummy_hash, password) unless checked_local
     # Prefer the stronger requirement for equally valid credentials. Two
     # conflicting mandatory actions without a common account fail closed.
     if candidates.length > 1
       otp = candidates.select { |member| totp_required?(scope, resource, member) }
-      change = candidates.select { |member| member['force_change'] && member_list(member)['type'] == 'local' }
+      change = candidates.select { |member| member['force_change'] }
       candidates &= otp unless otp.empty?
       candidates &= change unless change.empty?
     end

@@ -644,7 +644,6 @@ function askAction(message, action = 'Continue', danger = false) {
     field.addEventListener('change', update);
     update();
   }
-  showFields('#f-type', {ldap_host:['ldap'], ldap_port:['ldap'], ldap_dn:['ldap']});
   function updateAvailability() {
     const form = document.querySelector('.resource-editor');
     if (!form?.elements.offline_action) return;

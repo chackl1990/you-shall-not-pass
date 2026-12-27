@@ -300,10 +300,7 @@ def smoke(token):
         save("/users")
         check("/user_lists/")
         check("/user_lists/new")
-        assert not page.locator("#f-ldap_host").is_visible()
-        page.select_option("#f-type", "ldap")
-        assert page.locator("#f-ldap_host").is_visible()
-        page.select_option("#f-type", "local")
+        assert page.locator("#f-type").count() == 0
         page.fill("#f-name","Staff")
         page.get_by_role("button", name="Save changes").click()
         page.get_by_text("Add member").click()

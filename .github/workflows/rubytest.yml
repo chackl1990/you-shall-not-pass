@@ -44,3 +44,27 @@ jobs:
         working-directory: app
         run: |
           bundle exec ruby -Itest -e 'tests = Dir["test/*_test.rb"].sort; abort "No tests found" if tests.empty?; tests.each { |f| require_relative f }'
+      - name: Test signing and publication with temporary keys
+        run: ruby scripts/test-signing.rb
+
+  sign:
+    needs: rubytest
+    if: github.repository == 'chackl1990/you-shall-not-pass' && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.rubytest.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: production-signing
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Sign and verify the tested Git tree
+        env:
+          YSNP_SIGNING_PRIVATE_KEY: ${{ secrets.YSNP_SIGNING_PRIVATE_KEY }}
+        run: ruby scripts/sign-app.rb "$GITHUB_SHA" --ci > "$RUNNER_TEMP/app-proof.json"
+      - name: Publish the verified proof
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/publish-signature.sh "$GITHUB_SHA" "$RUNNER_TEMP/app-proof.json"

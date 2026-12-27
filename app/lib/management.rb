@@ -5,7 +5,6 @@ require_relative 'isolation'
 require_relative 'access'
 require_relative 'identity'
 require_relative 'proxy'
-require_relative 'directory'
 require_relative 'certificates'
 
 module Management
@@ -206,9 +205,9 @@ module Management
         end
       when 'user_lists'
         raise ArgumentError, 'A list name is required' if row['name'].to_s.strip.empty?
-        raise ArgumentError, 'Invalid source' unless %w[local ldap].include?(row['type'])
+        row['type'] = 'local' unless row.key?('type')
+        raise ArgumentError, 'Only local user lists are supported' unless row['type'] == 'local'
         raise ArgumentError, 'Create a new list to change the source' if old && old['type'] != row['type']
-        Directory.validate!(row) if row['type']=='ldap'
         if old && old != row
           Store.all('members').each { |m| Identity.revoke(m['id']) if m['list_id'] == old['id'] }
         end
@@ -222,13 +221,9 @@ module Management
         if kind == 'members'
           list = Store.get('user_lists',row['list_id']) or raise ArgumentError, 'Choose a user list'
           raise Forbidden if row['admin'] || (old && old['list_id'] != row['list_id'])
-          if list['type']=='ldap'
-            raise ArgumentError, 'Unsupported LDAP username' unless Directory::NAME.match?(row['username'].to_s)
-            row.delete('password_hash')
-            row['force_change'] = false
-          end
+          raise ArgumentError, 'Choose a local user list' unless list['type'] == 'local'
         end
-        raise ArgumentError, 'Password required' if row['password_hash'].to_s.empty? && list&.dig('type') != 'ldap'
+        raise ArgumentError, 'Password required' if row['password_hash'].to_s.empty?
         raise ArgumentError, 'Invalid username' unless row['username'].to_s.match?(/\A[^:\s\x00-\x1f]{1,128}\z/)
         if Store.all(kind).any? { |u| u['list_id']==row['list_id'] && u['id'] != row['id'] && u['username'].casecmp?(row['username']) }
           raise ArgumentError, 'Username already in use'

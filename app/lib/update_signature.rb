@@ -4,8 +4,8 @@ require 'openssl'
 require 'json'
 require 'digest/sha2'
 
-# An operator-owned, read-only key is outside the downloaded app and the
-# GitHub repository. The signing key must never be available to CI.
+# The installed public key stays outside the downloaded application.
+# Only the signing job needs the private key. The gateway never receives it.
 module UpdateSignature
   extend self
   KEY_PATH = '/etc/ysnp-update-signing.pub'

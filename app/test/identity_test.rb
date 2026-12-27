@@ -3,7 +3,6 @@
 require_relative 'helper'
 require_relative 'login_form_client'
 require_relative '../lib/portal_policy'
-require_relative '../lib/directory'
 
 class IdentityTest < GateTest
   include LoginFormClient
@@ -87,19 +86,16 @@ class IdentityTest < GateTest
     refute Identity.password_user(@scope, host, 'operator', 'migrated secret A')
   end
 
-  def test_directory_checks_only_explicit_members_without_local_fallback
-    list = Store.save('user_lists', @list.merge('type'=>'ldap'))
-    calls = []
-    verifier = ->(*args) { calls << args; false }
-    Directory.stub(:valid?, verifier) do
-      refute Identity.password_user(@scope, @host, 'someone', PASSWORD)
-      assert_empty calls
-      refute Identity.password_user(@scope, @host, 'operator', PASSWORD)
-      assert_equal [[list, 'operator', PASSWORD]], calls
-    end
-    Directory.stub(:valid?, true) do
-      assert_equal @user, Identity.password_user(@scope, @host, 'operator', 'directory credential')
-    end
+  def test_retired_source_blocks_existing_sessions_and_stale_local_passwords
+    token = Identity.issue(@scope,@host,@user)
+    Store.save('user_lists', @list.merge('type'=>'ldap','bind_password'=>'private'))
+    refute Identity.permitted?(@scope,@host,@user)
+    refute Identity.password_user(@scope,@host,'operator',PASSWORD)
+    refute Identity.session(@scope,@host,token)
+    list = Store.get('user_lists',@list['id'])
+    assert_equal 'retired',list['type']
+    refute list['enabled']
+    refute list.key?('bind_password')
   end
 
   def test_duplicate_passwords_do_not_downgrade_totp

@@ -14,7 +14,7 @@ class UpdateJobTest < Minitest::Test
   def test_protocol_is_closed_and_never_takes_paths
     UpdateJob.stub(:launch, ->(*) { flunk 'Unexpected child' }) do
       ['app-stage main', "app-stage #{SHA}\n", "app-stage ../#{SHA}", 'patch-nginx-update',
-       'patch-ruby-force', 'gems-install', 'gems-check /data', 'patch-nginx-check; id',
+       'patch-ruby-force', 'gems-install', 'gems-update --all', 'gems-update a b', 'gems-update ../x', 'gems-check /data', 'patch-nginx-check; id',
        'patch-nginx-activate /tmp', "patch-nginx-build\0", 'patch-any-build', ''].each do |command|
         assert_equal 'unsafe', UpdateJob.run(command)
       end

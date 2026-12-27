@@ -54,7 +54,7 @@ For example, to allow an office network without a password and require everyone 
 
 ## User lists and access lists
 
-In **User lists**, choose the authentication source when creating a list. Local accounts use passwords stored by the gateway. LDAP over TLS checks credentials at the configured directory. Both require explicit membership. To change the source, create a new list and reassign the service. See [LDAP setup](ldap.md).
+In **User lists**, create a local list and add members with individual passwords. Only explicitly assigned lists grant application access. See [migration guidance](auth.md) for retired lists.
 
 **Access lists** define network criteria. Choose **IP / Networks & Ranges / DNS**, **Countries** or **IP feeds**. Address lists accept mixed entries, one per line. Only lists containing exclusively static IP addresses, CIDR networks or ranges are eligible for OTP exceptions. See [network policies](access.md).
 

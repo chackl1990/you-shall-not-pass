@@ -232,9 +232,10 @@ class ApiTest < GateTest
     api('PUT', "v1/lists/#{id}", {'entries'=>['192.0.2.2']})
     api('DELETE', "v1/lists/#{id}")
     assert_empty api('GET','v1/lists')
-    directory = Store.save('user_lists','name'=>'Directory','enabled'=>true,'type'=>'ldap','bind_password'=>'secret')
-    assert_equal [directory.except('bind_password')], api('GET','v1/user_lists')
-    assert_equal directory.except('bind_password'), api('GET',"v1/user_lists/#{directory['id']}")
+    legacy = Store.save('user_lists','name'=>'Legacy','enabled'=>true,'type'=>'ldap','bind_password'=>'secret')
+    retired = legacy.slice('id','name').merge('type'=>'retired','enabled'=>false)
+    assert_equal [retired], api('GET','v1/user_lists')
+    assert_equal retired, api('GET',"v1/user_lists/#{legacy['id']}")
     api('GET','v1/groups',expect:404)
     refute_includes api('GET','users').to_s, 'password'
     assert_equal 'Deleted', api('GET','audit-log').first['action']

@@ -5,7 +5,7 @@ require 'fileutils'
 require 'tmpdir'
 require_relative 'isolation'
 
-# Called by the supervisor. Only fixed actions and a syntactically valid
+# Called by the supervisor. Only fixed actions, a bounded gem name or a valid
 # commit ID cross the private channel. Never accept paths, a script, an
 # environment or a download URL from Management.
 module UpdateJob
@@ -14,6 +14,7 @@ module UpdateJob
   ROOT = '/opt/ysnp'
   STAGE = /\Aapp-stage ([0-9a-f]{40})(?: (main|release))?\z/
   PATCH = /\Apatch-(ruby|nginx)-(check|build|force)\z/
+  SINGLE_GEM = /\Agems-update ([a-zA-Z0-9][a-zA-Z0-9_.-]{0,79})\z/
   GEMS = {'gems-check'=>'--check', 'gems-update'=>'--update'}.freeze
 
   LOCK = Mutex.new
@@ -47,6 +48,9 @@ module UpdateJob
       system({'PATH'=>'/usr/bin:/bin'}, '/bin/sh', "#{APP}/bin/activate-runtime", 'nginx',
              close_others: true, unsetenv_others: true, exception: true)
       'ok'
+    when SINGLE_GEM
+      return 'unsafe' if Isolation.blocked? || ENV['GEM_HOME'] != "#{APP}/gems"
+      launch('gems-update', gem_name: SINGLE_GEM.match(command)[1], &report)
     when *GEMS.keys
       return 'unsafe' unless ENV['GEM_HOME'] == "#{APP}/gems"
       return 'unsafe' if Isolation.blocked? && command == 'gems-update'
@@ -98,11 +102,11 @@ module UpdateJob
     FileUtils.remove_entry_secure(target) if target && !published
   end
 
-  def launch(command, work = nil, target = nil)
+  def launch(command, work = nil, target = nil, gem_name: nil)
     env = Isolation.installer_env
     if (mode = GEMS[command])
       env['YSNP_GEM_REPORT'] = '3'
-      args = ["#{APP}/bin/prepare-gems", mode]
+      args = ["#{APP}/bin/prepare-gems", mode, gem_name].compact
     else
       env.merge!(ENV.to_h.slice('BUNDLE_GEMFILE', 'YSNP_CONTAINER', 'BUNDLE_PATH__SYSTEM', 'BUNDLE_FROZEN', 'YSNP_ALLOW_UNSIGNED_MAIN'))
       env['PATH'] = '/opt/ysnp/nginx/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'

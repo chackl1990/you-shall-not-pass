@@ -59,7 +59,7 @@ Isolation.restrict!(:public) if isolate
 workers = Array.new(PortalProtocol::WORKERS) do |index|
   channel = IO.for_fd(index + 4, 'r+')
   channel.sync = true
-  # Block for this channel's decision. A slow LDAP lookup must not kill
+  # Block for this channel's decision. A slow authentication check must not kill
   # unrelated workers. Closing the management end wakes the blocked read.
   portal = PublicPortal.new(channel)
   Thread.new do

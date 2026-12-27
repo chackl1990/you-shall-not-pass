@@ -12,7 +12,7 @@ Set **Update check interval (hours)** to a whole number from 1 to 168. **Check R
 | Custom Release | Published release tag such as `v1.2.3`. Branches, repository URLs and arbitrary commit IDs are not accepted. |
 | Current main commit with passing Ruby tests | The current tip of main. The updater never falls back to an older commit. |
 
-Every source requires an independent Ed25519 signature (except an explicitly enabled unsigned main developer mode) and the latest matching rubytest workflow run for the exact target commit to have completed successfully on a push to main. The job and its Ruby test step must also have succeeded. The updater checks again before downloading. Missing or deleted runs, skipped steps and manual Docker builds cannot authorize updates. Checks can report that no matching release or successful test exists. Checks use HTTPS to api.github.com without credentials. A rate limit or unavailable API leaves installation disabled until a successful check. Set `YSNP_DISABLE_UPDATE_CHECK=1` to suppress scheduled app and runtime checks. Gem checks have a separate switch below.
+Every source requires an Ed25519 signature (except an explicitly enabled unsigned main developer mode) and the latest matching rubytest workflow run for the exact target commit to have completed successfully on a push to main. The job and its Ruby test step must also have succeeded. The updater checks again before downloading. Missing or deleted runs, skipped steps and manual Docker builds cannot authorize updates. Checks can report that no matching release or successful test exists. Checks use HTTPS to api.github.com without credentials. A rate limit or unavailable API leaves installation disabled until a successful check. Set `YSNP_DISABLE_UPDATE_CHECK=1` to suppress scheduled app and runtime checks. Gem checks have a separate switch below.
 
 ## Prepare and restart
 
@@ -57,7 +57,7 @@ The supplied Compose file uses `restart: unless-stopped`. The GUI cannot inspect
 
 - The default `compose.yaml` uses a writable `./app:/app` mount containing the complete application to keep changes across container recreation. Without this mount a normal restart retains the update in the container's writable layer. Removing or recreating that container replaces the application with the image copy. Do not mount an empty app directory.
 - The updater leaves `/app/gems`, `/data`, Compose, Docker build files and the image untouched. The gem installer can add dependencies at startup. The runtime must match the major and minor versions in app/.ruby-version and meet its minimum patch level. New system dependencies require a compatible image.
-- Only use trusted releases. The independent Ed25519 signature authenticates the exact commit and SHA-256 for each application file. Git object checks and the exact-commit build gate remain required; they are not substitutes for the signature. Managed source edits can be overwritten. Use a separate deployment copy if you develop locally.
+- Only use trusted releases. The Ed25519 signature authenticates the exact commit and SHA-256 for each application file. Git object checks and the exact-commit build gate remain required; they are not substitutes for the signature. Managed source edits can be overwritten. Use a separate deployment copy if you develop locally.
 - If activation stops midway, the staged copy remains available for another restart. Resolve storage or permission errors first. For a damaged download or incompatible release, stop the container and restore a known-good application directory and matching backup before starting it again. Keep logs private.
 
 ## Landlock and gem installation
@@ -163,19 +163,30 @@ docker compose ps gate
 
 Wait for the management login page to respond. Sign in again, confirm both runtime versions and verify hosts, authentication and streams. Save the selected `YSNP_IMAGE` value in the project's `.env` file for future Compose commands. With no override, `compose.yaml` selects `you-shall-not-pass:local`.
 
+## Automatic application signing
+
+On a push to main, `rubytest` runs the application tests and `ruby scripts/test-signing.rb` with temporary keys. A fresh runner then checks out the same SHA and runs the signing scripts without starting the application. Only the signing step receives the private PEM. The publication step uses the job's write token to create or fast-forward `update-signatures` with `<commit>.json`. A conflicting proof fails publication. No main commit is created.
+
+Restrict the GitHub environment `production-signing` to main. Store the matching Ed25519 private PEM as the multiline environment secret `YSNP_SIGNING_PRIVATE_KEY`. Allow the workflow token to publish to the signature branch. Protect main and require review for workflows and scripts. Control of the signing job can expose the key. Never commit it or put it in the image. If signing fails, check the environment, key match and branch rules, then rerun the failed job. The updater checks the workflow result and verifies the commit and every application file at staging and activation.
+
+
+The image installs the maintainer's **public** Ed25519 key as `/etc/ysnp-update-signing.pub` (SHA-256 of DER public key: `9439e88d43478d30ae201f84345e441ce6af867479782968fbd2be0aa9fb303b`). Check it with `openssl pkey -pubin -in dockerbuild/update-signing.pub -outform DER | openssl dgst -sha256`. An existing image needs a rebuild, or an operator-controlled read-only bind of the public PEM at this exact path. Verify the fingerprint through an independent trusted channel.
+
 ## Offline application signing
 
-The image installs the maintainer's **public** Ed25519 key as `/etc/ysnp-update-signing.pub` (SHA-256 of DER public key: `9439e88d43478d30ae201f84345e441ce6af867479782968fbd2be0aa9fb303b`). Keep the private key offline outside GitHub, CI, Docker, the gateway and the repository. Never send or upload it. An existing image needs a rebuild, or an operator-controlled read-only bind of the public PEM at this exact path. Verify the fingerprint through an independent trusted channel.
-
-After reviewing the exact commit and its successful rubytest result, use a trusted clone and run on the signing machine:
+For manual recovery only, after reviewing the exact commit and its successful rubytest result, use a trusted clone and run on the signing machine:
 
 ```sh
 COMMIT=$(git rev-parse HEAD)
 ruby scripts/sign-app.rb "$COMMIT" /secure/location/ysnp-signing-private.pem > "$COMMIT.json"
 ```
 
-Publish only the resulting JSON attestation as `<commit>.json` at the root of the separate `update-signatures` branch. Do not copy the private key. The signature covers the repository, immutable commit and exact list of app files with SHA-256 hashes. The signature branch is untrusted transport; an attacker who can modify GitHub cannot sign a replacement without the offline key. Recheck the signature and source on staging and again at activation. A changed commit needs a new signature. The initial switch from an older application must be installed via a trusted checkout/image because the old updater does not enforce this policy.
+Publish only the resulting JSON attestation as `<commit>.json` at the root of the separate `update-signatures` branch. Do not copy the private key. The signature covers the repository, immutable commit and exact list of app files with SHA-256 hashes. The signature branch is untrusted transport. Manual signing does not bypass a failed workflow. Recheck the signature and source on staging and again at activation. A changed commit needs a new signature. The initial switch from an older application must be installed via a trusted checkout/image because the old updater does not enforce this policy.
 
 By default every update source, including main, must be signed. For development only, set `YSNP_ALLOW_UNSIGNED_MAIN=1` in the container environment and recreate it; the console shows a warning. Only an exact current tested main commit can use that override. Release and pre-release sources still require signatures. Remove the override before production. An explicitly selected older signed release can be restored after sensitive confirmation; no silent automatic downgrade occurs.
 
-Gem emergency updates remain independently resolvable and updateable within the existing dependency compatibility gate; the signed source includes the initial Gemfile and lockfile, not the mutable runtime gem lock/cache. No new gem version freeze or required package checksum was added. Angie continues to use signed APT packages. The first signed attestation must be created with the maintainer's private key, not by CI.
+Gem emergency updates remain independently resolvable and updateable within the existing dependency compatibility gate; the signed source includes the initial Gemfile and lockfile, not the mutable runtime gem lock/cache. No new gem version freeze or required package checksum was added. Angie continues to use signed APT packages.
+
+## Update one gem
+
+In **Operations → Updates**, run **Check gems**. Choose **Update** beside an installed gem with a proposed change. New and removed dependencies belong to the full update. Bundler uses the active runtime lock and `--conservative` to limit dependency changes. The full check can show a version that requires a coordinated update. If no separate update resolves, the running set stays active. Use **Update gems** for a full resolution. After validation, choose **Restart Ruby** to activate the staged lock before preparing another update. Run the check again to refresh the list.

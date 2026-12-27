@@ -70,7 +70,7 @@
     <span class="ms-auto badge bg-<%= tone %>-lt"><%= status %></span>
   </div>
   <div class="card-body">
-    <p>At startup and every <%= Updates.interval_hours(state) %> <%= Updates.interval_hours(state) == 1 ? 'hour' : 'hours' %>, the gateway checks for app, gem, Ruby and Angie updates. Installation is manual. App updates require a passing rubytest run on main and an independent Ed25519 signature for the exact commit.</p>
+    <p>At startup and every <%= Updates.interval_hours(state) %> <%= Updates.interval_hours(state) == 1 ? 'hour' : 'hours' %>, the gateway checks for app, gem, Ruby and Angie updates. Installation is manual. App updates require a passing rubytest run on main and an Ed25519 signature for the exact commit.</p>
     <% if UpdateSignature.unsigned_main? %>
       <div class="alert alert-warning">Development override: unsigned main updates are allowed. Release and pre-release signatures remain mandatory.</div>
     <% end %>
@@ -131,15 +131,25 @@
     <% elsif !Isolation.available? %>
       <p class="alert alert-danger">Compatibility mode permits installation as root without Landlock. Only install trusted releases.</p>
     <% end %>
-    <p>Automatic checks only list available changes. Select <strong>Update gems</strong> to install compatible versions, then <strong>Restart Ruby</strong> to activate them. Restarting ends sessions and disconnects streams.</p>
+    <p>Automatic checks only list available changes. Choose <strong>Update</strong> on a row for a conservative update of one gem. Required dependencies may change. Select <strong>Update gems</strong> to install compatible versions, then <strong>Restart Ruby</strong> to activate them. Restarting ends sessions and disconnects streams.</p>
     <% if (result = Maintenance.gem_status) %><p class="text-secondary"><%= h result %></p><% end %>
     <% changes = Maintenance.gem_changes %>
     <% unless changes.empty? %>
       <div class="table-responsive mb-2">
         <table data-sort-by="0" class="table table-sm">
-          <thead><tr><th>Gem</th><th>Running</th><th>Available</th></tr></thead>
+          <thead><tr><th>Gem</th><th>Running</th><th>Available</th><th>Action</th></tr></thead>
           <tbody><% changes.each do |name, current, available| %>
-            <tr><td><%= h name %></td><td><%= h(current || 'New') %></td><td><%= h(available || 'Removed') %></td></tr>
+            <tr><td><%= h name %></td><td><%= h(current || 'New') %></td><td><%= h(available || 'Removed') %></td>
+              <td><% if current && available %>
+                <form method="post" action="/updates">
+                  <%= csrf_field %>
+                  <input type="hidden" name="gem_name" value="<%= h name %>">
+                  <button class="btn btn-sm" type="submit" name="action" value="gems"
+                    <%= 'disabled' if Isolation.blocked? || locked || pending || required.include?('ruby') %>
+                    data-confirm="Prepare an update for <%= h name %>? Required dependencies may change. Restart Ruby to activate.">Update <%= h name %></button>
+                </form>
+              <% end %></td>
+            </tr>
           <% end %></tbody>
         </table>
       </div>

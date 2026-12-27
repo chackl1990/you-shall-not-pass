@@ -117,7 +117,7 @@ class GithubUpdates
     UpdateSignature.verify(proof, sha, manifest.keys)
     proof
   rescue UpdateSignature::Invalid, JSON::ParserError, Unavailable
-    raise Unavailable, 'Missing or invalid independent application signature. Check the trusted public key and signed commit.'
+    raise Unavailable, 'Missing or invalid application signature. Check the signing job and the installed public key.'
   end
 
   def download(files, sha, manifest, main: false)

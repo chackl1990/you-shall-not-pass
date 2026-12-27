@@ -303,7 +303,7 @@ New access events use **Domain and sanitized path** by default. Choose **Domain 
 
 This example publishes a Git service and requires an approved network and a user login.
 
-1. In **User lists**, create a local list and choose **Add member**, or configure [LDAP over TLS](docs/ldap.md). Management accounts have no automatic access to applications.
+1. In **User lists**, create a local list and choose **Add member**. Management accounts have no automatic access to applications.
 2. In **Certificates**, import or issue a certificate covering the hostname. New installations pause Let’s Encrypt requests. Review the queue before enabling requests. Test with staging first.
 3. In **Hosts → Add host**, set **Domains / Sources** to `git.example.org`, **Destination** to `git` and **Forward port** to `3000` for a backend named `git` on a shared Docker network. Replace these examples with your own values. Inside the proxy container, `127.0.0.1` points to the proxy itself.
 4. Under **TLS**, verify the selected certificate and **Force HTTPS**. Under **Login**, select **GUI login + TOTP** and assign the permitted application user lists.
@@ -407,7 +407,7 @@ See the [full migration guide](docs/migration.md) for identity conflicts, access
 
 **Backups** live in `./data/backups/` with the default mount. At startup and hourly, management cleans up expired database history and then checks for a due backup. Each ZIP contains the database, master key, private keys and provider scripts. ZIP files are **unencrypted** and exclude `/data/logs`. Protect logs separately if you need them. [Schedule, verify or restore a backup](docs/backup.md) before upgrading. A console restore requires your password and restarts the container.
 
-**Operations → Updates** checks for app, gem, Ruby and Angie updates at startup and every 6 hours by default. Set the interval to 1–168 hours on that page. Installing updates requires administrator action. Every application source requires a successful `rubytest` run and an independent Ed25519 signature for the exact commit. The provided public key is built into the image; [offline signing and an explicit unsigned-main development override](docs/updates.md#offline-application-signing) are documented. Gems remain independently updateable for emergency security fixes. The red dot indicates a pending restart.
+**Operations → Updates** checks for app, gem, Ruby and Angie updates at startup and every 6 hours by default. Set the interval to 1–168 hours on that page. Installing updates requires administrator action. Every application source requires a successful `rubytest` run and an Ed25519 signature for the exact commit. The provided public key is built into the image; see [automatic signing after tests](docs/updates.md#automatic-application-signing). Use **Check gems** and **Update** next to one gem or **Update gems** for all. Restart Ruby to activate compatible changes. Gems remain independently updateable for emergency security fixes. The red dot indicates a pending restart.
 
 If you [replace the mounted application manually](docs/development.md#replace-the-mounted-application), stop the container before copying files. At startup the updated launcher [sets a prepared update aside](docs/updates.md#when-local-files-change) if managed files have changed since preparation or the original file hashes are missing.
 
@@ -516,7 +516,6 @@ If you selected Docker-managed storage, identify the exact data volume before sh
 | Understand process boundaries and stored data | [Architecture](docs/architecture.md) |
 | Sign in, enroll TOTP or change passwords | [Authentication](docs/auth.md) |
 | Configure access rules, GeoIP, IP feeds and locks | [Network policies](docs/access.md) |
-| Configure LDAPS | [Directory lists](docs/ldap.md) |
 | Issue and replace TLS certificates | [Certificate services](docs/certificates.md) |
 | Configure DNS-01 for all 90 catalog entries (Ruby adapters, live verification pending) | [DNS providers](docs/dns-providers.md) |
 | Migrate from a pre-Angie image or roll back | [Angie upgrade guide](docs/angie.md) |
@@ -601,6 +600,6 @@ Read [Sections 2 and 3](LICENSE) for the full scope and conditions. The [applica
 - Five-minute sensitive-action confirmation bound to the session; absolute session and API renewal deadlines.
 - Verified HTTPS upstreams by default for new hosts, including HTTP/1.1; expected certificate DNS name and private CA support.
 - Per-client and per-stream TCP/UDP limits with shared capacity reserve.
-- Read-only offline application signing trust; independent gem emergency updates, signed Angie APT packages and the existing build gate.
+- Automatic Ed25519 signing after successful main tests, independent gem emergency updates, signed Angie APT packages and the existing build gate.
 
 See [security policy](SECURITY.md), [authentication](docs/auth.md), [proxy](docs/proxy.md), [updates](docs/updates.md) and [security validation](docs/security-hardening.md).

@@ -210,6 +210,38 @@ class MaintenanceTest < GateTest
     ENV['YSNP_DISABLE_GEM_UPDATE'] = prev
   end
 
+  def test_sqlite_wait_allows_another_writer_to_commit
+    ready = Queue.new
+    writer = Thread.new do
+      Store.db.transaction(mode: :immediate) do
+        ready << true
+        sleep 0.1
+      end
+    end
+    Timeout.timeout(3) { ready.pop }
+    assert Store.save('lists', 'name'=>'Second writer')['id']
+  ensure
+    writer&.value
+  end
+
+  def test_individual_gem_requires_an_available_installed_choice
+    Maintenance.stub(:enabled?, true) do
+      Maintenance.stub(:gem_cache?, true) do
+        Maintenance.stub(:gem_changes, [['rack','1','2'], ['new',nil,'1']]) do
+          Isolation.stub(:blocked?, false) do
+            params = {'action'=>'gems'}
+            ['--all', '', 'new', 'other', 'rack x', nil].each do |bad|
+              assert_raises(ArgumentError) { Maintenance.submit(params.merge('gem_name'=>bad), @admin) }
+            end
+            Maintenance.stub(:update_gems, ->(name) { name }) do
+              assert_equal 'rack', Maintenance.submit(params.merge('gem_name'=>'rack'), @admin).value
+            end
+          end
+        end
+      end
+    end
+  end
+
   def test_manual_gem_updates_run_without_stopping_services
     signals = Queue.new
     Maintenance.stub(:enabled?, true) do

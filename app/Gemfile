@@ -12,7 +12,6 @@ gem 'resolv'
 gem 'net-http'
 gem 'ipaddr'
 gem 'minitest', '~> 5.25'
-gem 'net-ldap', '~> 0.20'
 gem 'rubyzip', '~> 3.2'
 gem 'dnsruby', '~> 2.0', require: false
 gem 'nokogiri', '~> 1.20', require: false

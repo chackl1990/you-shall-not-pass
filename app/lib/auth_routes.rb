@@ -405,7 +405,7 @@ module AuthRoutes
       kind = @scope == 'admin' ? 'users' : 'members'
       fresh = Store.get(kind, user['id'])
       if changes.key?('password_hash') && !local_password?(fresh)
-        raise ArgumentError, 'Directory passwords must be changed through the directory.'
+        raise ArgumentError, 'Account unavailable.'
       end
       raise ArgumentError, 'Account has changed. Sign in again.' unless fresh == user
       Identity.revoke(user['id'])

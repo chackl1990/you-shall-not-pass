@@ -33,7 +33,7 @@ services:
     volumes:
       - ./data:/data
       - ./app:/app
-      # Mount your offline signer's public key here (never the private key):
+      # Mount the trusted update public key here (never the private key):
       # - ./ysnp-signing-public.pem:/etc/ysnp-update-signing.pub:ro
     environment:
       YSNP_ALLOW_UNSIGNED_MAIN: ${YSNP_ALLOW_UNSIGNED_MAIN:-0}

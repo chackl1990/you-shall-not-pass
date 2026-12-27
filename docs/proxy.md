@@ -20,7 +20,7 @@ The **Standard**, **Upload** and **Streaming** presets set the 128 KiB or 256 Ki
 
 Under **Settings → Angie**, choose **Low Memory** (one worker), **Balanced** (two workers, the existing default) or **Custom** (1–8 workers). Consider one worker on low-traffic, single-vCPU systems. A reload can briefly retain old workers while requests drain. The optional shared 2 MiB TLS session cache and QUIC segmentation offload (GSO) are disabled by default; enable and measure on your system. GSO needs Linux UDP_SEGMENT support and has an effect only on QUIC listeners. The TLS setting does not relax upstream certificate verification. Explicit existing custom TLS/GSO settings take precedence.
 
-For smaller Ruby thread pools, set `YSNP_PORTAL_WORKERS=2` through Compose and recreate the container. Valid values are 2–8; 8 is the unchanged default. This changes Public workers, their matching Management decision channels and access listener workers together. A smaller pool can increase latency with concurrent logins or LDAP activity. The supervisor still starts and checks the isolated child; no access check is bypassed.
+For smaller Ruby thread pools, set `YSNP_PORTAL_WORKERS=2` through Compose and recreate the container. Valid values are 2–8; 8 is the unchanged default. This changes Public workers, their matching Management decision channels and access listener workers together. A smaller pool can increase latency with concurrent logins. The supervisor still starts and checks the isolated child; no access check is bypassed.
 
 ### Upstream HTTP version
 

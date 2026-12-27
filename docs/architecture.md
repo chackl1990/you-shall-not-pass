@@ -154,7 +154,7 @@ Store uses integer keys and JSON documents in the records table. Identity ticket
 | Object | References and constraints |
 | --- | --- |
 | Management user | May be administrator or appear in manager_ids on hosts and streams. No application password lookup uses this store |
-| Application user list | Local or LDAPS. Each member belongs to exactly one list. A username may recur across lists |
+| Application user list | Local accounts only. Each member belongs to exactly one list. A username may recur across lists |
 | Host or stream | Assigns managers and user lists separately. References allow, deny, full bypass and OTP-only exemption lists |
 | Network list | IP, network, DNS, country, feed or combination. Combined lists reject cycles |
 | Settings | Global block references, trusted proxies, GeoIP source, management TLS selection, default site and HTTP directives |
@@ -211,4 +211,4 @@ checks startup and shutdown. Test throughput on native hardware separately.
 
 An authentication retry budget is updated inline in the existing Ruby-Management authentication slots. It holds bounded network, account and service/stage counters, not a background timer. The stream child counts TCP and UDP flows jointly per stream and per IPv4 or IPv6 /64, including pending TCP connections. Counters are incremented on admission and decremented on close, not derived from access logs. Default limits are 112 per stream, 32 per client per stream and 384 overall, with four slots reserved for each less-active stream up to 96 shared reserve slots. More configured streams than the reserve budget can cover do not have a guaranteed reservation. The console retains the live browser information and one-minute grant modes. Configuration changes preserve the existing relay process boundary.
 
-The application signing key is a public Ed25519 key at `/etc/ysnp-update-signing.pub` outside the writable app directory. The isolated updater can read it but cannot write it. Application staging and activation independently verify the signed SHA-256 manifest, with the original Git blob and build-gate checks retained. No gem, Ruby or Angie emergency update is pinned by this signature.
+A separate GitHub Actions job signs each successful main push after rubytest and publishes its manifest to `update-signatures`. The image stores the public Ed25519 verification key at `/etc/ysnp-update-signing.pub` outside the writable app directory. The isolated updater can read it but cannot write it. Application staging and activation independently verify the signed SHA-256 manifest, with the original Git blob and build-gate checks retained. No gem, Ruby or Angie emergency update is pinned by this signature.

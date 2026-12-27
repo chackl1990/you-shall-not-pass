@@ -586,6 +586,30 @@ class LogbookTest < GateTest
     assert_equal 1, line_count
   end
 
+  def test_log_open_confines_reads_and_creation_to_private_log_directories
+    root = LogFiles.root
+    LogFiles.directory(root, create: true)
+    path = LogFiles.active('audit')
+    LogFiles.directory(File.dirname(path), create: true)
+    LogFiles.open_log(path, write: true) { |io| io.write('ok') }
+    assert_equal 'ok', LogFiles.open_log(path, &:read)
+    outside = File.join(Store.data, 'logs-other', 'changes')
+    FileUtils.mkdir_p(outside, mode: 0o700)
+    target = File.join(outside, 'changes.log')
+    [target, "#{root}/../logs-other/changes/changes.log",
+     "#{root}/changes/../changes/changes.log", "#{root}/changes/unknown.log"].each do |bad|
+      assert_raises(IOError) { LogFiles.open_log(bad, write: true) { flunk } }
+    end
+    refute File.exist?(target)
+    File.write(target, 'private', perm: 0o600)
+    File.rename(File.dirname(path), "#{root}/old")
+    File.symlink(outside, File.dirname(path))
+    assert_raises(IOError) { LogFiles.open_log(path, &:read) }
+    assert_raises(IOError) { LogFiles.open_log(path, write: true) { flunk } }
+    assert_equal 'private', File.read(target)
+    assert_raises(ArgumentError) { LogFiles.access_path(@scope, "example-##{@host['id']}", '../bad') }
+  end
+
   def test_archive_reads_only_complete_lines_and_never_follows_a_symlink
     Store.save('hosts', @host.merge('persist_access_log'=>true))
     Logbook.refresh_servers(startup:true)

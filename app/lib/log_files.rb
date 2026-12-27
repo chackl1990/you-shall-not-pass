@@ -50,7 +50,42 @@ module LogFiles
     false
   end
 
+  # Rebuild from individual basenames below the configured root. The final
+  # file may not exist yet, so check each parent before allowing O_CREAT.
+  def checked_log_path(path, write:)
+    base = root
+    leaf = File.basename(path)
+    parent = File.dirname(path)
+    folder = File.basename(parent)
+    raise IOError unless /\A[a-zA-Z0-9][a-zA-Z0-9._#-]*\.log(?:\.gz)?\z/.match?(leaf)
+    raise IOError if write && leaf.end_with?('.gz')
+
+    if SERVICE.match?(folder)
+      kind = File.basename(File.dirname(parent))
+      raise IOError unless %w[hosts streams].include?(kind)
+      raise IOError unless leaf.start_with?(folder) && /\A-#{DAY}(?:-part-\d+)?\.log(?:\.gz)?\z/.match?(leaf.delete_prefix(folder))
+      parts = [kind, folder]
+    elsif folder == 'legacy' || /\A\.export-[a-zA-Z0-9_-]+\z/.match?(folder)
+      raise IOError unless AccessArchive::FILE_NAME.match?(leaf)
+      parts = [folder]
+    else
+      stem = leaf.sub(/(?:-#{DAY}(?:-part-\d+)?)?\.log(?:\.gz)?\z/, '')
+      raise IOError unless SOURCES.value?("#{folder}/#{stem}")
+      parts = [folder]
+    end
+
+    safe = File.join(base, *parts, leaf)
+    raise IOError unless safe == path && directory(base)
+    parts.each do |part|
+      base = File.join(base, part)
+      raise IOError unless directory(base)
+    end
+    safe
+  end
+  private :checked_log_path
+
   def open_log(path, write: false)
+    path = checked_log_path(path, write: write)
     mode = write ? File::WRONLY | File::CREAT | File::APPEND : File::RDONLY
     File.open(path, mode | File::NOFOLLOW | File::NONBLOCK, 0o600) do |file|
       stat = file.stat
@@ -68,6 +103,7 @@ module LogFiles
   end
 
   def access_path(scope, name, day)
+    raise ArgumentError unless /\A#{DAY}\z/.match?(day)
     kind, id = scope.split(':')
     raise ArgumentError unless %w[hosts streams].include?(kind) && SERVICE.match(name)&.[](1) == id
     parent = File.join(root, kind)

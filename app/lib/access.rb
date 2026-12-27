@@ -40,6 +40,13 @@ module Access
     ip.ipv4_mapped? ? ip.native : ip
   end
 
+  # Authentication and relay quotas only: never change the address used for
+  # ACLs, logging, grants, or persistent manually managed locks.
+  def rate_address(value)
+    ip = address(value)
+    ip.ipv6? ? ip.mask(64).to_s + '/64' : ip.to_s
+  end
+
   def range(value)
     if value.include?('-')
       first, last = value.split('-', 2)
@@ -186,6 +193,9 @@ module Access
     source = Feeds.country_source(settings)
     raise ArgumentError, 'Choose a country source' unless %w[ipdeny mmdb paused].include?(source)
     Feeds.url(Feeds.country_url(settings['geoip_url'].to_s)) if source == 'mmdb'
+    {'session_hours'=>1..24,'remember_days'=>1..90,'api_token_days'=>1..30}.each do |key, range|
+      raise ArgumentError, "Invalid #{key}" if settings.key?(key) && !(settings[key].is_a?(Integer) && range.cover?(settings[key]))
+    end
     settings['stream_check_interval'] = stream_check_interval(settings)
     raise ArgumentError, 'Log interval must be 1–60 seconds' unless Integer(settings.fetch('log_interval', Logbook::DEFAULT_LOG_INTERVAL)).between?(1, 60)
     raise ArgumentError, 'DNS grace outside 0–86400s' unless Integer(settings.fetch('dns_grace', 300)).between?(0, 86_400)

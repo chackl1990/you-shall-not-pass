@@ -24,6 +24,8 @@ module UpdateWorker
     if !patch || command == 'patch-ruby-build'
       # Source hashing and the Ruby preflight use the application tree.
       paths << [UpdateJob::APP, Isolation::READ]
+      signing_key = '/etc/ysnp-update-signing.pub'
+      paths << [signing_key, Isolation::READ_FILE] if File.file?(signing_key)
     else
       paths << ["#{UpdateJob::APP}/lib/runtime_patch.rb", Isolation::READ_FILE]
       helper = patch[1] == 'nginx' ? 'bin/build-patch' : 'lib/ruby_registry.rb'
@@ -57,19 +59,22 @@ module UpdateWorker
     report.write(isolated ? '1' : '0')
     report.close
     if stage
-      download(stage[1], work)
+      download(stage[1], work, main: stage[2] == 'main')
     else
       prepare(patch[1], patch[2], work, target)
     end
   end
 
-  def download(sha, work)
+  def download(sha, work, main: false)
     require_relative 'updates'
     Timeout.timeout(300) do
       github = GithubUpdates.new
       files = UpdateFiles.new(staging: work)
       manifest = files.manifest(github.tested_tree(sha))
-      github.download(files, sha, manifest)
+      if main && UpdateSignature.unsigned_main?
+        raise UpdateFiles::Invalid unless github.reference('main', nil).last == sha
+      end
+      github.download(files, sha, manifest, main: main)
     end
   rescue UpdateFiles::Invalid
     exit 11

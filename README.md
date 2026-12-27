@@ -182,6 +182,18 @@ Unrestricted mode explicitly warns that new flows can be opened by anyone sharin
 
 </details>
 
+<details>
+<summary><strong>Security hardening</strong> · Sensitive-action confirmation, upstream trust and session settings</summary>
+
+![Session-bound confirmation of sensitive actions in the management console](docs/screenshots/security-confirmation.png)
+
+![HTTPS upstream certificate verification and expected certificate name](docs/screenshots/security-upstream-tls.png)
+![TCP and UDP stream connection limits](docs/screenshots/security-stream-limits.png)
+
+![Management security settings with absolute session and API token limits](docs/screenshots/security-session-settings.png)
+
+</details>
+
 See the [SQLite import preview](#preview-and-review) for the migration screen.
 
 ## Installation
@@ -242,7 +254,7 @@ The container runs as **root (0:0)**, including Ruby and Angie. The writable app
 
 ### 3. Create the first administrator
 
-1. Open **`https://SERVER-IP:81`** in a current browser with Web Crypto and X25519 support. Substitute the host’s LAN address and your mapped port. No SSH tunnel is required.
+1. Ports 81 (management) and 82 (metrics) bind to loopback by default. Open **`https://127.0.0.1:81`** locally or use an SSH tunnel. To access management from a trusted LAN set `YSNP_MANAGEMENT_BIND` to an explicit LAN address in your Compose .env, recreate the container, then open `https://SERVER-IP:81`. Set `YSNP_METRICS_BIND` only for a trusted scraper network. Host networking requires its own firewall rules.
 2. The initial certificate is self-signed. Compare its SHA-256 fingerprint with the container log before trusting it or entering the token.
 3. When you are ready to submit the form, run this command in a private terminal on the Docker host.
 
@@ -395,7 +407,7 @@ See the [full migration guide](docs/migration.md) for identity conflicts, access
 
 **Backups** live in `./data/backups/` with the default mount. At startup and hourly, management cleans up expired database history and then checks for a due backup. Each ZIP contains the database, master key, private keys and provider scripts. ZIP files are **unencrypted** and exclude `/data/logs`. Protect logs separately if you need them. [Schedule, verify or restore a backup](docs/backup.md) before upgrading. A console restore requires your password and restarts the container.
 
-**Operations → Updates** checks for app, gem, Ruby and Angie updates at startup and every 6 hours by default. Set the interval to 1–168 hours on that page. Installing updates requires administrator action. Every application source requires a successful `rubytest` run for the exact commit. The red dot indicates a pending restart.
+**Operations → Updates** checks for app, gem, Ruby and Angie updates at startup and every 6 hours by default. Set the interval to 1–168 hours on that page. Installing updates requires administrator action. Every application source requires a successful `rubytest` run and an independent Ed25519 signature for the exact commit. The provided public key is built into the image; [offline signing and an explicit unsigned-main development override](docs/updates.md#offline-application-signing) are documented. Gems remain independently updateable for emergency security fixes. The red dot indicates a pending restart.
 
 If you [replace the mounted application manually](docs/development.md#replace-the-mounted-application), stop the container before copying files. At startup the updated launcher [sets a prepared update aside](docs/updates.md#when-local-files-change) if managed files have changed since preparation or the original file hashes are missing.
 
@@ -579,3 +591,14 @@ YouShallNotPass is source available under the [MIT License with Additional Use R
 **Prohibited uses** include illegal activities, terrorism, human trafficking, dark web services, deployments that put human or animal safety at risk, and the operation or protection of critical infrastructure. The license also prohibits use by or for healthcare facilities, medical and veterinary practices, pharmacies, medicine manufacturers, governments and state institutions, including outsourced operations.
 
 Read [Sections 2 and 3](LICENSE) for the full scope and conditions. The [application copy](app/lib/LICENSE.txt) ships with the container and application updates. Angie, Ruby, [Tabler](app/Tabler-LICENSE) and other third-party components retain their own licenses.
+
+## Security hardening
+
+- IPv4/IPv6-prefix, account and service authentication budgets; persistent exact-address locks retained, no permanent account locks.
+- Manager edits cannot change domains, certificates, stream listener identities or upstream trust.
+- Five-minute sensitive-action confirmation bound to the session; absolute session and API renewal deadlines.
+- Verified HTTPS upstreams by default for new hosts, including HTTP/1.1; expected certificate DNS name and private CA support.
+- Per-client and per-stream TCP/UDP limits with shared capacity reserve.
+- Read-only offline application signing trust; independent gem emergency updates, signed Angie APT packages and the existing build gate.
+
+See [security policy](SECURITY.md), [authentication](docs/auth.md), [proxy](docs/proxy.md), [updates](docs/updates.md) and [security validation](docs/security-hardening.md).

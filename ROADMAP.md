@@ -47,7 +47,7 @@ The [Angie test record](docs/angie.md#acceptance-checks) covers the migration, p
 
 ## Planned Gem safeguards
 
-- [ ] **Package checksums** · Record trusted checksums for direct and transitive gems across supported platforms. Verify downloaded packages before installation.
+- [ ] **Package integrity** · Evaluate registry-provided checksums for independently resolvable emergency gem updates; do not freeze installed gem versions or block compatible security fixes.
 - [ ] **Version approval** · Show all dependency changes and bind administrator approval to the exact versions reviewed. Require a new review if the resolved set changes.
 
 ## Planned filtering tools

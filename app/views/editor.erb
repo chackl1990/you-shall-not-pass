@@ -20,7 +20,8 @@
        types = admin ? Admin::HOST_TYPES : Admin::HOST_TYPES.except('management')
        sections['General'] += [['type','Host type',types],
          ['domains','Domains / Sources',:area],['scheme','Upstream protocol',%w[http https]],
-         ['upstream_http_version','Upstream HTTP version',Proxy::UPSTREAM_VERSIONS,'1.1'],['target','Destination'],
+         ['upstream_http_version','Upstream HTTP version',Proxy::UPSTREAM_VERSIONS,'1.1'],
+         ['upstream_verify','Verify HTTPS upstream certificate',:check,!r['id']],['upstream_tls_name','Expected certificate DNS name (primary destination, optional)'],['upstream_ca_pem','Private upstream CA certificates (PEM, optional)',:area],['target','Destination'],
          ['port','Forward port',:number,80],['websockets','WebSocket upgrade',:check],['cache','Cache assets',:check],
          ['block_exploits','Block common exploits',:check],
          ['proxy_redirect','Proxy redirects',:check,true],['proxy_buffering','Proxy buffering',:check,true],['redirect_url','Redirect destination'],['redirect_code','HTTP status',%w[301 302 303 307 308]],
@@ -43,7 +44,7 @@
        sections['General'] += [['incoming_port','Incoming port',:number],['target','Destination hostname or IP'],['port','Destination port',:number],
          ['tcp','TCP',:check,true],['udp','UDP',:check],['stream_tls','Terminate TLS on TCP port',:check],
          ['connection_mode','Browser connection mode',Gate::CONNECTION_MODES,r['id'] ? 'unrestricted' : 'restricted'],
-         ['auth_domain','Authorization hostname · e.g. play.example.org'],['certificate_id','TLS certificate',certs],['http3','HTTP/3 on the sign-in page',:check,true],['timeout','Browser timeout in seconds',:number,30]]
+         ['auth_domain','Authorization hostname · e.g. play.example.org'],['certificate_id','TLS certificate',certs],['http3','HTTP/3 on the sign-in page',:check,true],['timeout','Browser timeout in seconds',:number,30],['connection_limit','Relay connection limit per stream',:number,112],['client_connection_limit','Relay connection limit per client or IPv6 /64',:number,32]]
      end
      sections['Access'] = [['default_rule','Default rule',:rule,'allow'],
        ['conflict','If conflict',:rule,'deny'],['deny_ids','Deny lists',lists],['allow_ids','Allow lists',lists],
@@ -84,6 +85,10 @@
      sections['Error pages'] = [['error_page_mode','Global gateway error page',Proxy::ERROR_PAGE_MODES,'neutral'],['error_html','Custom error HTML',:area,'']]
      sections['Security'] = [['blocked_response','Blocked connection handling',Admin::BLOCKED_RESPONSES,'444'],
        ['login_delay','Login delay (seconds)',:number,5],
+       ['admin_remember','Allow persistent management sessions',:check,false],
+       ['session_hours','Normal session lifetime (hours, 1–24)',:number,12],
+       ['remember_days','Remembered session lifetime (days, 1–90)',:number,30],
+       ['api_token_days','Maximum API token renewal chain (days, 1–30)',:number,7],
        ['landlock_mode','Landlock enforcement',Isolation::MODES,Isolation.overridden? ? Isolation.mode : Isolation.requested],
        ['access_log_redact_terms','Additional URL redaction terms',:area]]
    end %>
@@ -125,7 +130,7 @@
       <% case section
          when 'Access' %><p class="text-secondary">Global blocks and hard locks apply to <%= web ? 'regular host requests' : 'all stream connections' %>. <span data-non-console>Without authentication, only network rules decide access.</span><span data-console-only hidden>These rules apply before the console sign-in. Restrict access to trusted networks.</span></p>
       <% when 'Authentication source' %><p><strong>Authentication source</strong> · <%= r['id'] ? (r['type']=='ldap' ? 'LDAP over TLS' : 'Local passwords') : 'Choose once when creating this list' %></p><p class="text-secondary">Local passwords are stored here. LDAP checks passwords against your directory over TLS. Only listed members can sign in to assigned services. Management accounts are separate.</p>
-      <% when 'Login' %><p class="alert alert-warning">An OTP exception retains the password on GUI logins. In TOTP-only mode it skips the only sign-in check for matching addresses.</p>
+      <% when 'Login' %><p class="alert alert-warning">Basic authentication cannot enforce the member’s GUI authenticator requirement. Use GUI login + TOTP when a second factor is required.</p><p class="alert alert-warning">An OTP exception retains the password on GUI logins. In TOTP-only mode it skips the only sign-in check for matching addresses.</p>
         <p data-non-console class="text-secondary">Leave authentication off for public access. A TOTP-only key identifies the key, not the person. The setup code appears once after saving.</p>
         <p data-console-only hidden>The host login is optional and runs before console sign-in. The console always requires a management account and checks its own TOTP settings.</p>
         <% Array(r['totp_keys']).each_with_index do |key,n| %><label class="form-check"><input class="form-check-input" name="remove_keys[]" value="<%= n %>" type="checkbox">Remove <%= h key['name'] %></label><% end %>
@@ -141,7 +146,11 @@
              multiple = key.end_with?('_ids')
              effect = %w[allow_ids deny_ids].include?(key) ? key.delete_suffix('_ids') : nil %>
           <div class="<%= mode==:area || hints.key?(key) ? 'col-12' : 'col-md-6' %><%= ' switch-field' if mode==:check %><%= " rule-#{effect}" if effect %>"<%= ' data-non-console' if web && key == 'persist_access_log' %>>
-          <% if key == 'domains' %>
+          <% if service && !admin && Management::ADMIN_RESOURCE_FIELDS.include?(key) && key != 'type' && key != 'certificate_id' %>
+            <label class="form-label"><%= h label %></label>
+            <div class="form-control-plaintext"><%= h(key == 'upstream_ca_pem' ? (value.to_s.empty? ? 'System trust store' : 'Private CA bundle configured') : Array(value).map { |v| mode.is_a?(Hash) ? mode.fetch(v,v) : v }.join(', ')) %></div>
+            <div class="form-hint">Administrator only</div>
+          <% elsif key == 'domains' %>
             <fieldset class="border rounded p-3">
               <legend class="float-none w-auto px-1 fs-4 mb-0"><%= label %></legend>
               <div data-domains>
@@ -156,6 +165,10 @@
               <span class="text-secondary small ms-2" data-non-console>Use *.example.org or, for proxy hosts, example.org/sub1/sub2. Only the matching path and its children are forwarded.</span>
               <span class="text-secondary small" data-console-only hidden>Enter one exact hostname, e.g. console.example.org. Wildcards and paths are unavailable.</span>
             </fieldset>
+          <% elsif key == 'upstream_ca_pem' %>
+            <label class="form-label" for="f-upstream_ca_pem"><%= h label %></label>
+            <textarea class="form-control font-monospace" id="f-upstream_ca_pem" name="upstream_ca_pem" rows="3" spellcheck="false" maxlength="65536"><%= h value %></textarea>
+            <div class="form-hint">Leave empty to use system trust. A private bundle replaces system trust for this host and its custom locations. Paste CA certificates only, never private keys.</div>
           <% elsif key == 'trusted_proxies' %>
             <fieldset class="border rounded p-3" id="trusted-proxies">
               <legend class="float-none w-auto px-1 fs-4 mb-0">Trusted reverse proxies</legend>
@@ -217,7 +230,7 @@
               <% end %>
             </fieldset>
           <% elsif mode == :check %>
-            <% if %w[quic_gso tls_session_cache native_metrics upstream_keepalive proxy_request_buffering maintenance_enabled].include?(key) %><input type="hidden" name="<%= key %>" value="0"><% end %>
+            <% if %w[quic_gso tls_session_cache native_metrics upstream_keepalive proxy_request_buffering maintenance_enabled upstream_verify admin_remember].include?(key) %><input type="hidden" name="<%= key %>" value="0"><% end %>
             <label class="form-check form-switch mb-0"><input class="form-check-input" type="checkbox" name="<%= key %>" value="1" <%= 'checked' if value %> <%= %(aria-describedby="#{hints[key]}") if hints.key?(key) %>><span class="form-check-label"><%= label %></span></label>
             <% if key == 'http2' %>
               <div class="form-hint">Browser to Angie. Available when the host serves HTTPS, even with an HTTP destination.</div>
@@ -264,6 +277,8 @@
                   <div class="form-hint" id="paths-hint">Enter up to 64 exact, case-sensitive paths, one per line. Start with <code>/</code>. Other paths and sensitive matches keep only the domain.</div>
                 </div>
               </div>
+            <% elsif key == 'upstream_verify' %>
+              <div class="form-hint">HTTP/2 and HTTP/3 always verify certificates. Disable only for trusted legacy HTTP/1.1 endpoints. HTTP destinations do not use TLS.</div>
             <% elsif key == 'forward_auth' %>
               <div class="form-hint">Enable this for apps such as Portainer that use an Authorization header after sign-in. Only forward credentials to a trusted destination. This also forwards Basic credentials used for host sign-in.</div>
             <% elsif key == 'cloudflare_only' %>
@@ -276,7 +291,7 @@
             <%= partial('security') if key == 'landlock_mode' %>
             <label class="form-label" for="f-<%= key %>"><%= effect ? rule_caption(effect, ' lists') : label %></label>
             <% if mode.is_a?(Hash) || mode.is_a?(Array) %>
-              <select id="f-<%= key %>" <%= 'disabled' if key == 'landlock_mode' && Isolation.overridden? %> class="form-select" <%= %(aria-label="#{label}") if effect %> name="<%= key %><%= '[]' if multiple %>" <%= 'multiple size="5"' if multiple %>>
+              <select id="f-<%= key %>" <%= 'disabled' if (key == 'landlock_mode' && Isolation.overridden?) || (service && !admin && Management::ADMIN_RESOURCE_FIELDS.include?(key)) %> class="form-select" <%= %(aria-label="#{label}") if effect %> name="<%= key %><%= '[]' if multiple %>" <%= 'multiple size="5"' if multiple %>>
                 <% mode.each do |v,text| %><option value="<%= h v %>" <%= 'selected' if Array(value).map(&:to_s).include?(v.to_s) %>><%= h(text || v) %></option><% end %>
               </select>
               <% if key == 'global_ids' || (web && key == 'deny_ids') %>

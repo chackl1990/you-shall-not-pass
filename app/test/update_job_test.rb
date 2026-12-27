@@ -5,8 +5,10 @@ require 'tmpdir'
 require_relative '../lib/update_worker'
 require_relative '../lib/updates'
 require_relative '../lib/runtime_patch'
+require_relative 'signature_fixture'
 
 class UpdateJobTest < Minitest::Test
+  include SignatureFixture
   SHA = 'f' * 40
 
   def test_protocol_is_closed_and_never_takes_paths
@@ -120,7 +122,7 @@ class UpdateJobTest < Minitest::Test
         files = UpdateFiles.new(root, staging: work)
         blobs = UpdateFiles::REQUIRED.to_h { |name| [name, name == '.ruby-version' ? RUBY_VERSION : name] }
         hashes = blobs.transform_values { |v| files.digest(v) }
-        files.stage(SHA, hashes) { |name| blobs.fetch(name) }
+        files.stage(SHA, hashes, proof:signed_proof(SHA,blobs)) { |name| blobs.fetch(name) }
         assert_nil files.pending
         assert_equal SHA, JSON.parse(File.read(File.join(work, 'manifest.json')))['sha']
         refute File.exist?(File.join(root, 'Gemfile'))
@@ -132,7 +134,7 @@ class UpdateJobTest < Minitest::Test
     require 'open3'
     Dir.mktmpdir do |app|
       FileUtils.mkdir_p(["#{app}/lib", "#{app}/bin"])
-      %w[update_job update_worker update_files updates isolation].each do |name|
+      %w[update_job update_worker update_files update_signature updates isolation].each do |name|
         FileUtils.cp("#{UpdateJob::APP}/lib/#{name}.rb", "#{app}/lib")
       end
       FileUtils.cp("#{UpdateJob::APP}/bin/update-job", "#{app}/bin")
@@ -141,6 +143,9 @@ class UpdateJobTest < Minitest::Test
       File.open("#{app}/lib/updates.rb", 'a') do |file|
         file.write <<~'WORKER'
           class GithubUpdates
+            def reference(*)
+              ['main','f' * 40]
+            end
             def tested_tree(id)
               abort if ENV['DATA'] || ENV['RUBYOPT'] || ENV['TEST_SECRET']
               raise UpdateFiles::Invalid if id == 'a' * 40
@@ -168,12 +173,12 @@ class UpdateJobTest < Minitest::Test
         abort unless Dir.glob('.ysnp-*').empty?
         sha = 'f' * 40
         state = []
-        abort unless UpdateJob.run("app-stage #{sha}") { |on| state << on } == 'ok'
+        abort unless UpdateJob.run("app-stage #{sha} main") { |on| state << on } == 'ok'
         abort unless state == [Isolation.available?]
         abort unless UpdateFiles.new.verify_pending.first['sha'] == sha
-        abort unless UpdateJob.run("app-stage #{sha}") == 'unsafe'
+        abort unless UpdateJob.run("app-stage #{sha} main") == 'unsafe'
       SUPERVISOR
-      env = {'DATA'=>app, 'TEST_SECRET'=>'fixture', 'YSNP_LANDLOCK_MODE'=>'protected'}
+      env = {'DATA'=>app, 'TEST_SECRET'=>'fixture', 'YSNP_LANDLOCK_MODE'=>'protected', 'YSNP_ALLOW_UNSIGNED_MAIN'=>'1'}
       _, stderr, process = Open3.capture3(env, RbConfig.ruby, '--disable=all', '-e', code, chdir: app)
       assert process.success?, stderr
     end

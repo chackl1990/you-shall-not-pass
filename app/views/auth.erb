@@ -91,7 +91,7 @@
                   <span class="form-check-label">Set up an authenticator now</span>
                 </label>
               <% end %>
-              <% if [:setup, :login].include?(@stage) && !@scope.start_with?('streams:') %>
+              <% if [:setup, :login].include?(@stage) && !@scope.start_with?('streams:') && (@scope != 'admin' || Identity.remember_allowed?(@scope)) %>
                 <label class="form-check">
                   <input class="form-check-input" name="remember" type="checkbox" value="1">
                   <span class="form-check-label">Stay signed in on this trusted device</span>

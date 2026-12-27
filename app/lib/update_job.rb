@@ -12,7 +12,7 @@ module UpdateJob
   extend self
   APP = File.expand_path('..', __dir__)
   ROOT = '/opt/ysnp'
-  STAGE = /\Aapp-stage ([0-9a-f]{40})\z/
+  STAGE = /\Aapp-stage ([0-9a-f]{40})(?: (main|release))?\z/
   PATCH = /\Apatch-(ruby|nginx)-(check|build|force)\z/
   GEMS = {'gems-check'=>'--check', 'gems-update'=>'--update'}.freeze
 
@@ -104,7 +104,7 @@ module UpdateJob
       env['YSNP_GEM_REPORT'] = '3'
       args = ["#{APP}/bin/prepare-gems", mode]
     else
-      env.merge!(ENV.to_h.slice('BUNDLE_GEMFILE', 'YSNP_CONTAINER', 'BUNDLE_PATH__SYSTEM', 'BUNDLE_FROZEN'))
+      env.merge!(ENV.to_h.slice('BUNDLE_GEMFILE', 'YSNP_CONTAINER', 'BUNDLE_PATH__SYSTEM', 'BUNDLE_FROZEN', 'YSNP_ALLOW_UNSIGNED_MAIN'))
       env['PATH'] = '/opt/ysnp/nginx/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
       args = ["#{APP}/bin/update-job", command, work, target].compact
     end

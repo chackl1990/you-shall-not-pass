@@ -32,12 +32,12 @@ module ApiRoutes
       return json(users.map { |row| api_user(row) })
     end
     if uid && @req.delete?
-      return api_error(403) unless @actor['admin'] && !own
+      return api_error(403) unless @actor['admin'] && !own && api_recent_confirmation?
       Management.delete('users', uid, @actor)
       return json(true)
     end
     return api_error(405) unless uid ? @req.put? : @req.post?
-    return api_error(403) unless @actor['admin']
+    return api_error(403) unless @actor['admin'] && api_recent_confirmation?
     input = api_fields!(api_payload, %w[name email nickname roles is_disabled totp_required force_change auth])
     raise ArgumentError if input.empty? || (uid && input.key?('auth'))
     row = input.slice('name', 'nickname', 'email')
@@ -76,7 +76,16 @@ module ApiRoutes
     return api_error(405) unless @req.put?
     input = api_fields!(api_payload, %w[type current secret force_change])
     raise ArgumentError unless input['type'] == 'password'
-    return api_error(403) if own && !Identity.matches?(user['password_hash'], input['current'])
+    return api_error(403) unless api_recent_confirmation?
+    if own
+      return api_error(429) if login_wait || auth_budget(user['username'],'confirmation')
+      checked = limited_auth(false) { Identity.matches?(user['password_hash'],input['current']) }
+      unless Access.attempt('admin',@ip,checked)
+        auth_budget(user['username'],'confirmation',failed:true)
+        login_delay
+        return api_error(403)
+      end
+    end
     raise ArgumentError if Identity.matches?(user['password_hash'], input['secret'])
     change = {'id'=>user['id'], 'password_hash'=>Identity.password_hash(input['secret']),
               'force_change'=>api_boolean!(input.fetch('force_change', false))}
@@ -107,7 +116,7 @@ module ApiRoutes
 
   def api_update_permissions(user)
     return api_error(405) unless @req.put?
-    return api_error(403) unless @actor['admin'] && !user['admin']
+    return api_error(403) unless @actor['admin'] && !user['admin'] && api_recent_confirmation?
     input = api_fields!(api_payload, ASSIGNMENTS.keys + %w[access_lists certificates visibility meta])
     raise ArgumentError unless input.fetch('visibility','user') == 'user'
     %w[access_lists certificates].each { |key| raise ArgumentError if input.fetch(key,'hidden') != 'hidden' }
@@ -148,6 +157,8 @@ module ApiRoutes
     end
     return api_error(405) unless @req.post? || (@req.delete? && action == '2fa')
     raise Management::Forbidden if Access.lock('admin', @ip) == :soft
+    return api_error(403) unless api_recent_confirmation?
+    return api_error(429) if login_wait || auth_budget(user['username'],'otp')
     # The pending enrollment is bound to this token and IP. A pending
     # enrollment is never usable as an active browser session or API token.
     verifier = Identity.digest(JSON.generate(['enroll',@bearer,@ip]))
@@ -174,6 +185,8 @@ module ApiRoutes
       end
       unless Identity.accept_code(Store.decrypt(encrypted),input['code'])
         Access.attempt('admin', @ip, false)
+        auth_budget(user['username'],'otp',failed:true)
+        login_delay
         next api_error(403)
       end
       if @req.delete?

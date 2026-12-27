@@ -30,6 +30,7 @@ module ApiRoutes
     return api_error(403) unless @actor['admin']
     row = Store.settings
     if @req.put? && path.end_with?('/default-site')
+      return api_error(403) unless api_recent_confirmation?
       body = api_fields!(api_payload,%w[value meta])
       meta = api_fields!(body.fetch('meta',{}),%w[redirect html])
       value = body.fetch('value',row.fetch('default_site','block'))

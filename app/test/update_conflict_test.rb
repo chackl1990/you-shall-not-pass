@@ -2,8 +2,10 @@
 
 require 'minitest/autorun'
 require_relative '../lib/update_files'
+require_relative 'signature_fixture'
 
 class UpdateConflictTest < Minitest::Test
+  include SignatureFixture
   SHA = 'b' * 40
 
   def setup
@@ -19,6 +21,7 @@ class UpdateConflictTest < Minitest::Test
     @target = original.except('lib/obsolete.rb').merge('Gemfile'=>'staged dependencies',
       'views/editor.erb'=>'staged settings', 'lib/new.rb'=>'staged helper')
     @manifest = @target.transform_values { |s| @files.digest(s) }
+    @proof = signed_proof(SHA,@target)
   end
 
   def teardown
@@ -33,7 +36,7 @@ class UpdateConflictTest < Minitest::Test
   end
 
   def stage
-    @files.stage(SHA, @manifest) { |path| @target.fetch(path) }
+    @files.stage(SHA, @manifest, proof:@proof) { |path| @target.fetch(path) }
   end
 
   def live_files
@@ -84,7 +87,7 @@ class UpdateConflictTest < Minitest::Test
   end
 
   def test_manual_copy_during_download_is_detected_before_activation
-    @files.stage(SHA, @manifest) do |name|
+    @files.stage(SHA, @manifest, proof:@proof) do |name|
       write('views/editor.erb', 'manual release copied during download') if name == 'Gemfile'
       @target.fetch(name)
     end

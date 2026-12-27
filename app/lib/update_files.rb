@@ -6,6 +6,7 @@ require 'digest/sha1'
 require 'fileutils'
 require 'json'
 require 'tmpdir'
+require_relative 'update_signature'
 
 class UpdateFiles
   class Invalid < StandardError; end
@@ -14,7 +15,7 @@ class UpdateFiles
   # The old image rejects this unknown top-level file. Requiring it here
   # also prevents an app-only rollback to a release that expects NGINX.
   REQUIRED = %w[.ruby-version .angie-oss Gemfile Gemfile.lock bin/start bin/init-data bin/healthcheck
-                lib/app.rb lib/portal.rb public/tabler.min.css public/tabler.min.js views/layout.erb].freeze
+                lib/app.rb lib/update_signature.rb lib/portal.rb public/tabler.min.css public/tabler.min.js views/layout.erb].freeze
   ROOTS = %w[bin catalog lib nginx providers public test views].freeze
   DIRECTORY = %r{\A#{Regexp.union(ROOTS)}(?:/[a-zA-Z0-9_][a-zA-Z0-9_.-]*)+\z}
   FILES = %w[.ruby-version .angie-oss Gemfile Gemfile.lock Tabler-LICENSE].freeze
@@ -143,9 +144,12 @@ class UpdateFiles
     target.first(2) == runtime.first(2) && target.last <= runtime.last
   end
 
-  def stage(sha, files)
+  def stage(sha, files, proof: nil)
     raise Invalid unless SHA.match?(sha) && !File.exist?(@next) && !File.symlink?(@next)
     validate(files)
+    # Staging and activation both verify the independently signed SHA-256
+    # list. No source file, including the verifier, can replace the key.
+    strong = checked_signature(proof, sha, files)
     source = snapshot
     # A supervised worker can write only inside the private scratch directory.
     # Its parent publishes the result after the worker exits successfully.
@@ -156,10 +160,11 @@ class UpdateFiles
         FileUtils.mkdir_p(File.dirname(target))
         bytes = source[path] == hash ? File.binread(location(@root, path)) : yield(path)
         raise Invalid unless bytes.bytesize <= MAX && digest(bytes) == hash
+        raise Invalid if strong && Digest::SHA256.hexdigest(bytes) != strong[path]
         File.binwrite(target, bytes)
       end
       raise Invalid unless compatible_ruby?(File.read(File.join(tmp,'.ruby-version')).strip)
-      File.write(File.join(tmp, 'manifest.json'), JSON.generate('sha'=>sha, 'files'=>files, 'source'=>source))
+      File.write(File.join(tmp, 'manifest.json'), JSON.generate('sha'=>sha, 'files'=>files, 'source'=>source, 'proof'=>proof))
       File.rename(tmp, @next) unless @staging
     ensure
       FileUtils.remove_entry(tmp) if !@staging && File.directory?(tmp)
@@ -201,6 +206,12 @@ class UpdateFiles
   private :verify_source, :set_aside
 
   # Check before stopping the running Ruby processes, and again at activation.
+  def checked_signature(proof, sha, files)
+    UpdateSignature.verify(proof, sha, files.keys)
+  rescue UpdateSignature::Invalid
+    raise Invalid, 'Application signature verification failed.'
+  end
+
   def verify_pending(discard: true)
     plan = pending
     return unless plan
@@ -213,11 +224,14 @@ class UpdateFiles
     end
     validate(files)
     raise Invalid unless SHA.match?(plan.fetch('sha'))
+    raise LocalChange unless plan['source'].is_a?(Hash) || File.exist?(@applying)
+    strong = checked_signature(plan['proof'], plan['sha'], files)
     source = plan.delete('source')
     live, stale = verify_source(source, plan)
     files.each do |path, hash|
       location(@root, path)
       raise Invalid unless matches?(@next, path, hash)
+      raise Invalid if strong && Digest::SHA256.file(location(@next,path)).hexdigest != strong[path]
     end
     raise Invalid unless compatible_ruby?(File.read(File.join(@next, '.ruby-version')).strip)
     [plan, files, stale, live]

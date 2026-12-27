@@ -11,7 +11,7 @@ module ManagementIsolation
   WORK = Isolation::READ | Isolation::WRITE | Isolation::TRUNCATE |
          (1 << 4) | (1 << 5) | (1 << 7) | (1 << 8) | (1 << 9) | (1 << 13)
   SYSTEM = (NginxIsolation::SYSTEM + %w[/usr/local/lib /etc/ssl/certs
-    /etc/ssl/cert.pem /usr/share/ca-certificates /etc/host.conf /etc/hostname
+    /etc/ssl/cert.pem /etc/ysnp-update-signing.pub /usr/share/ca-certificates /etc/host.conf /etc/hostname
     /sys/fs/cgroup/cpu.stat /sys/fs/cgroup/memory.current /sys/fs/cgroup/memory.max]).uniq.freeze
   EXECUTABLES = %w[/lib64/ld-linux-x86-64.so.2 /lib/ld-linux-aarch64.so.1 /usr/sbin/angie].freeze
 

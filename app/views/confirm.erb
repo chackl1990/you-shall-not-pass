@@ -1,0 +1,15 @@
+<div class="card">
+  <div class="card-body">
+    <h2 class="card-title">Confirm sensitive actions</h2>
+    <% if Identity.recently_confirmed?(ticket) %><p class="alert alert-success">Confirmation is active for this session until <%= h Time.at(ticket[:confirmed_until]).utc.iso8601 %>. It expires automatically after five minutes.</p><% end %>
+    <p>Re-enter your own management credentials before changing security settings, accounts, restoring backups or installing updates. Return to the original page after confirmation.</p>
+    <form method="post" action="/confirm" data-sealed>
+      <%= csrf_field %>
+      <label class="form-label">Current management password<input class="form-control" type="password" name="password" autocomplete="current-password" data-secret disabled required></label>
+      <% unless @user['totp_secret'].to_s.empty? %>
+        <label class="form-label">Authenticator code<input class="form-control" name="code" inputmode="numeric" autocomplete="one-time-code" data-secret disabled required></label>
+      <% end %>
+      <button type="submit" class="btn btn-primary">Confirm for five minutes</button>
+    </form>
+  </div>
+</div>

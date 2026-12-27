@@ -87,7 +87,9 @@ class GithubUpdates
 
   def resolve(source, tag)
     label, sha = reference(source, tag)
-    [label, sha, tested_tree(sha)]
+    tree = tested_tree(sha)
+    signature(sha, UpdateFiles.new.manifest(tree), main: source == 'main')
+    [label, sha, tree]
   end
 
   def tested_tree(sha)
@@ -103,9 +105,25 @@ class GithubUpdates
     api("git/trees/#{app['sha']}?recursive=1")
   end
 
-  def download(files, sha, manifest)
+  def signature(sha, manifest, main: false)
+    if main && UpdateSignature.unsigned_main?
+      return {'mode'=>'unsigned-main'}
+    end
+    # Signatures live on a separate branch, keyed by immutable commit ID.
+    # The branch is untrusted storage; only the offline key authenticates it.
+    proof = connect('raw.githubusercontent.com') do |http|
+      JSON.parse(request(http, "/#{REPO}/update-signatures/#{sha}.json", UpdateSignature::MAX_PROOF * 2))
+    end
+    UpdateSignature.verify(proof, sha, manifest.keys)
+    proof
+  rescue UpdateSignature::Invalid, JSON::ParserError, Unavailable
+    raise Unavailable, 'Missing or invalid independent application signature. Check the trusted public key and signed commit.'
+  end
+
+  def download(files, sha, manifest, main: false)
+    proof = signature(sha, manifest, main: main)
     connect('raw.githubusercontent.com') do |http|
-      files.stage(sha, manifest) { |path| request(http, "/#{REPO}/#{sha}/app/#{path}", UpdateFiles::MAX) }
+      files.stage(sha, manifest, proof: proof) { |path| request(http, "/#{REPO}/#{sha}/app/#{path}", UpdateFiles::MAX) }
     end
   end
 end
@@ -246,7 +264,7 @@ module Updates
         label, sha = Timeout.timeout(60) { github.reference(row['source'], row['tag']) }
         raise GithubUpdates::Unavailable, 'The target changed. Check again before installing.' unless sha == row['sha']
         begin
-          status = Supervisor.request("app-stage #{sha}") { |on| Isolation.report(:updater, on) }
+          status = Supervisor.request("app-stage #{sha} #{row['source'] == 'main' ? 'main' : 'release'}") { |on| Isolation.report(:updater, on) }
           raise UpdateFiles::Invalid if status == 'unsafe'
           raise IOError unless status == 'ok'
         ensure
@@ -259,7 +277,7 @@ module Updates
           raise GithubUpdates::Unavailable, 'The target changed. Check again before installing.' if stage && sha != row['sha']
           manifest = files.manifest(tree)
           available = !files.current?(manifest)
-          github.download(files, sha, manifest) if stage && available
+          github.download(files, sha, manifest, main: row['source'] == 'main') if stage && available
           next_row.merge!('label'=>label, 'sha'=>sha, 'available'=>available)
         end
       end

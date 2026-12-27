@@ -70,7 +70,11 @@
     <span class="ms-auto badge bg-<%= tone %>-lt"><%= status %></span>
   </div>
   <div class="card-body">
-    <p>At startup and every <%= Updates.interval_hours(state) %> <%= Updates.interval_hours(state) == 1 ? 'hour' : 'hours' %>, the gateway checks for app, gem, Ruby and Angie updates. Installation is manual. App updates require a passing rubytest run on main for the exact commit.</p>
+    <p>At startup and every <%= Updates.interval_hours(state) %> <%= Updates.interval_hours(state) == 1 ? 'hour' : 'hours' %>, the gateway checks for app, gem, Ruby and Angie updates. Installation is manual. App updates require a passing rubytest run on main and an independent Ed25519 signature for the exact commit.</p>
+    <% if UpdateSignature.unsigned_main? %>
+      <div class="alert alert-warning">Development override: unsigned main updates are allowed. Release and pre-release signatures remain mandatory.</div>
+    <% end %>
+    <p class="text-secondary">App signing is separate from emergency Ruby, Angie and gem updates.</p>
     <% if update_files.skipped? %>
       <div class="alert alert-warning d-block" role="status">
         <strong>A prepared app update was set aside.</strong>

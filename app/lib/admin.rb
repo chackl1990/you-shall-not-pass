@@ -12,20 +12,20 @@ module Admin
   COMMON = %w[name enabled persist_access_log access_log_url access_log_paths target port certificate_id http3 default_rule conflict allow_ids deny_ids bypass_ids
               logic login user_list_ids otp_bypass_ids manager_ids].freeze
   FIELDS = {
-    'hosts'=>COMMON + Proxy::AVAILABILITY_FIELDS + Proxy::ERROR_PAGE_FIELDS + %w[type domains scheme upstream_http_version websockets cache block_exploits proxy_redirect proxy_buffering proxy_request_buffering upstream_keepalive acme_passthrough acme_port forward_auth advanced locations
+    'hosts'=>COMMON + Proxy::AVAILABILITY_FIELDS + Proxy::ERROR_PAGE_FIELDS + %w[type domains scheme upstream_http_version upstream_verify upstream_tls_name upstream_ca_pem websockets cache block_exploits proxy_redirect proxy_buffering proxy_request_buffering upstream_keepalive acme_passthrough acme_port forward_auth advanced locations
                          redirect_url redirect_code preserve_path force_ssl http2 hsts hsts_subdomains cloudflare_only],
-    'streams'=>COMMON + %w[incoming_port tcp udp stream_tls auth_domain timeout connection_mode],
+    'streams'=>COMMON + %w[incoming_port tcp udp stream_tls auth_domain timeout connection_mode connection_limit client_connection_limit],
     'users'=>%w[username name enabled admin totp_required email force_change],
     'user_lists'=>%w[name enabled type ldap_host ldap_port ldap_dn],
     'members'=>%w[list_id username name enabled email totp_required force_change],
     'lists'=>%w[name type entries list_ids enabled url format column interval description],
-    'settings'=>Proxy::ERROR_PAGE_FIELDS + %w[blocked_response login_delay landlock_mode timezone management_domain management_certificate_id global_ids trusted_proxies log_interval access_log_redact_terms stream_check_interval dns_grace geoip_source geoip_url retention advanced_http default_site default_redirect_url default_html worker_mode worker_count quic_gso tls_session_cache native_metrics],
+    'settings'=>Proxy::ERROR_PAGE_FIELDS + %w[blocked_response login_delay admin_remember remember_days session_hours api_token_days landlock_mode timezone management_domain management_certificate_id global_ids trusted_proxies log_interval access_log_redact_terms stream_check_interval dns_grace geoip_source geoip_url retention advanced_http default_site default_redirect_url default_html worker_mode worker_count quic_gso tls_session_cache native_metrics],
     'locks'=>%w[rule type scope expires_at]
   }.freeze
-  BOOLEAN = %w[maintenance_enabled persist_access_log enabled websockets cache block_exploits proxy_redirect proxy_buffering proxy_request_buffering upstream_keepalive acme_passthrough forward_auth preserve_path force_ssl http2 http3 hsts
+  BOOLEAN = %w[upstream_verify admin_remember maintenance_enabled persist_access_log enabled websockets cache block_exploits proxy_redirect proxy_buffering proxy_request_buffering upstream_keepalive acme_passthrough forward_auth preserve_path force_ssl http2 http3 hsts
                hsts_subdomains cloudflare_only tcp udp stream_tls admin totp_required force_change quic_gso tls_session_cache native_metrics].freeze
-  NUMBERS = %w[offline_port maintenance_port port acme_port ldap_port list_id incoming_port timeout redirect_code certificate_id management_certificate_id
-               dns_grace login_delay log_interval retention expires_at interval worker_count].freeze
+  NUMBERS = %w[offline_port maintenance_port port acme_port ldap_port list_id incoming_port timeout connection_limit client_connection_limit redirect_code certificate_id management_certificate_id
+               dns_grace login_delay remember_days session_hours api_token_days log_interval retention expires_at interval worker_count].freeze
 
   # Include aliases from the installed tzdata so saved and browser zones survive edits.
   SERVER_ZONES = Dir.glob('**/*', base: '/usr/share/zoneinfo').select do |name|
@@ -55,7 +55,7 @@ module Admin
       'Workspace'=>[['/','Overview','M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z'],
                     ['/hosts','Hosts','M3 4h18v6H3z M3 14h18v6H3z M6 7h1 M6 17h1'],
                     ['/streams','Streams','M3 7h18l-4 -4 M21 17H3l4 4']],
-      'Access'=>[['/users','Management users','M8 7a4 4 0 1 0 8 0a4 4 0 1 0 -8 0 M4 21v-2a6 5 0 0 1 6 -5h4a6 5 0 0 1 6 5v2'],
+      'Access'=>[['/confirm','Confirm sensitive actions','M12 3 3 6v5q1 7 9 10 8-3 9-10V6z M8 12l3 3 5-6'],['/users','Management users','M8 7a4 4 0 1 0 8 0a4 4 0 1 0 -8 0 M4 21v-2a6 5 0 0 1 6 -5h4a6 5 0 0 1 6 5v2'],
                  ['/user_lists','User lists','M3 7h7v5H3z M14 7h7v5h-7z M6 12v5h12v-5'],
                  ['/lists','Access lists','M9 5h12 M9 12h12 M9 19h12 M3 5h1 M3 12h1 M3 19h1'],
                  ['/locks','Security','M12 3 3 6v5q1 7 9 10 8-3 9-10V6z M8 12l3 3 5-6'],
@@ -68,7 +68,7 @@ module Admin
                      ['/updates','Updates','M3 12a9 9 0 1 1 3 6.7 M3 5v7h7 M12 7v9 M8 12l4 4 4-4'],
                      ['/settings','Settings','M4 6h16 M4 12h16 M4 18h16 M9 4v4 M16 10v4 M7 16v4']]
     }
-    links['Access'].select! { |url,*| url == '/locks' } unless @user['admin']
+    links['Access'].select! { |url,*| %w[/locks /confirm].include?(url) } unless @user['admin']
     links['Operations'].select! { |url,*| url == '/logs' } unless @user['admin']
     links['Operations'].reject! { |url,*| url == '/migration' } unless @user['admin'] && Migration.available?
     links
@@ -83,10 +83,34 @@ module Admin
     Store.all(kind).select { |row| Management.permitted?(@user,kind,row) }
   end
 
+  def require_confirmation!
+    return if @user['admin'] && Identity.recently_confirmed?(ticket)
+    raise ArgumentError, 'Confirm sensitive actions in the Access sidebar, then retry. No change was saved.'
+  end
+
+  def confirm_sensitive_action
+    raise Management::Forbidden unless Identity.manager?(@user)
+    return render('confirm','Confirm sensitive actions') unless @req.post?
+    wait = login_wait || auth_budget(@user['username'], 'confirmation')
+    return retry_login(wait) if wait
+    limited_auth(json({error:'Retry later'},429)) do
+      fields = sealed_fields
+      verified = Identity.confirm_credentials?(@user, fields['password'], fields['code'])
+      unless Access.attempt('admin', @ip, verified)
+        auth_budget(@user['username'], 'confirmation', failed:true)
+        login_delay
+        return error_page('Credentials could not be confirmed. Try again shortly.')
+      end
+      raise Management::Forbidden unless Identity.confirm_session(auth_token, @user)
+      redirect('/confirm?saved=1')
+    end
+  end
+
   def admin_routes
     @path = @path.delete_suffix('/') if @req.get? && @path != '/'
     case @path
     when '/' then return render('dashboard','Overview')
+    when '/confirm' then return confirm_sensitive_action
     when '/monitoring/history'
       return [404, App::HEADERS.dup, []] unless Store.monitoring? && @req.get?
       return [200, App::HEADERS.merge('content-type'=>'text/html; charset=utf-8'), [partial('http_history')]]
@@ -138,6 +162,7 @@ module Admin
     when '/monitoring/allow'
       raise Management::Forbidden unless @user['admin']
       return json({error:'Method not allowed'},405) unless @req.post?
+      require_confirmation!
       values = @req.POST['metrics_allow_ids']
       unless values.is_a?(Array) && values.first == '' && values.drop(1).all? { |id| id.is_a?(String) && id.match?(/\A[1-9]\d{0,18}\z/) }
         raise ArgumentError, 'Invalid metrics IP list selection.'
@@ -166,6 +191,7 @@ module Admin
       raise Management::Forbidden unless @user['admin']
       @external_token = Monitoring.external_token?
       if @req.post?
+        require_confirmation!
         raise Management::Forbidden if @external_token
         value = @req.POST['require_key']
         raise ArgumentError, 'Choose whether to require an API key.' unless %w[0 1].include?(value)
@@ -210,6 +236,7 @@ module Admin
     when '/updates'
       raise Management::Forbidden unless @user['admin']
       if @req.post?
+        require_confirmation! unless %w[check check_patch check_gems].include?(@params['action'])
         if Maintenance::ACTIONS.include?(@params['action'])
           Maintenance.submit(@params, @user)
           if %w[patch check_patch].include?(@params['action'])
@@ -225,6 +252,7 @@ module Admin
     when '/backups'
       raise Management::Forbidden unless @user['admin']
       if @req.post? && @params['action'] == 'restore'
+        require_confirmation!
         wait = login_wait
         return retry_login(wait) if wait
         return limited_auth(json({error:'Retry later'}, 429)) do
@@ -256,6 +284,7 @@ module Admin
       return render('backups','Backups')
     when '/migration','/config','/certificates/ca.pem'
       raise Management::Forbidden unless @user['admin']
+      require_confirmation! if @req.post?
       return operations
     end
     match = %r{\A/(hosts|streams|users|user_lists|members|lists|settings|locks|certificates)(?:/(new|\d+)(?:/(delete|timeout|renew|refresh|rollback|revoke|replace|download|inspect))?)?\z}.match(@path)
@@ -338,10 +367,10 @@ module Admin
   def form_data
     result = @record ? {'id'=>@record['id']} : {}
     FIELDS.fetch(@kind).each do |key|
-      next if !@user['admin'] && %w[advanced locations manager_ids proxy_request_buffering upstream_keepalive].include?(key)
+      next if !@user['admin'] && Management::ADMIN_RESOURCE_FIELDS.include?(key)
       value = @params[key]
       next if (Proxy::AVAILABILITY_FIELDS.include?(key) || Proxy::ERROR_PAGE_FIELDS.include?(key)) && !@params.key?(key)
-      next if %w[worker_mode worker_count quic_gso tls_session_cache native_metrics proxy_request_buffering upstream_keepalive].include?(key) && !@params.key?(key)
+      next if %w[worker_mode worker_count quic_gso tls_session_cache native_metrics proxy_request_buffering upstream_keepalive upstream_verify upstream_ca_pem admin_remember].include?(key) && !@params.key?(key)
       next if key == 'landlock_mode' && (value.nil? || Isolation.overridden?)
       result[key] = if @kind == 'hosts' && key == 'certificate_id' && !@record && (value.nil? || value == 'auto')
                       Certificates.preferred(host_domains)
@@ -362,7 +391,7 @@ module Admin
                       value.lines.map(&:strip).reject(&:empty?).uniq
                     elsif key == 'entries'
                       value.to_s.split(/[\s,]+/).reject(&:empty?).uniq
-                    elsif %w[offline_html maintenance_html error_html].include?(key)
+                    elsif %w[offline_html maintenance_html error_html upstream_ca_pem].include?(key)
                       raise ArgumentError unless value.is_a?(String)
                       value
                     elsif key == 'locations'
@@ -436,7 +465,21 @@ module Admin
     result
   end
 
+  def confirm_export_password!
+    raise Management::Forbidden if login_wait || auth_budget(@user['username'], 'confirmation')
+    verified = limited_auth(false) { Identity.matches?(@user['password_hash'], sealed_fields['password']) }
+    unless Access.attempt('admin', @ip, verified)
+      auth_budget(@user['username'], 'confirmation', failed:true)
+      login_delay
+      raise Management::Forbidden
+    end
+  end
+
   def mutate(action)
+    if %w[users members user_lists settings locks].include?(@kind) && @user['admin'] ||
+       action == 'rollback' || (@kind == 'certificates' && (action == 'revoke' || action == 'replace' || action == 'delete' || (action == 'download' && @params['include_key']=='1')))
+      require_confirmation!
+    end
     id = @record&.fetch('id')
     if action == 'delete'
       Management.delete(@kind,id,@user)
@@ -453,7 +496,7 @@ module Admin
       when ['certificates','download']
         private_key = @params['include_key']=='1'
         if private_key
-          raise Management::Forbidden unless Identity.matches?(@user['password_hash'],sealed_fields['password'])
+          confirm_export_password!
         end
         archive = Certificates.download(id,include_private_key: private_key)
         Management.audit(@user,private_key ? 'Exported certificate with private key' : 'Exported public certificate',"certificates:#{id}")
@@ -470,7 +513,7 @@ module Admin
         Certificates.replace(id,fullchain:chain,private_key:private_key) { Proxy.apply }
         Management.audit(@user,'Replaced certificate',"certificates:#{id}")
       when ['certificates','revoke']
-        raise Management::Forbidden unless Identity.matches?(@user['password_hash'],sealed_fields['password'])
+        confirm_export_password!
         Certificates.revoke(id,reason:@params['reason'])
         Management.audit(@user,'Revoked certificate',"certificates:#{id}")
       when ['lists','refresh']
@@ -484,6 +527,9 @@ module Admin
         # always used HTTP/1.1, even when the current host uses HTTP/3.
         if @kind == 'hosts' && snapshot['type'] == 'proxy' && !snapshot.key?('upstream_http_version')
           snapshot['upstream_http_version'] = '1.1'
+        end
+        if @kind == 'hosts' && snapshot['type'] == 'proxy' && !snapshot.key?('upstream_verify')
+          snapshot.merge!('upstream_verify'=>false, 'upstream_tls_name'=>'', 'upstream_ca_pem'=>'')
         end
         Management.save(@kind,snapshot,@user)
       when ['streams','revoke'] then Gate.clear_leases(id)

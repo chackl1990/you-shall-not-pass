@@ -13,25 +13,39 @@ module ApiTokens
   extend self
 
   def table
-    Store.db.create_table?(:api_tokens) do
+    db = Store.db
+    return @token_table if @token_db.equal?(db)
+    db.create_table?(:api_tokens) do
       String :verifier, primary_key: true
       Integer :uid, index: true
       String :fp, null: false
       String :kind, null: false
       String :ip
       Integer :expires, index: true
+      Integer :absolute_expires
+      Integer :confirmed_until
     end
-    Store.db[:api_tokens]
+    unless Store.db.schema(:api_tokens).any? { |name,_| name == :absolute_expires }
+      Store.db.alter_table(:api_tokens) { add_column :absolute_expires, Integer }
+    end
+    unless db.schema(:api_tokens).any? { |name,_| name == :confirmed_until }
+      db.alter_table(:api_tokens) { add_column :confirmed_until, Integer }
+    end
+    @token_table = db[:api_tokens]
+    @token_db = db
+    @token_table
   end
 
-  def issue(user, challenge_ip: nil)
+  def issue(user, challenge_ip: nil, absolute_expires: nil, confirmed_until: nil)
     now = Time.now.to_i
     token = SecureRandom.urlsafe_base64(32)
-    expires = now + (challenge_ip ? 120 : 3600)
+    confirmed_until ||= now + Identity::CONFIRM_WINDOW unless absolute_expires || challenge_ip
+    absolute_expires ||= now + Store.settings.fetch('api_token_days', 7).to_i.clamp(1, 30) * Identity::DAY
+    expires = [now + (challenge_ip ? 120 : 3600), absolute_expires].min
     tokens = table
     tokens.where { expires <= now }.delete
     tokens.insert(verifier: Identity.digest(token), uid: user['id'], ip: challenge_ip,
-                  fp: Identity.fingerprint('admin', {}, user), expires: expires,
+                  fp: Identity.fingerprint('admin', {}, user), expires: expires, absolute_expires: absolute_expires, confirmed_until: confirmed_until,
                   kind: challenge_ip ? 'challenge' : 'admin')
     return {requires_2fa: true, challenge_token: token} if challenge_ip
     {token: token, expires: Time.at(expires).utc.iso8601}
@@ -40,8 +54,9 @@ module ApiTokens
   def rotate(token)
     Store.db.transaction(mode: :immediate) do
       actor = lookup(token)
-      next unless actor && table.where(verifier: Identity.digest(token)).delete == 1
-      issue(actor)
+      row = table[verifier: Identity.digest(token)]
+      next unless actor && row && table.where(verifier: Identity.digest(token)).delete == 1
+      issue(actor, absolute_expires: row[:absolute_expires] || row[:expires], confirmed_until: row[:confirmed_until])
     end
   end
 
@@ -107,12 +122,12 @@ module ApiRoutes
     'stream'=>{'incoming_port'=>'incoming_port','forwarding_host'=>'target','forwarding_port'=>'port',
                'tcp_forwarding'=>'tcp','udp_forwarding'=>'udp','certificate_id'=>'certificate_id','enabled'=>'enabled'}
   }.freeze
-  TEXT = %w[connection_mode error_page_mode offline_action offline_scheme offline_target maintenance_action maintenance_scheme maintenance_target name type scheme upstream_http_version target redirect_url auth_domain login default_rule conflict logic path].freeze
-  NUMBERS = %w[offline_port maintenance_port port acme_port incoming_port timeout redirect_code certificate_id].freeze
-  FLAGS = %w[maintenance_enabled enabled proxy_redirect proxy_buffering acme_passthrough tcp udp stream_tls websockets cache block_exploits forward_auth force_ssl http2 http3 hsts
+  TEXT = %w[connection_mode error_page_mode offline_action offline_scheme offline_target maintenance_action maintenance_scheme maintenance_target name type scheme upstream_http_version upstream_tls_name target redirect_url auth_domain login default_rule conflict logic path].freeze
+  NUMBERS = %w[offline_port maintenance_port port acme_port incoming_port timeout connection_limit client_connection_limit redirect_code certificate_id].freeze
+  FLAGS = %w[upstream_verify maintenance_enabled enabled proxy_redirect proxy_buffering acme_passthrough tcp udp stream_tls websockets cache block_exploits forward_auth force_ssl http2 http3 hsts
              hsts_subdomains preserve_path cloudflare_only].freeze
   IDS = %w[allow_ids deny_ids bypass_ids otp_bypass_ids user_list_ids manager_ids].freeze
-  PUBLIC_FIELDS = (TEXT + NUMBERS + FLAGS + IDS + %w[domains locations offline_html maintenance_html error_html]).freeze
+  PUBLIC_FIELDS = (TEXT + NUMBERS + FLAGS + IDS + %w[domains locations offline_html maintenance_html error_html upstream_ca_pem]).freeze
 
   PREVIEW_READS = %r{\A/api/(?:(?:v1/)?(?:users/me|reports/hosts)|logs/(?:sources|tail)|(?:v1/(?:hosts|streams)|nginx/(?:proxy-hosts|redirection-hosts|dead-hosts|streams))(?:/[1-9]\d{0,16})?)\z}
 
@@ -200,12 +215,38 @@ module ApiRoutes
     object
   end
 
+  def api_recent_confirmation?
+    return false unless Identity.manager?(@actor)
+    row = ApiTokens.table[verifier:Identity.digest(@bearer), kind:'admin']
+    return true if Identity.recently_confirmed?(row)
+    return false unless @req.get_header('HTTP_X_CONFIRM_PASSWORD')
+    api_confirm_actor?
+  end
+
   def api_confirm_admin?
-    return false if login_wait
-    return false unless @actor['admin'] && Access.lock('admin', @ip) != :soft
-    verified = Identity.matches?(@actor['password_hash'], @req.get_header('HTTP_X_CONFIRM_PASSWORD'))
+    @actor['admin'] && api_confirm_actor?
+  end
+
+  def api_confirm_actor?
+    return false if login_wait || auth_budget(@actor['username'], 'confirmation')
+    return false unless Identity.manager?(@actor) && Access.lock('admin', @ip) != :soft
+    row = ApiTokens.table[verifier:Identity.digest(@bearer), kind:'admin']
+    return false unless row
+    password = @req.get_header('HTTP_X_CONFIRM_PASSWORD')
+    verified = limited_auth(false) do
+      if Identity.recently_confirmed?(row)
+        Identity.matches?(@actor['password_hash'], password)
+      else
+        Identity.confirm_credentials?(@actor, password, @req.get_header('HTTP_X_CONFIRM_CODE'))
+      end
+    end
     accepted = Access.attempt('admin', @ip, verified)
-    login_delay unless accepted
+    if accepted && !Identity.recently_confirmed?(row)
+      ApiTokens.table.where(verifier:row[:verifier]).update(confirmed_until:Time.now.to_i + Identity::CONFIRM_WINDOW)
+    elsif !accepted
+      auth_budget(@actor['username'], 'confirmation', failed:true)
+      login_delay
+    end
     accepted
   end
 
@@ -230,9 +271,16 @@ module ApiRoutes
     wait = login_wait
     return retry_login(wait) if wait
     body = api_payload
+    stage = second_factor ? 'otp' : 'password'
+    name = second_factor ? nil : body['identity']
+    wait = auth_budget(name, stage)
+    return retry_login(wait) if wait
     unless Access.lock('admin', @ip) == :soft
       if second_factor
         user = ApiTokens.lookup(body['challenge_token'], challenge_ip: @ip)
+        name = user&.dig('username')
+        wait = auth_budget(name, stage)
+        return retry_login(wait) if wait
         user = nil unless user && user['totp_secret'] &&
                           Identity.accept_code(Store.decrypt(user['totp_secret']), body['code'])
       else
@@ -246,6 +294,7 @@ module ApiRoutes
       end
     end
     return json(ApiTokens.issue(user)) if Access.attempt('admin', @ip, !!user)
+    auth_budget(name, stage, failed: true)
     login_delay
     api_error(401)
   end
@@ -395,6 +444,7 @@ module ApiRoutes
     attrs.each do |key, value|
       raise ArgumentError if (Proxy::AVAILABILITY_FIELDS.include?(key) || Proxy::ERROR_PAGE_FIELDS.include?(key)) && kind != 'hosts'
       valid = case key
+              when 'upstream_ca_pem' then value.is_a?(String) && value.bytesize <= 65_536
               when 'offline_html', 'maintenance_html', 'error_html' then value.is_a?(String) && value.bytesize <= 262_144
               when *TEXT then value.is_a?(String) && value.bytesize <= 2048
               when *NUMBERS then (key == 'certificate_id' && value.nil?) || value.is_a?(Integer)

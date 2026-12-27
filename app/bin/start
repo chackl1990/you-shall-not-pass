@@ -40,6 +40,7 @@ ENV['TZ'] = Store.settings.fetch('timezone','Europe/Vienna')
 Access.setup
 Gate.setup
 Identity.setup
+ApiTokens.table # additive migrations before serving concurrent requests
 management_renewed = Certificates.setup
 Store.db[:leases].delete
 acl_refresh = Queue.new

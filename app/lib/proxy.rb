@@ -58,7 +58,7 @@ module Proxy
   end
 
   def new_host(websockets: true)
-    {'force_ssl'=>true, 'upstream_http_version'=>'1.1', 'http2'=>true, 'http3'=>true, 'websockets'=>websockets, 'block_exploits'=>true,
+    {'force_ssl'=>true, 'upstream_verify'=>true, 'upstream_http_version'=>'1.1', 'http2'=>true, 'http3'=>true, 'websockets'=>websockets, 'block_exploits'=>true,
      'proxy_redirect'=>false, 'proxy_buffering'=>false, 'proxy_request_buffering'=>true, 'upstream_keepalive'=>false,
      'tuning'=>TUNING.merge('proxy_read_timeout'=>websockets ? '3600s' : '120s').transform_values { |value| {'enabled'=>true, 'value'=>value} }}
   end
@@ -289,7 +289,36 @@ module Proxy
       Array(item['locations']).all? { |route| route.is_a?(Hash) && route['scheme'] == 'https' }
   end
 
+  def upstream_ca(item)
+    raw = item.fetch('upstream_ca_pem', '')
+    raise ConfigError, 'CA bundle must be PEM text of up to 64 KiB' unless raw.is_a?(String) && raw.bytesize <= 65_536
+    return '' if raw.strip.empty?
+    blocks = raw.scan(/-----BEGIN CERTIFICATE-----[\r\nA-Za-z0-9+\/=]+-----END CERTIFICATE-----/)
+    remainder = raw.dup
+    blocks.each { |block| remainder.sub!(block, '') }
+    raise ConfigError, 'Enter only CA certificates, not private keys' unless remainder.strip.empty? && blocks.size.between?(1, 16)
+    blocks.map do |pem|
+      cert = OpenSSL::X509::Certificate.new(pem)
+      raise ConfigError, 'Every certificate in the trust bundle must be a CA' unless cert.extensions.any? { |e| e.oid == 'basicConstraints' && e.value.split(',').map(&:strip).include?('CA:TRUE') }
+      cert.to_pem
+    end.join
+  rescue OpenSSL::X509::CertificateError
+    raise ConfigError, 'Invalid upstream CA certificate'
+  end
+
+  def upstream_ca_filename(pem) = "upstream-ca-#{Digest::SHA256.hexdigest(pem)}.pem"
+
+  def upstream_tls_name(item)
+    value = item.fetch('upstream_tls_name', '')
+    raise ConfigError, 'Invalid expected certificate DNS name' unless value.is_a?(String)
+    return '' if value.empty?
+    raise ConfigError, 'Expected certificate name must be a DNS hostname' if value.include?(':')
+    host(value)
+  end
+
   def upstream_version(item)
+    upstream_tls_name(item)
+    upstream_ca(item)
     version = item.fetch('upstream_http_version', '1.1')
     raise ConfigError, 'Choose upstream HTTP/1.1, HTTP/2 or HTTP/3' unless UPSTREAM_VERSIONS.key?(version)
     return version if version == '1.1'
@@ -379,6 +408,9 @@ module Proxy
     raise ConfigError, 'HTTP, HTTPS, management and metrics ports must differ' unless ports.uniq.size == ports.size
     used = {}
     streams.each do |stream|
+      {'connection_limit'=>1..352,'client_connection_limit'=>1..352}.each do |key, range|
+        raise ConfigError, "Invalid #{key}" if stream.key?(key) && !(stream[key].is_a?(Integer) && range.cover?(stream[key]))
+      end
       raise ConfigError, 'Choose a stream connection mode' unless %w[restricted unrestricted].include?(stream.fetch('connection_mode', 'unrestricted'))
       listen = port(stream['incoming_port'])
       raise ConfigError, 'Reserved HTTP, management or metrics port' if ports.include?(listen)
@@ -977,7 +1009,12 @@ module Proxy
     # Keep existing HTTPS/1.1 deployments unchanged. Verify the destination
     # name for new TLS modes and never resume an unverified HTTP/1.1 session
     # cached for the same backend address.
-    verify = version != '1.1'
+    verify = route['scheme'] == 'https' && (version != '1.1' || item['upstream_verify'] == true)
+    # A custom route may point to a different TLS identity. Never override
+    # its certificate name with the primary host's expected DNS name.
+    expected_name = index.zero? ? upstream_tls_name(item) : ''
+    ca = verify ? upstream_ca(item) : ''
+    trust = ca.empty? ? '/etc/ssl/certs/ca-certificates.crt' : "#{directory}/#{upstream_ca_filename(ca)}"
     check = <<~NGINX
       location = #{uri} {
         internal;
@@ -1036,8 +1073,9 @@ module Proxy
           proxy_ignore_headers X-Accel-Redirect;
           proxy_ssl_server_name on;
           #{'proxy_ssl_verify on;' if verify}
+          #{"proxy_ssl_name #{expected_name};" if verify && !expected_name.empty?}
           #{'proxy_ssl_session_reuse off;' if verify}
-          #{'proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;' if verify}
+          #{"proxy_ssl_trusted_certificate #{trust}; proxy_ssl_verify_depth 4;" if verify}
           #{proxy_settings(item, route)}
           #{item['cache'] ? 'expires $asset_age;' : ''}
           #{RamEvents.directives(route['advanced'])}
@@ -1703,6 +1741,14 @@ module Proxy
       hosts.each do |item|
         next unless item['type'] == 'proxy'
         validate_availability!(item)
+        ca = upstream_ca(item)
+        unless ca.empty?
+          destination = "#{dir}/#{upstream_ca_filename(ca)}"
+          unless File.file?(destination) && File.read(destination) == ca
+            File.write(temp, ca, perm: 0o600)
+            File.rename(temp, destination)
+          end
+        end
         mode = item['maintenance_enabled'] ? 'maintenance' : 'offline'
         next if availability_action(item, mode) == 'neutral' || availability_html(item, mode).empty?
         File.write(temp, availability_html(item, mode), perm: 0o600)

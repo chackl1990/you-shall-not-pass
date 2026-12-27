@@ -12,6 +12,7 @@ module Management
   extend self
   Forbidden = Class.new(StandardError)
   RESOURCES = %w[hosts streams].freeze
+  ADMIN_RESOURCE_FIELDS = %w[manager_ids advanced locations tuning basic_credentials proxy_request_buffering upstream_keepalive domains certificate_id incoming_port auth_domain tcp udp stream_tls type upstream_verify upstream_tls_name upstream_ca_pem].freeze
   DEFAULT_SITES = %w[block 444 403 404 welcome redirect html].freeze
   KINDS = %w[hosts streams users user_lists members lists locks settings certificates].freeze
   REFERENCES = {
@@ -97,6 +98,9 @@ module Management
       Proxy.validate_console!(row) if row['type'] == 'management'
       raise ArgumentError, 'Locations must be an array of objects' unless row.fetch('locations',[]).is_a?(Array) && Array(row['locations']).all? { |a| a.is_a?(Hash) }
     else
+      {'connection_limit'=>1..352,'client_connection_limit'=>1..352}.each do |key, range|
+        raise ArgumentError, "Invalid #{key}" if row.key?(key) && !(row[key].is_a?(Integer) && range.cover?(row[key]))
+      end
       raise ArgumentError, 'Choose a stream connection mode' unless Gate::CONNECTION_MODES.key?(Gate.connection_mode(row))
       raise ArgumentError, 'Choose a timeout between 5 and 3600 seconds' unless row.fetch('timeout',30).to_i.between?(5,3600)
     end
@@ -147,7 +151,7 @@ module Management
       raise Forbidden unless permitted?(user,kind,old)
       raise Forbidden unless user['admin'] || RESOURCES.include?(kind)
       if !user['admin']
-        %w[manager_ids advanced locations tuning basic_credentials proxy_request_buffering upstream_keepalive].each do |key|
+        ADMIN_RESOURCE_FIELDS.each do |key|
           raise Forbidden if input.key?(key) && input[key] != old[key]
         end
       end
@@ -155,8 +159,10 @@ module Management
       raise Forbidden if review && !user['admin']
       row = (old || {}).merge(input)
       if kind == 'hosts'
+        row['upstream_verify'] = true if !old && !row.key?('upstream_verify')
+        raise ArgumentError, 'Invalid upstream certificate verification setting' if row.key?('upstream_verify') && ![true,false].include?(row['upstream_verify'])
         if row['type'] != 'proxy'
-          (%w[upstream_http_version upstream_keepalive proxy_request_buffering] + Proxy::AVAILABILITY_FIELDS).each { |key| row.delete(key) }
+          (%w[upstream_http_version upstream_keepalive proxy_request_buffering upstream_verify upstream_tls_name upstream_ca_pem] + Proxy::AVAILABILITY_FIELDS).each { |key| row.delete(key) }
         elsif !input.key?('upstream_http_version') && !Proxy.upstream_tls?(row) && row.key?('upstream_http_version')
           # Partial edits can remove TLS without resubmitting the selector.
           # Explicitly requesting an incompatible protocol still fails validation.

@@ -20,6 +20,7 @@ module AuthRoutes
       @challenges = SizedQueue.new(1)
       @clients = {}
       @deadlines = {}
+      @failures = {}
       @lock = Mutex.new
     end
 
@@ -38,6 +39,30 @@ module AuthRoutes
         return (deadline - now).ceil if deadline > now
         @deadlines.delete(key)
         nil
+      end
+    end
+
+    # Fixed 60-second windows, bounded memory, no database writes or timers.
+    # Account names (including nonexistent ones) are hashed and scoped. Only
+    # failures count; nobody can create a permanent account or service lock.
+    def failure_budget(scope, ip, name, stage, failed: false)
+      keys = [[[:network, scope, Access.rate_address(ip), stage], 5],
+              [[:service, scope, stage], 60]]
+      if name.is_a?(String) && name.bytesize <= 512
+        keys << [[:account, scope == 'admin' ? 'management' : 'application', Identity.digest(name.downcase), stage], 5]
+      end
+      now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      @lock.synchronize do
+        wait = nil
+        keys.each do |key, limit|
+          deadline, count = @failures.delete(key) || [now + 60, 0]
+          deadline, count = now + 60, 0 if deadline <= now
+          count += 1 if failed
+          @failures[key] = [deadline, count] if count.positive?
+          wait = [wait.to_i, (deadline - now).ceil].max if count >= limit
+        end
+        @failures.shift while @failures.size > CHALLENGE_CLIENT_LIMIT
+        wait
       end
     end
 
@@ -103,7 +128,7 @@ module AuthRoutes
   end
 
   def basic_sign_in(name = nil, password = nil)
-    return false if login_wait
+    return false if login_wait || auth_budget(name, 'password')
     user = unless %i[hard soft].include?(Access.lock(@scope, @ip))
              Identity.password_user(@scope, @resource, name, password)
            end
@@ -112,7 +137,10 @@ module AuthRoutes
       return false
     end
     accepted = Access.attempt(@scope, @ip, !!user)
-    login_delay unless accepted
+    unless accepted
+      auth_budget(name, 'password', failed: true)
+      login_delay
+    end
     accepted
   end
 
@@ -141,6 +169,7 @@ module AuthRoutes
     when '/_gate/setup' then @scope == 'admin' && Store.all('users').empty?
     when '/_gate/verify' then ticket && %w[verify enroll].include?(ticket[:step])
     when '/_gate/change' then basic_host? || current_user || (ticket && ticket[:step] == 'change')
+    when '/confirm' then @scope == 'admin' && current_user
     when '/_gate/account' then @scope == 'admin' && current_user && current_user['totp_secret'].to_s.empty?
     when %r{\A/(?:backups|(?:users|members)(?:/[1-9]\d{0,18})?|certificates(?:/[1-9]\d{0,18}/(?:download|replace|revoke))?)\z}
       @scope == 'admin' && current_user && current_user['admin']
@@ -164,7 +193,7 @@ module AuthRoutes
       busy[1]['retry-after'] = '5'
       if challenge
         limits = form_limits
-        return busy unless limits.challenge_allowed?(@ip)
+        return busy unless limits.challenge_allowed?(Access.rate_address(@ip))
         with_auth_slot(limits.challenges, busy) { limited_auth(busy) { dispatch_auth } }
       else
         limited_auth(busy) { dispatch_auth }
@@ -220,10 +249,14 @@ module AuthRoutes
     response
   end
 
-  def login_wait = form_limits.cooldown(@scope, @ip)
+  def login_wait = form_limits.cooldown(@scope, Access.rate_address(@ip))
+
+  def auth_budget(name, stage, failed: false)
+    form_limits.failure_budget(@scope, @ip, name, stage, failed: failed)
+  end
 
   def login_delay
-    form_limits.cooldown(@scope, @ip, Store.settings.fetch('login_delay', 5).to_i.clamp(2, 60))
+    form_limits.cooldown(@scope, Access.rate_address(@ip), Store.settings.fetch('login_delay', 5).to_i.clamp(2, 60))
   end
 
   def retry_login(seconds)
@@ -239,6 +272,7 @@ module AuthRoutes
   end
 
   def issue_login(user, step: 'active', pending: nil, remember: false)
+    remember &&= Identity.remember_allowed?(@scope)
     Identity.destroy(auth_token, scope:@scope) if auth_token
     token = Identity.issue(@scope, @resource, user, remember: remember, step: step, pending: pending)
     path = case step
@@ -252,7 +286,7 @@ module AuthRoutes
                redirect(path)
              end
     options = { value: token, secure: true, httponly: true, same_site: :strict, path: '/' }
-    options[:max_age] = Identity::REMEMBER if remember && step == 'active'
+    options[:max_age] = Identity.remember_duration if remember && step == 'active'
     Rack::Utils.set_cookie_header!(result[1], auth_cookie, options)
     result
   end
@@ -293,17 +327,27 @@ module AuthRoutes
     code_only = @resource['login'] == 'totp' && @scope != 'admin'
     return denied if @params.key?('username') == code_only
     return invalid_login(:login) if %i[hard soft].include?(Access.lock(@scope, @ip))
+    stage = code_only ? 'otp' : 'password'
+    name = @params['username']
+    wait = auth_budget(name, stage)
+    return retry_login(wait) if wait
     fields = sealed_fields(code_only ? :otp : :password)
     remember = !@scope.start_with?('streams:') && @params['remember'] == '1'
     if code_only
       valid = Array(@resource['totp_keys']).any? do |item|
         item.fetch('enabled', true) && Identity.accept_code(Store.decrypt(item.fetch('secret')), fields['code'])
       end
-      return invalid_login(:login) unless valid
+      unless valid
+        auth_budget(nil, stage, failed: true)
+        return invalid_login(:login)
+      end
       return complete_login(nil, false)
     end
     user = Identity.password_user(@scope, @resource, @params['username'], fields['password'])
-    return invalid_login(:login) unless user
+    unless user
+      auth_budget(name, stage, failed: true)
+      return invalid_login(:login)
+    end
 
     if Identity.totp_required?(@scope, @resource, user)
       if user['totp_secret'].to_s.empty?
@@ -333,10 +377,15 @@ module AuthRoutes
       @secret = secret
     end
     return auth_page(:verify, enroll ? 'Set up your authenticator' : 'Two-step verification') unless @req.post?
+    wait = auth_budget(user['username'], 'otp')
+    return retry_login(wait) if wait
     code = sealed_fields(enroll ? :otp : :verify)['code']
     return invalid_login(:verify) if %i[soft hard].include?(Access.lock(@scope, @ip))
     valid = Identity.accept_code(secret, code) || (!enroll && Identity.accept_recovery(user, code))
-    return invalid_login(:verify) unless valid
+    unless valid
+      auth_budget(user['username'], 'otp', failed: true)
+      return invalid_login(:verify)
+    end
     return complete_login(user, ticket[:boot].nil?) unless enroll
 
     Store.db.transaction(mode: :immediate) do
@@ -381,6 +430,9 @@ module AuthRoutes
     forced = ticket && ticket[:step] == 'change'
     return redirect(login_path) unless basic_host? || forced || current_user
     return redirect('/_gate/account') if !basic_host? && !local_password?(ticket[:user])
+    if @scope == 'admin' && !forced && !Identity.recently_confirmed?(ticket)
+      return redirect('/confirm')
+    end
     return auth_page(:change, 'Change password') if @req.get?
     return denied unless @params.key?('username') == basic_host?
     fields = sealed_fields(:change)

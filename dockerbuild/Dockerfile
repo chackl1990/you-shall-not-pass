@@ -23,6 +23,7 @@ LABEL org.opencontainers.image.title="YouShallNotPass" \
       org.opencontainers.image.description="Self-hosted Angie OSS reverse proxy with a Ruby dashboard, automatic HTTPS, LDAP, TOTP, and TCP/UDP forwarding. Runs in Docker."
 ARG GATE_REVISION=development
 ENV GATE_REVISION=$GATE_REVISION
+COPY dockerbuild/update-signing.pub /etc/ysnp-update-signing.pub
 COPY app/ ./
 RUN ruby --disable=all bin/compile_portal > lib/portal_templates.rb
 USER 0:0

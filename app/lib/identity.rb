@@ -16,9 +16,22 @@ module Identity
   extend self
   DAY = 86_400
   SESSION = 12 * 3600
-  REMEMBER = 90 * DAY
+  REMEMBER = 90 * DAY # legacy upper bound
+  DEFAULT_REMEMBER = 30 * DAY
+  def remember_allowed?(scope)
+    !scope.start_with?('streams:') && (scope != 'admin' || Store.settings['admin_remember'] == true)
+  end
+
+  def remember_duration
+    Store.settings.fetch('remember_days', 30).to_i.clamp(1, 90) * DAY
+  end
+
+  def session_duration
+    Store.settings.fetch('session_hours', 12).to_i.clamp(1, 24) * 3600
+  end
   BOOT = SecureRandom.hex(16).freeze
   FORM_LIFETIME = 600
+  CONFIRM_WINDOW = 300
   FORM_SECRET = SecureRandom.random_bytes(32).freeze
   private_constant :FORM_SECRET
 
@@ -27,6 +40,7 @@ module Identity
   def same?(a, b) = OpenSSL.fixed_length_secure_compare(digest(a), digest(b))
 
   def setup
+    @dummy_hash ||= password_hash(SecureRandom.hex(32)).freeze
     @setup_tokens = SetupToken.new
     Store.db.create_table?(:identities) do
       String :verifier, primary_key: true
@@ -37,6 +51,10 @@ module Identity
       String :pending
       String :boot
       Integer :expires, index: true
+      Integer :confirmed_until
+    end
+    unless Store.db.schema(:identities).any? { |name,_| name == :confirmed_until }
+      Store.db.alter_table(:identities) { add_column :confirmed_until, Integer }
     end
     Store.db.create_table?(:recovery_codes) do
       String :verifier, primary_key: true
@@ -97,6 +115,10 @@ module Identity
     false
   end
 
+  def usable_password_hash?(hash)
+    hash.is_a?(String) && (hash.match?(/\A\$argon2id\$v=19\$m=[0-9]+,t=[0-9]+,p=[0-9]+\$[A-Za-z0-9+\/]+\$[A-Za-z0-9+\/]+\z/) || hash.match?(/\A\$2[aby]\$[0-9]{2}\$[.\/A-Za-z0-9]{53}\z/))
+  end
+
   def manager?(user)
     user && !user.key?('list_id') && user['enabled'] &&
       (user['admin'] || (user['id'].is_a?(Integer) && !@assignment.call(uid:user['id']).empty?))
@@ -133,24 +155,33 @@ module Identity
     return unless password.is_a?(String) && password.bytesize.between?(1, 512)
     if scope == 'admin'
       user = Store.all('users').find { |u| u['username'] == username }
-      return user if manager?(user) && matches?(user['password_hash'], password)
+      if manager?(user) && usable_password_hash?(user['password_hash'])
+        return upgrade_bcrypt('users', user, password) if matches?(user['password_hash'], password)
+      else
+        matches?(@dummy_hash, password)
+      end
       return
     end
 
     # Every candidate belongs to exactly one list. A directory entry must bind
     # successfully even if a stale local verifier is present after a conversion.
+    checked_local = false
     candidates = Store.all('members').select do |member|
       next false unless member['username'] == username
       list = member_list(member)
       next false unless list && permitted?(scope, resource, member, list:list)
       case list&.dig('type')
-      when 'local' then matches?(member['password_hash'], password)
+      when 'local'
+        next false unless usable_password_hash?(member['password_hash'])
+        checked_local = true
+        matches?(member['password_hash'], password)
       when 'ldap'
         require_relative 'directory' unless defined?(Directory)
         Directory.valid?(list, username, password)
       else false
       end
     end
+    matches?(@dummy_hash, password) unless checked_local
     # Prefer the stronger requirement for equally valid credentials. Two
     # conflicting mandatory actions without a common account fail closed.
     if candidates.length > 1
@@ -159,7 +190,21 @@ module Identity
       candidates &= otp unless otp.empty?
       candidates &= change unless change.empty?
     end
-    candidates.max_by { |member| member['totp_secret'].to_s.empty? ? 0 : 1 }
+    user = candidates.max_by { |member| member['totp_secret'].to_s.empty? ? 0 : 1 }
+    upgrade_bcrypt('members', user, password)
+  end
+
+  # Preserve legacy bcrypt credentials longer than bcrypt's 72-byte input
+  # boundary. For unambiguous successful local logins, replace the verifier
+  # once, without imposing the new-password minimum on imported accounts.
+  def upgrade_bcrypt(kind,user,password)
+    return user unless user && user['password_hash'].to_s.match?(/\A\$2[aby]\$/) && password.bytesize <= 72
+    return user if kind == 'members' && member_list(user)&.dig('type') != 'local'
+    upgraded = Argon2::Password.create(password, t_cost:3, m_cost:15, p_cost:1)
+    Store.db.transaction(mode: :immediate) do
+      next unless Store.get(kind,user['id']) == user
+      Store.save(kind,user.merge('password_hash'=>upgraded))
+    end
   end
 
   def totp_required?(scope, resource, user)
@@ -237,12 +282,31 @@ module Identity
 
   def issue(scope, resource, user, remember: false, step: 'active', pending: nil)
     token = SecureRandom.urlsafe_base64(32)
-    ttl = step != 'active' ? 300 : (remember ? REMEMBER : SESSION)
+    remember &&= remember_allowed?(scope)
+    ttl = step != 'active' ? 300 : (remember ? remember_duration : session_duration)
     identities.insert(verifier: digest(token), scope: scope, uid: user&.dig('id'),
                       fingerprint: fingerprint(scope, resource, user), step: step,
                       pending: pending && Store.encrypt(pending), boot: remember ? nil : BOOT,
-                      expires: Time.now.to_i + ttl)
+                      expires: Time.now.to_i + ttl,
+                      confirmed_until: scope == 'admin' && step == 'active' ? Time.now.to_i + CONFIRM_WINDOW : nil)
     token
+  end
+
+  def recently_confirmed?(row)
+    row && row[:confirmed_until].to_i > Time.now.to_i
+  end
+
+  def confirm_credentials?(user, password, code)
+    return false unless matches?(user['password_hash'], password)
+    return true if user['totp_secret'].to_s.empty? && !user['totp_required']
+    return false if user['totp_secret'].to_s.empty?
+    accept_code(Store.decrypt(user['totp_secret']), code)
+  end
+
+  def confirm_session(token, user)
+    now = Time.now.to_i
+    identities.where(verifier: digest(token), scope:'admin', uid:user['id'], step:'active',
+      fingerprint:fingerprint('admin',{},user)).where { expires > now }.update(confirmed_until:now + CONFIRM_WINDOW) == 1
   end
 
   def session(scope, resource, token)
@@ -263,9 +327,7 @@ module Identity
       return unless resource['login'] == 'totp' || (scope.start_with?('streams:') && resource['network_grant_ip'])
     end
     return unless same?(row[:fingerprint], fingerprint(scope, resource, user, list:list))
-    if !row[:boot] && row[:step] == 'active' && row[:expires] < now + REMEMBER - 3600
-      identities.where(verifier: row[:verifier]).update(expires: now + REMEMBER)
-    end
+    return if !row[:boot] && !remember_allowed?(scope)
     row.merge(user: user)
   end
 

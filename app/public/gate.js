@@ -622,7 +622,7 @@ function askAction(message, action = 'Continue', danger = false) {
         port.min = '1';
         port.max = '65535';
       }
-      for (const [type, keys] of Object.entries({proxy:['target','port','scheme','upstream_http_version','websockets','cache','proxy_redirect','proxy_buffering','acme_passthrough','forward_auth'],redirect:['redirect_url','redirect_code','preserve_path']})) {
+      for (const [type, keys] of Object.entries({proxy:['target','port','scheme','upstream_http_version','upstream_verify','upstream_tls_name','upstream_ca_pem','websockets','cache','proxy_redirect','proxy_buffering','acme_passthrough','forward_auth'],redirect:['redirect_url','redirect_code','preserve_path']})) {
         keys.forEach(key => { document.querySelector('[name="'+key+'"]')?.closest('.col-md-6')?.toggleAttribute('hidden',hostType.value !== type); });
       }
     };

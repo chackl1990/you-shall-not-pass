@@ -30,6 +30,7 @@ module ApiRoutes
       return json(records.map { |r| api_certificate(r,native) })
     end
     if @req.delete? && id && !action
+      return api_error(403) unless api_recent_confirmation?
       Management.delete('certificates',id,@actor)
       return json(true)
     end
@@ -53,8 +54,10 @@ module ApiRoutes
              when 'revoke'
                params = api_fields!(api_payload,%w[confirm reason])
                raise ArgumentError unless params['confirm'] == true
+               return api_error(403) unless api_recent_confirmation?
                Certificates.revoke(id,reason:params.fetch('reason',0))
              when 'upload'
+               return api_error(403) unless api_recent_confirmation?
                files = api_certificate_files
                chain = api_chain(files)
                Certificates.replace(id, fullchain:chain, private_key:files['certificate_key']) { Proxy.apply }

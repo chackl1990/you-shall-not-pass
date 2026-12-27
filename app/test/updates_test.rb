@@ -3,8 +3,10 @@
 require_relative 'helper'
 require_relative '../lib/app'
 require 'rack/mock'
+require_relative 'signature_fixture'
 
 class UpdatesTest < GateTest
+  include SignatureFixture
   SHA = 'b' * 40
   TREE = 'c' * 40
   APP = 'd' * 40
@@ -43,6 +45,11 @@ class UpdatesTest < GateTest
     @entries = @manifest.map { |path, sha| {'path'=>path,'type'=>'blob','mode'=>'100644','sha'=>sha,'size'=>@body[path].bytesize} }
     @tree = {'tree'=>@entries, 'truncated'=>false}
     @github = GithubUpdates.new
+    proof = @proof = signed_proof(SHA,@body)
+    @github.define_singleton_method(:signature) do |sha, manifest, main: false|
+      UpdateSignature.verify(proof, sha, manifest.keys)
+      proof
+    end
     @api = {
       'releases/latest'=>{'tag_name'=>'v1'},
       'releases/tags/v2'=>{'tag_name'=>'v2'},
@@ -129,7 +136,7 @@ class UpdatesTest < GateTest
     File.write("#{@root}/gems/keep",'keep')
     File.write("#{@root}/lib/portal_templates.rb",'old')
     File.write("#{@root}/Gemfile",'old')
-    @files.stage(SHA, @manifest) { |path| @body.fetch(path) }
+    @files.stage(SHA, @manifest, proof:@proof) { |path| @body.fetch(path) }
     assert_equal 'old', File.read("#{@root}/Gemfile")
     assert_equal SHA, @files.pending['sha']
     File.write("#{@root}/.ysnp-next/Gemfile",'tampered')
@@ -175,7 +182,7 @@ class UpdatesTest < GateTest
         end
       end
     end
-    assert_equal ["app-stage #{SHA}"], calls
+    assert_equal ["app-stage #{SHA} release"], calls
     assert_nil Isolation.states[:updater]
     assert_nil @files.pending
   end
@@ -187,11 +194,11 @@ class UpdatesTest < GateTest
     assert_raises(UpdateFiles::Invalid) { @files.manifest(@tree.merge('truncated'=>true)) }
     @entries[0]['mode'] = '120000'
     assert_raises(UpdateFiles::Invalid) { @files.manifest(@tree) }
-    assert_raises(UpdateFiles::Invalid) { @files.stage(SHA,@manifest) { 'corrupt' } }
-    assert_raises(IOError) { @files.stage(SHA,@manifest) { |p| raise IOError if p == 'lib/app.rb'; @body.fetch(p) } }
+    assert_raises(UpdateFiles::Invalid) { @files.stage(SHA,@manifest, proof:@proof) { 'corrupt' } }
+    assert_raises(IOError) { @files.stage(SHA,@manifest, proof:@proof) { |p| raise IOError if p == 'lib/app.rb'; @body.fetch(p) } }
     assert_empty Dir.children(@root)
     File.symlink(@tmp, "#{@root}/lib")
-    assert_raises(UpdateFiles::Invalid) { @files.stage(SHA,@manifest) { |p| @body.fetch(p) } }
+    assert_raises(UpdateFiles::Invalid) { @files.stage(SHA,@manifest, proof:@proof) { |p| @body.fetch(p) } }
     assert_nil @files.pending
   end
 

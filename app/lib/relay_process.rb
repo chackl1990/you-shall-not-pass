@@ -66,6 +66,8 @@ class RelayProcess
       route['target'] = Proxy.host(row['target'])
       route['incoming_port'] = Proxy.port(row['incoming_port'])
       route['port'] = Proxy.port(row['port'])
+      route['connection_limit'] = row.fetch('connection_limit', 112)
+      route['client_connection_limit'] = row.fetch('client_connection_limit', 32)
       route['tls_socket'] = Proxy.stream_socket(row) if row['stream_tls']
       route
     end

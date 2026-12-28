@@ -70,11 +70,28 @@ module AngieDiagnostic
     end
   end
 
+  # Classify only Angie's own prefix, never request fields or backend text.
+  def upstream_reason(message)
+    case message
+    when /\Aupstream SSL certificate does not match/i then 'upstream_certificate_name_mismatch'
+    when /\Aupstream SSL certificate verify error: \(10:/i then 'upstream_certificate_expired'
+    when /\Aupstream SSL certificate verify error: \(9:/i then 'upstream_certificate_not_yet_valid'
+    when /\Aupstream SSL certificate verify error/i then 'upstream_certificate_untrusted'
+    when /\Aupstream timed out/i then 'upstream_timeout'
+    when /\Aconnect\(\) failed \(111:.*while connecting to upstream/i then 'upstream_connection_refused'
+    when /\A(?:connect\(\) failed .*while connecting to upstream|no live upstreams)/i then 'upstream_connection_failed'
+    when /\A(?:SSL_do_handshake|peer closed connection).*handshaking to upstream/i then 'upstream_tls_error'
+    when /\Aupstream prematurely closed/i then 'upstream_closed'
+    end
+  end
+
   def render(prefix, message, fields, policy)
     text = "#{prefix.rstrip} #{clean_message(message)}"
+    reason = upstream_reason(message)
     fields.each do |name, value|
       text << ", #{name}: #{field(name, value, policy) || REDACTED}"
     end
+    text << " reason=#{reason}" if reason
     text
   end
 end

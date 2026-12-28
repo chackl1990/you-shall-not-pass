@@ -316,7 +316,14 @@ module Proxy
     host(value)
   end
 
+  def upstream_authority(item)
+    value = item.fetch('upstream_host', '')
+    raise ConfigError, 'Invalid upstream Host' unless value.is_a?(String)
+    value.empty? ? '' : endpoint(host(value))
+  end
+
   def upstream_version(item)
+    upstream_authority(item)
     upstream_tls_name(item)
     upstream_ca(item)
     version = item.fetch('upstream_http_version', '1.1')
@@ -1007,10 +1014,9 @@ module Proxy
     scope = "hosts:#{Integer(item['id'])}"
     selector = LocationPolicy.selector(item, index)
     upgrade = item['websockets']
-    # Keep existing HTTPS/1.1 deployments unchanged. Verify the destination
-    # name for new TLS modes and never resume an unverified HTTP/1.1 session
-    # cached for the same backend address.
-    verify = route['scheme'] == 'https' && (version != '1.1' || item['upstream_verify'] == true)
+    authority = index.zero? ? upstream_authority(item) : ''
+    exception = item['upstream_insecure'] == true && item['upstream_verify'] == false
+    verify = route['scheme'] == 'https' && (exception ? !index.zero? : version != '1.1' || item['upstream_verify'] == true)
     # A custom route may point to a different TLS identity. Never override
     # its certificate name with the primary host's expected DNS name.
     expected_name = index.zero? ? upstream_tls_name(item) : ''
@@ -1050,7 +1056,7 @@ module Proxy
           proxy_pass #{pooled_target(item, target, index)};
           proxy_http_version #{version};
           set $gate_proxy_suffix "-http#{version}";
-          proxy_set_header Host $forward_host;
+          proxy_set_header Host #{authority.empty? ? '$forward_host' : authority};
           proxy_set_header X-Forwarded-Host $forward_host;
           proxy_set_header X-Forwarded-Proto $scheme;
           proxy_set_header X-Forwarded-Scheme $scheme;
@@ -1074,7 +1080,8 @@ module Proxy
           proxy_ignore_headers X-Accel-Redirect;
           proxy_ssl_server_name on;
           #{'proxy_ssl_verify on;' if verify}
-          #{"proxy_ssl_name #{expected_name};" if verify && !expected_name.empty?}
+          #{'proxy_ssl_verify off;' if exception && index.zero? && route['scheme'] == 'https'}
+          #{"proxy_ssl_name #{expected_name};" if route['scheme'] == 'https' && !expected_name.empty? && (verify || exception)}
           #{'proxy_ssl_session_reuse off;' if verify}
           #{"proxy_ssl_trusted_certificate #{trust}; proxy_ssl_verify_depth 4;" if verify}
           #{proxy_settings(item, route)}

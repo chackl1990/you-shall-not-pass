@@ -252,6 +252,24 @@ class ProxyTest < GateTest
     end
   end
 
+  def test_upstream_identity_exception_is_explicit_and_primary_only
+    route = {'path'=>'/special', 'target'=>'alternate.test', 'port'=>443, 'scheme'=>'https'}
+    host = proxy_record.merge('id'=>1,'scheme'=>'https','websockets'=>false,'locations'=>[route],
+      'upstream_host'=>'camera.test', 'upstream_tls_name'=>'internal.test', 'upstream_verify'=>false)
+    %w[1.1 2 3].each do |version|
+      host['upstream_http_version'] = version
+      config = Proxy.locations(host.merge('upstream_insecure'=>true))
+      assert_equal 1, config.scan('proxy_ssl_verify off;').length
+      assert_equal 1, config.scan('proxy_ssl_verify on;').length
+      assert_equal 1, config.scan('proxy_set_header Host camera.test;').length
+      assert_equal 1, config.scan('proxy_set_header Host $forward_host;').length
+      assert_equal 1, config.scan('proxy_ssl_name internal.test;').length
+      assert_equal 2, Proxy.locations(host).scan('proxy_ssl_verify on;').length unless version == '1.1'
+    end
+    assert_raises(Proxy::ConfigError) { Proxy.locations(host.merge('upstream_host'=>"example.org\r\nX: y")) }
+    assert_raises(Proxy::ConfigError) { Proxy.locations(host.merge('upstream_host'=>'$host')) }
+  end
+
   def test_upstream_version_is_per_host_and_keeps_authorization_on_all_routes
     legacy = proxy_record.merge('id'=>1)
     original = Proxy.locations(legacy)

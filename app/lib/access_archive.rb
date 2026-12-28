@@ -30,7 +30,8 @@ module AccessArchive
   ACME_SOURCES = %w[acme-ruby acme-passthrough acme-missing].freeze
   ERROR_SOURCES = %w[upstream access-denied angie nginx].freeze
   SOURCE_PATTERN = Regexp.union(ERROR_SOURCES + ACME_SOURCES)
-  SOURCE = /(?: (?<source>#{SOURCE_PATTERN}))?(?: reason=(?<block>#{Regexp.union(RequestBlock::REASONS)}))?/
+  LOG_REASONS = (RequestBlock::REASONS + %w[upstream_gateway_error upstream_timeout upstream_empty_response]).freeze
+  SOURCE = /(?: (?<source>#{SOURCE_PATTERN}))?(?: reason=(?<block>#{Regexp.union(LOG_REASONS)}))?/
   REQUEST_HOST = /\A#{AccessURL::REQUEST_HOST}\z/
   ENDING = /(?: (?<url>#{AccessURL::URL}))?(?: host=(?:[a-z0-9.-]{1,253}|\/))?\n\z/
   LINE = /#{SERVICE_PREFIX} (?<country>[A-Z]{2}) #{IP} #{EVENT_FIELDS}#{SOURCE}#{ENDING}/
@@ -100,7 +101,7 @@ module AccessArchive
       term = word.delete_prefix('-')
       raise ArgumentError, 'Enter a term after the minus sign.' if term.empty?
       reason = term.delete_prefix('reason=')
-      return [:reason, reason, exclude] if RequestBlock::REASONS.include?(reason)
+      return [:reason, reason, exclude] if LOG_REASONS.include?(reason)
       case term
       when *ACME_SOURCES then [:source, term, exclude]
       when *SCHEME_PREFIX.keys then [:protocol, term, exclude]
@@ -264,7 +265,7 @@ module AccessArchive
         country = Logbook.countries.access_code(ip)
       end
       source = row['source'] unless legacy
-      reason = row['block'] unless legacy
+      reason = (row['block'] || row['reason']) unless legacy
       protocol = SCHEME_PREFIX[row['scheme']] unless legacy
       line = "#{stamp}#{protocol} #{label}#{" #{country}" if country} #{ip} #{row['method']} #{row['status']} #{row['bytes']}#{" #{source}" if source}#{" reason=#{reason}" if reason}#{" #{row['url']}" if row['url']}#{" host=#{row['requested_host']}" if row['requested_host']}\n"
       raise ArgumentError unless pattern.match?(line)

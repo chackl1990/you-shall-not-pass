@@ -11,7 +11,7 @@ module Management
   extend self
   Forbidden = Class.new(StandardError)
   RESOURCES = %w[hosts streams].freeze
-  ADMIN_RESOURCE_FIELDS = %w[manager_ids advanced locations tuning basic_credentials proxy_request_buffering upstream_keepalive domains certificate_id incoming_port auth_domain tcp udp stream_tls type upstream_verify upstream_tls_name upstream_ca_pem].freeze
+  ADMIN_RESOURCE_FIELDS = %w[manager_ids advanced locations tuning basic_credentials proxy_request_buffering upstream_keepalive domains certificate_id incoming_port auth_domain tcp udp stream_tls type upstream_verify upstream_insecure upstream_host upstream_tls_name upstream_ca_pem].freeze
   DEFAULT_SITES = %w[block 444 403 404 welcome redirect html].freeze
   KINDS = %w[hosts streams users user_lists members lists locks settings certificates].freeze
   REFERENCES = {
@@ -146,12 +146,14 @@ module Management
   # New fields require confirmation by default. Names and log preferences
   # alone cannot alter the service's routing or authorization policy.
   ROUTINE_FIELDS = %w[id name description persist_access_log access_log_url access_log_paths].freeze
-  PROXY_ONLY = (%w[upstream_http_version upstream_keepalive proxy_request_buffering upstream_verify upstream_tls_name upstream_ca_pem] + Proxy::AVAILABILITY_FIELDS).freeze
+  PROXY_ONLY = (%w[upstream_http_version upstream_keepalive proxy_request_buffering upstream_verify upstream_insecure upstream_host upstream_tls_name upstream_ca_pem] + Proxy::AVAILABILITY_FIELDS).freeze
   def sensitive_resource_change?(old, input)
     return true unless old
     # Inactive controls on non-proxy hosts are discarded by save below.
     inactive = %w[dead redirect management].include?(old['type']) && input.fetch('type',old['type']) == old['type']
     input.any? do |key, value|
+      next false if key == 'upstream_insecure' && value == false && !old[key]
+      next false if key == 'upstream_host' && value == '' && old[key].nil?
       !ROUTINE_FIELDS.include?(key) && old[key] != value && !(inactive && PROXY_ONLY.include?(key))
     end
   end
@@ -174,6 +176,10 @@ module Management
       if kind == 'hosts'
         row['upstream_verify'] = true if !old && !row.key?('upstream_verify')
         raise ArgumentError, 'Invalid upstream certificate verification setting' if row.key?('upstream_verify') && ![true,false].include?(row['upstream_verify'])
+        if row.key?('upstream_insecure') && ![true,false].include?(row['upstream_insecure'])
+          raise ArgumentError, 'Invalid upstream exception'
+        end
+        row.delete('upstream_insecure') if row['upstream_verify'] || row['scheme'] != 'https'
         if row['type'] != 'proxy'
           PROXY_ONLY.each { |key| row.delete(key) }
         elsif !input.key?('upstream_http_version') && !Proxy.upstream_tls?(row) && row.key?('upstream_http_version')

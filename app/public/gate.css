@@ -156,3 +156,4 @@ th[aria-sort=ascending] .column-sort::after{content:"↑";opacity:1}
 th[aria-sort=descending] .column-sort::after{content:"↓";opacity:1}
 
 .http-domain-results{max-height:12rem;overflow:auto}
+#probe-result:not([hidden]) { display: block; }

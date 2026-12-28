@@ -36,6 +36,17 @@ class ConsoleTest < GateTest
     request('POST',path,token:token,params:params.merge('_confirmation'=>action_proof(token,path)))
   end
 
+  def test_probe_is_post_only_and_admin_only
+    path = '/hosts/test-upstream'
+    admin = Store.save('users','username'=>'operator','enabled'=>true,'admin'=>true)
+    token = Identity.issue('admin',Store.settings,admin)
+    manager = Identity.issue('admin',Store.settings,@owner)
+    assert_equal 405, request('GET',path,token:token).status
+    assert_equal 403, request('POST',path,token:manager).status
+    assert_equal 403, request('POST',path,token:token,csrf:false).status
+    assert_equal 'invalid_destination_or_ca', JSON.parse(request('POST',path,token:token).body)['reason']
+  end
+
   def test_confirmation_is_single_use_and_limited_to_the_submitted_action
     admin = Store.save('users','username'=>'operator','enabled'=>true,'admin'=>true,'password_hash'=>action_hash)
     token = Identity.issue('admin',Store.settings,admin)

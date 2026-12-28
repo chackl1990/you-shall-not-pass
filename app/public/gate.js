@@ -603,6 +603,57 @@ function askAction(message, action = 'Continue', danger = false) {
     const fields = hostType.form.elements;
     const force = fields.force_ssl;
     const hint = document.getElementById('upstream-version-hint');
+    const probe = document.getElementById('test-upstream');
+    if (probe) {
+      const result = document.getElementById('probe-result');
+      const risk = document.getElementById('upstream-risk');
+      const accept = risk.querySelector('input');
+      const verify = hostType.form.querySelector('input[type=checkbox][name=upstream_verify]');
+      let revision = 0;
+      function updateProbe() {
+        revision++;
+        result.hidden = true;
+        const proxy = hostType.value === 'proxy';
+        probe.parentElement.hidden = !proxy;
+        verify.closest('.col-md-6').hidden = !proxy;
+        risk.hidden = !proxy || scheme.value !== 'https' || verify.checked;
+        accept.required = !risk.hidden;
+        if (risk.hidden) accept.checked = false;
+      }
+      hostType.form.addEventListener('input', updateProbe);
+      hostType.addEventListener('change', updateProbe);
+      scheme.addEventListener('change', updateProbe);
+      updateProbe();
+      probe.addEventListener('click', async () => {
+        if (accept.required && !accept.reportValidity()) return;
+        const body = new URLSearchParams({_csrf:fields._csrf.value,domain:document.getElementById('f-domains').value.trim().split(/[\s,]+/)[0],allow_invalid:accept.checked?'1':'0'});
+        for (const key of ['target','port','scheme','upstream_host','upstream_tls_name','upstream_ca_pem']) body.set(key,fields[key].value.trim());
+        const current = revision;
+        probe.disabled = true;
+        result.className = 'alert mt-2 text-break alert-info';
+        result.hidden = false;
+        result.textContent = 'Connecting…';
+        try {
+          const response = await fetch('/hosts/test-upstream',{method:'POST',body,redirect:'error',cache:'no-store'});
+          if (!response.ok) throw new Error();
+          const data = await response.json();
+          if (current !== revision) return;
+          const c = data.certificate;
+          const warnings = [...new Set([...(data.issues || []),data.reason].filter(Boolean))];
+          const lines = [data.status && 'HTTP '+data.status, data.host && 'Host: '+data.host,
+            ...warnings.map(w => w.replaceAll('_',' ')),
+            data.reason === 'upstream_empty_response' && 'Empty body. Check virtual host routing or try the destination name or IP in Upstream Host override.',
+            c && 'Issuer: '+c.issuer, c && 'Identity: '+(c.names || c.subject),
+            c && 'Valid: '+new Date(c.from).toLocaleString()+' – '+new Date(c.until).toLocaleString(),
+            c && 'SHA-256: '+c.fingerprint];
+          result.classList.replace('alert-info', warnings.length || data.status >= 400 ? 'alert-warning':'alert-success');
+          result.replaceChildren(...lines.filter(Boolean).map(line => {
+            const row = document.createElement('div'); row.textContent = line; return row;
+          }));
+        } catch { result.textContent = 'Test failed. Check your session and try again.'; }
+        finally { probe.disabled = false; }
+      });
+    }
     const clientVersions = [fields.http2, fields.http3];
     let savedUpgrade;
     const syncProtocols = () => {
@@ -692,7 +743,7 @@ function askAction(message, action = 'Continue', danger = false) {
         port.min = '1';
         port.max = '65535';
       }
-      for (const [type, keys] of Object.entries({proxy:['target','port','scheme','upstream_http_version','upstream_verify','upstream_tls_name','upstream_ca_pem','websockets','cache','proxy_redirect','proxy_buffering','acme_passthrough','forward_auth'],redirect:['redirect_url','redirect_code','preserve_path']})) {
+      for (const [type, keys] of Object.entries({proxy:['target','port','scheme','upstream_http_version','upstream_verify','upstream_host','upstream_tls_name','upstream_ca_pem','websockets','cache','proxy_redirect','proxy_buffering','acme_passthrough','forward_auth'],redirect:['redirect_url','redirect_code','preserve_path']})) {
         keys.forEach(key => { document.querySelector('[name="'+key+'"]')?.closest('.col-md-6')?.toggleAttribute('hidden',hostType.value !== type); });
       }
     };

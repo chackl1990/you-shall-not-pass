@@ -1,0 +1,111 @@
+"""Local HTTPS virtual host with a private certificate and an empty default site."""
+import http.server
+import http.client
+import os
+from pathlib import Path
+import shutil
+import ssl
+import socket
+import subprocess
+import tempfile
+import threading
+import browser as harness
+from playwright.sync_api import sync_playwright
+
+
+class Backend(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = b"Camera" if self.headers["Host"] == "camera.internal" else b""
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def smoke(token):
+    with tempfile.TemporaryDirectory() as root, http.server.HTTPServer(("127.0.0.1", 0), Backend) as server, sync_playwright() as runtime:
+        key, cert = Path(root) / "key", Path(root) / "cert"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                        "-nodes", "-keyout", key, "-out", cert, "-subj", "/CN=camera.internal",
+                        "-addext", "subjectAltName=DNS:camera.internal"], check=True)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(cert, key)
+        server.socket = ctx.wrap_socket(server.socket, server_side=True)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        browser = runtime.chromium.launch(executable_path=shutil.which("chromium"))
+        page = browser.new_page(ignore_https_errors=True, viewport={"width":1440, "height":1400})
+        page.set_default_timeout(10000)
+        page.goto(harness.BASE + "/")
+        for field, value in [("token", token), ("username", "administrator"), ("password", harness.PASSWORD), ("confirm", harness.PASSWORD)]:
+            page.fill("#" + field, value)
+        page.click("button[type=submit]")
+        page.wait_for_url(harness.BASE + "/")
+        page.goto(harness.BASE + "/hosts/new")
+        page.fill("#f-name", "Camera recorder")
+        page.fill("#f-domains", "video.example.org")
+        page.select_option("#f-scheme", "https")
+        page.fill("#f-target", "127.0.0.1")
+        page.fill("#f-port", str(server.server_port))
+
+        def probe(name, expected):
+            page.click("#test-upstream")
+            page.wait_for_selector("#test-upstream:enabled")
+            result = page.inner_text("#probe-result")
+            assert expected in result, result
+            if os.getenv("YSNP_SECURITY_SCREENSHOTS"):
+                page.locator("#probe-result").evaluate("el => el.scrollIntoView({block: 'end'})")
+                page.mouse.move(8, 8)
+                page.wait_for_timeout(300)
+                page.screenshot(path=str(Path(os.environ["YSNP_SECURITY_SCREENSHOTS"]) / name), animations="disabled")
+            return result
+
+        assert "name mismatch" in probe("upstream-certificate.png", "certificate untrusted")
+        page.uncheck("[name=upstream_verify][type=checkbox]")
+        page.check("#upstream-risk input")
+        assert "HTTP 200" in probe("upstream-empty.png", "Empty body")
+        page.fill("#f-upstream_host", "camera.internal")
+        page.fill("#f-upstream_tls_name", "camera.internal")
+        page.check("[name=upstream_verify][type=checkbox]")
+        page.fill("#f-upstream_ca_pem", cert.read_text())
+        result = probe("upstream-verified.png", "HTTP 200")
+        assert "Empty body" not in result and "untrusted" not in result
+        page.locator("form.resource-editor button[type=submit]").click()
+        harness.confirm_action(page)
+        page.wait_for_url(harness.BASE + "/hosts?saved=1")
+        # Verify the generated configuration against a live Angie worker.
+        client = http.client.HTTPConnection('video.example.org', 18091, timeout=4)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE  # Disposable frontend, not the verified backend.
+        client.sock = context.wrap_socket(socket.create_connection(('127.0.0.1', 18091), timeout=4),
+                                          server_hostname='video.example.org')
+        client.request('GET', '/', headers={'Host': 'video.example.org'})
+        response = client.getresponse()
+        assert response.status == 200 and response.read() == b'Camera', response.status
+        client.close()
+        page.goto(harness.BASE + "/hosts/new")
+        page.fill("#f-name", "Private QUIC service")
+        page.fill("#f-domains", "quic.example.org")
+        page.select_option("#f-scheme", "https")
+        page.fill("#f-target", "127.0.0.1")
+        page.fill("#f-port", str(server.server_port))
+        page.select_option("#f-upstream_http_version", "3")
+        page.uncheck("[name=upstream_verify][type=checkbox]")
+        assert page.input_value("#f-upstream_tls_name") == page.input_value("#f-upstream_ca_pem") == ""
+        assert not page.locator("#upstream-risk input").evaluate("el => el.checkValidity()")
+        page.check("#upstream-risk input")
+        page.locator("form.resource-editor button[type=submit]").click()
+        harness.confirm_action(page)
+        page.wait_for_url(harness.BASE + "/hosts?saved=1")
+        print("PASS HTTP/3 configuration with accepted risk, blank name and blank CA")
+        browser.close()
+        server.shutdown()
+        print("PASS upstream certificate rejection, explicit exception, empty site, trusted Host override and save")
+
+
+if __name__ == "__main__":
+    harness.smoke = smoke
+    harness.run()

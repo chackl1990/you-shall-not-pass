@@ -694,6 +694,25 @@ class LogbookTest < GateTest
     assert_equal 'ZZ', counters.access_code('::1')
   end
 
+  def test_upstream_reasons_are_not_policy_blocks
+    Store.save('hosts', @host.merge('domains'=>['pair.example'], 'access_log_url'=>'disabled'))
+    AccessArchive.configure([@scope], startup: true)
+    [[502,'angie'],[504,'angie'],[502,'upstream'],[200,nil]].each do |status,source|
+      RamEvents.record(JSON.parse(line).merge('status'=>status,'source'=>source,'scheme'=>'http2-http1.1','bytes'=>0),@now)
+    end
+    AccessArchive.flush
+    %w[upstream_gateway_error upstream_timeout upstream_empty_response].each do |name|
+      assert_equal 1, Logbook.text('access', @manager, search:"reason=#{name}").size
+    end
+    {'upstream SSL certificate verify error: (20:unable to get local issuer certificate)'=>'certificate_untrusted',
+     'upstream SSL certificate does not match "test"'=>'certificate_name_mismatch',
+     'connect() failed (111: Connection refused) while connecting to upstream'=>'connection_refused',
+     'upstream timed out (110: timeout)'=>'timeout'}.each do |message,reason|
+      assert_includes AngieDiagnostic.render('error',message,{},nil), "reason=upstream_#{reason}"
+    end
+    assert_nil AngieDiagnostic.upstream_reason('request: upstream timed out')
+  end
+
   def test_protocol_pairs_allow_exact_and_client_only_searches
     Store.save('hosts', @host.merge('domains'=>['pair.example'], 'access_log_url'=>'disabled'))
     AccessArchive.configure([@scope], startup: true)

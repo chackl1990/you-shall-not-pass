@@ -2,6 +2,7 @@
 
 require_relative 'updates'
 require_relative 'http_diagnostics'
+require_relative 'upstream_probe'
 require_relative 'maintenance'
 require_relative 'backups'
 require_relative 'import_review'
@@ -12,7 +13,7 @@ module Admin
   COMMON = %w[name enabled persist_access_log access_log_url access_log_paths target port certificate_id http3 default_rule conflict allow_ids deny_ids bypass_ids
               logic login user_list_ids otp_bypass_ids manager_ids].freeze
   FIELDS = {
-    'hosts'=>COMMON + Proxy::AVAILABILITY_FIELDS + Proxy::ERROR_PAGE_FIELDS + %w[type domains scheme upstream_http_version upstream_verify upstream_tls_name upstream_ca_pem websockets cache block_exploits proxy_redirect proxy_buffering proxy_request_buffering upstream_keepalive acme_passthrough acme_port forward_auth advanced locations
+    'hosts'=>COMMON + Proxy::AVAILABILITY_FIELDS + Proxy::ERROR_PAGE_FIELDS + %w[type domains scheme upstream_http_version upstream_verify upstream_insecure upstream_host upstream_tls_name upstream_ca_pem websockets cache block_exploits proxy_redirect proxy_buffering proxy_request_buffering upstream_keepalive acme_passthrough acme_port forward_auth advanced locations
                          redirect_url redirect_code preserve_path force_ssl http2 hsts hsts_subdomains cloudflare_only],
     'streams'=>COMMON + %w[incoming_port tcp udp stream_tls auth_domain timeout connection_mode connection_limit client_connection_limit],
     'users'=>%w[username name enabled admin totp_required email force_change],
@@ -22,7 +23,7 @@ module Admin
     'settings'=>Proxy::ERROR_PAGE_FIELDS + %w[blocked_response login_delay admin_remember remember_days session_hours api_token_days landlock_mode timezone management_domain management_certificate_id global_ids trusted_proxies log_interval access_log_redact_terms stream_check_interval dns_grace geoip_source geoip_url retention advanced_http default_site default_redirect_url default_html worker_mode worker_count quic_gso tls_session_cache native_metrics],
     'locks'=>%w[rule type scope expires_at]
   }.freeze
-  BOOLEAN = %w[upstream_verify admin_remember maintenance_enabled persist_access_log enabled websockets cache block_exploits proxy_redirect proxy_buffering proxy_request_buffering upstream_keepalive acme_passthrough forward_auth preserve_path force_ssl http2 http3 hsts
+  BOOLEAN = %w[upstream_insecure upstream_verify admin_remember maintenance_enabled persist_access_log enabled websockets cache block_exploits proxy_redirect proxy_buffering proxy_request_buffering upstream_keepalive acme_passthrough forward_auth preserve_path force_ssl http2 http3 hsts
                hsts_subdomains cloudflare_only tcp udp stream_tls admin totp_required force_change quic_gso tls_session_cache native_metrics].freeze
   NUMBERS = %w[offline_port maintenance_port port acme_port list_id incoming_port timeout connection_limit client_connection_limit redirect_code certificate_id management_certificate_id
                dns_grace login_delay remember_days session_hours api_token_days log_interval retention expires_at interval worker_count].freeze
@@ -133,6 +134,10 @@ module Admin
     when '/monitoring/history'
       return [404, App::HEADERS.dup, []] unless Store.monitoring? && @req.get?
       return [200, App::HEADERS.merge('content-type'=>'text/html; charset=utf-8'), [partial('http_history')]]
+    when '/hosts/test-upstream'
+      raise Management::Forbidden unless @user['admin'] && @req.query_string.empty?
+      return json({error:'Method not allowed'},405) unless @req.post?
+      return json(UpstreamProbe.run(@params))
     when '/hosts/certificate'
       raise Management::Forbidden unless @user['admin']
       return json({error:'Method not allowed'},405) unless @req.post?
@@ -388,12 +393,16 @@ module Admin
   end
 
   def form_data
+    if @kind == 'hosts' && @user['admin'] && @params['type'] == 'proxy' && @params['scheme'] == 'https' &&
+       @params['upstream_verify'] == '0' && @params['upstream_insecure'] != '1'
+      raise ArgumentError, 'Accept the certificate risk or enable verification.'
+    end
     result = @record ? {'id'=>@record['id']} : {}
     FIELDS.fetch(@kind).each do |key|
       next if !@user['admin'] && Management::ADMIN_RESOURCE_FIELDS.include?(key)
       value = @params[key]
       next if (Proxy::AVAILABILITY_FIELDS.include?(key) || Proxy::ERROR_PAGE_FIELDS.include?(key)) && !@params.key?(key)
-      next if %w[worker_mode worker_count quic_gso tls_session_cache native_metrics proxy_request_buffering upstream_keepalive upstream_verify upstream_ca_pem admin_remember].include?(key) && !@params.key?(key)
+      next if %w[worker_mode worker_count quic_gso tls_session_cache native_metrics proxy_request_buffering upstream_keepalive upstream_insecure upstream_verify upstream_ca_pem admin_remember].include?(key) && !@params.key?(key)
       next if key == 'landlock_mode' && (value.nil? || Isolation.overridden?)
       result[key] = if @kind == 'hosts' && key == 'certificate_id' && !@record && (value.nil? || value == 'auto')
                       Certificates.preferred(host_domains)
@@ -558,6 +567,10 @@ module Admin
         end
         if @kind == 'hosts' && snapshot['type'] == 'proxy' && !snapshot.key?('upstream_verify')
           snapshot.merge!('upstream_verify'=>false, 'upstream_tls_name'=>'', 'upstream_ca_pem'=>'')
+        end
+        if @kind == 'hosts' && snapshot['type'] == 'proxy'
+          snapshot['upstream_insecure'] ||= false
+          snapshot['upstream_host'] ||= ''
         end
         Management.save(@kind,snapshot,@user)
       when ['streams','revoke'] then Gate.clear_leases(id)

@@ -187,7 +187,14 @@ Unrestricted mode explicitly warns that new flows can be opened by anyone sharin
 
 ![One-time confirmation while saving a host](docs/screenshots/security-confirmation.png)
 
-![HTTPS upstream certificate verification and expected certificate name](docs/screenshots/security-upstream-tls.png)
+**Hosts → General → Test upstream connection** checks the unsaved primary destination. [Troubleshoot TLS failures and empty HTTP 200 responses](docs/proxy.md#test-the-primary-destination). The manual check sends one anonymous HTTP/1.1 request over TCP after any required certificate checks.
+
+![Untrusted server certificate and name mismatch](docs/screenshots/upstream-certificate.png)
+
+![Explicit exception and a virtual host returning an empty HTTP 200](docs/screenshots/upstream-empty.png)
+
+![Successful connection using a private CA, matching TLS name and Host override](docs/screenshots/upstream-verified.png)
+
 ![TCP and UDP stream connection limits](docs/screenshots/security-stream-limits.png)
 
 ![Management security settings with absolute session and API token limits](docs/screenshots/security-session-settings.png)
@@ -584,6 +591,7 @@ python test/restart.py
 python test/isolation.py
 python test/stream_browser.py
 python test/locations.py
+python test/upstream_browser.py
 python test/import_browser.py
 python test/monitoring_smoke.py
 python test/monitoring_browser.py

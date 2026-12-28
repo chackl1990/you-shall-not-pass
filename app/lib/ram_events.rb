@@ -136,6 +136,12 @@ module RamEvents
         event['source'] = -source
       end
       event['block'] = blocked.last if blocked
+      if source == 'angie' && scope.start_with?('hosts:')
+        event['reason'] = 'upstream_gateway_error' if status == 502
+        event['reason'] = 'upstream_timeout' if status == 504
+      elsif status == 200 && bytes == 0 && method == 'GET' && scheme&.include?('-http')
+        event['reason'] = 'upstream_empty_response'
+      end
       event['url'] = url if url && !url.eql?('')
       push(event)
     end

@@ -23,9 +23,10 @@
        types = admin ? Admin::HOST_TYPES : Admin::HOST_TYPES.except('management')
        sections['General'] += [['type','Host type',types],
          ['domains','Domains / Sources',:area],['scheme','Upstream protocol',%w[http https]],
+         ['target','Destination'],['port','Forward port',:number,80],
          ['upstream_http_version','Upstream HTTP version',Proxy::UPSTREAM_VERSIONS,'1.1'],
-         ['upstream_verify','Verify HTTPS upstream certificate',:check,!r['id']],['upstream_tls_name','Expected certificate DNS name (primary destination, optional)'],['upstream_ca_pem','Private upstream CA certificates (PEM, optional)',:area],['target','Destination'],
-         ['port','Forward port',:number,80],['websockets','WebSocket upgrade',:check],['cache','Cache assets',:check],
+         ['upstream_verify','Verify HTTPS upstream certificate',:check,!r['id']],['upstream_host','Upstream Host override (optional)'],['upstream_tls_name','Expected certificate DNS name (primary destination, optional)'],['upstream_ca_pem','Private upstream CA certificates (PEM, optional)',:area],
+         ['websockets','WebSocket upgrade',:check],['cache','Cache assets',:check],
          ['block_exploits','Block common exploits',:check],
          ['proxy_redirect','Proxy redirects',:check,true],['proxy_buffering','Proxy buffering',:check,true],['redirect_url','Redirect destination'],['redirect_code','HTTP status',%w[301 302 303 307 308]],
          ['preserve_path','Preserve path and query',:check]]
@@ -145,6 +146,7 @@
       <div class="row g-3">
         <% fields.each do |key,label,mode,default|
              value = key == 'geoip_source' ? Feeds.country_source(r) : r.fetch(key,default)
+             value = true if key == 'upstream_verify' && r.fetch('upstream_http_version','1.1') != '1.1' && !r['upstream_insecure']
              multiple = key.end_with?('_ids')
              effect = %w[allow_ids deny_ids].include?(key) ? key.delete_suffix('_ids') : nil %>
           <div class="<%= mode==:area || hints.key?(key) ? 'col-12' : 'col-md-6' %><%= ' switch-field' if mode==:check %><%= " rule-#{effect}" if effect %>"<%= ' data-non-console' if web && key == 'persist_access_log' %>>
@@ -171,6 +173,9 @@
             <label class="form-label" for="f-upstream_ca_pem"><%= h label %></label>
             <textarea class="form-control font-monospace" id="f-upstream_ca_pem" name="upstream_ca_pem" rows="3" spellcheck="false" maxlength="65536"><%= h value %></textarea>
             <div class="form-hint">Leave empty to use system trust. A private bundle replaces system trust for this host and its custom locations. Paste CA certificates only, never private keys.</div>
+            <button type="button" class="btn btn-outline-primary mt-2" id="test-upstream">Test upstream connection</button>
+            <span class="form-hint">Sends one HTTP/1.1 GET without credentials. Checks the primary destination over TCP, not HTTP/2 or QUIC.</span>
+            <div id="probe-result" role="status" class="alert mt-2 text-break" hidden></div>
           <% elsif key == 'trusted_proxies' %>
             <fieldset class="border rounded p-3" id="trusted-proxies">
               <legend class="float-none w-auto px-1 fs-4 mb-0">Trusted reverse proxies</legend>
@@ -280,7 +285,12 @@
                 </div>
               </div>
             <% elsif key == 'upstream_verify' %>
-              <div class="form-hint">HTTP/2 and HTTP/3 always verify certificates. Disable only for trusted legacy HTTP/1.1 endpoints. HTTP destinations do not use TLS.</div>
+              <div class="form-hint">Keep enabled to authenticate the server. A new exception applies only to the primary destination.</div>
+              <input type="hidden" name="upstream_insecure" value="0">
+              <label id="upstream-risk" class="alert alert-danger mt-2" hidden>
+                <input type="checkbox" class="form-check-input me-2" name="upstream_insecure" value="1" <%= 'checked' if r['upstream_insecure'] %>>
+                I accept invalid certificates. An impostor could read passwords, cookies and traffic. Use only on a trusted network.
+              </label>
             <% elsif key == 'forward_auth' %>
               <div class="form-hint">Enable this for apps such as Portainer that use an Authorization header after sign-in. Only forward credentials to a trusted destination. This also forwards Basic credentials used for host sign-in.</div>
             <% elsif key == 'cloudflare_only' %>
@@ -302,7 +312,7 @@
                 <p class="form-hint mb-0" id="upstream-version-hint"
                    data-location-tls="<%= Array(r['locations']).all? { |route| route.is_a?(Hash) && route['scheme'] == 'https' } %>"
                    data-location-basic="<%= Array(r['locations']).any? { |route| route.is_a?(Hash) && route['access'].is_a?(Hash) && route['access']['login'] == 'basic' } %>">
-                  Angie to destination. HTTP/2 and HTTP/3 require HTTPS on the host, destination and all custom locations. Both verify certificates and disable WebSocket upgrade. HTTP/3 also requires UDP.
+                  Angie to destination. HTTP/2 and HTTP/3 require HTTPS on the host, destination and all custom locations. Both disable WebSocket upgrade. HTTP/3 also requires UDP.
                 </p>
               <% elsif key == 'blocked_response' %>
                 <p class="form-hint mb-1">Global blocks, hard locks, failed Cloudflare requirements and network denials use this response. Sign-in failures and backend responses are unchanged.</p>

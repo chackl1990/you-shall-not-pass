@@ -432,3 +432,9 @@ The following gauges use boot results and child status messages. A scrape perfor
 | `youshallnotpass_public_seccomp_enabled` | 1 when Ruby-Public reports its seccomp filter active. |
 
 For the selected mode and installation restrictions see [Landlock and gem installation](updates.md#landlock-and-gem-installation).
+
+## Upstream failure reasons
+
+Search **Logs → Access** for `reason=upstream_empty_response` (proxied GET, status 200, zero body bytes sent), `reason=upstream_gateway_error` (local 502) or `reason=upstream_timeout` (local 504). An empty response can be intentional. The byte count describes the downstream transfer. A 502 returned by the backend with complete headers retains the source `upstream`. These conditions do not increment policy block counters.
+
+In **Logs → Angie errors**, look for `reason=upstream_certificate_untrusted`, `upstream_certificate_name_mismatch`, `upstream_certificate_expired`, `upstream_certificate_not_yet_valid`, `upstream_tls_error`, `upstream_connection_refused`, `upstream_connection_failed`, `upstream_timeout` or `upstream_closed`. Only recognized diagnostic prefixes receive a reason. The access stream does not carry the TLS verification error. Matching the streams by IP or timestamp can confuse concurrent requests, so details stay with the original diagnostic. Use [the manual test](proxy.md#test-the-primary-destination) to check a specific destination.

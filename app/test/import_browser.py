@@ -103,7 +103,7 @@ def smoke(token):
         page.check("input[name=enabled]")
         page.get_by_role("tab", name="Access", exact=True).click()
         page.check("input[name=cloudflare_only]")
-        page.get_by_role("tab", name="TLS", exact=True).click()
+        page.get_by_role("tab", name="SSL/TLS", exact=True).click()
         assert page.input_value("#f-certificate_id") == ""
         # *.example.test does not cover deep.app.example.test. The explicit
         # Cloudflare-only host must retain the administrator's origin certificate.

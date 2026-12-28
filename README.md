@@ -67,7 +67,7 @@ Use **AND** when a local IP denial must stop the request. With **OR**, allowed a
 
 [![HTTP-01 request through Angie to Ruby-Management or a trusted device](docs/http01-traffic.svg)](docs/http01-traffic.svg)
 
-**IP deny exception.** All source IPs, including blocked addresses, can fetch an active HTTP-01 proof for the matching domain and token. With **Hosts → TLS → Let's Encrypt port 80 passthrough** enabled, this also applies to valid challenge paths for that host between tests. Only GET and HEAD without a query string qualify. Other paths keep their access rules.
+**IP deny exception.** All source IPs, including blocked addresses, can fetch an active HTTP-01 proof for the matching domain and token. With **Hosts → SSL/TLS → Let's Encrypt port 80 passthrough** enabled, this also applies to valid challenge paths for that host between tests. Only GET and HEAD without a query string qualify. Other paths keep their access rules.
 
 Angie asks Ruby-Management first. A local test or validation takes priority over the device. Only an explicit miss can reach the [configured HTTP challenge port](docs/proxy.md). Enable passthrough only for a device you trust to obtain certificates for that hostname.
 
@@ -103,7 +103,7 @@ Administrators see the latest result at the top of **Overview** for 15 minutes. 
 <details>
 <summary><strong>HTTP-01 screenshots</strong> · Validation and device passthrough</summary>
 
-| Certificates → Let's Encrypt | Hosts → TLS |
+| Certificates → Let's Encrypt | Hosts → SSL/TLS |
 | --- | --- |
 | ![New certificate with staging selected, both HTTP-01 tests and sample passed, failed (simulated external) and untested domains](docs/screenshots/acme-validation.png) | ![Passthrough to HTTP port 8080 with the application on HTTPS port 5001](docs/screenshots/acme-passthrough.png) |
 
@@ -187,7 +187,11 @@ Unrestricted mode explicitly warns that new flows can be opened by anyone sharin
 
 ![One-time confirmation while saving a host](docs/screenshots/security-confirmation.png)
 
-**Hosts → General → Test upstream connection** checks the unsaved primary destination. [Troubleshoot TLS failures and empty HTTP 200 responses](docs/proxy.md#test-the-primary-destination). The manual check sends one anonymous HTTP/1.1 request over TCP after any required certificate checks.
+**Hosts → General → Test upstream connection** checks the unsaved primary destination. [Troubleshoot TLS failures and empty HTTP 200 responses](docs/proxy.md#test-the-primary-destination). The test shows HTTP/1.1, HTTP/2, HTTP/3 and WebSockets separately. Enter a WebSocket path if the application uses a dedicated endpoint. A new host selects the highest confirmed eligible version unless you choose one manually. Existing hosts get a recommendation. WebSocket upgrade defaults to on.
+
+![Enter the host and destination before testing the backend](docs/screenshots/upstream-general.png)
+
+![Four protocol results on a disposable HTTPS listener with an explicitly accepted test certificate](docs/screenshots/upstream-protocols.png)
 
 The test shows the available certificate chain, including local issuers when available. Verify the SHA-256 fingerprints with the operator before choosing **Add selected CAs**. Retest the draft and save only after verification succeeds.
 
@@ -225,7 +229,7 @@ The default [compose.yaml](compose.yaml) publishes these ports on **all host int
 | **81/TCP** | **HTTPS only** | **Management console** at `https://SERVER-IP:81` |
 | 82/TCP | HTTP only | Prometheus at `http://SERVER-IP:82/metrics` on a trusted network |
 
-**Client HTTP/2 and HTTP/3 are on by default for HTTPS hosts.** In **Hosts → TLS**, enabling HTTP/3 also enables HTTP/2. Turning off HTTP/2 turns off HTTP/3. HTTP/1.1 stays available. Both work with plain HTTP backends. Both switches are off and unavailable on a host without HTTPS. Stream sign-in pages also support HTTP/3. Stream forwarding uses separate ports.
+**Client HTTP/2 and HTTP/3 are on by default for HTTPS hosts.** In **Hosts → SSL/TLS**, enabling HTTP/3 also enables HTTP/2. Turning off HTTP/2 turns off HTTP/3. HTTP/1.1 stays available. Both work with plain HTTP backends. Both switches are off and unavailable on a host without HTTPS. Stream sign-in pages also support HTTP/3. Stream forwarding uses separate ports.
 
 Allow both TCP and UDP on port 443 through the firewall and any port forwarding. Keep the external port the same for both protocols. Browsers can still use HTTPS over TCP when UDP is unavailable.
 
@@ -328,7 +332,7 @@ This example publishes a Git service and requires an approved network and a user
 1. In **User lists**, create a local list and choose **Add member**. Management accounts have no automatic access to applications.
 2. In **Certificates**, import or issue a certificate covering the hostname. New installations pause Let’s Encrypt requests. Review the queue before enabling requests. Test with staging first.
 3. In **Hosts → Add host**, set **Domains / Sources** to `git.example.org`, **Destination** to `git` and **Forward port** to `3000` for a backend named `git` on a shared Docker network. Replace these examples with your own values. Inside the proxy container, `127.0.0.1` points to the proxy itself.
-4. Under **TLS**, verify the selected certificate and **Force HTTPS**. Under **Login**, select **GUI login + TOTP** and assign the permitted application user lists.
+4. Under **SSL/TLS**, verify the selected certificate and **Force HTTPS**. Under **Login**, select **GUI login + TOTP** and assign the permitted application user lists.
 5. Under **Access**, choose **Default Deny** and **Deny wins**. Assign your allowed networks or DynDNS entries from **Access lists**. Choose **AND** to require both network approval and login. **Default Allow** with **OR** can admit visitors without a login.
 6. To skip only the code on a trusted network, assign a static IP or network list under **Login → Skip OTP only**. In TOTP-only mode this removes the sole credential. Test both allowed and denied clients and check the logs.
 

@@ -4,6 +4,8 @@ require 'socket'
 require 'time'
 require 'timeout'
 require 'openssl'
+require 'tmpdir'
+require 'securerandom'
 
 # Manual admin diagnostic. Never relay an inbound header, follow a redirect,
 # return response content or send HTTP before checking the peer identity.
@@ -14,7 +16,7 @@ module UpstreamProbe
   def run(input)
     return {reason:'probe_busy'} unless LOCK.try_lock
     begin
-      inspect_target(input)
+      probe_protocols(input)
     ensure
       LOCK.unlock
     end
@@ -63,8 +65,9 @@ module UpstreamProbe
     end
   end
 
-  def inspect_target(input)
-    result = {}
+  # One manual test at a time. Each transport has its own deadline so a
+  # blocked UDP port or failed TCP handshake cannot mask another result.
+  def probe_protocols(input)
     return {reason:'invalid_destination_or_ca'} unless input['target'].is_a?(String)
     Proxy.upstream(input)
     target, _, suffix = input['target'].partition('/')
@@ -72,19 +75,94 @@ module UpstreamProbe
     name = Proxy.upstream_tls_name(input)
     name = target if name.empty?
     authority = Proxy.upstream_authority(input)
-    authority = Proxy.endpoint(Proxy.host(input['domain'])) if authority.empty?
-    result[:host] = authority
+    authority = Proxy.endpoint(Proxy.host(input['domain'].to_s.partition('/').first)) if authority.empty?
     pem = Proxy.upstream_ca(input)
+    path = "/#{suffix}"
+    ws = input.fetch('websocket_path', '')
+    return {reason:'invalid_websocket_path'} unless ws.is_a?(String) && ws.bytesize <= 1024
+    return {reason:'invalid_websocket_path'} unless ws.empty? || (Proxy::SAFE_PATH.match?(ws) && !ws.include?('/../'))
+    ws = path if ws.empty?
+    args = {target:target, name:name, authority:authority, pem:pem, port:Proxy.port(input['port']),
+            secure:input['scheme'] == 'https', allow_invalid:input['allow_invalid'] == '1'}
+    jobs = {}
+    begin
+      if args[:secure]
+        %w[2 3].each { |v| jobs[v] = Thread.new { modern_http(v, path, **args) } }
+      end
+      jobs['ws'] = Thread.new { tcp_probe(ws, websocket:true, **args) }
+      result = tcp_probe(path, websocket:false, **args)
+      result[:host] = authority
+      protocols = result[:protocols] = {'1.1'=>result.delete(:protocol) || {reason:result[:reason]}}
+      %w[2 3].each { |v| protocols[v] = jobs[v] ? jobs[v].value : {reason:'requires_https'} }
+      socket = jobs['ws'].value
+      protocols['ws'] = socket[:protocol] || {reason:socket[:reason]}
+      result
+    ensure
+      jobs.each_value(&:join)
+    end
+  rescue ArgumentError, TypeError
+    {reason:'invalid_destination_or_ca'}
+  end
+
+  # Use only the system client. No shell, user config, environment proxies,
+  # redirects or response content. The URL names the TLS identity while
+  # --connect-to pins the actual backend and Host retains the virtual host.
+  def modern_http(version, path, target:, name:, authority:, pem:, port:, allow_invalid:, **)
+    binary = '/usr/bin/curl'
+    return {reason:'client_unavailable'} unless File.executable?(binary) && File.realpath(binary) == binary
+    mode = version == '3' ? '--http3-only' : '--http2-prior-knowledge'
+    args = [binary, '-q', '--silent', '--noproxy', '*', '--proto', '=https', '--globoff',
+            '--max-time', '4', '--connect-timeout', '3', mode, '--head', '--output', '/dev/null',
+            '--write-out', '%{http_version} %{response_code}', '--header', "Host: #{authority}",
+            '--connect-to', "::#{Proxy.endpoint(target)}:#{port}",
+            '--url', "https://#{Proxy.endpoint(name)}:#{port}#{path}"]
+    args << '--insecure' if allow_invalid
+    if !allow_invalid && !pem.empty?
+      return Dir.mktmpdir('probe-') do |dir|
+        file = File.join(dir, 'ca.pem')
+        File.write(file, pem, perm:0o600)
+        curl_result(args + ['--cacert', file, '--capath', dir], version)
+      end
+    end
+    curl_result(args, version)
+  rescue SystemCallError, IOError, ArgumentError
+    {reason:'client_unavailable'}
+  end
+
+  def curl_result(args, version)
+    output = IO.popen([{}, *args, unsetenv_others:true, err:File::NULL, in:File::NULL], &:read)
+    code = $?.exitstatus
+    actual, status = output.split
+    if code == 0 && status.to_s.match?(/\A[1-5][0-9]{2}\z/)
+      return {confirmed:actual == version, status:status.to_i}
+    end
+    reason = case code
+             when 2, 4 then 'client_unavailable'
+             when 6 then 'dns_error'
+             when 7 then 'connection_failed'
+             when 28 then 'timeout'
+             when 60, 77 then 'certificate_check_failed'
+             when 35 then 'tls_handshake_failed'
+             when 95, 96 then 'quic_failed'
+             else 'no_protocol_response'
+             end
+    {reason:reason}
+  end
+
+  def tcp_probe(path, websocket:, target:, name:, authority:, pem:, port:, secure:, allow_invalid:)
+    result = {}
     phase = 'connect'
     Timeout.timeout(7) do
-      socket = Socket.tcp(target, Proxy.port(input['port']), connect_timeout: 3, resolv_timeout: 2)
+      socket = Socket.tcp(target, port, connect_timeout: 3, resolv_timeout: 2)
       begin
         io = socket
-        if input['scheme'] == 'https'
+        if secure
           phase = 'tls'
           # Collect even a rejected leaf. Validate the chain and identity
           # separately before deciding whether the fixed GET is allowed.
-          tls = OpenSSL::SSL::SSLSocket.new(socket, OpenSSL::SSL::SSLContext.new)
+          context = OpenSSL::SSL::SSLContext.new
+          context.alpn_protocols = ['http/1.1']
+          tls = OpenSSL::SSL::SSLSocket.new(socket, context)
           tls.hostname = name unless name.match?(/\A[0-9.]+\z/) || name.include?(':')
           tls.connect
           io = tls
@@ -99,9 +177,11 @@ module UpstreamProbe
           end
           issues = result[:issues] = []
           verified = store.verify(cert, peer.drop(1))
-          chain = describe_chain(peer, store.chain, pem.empty? ? 'System trust' : 'Private CA bundle')
-          result[:chain] = chain
-          result[:certificate] = chain.first
+          unless websocket
+            chain = describe_chain(peer, store.chain, pem.empty? ? 'System trust' : 'Private CA bundle')
+            result[:chain] = chain
+            result[:certificate] = chain.first
+          end
           unless verified
             issues << case store.error
                       when OpenSSL::X509::V_ERR_CERT_HAS_EXPIRED then 'upstream_certificate_expired'
@@ -110,10 +190,16 @@ module UpstreamProbe
                       end
           end
           issues << 'upstream_certificate_name_mismatch' unless OpenSSL::SSL.verify_certificate_identity(cert, name)
-          return result.merge(reason:issues.first) if issues.any? && input['allow_invalid'] != '1'
+          return result.merge(reason:issues.first) if issues.any? && !allow_invalid
         end
         phase = 'response'
-        io.write("GET /#{suffix} HTTP/1.1\r\nHost: #{authority}\r\nConnection: close\r\n\r\n")
+        if websocket
+          key = SecureRandom.base64(16)
+          extra = "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: #{key}"
+        else
+          extra = 'Connection: close'
+        end
+        io.write("GET #{path} HTTP/1.1\r\nHost: #{authority}\r\n#{extra}\r\n\r\n")
         header = +''.b
         until header.include?("\r\n\r\n")
           header << io.readpartial(4096)
@@ -122,6 +208,17 @@ module UpstreamProbe
         head, _, body = header.partition("\r\n\r\n")
         status = head[/\AHTTP\/1\.[01] (\d{3})\b/, 1]
         raise IOError unless status
+        confirmed = head.start_with?('HTTP/1.1 ')
+        if websocket
+          expected = OpenSSL::Digest::SHA1.base64digest(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11')
+          fields = head.split("\r\n").drop(1).group_by { |line| line.partition(':').first.downcase }
+          values = ->(name) { Array(fields[name]).map { |line| line.partition(':').last.strip } }
+          confirmed &&= status == '101' && values.call('upgrade').map(&:downcase) == ['websocket'] &&
+                        values.call('connection').join(',').downcase.split(',').map(&:strip).include?('upgrade') &&
+                        values.call('sec-websocket-accept') == [expected]
+          return {protocol:{confirmed:confirmed, status:status.to_i}}
+        end
+        result[:protocol] = {confirmed:confirmed, status:status.to_i}
         result[:status] = status.to_i
         if status == '200'
           empty = if head.match?(/^Transfer-Encoding: *chunked\r?$/i)

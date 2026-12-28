@@ -610,6 +610,53 @@ function askAction(message, action = 'Continue', danger = false) {
       const accept = risk.querySelector('input');
       const verify = hostType.form.querySelector('input[type=checkbox][name=upstream_verify]');
       let revision = 0;
+      const wsPath = document.getElementById('probe-ws-path');
+      let manual = !hostType.form.hasAttribute('data-new-host');
+      version.addEventListener('change', () => { manual = true; });
+      for (const key of ['target','port','scheme','upstream_host','upstream_tls_name','upstream_ca_pem']) {
+        fields[key].addEventListener('input', () => { if (!manual) version.value = '1.1'; });
+      }
+      function showProtocols(protocols) {
+        const panel = document.createElement('div');
+        panel.className = 'mb-2';
+        const names = {'1.1':'HTTP/1.1', '2':'HTTP/2', '3':'HTTP/3', ws:'WebSockets'};
+        for (const key of ['1.1','2','3','ws']) {
+          const info = protocols[key];
+          const line = document.createElement('div');
+          line.className = 'd-flex justify-content-between gap-2 py-1 border-bottom';
+          line.dataset.protocol = key;
+          const name = document.createElement('strong');
+          name.textContent = names[key];
+          const state = document.createElement('span');
+          const detail = info.status ? 'HTTP '+info.status : (info.reason || 'no response').replaceAll('_',' ');
+          state.textContent = info.reason === 'requires_https' ? 'Requires HTTPS' :
+            (info.confirmed ? 'Confirmed' : 'Not confirmed')+' · '+detail;
+          state.className = info.confirmed ? 'text-success' : 'text-secondary';
+          line.append(name, state);
+          panel.append(line);
+        }
+        const best = ['3','2','1.1'].find(key => protocols[key].confirmed && (key === '1.1' || !version.disabled));
+        const advice = document.createElement('div');
+        advice.className = 'mt-2 fw-semibold';
+        if (best) {
+          if (!manual) version.value = best;
+          advice.textContent = (manual ? 'Recommended: ' : 'Selected: ')+names[best]+(manual ? '. Your setting is unchanged.' : '.');
+        } else {
+          advice.textContent = 'No eligible HTTP version confirmed. Check the destination and TLS settings.';
+        }
+        panel.append(advice);
+        if (Object.values(protocols).some(info => info.confirmed && info.status >= 400)) {
+          const note = document.createElement('div');
+          note.textContent = 'Protocol confirmed, but the application rejected a request. HTTP/2 and HTTP/3 use HEAD.';
+          panel.append(note);
+        }
+        if (!protocols.ws.confirmed) {
+          const note = document.createElement('div');
+          note.textContent = 'WebSockets may need a different path, authentication or an Origin header. The upgrade switch stays unchanged.';
+          panel.append(note);
+        }
+        result.prepend(panel);
+      }
       function showChain(chain, current) {
         const bundle = fields.upstream_ca_pem;
         const before = bundle.value;
@@ -678,7 +725,7 @@ function askAction(message, action = 'Continue', danger = false) {
         revision++;
         result.hidden = true;
         const proxy = hostType.value === 'proxy';
-        probe.parentElement.hidden = !proxy;
+        probe.closest('[data-proxy-only]').hidden = !proxy;
         verify.closest('.col-md-6').hidden = !proxy;
         risk.hidden = !proxy || scheme.value !== 'https' || verify.checked;
         accept.required = !risk.hidden;
@@ -692,11 +739,12 @@ function askAction(message, action = 'Continue', danger = false) {
         if (accept.required && !accept.reportValidity()) return;
         const body = new URLSearchParams({_csrf:fields._csrf.value,domain:document.getElementById('f-domains').value.trim().split(/[\s,]+/)[0],allow_invalid:accept.checked?'1':'0'});
         for (const key of ['target','port','scheme','upstream_host','upstream_tls_name','upstream_ca_pem']) body.set(key,fields[key].value.trim());
+        body.set('websocket_path',wsPath.value.trim());
         const current = revision;
         probe.disabled = true;
         result.className = 'alert mt-2 text-break alert-info';
         result.hidden = false;
-        result.textContent = 'Connecting…';
+        result.textContent = 'Checking HTTP versions and WebSocket upgrade…';
         try {
           const response = await fetch('/hosts/test-upstream',{method:'POST',body,redirect:'error',cache:'no-store'});
           if (!response.ok) throw new Error();
@@ -710,6 +758,7 @@ function askAction(message, action = 'Continue', danger = false) {
           result.replaceChildren(...lines.filter(Boolean).map(line => {
             const row = document.createElement('div'); row.textContent = line; return row;
           }));
+          if (data.protocols) showProtocols(data.protocols);
           if (data.chain?.length) showChain(data.chain, current);
         } catch { result.textContent = 'Test failed. Check your session and try again.'; }
         finally { probe.disabled = false; }

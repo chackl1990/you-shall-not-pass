@@ -379,6 +379,13 @@ class ProxyTest < GateTest
           assert_equal '200', result.code
           assert_equal "HTTP/#{protocol} #{name}.test", result.body
         end
+        probe = UpstreamProbe.run('scheme'=>'https','target'=>'127.0.0.1','port'=>port.to_s,
+                                  'upstream_tls_name'=>'backend.test','domain'=>'backend.test',
+                                  'upstream_ca_pem'=>Certificates.ca_pem)
+        %w[1.1 2 3].each do |version|
+          assert probe.dig(:protocols, version, :confirmed), probe[:protocols].inspect
+        end
+        refute probe.dig(:protocols, 'ws', :confirmed)
         headers = {'Connection'=>'keep-alive, Upgrade', 'Upgrade'=>'WebSocket'}
         %w[two three].each do |site|
           assert_equal "HTTP/1.1 #{site}.test", client.get('/', headers.merge('Host'=>"#{site}.test")).body

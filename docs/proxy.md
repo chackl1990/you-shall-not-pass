@@ -15,7 +15,7 @@ The database is the source of truth. `lib/proxy.rb` generates `$DATA/nginx/nginx
 
 **Force HTTPS**, **WebSocket upgrade** and **Block common exploits** start enabled. **Proxy redirects** and **Proxy buffering** start disabled, which adds `proxy_redirect off` and `proxy_buffering off`. Enabling either removes its generated override. Existing and imported hosts retain their settings.
 
-When you finish entering a source, **TLS → Certificate** selects a currently valid certificate covering all source domains, ignoring path prefixes. A matching wildcard takes priority over an exact certificate. For example, `*.example.org` covers `app.example.org` but neither `example.org` nor `a.b.example.org`. Saving checks the final domain list even if you never open the TLS tab. Without a match, Angie uses the default self-signed certificate for HTTPS. Manual selections survive domain changes. Choose **Automatic** to resume matching. Editing or importing an existing host preserves its certificate choice.
+When you finish entering a source, **SSL/TLS → Certificate** selects a currently valid certificate covering all source domains, ignoring path prefixes. A matching wildcard takes priority over an exact certificate. For example, `*.example.org` covers `app.example.org` but neither `example.org` nor `a.b.example.org`. Saving checks the final domain list even if you never open the SSL/TLS tab. Without a match, Angie uses the default self-signed certificate for HTTPS. Manual selections survive domain changes. Choose **Automatic** to resume matching. Editing or importing an existing host preserves its certificate choice.
 
 **Let's Encrypt port 80 passthrough** is off by default. Enable it only for a trusted device that should be able to obtain a certificate for this host. Point public TCP port 80 at Angie. Angie uses `proxy_pass` to check Ruby-Management memory first. A matching local test or validation takes priority. All source IPs can reach that proof, including globally denied and hard-locked addresses. With passthrough enabled, this exception covers every valid HTTP-01 token path on the host. A management error never triggers forwarding. For a missing token, Angie forwards only HTTP GET or HEAD requests for `/.well-known/acme-challenge/<token>` without a query string. This route bypasses the host login, host network rules and HTTPS redirect. The device receives the original hostname and challenge path over HTTP, without client cookies or authorization headers. The **HTTP challenge destination port** defaults to 80. For a destination of `https://device:5001/app`, choosing port 8080 sends the challenge to `http://device:8080/.well-known/acme-challenge/<token>`. Redirects returned by the device are passed through to the client. Other requests keep their usual routing. If the entire host goes to the wrong service, check the domain’s A and AAAA records and **General → Forward port**. This is a separate setting that also defaults to 80. **Force HTTPS** controls the browser connection independently of the upstream protocol.
 
@@ -33,14 +33,30 @@ For smaller Ruby thread pools, set `YSNP_PORTAL_WORKERS=2` through Compose and r
 
 ## Test the primary destination
 
-Under **Hosts → General**, enter the public domain, protocol, destination and port. Select **Test upstream connection** before saving. For a wildcard, supply an exact host for the test. This admin action uses the unsaved fields. It runs once, allows one concurrent probe per management process and has a seven-second deadline. There is no background polling.
+Under **Hosts → General**, enter the public domain, protocol, destination and port. Select **Test upstream connection** before saving. For a wildcard, supply an exact host for the test. This admin action uses the unsaved fields. Only one manual test runs at a time per management process. Its four independent checks run concurrently with deadlines of four seconds for HTTP/2 and HTTP/3 and seven seconds for HTTP/1.1 and WebSockets. There is no background polling.
 
 1. For HTTPS, inspect the issuer, subject or alternative names, local validity times and SHA-256 fingerprint. A private CA and a wrong name can fail independently. Paste the issuing CA bundle under **Private upstream CA certificates** and set **Expected certificate DNS name** to the backend identity for verification and TLS SNI. A short-lived leaf certificate is unsuitable as a CA.
 2. Keep verification enabled. For a trusted legacy destination with an invalid certificate, disable **Verify HTTPS upstream certificate**, read the warning and check **I accept invalid certificates** before testing or saving. This explicitly permits an unauthenticated primary server for HTTP/1.1, HTTP/2 or HTTP/3. TLS still encrypts traffic. A server impersonating the target can read or alter it. The exception keeps custom HTTPS locations verified. Legacy HTTP/1.1 settings remain effective until edited. Re-enable verification after replacing the certificate.
 3. For **HTTP 200 with an empty body**, compare the public name with the HTTP Host used when connecting directly. Try the backend IP or its configured virtual host in **Upstream Host override** and repeat the test. For example, use `10.0.0.10` if that address serves the correct site. Enter a bare name or IP without a scheme, path or port. The override applies only to the main destination. X-Forwarded-Host keeps the public authority. Check redirects and cookies after changing it.
 4. Save the host and confirm the sensitive action. Test the actual public URL. Client HTTP/2 and HTTP/3 settings are independent of this decision.
 
-The diagnostic uses Ruby and a credential-free HTTP/1.1 GET over TCP to the destination path. It reads bounded headers and checks for body bytes, follows no redirects and discards content. It does not negotiate HTTP/2 or QUIC, run user directives, reproduce application login or exercise a custom location. A 401 or 403 can confirm connectivity. A 200 only describes this request. A successful IP identity check in Ruby does not guarantee identical IP matching in Angie. Prefer a DNS identity. A backend with only UDP support needs a separate live QUIC test.
+### Interpret the protocol test
+
+| Result | What confirms support |
+| --- | --- |
+| HTTP/1.1 | A valid HTTP/1.1 response to an anonymous GET. The empty-body check uses this response. |
+| HTTP/2 | A HEAD response negotiated over TLS/TCP as HTTP/2. An HTTP/1.1 response does not count. |
+| HTTP/3 | A HEAD response over QUIC/UDP using HTTP/3 only. A TCP fallback cannot confirm this row. |
+| WebSockets | A classic HTTP/1.1 upgrade with status 101, correct Upgrade and Connection headers and the matching Sec-WebSocket-Accept value. |
+
+The optional **WebSocket path** is an absolute backend path such as `/socket`, without a query string. A blank field uses the destination path. This test-only field is never saved as a route. WebSocket upgrade starts enabled on new hosts and is independent of test results. A negative test on one path does not rule out support elsewhere. Some applications need authentication, an Origin header or a specific subprotocol. Blocked UDP, unavailable client support and handshake failures remain unconfirmed. Plain HTTP destinations skip both HTTPS-only checks.
+
+The editor selects the highest confirmed eligible HTTP version for a new proxy unless you already made a manual selection. An existing host receives a recommendation only. The test never saves the form, disables verification, changes client protocols or automatically retries production requests on another version. A 401, 403 or 405 can confirm a transport even when the application rejects the request. Check the actual application after saving. Custom locations, advanced directives and authenticated flows are outside the test.
+
+Ruby uses the system curl executable for the two HEAD requests. Each transfer checks the configured trust policy independently. The displayed certificate chain belongs to the HTTP/1.1 connection and may differ on QUIC. The diagnostic sends no cookies or login credentials and follows no redirects. A successful IP identity check in Ruby does not guarantee identical IP matching in Angie. Prefer a DNS identity.
+
+![General tab with destination and protocol test](screenshots/upstream-general.png)
+![Protocol results and verified private certificate chain](screenshots/upstream-verified.png)
 
 ### Review the upstream certificate chain
 
@@ -55,7 +71,7 @@ The test lists the OpenSSL certification path and any additional certificates se
 
 ### Upstream HTTP version
 
-Select **Hosts → General → Upstream HTTP version** for each proxy host. Angie applies [proxy_http_version](https://en.angie.software/angie/docs/configuration/modules/http/http_proxy/) to the default destination and every custom location. The client can use a different HTTP version. The TLS tab controls client connections. ACME passthrough continues to use HTTP/1.1.
+Select **Hosts → General → Upstream HTTP version** for each proxy host. Angie applies [proxy_http_version](https://en.angie.software/angie/docs/configuration/modules/http/http_proxy/) to the default destination and every custom location. The client can use a different HTTP version. The SSL/TLS tab controls client connections. ACME passthrough continues to use HTTP/1.1.
 
 | Choice | Backend requirements |
 | --- | --- |
@@ -115,7 +131,7 @@ An initial startup performs the first two checks and writes the configuration be
 
 ### HTTP/3 per host
 
-**Hosts → TLS → HTTP/2** and **HTTP/3** control how clients reach Angie. Both default to on. HTTP/3 includes HTTP/2 and HTTP/1.1, including on an older host saved with HTTP/3 on and HTTP/2 off. Turning off HTTP/2 clears HTTP/3. Turning off only HTTP/3 leaves HTTP/2 available. An assigned certificate, Force HTTPS, a login requirement or the management console type activates host HTTPS. Without HTTPS both switches are off and unavailable.
+**Hosts → SSL/TLS → HTTP/2** and **HTTP/3** control how clients reach Angie. Both default to on. HTTP/3 includes HTTP/2 and HTTP/1.1, including on an older host saved with HTTP/3 on and HTTP/2 off. Turning off HTTP/2 clears HTTP/3. Turning off only HTTP/3 leaves HTTP/2 available. An assigned certificate, Force HTTPS, a login requirement or the management console type activates host HTTPS. Without HTTPS both switches are off and unavailable.
 
 | Host | Destination and all custom locations | Client options | Upstream options |
 | --- | --- | --- | --- |

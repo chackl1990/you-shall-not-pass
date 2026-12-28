@@ -13,6 +13,8 @@ class SupervisorTest < GateTest
     begin
       paths = ManagementIsolation.paths(app, @tmp, events)
       assert_includes paths, [app, Isolation::READ]
+      assert_includes paths, ['/usr/bin/curl', Isolation::READ_FILE | Isolation::EXEC] if File.executable?('/usr/bin/curl')
+      refute paths.to_h.key?('/usr/bin')
       writes = paths.filter_map { |path, mask| path if mask & Isolation::WRITE != 0 }
       assert_equal [@tmp, events, '/dev/null'].sort, writes.sort
       refute paths.any? { |path, _| %w[/ /tmp /etc /var /sys /proc /run/secrets].include?(path) }

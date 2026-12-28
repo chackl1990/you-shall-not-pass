@@ -336,7 +336,7 @@ def smoke(token):
             assert page.locator(f"[name={name}]").is_checked(), name
         for name in ("proxy_redirect", "proxy_buffering", "acme_passthrough"):
             assert not page.locator(f"[name={name}]").is_checked(), name
-        page.get_by_role("tab", name="TLS", exact=True).click()
+        page.get_by_role("tab", name="SSL/TLS", exact=True).click()
         page.wait_for_function("""() => document.querySelector('#f-certificate_id option:checked').textContent.includes('*.device.example.org')""", timeout=5000)
         cert = page.locator("#f-certificate_id")
         wildcard = cert.input_value()
@@ -344,7 +344,7 @@ def smoke(token):
         exact = cert.select_option(label="test.device.example.org")[0]
         page.get_by_role("tab", name="General").click()
         page.fill("#f-domains", "other.device.example.org")
-        page.get_by_role("tab", name="TLS", exact=True).click()
+        page.get_by_role("tab", name="SSL/TLS", exact=True).click()
         assert cert.input_value() == exact
         cert.select_option("auto")
         page.wait_for_function("id => document.querySelector('#f-certificate_id').value === id", arg=wildcard)
@@ -356,7 +356,7 @@ def smoke(token):
         page.get_by_role("tab", name="General").click()
         page.select_option("#f-scheme", "https")
         page.fill("#f-port", "5001")
-        page.get_by_role("tab", name="TLS", exact=True).click()
+        page.get_by_role("tab", name="SSL/TLS", exact=True).click()
         assert "Application → HTTPS port 5001" in page.locator("#acme-routing").inner_text()
         assert page.input_value("#f-acme_port") == "80"
         page.uncheck("[name=acme_passthrough]")
@@ -539,7 +539,7 @@ def smoke(token):
         assert all(client.is_checked() and client.is_enabled() for client in clients)
         page.select_option("#f-scheme", "https")
         version.select_option("3")
-        page.get_by_role("tab", name="TLS", exact=True).click()
+        page.get_by_role("tab", name="SSL/TLS", exact=True).click()
         page.select_option("#f-certificate_id", "")
         page.uncheck("[name=force_ssl]")
         assert all(not client.is_checked() and client.is_disabled() for client in clients)
@@ -589,7 +589,7 @@ def smoke(token):
         page.fill("#f-domains", "maintenance.example.org")
         page.fill("#f-target", "127.0.0.1")
         page.fill("#f-port", "6543")
-        page.get_by_role("tab", name="TLS", exact=True).click()
+        page.get_by_role("tab", name="SSL/TLS", exact=True).click()
         page.select_option("#f-certificate_id", "")
         page.uncheck("[name=force_ssl]")
         page.get_by_role("tab", name="Availability", exact=True).click()

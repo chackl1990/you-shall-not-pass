@@ -52,6 +52,21 @@ class ConsoleTest < GateTest
     assert_empty UpstreamProbe.describe_chain([leaf,root], [leaf,root], 'System trust').filter_map { |c| c[:pem] }
   end
 
+  def test_probe_separates_plain_http_and_invalid_websocket_paths
+    input = {'target'=>'127.0.0.1','port'=>'80','scheme'=>'http','domain'=>'example.test'}
+    ['https://other.test/', '/ws?token=value', "/ws\r\nHost: other", '/../socket'].each do |bad|
+      assert_equal 'invalid_websocket_path', UpstreamProbe.run(input.merge('websocket_path'=>bad))[:reason]
+    end
+    UpstreamProbe.stub(:tcp_probe, ->(path, websocket:, **) {
+      {protocol:{confirmed:true,status:websocket ? 101 : 200}}
+    }) do
+      protocols = UpstreamProbe.run(input)[:protocols]
+      assert_equal 200, protocols['1.1'][:status]
+      assert_equal 101, protocols['ws'][:status]
+      %w[2 3].each { |version| assert_equal 'requires_https', protocols[version][:reason] }
+    end
+  end
+
   def test_probe_is_post_only_and_admin_only
     path = '/hosts/test-upstream'
     admin = Store.save('users','username'=>'operator','enabled'=>true,'admin'=>true)

@@ -35,7 +35,7 @@ docker compose port --protocol udp gate 443
 docker compose exec -T gate angie -V 2>&1 | grep -- --with-http_v3_module
 ```
 
-Use the DNS name of a configured HTTPS host or stream sign-in page with a trusted certificate. For a host, check **Hosts → TLS → HTTP/3**. The box is checked by default for both new and existing HTTPS hosts.
+Use the DNS name of a configured HTTPS host or stream sign-in page with a trusted certificate. For a host, check **Hosts → SSL/TLS → HTTP/3**. The box is checked by default for both new and existing HTTPS hosts.
 
 Replace `app.example.org` in the following commands. The first request checks that `Alt-Svc` advertises port 28443. The second requires a curl build with HTTP/3 and prints `3` on success.
 

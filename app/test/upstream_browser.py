@@ -16,9 +16,16 @@ from playwright.sync_api import sync_playwright
 
 
 class Backend(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def do_HEAD(self):
+        self.send_response(200)
+        self.send_header("Content-Length", "6")
+        self.end_headers()
+
     def do_GET(self):
-        if self.headers.get("Upgrade", "").lower() == "websocket":
-            assert self.path == "/socket?channel=1" and self.request_version == "HTTP/1.1"
+        if self.headers.get("Upgrade", "").lower() == "websocket" and self.path.startswith("/socket"):
+            assert self.path in ("/socket", "/socket?channel=1") and self.request_version == "HTTP/1.1"
             assert self.headers["Connection"].lower() == "upgrade"
             key = self.headers["Sec-WebSocket-Key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
             accept = base64.b64encode(hashlib.sha1(key.encode(), usedforsecurity=False).digest()).decode()
@@ -29,6 +36,9 @@ class Backend(http.server.BaseHTTPRequestHandler):
             self.send_header("Sec-WebSocket-Accept", accept)
             self.end_headers()
             self.connection.settimeout(4)
+            if self.path == "/socket":
+                self.close_connection = True
+                return
             assert self.rfile.read(2) == bytes([0x89, 0x82])
             mask = self.rfile.read(4)
             data = self.rfile.read(2)
@@ -47,7 +57,7 @@ class Backend(http.server.BaseHTTPRequestHandler):
 
 
 def smoke(token):
-    with tempfile.TemporaryDirectory() as root, http.server.HTTPServer(("127.0.0.1", 0), Backend) as server, sync_playwright() as runtime:
+    with tempfile.TemporaryDirectory() as root, http.server.ThreadingHTTPServer(("127.0.0.1", 0), Backend) as server, sync_playwright() as runtime:
         def issue(label, issuer=None, ca=True):
             base = Path(root) / label
             key, cert, csr, ext = (Path(str(base) + suffix) for suffix in (".key", ".crt", ".csr", ".ext"))
@@ -93,10 +103,16 @@ def smoke(token):
                 page.screenshot(path=str(Path(os.environ["YSNP_SECURITY_SCREENSHOTS"]) / name), animations="disabled")
             return result
 
+        assert page.is_checked("[name=websockets]")
+        if os.getenv("YSNP_SECURITY_SCREENSHOTS"):
+            page.screenshot(path=str(Path(os.environ["YSNP_SECURITY_SCREENSHOTS"]) / "upstream-general.png"))
         assert "name mismatch" in probe("upstream-certificate.png", "certificate untrusted")
+        assert "Not confirmed" in page.inner_text('[data-protocol="1.1"]')
         page.uncheck("[name=upstream_verify][type=checkbox]")
         page.check("#upstream-risk input")
         assert "HTTP 200" in probe("upstream-empty.png", "Empty body")
+        assert "Not confirmed" in page.inner_text('[data-protocol="ws"]')
+        page.fill("#probe-ws-path", "/socket")
         page.fill("#f-upstream_host", "camera.internal")
         page.fill("#f-upstream_tls_name", "camera.internal")
         page.check("[name=upstream_verify][type=checkbox]")
@@ -114,6 +130,11 @@ def smoke(token):
         page.get_by_text("CA bundle updated", exact=False).wait_for()
         assert ca_field.input_value().strip() == authority[1].read_text().strip()
         result = probe("upstream-verified.png", "HTTP 200")
+        assert "Confirmed" in page.inner_text('[data-protocol="ws"]'), result
+        assert "Confirmed" in page.inner_text('[data-protocol="1.1"]'), result
+        assert "Not confirmed" in page.inner_text('[data-protocol="2"]'), result
+        assert "Not confirmed" in page.inner_text('[data-protocol="3"]'), result
+        assert "Selected: HTTP/1.1" in result
         assert "Already in private CA bundle" in result
         assert "Empty body" not in result and "untrusted" not in result
         page.locator("form.resource-editor button[type=submit]").click()
@@ -151,7 +172,7 @@ def smoke(token):
             page.mouse.move(8, 8)
             page.wait_for_timeout(300)
             page.screenshot(path=str(out / "websocket-upstream.png"), animations="disabled")
-            page.get_by_role("tab", name="TLS", exact=True).click()
+            page.get_by_role("tab", name="SSL/TLS", exact=True).click()
             page.wait_for_timeout(300)
             page.screenshot(path=str(out / "websocket-client.png"), animations="disabled")
             page.get_by_role("tab", name="General", exact=True).click()
@@ -179,6 +200,28 @@ def smoke(token):
                 assert stream.read(4) == bytes([0x8a, 2]) + b"AB"
         print("PASS WebSocket 101 and masked ping/pong on an HTTP/3 host")
         print("PASS HTTP/3 configuration with accepted risk, blank name and blank CA")
+        # Test all transports on the already running disposable public listener.
+        # The form is never saved, so this cannot create a proxy loop.
+        page.goto(harness.BASE + "/hosts/new")
+        page.fill("#f-name", "Protocol detection")
+        page.fill("#f-domains", "video.example.org")
+        page.select_option("#f-scheme", "https")
+        page.fill("#f-target", "127.0.0.1")
+        page.fill("#f-port", "18091")
+        page.fill("#f-upstream_tls_name", "video.example.org")
+        page.fill("#probe-ws-path", "/socket")
+        page.uncheck("[name=upstream_verify][type=checkbox]")
+        page.check("#upstream-risk input")
+        result = probe("upstream-protocols.png", "Selected: HTTP/3")
+        assert page.input_value("#f-upstream_http_version") == "3", result
+        for key in ("1.1", "2", "3", "ws"):
+            assert "Confirmed" in page.inner_text(f'[data-protocol="{key}"]'), result
+        page.select_option("#f-upstream_http_version", "2")
+        page.click("#test-upstream")
+        page.wait_for_selector("#test-upstream:enabled")
+        assert "Recommended: HTTP/3" in page.inner_text("#probe-result")
+        assert page.input_value("#f-upstream_http_version") == "2"
+        print("PASS four separate protocol checks, automatic selection and manual override")
         browser.close()
         server.shutdown()
         print("PASS upstream certificate rejection, explicit exception, empty site, trusted Host override and save")

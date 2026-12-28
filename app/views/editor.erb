@@ -21,15 +21,17 @@
      sections['General'] = [['name','Service name'],['enabled','Enabled',:check],['persist_access_log','Persist access logs',:check,LogFiles.persist?(r)]]
      if web
        types = admin ? Admin::HOST_TYPES : Admin::HOST_TYPES.except('management')
+       log_setting = sections['General'].pop
        sections['General'] += [['type','Host type',types],
          ['domains','Domains / Sources',:area],['scheme','Upstream protocol',%w[http https]],
          ['target','Destination'],['port','Forward port',:number,80],
          ['upstream_http_version','Upstream HTTP version',Proxy::UPSTREAM_VERSIONS,'1.1'],
+         ['websockets','WebSocket upgrade',:check,!r['id']],
          ['upstream_verify','Verify HTTPS upstream certificate',:check,!r['id']],['upstream_host','Upstream Host override (optional)'],['upstream_tls_name','Expected certificate DNS name (primary destination, optional)'],['upstream_ca_pem','Private upstream CA certificates (PEM, optional)',:area],
-         ['websockets','WebSocket upgrade',:check],['cache','Cache assets',:check],
+         ['cache','Cache assets',:check],
          ['block_exploits','Block common exploits',:check],
          ['proxy_redirect','Proxy redirects',:check,true],['proxy_buffering','Proxy buffering',:check,true],['redirect_url','Redirect destination'],['redirect_code','HTTP status',%w[301 302 303 307 308]],
-         ['preserve_path','Preserve path and query',:check]]
+         ['preserve_path','Preserve path and query',:check], log_setting]
        sections['Availability'] = [
          ['offline_action','When the destination is unavailable',Proxy::AVAILABILITY_ACTIONS.merge('neutral'=>'Default error page'),'neutral'],
          ['offline_scheme','Offline alternative protocol',%w[http https],'http'],
@@ -43,7 +45,7 @@
          ['maintenance_port','Maintenance alternative port',:number,80],
          ['maintenance_html','Maintenance custom HTML',:area,'']]
        sections['Error pages'] = [['error_page_mode','Gateway error page',Proxy::HOST_ERROR_PAGE_MODES,'inherit'],['error_html','Custom error HTML',:area,'']]
-       sections['TLS'] = [['certificate_id','Certificate',certs],['force_ssl','Force HTTPS',:check],['acme_passthrough',"Let's Encrypt port 80 passthrough",:check],['acme_port','HTTP challenge destination port',:number,80],['http2','HTTP/2',:check,true],['http3','HTTP/3',:check,true],['hsts','HSTS',:check],['hsts_subdomains','HSTS subdomains',:check]]
+       sections['SSL/TLS'] = [['certificate_id','Certificate',certs],['force_ssl','Force HTTPS',:check],['acme_passthrough',"Let's Encrypt port 80 passthrough",:check],['acme_port','HTTP challenge destination port',:number,80],['http2','HTTP/2',:check,true],['http3','HTTP/3',:check,true],['hsts','HSTS',:check],['hsts_subdomains','HSTS subdomains',:check]]
      else
        sections['General'] += [['incoming_port','Incoming port',:number],['target','Destination hostname or IP'],['port','Destination port',:number],
          ['tcp','TCP',:check,true],['udp','UDP',:check],['stream_tls','Terminate TLS on TCP port',:check],
@@ -103,7 +105,7 @@
     <% if r['npm_certificate_id'] %>
       <p class="mb-1">Source certificate ID <%= h r['npm_certificate_id'] %>.
         <% if web %>
-          Assign a matching certificate. With <strong>Access → Require Cloudflare connection</strong> enabled, you can keep a valid origin certificate with a different name or choose <strong>TLS → Default self-signed certificate</strong>.
+          Assign a matching certificate. With <strong>Access → Require Cloudflare connection</strong> enabled, you can keep a valid origin certificate with a different name or choose <strong>SSL/TLS → Default self-signed certificate</strong>.
           Cloudflare Full (strict) requires a trusted certificate matching the hostname.
         <% else %>
           Assign a certificate covering this service.
@@ -149,7 +151,26 @@
              value = true if key == 'upstream_verify' && r.fetch('upstream_http_version','1.1') != '1.1' && !r['upstream_insecure']
              multiple = key.end_with?('_ids')
              effect = %w[allow_ids deny_ids].include?(key) ? key.delete_suffix('_ids') : nil %>
-          <div class="<%= mode==:area || hints.key?(key) ? 'col-12' : 'col-md-6' %><%= ' switch-field' if mode==:check %><%= " rule-#{effect}" if effect %>"<%= ' data-non-console' if web && key == 'persist_access_log' %>>
+          <% if web && key == 'upstream_http_version' && admin %>
+            <div class="col-12" data-proxy-only>
+              <div class="border rounded p-3 bg-body-tertiary">
+                <h3 class="mb-2">Test the destination</h3>
+                <div class="d-flex flex-wrap gap-2 align-items-end">
+                  <div class="flex-fill">
+                    <label class="form-label" for="probe-ws-path">WebSocket path (optional)</label>
+                    <input type="text" class="form-control" id="probe-ws-path" maxlength="1024" placeholder="/ws" autocomplete="off">
+                  </div>
+                  <button type="button" class="btn btn-primary" id="test-upstream">Test upstream connection</button>
+                </div>
+                <div class="form-hint">Up to four anonymous requests. Leave the path blank to test the destination path. A new host selects the highest confirmed version unless you choose one manually.</div>
+                <div id="probe-result" role="status" class="alert mt-2 mb-0 text-break" hidden></div>
+              </div>
+            </div>
+          <% end %>
+          <% if web && key == 'upstream_http_version' %><h3 class="col-12 mb-0" data-proxy-only>Protocol and WebSockets</h3><% end %>
+          <% if web && key == 'upstream_verify' %><h3 class="col-12 mb-0" data-proxy-only>Backend identity and trust</h3><% end %>
+          <% if web && key == 'cache' %><h3 class="col-12 mb-0" data-proxy-only>Proxy options</h3><% end %>
+          <div <%= 'data-proxy-only' if web && %w[upstream_verify upstream_tls_name upstream_host upstream_ca_pem].include?(key) %> class="<%= mode==:area || hints.key?(key) ? 'col-12' : 'col-md-6' %><%= ' switch-field' if mode==:check %><%= " rule-#{effect}" if effect %>"<%= ' data-non-console' if web && key == 'persist_access_log' %>>
           <% if service && !admin && Management::ADMIN_RESOURCE_FIELDS.include?(key) && key != 'type' && key != 'certificate_id' %>
             <label class="form-label"><%= h label %></label>
             <div class="form-control-plaintext"><%= h(key == 'upstream_ca_pem' ? (value.to_s.empty? ? 'System trust store' : 'Private CA bundle configured') : Array(value).map { |v| mode.is_a?(Hash) ? mode.fetch(v,v) : v }.join(', ')) %></div>
@@ -173,9 +194,6 @@
             <label class="form-label" for="f-upstream_ca_pem"><%= h label %></label>
             <textarea class="form-control font-monospace" id="f-upstream_ca_pem" name="upstream_ca_pem" rows="3" spellcheck="false" maxlength="65536"><%= h value %></textarea>
             <div class="form-hint">Leave empty to use system trust. A private bundle replaces system trust for this host and its custom locations. Paste CA certificates only, never private keys.</div>
-            <button type="button" class="btn btn-outline-primary mt-2" id="test-upstream">Test upstream connection</button>
-            <span class="form-hint">Sends one HTTP/1.1 GET without credentials. Checks the primary destination over TCP, not HTTP/2 or QUIC.</span>
-            <div id="probe-result" role="status" class="alert mt-2 text-break" hidden></div>
           <% elsif key == 'trusted_proxies' %>
             <fieldset class="border rounded p-3" id="trusted-proxies">
               <legend class="float-none w-auto px-1 fs-4 mb-0">Trusted reverse proxies</legend>

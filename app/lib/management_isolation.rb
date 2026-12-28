@@ -29,6 +29,9 @@ module ManagementIsolation
     read = SYSTEM + [ENV.fetch('NPM_DIR', '/migration'),
                      ENV.fetch('YSNP_METRICS_TOKEN_FILE', '/run/secrets/metrics_token')]
     executables = EXECUTABLES + [RbConfig.ruby]
+    # The manual upstream test uses the packaged client for HTTP/2 and QUIC.
+    client = '/usr/bin/curl'
+    executables << client if File.file?(client) && File.realpath(client) == client
     # The validation child inherits this profile. Its own Landlock rules
     # cannot grant execution of a binary denied by management.
     if ENV['YSNP_CONTAINER']

@@ -1,14 +1,14 @@
 # <img src="app/public/mark.svg" width="48" height="48" align="center" alt=""> YouShallNotPass
 
-> [!CAUTION]
-> **Do not use this project yet.** Wait for the first tagged pre-release before testing it and for a stable release before deploying it. The current development branch can introduce breaking changes.
+> [!NOTE]
+> **Pre-release — long-term testing in progress.** YouShallNotPass is already undergoing long-term testing in real-world test environments. Feedback and bug reports are welcome. Production use is not yet recommended, and the development branch may introduce breaking changes.
 
 YouShallNotPass runs [Angie OSS](https://en.angie.software/angie/docs/) and a Ruby management console in one Docker container. Angie is compatible with much of the NGINX configuration syntax and adds features such as native monitoring and **HTTP/3 proxying to upstream servers**. Check third-party modules and custom directives before migrating.
 
 **HTTP/3 works on both sides of the proxy.** For clients, publish and allow inbound **UDP 443** alongside **TCP 443** in Docker, the firewall and any port forwarding rules. For an HTTP/3 upstream, enable HTTPS on the host and all destinations, choose **HTTP/3 (QUIC)** and allow outbound UDP to the destination’s configured port (usually 443). The destination must support QUIC. Use a trusted certificate. Classic WebSockets also need TCP on that destination port. [Configure each side independently](docs/proxy.md#upstream-http-version).
 
 > [!WARNING]
-> This early alpha has not had an independent security audit. An incorrect access rule can expose private services or lock you out of the console.
+> This pre-release has not had an independent security audit. An incorrect access rule can expose private services or lock you out of the console.
 
 [Installation](#installation) · [Operator commands](#operator-commands) · [Architecture](#architecture) · [Screenshots](#screenshots) · [Protect a host](#protect-a-host) · [Migrate from NPM](#migrate-from-npm) · [Recovery](#recover-console-access) · [Uninstall](#uninstall) · [Guides](#operator-guides) · [License](#license)
 

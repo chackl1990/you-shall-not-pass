@@ -53,8 +53,17 @@ docker run --rm "${policy[@]}" --pull=never --platform "$platform" --network non
     if grep -Fq "Using prebuilt gems" /tmp/second; then exit 1; fi
     BUNDLE_GEMFILE=/app/gems/.runtime/Gemfile bundle exec ruby -rnokogiri -rargon2 -rbcrypt -rsqlite3 -rnio -rpuma/puma_http11 -e "puts RUBY_PLATFORM"
   '
+# Provision the operator's secret before Landlock locks down the management
+# process. A token created after boot requires the rotation IPC, which may
+# deliberately fail closed while the supervisor is busy with another job.
+if [[ ${#command[@]} == 0 ]]; then command=(bundle exec ruby bin/start); fi
 cid=$(docker run "${policy[@]}" --pull=never --platform "$platform" -d --init --cap-drop ALL \
-  -e YSNP_DISABLE_GEM_UPDATE=1 --tmpfs /tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777 --cap-add NET_BIND_SERVICE --cap-add SETGID --cap-add DAC_OVERRIDE --cap-add CHOWN -e YSNP_METRICS_TOKEN_FILE=/tmp/metrics-test -p 127.0.0.1::81/tcp "$image" "${command[@]}")
+  -e YSNP_DISABLE_GEM_UPDATE=1 -e YSNP_DISABLE_UPDATE_CHECK=1 \
+  --tmpfs /tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777 --cap-add NET_BIND_SERVICE --cap-add SETGID --cap-add DAC_OVERRIDE --cap-add CHOWN -e YSNP_METRICS_TOKEN_FILE=/tmp/metrics-test -p 127.0.0.1::81/tcp --entrypoint /bin/sh "$image" -ec '
+    umask 077
+    openssl rand -hex 32 > "$YSNP_METRICS_TOKEN_FILE"
+    exec /bin/sh /app/bin/init-data "$@"
+  ' sh "${command[@]}")
 address=$(docker port "$cid" 81/tcp)
 [[ "$address" =~ ^127\.0\.0\.1:[0-9]+$ ]] || {
   echo "Expected one loopback-only port binding" >&2

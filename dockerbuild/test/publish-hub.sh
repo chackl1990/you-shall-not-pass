@@ -3,12 +3,12 @@
 set -euo pipefail
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
-export PATH="$work:$PATH" RUNNER_TEMP="$work" DOCKERHUB_USERNAME=example DOCKERHUB_TOKEN=fixture
+export RUNNER_TEMP="$work" DOCKERHUB_USERNAME=example DOCKERHUB_TOKEN=fixture
 export GITHUB_REF_NAME=v0.0.1 GITHUB_SHA=$(printf '%040d' 1)
 export AMD=sha256:$(printf '%064d' 1) ARM=sha256:$(printf '%064d' 2)
 export AMD_ID=sha256:$(printf '%064d' 3) ARM_ID=sha256:$(printf '%064d' 4)
-cat > "$work/docker" <<'MOCK'
-#!/usr/bin/env bash
+# CI mounts /tmp with noexec. Keep the mock in Bash and isolate each call.
+docker() (
 set -eu
 echo "$*" >>"$RUNNER_TEMP/log"
 case "$*" in
@@ -28,12 +28,14 @@ case "$*" in
   'buildx imagetools inspect '*-arm64) echo "Digest: $ARM" ;;
   *) exit 99 ;;
 esac
-MOCK
-chmod +x "$work/docker"
+)
+export -f docker
 printf '0.0.1\nprerelease\n' > "$work/tags"
 if OVERRIDE=amd64 bash dockerbuild/publish-hub.sh; then exit 1; fi
+grep -q '^image inspect gate:arm64' "$work/log"
 if grep -q '^login' "$work/log"; then exit 1; fi
 if BROKEN=1 bash dockerbuild/publish-hub.sh; then exit 1; fi
+grep -q 'create -t example/you-shall-not-pass:0.0.1 ' "$work/log"
 if grep -q ':prerelease' "$work/log"; then exit 1; fi
 bash dockerbuild/publish-hub.sh
 grep -q 'create -t example/you-shall-not-pass:prerelease ' "$work/log"

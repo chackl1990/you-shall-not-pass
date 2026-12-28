@@ -528,12 +528,12 @@ def smoke(token):
         assert all(client.is_checked() and client.is_enabled() for client in clients)
         page.select_option("#f-scheme", "https")
         version.select_option(label="HTTP/2")
-        assert upgrade.is_disabled() and not upgrade.is_checked()
+        assert upgrade.is_enabled() and upgrade.is_checked()
         assert version.evaluate("el => el.checkValidity()")
         version.select_option("1.1")
         assert upgrade.is_enabled() and upgrade.is_checked()
         version.select_option(label="HTTP/3 (QUIC)")
-        assert upgrade.is_disabled() and not upgrade.is_checked()
+        assert upgrade.is_enabled() and upgrade.is_checked()
         page.select_option("#f-scheme", "http")
         assert version.is_disabled() and version.input_value() == "1.1"
         assert all(client.is_checked() and client.is_enabled() for client in clients)
@@ -546,13 +546,17 @@ def smoke(token):
         assert version.is_disabled() and version.input_value() == "1.1"
         page.check("[name=force_ssl]")
         assert all(client.is_checked() and client.is_enabled() for client in clients)
+        page.uncheck("[name=http2]")
+        assert not page.is_checked("[name=http3]")
+        page.check("[name=http3]")
+        assert page.is_checked("[name=http2]")
         page.uncheck("[name=http3]")
         page.get_by_role("tab", name="General", exact=True).click()
         version.select_option("3")
         save("/hosts")
         page.locator("tr[data-edit]").filter(has_text="QUIC test").locator(".record-id").click()
         assert version.input_value() == "3" and page.input_value("#f-scheme") == "https"
-        assert upgrade.is_disabled() and not upgrade.is_checked()
+        assert upgrade.is_enabled() and upgrade.is_checked()
         assert page.is_checked("[name=http2]") and not page.is_checked("[name=http3]")
         # Save directly from General, without waiting for a TLS preview.
         check("/hosts/new")

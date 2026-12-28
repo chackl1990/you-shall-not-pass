@@ -48,15 +48,32 @@ Select **Hosts → General → Upstream HTTP version** for each proxy host. Angi
 
 | Choice | Backend requirements |
 | --- | --- |
-| HTTP/1.1 | Default for existing, new and imported hosts. Use this for WebSocket upgrade. |
+| HTTP/1.1 | Default for existing, new and imported hosts. Classic WebSockets use this transport for all three choices. |
 | HTTP/2 | An HTTPS host and HTTP/2 over TLS on every backend TCP port. |
 | HTTP/3 (QUIC) | An HTTPS host, HTTPS on every destination and outbound UDP to each forward port. A TCP-only origin cannot serve these requests. |
 
-For a QUIC origin, set **Upstream protocol** to **https**, enter the origin DNS name and its UDP port, then choose **HTTP/3 (QUIC)**. Use a certificate valid for the destination and trusted by the container's system CA bundle. Angie verifies certificates for HTTPS destinations on HTTP/2 and HTTP/3. The public Host header is preserved. The editor disables WebSocket upgrade for both versions.
+For a QUIC origin, set **Upstream protocol** to **https**, enter the origin DNS name and its UDP port, then choose **HTTP/3 (QUIC)**. Use a certificate valid for the destination and trusted by the container's system CA bundle. Verification is on by default. The public Host header is preserved unless overridden. WebSocket upgrade is available for both versions.
 
 When you remove HTTPS from the host or any destination, the editor resets the selector to HTTP/1.1 and disables it. Partial API edits that remove HTTPS also reset the upstream version. Review this change before saving, especially if you rely on upstream certificate verification. Restore HTTPS and choose the desired version again to re-enable it.
 
 At request time, a failed connection never switches protocols. A successful configuration check does not prove that the destination accepts QUIC. Confirm the negotiated protocol in the backend log, including for custom locations. Check UDP routing, the backend certificate chain and its DNS name if forwarding fails. Revert to HTTP/1.1 and recheck any WebSocket requirements to restore the prior transport.
+
+### Classic WebSockets
+
+Enable **Hosts → General → WebSocket upgrade** independently of **Upstream HTTP version**. Check older hosts because versions that disabled WebSockets when choosing HTTP/2 or HTTP/3 may have saved the switch as off. New hosts default to on. No database conversion is required.
+
+| Incoming request with upgrades enabled | Selected HTTP/2 backend | Selected HTTP/3 backend |
+| --- | --- | --- |
+| Ordinary page, API or media request | HTTP/2 over TLS/TCP | HTTP/3 over QUIC/UDP |
+| Classic WebSocket opening handshake | HTTP/1.1 over TLS/TCP | HTTP/1.1 over TLS/TCP |
+
+Allow TCP on the same backend port as UDP for a QUIC origin that also serves WebSockets. The backend must speak HTTP/1.1 there. A WebSocket connection can coexist with a page served over HTTP/3. Failed normal requests are never replayed on another transport.
+
+Angie evaluates lazy maps for a classic HTTP/1.1 GET with `Upgrade: websocket` and an `Upgrade` token in `Connection`. For HTTP/2 and HTTP/3 upstreams, an [in-location proxy_http_version](https://en.angie.software/angie/docs/configuration/modules/http/http_proxy/#proxy-http-version) selects HTTP/1.1 before connecting. The existing location keeps its access controls, URL mapping, cookie policy and upstream TLS settings. No additional Ruby request or backend capability probe runs. A successful tunnel returns 101. Check the access log after the connection closes for `https1.1-http1.1` on a secure classic handshake.
+
+**Extended CONNECT.** [RFC 8441](https://www.rfc-editor.org/rfc/rfc8441.html) and [RFC 9220](https://www.rfc-editor.org/rfc/rfc9220.html) require the server to advertise `SETTINGS_ENABLE_CONNECT_PROTOCOL` (0x08) with value 1. In local TLS and QUIC tests, Angie OSS 1.12.7 advertised HTTP/2 settings 0x03, 0x04 and 0x05 and HTTP/3 settings 0x01 and 0x07. Neither listener advertised 0x08. Clients need classic HTTP/1.1 WebSocket support. This setting does not enable a general CONNECT tunnel.
+
+![WebSocket upgrade on a QUIC host](screenshots/websocket-upstream.png)
 
 ### Applications with their own login
 
@@ -87,13 +104,15 @@ An initial startup performs the first two checks and writes the configuration be
 
 ### HTTP/3 per host
 
-**Hosts → TLS → HTTP/2** and **HTTP/3** control how clients reach Angie. Both default to on. Existing explicit settings take precedence. An assigned certificate, Force HTTPS, a login requirement or the management console type activates host HTTPS. Without HTTPS both switches are off and unavailable.
+**Hosts → TLS → HTTP/2** and **HTTP/3** control how clients reach Angie. Both default to on. HTTP/3 includes HTTP/2 and HTTP/1.1, including on an older host saved with HTTP/3 on and HTTP/2 off. Turning off HTTP/2 clears HTTP/3. Turning off only HTTP/3 leaves HTTP/2 available. An assigned certificate, Force HTTPS, a login requirement or the management console type activates host HTTPS. Without HTTPS both switches are off and unavailable.
 
 | Host | Destination and all custom locations | Client options | Upstream options |
 | --- | --- | --- | --- |
 | HTTP only | HTTP or HTTPS | HTTP/1.x | HTTP/1.1 |
 | HTTPS enabled | At least one plain HTTP target | HTTP/1.x, HTTP/2, HTTP/3 | HTTP/1.1 |
 | HTTPS enabled | All HTTPS | HTTP/1.x, HTTP/2, HTTP/3 | HTTP/1.1, HTTP/2 or HTTP/3 |
+
+![Client TLS protocol controls](screenshots/websocket-client.png)
 
 Turning off a client protocol leaves the selected upstream version unchanged. The [access log](monitoring.md#searching-access-logs) shows the client protocol followed by the upstream HTTP version when the backend returns headers, for example `http3-http1.1`.
 

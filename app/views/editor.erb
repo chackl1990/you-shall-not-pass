@@ -240,13 +240,15 @@
             <% if %w[quic_gso tls_session_cache native_metrics upstream_keepalive proxy_request_buffering maintenance_enabled upstream_verify admin_remember].include?(key) %><input type="hidden" name="<%= key %>" value="0"><% end %>
             <label class="form-check form-switch mb-0"><input class="form-check-input" type="checkbox" name="<%= key %>" value="1" <%= 'checked' if value %> <%= %(aria-describedby="#{hints[key]}") if hints.key?(key) %>><span class="form-check-label"><%= label %></span></label>
             <% if key == 'http2' %>
-              <div class="form-hint">Browser to Angie. Available when the host serves HTTPS, even with an HTTP destination.</div>
+              <div class="form-hint">Browser to Angie. Turning off HTTP/2 also turns off HTTP/3. HTTP/1.1 remains available.</div>
             <% elsif key == 'http3' %>
               <div class="form-hint" id="http3-hint">
-                <%= web ? 'Browser to Angie. Available when the host serves HTTPS.' : 'Applies only to the HTTPS sign-in page. Stream forwarding is unchanged.' %>
+                <%= web ? 'Browser to Angie. Enabling HTTP/3 includes HTTP/2 and HTTP/1.1.' : 'Applies only to the HTTPS sign-in page. Stream forwarding is unchanged.' %>
                 Publish UDP port 443 alongside TCP 443. Clients can still use HTTPS over TCP.
                 <% unless Proxy.http3_supported? %><strong class="text-warning-emphasis">This Angie build lacks HTTP/3 support. Only TCP is available.</strong><% end %>
               </div>
+            <% elsif key == 'websockets' %>
+              <div class="form-hint">Forward classic WebSocket upgrades over HTTP/1.1, even when other requests use HTTP/2 or HTTP/3.</div>
             <% elsif key == 'acme_passthrough' %>
               <div class="form-hint">Only HTTP requests for <code>/.well-known/acme-challenge/&lt;token&gt;</code> can use this port. Ruby-Management checks its in-memory tokens first. Only a missing token can reach the device. This path skips sign-in, host access rules and Force HTTPS. Any source IP can reach this path, including globally blocked and hard-locked addresses.</div>
             <% elsif %w[proxy_redirect proxy_buffering].include?(key) %>
@@ -312,7 +314,7 @@
                 <p class="form-hint mb-0" id="upstream-version-hint"
                    data-location-tls="<%= Array(r['locations']).all? { |route| route.is_a?(Hash) && route['scheme'] == 'https' } %>"
                    data-location-basic="<%= Array(r['locations']).any? { |route| route.is_a?(Hash) && route['access'].is_a?(Hash) && route['access']['login'] == 'basic' } %>">
-                  Angie to destination. HTTP/2 and HTTP/3 require HTTPS on the host, destination and all custom locations. Both disable WebSocket upgrade. HTTP/3 also requires UDP.
+                  Angie to destination. HTTP/2 and HTTP/3 require HTTPS on the host, destination and all custom locations. HTTP/3 uses UDP. Classic WebSocket upgrades use HTTP/1.1 over TCP on the same port.
                 </p>
               <% elsif key == 'blocked_response' %>
                 <p class="form-hint mb-1">Global blocks, hard locks, failed Cloudflare requirements and network denials use this response. Sign-in failures and backend responses are unchanged.</p>

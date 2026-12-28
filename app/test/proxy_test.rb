@@ -293,7 +293,11 @@ class ProxyTest < GateTest
         assert_includes config, "auth_request /_nrg/check/#{index};"
         assert_includes config, "scgi_param GATE_LOCATION #{LocationPolicy.selector(item, index)};"
       end
-      assert_raises(Proxy::ConfigError) { Proxy.locations(item.merge('websockets'=>true)) }
+      mixed = Proxy.locations(item.merge('websockets'=>true))
+      assert_equal 2, mixed.scan('if ($gate_ws_upgrade) { proxy_http_version 1.1;').size
+      assert_equal 2, mixed.scan('proxy_set_header Upgrade $gate_ws_upgrade;').size
+      assert_equal 2, mixed.scan('proxy_ssl_verify on;').size
+      assert_includes mixed, 'auth_request /_nrg/check/1;'
     end
     invalid = host.merge('upstream_http_version'=>'3', 'locations'=>[route.merge('scheme'=>'http')])
     assert_raises(Proxy::ConfigError) { Proxy.locations(invalid) }
@@ -324,8 +328,9 @@ class ProxyTest < GateTest
     %w[http2 http3].each do |key|
       assert Proxy.new_host[key]
       assert_includes Proxy.server(secure, 'site.test', quic:true), "#{key} on;"
-      refute_includes Proxy.server(secure.merge(key=>false), 'site.test', quic:true), "#{key} on;"
+      refute_includes Proxy.server(secure.merge('http3'=>false, key=>false), 'site.test', quic:true), "#{key} on;"
     end
+    assert_includes Proxy.server(secure.merge('http2'=>false,'http3'=>true), 'site.test', quic:true), 'http2 on;'
     assert_includes Proxy.server(secure, 'site.test', quic:true), 'proxy_http_version 1.1;'
   end
 
@@ -345,13 +350,14 @@ class ProxyTest < GateTest
         location / { return 200 "$server_protocol $host"; }
       }
     CONF
-    Store.save('settings', Store.settings.merge('advanced_http'=>backend))
-    versions = {'legacy'=>'1.1', 'two'=>'2', 'three'=>'3', 'mismatch'=>'3'}
+    Store.save('settings', Store.settings.merge('advanced_http'=>backend, 'blocked_response'=>'403'))
+    versions = {'legacy'=>'1.1', 'two'=>'2', 'three'=>'3', 'mismatch'=>'3', 'denied'=>'3'}
     versions.each do |name, version|
       tls_name = name == 'mismatch' ? 'wrong.test' : 'backend.test'
       host = proxy_record.merge('login'=>'none', 'domains'=>["#{name}.test"], 'scheme'=>'https',
-                                'certificate_id'=>cert['id'], 'http3'=>false, 'websockets'=>false, 'port'=>port,
+                                'certificate_id'=>cert['id'], 'http3'=>false, 'websockets'=>true, 'port'=>port,
                                 'advanced'=>"proxy_ssl_name #{tls_name};")
+      host['default_rule'] = 'deny' if name == 'denied'
       host['upstream_http_version'] = version unless name == 'legacy'
       Store.save('hosts', host)
     end
@@ -373,6 +379,14 @@ class ProxyTest < GateTest
           assert_equal '200', result.code
           assert_equal "HTTP/#{protocol} #{name}.test", result.body
         end
+        headers = {'Connection'=>'keep-alive, Upgrade', 'Upgrade'=>'WebSocket'}
+        %w[two three].each do |site|
+          assert_equal "HTTP/1.1 #{site}.test", client.get('/', headers.merge('Host'=>"#{site}.test")).body
+        end
+        assert_equal 'HTTP/3.0 three.test', client.get('/', 'Host'=>'three.test', 'Upgrade'=>'websocket').body
+        assert_equal 'HTTP/2.0 two.test', client.get('/', headers.merge('Host'=>'two.test', 'Upgrade'=>'other')).body
+        assert_equal '403', client.get('/', headers.merge('Host'=>'denied.test')).code
+        assert_equal '502', client.get('/', headers.merge('Host'=>'mismatch.test')).code
         assert_equal '502', client.get('/', 'Host'=>'mismatch.test').code
       end
     end
@@ -383,7 +397,7 @@ class ProxyTest < GateTest
       event = JSON.parse(line)
       event['scheme'] if event['scope'].start_with?('hosts:')
     end
-    assert_equal %w[http1.1 http1.1-http1.1 http1.1-http2 http1.1-http3], protocols.sort
+    assert_equal %w[http1.1 http1.1 http1.1 http1.1-http1.1 http1.1-http1.1 http1.1-http1.1 http1.1-http2 http1.1-http2 http1.1-http3 http1.1-http3], protocols.sort
   ensure
     if pid
       Process.kill('TERM', pid)

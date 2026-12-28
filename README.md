@@ -5,7 +5,7 @@
 
 YouShallNotPass runs [Angie OSS](https://en.angie.software/angie/docs/) and a Ruby management console in one Docker container. Angie is compatible with much of the NGINX configuration syntax and adds features such as native monitoring and **HTTP/3 proxying to upstream servers**. Check third-party modules and custom directives before migrating.
 
-**HTTP/3 works on both sides of the proxy.** For clients, publish and allow inbound **UDP 443** alongside **TCP 443** in Docker, the firewall and any port forwarding rules. For an HTTP/3 upstream, enable HTTPS on the host and all destinations, choose **HTTP/3 (QUIC)** and allow outbound UDP to the destination’s configured port (usually 443). The destination must support QUIC and present a trusted certificate. [Configure each side independently](docs/proxy.md#upstream-http-version).
+**HTTP/3 works on both sides of the proxy.** For clients, publish and allow inbound **UDP 443** alongside **TCP 443** in Docker, the firewall and any port forwarding rules. For an HTTP/3 upstream, enable HTTPS on the host and all destinations, choose **HTTP/3 (QUIC)** and allow outbound UDP to the destination’s configured port (usually 443). The destination must support QUIC. Use a trusted certificate. Classic WebSockets also need TCP on that destination port. [Configure each side independently](docs/proxy.md#upstream-http-version).
 
 > [!WARNING]
 > This early alpha has not had an independent security audit. An incorrect access rule can expose private services or lock you out of the console.
@@ -221,7 +221,7 @@ The default [compose.yaml](compose.yaml) publishes these ports on **all host int
 | **81/TCP** | **HTTPS only** | **Management console** at `https://SERVER-IP:81` |
 | 82/TCP | HTTP only | Prometheus at `http://SERVER-IP:82/metrics` on a trusted network |
 
-**Client HTTP/2 and HTTP/3 are on by default for HTTPS hosts.** Disable either in **Hosts → TLS**. Existing explicit choices are preserved. Both work with plain HTTP backends. Both switches are off and unavailable on a host without HTTPS. Stream sign-in pages also support HTTP/3. Stream forwarding uses separate ports.
+**Client HTTP/2 and HTTP/3 are on by default for HTTPS hosts.** In **Hosts → TLS**, enabling HTTP/3 also enables HTTP/2. Turning off HTTP/2 turns off HTTP/3. HTTP/1.1 stays available. Both work with plain HTTP backends. Both switches are off and unavailable on a host without HTTPS. Stream sign-in pages also support HTTP/3. Stream forwarding uses separate ports.
 
 Allow both TCP and UDP on port 443 through the firewall and any port forwarding. Keep the external port the same for both protocols. Browsers can still use HTTPS over TCP when UDP is unavailable.
 
@@ -304,6 +304,17 @@ New access events use **Domain and sanitized path** by default. Choose **Domain 
 ## Protect a host
 
 **Hosts → General → Upstream HTTP version** selects HTTP/1.1, HTTP/2 or HTTP/3 for the connection from Angie to the backend. HTTP/1.1 is the default. HTTP/2 and HTTP/3 require HTTPS on the host and every destination. [Check backend requirements](docs/proxy.md#upstream-http-version) before switching.
+
+**WebSocket upgrade** works with any upstream HTTP version. Angie sends classic WebSocket upgrades over HTTP/1.1 on the same TCP port, including when ordinary requests use HTTP/3 over UDP. The public listener supports HTTP/1.1 alongside HTTP/2 and HTTP/3. [Protocol selection and Extended CONNECT limits](docs/proxy.md#classic-websockets).
+
+<details>
+<summary><strong>WebSocket routing and client protocols</strong></summary>
+
+![HTTP/3 upstream with WebSocket upgrade enabled in General](docs/screenshots/websocket-upstream.png)
+
+![HTTP/3 and HTTP/2 enabled together on the client TLS listener](docs/screenshots/websocket-client.png)
+
+</details>
 
 **Logs → Access** shows the incoming protocol as `http`, `https`, `http1.1`, `https1.1`, `http2` or `http3`. When a proxy upstream returns headers, Angie appends the outgoing HTTP version. For example, `http3-http1.1` means HTTP/3 in and HTTP/1.1 out. [Filter by client protocol or exact pair](docs/monitoring.md#searching-access-logs).
 

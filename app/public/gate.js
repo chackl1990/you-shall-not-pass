@@ -655,7 +655,12 @@ function askAction(message, action = 'Continue', danger = false) {
       });
     }
     const clientVersions = [fields.http2, fields.http3];
-    let savedUpgrade;
+    fields.http2.addEventListener('change', () => {
+      if (!fields.http2.checked) fields.http3.checked = false;
+    });
+    fields.http3.addEventListener('change', () => {
+      if (fields.http3.checked) fields.http2.checked = true;
+    });
     const syncProtocols = () => {
       const proxy = hostType.value === 'proxy';
       // Managers cannot edit locations. Only two aggregate flags are exposed.
@@ -680,17 +685,9 @@ function askAction(message, action = 'Continue', danger = false) {
         }
         toggle.disabled = !secure;
       }
+      if (secure && fields.http3.checked) fields.http2.checked = true;
       version.disabled = !proxy || !secure || scheme.value !== 'https' || !locationsTLS;
       if (proxy && version.disabled) version.value = '1.1';
-      if (proxy && version.value !== '1.1') {
-        savedUpgrade ??= websocket.checked;
-        websocket.checked = false;
-        websocket.disabled = true;
-      } else {
-        if (savedUpgrade !== undefined) websocket.checked = savedUpgrade;
-        savedUpgrade = undefined;
-        websocket.disabled = false;
-      }
       syncNewTimeout();
     };
     for (const field of [version, scheme, force, fields.login, fields.certificate_id, fields.locations]) {

@@ -1,4 +1,6 @@
 """Local HTTPS virtual host with a private certificate and an empty default site."""
+import base64
+import hashlib
 import http.server
 import http.client
 import os
@@ -15,6 +17,25 @@ from playwright.sync_api import sync_playwright
 
 class Backend(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.headers.get("Upgrade", "").lower() == "websocket":
+            assert self.path == "/socket?channel=1" and self.request_version == "HTTP/1.1"
+            assert self.headers["Connection"].lower() == "upgrade"
+            key = self.headers["Sec-WebSocket-Key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+            accept = base64.b64encode(hashlib.sha1(key.encode(), usedforsecurity=False).digest()).decode()
+            self.protocol_version = "HTTP/1.1"
+            self.send_response(101)
+            self.send_header("Connection", "Upgrade")
+            self.send_header("Upgrade", "websocket")
+            self.send_header("Sec-WebSocket-Accept", accept)
+            self.end_headers()
+            self.connection.settimeout(4)
+            assert self.rfile.read(2) == bytes([0x89, 0x82])
+            mask = self.rfile.read(4)
+            data = self.rfile.read(2)
+            payload = bytes(byte ^ mask[i] for i, byte in enumerate(data))
+            self.wfile.write(bytes([0x8a, 2]) + payload)
+            self.close_connection = True
+            return
         body = b"Camera" if self.headers["Host"] == "camera.internal" else b""
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
@@ -93,6 +114,24 @@ def smoke(token):
         page.fill("#f-target", "127.0.0.1")
         page.fill("#f-port", str(server.server_port))
         page.select_option("#f-upstream_http_version", "3")
+        toggle = page.locator("[name=websockets]")
+        assert toggle.is_enabled() and toggle.is_checked()
+        toggle.uncheck()
+        page.select_option("#f-upstream_http_version", "2")
+        assert not toggle.is_checked()
+        toggle.check()
+        page.select_option("#f-upstream_http_version", "3")
+        assert toggle.is_checked()
+        if os.getenv("YSNP_SECURITY_SCREENSHOTS"):
+            out = Path(os.environ["YSNP_SECURITY_SCREENSHOTS"])
+            toggle.evaluate("el => el.scrollIntoView({block: 'center'})")
+            page.mouse.move(8, 8)
+            page.wait_for_timeout(300)
+            page.screenshot(path=str(out / "websocket-upstream.png"), animations="disabled")
+            page.get_by_role("tab", name="TLS", exact=True).click()
+            page.wait_for_timeout(300)
+            page.screenshot(path=str(out / "websocket-client.png"), animations="disabled")
+            page.get_by_role("tab", name="General", exact=True).click()
         page.uncheck("[name=upstream_verify][type=checkbox]")
         assert page.input_value("#f-upstream_tls_name") == page.input_value("#f-upstream_ca_pem") == ""
         assert not page.locator("#upstream-risk input").evaluate("el => el.checkValidity()")
@@ -100,6 +139,22 @@ def smoke(token):
         page.locator("form.resource-editor button[type=submit]").click()
         harness.confirm_action(page)
         page.wait_for_url(harness.BASE + "/hosts?saved=1")
+        # Exercise the actual bidirectional tunnel through the QUIC host.
+        with context.wrap_socket(socket.create_connection(('127.0.0.1', 18091), timeout=5),
+                                 server_hostname="quic.example.org") as ws:
+            key = base64.b64encode(os.urandom(16)).decode()
+            ws.sendall(("GET /socket?channel=1 HTTP/1.1\r\nHost: quic.example.org\r\n"
+                        "Connection: keep-alive, Upgrade\r\nUpgrade: websocket\r\n"
+                        f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
+            with ws.makefile("rb") as stream:
+                status = stream.readline()
+                assert status.startswith(b"HTTP/1.1 101 "), status
+                headers = http.client.parse_headers(stream)
+                assert headers["Upgrade"].lower() == "websocket"
+                mask = os.urandom(4)
+                ws.sendall(bytes([0x89, 0x82]) + mask + bytes([mask[0] ^ 65, mask[1] ^ 66]))
+                assert stream.read(4) == bytes([0x8a, 2]) + b"AB"
+        print("PASS WebSocket 101 and masked ping/pong on an HTTP/3 host")
         print("PASS HTTP/3 configuration with accepted risk, blank name and blank CA")
         browser.close()
         server.shutdown()

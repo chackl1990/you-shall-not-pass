@@ -137,9 +137,14 @@ class ApiTest < GateTest
       host = api('POST','v1/hosts',attrs,expect:201)
       path = "v1/hosts/#{host['id']}"
       refute host['http3']
-      refute host['websockets']
+      assert host['websockets']
+      assert api('PUT',path,{'http2'=>false,'http3'=>true})['http2']
+      refute api('PUT',path,{'http2'=>false})['http3']
+      api('PUT',path,{'http2'=>true})
+      refute api('PUT',path,{'websockets'=>false})['websockets']
+      assert api('PUT',path,{'websockets'=>true})['websockets']
       assert_equal '3', api('GET',path)['upstream_http_version']
-      [{'websockets'=>true}, {'scheme'=>'http','upstream_http_version'=>'3'}, {'upstream_http_version'=>3},
+      [{'scheme'=>'http','upstream_http_version'=>'3'}, {'upstream_http_version'=>3},
        {'upstream_http_version'=>'1.0'}, {'upstream_http_version'=>'2; return 200'},
        {'upstream_http_version'=>'2','force_ssl'=>false},
        {'upstream_http_version'=>'3','locations'=>[{'path'=>'/a','port'=>80,'scheme'=>'http','target'=>'backend.test'}]}].each do |bad|

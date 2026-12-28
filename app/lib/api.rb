@@ -413,8 +413,6 @@ module ApiRoutes
     raise ArgumentError if attrs.key?('connection_mode') && kind != 'streams'
     if attrs.key?('upstream_http_version')
       raise ArgumentError unless kind == 'hosts' && attrs.fetch('type', current&.dig('type')) == 'proxy'
-      # For a new proxy, do not add a conflicting WebSocket default.
-      attrs['websockets'] = false unless id || attrs.key?('websockets') || attrs['upstream_http_version'] == '1.1'
     end
     if current && attrs.key?('locations') && Array(current['locations']).any? { |l| !l['advanced'].to_s.empty? || l['access'] }
       raise ArgumentError, 'Use the GUI to update custom snippets'
@@ -521,8 +519,8 @@ module ApiRoutes
     end
     if record.key?('type')
       secure = Proxy.https_enabled?(record)
-      row['http2'] = secure && record.fetch('http2', true)
       row['http3'] = secure && record.fetch('http3', true)
+      row['http2'] = secure && (row['http3'] || record.fetch('http2', true))
     elsif !type
       row['connection_mode'] = Gate.connection_mode(record)
       row['http3'] = record.fetch('http3', true)

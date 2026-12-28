@@ -174,6 +174,9 @@ module Management
       raise Forbidden if review && !user['admin']
       row = (old || {}).merge(input)
       if kind == 'hosts'
+        # A partial HTTP/2 opt-out also turns off QUIC. Explicit HTTP/3 wins.
+        row['http3'] = false if input['http2'] == false && !input.key?('http3')
+        row['http2'] = true if row.fetch('http3', true) && row['http2'] == false
         row['upstream_verify'] = true if !old && !row.key?('upstream_verify')
         raise ArgumentError, 'Invalid upstream certificate verification setting' if row.key?('upstream_verify') && ![true,false].include?(row['upstream_verify'])
         if row.key?('upstream_insecure') && ![true,false].include?(row['upstream_insecure'])

@@ -329,7 +329,6 @@ module Proxy
     version = item.fetch('upstream_http_version', '1.1')
     raise ConfigError, 'Choose upstream HTTP/1.1, HTTP/2 or HTTP/3' unless UPSTREAM_VERSIONS.key?(version)
     return version if version == '1.1'
-    raise ConfigError, 'Disable WebSocket upgrade for HTTP/2 or HTTP/3 upstreams' if item['websockets']
     unless upstream_tls?(item)
       raise ConfigError, 'Upstream HTTP/2 and HTTP/3 require HTTPS on the host, destination and all custom locations.'
     end
@@ -1014,6 +1013,17 @@ module Proxy
     scope = "hosts:#{Integer(item['id'])}"
     selector = LocationPolicy.selector(item, index)
     upgrade = item['websockets']
+    # Select the transport in place. A second location would risk changing
+    # URI replacement, auth_request, custom policy or upstream TLS settings.
+    mixed = upgrade && version != '1.1'
+    upgrade_header = mixed ? '$gate_ws_upgrade' : (upgrade ? '$http_upgrade' : '""')
+    connection_header = if mixed
+                          '$gate_ws_connection'
+                        elsif upgrade
+                          item['upstream_keepalive'] ? '$pool_connection_upgrade' : '$connection_upgrade'
+                        else
+                          '""'
+                        end
     authority = index.zero? ? upstream_authority(item) : ''
     exception = item['upstream_insecure'] == true && item['upstream_verify'] == false
     verify = route['scheme'] == 'https' && (exception ? !index.zero? : version != '1.1' || item['upstream_verify'] == true)
@@ -1056,6 +1066,7 @@ module Proxy
           proxy_pass #{pooled_target(item, target, index)};
           proxy_http_version #{version};
           set $gate_proxy_suffix "-http#{version}";
+          #{'if ($gate_ws_upgrade) { proxy_http_version 1.1; set $gate_proxy_suffix "-http1.1"; }' if mixed}
           proxy_set_header Host #{authority.empty? ? '$forward_host' : authority};
           proxy_set_header X-Forwarded-Host $forward_host;
           proxy_set_header X-Forwarded-Proto $scheme;
@@ -1063,8 +1074,8 @@ module Proxy
           proxy_set_header X-Forwarded-For $gate_client_ip;
           proxy_set_header X-Real-IP $gate_client_ip;
           proxy_set_header Forwarded "";
-          proxy_set_header Upgrade #{upgrade ? '$http_upgrade' : '""'};
-          proxy_set_header Connection #{upgrade ? (item['upstream_keepalive'] ? '$pool_connection_upgrade' : '$connection_upgrade') : '""'};
+          proxy_set_header Upgrade #{upgrade_header};
+          proxy_set_header Connection #{connection_header};
           proxy_set_header Cookie $backend_cookie;
           proxy_set_header X-Gate-Scope "";
           proxy_set_header X-Gate-IP "";
@@ -1265,7 +1276,7 @@ module Proxy
         #{listen(https_port, 'ssl') if secure}
         #{http3_listener(item) if secure && quic}
         #{tls(item['certificate_id']) if secure}
-        #{'http2 on;' if secure && item.fetch('http2', !stream)}
+        #{'http2 on;' if secure && (item.fetch('http2', !stream) || (!stream && item.fetch('http3', true)))}
         #{"add_header Strict-Transport-Security \"max-age=31536000#{'; includeSubDomains' if item['hsts_subdomains']}\" always;" if hsts}
         #{exploits if item['block_exploits']}
         location ^~ /_nrg/ { return 404; }
@@ -1642,6 +1653,13 @@ module Proxy
         ssl_protocols TLSv1.2 TLSv1.3;
         #{'ssl_session_cache shared:ysnp_tls:2m;' if settings.fetch('tls_session_cache', false) && !RuntimeDirectory.without_comments(advanced_http).match?(/\bssl_session_cache\b/)}
         #{'quic_gso on;' if quic && settings.fetch('quic_gso', false) && !RuntimeDirectory.without_comments(advanced_http).match?(/\bquic_gso\b/)}
+        # Lazy maps inspect Connection only for a WebSocket candidate.
+        map "$request_method:$server_protocol:$http_connection" $gate_ws_candidate {
+          default "";
+          "~*^GET:HTTP/1[.]1:(?:[^,]*,)*[ \\x09]*upgrade[ \\x09]*(?:,|$)" websocket;
+        }
+        map $http_upgrade $gate_ws_upgrade { default ""; websocket $gate_ws_candidate; }
+        map $gate_ws_upgrade $gate_ws_connection { default ""; websocket upgrade; }
         map $http_upgrade $connection_upgrade { default upgrade; '' close; }
         map $http_upgrade $pool_connection_upgrade { default upgrade; '' ""; }
         #{pools}

@@ -134,6 +134,18 @@ module Admin
     when '/monitoring/history'
       return [404, App::HEADERS.dup, []] unless Store.monitoring? && @req.get?
       return [200, App::HEADERS.merge('content-type'=>'text/html; charset=utf-8'), [partial('http_history')]]
+    when '/lists/check-entries'
+      raise Management::Forbidden unless @user['admin'] && @req.query_string.empty?
+      return json({error:'Method not allowed'},405) unless @req.post?
+      entries = @params['entries'].to_s.split(/[\s,]+/).reject(&:empty?).uniq
+      entries.each_with_index do |entry, index|
+        begin
+          Access.range(entry) unless Access.dns?(entry)
+        rescue ArgumentError, IPAddr::Error
+          return json({invalid:index})
+        end
+      end
+      return json({valid:true})
     when '/hosts/test-upstream'
       raise Management::Forbidden unless @user['admin'] && @req.query_string.empty?
       return json({error:'Method not allowed'},405) unless @req.post?

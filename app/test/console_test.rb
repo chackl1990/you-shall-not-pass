@@ -67,6 +67,21 @@ class ConsoleTest < GateTest
     end
   end
 
+  def test_access_entry_preview_requires_admin_and_does_not_save
+    path = '/lists/check-entries'
+    admin = Store.save('users','username'=>'operator','enabled'=>true,'admin'=>true)
+    token = Identity.issue('admin',Store.settings,admin)
+    manager = Identity.issue('admin',Store.settings,@owner)
+    count = Store.all('lists').size
+    assert_equal 405, request('GET',path,token:token).status
+    assert_equal 403, request('POST',path,token:manager).status
+    assert_equal 403, request('POST',path,token:token,csrf:false).status
+    valid = '2001:db8::/32, 192.0.2.1-192.0.2.9 office.example.org'
+    assert JSON.parse(request('POST',path,token:token,params:{'entries'=>valid}).body)['valid']
+    assert_equal 3, JSON.parse(request('POST',path,token:token,params:{'entries'=>valid+' 192.0.2.9/99'}).body)['invalid']
+    assert_equal count, Store.all('lists').size
+  end
+
   def test_probe_is_post_only_and_admin_only
     path = '/hosts/test-upstream'
     admin = Store.save('users','username'=>'operator','enabled'=>true,'admin'=>true)

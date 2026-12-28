@@ -41,6 +41,8 @@ def smoke(token):
         page.goto(BASE + "/lists/new")
         page.fill("#list-editor [name=name]","Home")
         page.fill("#entries","127.0.0.1")
+        page.click("#add-entries")
+        page.wait_for_selector("#selected-entries button")
         page.locator("#list-editor button[type=submit]").click()
         harness.confirm_action(page)
         page.wait_for_url(BASE + "/lists?saved=1")

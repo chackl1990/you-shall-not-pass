@@ -139,6 +139,12 @@ Click a name to open the site in another tab. Click the rest of the row to edit 
 <details>
 <summary><strong>Access and Login</strong> · Restrict a host and exempt the office network from TOTP</summary>
 
+Under **Access lists**, add validated addresses in batches or search for countries by name or two-letter code. Filter and remove individual selections before saving. [Access list guide](docs/access.md#lists)
+
+| Addresses and networks | Country selection |
+| --- | --- |
+| ![Add and remove addresses](docs/screenshots/access-addresses.png) | ![Search by country name or code](docs/screenshots/access-countries.png) |
+
 | Network access | Application sign-in |
 | --- | --- |
 | ![Host deny list with the HTTP-01 exception](docs/screenshots/angie-access.png) | ![Login editor with TOTP for two user lists and a code exemption for the office network](docs/screenshots/angie-login.png) |
@@ -606,6 +612,7 @@ For local development use Linux with libseccomp2, Ruby 4.0.10, Bundler 4, Angie 
 cd app
 python test/browser.py
 python test/console.py
+python test/access_lists_browser.py
 python test/restart.py
 python test/isolation.py
 python test/stream_browser.py

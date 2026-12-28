@@ -157,3 +157,11 @@ th[aria-sort=descending] .column-sort::after{content:"↓";opacity:1}
 
 .http-domain-results{max-height:12rem;overflow:auto}
 #probe-result:not([hidden]) { display: block; }
+#list-editor .entry-rows { max-height: 19rem; overflow: auto; padding: .5rem; }
+#list-editor .entry-row { display: flex; width: 100%; justify-content: space-between; gap: .75rem; padding: .55rem; background: transparent; border: 0; color: inherit; text-align: left; overflow-wrap: anywhere; }
+#list-editor .entry-row + .entry-row { border-top: 1px solid var(--tblr-border-color); }
+#list-editor .entry-row:hover, #list-editor .entry-row:focus-visible { background: var(--tblr-bg-surface-secondary); }
+@media (min-width: 860px) {
+  #record-editor:has(#list-editor) { width: min(880px, 96vw); }
+  #record-editor #list-editor .row > .col-md-6 { width: 50%; flex: 0 0 50%; min-width: 0; }
+}

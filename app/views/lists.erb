@@ -33,10 +33,28 @@
         <input class="form-control" name="description" maxlength="512" value="<%= h r['description'] %>">
       </label>
       <div class="col-12" data-types="addresses country">
-        <label class="form-label" for="entries">One entry per line</label>
-        <textarea class="form-control font-monospace" id="entries" name="entries" rows="8" spellcheck="false"><%= h Array(r['entries']).join("\n") %></textarea>
-        <div class="form-hint" data-types="addresses">Mix IPv4, IPv6, CIDR networks, inclusive ranges and DNS names. Examples include 10.1.0.0/16, 192.0.2.1-192.0.2.12 and office.example.org. Lists containing DNS names cannot skip OTP.</div>
-        <div class="form-hint" data-types="country">Enter two-letter country codes such as AT or DE. Install a country database before assigning this list.</div>
+        <textarea hidden id="list-values" name="entries"><%= h Array(r['entries']).join("\n") %></textarea>
+        <div class="row g-3">
+          <div class="col-md-6" data-types="addresses">
+            <label class="form-label" for="entries">Add addresses</label>
+            <textarea class="form-control font-monospace" id="entries" rows="5" spellcheck="false" placeholder="192.0.2.1&#10;2001:db8::/32&#10;192.0.2.10-192.0.2.20&#10;office.example.org"></textarea>
+            <div class="form-hint">Paste IPs, networks, ranges or DNS names separated by commas or new lines. Lists containing DNS names cannot skip OTP.</div>
+            <button type="button" class="btn btn-outline-primary mt-2" id="add-entries">Add entries</button>
+            <div id="entry-feedback" role="status" class="small mt-2 text-break"></div>
+          </div>
+          <div class="col-md-6" data-types="country">
+            <label class="form-label" for="country-search">Available countries</label>
+            <input id="country-search" class="form-control" type="search" placeholder="Search by name or code" autocomplete="off">
+            <div id="country-options" class="entry-rows border rounded mt-2"></div>
+            <div class="form-hint">Install a country database before assigning this list.</div>
+          </div>
+          <div class="col-md-6">
+            <label class="form-label" for="entry-filter">Selected entries <span class="badge bg-secondary-lt" id="entry-count" aria-live="polite"></span></label>
+            <input id="entry-filter" class="form-control" type="search" placeholder="Filter selected entries" autocomplete="off">
+            <div class="entry-rows border rounded mt-2" id="selected-entries"></div>
+            <div class="form-hint">Changes take effect when you save the list.</div>
+          </div>
+        </div>
       </div>
       <% if current == 'combined' %>
       <div class="col-12" data-types="combined">

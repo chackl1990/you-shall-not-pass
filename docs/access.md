@@ -19,9 +19,11 @@ Choose one of three types when creating a list.
 
 | Type | Accepted values |
 | --- | --- |
-| IP / Networks & Ranges / DNS | Mix IPv4, IPv6, CIDR prefixes, inclusive ranges such as `10.2.0.4-10.2.0.17` and trusted DNS names such as `office.example.org`. Enter one per line. |
-| Countries | Two-letter country codes such as AT, CH and DE. |
+| IP / Networks & Ranges / DNS | Mix IPv4, IPv6, CIDR prefixes, inclusive ranges such as `10.2.0.4-10.2.0.17` and trusted DNS names such as `office.example.org`. Paste one or more entries separated by commas or new lines and choose **Add entries**. |
+| Countries | Search by country name or two-letter code, then choose **Add**. For example, Austria · AT, Switzerland · CH and Germany · DE. |
 | IP feeds | A public HTTPS URL or a source from the optional catalog. |
+
+**Selected entries** shows the current draft. Filter entries and select **Remove** to exclude one. Adding addresses validates the entire batch before changing the draft. Duplicate entries are ignored. Country names appear in English and can also be searched in German and the browser language. Only the two-letter codes are saved. Switching list types preserves each draft until the editor closes. **Save list** applies the active type after confirmation. **Cancel** discards all edits.
 
 Existing combined lists remain editable. They match any enabled child list and cannot contain cycles. New lists use the three types above. An address list containing even one DNS entry is ineligible for OTP exemptions. IPv4-mapped clients use the equivalent IPv4 address.
 

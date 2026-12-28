@@ -2,6 +2,144 @@
   const editor = document.querySelector('#list-editor')
   if (editor) {
     const field = name => editor.elements.namedItem(name)
+    const byId = id => document.getElementById(id)
+    const type = field('type')
+    const values = byId('list-values')
+    const draft = byId('entries')
+    const add = byId('add-entries')
+    const feedback = byId('entry-feedback')
+    const search = byId('country-search')
+    const filter = byId('entry-filter')
+    const available = byId('country-options')
+    const selected = byId('selected-entries')
+    const split = text => [...new Set(text.split(/[\s,]+/).filter(Boolean))]
+    const lists = {addresses:new Set(), country:new Set()}
+    if (type.value === 'country') lists.country = new Set(split(values.value).map(code => code.toUpperCase()))
+    if (type.value === 'addresses') lists.addresses = new Set(split(values.value))
+    const fold = text => text.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase()
+    const codes = 'AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW XK ZZ'.split(' ')
+    const names = new Map()
+    const aliases = new Map()
+    function prepareCountries() {
+      if (names.size) return
+      const locales = [...new Set(['en', 'de', navigator.language])]
+      const regions = locales.map(lang => new Intl.DisplayNames(lang, {type:'region'}))
+      for (const code of new Set([...codes, ...lists.country])) {
+        if (!/^[A-Z]{2}$/.test(code)) continue
+        const labels = regions.map(region => region.of(code))
+        names.set(code, labels[0]+' · '+code)
+        aliases.set(code, fold(labels.join(' ')))
+      }
+      codes.sort((a,b) => names.get(a).localeCompare(names.get(b),'en'))
+    }
+    function row(box, value, action, callback) {
+      const label = type.value === 'country' ? names.get(value) || value : value
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.className = 'entry-row'
+      button.setAttribute('aria-label',action+' '+label)
+      const title = document.createElement('span')
+      title.textContent = label
+      const control = document.createElement('span')
+      control.textContent = action
+      control.className = action === 'Add' ? 'text-primary' : 'text-danger'
+      button.append(title,control)
+      button.addEventListener('click',callback)
+      box.append(button)
+    }
+    function render() {
+      const country = type.value === 'country'
+      const entries = lists[type.value]
+      if (!entries) return
+      if (country) prepareCountries()
+      const matches = (entry, query) => fold(entry).includes(query) || (country && aliases.get(entry)?.includes(query))
+      if (country) {
+        const query = fold(search.value.trim())
+        const options = codes.filter(code => !entries.has(code) && matches(code, query))
+        const exact = options.indexOf(query.toUpperCase())
+        if (exact > 0) options.unshift(...options.splice(exact,1))
+        available.replaceChildren()
+        for (const code of options) row(available,code,'Add',() => {
+          entries.add(code)
+          filter.value = ''
+          sync()
+          search.focus()
+          search.select()
+        })
+        if (!options.length) available.textContent = 'No matching countries'
+      }
+      byId('entry-count').textContent = entries.size
+      const query = fold(filter.value.trim())
+      selected.replaceChildren()
+      const iterator = entries.values()
+      function more() {
+        let count = 0
+        for (const value of iterator) {
+          if (query && !matches(value,query)) continue
+          row(selected,value,'Remove',() => { entries.delete(value); sync() })
+          if (++count === 100) {
+            const next = document.createElement('button')
+            next.type = 'button'
+            next.className = 'btn btn-link'
+            next.textContent = 'Show more'
+            next.onclick = () => { next.remove(); more() }
+            selected.append(next)
+            break
+          }
+        }
+      }
+      more()
+      if (!selected.childElementCount) selected.textContent = entries.size ? 'No matching entries' : 'No entries selected'
+    }
+    function sync() {
+      values.value = [...(lists[type.value] || [])].join('\n')
+      render()
+    }
+    for (const input of [filter,search]) {
+      input.addEventListener('input',render)
+      input.addEventListener('keydown',event => {
+        if (event.key !== 'Enter') return
+        event.preventDefault()
+        if (input === search && (available.childElementCount === 1 ||
+            (search.value.trim().length === 2 && available.firstElementChild?.firstChild.textContent.endsWith('· '+search.value.trim().toUpperCase())))) {
+          available.firstElementChild.click()
+        }
+      })
+    }
+    const pending = () => draft.setCustomValidity(draft.value.trim() ? 'Add these entries or clear the field before saving.' : '')
+    draft.addEventListener('input', () => { pending(); feedback.textContent = '' })
+    draft.addEventListener('keydown',event => {
+      if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); add.click() }
+    })
+    add.addEventListener('click',async () => {
+      const text = draft.value
+      const batch = split(text)
+      if (!batch.length) return
+      add.disabled = true
+      try {
+        const body = new URLSearchParams({_csrf:field('_csrf').value, entries:batch.join('\n')})
+        const response = await fetch('/lists/check-entries',{method:'POST',body,redirect:'error',cache:'no-store'})
+        if (!response.ok) throw new Error()
+        const data = await response.json()
+        if (draft.value !== text || type.value !== 'addresses') return
+        if (!data.valid) {
+          feedback.textContent = 'Invalid address or network: '+batch[data.invalid]
+          draft.focus()
+          return
+        }
+        const before = lists.addresses.size
+        batch.forEach(value => lists.addresses.add(value))
+        const added = lists.addresses.size - before
+        feedback.textContent = added ? 'Added '+added+(added === 1 ? ' entry.' : ' entries.') : 'Already selected.'
+        draft.value = ''
+        pending()
+        filter.value = ''
+        sync()
+        draft.focus()
+      } catch {
+        feedback.textContent = 'Cannot validate entries. Check your session and try again.'
+      } finally { add.disabled = false }
+    })
     const update = () => {
       const mode = field('type').value
       editor.querySelectorAll('[data-types]').forEach(section => {
@@ -9,6 +147,8 @@
         section.querySelectorAll('input,textarea,select').forEach(input => { input.disabled = section.hidden })
       })
       field('url').required = mode === 'feed'
+      search.value = filter.value = ''
+      sync()
     }
     field('type').addEventListener('change', update)
     document.querySelector('#feed-catalog').addEventListener('change', event => {

@@ -51,6 +51,7 @@ class GemMaintenance
 
   # Resolve against a disposable lock. No install, exec, pruning or promotion.
   def check_versions
+    puts 'Checking for gem updates only. No packages will be installed.'
     FileUtils.cp(@active, @candidate)
     FileUtils.cp("#{@active}.lock", "#{@candidate}.lock")
     unless command(@candidate, 'lock', '--update', frozen: false)

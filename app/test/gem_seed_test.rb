@@ -48,15 +48,40 @@ class GemSeedTest < Minitest::Test
     refute File.exist?("#{@home}/extensions")
   end
 
-  def test_no_merge_into_pending_update_or_symlink
+  def test_refuse_symlink_before_copying
     File.symlink(@seed, "#{@home}/extensions")
-    refute restore
-    File.unlink("#{@home}/extensions")
+    assert_raises(RuntimeError) { restore }
+  end
+
+  def test_repair_incomplete_cache_alongside_pending_update
     Dir.mkdir("#{@home}/.runtime")
     pending = "#{@home}/.runtime/pending.lock"
     File.write(pending, 'individual update')
-    refute restore
+    %w[gems specifications extensions/linux/4.0.0 bin].each do |dir|
+      FileUtils.mkdir_p(["#{@home}/#{dir}", "#{@seed}/#{dir}"])
+    end
+    File.write("#{@home}/bin/bundle", 'local')
+    File.write("#{@seed}/bin/bundle", 'image')
+    %w[gems/puma-7 extensions/linux/4.0.0/puma-7].each do |dir|
+      FileUtils.mkdir_p("#{@seed}/#{dir}")
+      File.write("#{@seed}/#{dir}/payload", 'image')
+    end
+    File.write("#{@seed}/specifications/puma-7.gemspec", 'locked')
+    File.write("#{@home}/specifications/puma-8.gemspec", 'newer')
+    assert restore
     assert_equal 'individual update', File.read(pending)
-    refute File.exist?("#{@home}/extensions")
+    assert_equal 'local', File.read("#{@home}/bin/bundle")
+    assert_equal 'newer', File.read("#{@home}/specifications/puma-8.gemspec")
+    assert_equal 'locked', File.read("#{@home}/specifications/puma-7.gemspec")
+    assert_equal 'image', File.read("#{@home}/extensions/linux/4.0.0/puma-7/payload")
+    assert_equal 'image', File.read("#{@home}/gems/puma-7/payload")
+    refute restore
+  end
+
+  def test_nested_symlink_cannot_redirect_native_extensions
+    FileUtils.mkdir_p(["#{@seed}/extensions/linux/4.0.0", "#{@home}/extensions"])
+    File.symlink(@app, "#{@home}/extensions/linux")
+    assert_raises(RuntimeError) { restore }
+    refute File.exist?("#{@app}/4.0.0")
   end
 end

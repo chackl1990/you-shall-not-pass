@@ -44,6 +44,11 @@ docker run --rm "${policy[@]}" --pull=never --platform "$platform" --network non
     ruby --disable=all bin/prepare-gems --boot > /tmp/first
     grep -Fx "Using prebuilt gems from the image." /tmp/first
     test -s /app/gems/.runtime/load-paths
+    # Simulate an interrupted installation in this disposable container.
+    test -d /app/gems/gems/puma-*
+    rm -rf /app/gems/gems/puma-* /app/gems/specifications/puma-*.gemspec /app/gems/extensions/*/*/puma-*
+    ruby --disable=all bin/prepare-gems --boot > /tmp/repaired
+    grep -Fx "Using prebuilt gems from the image." /tmp/repaired
     ruby --disable=all bin/prepare-gems --boot > /tmp/second
     if grep -Fq "Using prebuilt gems" /tmp/second; then exit 1; fi
     BUNDLE_GEMFILE=/app/gems/.runtime/Gemfile bundle exec ruby -rnokogiri -rargon2 -rbcrypt -rsqlite3 -rnio -rpuma/puma_http11 -e "puts RUBY_PLATFORM"

@@ -38,6 +38,7 @@ end
 files = {}
 git('ls-tree', '-r', '-z', commit, '--', 'app').split("\0").each do |entry|
   meta, path = entry.split("\t", 2)
+  abort 'Never commit the local gem cache' if path == 'app/gems' || path.start_with?('app/gems/')
   mode, type, sha = meta.split(' ')
   abort 'Expected regular application files' unless %w[100644 100755].include?(mode) && type == 'blob'
   files[path.delete_prefix('app/')] = Digest::SHA256.hexdigest(git('cat-file', 'blob', sha))

@@ -126,11 +126,13 @@ If the host cannot provide Landlock, review its kernel configuration, enabled se
 
 ## Gem maintenance
 
-The Docker build installs the locked Bundler and gems at their runtime path for each Linux target (AMD64 and ARM64). It moves them to `/opt/ysnp/gems` in the same layer because Compose mounts the checkout over `/app`. The build needs network access and retains the compiler for emergency updates.
+The Docker build installs the locked Bundler and gems at their runtime path for each Linux target (AMD64 and ARM64). It moves them to `/opt/ysnp/gems` in the same layer because Compose mounts the checkout over `/app`. The build needs network access and retains the compiler for emergency updates. Keep `app/gems` local. Git and the Docker build context exclude it, and signing rejects commits containing the cache.
 
-On first boot the installer checks the Ruby build, platform and contents of both dependency files under its normal installation lock. Landlock grants read-only access to the image copy. Protected mode still refuses a cold installation without enforcement. A matching empty cache logs `Using prebuilt gems from the image.` and runs the normal validation without downloading gems. Subsequent metadata checks can still contact RubyGems.
+At each boot the installer checks the Ruby build, platform and contents of both dependency files under its normal installation lock. Landlock grants read-only access to the image copy. Protected mode still refuses a cold installation without enforcement. When the image matches, the installer fills empty and partial caches from `/opt/ysnp/gems` before Bundler validation. It logs `Using prebuilt gems from the image.` only when it copies missing entries. A complete cache needs no copy. Existing package directories, executables and active or pending lockfiles are preserved.
 
-An older image, changed dependency files or a different Ruby build can require downloads and compilation. An existing cache, including a pending individual update, is never overlaid with the image copy. Do not share a writable cache across architectures or Ruby installations. Keep the existing cache when rebuilding on the same platform. Use a separate clean deployment when changing platforms.
+If the image bundle is missing or incompatible, the startup log explains why. `Restoring locked gems` means validation failed and Bundler is attempting installation. In contrast, `candidate.lock` and `Fetching gem metadata` after management starts can be the read-only update check. This check does not install packages.
+
+An older image, changed dependency files or a different Ruby build can require downloads and compilation. Local versions newer than the image and corrupt files inside existing package directories may also need repair from RubyGems. Do not share a writable cache across architectures or Ruby installations. Keep the existing cache when rebuilding on the same platform. Use a separate clean deployment when changing platforms.
 
 
 - **At startup**, Angie starts with the last usable configuration when available. Ruby restores missing locked dependencies and activates any previously prepared gem set. This can require network access. The subsequent automatic check uses a temporary lockfile to list available versions. It never installs proposed versions or requests a restart.

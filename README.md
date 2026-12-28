@@ -223,7 +223,7 @@ See the [SQLite import preview](#preview-and-review) for the migration screen.
 
 ### 1. Prepare an isolated Docker host
 
-Use Git, Docker Engine and Docker Compose v2 on Linux. Build from a trusted checkout. The local build needs no private registry credentials. The build downloads the locked gems and prepares native extensions for the target CPU (AMD64 or ARM64). A matching image can populate an empty gem cache without contacting RubyGems. Allow space for both the image and the writable copy in `./app/gems`.
+Use Git, Docker Engine and Docker Compose v2 on Linux. Build from a trusted checkout. The local build needs no private registry credentials. The build downloads the locked gems and prepares native extensions for the target CPU (AMD64 or ARM64). A matching image can populate an empty gem cache or restore missing packages in a partially populated cache without contacting RubyGems. Allow space for both the image and the writable copy in `./app/gems`.
 
 The default [compose.yaml](compose.yaml) publishes these ports on **all host interfaces**. Restrict access to ports 81 and 82 before starting. Keep the console on a dedicated management hostname or IP.
 

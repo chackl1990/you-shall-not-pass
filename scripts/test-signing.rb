@@ -70,6 +70,12 @@ Dir.mktmpdir do |dir|
       abort unless paths.sort == [sha,second].sort.map { |id| "#{id}.json" }
       abort unless run('git','show',"FETCH_HEAD:#{sha}.json") == proof
       abort unless run('git','status','--porcelain').empty?
+      FileUtils.mkdir_p('app/gems/.runtime')
+      File.write('app/gems/.runtime/pending.lock', 'cache')
+      run('git','add','-f','app/gems')
+      run('git','commit','-m','accidental cache')
+      sign(run('git','rev-parse','HEAD').strip,ok:false)
+      run('git','rm','-r','app/gems')
       File.symlink('second','app/link')
       run('git','add','.')
       run('git','commit','-m','symlink')
@@ -77,4 +83,4 @@ Dir.mktmpdir do |dir|
     end
   end
 end
-puts 'PASS exact commit, key validation, updater verification, first publish, retries, history and symlink rejection'
+puts 'PASS exact commit, key validation, updater verification, first publish, retries, history, gem cache and symlink rejection'

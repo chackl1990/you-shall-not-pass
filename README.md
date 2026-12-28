@@ -29,6 +29,8 @@ Over the Christmas holidays, those small decisions became an AI-assisted project
 
 Security is especially important when AI helps write code. Multiple AI systems have reviewed the project, and I have also manually exercised a number of scenarios. Their findings inform the ongoing hardening and regression tests; they are not a substitute for an independent security audit.
 
+The project also underwent three AI-assisted repository security scans with OpenAI Codex Security on December 23, 2026. A particular focus of the security review and subsequent hardening has been the login forms for both application access and the management console: preventing authentication bypasses, enforcing server-side access checks, protecting sessions and form submissions, and applying failed-login limits and IP-based blocking. These scans covered earlier development revisions; they do not certify the current release or guarantee the absence of vulnerabilities.
+
 Cross-checking access and authentication through dedicated login screens is not a new idea. I asked for this approach to be implemented here, with particular attention to preventing authentication bypasses and keeping the public login flow isolated from management functionality. The login paths are also protected by IP-based blocking and failed-attempt limits. These controls are examined deliberately, and any findings are addressed and tested as development continues. See [the security model](SECURITY.md) for the controls and their limitations.
 
 **Host availability:** Per-proxy offline fallback and maintenance mode support a neutral page, custom HTML or an alternative destination, after access checks and required sign-in. [Configuration and limits](docs/proxy.md#availability-and-maintenance).

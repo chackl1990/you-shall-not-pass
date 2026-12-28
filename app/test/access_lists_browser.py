@@ -40,12 +40,33 @@ def smoke(token):
         shot("access-addresses.png")
         page.select_option("#list-editor [name=type]", "country")
         assert not page.input_value("#list-values")
+        total = page.locator("#country-options button").count()
+        assert total > 200
+        page.click("#country-all")
+        assert len(page.input_value("#list-values").split()) == total
+        page.click("#country-invert")
+        assert not page.input_value("#list-values")
+        page.click("#country-invert")
+        page.click("#country-none")
+        assert not page.input_value("#list-values")
         for term, label in [("Österreich", "Austria · AT"), ("CH", "Switzerland · CH"), ("Germany", "Germany · DE")]:
             page.fill("#country-search", term)
             page.get_by_role("button", name="Add "+label, exact=True).click()
         page.fill("#country-search", "United")
         page.fill("#list-editor [name=name]", "Regional access")
+        before = set(page.input_value("#list-values").split())
+        page.get_by_role("button", name="Add United States · US").click()
         shot("access-countries.png")
+        page.click("#country-invert")
+        assert set(page.input_value("#list-values").split()) == before | {"GB","AE"}
+        page.click("#country-all")
+        assert set(page.input_value("#list-values").split()) == before | {"GB","AE","US"}
+        page.click("#country-none")
+        assert set(page.input_value("#list-values").split()) == before
+        page.fill("#country-search", "no such country")
+        for action in ("all","none","invert"):
+            assert page.is_disabled("#country-"+action)
+        page.fill("#country-search", "")
         page.select_option("#list-editor [name=type]", "addresses")
         assert page.inner_text("#entry-count") == "3"
         page.select_option("#list-editor [name=type]", "country")
@@ -53,7 +74,7 @@ def smoke(token):
         save()
         row = page.locator("tr[data-row]").filter(has_text="Regional access")
         row.locator("a").first.click()
-        page.fill("#entry-filter", "Switzerland")
+        page.fill("#country-search", "Switzerland")
         page.get_by_role("button", name="Remove Switzerland · CH").click()
         save()
         row.locator("a").first.click()

@@ -139,7 +139,7 @@ Click a name to open the site in another tab. Click the rest of the row to edit 
 <details>
 <summary><strong>Access and Login</strong> · Restrict a host and exempt the office network from TOTP</summary>
 
-Under **Access lists**, add validated addresses in batches or search for countries by name or two-letter code. Filter and remove individual selections before saving. [Access list guide](docs/access.md#lists)
+Under **Access lists**, add validated addresses in batches or search for countries by name or two-letter code. Select all, remove all or invert the country selection. An active search limits these actions to matching countries. [Access list guide](docs/access.md#lists)
 
 | Addresses and networks | Country selection |
 | --- | --- |

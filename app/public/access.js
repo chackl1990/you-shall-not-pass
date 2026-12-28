@@ -47,15 +47,39 @@
       button.addEventListener('click',callback)
       box.append(button)
     }
+    const selectAll = byId('country-all')
+    const removeAll = byId('country-none')
+    const invert = byId('country-invert')
+    let matched = []
+    function applyCountries(action) {
+      if (type.value !== 'country') return
+      for (const code of matched) {
+        if (action === 'remove' || (action === 'invert' && lists.country.has(code))) lists.country.delete(code)
+        else lists.country.add(code)
+      }
+      sync()
+    }
+    selectAll.addEventListener('click', () => applyCountries('add'))
+    removeAll.addEventListener('click', () => applyCountries('remove'))
+    invert.addEventListener('click', () => applyCountries('invert'))
     function render() {
       const country = type.value === 'country'
       const entries = lists[type.value]
       if (!entries) return
       if (country) prepareCountries()
       const matches = (entry, query) => fold(entry).includes(query) || (country && aliases.get(entry)?.includes(query))
+      const query = fold((country ? search : filter).value.trim())
       if (country) {
-        const query = fold(search.value.trim())
-        const options = codes.filter(code => !entries.has(code) && matches(code, query))
+        // Use the entire filtered set, including selected rows beyond the first page.
+        matched = [...new Set([...codes, ...entries])].filter(code => matches(code, query))
+        const options = matched.filter(code => !entries.has(code))
+        const count = matched.length - options.length
+        selectAll.disabled = !options.length
+        removeAll.disabled = !count
+        invert.disabled = !matched.length
+        byId('country-scope').textContent = query
+          ? 'Applies to '+matched.length+' matches · '+count+' selected'
+          : 'All countries · '+matched.length
         const exact = options.indexOf(query.toUpperCase())
         if (exact > 0) options.unshift(...options.splice(exact,1))
         available.replaceChildren()
@@ -69,7 +93,6 @@
         if (!options.length) available.textContent = 'No matching countries'
       }
       byId('entry-count').textContent = entries.size
-      const query = fold(filter.value.trim())
       selected.replaceChildren()
       const iterator = entries.values()
       function more() {

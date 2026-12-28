@@ -3,7 +3,7 @@
 set -euo pipefail
 : "${DOCKERHUB_USERNAME:?Missing Docker Hub username}" "${DOCKERHUB_TOKEN:?Missing Docker Hub token}"
 [[ $GITHUB_SHA =~ ^[0-9a-f]{40}$ ]]
-image="$DOCKERHUB_USERNAME/you-shall-not-pass"
+image="chackl/you-shall-not-pass"
 mapfile -t tags < "$RUNNER_TEMP/tags"
 [[ ${#tags[@]} -gt 0 && v${tags[0]} == "$GITHUB_REF_NAME" ]]
 token=$DOCKERHUB_TOKEN

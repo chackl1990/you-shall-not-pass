@@ -247,10 +247,10 @@ If NPM already uses these ports, use a second machine or change the **left side*
 
 #### Docker Hub without a checkout
 
-After a successful [Docker Hub release](docs/dockerhub.md), download [compose.dockerhub.yaml](compose.dockerhub.yaml) as `compose.yaml` in a new directory. No local build or Git checkout is required. The file defaults to the **prerelease** testing channel. For example, after the first preview is published, pin its version with the following commands. Adjust the Docker Hub namespace if needed.
+After a successful [Docker Hub release](docs/dockerhub.md), download [compose.dockerhub.yaml](compose.dockerhub.yaml) as `compose.yaml` in a new directory. No local build or Git checkout is required. The file defaults to the **prerelease** testing channel. For example, after the first preview is published, pin its version with the following commands.
 
 ```sh
-echo 'YSNP_IMAGE=chackl1990/you-shall-not-pass:0.0.1' > .env
+echo 'YSNP_IMAGE=chackl/you-shall-not-pass:0.0.1' > .env
 docker compose pull gate
 docker compose run --rm --no-deps --entrypoint ruby gate --disable=all bin/ysnp isolation
 ```

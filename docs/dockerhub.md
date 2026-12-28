@@ -11,13 +11,13 @@ tags:
 
 ## Run an image without Git
 
-Use a dedicated directory and the standalone [Compose file](https://github.com/chackl1990/you-shall-not-pass/blob/main/compose.dockerhub.yaml). Save it as `compose.yaml`. For a published version, prefer the file from its GitHub tag. The example below assumes Docker Hub namespace `chackl1990`. Use the actual publishing account if different. Only use a tag after the corresponding **Docker Hub release** run succeeds.
+Use a dedicated directory and the standalone [Compose file](https://github.com/chackl1990/you-shall-not-pass/blob/main/compose.dockerhub.yaml). Save it as `compose.yaml`. For a published version, prefer the file from its GitHub tag. The Docker Hub namespace is `chackl`. Only use a tag after the corresponding **Docker Hub release** run succeeds.
 
 ```sh
 mkdir you-shall-not-pass
 cd you-shall-not-pass
 curl -fSL https://raw.githubusercontent.com/chackl1990/you-shall-not-pass/v0.0.1/compose.dockerhub.yaml -o compose.yaml
-echo 'YSNP_IMAGE=chackl1990/you-shall-not-pass:0.0.1' > .env
+echo 'YSNP_IMAGE=chackl/you-shall-not-pass:0.0.1' > .env
 docker compose config --quiet
 docker compose pull gate
 docker compose run --rm --no-deps --entrypoint ruby gate --disable=all bin/ysnp isolation
@@ -38,10 +38,10 @@ Restrict ports 81 and 82 to trusted clients before startup. The supplied mapping
 
 Keep **dockerbuild** for manual checks and optional private GHCR publication. The separate [Docker Hub release workflow](https://github.com/chackl1990/you-shall-not-pass/blob/main/.github/workflows/dockerhub.yml) responds to a published GitHub release, including a published pre-release. A push to main, a tag alone, a draft or an edit does not publish an image.
 
-1. Create `you-shall-not-pass` under the Docker Hub account used for login. Verify visibility. A public image distributes the Ruby source, assets and license. Never put secrets in tracked application files.
-2. Restrict the GitHub environment `dockerhub-production` to **Tag** pattern `v*`. Set environment secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` with repository read and write access. Protect creation, updates and deletion of release tags with a GitHub ruleset. Only trusted maintainers should publish releases. Keep the signing private key exclusively in `production-signing`.
+1. Create `chackl/you-shall-not-pass` on Docker Hub. Verify visibility. A public image distributes the Ruby source, assets and license. Never put secrets in tracked application files.
+2. Restrict the GitHub environment `dockerhub-production` to **Tag** pattern `v*`. Set `DOCKERHUB_USERNAME` to `chackl` and `DOCKERHUB_TOKEN` to a token with repository read and write access. Protect creation, updates and deletion of release tags with a GitHub ruleset. Only trusted maintainers should publish releases. Keep the signing private key exclusively in `production-signing`.
 3. Wait for **rubytest** and **sign** to succeed on the intended main push. Choose that exact commit for a new tag such as `v0.0.1`. The tag must be `vX.Y.Z` with three decimal components and no leading zeros. Select **Set as a pre-release** for previews. Publish the release and monitor **Actions → Docker Hub release**.
-4. Verify the resulting image with `docker buildx imagetools inspect chackl1990/you-shall-not-pass:0.0.1`. Expect one Linux AMD64 and one Linux ARM64 image. The GitHub release is visible before the build finishes. If a job fails, inspect the run and rerun failed jobs for transient issues. Use a new version for source changes or a later stable release.
+4. Verify the resulting image with `docker buildx imagetools inspect chackl/you-shall-not-pass:0.0.1`. Expect one Linux AMD64 and one Linux ARM64 image. The GitHub release is visible before the build finishes. If a job fails, inspect the run and rerun failed jobs for transient issues. Use a new version for source changes or a later stable release.
 
 | GitHub publication | Docker Hub tags |
 | --- | --- |

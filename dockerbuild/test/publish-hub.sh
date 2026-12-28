@@ -35,12 +35,12 @@ if OVERRIDE=amd64 bash dockerbuild/publish-hub.sh; then exit 1; fi
 grep -q '^image inspect gate:arm64' "$work/log"
 if grep -q '^login' "$work/log"; then exit 1; fi
 if BROKEN=1 bash dockerbuild/publish-hub.sh; then exit 1; fi
-grep -q 'create -t example/you-shall-not-pass:0.0.1 ' "$work/log"
+grep -q 'create -t chackl/you-shall-not-pass:0.0.1 ' "$work/log"
 if grep -q ':prerelease' "$work/log"; then exit 1; fi
 bash dockerbuild/publish-hub.sh
-grep -q 'create -t example/you-shall-not-pass:prerelease ' "$work/log"
+grep -q 'create -t chackl/you-shall-not-pass:prerelease ' "$work/log"
 if grep -Eq ':latest|fixture' "$work/log"; then exit 1; fi
 printf '0.0.1\n0.0\n0\nlatest\n' > "$work/tags"
 bash dockerbuild/publish-hub.sh
-grep -q 'create -t example/you-shall-not-pass:latest ' "$work/log"
+grep -q 'create -t chackl/you-shall-not-pass:latest ' "$work/log"
 echo 'PASS Docker Hub publication, wrong architecture and incomplete index'

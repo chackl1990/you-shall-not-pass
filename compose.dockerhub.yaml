@@ -1,7 +1,7 @@
 # Standalone, no checkout required. Pin YSNP_IMAGE in .env for reproducible deployments.
 services:
   gate:
-    image: ${YSNP_IMAGE:-chackl1990/you-shall-not-pass:prerelease}
+    image: ${YSNP_IMAGE:-chackl/you-shall-not-pass:prerelease}
     restart: unless-stopped
     healthcheck:
       disable: true

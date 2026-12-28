@@ -57,3 +57,11 @@ Host and stream routing, authentication, custom directives and access-list chang
 Treat panel endpoint variables and writable provider files as privileged configuration. Review [provider limits](docs/dns-providers.md#additional-native-integrations) before entering credentials. Use separate scoped accounts and an isolated validation zone. Never point a panel endpoint at an untrusted host. Some legacy protocols require credentials in the HTTPS query string. Avoid recording those URLs in proxies or debug traces. Account passwords can grant broader access than a DNS token.
 
 A provider timeout, interrupted order or changed panel can leave records behind. Check the exact TXT owner and value before manual removal. Whole-zone APIs can lose concurrent changes even with a pre-write comparison. Avoid shared zones for these integrations. Test creation, renewal and cleanup in staging before deploying. Local simulated responses do not establish live service availability.
+
+## AI-assisted development and security
+
+Three AI-assisted repository security scans with OpenAI Codex Security were completed on December 23, 2026, on earlier development revisions. Multiple AI systems and manual checks have also informed ongoing hardening, particularly of the public application and stream authorization forms and the management login forms.
+
+The review and hardening focus on server-side authentication and authorization, prevention of login bypasses, protection of form submissions and sessions, failed-attempt limits, IP soft and hard locks, and separation of public authentication from management. See [authentication](docs/auth.md), [access controls](docs/access.md) and [security validation](docs/security-hardening.md) for implementation details and remaining limits.
+
+These assessments are not an independent human security audit, are not a certification of the current release, and do not guarantee that vulnerabilities are absent. Re-run security checks against new revisions and verify the actual deployment configuration.

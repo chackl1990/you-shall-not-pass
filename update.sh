@@ -16,9 +16,15 @@ probe() {
 probe ruby gate --disable=all bin/ysnp isolation
 probe ruby gate -v
 probe dpkg-query gate -W angie angie-module-headers-more
-echo 'Verify the versions and backup. Wait for certificate operations to finish.'
-echo 'Recreation disconnects clients and removes temporary runtime patches.'
-printf 'Type yes to recreate gate now: '
+yellow='' red='' reset=''
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+    yellow=$(printf '\033[33m')
+    red=$(printf '\033[31m')
+    reset=$(printf '\033[0m')
+fi
+printf '\n%sVerify the versions and backup. Wait for certificate operations to finish.\n' "$yellow"
+printf 'Recreating the container restarts the gateway, disconnects clients and removes temporary runtime patches.%s\n' "$reset"
+printf 'Type %syes%s to recreate gate now: ' "$red" "$reset"
 answer=''
 read -r answer || exit 1
 [ "$answer" = yes ] || { echo 'Container left unchanged. The local image has been rebuilt.'; exit 1; }

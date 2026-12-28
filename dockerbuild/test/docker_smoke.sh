@@ -36,6 +36,18 @@ if [[ "$platform" == linux/arm64 && "$(uname -m)" == x86_64 ]]; then
   policy=(-e YSNP_LANDLOCK_MODE=compatibility)
   command=(bundle exec ruby bin/start --emulated-smoke)
 fi
+# Prove a cold boot with no registry access on each target, then reuse the cache.
+docker run --rm "${policy[@]}" --pull=never --platform "$platform" --network none \
+  --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:rw,noexec,nosuid,nodev,size=128m \
+  --entrypoint sh "$image" -ec '
+    test ! -e /app/gems/.runtime
+    ruby --disable=all bin/prepare-gems --boot > /tmp/first
+    grep -Fx "Using prebuilt gems from the image." /tmp/first
+    test -s /app/gems/.runtime/load-paths
+    ruby --disable=all bin/prepare-gems --boot > /tmp/second
+    if grep -Fq "Using prebuilt gems" /tmp/second; then exit 1; fi
+    BUNDLE_GEMFILE=/app/gems/.runtime/Gemfile bundle exec ruby -rnokogiri -rargon2 -rbcrypt -rsqlite3 -rnio -rpuma/puma_http11 -e "puts RUBY_PLATFORM"
+  '
 cid=$(docker run "${policy[@]}" --pull=never --platform "$platform" -d --init --cap-drop ALL \
   -e YSNP_DISABLE_GEM_UPDATE=1 --tmpfs /tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777 --cap-add NET_BIND_SERVICE --cap-add SETGID --cap-add DAC_OVERRIDE --cap-add CHOWN -e YSNP_METRICS_TOKEN_FILE=/tmp/metrics-test -p 127.0.0.1::81/tcp "$image" "${command[@]}")
 address=$(docker port "$cid" 81/tcp)

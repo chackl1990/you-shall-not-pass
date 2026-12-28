@@ -10,7 +10,7 @@ ENV LANG=C.UTF-8 YSNP_CONTAINER=1 DATA=/data TZ=Europe/Vienna \
     NGINX_STREAM_MODULE=builtin GEM_HOME=/app/gems \
     BUNDLE_FROZEN=true BUNDLE_PATH__SYSTEM=true BUNDLE_SILENCE_ROOT_WARNING=true \
     PATH="/app/gems/bin:${PATH}"
-# Native extensions are compiled at first boot, including bcrypt, nio4r and Puma.
+# Keep the native toolchain for individual gem updates and cache recovery.
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     ca-certificates libseccomp2 openssl tzdata libffi8 libgmp10 libreadline8t64 libyaml-0-2 \
     build-essential dpkg-dev xz-utils pkg-config libssl-dev libyaml-dev zlib1g-dev libffi-dev libgmp-dev libpcre2-dev \
@@ -21,6 +21,21 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
 FROM ${BASE_IMAGE} AS app
 LABEL org.opencontainers.image.title="YouShallNotPass" \
       org.opencontainers.image.description="Self-hosted Angie OSS and Ruby reverse proxy with HTTP/3 upstreams, TCP/UDP streams, local accounts, TOTP, automatic HTTPS, Prometheus and signed application updates."
+# Build on each target platform at the final runtime path. The Compose
+# checkout hides /app, so store the completed tree outside that mount.
+COPY app/Gemfile app/Gemfile.lock ./
+COPY app/lib/gem_seed.rb ./lib/
+RUN set -eu; \
+    version="$(awk '/^BUNDLED WITH$/ {getline; print $1}' Gemfile.lock)"; \
+    test -n "$version"; \
+    gem install bundler --version "$version" --no-document --bindir "$GEM_HOME/bin"; \
+    ruby -S bundle "_${version}_" install --jobs 2 --retry 3; \
+    ruby -S bundle "_${version}_" check; \
+    ruby -S bundle "_${version}_" exec ruby -rargon2 -rbcrypt -rsqlite3 -rnio -rpuma/puma_http11 -rnokogiri -rfiddle -e 'puts RUBY_DESCRIPTION'; \
+    rm -rf "$GEM_HOME/cache"; \
+    mkdir -p /opt/ysnp; \
+    mv "$GEM_HOME" /opt/ysnp/gems; \
+    ruby --disable=all -r./lib/gem_seed -e 'File.write(File.join(GemSeed::ROOT, GemSeed::STAMP), GemSeed.signature)'
 ARG GATE_REVISION=development
 ENV GATE_REVISION=$GATE_REVISION
 COPY dockerbuild/update-signing.pub /etc/ysnp-update-signing.pub

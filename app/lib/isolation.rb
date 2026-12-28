@@ -104,6 +104,8 @@ module Isolation
       NETWORK.each { |p| yield p, READ if File.exist?(p) }
     when :gems
       raise 'Unexpected gem directory' unless home == File.realpath(home)
+      seed = '/opt/ysnp/gems'
+      yield seed, READ if File.directory?(seed) && File.realpath(seed) == seed
       app = File.dirname(home)
       %w[Gemfile Gemfile.lock lib bin/prepare-gems].each do |name|
         path = File.join(app, name)

@@ -35,13 +35,17 @@ Isolation.restrict!(:gems, home) if Isolation.available?
 report&.write(Isolation.available? ? '1' : '0')
 report&.close
 FileUtils.mkdir_p(ENV['HOME'], mode: 0o700)
-require 'rubygems'
 version = File.read('Gemfile.lock')[/^BUNDLED WITH\s+([0-9.]+)\s*\z/, 1]
 abort 'Expected a locked Bundler version' unless version
 
 # Serialize the initial installation and subsequent updates for this checkout.
 File.open(File.join(home, '.install.lock'), File::RDWR | File::CREAT | File::NOFOLLOW, 0o600) do |lock|
   lock.flock(File::LOCK_EX)
+  if mode == '--boot' && !blocked
+    require_relative '../lib/gem_seed'
+    puts 'Using prebuilt gems from the image.' if GemSeed.restore(home)
+  end
+  require 'rubygems'
   # Native gem configure probes must run outside the noexec /tmp mount.
   ENV['TMPDIR'] = File.join(home, '.tmp')
   FileUtils.mkdir_p(ENV['TMPDIR'], mode: 0o700)

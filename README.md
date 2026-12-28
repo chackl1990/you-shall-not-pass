@@ -223,7 +223,7 @@ See the [SQLite import preview](#preview-and-review) for the migration screen.
 
 ### 1. Prepare an isolated Docker host
 
-Use Git, Docker Engine and Docker Compose v2 on Linux. Build from a trusted checkout. The local build needs no private registry credentials. The first start needs internet access to install Ruby gems and time to compile native extensions.
+Use Git, Docker Engine and Docker Compose v2 on Linux. Build from a trusted checkout. The local build needs no private registry credentials. The build downloads the locked gems and prepares native extensions for the target CPU (AMD64 or ARM64). A matching image can populate an empty gem cache without contacting RubyGems. Allow space for both the image and the writable copy in `./app/gems`.
 
 The default [compose.yaml](compose.yaml) publishes these ports on **all host interfaces**. Restrict access to ports 81 and 82 before starting. Keep the console on a dedicated management hostname or IP.
 
@@ -245,6 +245,21 @@ If NPM already uses these ports, use a second machine or change the **left side*
 
 ### 2. Build and start
 
+#### Install with Docker Compose
+
+[install.sh](install.sh) validates Compose, builds the local image, tests Landlock and starts the gateway only if the probe succeeds. Run it from a trusted checkout after reviewing the ports above. It refuses to replace an existing container.
+
+```sh
+git clone https://github.com/chackl1990/you-shall-not-pass.git
+cd you-shall-not-pass
+./install.sh
+docker compose logs -f gate
+```
+
+Continue with [Verify startup](#verify-startup) below.
+
+#### Manual alternative
+
 **Check Landlock before the first installation.** The default **Protected** mode requires Landlock ABI 3 or newer to install missing gems. Support depends on the running Linux kernel and the container policy. The same check works on Alpine and Debian Docker hosts.
 
 ```sh
@@ -262,6 +277,19 @@ docker compose up -d gate
 docker compose ps gate
 docker compose logs -f gate
 ```
+
+#### Update an existing local image
+
+Back up the installation and finish certificate operations first. Run [update.sh](update.sh) in the same project with the same Compose settings. It rebuilds from the current checkout with fresh base and package layers, checks Landlock and displays the Ruby and Angie versions. Check them before typing `yes` to recreate the container. This interrupts traffic and removes temporary runtime patches. Cancelling leaves the current container running with the new image already built locally.
+
+```sh
+./update.sh
+docker compose logs -f gate
+```
+
+Use **Operations → Updates** for [signed application updates and individual gem updates](docs/updates.md). Neither script pulls Git changes or deletes `./data` or `./app/gems`. A Ruby restart alone cannot add the prebuilt gems to an old image. For registry images use the [published image procedure](docs/updates.md#pull-a-published-image).
+
+#### Verify startup
 
 Run subsequent Compose commands from this directory. Keep the logs private. Look for `Management certificate SHA256` and the command for creating a setup token. Press Ctrl+C to leave the log viewer. The container keeps running.
 
@@ -602,6 +630,7 @@ For an account with package read access, follow the [published image instruction
 Run the Ruby suite in the same image as the application. Tests use disposable databases and local listeners.
 
 ```sh
+sh dockerbuild/test/compose_scripts.sh
 docker compose build gate
 docker run --rm you-shall-not-pass:local bundle exec ruby -Itest -e 'Dir["test/*_test.rb"].sort.each { |f| require_relative f }'
 ```

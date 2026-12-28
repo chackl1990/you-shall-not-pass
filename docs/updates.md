@@ -126,6 +126,13 @@ If the host cannot provide Landlock, review its kernel configuration, enabled se
 
 ## Gem maintenance
 
+The Docker build installs the locked Bundler and gems at their runtime path for each Linux target (AMD64 and ARM64). It moves them to `/opt/ysnp/gems` in the same layer because Compose mounts the checkout over `/app`. The build needs network access and retains the compiler for emergency updates.
+
+On first boot the installer checks the Ruby build, platform and contents of both dependency files under its normal installation lock. Landlock grants read-only access to the image copy. Protected mode still refuses a cold installation without enforcement. A matching empty cache logs `Using prebuilt gems from the image.` and runs the normal validation without downloading gems. Subsequent metadata checks can still contact RubyGems.
+
+An older image, changed dependency files or a different Ruby build can require downloads and compilation. An existing cache, including a pending individual update, is never overlaid with the image copy. Do not share a writable cache across architectures or Ruby installations. Keep the existing cache when rebuilding on the same platform. Use a separate clean deployment when changing platforms.
+
+
 - **At startup**, Angie starts with the last usable configuration when available. Ruby restores missing locked dependencies and activates any previously prepared gem set. This can require network access. The subsequent automatic check uses a temporary lockfile to list available versions. It never installs proposed versions or requests a restart.
 - **During operation**, use **Update gems** to install compatible versions in the background, then **Restart Ruby** to activate them. The installer resolves compatible versions again, so the result may differ from the earlier check or from the versions tested in CI. Installation and validation can execute package code with the container's privileges.
 - **To disable automatic gem checks**, set `YSNP_DISABLE_GEM_UPDATE=1`. Manual checks, manual updates and restoration of locked dependencies remain available.

@@ -38,6 +38,7 @@ RUN set -eu; \
     ruby --disable=all -r./lib/gem_seed -e 'File.write(File.join(GemSeed::ROOT, GemSeed::STAMP), GemSeed.signature)'
 ARG GATE_REVISION=development
 ENV GATE_REVISION=$GATE_REVISION
+COPY LICENSE /usr/share/doc/you-shall-not-pass/LICENSE
 COPY dockerbuild/update-signing.pub /etc/ysnp-update-signing.pub
 COPY app/ ./
 RUN ruby --disable=all bin/compile_portal > lib/portal_templates.rb

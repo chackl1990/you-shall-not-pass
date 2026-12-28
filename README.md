@@ -223,7 +223,7 @@ See the [SQLite import preview](#preview-and-review) for the migration screen.
 
 ### 1. Prepare an isolated Docker host
 
-Use Git, Docker Engine and Docker Compose v2 on Linux. Build from a trusted checkout. The local build needs no private registry credentials. The build downloads the locked gems and prepares native extensions for the target CPU (AMD64 or ARM64). A matching image can populate an empty gem cache or restore missing packages in a partially populated cache without contacting RubyGems. Allow space for both the image and the writable copy in `./app/gems`.
+Use Docker Engine and Docker Compose v2 on Linux. For local builds, also install Git and use a trusted checkout. The local build needs no private registry credentials. The build downloads the locked gems and prepares native extensions for the target CPU (AMD64 or ARM64). A matching image can populate an empty gem cache or restore missing packages in a partially populated cache without contacting RubyGems. Allow space for both the image and the writable copy in `./app/gems`.
 
 The default [compose.yaml](compose.yaml) publishes these ports on **all host interfaces**. Restrict access to ports 81 and 82 before starting. Keep the console on a dedicated management hostname or IP.
 
@@ -243,9 +243,21 @@ On an existing Compose installation, add `"443:443/udp"` alongside the TCP mappi
 
 If NPM already uses these ports, use a second machine or change the **left side** of each conflicting mapping before launch. For example, `"8181:81"` moves the console to `https://SERVER-IP:8181`. Give each installation its own data directory. Publish each additional stream port explicitly for TCP, UDP or both.
 
-### 2. Build and start
+### 2. Choose an installation method
 
-#### Install with Docker Compose
+#### Docker Hub without a checkout
+
+After a successful [Docker Hub release](docs/dockerhub.md), download [compose.dockerhub.yaml](compose.dockerhub.yaml) as `compose.yaml` in a new directory. No local build or Git checkout is required. The file defaults to the **prerelease** testing channel. For example, after the first preview is published, pin its version with the following commands. Adjust the Docker Hub namespace if needed.
+
+```sh
+echo 'YSNP_IMAGE=chackl1990/you-shall-not-pass:0.0.1' > .env
+docker compose pull gate
+docker compose run --rm --no-deps --entrypoint ruby gate --disable=all bin/ysnp isolation
+```
+
+After the enforcement test passes, run `docker compose up -d gate` and continue with [Verify startup](#verify-startup). Keep `./data` and the named gem volume. This installation takes application code from the image. Container recreation replaces in-console application changes. See [storage and upgrades](docs/dockerhub.md#storage-and-upgrades) before updating. The checkout instructions below are a separate option.
+
+#### Build from a Git checkout
 
 [install.sh](install.sh) validates Compose, builds the local image, tests Landlock and starts the gateway only if the probe succeeds. Run it from a trusted checkout after reviewing the ports above. It refuses to replace an existing container.
 
@@ -295,11 +307,11 @@ Run subsequent Compose commands from this directory. Keep the logs private. Look
 
 | Host path | Container path | What to keep |
 | --- | --- | --- |
-| `./app` | `/app` | Complete application checkout, including views and public assets. Ruby writes dependencies to `./app/gems`. |
+| `./app` (local build only) | `/app` | Complete application checkout, including views and public assets. Ruby writes dependencies to `./app/gems`. |
 | `./data` | `/data` | SQLite database, `master.key`, certificates, providers, logs and local backups. Losing the key can make encrypted data unusable. |
 | RAM-backed tmpfs | `/tmp` | Temporary Angie data. Keep the supplied tmpfs and memory settings. |
 
-The container runs as **root (0:0)**, including Ruby and Angie. The writable application mount overrides the image’s application files. Anyone who can modify the code, gems or DNS provider scripts can run code as root inside the container. Review [security notes](SECURITY.md) before granting access.
+The container runs as **root (0:0)**, including Ruby and Angie. For checkout installations the writable application mount overrides the image’s application files. Anyone who can modify the code, gems or DNS provider scripts can run code as root inside the container. Review [security notes](SECURITY.md) before granting access.
 
 ### 3. Create the first administrator
 
@@ -612,7 +624,9 @@ Browse the [handbook](docs/README.md) or open the `docs` folder as an Obsidian v
 </details>
 
 <details>
-<summary><strong>Images and releases</strong> · CI, private GHCR and local builds</summary>
+<summary><strong>Images and releases</strong> · Docker Hub, CI, private GHCR and local builds</summary>
+
+[Docker Hub release](.github/workflows/dockerhub.yml) publishes tested Linux AMD64 and ARM64 images on GitHub release publication. Pre-releases update the numeric version and `prerelease`. Stable releases also publish major and minor aliases and `latest`. See [release checks and channel rules](docs/dockerhub.md#publish-from-github).
 
 [rubytest](.github/workflows/rubytest.yml) runs on pushes to main. [dockerbuild](.github/workflows/dockerbuild.yml) runs manually. With publication unchecked, it tests without pushing. Private publication requires both existing GHCR packages to report private visibility. A public package, unavailable metadata or an API error stops publication.
 

@@ -172,9 +172,13 @@ An administrator must request each patch and confirm the restart. Preparation ne
 
 ## Replace the container image
 
+For a standalone Docker Hub deployment follow [storage and upgrades](dockerhub.md#storage-and-upgrades). The following instructions apply to a local checkout.
+
 Run these commands from the project directory on the Docker host. Keep the existing Compose files, project name and mounts. The default `./app:/app` mount takes precedence over the image's application files. Update those files separately under **Operations → Updates**. Back up local edits and `./data` first.
 
 ### Pull a published image
+
+This section covers private GHCR images. See [Docker Hub](dockerhub.md) for automatic release images.
 
 Use an account with access to the private package. If needed, enter your GitHub username and a [classic personal access token with package read permission](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry) at the login prompt.
 

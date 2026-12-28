@@ -23,7 +23,7 @@ jobs:
         run: |
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            git ca-certificates build-essential libssl-dev libyaml-dev pkg-config \
+            git jq ca-certificates build-essential libssl-dev libyaml-dev pkg-config \
             libseccomp2 openssl tzdata
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,6 +46,10 @@ jobs:
           bundle exec ruby -Itest -e 'tests = Dir["test/*_test.rb"].sort; abort "No tests found" if tests.empty?; tests.each { |f| require_relative f }'
       - name: Test signing and publication with temporary keys
         run: ruby scripts/test-signing.rb
+      - name: Test Docker Hub release policy and publisher without credentials
+        run: |
+          ruby scripts/test-docker-release.rb
+          bash dockerbuild/test/publish-hub.sh
 
   sign:
     needs: rubytest

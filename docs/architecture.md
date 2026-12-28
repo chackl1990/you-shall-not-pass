@@ -174,6 +174,10 @@ Store uses integer keys and JSON documents in the records table. Identity ticket
 
 Use [DNS adapters](certificates.md) for new providers and the [management API](api.md) for automation. Angie changes belong in the settings or host editor. Configuration generation, validation, activation and failed reload recovery are described in [routing](proxy.md).
 
+## Docker Hub releases
+
+Published releases trigger the [Docker Hub workflow](dockerhub.md#publish-from-github). It uses native AMD64 and ARM64 runners and an isolated publication job. Private GHCR packages are optional and independent.
+
 ## Private release packages
 
 Both `you-shall-not-pass` and `ysnp-base` must exist as private GHCR packages before publication. Grant the release repository write access under **Package settings → Manage Actions access** for each package. The release guard stops before the build if either visibility cannot be confirmed.
@@ -183,7 +187,7 @@ Do not initialize these packages using the public repository's Actions token. Du
 ## Container verification
 
 Every push to main runs **rubytest**. It checks the application without building an image.
-At release time, open **dockerbuild → Run workflow**
+For a manual check or private GHCR publication, open **dockerbuild → Run workflow**
 and select the release ref. The default checks AMD64 and emulated ARM64
 without publishing. Select **Publish verified release images to private GHCR**
 to publish from `main`, `develop` or a `vX.Y.Z` tag. The private release job

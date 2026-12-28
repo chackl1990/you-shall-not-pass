@@ -610,6 +610,70 @@ function askAction(message, action = 'Continue', danger = false) {
       const accept = risk.querySelector('input');
       const verify = hostType.form.querySelector('input[type=checkbox][name=upstream_verify]');
       let revision = 0;
+      function showChain(chain, current) {
+        const bundle = fields.upstream_ca_pem;
+        const before = bundle.value;
+        const normalize = value => value.replace(/\s/g, '');
+        const existing = normalize(before);
+        const choices = [];
+        const add = (parent, tag, text, classes = '') => {
+          const el = document.createElement(tag);
+          el.className = classes;
+          el.textContent = text;
+          parent.append(el);
+          return el;
+        };
+        add(result, 'h4', 'Certificate chain', 'mt-3 mb-1');
+        for (const [index, cert] of chain.entries()) {
+          const card = add(result, 'div', '', 'border-top py-2');
+          add(card, 'strong', (index + 1)+'. '+cert.role+' · '+cert.source);
+          add(card, 'div', 'Subject: '+(cert.subject || cert.names || '—'));
+          if (cert.names && cert.subject) add(card, 'div', 'Names: '+cert.names);
+          add(card, 'div', 'Issuer: '+cert.issuer);
+          add(card, 'div', 'Valid: '+new Date(cert.from).toLocaleString()+' – '+new Date(cert.until).toLocaleString());
+          add(card, 'div', 'SHA-256: '+cert.fingerprint, 'font-monospace small');
+          if (!cert.pem) continue;
+          if (existing.includes(normalize(cert.pem))) {
+            add(card, 'div', 'Already in private CA bundle');
+            continue;
+          }
+          const label = add(card, 'label', '', 'form-check mt-1 mb-0');
+          const box = add(label, 'input', '', 'form-check-input');
+          box.type = 'checkbox';
+          box.addEventListener('input', event => event.stopPropagation());
+          add(label, 'span', 'Select '+cert.role, 'form-check-label');
+          choices.push({box, cert});
+        }
+        if (!chain.some(cert => cert.role === 'Root CA')) {
+          add(result, 'div', 'No root CA available. Obtain the root from the operator if required. An intermediate alone may not establish trust.');
+        }
+        if (!choices.length) return;
+        add(result, 'div', 'Verify each SHA-256 fingerprint independently before adding a CA. A private bundle replaces system trust for this host and all its locations.', 'mt-2');
+        const apply = add(result, 'button', 'Add selected CAs', 'btn btn-outline-primary mt-2');
+        apply.type = 'button';
+        apply.disabled = true;
+        for (const {box} of choices) box.addEventListener('change', () => {
+          apply.disabled = !choices.some(choice => choice.box.checked);
+        });
+        apply.addEventListener('click', async () => {
+          const selected = choices.filter(choice => choice.box.checked).map(choice => choice.cert);
+          if (!selected.length || current !== revision) return;
+          const next = [before.trim(), ...selected.map(cert => cert.pem.trim())].filter(Boolean).join('\n')+'\n';
+          if (next.length > 65536 || (next.match(/-----BEGIN CERTIFICATE-----/g) || []).length > 16) {
+            add(result, 'div', 'Maximum 16 CA certificates and 64 KiB. Review your existing bundle.');
+            apply.disabled = true;
+            return;
+          }
+          const ok = await askAction('Have you verified the SHA-256 fingerprints of all '+selected.length+' selected CAs through a trusted channel? A malicious CA can impersonate your backend. This edits the unsaved form only.', 'Add selected CAs', true);
+          if (!ok || current !== revision || bundle.value !== before) return;
+          bundle.value = next;
+          bundle.dispatchEvent(new Event('input', {bubbles:true}));
+          result.className = 'alert mt-2 text-break alert-info';
+          result.textContent = 'CA bundle updated in this form. Enable verification and test again before saving.';
+          result.hidden = false;
+          bundle.focus();
+        });
+      }
       function updateProbe() {
         revision++;
         result.hidden = true;
@@ -638,18 +702,15 @@ function askAction(message, action = 'Continue', danger = false) {
           if (!response.ok) throw new Error();
           const data = await response.json();
           if (current !== revision) return;
-          const c = data.certificate;
           const warnings = [...new Set([...(data.issues || []),data.reason].filter(Boolean))];
           const lines = [data.status && 'HTTP '+data.status, data.host && 'Host: '+data.host,
             ...warnings.map(w => w.replaceAll('_',' ')),
-            data.reason === 'upstream_empty_response' && 'Empty body. Check virtual host routing or try the destination name or IP in Upstream Host override.',
-            c && 'Issuer: '+c.issuer, c && 'Identity: '+(c.names || c.subject),
-            c && 'Valid: '+new Date(c.from).toLocaleString()+' – '+new Date(c.until).toLocaleString(),
-            c && 'SHA-256: '+c.fingerprint];
+            data.reason === 'upstream_empty_response' && 'Empty body. Check virtual host routing or try the destination name or IP in Upstream Host override.'];
           result.classList.replace('alert-info', warnings.length || data.status >= 400 ? 'alert-warning':'alert-success');
           result.replaceChildren(...lines.filter(Boolean).map(line => {
             const row = document.createElement('div'); row.textContent = line; return row;
           }));
+          if (data.chain?.length) showChain(data.chain, current);
         } catch { result.textContent = 'Test failed. Check your session and try again.'; }
         finally { probe.disabled = false; }
       });

@@ -42,6 +42,17 @@ Under **Hosts → General**, enter the public domain, protocol, destination and 
 
 The diagnostic uses Ruby and a credential-free HTTP/1.1 GET over TCP to the destination path. It reads bounded headers and checks for body bytes, follows no redirects and discards content. It does not negotiate HTTP/2 or QUIC, run user directives, reproduce application login or exercise a custom location. A 401 or 403 can confirm connectivity. A 200 only describes this request. A successful IP identity check in Ruby does not guarantee identical IP matching in Angie. Prefer a DNS identity. A backend with only UDP support needs a separate live QUIC test.
 
+### Review the upstream certificate chain
+
+The test lists the OpenSSL certification path and any additional certificates sent by the server, once per unique certificate. **Server** identifies a certificate sent over TLS. **System trust** and **Private CA bundle** identify locally supplied issuers. A server may omit the root. When neither side supplies it, obtain its public PEM from the operator. The probe does not download missing issuers.
+
+1. Compare each candidate’s SHA-256 fingerprint with a trusted source, such as the CA administrator or a local export from the backend. A self-signed root sent by a server is not proof of identity.
+2. Select the required CA certificates and choose **Add selected CAs**. Prefer the verified root when the server already sends its intermediates. Only currently valid CA certificates linked to the leaf are selectable. The leaf, unrelated certificates and duplicates cannot be added with this button.
+3. Confirm the fingerprint check. Selected certificates are appended to the unsaved PEM field, preserving existing entries. The limit is 16 CA certificates and 64 KiB. A private bundle replaces system trust for this host and all its custom locations.
+4. Enable verification, test again and save the host with the usual sensitive-action confirmation. Adding a CA does not fix a name mismatch or expired certificate.
+
+![Review the upstream chain before importing a CA](screenshots/upstream-chain.png)
+
 ### Upstream HTTP version
 
 Select **Hosts → General → Upstream HTTP version** for each proxy host. Angie applies [proxy_http_version](https://en.angie.software/angie/docs/configuration/modules/http/http_proxy/) to the default destination and every custom location. The client can use a different HTTP version. The TLS tab controls client connections. ACME passthrough continues to use HTTP/1.1.

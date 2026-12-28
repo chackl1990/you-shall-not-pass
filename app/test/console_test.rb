@@ -36,6 +36,22 @@ class ConsoleTest < GateTest
     request('POST',path,token:token,params:params.merge('_confirmation'=>action_proof(token,path)))
   end
 
+  def test_probe_only_offers_current_issuers_linked_to_the_leaf
+    leaf, = Certificates.send(:generate, ['camera.internal'], internal:true)
+    root, signer = Certificates.send(:authority)
+    other, = Certificates.send(:generate, [], ca:true)
+    chain = UpstreamProbe.describe_chain([leaf, other], [leaf, root], 'System trust')
+    assert_equal ['Server certificate','Root CA','Additional certificate'], chain.map { |c| c[:role] }
+    assert_equal ['Server','System trust','Server'], chain.map { |c| c[:source] }
+    assert_equal [root.to_pem], chain.filter_map { |c| c[:pem] }
+    assert_equal Digest::SHA256.hexdigest(root.to_der), chain[1][:fingerprint]
+    assert_empty UpstreamProbe.describe_chain([leaf], [leaf], 'System trust').filter_map { |c| c[:pem] }
+    assert_empty UpstreamProbe.describe_chain([leaf,other], [leaf,other], 'System trust').filter_map { |c| c[:pem] }
+    root.not_after = Time.now - 1
+    root.sign(signer, OpenSSL::Digest::SHA256.new)
+    assert_empty UpstreamProbe.describe_chain([leaf,root], [leaf,root], 'System trust').filter_map { |c| c[:pem] }
+  end
+
   def test_probe_is_post_only_and_admin_only
     path = '/hosts/test-upstream'
     admin = Store.save('users','username'=>'operator','enabled'=>true,'admin'=>true)

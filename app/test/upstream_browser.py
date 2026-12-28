@@ -48,10 +48,20 @@ class Backend(http.server.BaseHTTPRequestHandler):
 
 def smoke(token):
     with tempfile.TemporaryDirectory() as root, http.server.HTTPServer(("127.0.0.1", 0), Backend) as server, sync_playwright() as runtime:
-        key, cert = Path(root) / "key", Path(root) / "cert"
-        subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
-                        "-nodes", "-keyout", key, "-out", cert, "-subj", "/CN=camera.internal",
-                        "-addext", "subjectAltName=DNS:camera.internal"], check=True)
+        def issue(label, issuer=None, ca=True):
+            base = Path(root) / label
+            key, cert, csr, ext = (Path(str(base) + suffix) for suffix in (".key", ".crt", ".csr", ".ext"))
+            subprocess.run(["openssl", "req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                            "-nodes", "-keyout", key, "-out", csr, "-subj", "/CN=" + label], check=True)
+            ext.write_text("basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n" if ca else
+                           "basicConstraints=critical,CA:FALSE\nsubjectAltName=DNS:camera.internal\n")
+            signer = ["-CA", issuer[1], "-CAkey", issuer[0]] if issuer else ["-signkey", key]
+            subprocess.run(["openssl", "x509", "-req", "-in", csr, "-extfile", ext, "-out", cert, *signer], check=True)
+            return key, cert
+        authority = issue("Example Root")
+        intermediate = issue("Camera Issuing CA", authority)
+        key, cert = issue("camera.internal", intermediate, ca=False)
+        cert.write_text(cert.read_text() + intermediate[1].read_text() + authority[1].read_text())
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.load_cert_chain(cert, key)
         server.socket = ctx.wrap_socket(server.socket, server_side=True)
@@ -90,8 +100,21 @@ def smoke(token):
         page.fill("#f-upstream_host", "camera.internal")
         page.fill("#f-upstream_tls_name", "camera.internal")
         page.check("[name=upstream_verify][type=checkbox]")
-        page.fill("#f-upstream_ca_pem", cert.read_text())
+        probe("upstream-chain.png", "Root CA")
+        ca_field = page.locator("#f-upstream_ca_pem")
+        assert ca_field.input_value() == ""
+        assert page.locator("#probe-result input").count() == 2
+        page.get_by_label("Select Root CA").check()
+        add = page.locator("#probe-result button")
+        add.click()
+        page.click("#action-dialog [value=cancel]")
+        assert ca_field.input_value() == ""
+        add.click()
+        page.click("#action-dialog [value=accept]")
+        page.get_by_text("CA bundle updated", exact=False).wait_for()
+        assert ca_field.input_value().strip() == authority[1].read_text().strip()
         result = probe("upstream-verified.png", "HTTP 200")
+        assert "Already in private CA bundle" in result
         assert "Empty body" not in result and "untrusted" not in result
         page.locator("form.resource-editor button[type=submit]").click()
         harness.confirm_action(page)

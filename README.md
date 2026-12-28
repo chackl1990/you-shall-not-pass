@@ -189,6 +189,10 @@ Unrestricted mode explicitly warns that new flows can be opened by anyone sharin
 
 **Hosts → General → Test upstream connection** checks the unsaved primary destination. [Troubleshoot TLS failures and empty HTTP 200 responses](docs/proxy.md#test-the-primary-destination). The manual check sends one anonymous HTTP/1.1 request over TCP after any required certificate checks.
 
+The test shows the available certificate chain, including local issuers when available. Verify the SHA-256 fingerprints with the operator before choosing **Add selected CAs**. Retest the draft and save only after verification succeeds.
+
+![Select intermediate or root certificates from the upstream chain](docs/screenshots/upstream-chain.png)
+
 ![Untrusted server certificate and name mismatch](docs/screenshots/upstream-certificate.png)
 
 ![Explicit exception and a virtual host returning an empty HTTP 200](docs/screenshots/upstream-empty.png)

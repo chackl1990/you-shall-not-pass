@@ -38,7 +38,7 @@ jobs:
       - run: bash dockerbuild/test/docker_init.sh gate:test
       - name: Run Ruby tests in the container runtime
         run: |
-          docker run --rm gate:test bundle exec ruby -Itest -e 'Dir["test/*_test.rb"].sort.each { |f| require_relative f }'
+          docker run --rm --tmpfs /tmp:rw,nosuid,nodev,size=256m,mode=1777 gate:test bundle exec ruby -Itest -e 'Dir["test/*_test.rb"].sort.each { |f| require_relative f }'
       - name: Verify AMD64 startup over HTTPS
         run: bash dockerbuild/test/docker_smoke.sh gate:test linux/amd64
 
@@ -116,7 +116,7 @@ jobs:
           docker buildx build -f dockerbuild/Dockerfile --platform linux/amd64 --load -t gate:test \
             --build-arg "BASE_IMAGE=$base" --build-arg "GATE_REVISION=$GITHUB_SHA" .
           bash dockerbuild/test/docker_init.sh gate:test
-          docker run --rm gate:test bundle exec ruby -Itest -e 'Dir["test/*_test.rb"].sort.each { |f| require_relative f }'
+          docker run --rm --tmpfs /tmp:rw,nosuid,nodev,size=256m,mode=1777 gate:test bundle exec ruby -Itest -e 'Dir["test/*_test.rb"].sort.each { |f| require_relative f }'
           bash dockerbuild/test/docker_smoke.sh gate:test linux/amd64
           result="$RUNNER_TEMP/gate-build.json"
           docker buildx build -f dockerbuild/Dockerfile --platform linux/amd64,linux/arm64 --push --build-arg "BASE_IMAGE=$base" --build-arg "GATE_REVISION=$GITHUB_SHA" --metadata-file "$result" \

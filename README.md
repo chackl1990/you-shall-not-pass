@@ -646,7 +646,7 @@ Run the Ruby suite in the same image as the application. Tests use disposable da
 ```sh
 sh dockerbuild/test/compose_scripts.sh
 docker compose build gate
-docker run --rm you-shall-not-pass:local bundle exec ruby -Itest -e 'Dir["test/*_test.rb"].sort.each { |f| require_relative f }'
+docker run --rm --tmpfs /tmp:rw,nosuid,nodev,size=256m,mode=1777 you-shall-not-pass:local bundle exec ruby -Itest -e 'Dir["test/*_test.rb"].sort.each { |f| require_relative f }'
 ```
 
 For local development use Linux with libseccomp2, Ruby 4.0.10, Bundler 4, Angie with SCGI, auth_request, stub_status, the native API and metric module, HTTP/3, headers-more and stream support. The checkout includes Tabler 1.8.5 in `app/public/`. With Chromium and Python Playwright available, run the browser checks **sequentially** in an isolated environment. They share test ports and temporarily ignore self-signed TLS for the disposable installation.

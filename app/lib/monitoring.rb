@@ -34,8 +34,8 @@ class Monitoring
     bytes: ['http_response_bytes_total', 'Logged response body bytes for hosts and stream portals.'],
     client_errors: ['http_client_errors_total', 'Logged HTTP 4xx responses for hosts and stream portals.'],
     server_errors: ['http_server_errors_total', 'Logged HTTP 5xx responses for hosts and stream portals.'],
-    timed_requests: ['http_timed_requests_total', 'Logged service requests with a measured duration.'],
-    duration_seconds: ['http_request_duration_seconds_total', 'Total duration of measured service requests in seconds.']
+    timed_requests: ['http_timed_requests_total', 'Service requests with a measured HTTP duration, excluding successful upgrades and recognized streams.'],
+    duration_seconds: ['http_request_duration_seconds_total', 'Total measured HTTP duration in seconds, excluding successful upgrades and recognized streams.']
   }.freeze
 
   NO_RESPONSES = [0, 0, 0, 0, 0].freeze

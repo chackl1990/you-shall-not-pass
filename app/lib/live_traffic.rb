@@ -24,7 +24,7 @@ class LiveTraffic
     "bytes":(0|[1-9]\d{0,15}),
     "duration":((?:0|[1-9]\d{0,11})\.\d{3}),
     "status":([1-5]\d{2})(?:,"url":"([^"\\]+)?")?(?:,"gateway":([01]))?(?:,"received":(0|[1-9]\d{0,15}))?(?:,"source":"(#{AccessArchive::SOURCE_PATTERN})?")?
-    (?:,"scheme":"(#{AccessArchive::PROTOCOL_PATTERN})")?(?:,"block":"([a-z_]{1,32})?")?\}\n\z
+    (?:,"scheme":"(#{AccessArchive::PROTOCOL_PATTERN})")?(?:,"block":"([a-z_]{1,32})?")?(?:,"long_lived":([01]))?\}\n\z
   /x
   RESPONSE_FIELDS = {requests:0, info:0, success:0, redirect:0, client_errors:0, server_errors:0, received:0, bytes:0}.freeze
   MAX_NUMBER = 2**53
@@ -294,7 +294,8 @@ class LiveTraffic
                        peer && $11, peer && $12, blocked)
       end
       return if scope == 'admin' || (@native_mode && scope != 'default' && status < 400)
-      tally(scope, at, status, bytes, $6.to_f, now, peer, $9 == '1', received)
+      duration = $6.to_f unless status == 101 || $14 == '1'
+      tally(scope, at, status, bytes, duration, now, peer, $9 == '1', received)
       return
     end
 
@@ -312,6 +313,7 @@ class LiveTraffic
     count_block(scope, status, row['source'], row['block']) if row['block']
     RamEvents.record(row, at) if @events
     return unless scope == 'default' || SCOPE.match?(scope)
+    duration = nil if status == 101 || row['long_lived'] == 1
     duration = nil unless duration.is_a?(Numeric) && duration.finite? && duration.between?(0, MAX_NUMBER)
     tally(scope, at, status, bytes, duration, now, row['ip'], row['gateway'] == 1, received)
   rescue JSON::ParserError, ArgumentError, RangeError

@@ -1207,30 +1207,71 @@ module Proxy
       metric ysnp_totals #{scope}_$ysnp_class=1 on=end;
       metric ysnp_totals #{scope}_bytes=$body_bytes_sent on=end;
       metric ysnp_totals #{scope}_received=$request_length on=end;
-      metric ysnp_totals #{scope}_seconds=$request_time on=end;
-      metric ysnp_latency request=$request_time on=end;
-      metric ysnp_latency $ysnp_origin=$ysnp_last_time on=end;
+      metric ysnp_totals #{scope}_timed_count=$ysnp_timed_count on=end;
+      metric ysnp_totals #{scope}_timed_seconds=$ysnp_timed_seconds on=end;
+      metric ysnp_latency_v2 $ysnp_duration_metric=$request_time on=end;
+      metric ysnp_latency_v2 $ysnp_origin=$ysnp_last_time on=end;
       metric ysnp_totals $ysnp_failure=1 on=end;
     CONF
   end
 
+  # Classify only successful, recognizable long-lived HTTP responses. The
+  # maps are lazy: ordinary errors and requests never need content-type
+  # parsing beyond this fixed classification. TCP/UDP are already separate.
+  def latency_classification
+    <<~'CONF'
+      map $http_upgrade $ysnp_upgrade_kind { websocket websocket; default stream; }
+      map $sent_http_content_type $ysnp_stream_type {
+        default "";
+        text/event-stream stream;
+        multipart/x-mixed-replace stream;
+        "~*^(?:text/event-stream|multipart/x-mixed-replace)[[:space:]]*;" stream;
+      }
+      map $request_method $ysnp_success_stream { HEAD ""; CONNECT stream; default $ysnp_stream_type; }
+      map $status $ysnp_long_lived {
+        default "";
+        101 $ysnp_upgrade_kind;
+        204 "";
+        205 "";
+        ~^2 $ysnp_success_stream;
+      }
+      map $ysnp_long_lived $ysnp_is_long_lived { "" 0; default 1; }
+    CONF
+  end
+
   def native_config(count)
-    # Eight keys per scope, with room for allocator overhead and retired IDs.
+    # Nine keys per scope, with room for allocator overhead and retired IDs.
     size = 512
     size *= 2 while size < count * 4
     <<~'CONF'.sub('SIZE', size.to_s)
       metric_zone ysnp_protocol:512k count;
       metric_zone ysnp_totals:SIZEk gauge;
-      metric_complex_zone ysnp_latency:512k {
+      metric_complex_zone ysnp_latency_v2:512k {
         hist histogram 0.001 0.005 0.01 0.025 0.05 0.1 0.25 0.5 1 2.5 5 10 30 60 inf;
         sum gauge;
       }
       map $status $ysnp_class { ~^1 info; ~^2 success; ~^3 redirect; ~^4 client_errors; default server_errors; }
-      map $upstream_response_time $ysnp_last_time {
+      map $ysnp_long_lived $ysnp_timed_count { "" 1; default 0; }
+      map $ysnp_long_lived $ysnp_timed_seconds { "" $request_time; default 0; }
+      map $ysnp_long_lived $ysnp_duration_metric {
+        "" request;
+        websocket websocket_connection;
+        default stream_connection;
+      }
+      map $ysnp_long_lived $ysnp_upstream_metric {
+        "" upstream;
+        websocket websocket_handshake;
+        default stream_header;
+      }
+      map $ysnp_long_lived $ysnp_upstream_time {
+        "" $upstream_response_time;
+        default $upstream_header_time;
+      }
+      map $ysnp_upstream_time $ysnp_last_time {
         default "";
         "~(?<ysnp_seconds>[0-9]+[.][0-9]+)$" $ysnp_seconds;
       }
-      map $ysnp_last_time $ysnp_origin { "" ""; default upstream; }
+      map $ysnp_last_time $ysnp_origin { "" ""; default $ysnp_upstream_metric; }
       map "$upstream_status:$upstream_header_time" $ysnp_failure {
         default "";
         "~(502|504):.*-$" failures;
@@ -1522,7 +1563,7 @@ module Proxy
           default $error_source;
           -http1.1 acme-passthrough;
         }
-        #{url_maps}log_format safe escape=json '{"scope":"$gate_log_scope","ip":"$event_ip","time":"$msec","method":"$event_method","bytes":$body_bytes_sent,"duration":$request_time,"status":$status#{url_field},"gateway":$gateway_failure,"received":$request_length,"source":"$log_source","scheme":"$log_protocol$log_proxy_suffix","block":"$event_block"}';
+        #{url_maps}log_format safe escape=json '{"scope":"$gate_log_scope","ip":"$event_ip","time":"$msec","method":"$event_method","bytes":$body_bytes_sent,"duration":$request_time,"status":$status#{url_field},"gateway":$gateway_failure,"received":$request_length,"source":"$log_source","scheme":"$log_protocol$log_proxy_suffix","block":"$event_block","long_lived":$ysnp_is_long_lived}';
         access_log #{events_dir}/access.log safe#{RamEvents.active? ? ' buffer=32k flush=500ms' : ''} if=$event_needed;
     ANGIE
   end
@@ -1597,6 +1638,7 @@ module Proxy
         uwsgi_temp_path #{events_dir}/uwsgi;
         scgi_temp_path #{events_dir}/scgi;
         map_hash_bucket_size 128;
+        #{latency_classification if monitoring}
         #{native_config(hosts.size + portals.size + 1) if native}
         #{authority_map(quic)}
         map "$host|$gate_authority" $forward_host {

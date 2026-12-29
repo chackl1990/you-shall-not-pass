@@ -412,6 +412,93 @@ class ProxyTest < GateTest
     end
   end
 
+  def test_live_angie_excludes_successful_upgrades_and_streams_from_http_latency
+    skip 'Angie required' unless system('angie', '-v', out: File::NULL, err: File::NULL)
+    @checks = AccessListener.new
+    listener = fixture_listener
+    paths = %w[normal slow failed sse mjpeg ws]
+    backend = Thread.new do
+      paths.size.times do
+        socket = listener.accept
+        begin
+          path = socket.gets.split[1].delete_prefix('/')
+          while (line = socket.gets) && line != "\r\n"; end
+          case path
+          when 'ws'
+            socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+            sleep 0.1
+          when 'sse', 'mjpeg'
+            type = path == 'sse' ? 'Text/Event-Stream; charset=utf-8' : 'multipart/x-mixed-replace; boundary=frame'
+            socket.write("HTTP/1.1 200 OK\r\nContent-Type: #{type}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n")
+            sleep 0.1
+            socket.write('ok')
+          else
+            sleep 0.1 if path == 'slow'
+            status = path == 'failed' ? '400 Bad Request' : '200 OK'
+            socket.write("HTTP/1.1 #{status}\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+          end
+        ensure
+          socket.close
+        end
+      end
+    end
+    host = Store.save('hosts', proxy_record.merge('login'=>'none', 'domains'=>['latency.test'],
+                     'scheme'=>'http', 'force_ssl'=>false, 'port'=>listener.local_address.ip_port))
+    Proxy.apply(bootstrap:true)
+    file = "#{Proxy.directory}/nginx.conf"
+    config = File.read(file)
+    revision = config[/return 200 "([a-f0-9]{24})"/, 1]
+    pid = spawn('angie', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', file, '-g', 'daemon off;')
+    Timeout.timeout(15) do
+      sleep 0.01 until Proxy.serving?(revision)
+      paths.each do |path|
+        if path == 'ws'
+          TCPSocket.open('127.0.0.1', Proxy.http_port) do |client|
+            client.write("GET /ws HTTP/1.1\r\nHost: latency.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+            assert_match(/\AHTTP\/1\.1 101 /, client.read)
+          end
+        else
+          headers = {'Host'=>'latency.test', 'Connection'=>'close'}
+          headers.merge!('Upgrade'=>'websocket', 'Connection'=>'Upgrade') if path == 'failed'
+          response = Net::HTTP.start('127.0.0.1', Proxy.http_port, nil) { |client| client.get("/#{path}", headers) }
+          assert_equal path == 'failed' ? '400' : '200', response.code
+        end
+      end
+      backend.value
+      sample = AngieMetrics.read
+      assert sample
+      traffic = sample[:traffic].fetch("hosts:#{host['id']}")
+      assert_equal [6,3], traffic.values_at(:requests,:timed_requests)
+      assert_operator traffic[:duration_seconds], :>=, 0.08
+      histograms = sample[:histograms]
+      assert_equal 3, histograms.fetch('request')[:buckets].last
+      assert_equal 3, histograms.fetch('upstream')[:buckets].last
+      assert_equal 1, histograms.fetch('websocket_connection')[:buckets].last
+      assert_equal 1, histograms.fetch('websocket_handshake')[:buckets].last
+      assert_equal 2, histograms.fetch('stream_connection')[:buckets].last
+      assert_equal 2, histograms.fetch('stream_header')[:buckets].last
+      assert_operator histograms['websocket_connection'][:sum], :>=, 0.08
+      assert_operator histograms['stream_connection'][:sum], :>=, 0.16
+      assert_operator histograms['stream_header'][:sum], :<, histograms['stream_connection'][:sum]
+    end
+    Process.kill('QUIT', pid)
+    Process.wait(pid)
+    pid = nil
+    events = File.foreach(Logbook.active).filter_map do |line|
+      event = JSON.parse(line)
+      event if event['scope'] == "hosts:#{host['id']}"
+    end
+    assert_equal [0,0,0,1,1,1], events.map { |row| row['long_lived'] }
+  ensure
+    backend&.kill if backend&.alive?
+    backend&.join
+    listener&.close
+    if pid
+      Process.kill('TERM', pid)
+      Process.wait(pid)
+    end
+  end
+
   def test_performance_settings_and_legacy_compatibility
     assert_equal 2, Proxy.workers({})
     assert_equal 1, Proxy.workers('worker_mode'=>'low_memory')

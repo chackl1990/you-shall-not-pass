@@ -199,7 +199,7 @@ class LiveTrafficTest < Minitest::Test
     assert_equal 7, @meter.totals[:requests]
     assert_equal 1, @meter.unassigned[:success]
     assert_equal 1, @meter.unassigned[:requests]
-    assert_in_delta 124.206, @meter.totals[:duration_seconds], 1e-8
+    assert_in_delta 124.081, @meter.totals[:duration_seconds], 1e-8
     hosts = {}
     @meter.snapshot(scopes:[@host], now:@now, hosts:hosts)
     assert_equal [1,1,1,1,1], hosts[@host].values_at(*LiveTraffic::CLASSES)
@@ -208,6 +208,25 @@ class LiveTrafficTest < Minitest::Test
     assert_equal({2=>[1,2,1,1,1],3=>[0,1,0,0,0]}, @meter.host_counts)
     @meter.tick(now:@now, hosts:[9])
     assert_equal({9=>[0,0,0,0,0]}, @meter.host_counts)
+  end
+
+  def test_standing_connections_only_exclude_duration_in_both_parsers
+    start
+    events = [angie_line(code:101, duration:'3600.000'),
+              angie_line(duration:'1800.000').sub("}\n", ",\"long_lived\":1}\n"),
+              line(status:200, duration:900).sub("}\n", ",\"long_lived\":1}\n"),
+              line(status:101, duration:7200),
+              angie_line(code:400, duration:'0.250').sub("}\n", ",\"long_lived\":0}\n"),
+              line(status:200, duration:20)]
+    assert LiveTraffic::ANGIE_LINE.match?(events[1])
+    append(events.join)
+    @meter.tick(now:@now, hosts:[2])
+    assert_equal 6, @meter.totals[:requests]
+    assert_equal 252, @meter.totals[:bytes]
+    assert_equal 2, @meter.totals[:timed_requests]
+    assert_in_delta 20.25, @meter.totals[:duration_seconds]
+    assert_equal 10_125, sample(@host)[:average_ms]
+    assert_equal [2,3,0,1,0], @meter.host_counts.fetch(2)
   end
 
   def test_strict_angie_fields_and_legacy_parser

@@ -70,14 +70,20 @@ Hover over a segment or tap it to see that host’s values. Focus a bar with the
 | `angie_http_protocol_requests_total` | Client protocol groups http, https, http2 and http3. See access logs for the exact HTTP/1.x version. |
 | `angie_http_requests_total`, `angie_http_requests_processing`, `angie_http_requests_discarded_total`, `angie_http_responses_total` | Service activity and status codes. Discarded requests can lack a response. |
 | `angie_http_wire_bytes_received_total`, `angie_http_wire_bytes_sent_total` | Traffic including headers |
-| `angie_request_duration_seconds`, `angie_upstream_duration_seconds` | Histograms for completed requests and the final timed upstream attempt |
+| `angie_request_duration_seconds`, `angie_upstream_duration_seconds` | Histograms for completed ordinary HTTP requests and the final timed upstream attempt; successful upgrades and recognized standing connections are excluded |
+| `angie_websocket_connection_duration_seconds`, `angie_websocket_handshake_duration_seconds` | Histograms for completed WebSocket tunnel lifetimes and upstream response-header times |
+| `angie_stream_connection_duration_seconds`, `angie_stream_header_duration_seconds` | Histograms for other completed HTTP streaming/tunnel lifetimes and upstream response-header times |
 | `angie_upstream_failures_total` | Estimated failures based on upstream 502 or 504 without header timing |
 | `angie_tls_handshaked_total`, `angie_tls_reuses_total`, `angie_tls_failed_total`, `angie_tls_timedout_total` | TLS outcomes in monitored server zones |
 | `angie_slab_pages` | Used and free shared memory pages across slab zones, separate from process RSS |
 
 The administrator overview estimates p50, p95 and p99 by interpolation over cumulative histogram buckets. A dash indicates missing data or a percentile above the last finite bound (60 seconds). For a rolling five-minute p95 use `histogram_quantile(0.95, sum by (le) (rate(angie_request_duration_seconds_bucket[5m])))`.
 
-Angie counts final statuses including 444 and 499, request bytes, response body bytes and duration per service. Ruby derives live rates from successive samples and skips duplicate live aggregation in the log reader. Restarts and zone recreation can reset counters. The first sample sets a baseline. Turning off native counters restores log-based live totals. Turning off monitoring stops both paths.
+Angie counts final statuses including 444 and 499, request bytes and response body bytes for all monitored HTTP requests. Only ordinary HTTP requests contribute to per-service latency sum and sample count. Native Angie maps recognize successful protocol upgrades (101), successful CONNECT tunnels and successful body responses with `text/event-stream` (SSE) or `multipart/x-mixed-replace` (for example MJPEG). HEAD, 204 and 205 responses are not treated as streams. HTTP errors, failed upgrades and ordinary slow HTTP requests remain in the latency statistics. TCP and UDP relay connections are already measured separately; their lifetimes never enter the HTTP latency histogram. Generic chunked responses, downloads, long polling and arbitrary streaming formats cannot be identified reliably without application-specific information, so they remain in ordinary HTTP latency rather than being silently excluded.
+
+The dashboard exposes separate counts and mean durations for WebSocket connections, their upstream handshakes, other HTTP streams and their upstream header times. These values are recorded when the connection ends, not while it is open. Upstream handshake/header time is not a full client-side handshake measurement. The access log retains the actual duration internally and adds a fixed `long_lived` classification for the log-based fallback. No raw headers or new high-cardinality labels are exported. The fallback excludes 101 responses even with older logs; other recognized streams require the new classification. Separate connection/handshake histograms are available only with native monitoring enabled.
+
+The updated native latency zone and timed-count keys start fresh after the first configuration reload, so old standing connections cannot contaminate the new HTTP latency mean. Existing request and byte counters keep their usual lifetimes. Prometheus ranges spanning the migration can still include old samples until the range advances. Ruby derives live rates from successive samples and skips duplicate live aggregation in the log reader. Restarts and zone recreation can reset counters. The first sample sets a baseline. Turning off native counters restores log-based live totals. Turning off monitoring stops both paths.
 
 Ruby still processes buffered events for exact UTC hourly history, policy block reasons, country counts and detailed logs. These can arrive after the native totals. Ruby also tracks rejected SNI, relay traffic, managed certificates, updates, sandbox state and Linux resources. Angie peer, cache and rate-limit statistics require corresponding configured zones and are outside this export.
 
@@ -332,7 +338,7 @@ The endpoint returns [Prometheus text format 0.0.4](https://prometheus.io/docs/i
 | `youshallnotpass_http_request_bytes_total` | Counter | Logged service request bytes including headers and body |
 | `youshallnotpass_http_response_bytes_total` | Counter | Logged service response body bytes |
 | `youshallnotpass_http_client_errors_total`, `youshallnotpass_http_server_errors_total` | Counters | 4xx and 5xx service responses |
-| `youshallnotpass_http_request_duration_seconds_total`, `youshallnotpass_http_timed_requests_total` | Counters | Sum and sample count of measured service durations |
+| `youshallnotpass_http_request_duration_seconds_total`, `youshallnotpass_http_timed_requests_total` | Counters | Sum and sample count of measured ordinary HTTP service durations; excludes successful upgrades and recognized HTTP streams |
 
 Certificate gauges use `certificate_id` and `certificate_name` for each record in **Certificates**. The exporter omits duration samples when the relevant dates are unknown. Only the current status is emitted. For example, use `youshallnotpass_certificate_remaining_days < 14` for an expiry alert and `youshallnotpass_certificate_status{status="error"} == 1` for failed orders.
 

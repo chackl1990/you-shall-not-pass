@@ -110,6 +110,11 @@ def smoke(token):
                 },
                 "countries": {code: {"tls_rejected": 0, "unassigned_http": count, "host_4xx": 0, "host_5xx": 0}
                               for count, code in enumerate(("CH", "DE", "AT"), 1)},
+                "angie": {"request_mean": 24.5, "upstream_mean": 12.5,
+                          "websocket_connection_count": 2, "websocket_connection_mean": 3600000,
+                          "websocket_handshake_count": 2, "websocket_handshake_mean": 15,
+                          "stream_connection_count": 1, "stream_connection_mean": 60000,
+                          "stream_header_count": 1, "stream_header_mean": 7},
                 "extra": "should-not-appear"
             }
             if mode == "down":
@@ -157,6 +162,9 @@ def smoke(token):
             assert panel.locator(f'[data-metric="{field}"]').text_content() == text
         for name, cpu in {"nginx": "0.07", "ruby_management": "1.20", "ruby_public": "0.00"}.items():
             assert panel.locator(f'[data-resource="{name}"]').inner_text().startswith(cpu + "% CPU")
+        for key, expected_value in {"request_mean": "24.5", "websocket_connection_count": "2",
+                                    "websocket_handshake_mean": "15", "stream_header_mean": "7"}.items():
+            assert panel.locator(f'[data-native="{key}"]').text_content() == expected_value
         assert "should-not-appear" not in panel.inner_text()
         for width in [360, 768, 1024, 1280]:
             page.set_viewport_size({"width":width, "height":920})

@@ -38,7 +38,7 @@ module AngieMetrics
     if reuse && !root.equal?(data)
       # Compare only inputs to the exported fields. Never retain the entire
       # status document (timestamps, connections and unrelated API sections).
-      inputs = [zones, metric, metrics['ysnp_totals'], metrics['ysnp_latency'], root.fetch('slabs')]
+      inputs = [zones, metric, metrics['ysnp_totals'], metrics['ysnp_latency_v2'] || metrics['ysnp_latency'], root.fetch('slabs')]
       last = @previous
       return last.last if last && last.first.eql?(inputs)
     end
@@ -86,7 +86,8 @@ module AngieMetrics
   def extra(root, data, servers)
     zones = data.fetch('metric_zones')
     totals = zones.fetch('ysnp_totals')
-    latency = zones.fetch('ysnp_latency')
+    filtered_latency = zones.key?('ysnp_latency_v2')
+    latency = filtered_latency ? zones.fetch('ysnp_latency_v2') : zones.fetch('ysnp_latency')
     return unless [totals, latency].all? { |z| z['discarded'] == 0 && z['metrics'].is_a?(Hash) }
     values = totals['metrics']
     traffic = {}
@@ -105,9 +106,20 @@ module AngieMetrics
         return unless counter?(n) || (field == :seconds && n.is_a?(Float) && n.finite? && n >= 0)
         row[field] = n
       end
-      row[:duration_seconds] = row.delete(:seconds)
-      row[:requests] = row[:timed_requests] =
-        row[:info] + row[:success] + row[:redirect] + row[:client_errors] + row[:server_errors]
+      row[:requests] = row[:info] + row[:success] + row[:redirect] + row[:client_errors] + row[:server_errors]
+      if filtered_latency
+        count = values.fetch("#{name}_timed_count", 0)
+        seconds = values.fetch("#{name}_timed_seconds", 0)
+        return unless counter?(count)
+        return unless seconds.is_a?(Numeric) && seconds.finite? && seconds >= 0
+        row[:timed_requests] = count
+        row[:duration_seconds] = seconds
+      else
+        # An old saved configuration can still be active during startup.
+        row[:timed_requests] = row[:requests]
+        row[:duration_seconds] = row[:seconds]
+      end
+      row.delete(:seconds)
       traffic[server[:scope]] = row
     end
     failures = values.fetch('failures', 0)
@@ -121,7 +133,7 @@ module AngieMetrics
       end
     end
     histograms = {}
-    %w[request upstream].each do |key|
+    %w[request upstream websocket_connection websocket_handshake stream_connection stream_header].each do |key|
       entry = latency['metrics'][key]
       next unless entry
       hist = entry.fetch('hist')
@@ -142,6 +154,7 @@ module AngieMetrics
     sample[:histograms].each do |kind, hist|
       counts = hist[:buckets]
       next if counts.last.zero?
+      result["#{kind}_count"] = counts.last
       result["#{kind}_mean"] = (1000 * hist[:sum] / counts.last.to_f).round(2)
       [50,95,99].each do |q|
         i = counts.index { |n| n * 100 >= q * counts.last }

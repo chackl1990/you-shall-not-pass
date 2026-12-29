@@ -36,6 +36,34 @@ class AngieMetricsTest < GateTest
     assert_nil read.call
   end
 
+  def test_filtered_latency_uses_separate_timed_count_and_histograms
+    root = {'http'=>data, 'slabs'=>{}}
+    zones = root['http']['metric_zones']
+    zones['ysnp_totals'] = {'discarded'=>0, 'metrics'=>{
+      'hosts_1_success'=>7, 'hosts_1_info'=>2, 'hosts_1_client_errors'=>1,
+      'hosts_1_seconds'=>3600, 'hosts_1_timed_count'=>3, 'hosts_1_timed_seconds'=>0.6}}
+    histogram = ->(count, seconds) { {'hist'=>AngieMetrics::LIMITS.to_h { |le| [le, le == 'inf' ? count : 0] }, 'sum'=>seconds} }
+    zones['ysnp_latency'] = {'discarded'=>0, 'metrics'=>{'request'=>histogram.call(10,3600)}}
+    zones['ysnp_latency_v2'] = {'discarded'=>0, 'metrics'=>{
+      'request'=>histogram.call(3,0.6), 'upstream'=>histogram.call(3,0.3),
+      'websocket_connection'=>histogram.call(2,7200), 'websocket_handshake'=>histogram.call(2,0.04),
+      'stream_connection'=>histogram.call(5,1000), 'stream_header'=>histogram.call(5,0.1)}}
+    sample = AngieMetrics.parse(JSON.generate(root))
+    assert sample
+    assert_equal [10,3,0.6], sample[:traffic]['hosts:1'].values_at(:requests,:timed_requests,:duration_seconds)
+    summary = AngieMetrics.summary(sample)
+    assert_equal 200, summary['request_mean']
+    assert_equal 100, summary['upstream_mean']
+    assert_equal 3_600_000, summary['websocket_connection_mean']
+    assert_equal 20, summary['websocket_handshake_mean']
+    assert_equal 200_000, summary['stream_connection_mean']
+    assert_equal 20, summary['stream_header_mean']
+    output = AngieMetrics.prometheus(sample,['hosts:1'])
+    assert_includes output, "angie_request_duration_seconds_count 3\n"
+    assert_includes output, "angie_websocket_connection_duration_seconds_count 2\n"
+    assert_includes output, "angie_stream_header_duration_seconds_sum 0.1\n"
+  end
+
   def test_export_appends_to_the_response_and_rechecks_configured_scopes
     document = data
     zones = document['server_zones']

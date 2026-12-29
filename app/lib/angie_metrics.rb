@@ -82,6 +82,7 @@ module AngieMetrics
   end
 
   TLS = %w[handshaked reuses failed timedout].freeze
+  STANDING = %w[websocket stream].freeze
   LIMITS = %w[0.001 0.005 0.01 0.025 0.05 0.1 0.25 0.5 1 2.5 5 10 30 60 inf].freeze
   def extra(root, data, servers)
     zones = data.fetch('metric_zones')
@@ -133,7 +134,7 @@ module AngieMetrics
       end
     end
     histograms = {}
-    %w[request upstream websocket_connection websocket_handshake stream_connection stream_header].each do |key|
+    %w[request upstream].each do |key|
       entry = latency['metrics'][key]
       next unless entry
       hist = entry.fetch('hist')
@@ -143,7 +144,14 @@ module AngieMetrics
       return unless sum.is_a?(Numeric) && sum.finite? && sum >= 0
       histograms[key] = {buckets: buckets, sum: sum}
     end
-    {traffic: traffic, tls: tls, pages: pages, failures: failures, histograms: histograms}
+    standing = {}
+    STANDING.each do |kind|
+      opened = values.fetch("standing_#{kind}_opened", 0)
+      closed = values.fetch("standing_#{kind}_closed", 0)
+      return unless counter?(opened) && counter?(closed)
+      standing[kind] = {active: [opened - closed, 0].max, opened: opened, closed: closed}
+    end
+    {traffic: traffic, tls: tls, pages: pages, failures: failures, histograms: histograms, standing: standing}
   end
 
   def summary(sample)
@@ -151,6 +159,9 @@ module AngieMetrics
     pages = sample[:pages]
     result = sample[:tls].merge(failures: sample[:failures], pages: pages[:used],
       capacity: pages[:used] + pages[:free], processing: sample[:servers].values.sum { |server| server[:processing] })
+    sample[:standing].each do |kind, counts|
+      counts.each { |field, n| result["standing_#{kind}_#{field}"] = n }
+    end
     sample[:histograms].each do |kind, hist|
       counts = hist[:buckets]
       next if counts.last.zero?
@@ -176,6 +187,11 @@ module AngieMetrics
     output << "# TYPE angie_slab_pages gauge\n"
     sample[:pages].each { |key,n| output << %(angie_slab_pages{state="#{key}"} #{n}\n) }
     output << "# TYPE angie_upstream_failures_total counter\nangie_upstream_failures_total #{sample[:failures]}\n"
+    {active: ['active', 'gauge'], opened: ['opened_total', 'counter'], closed: ['closed_total', 'counter']}.each do |field, (suffix, type)|
+      name = "angie_standing_connections_#{suffix}"
+      output << "# TYPE #{name} #{type}\n"
+      sample[:standing].each { |kind, counts| output << %(#{name}{type="#{kind}"} #{counts[field]}\n) }
+    end
     sample[:histograms].each do |key, hist|
       name = "angie_#{key}_duration_seconds"
       output << "# TYPE #{name} histogram\n"

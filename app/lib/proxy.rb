@@ -1209,6 +1209,8 @@ module Proxy
       metric ysnp_totals #{scope}_received=$request_length on=end;
       metric ysnp_totals #{scope}_timed_count=$ysnp_timed_count on=end;
       metric ysnp_totals #{scope}_timed_seconds=$ysnp_timed_seconds on=end;
+      metric ysnp_totals $ysnp_standing_open=1 on=response;
+      metric ysnp_totals $ysnp_standing_close=1 on=end;
       metric ysnp_latency_v2 $ysnp_duration_metric=$request_time on=end;
       metric ysnp_latency_v2 $ysnp_origin=$ysnp_last_time on=end;
       metric ysnp_totals $ysnp_failure=1 on=end;
@@ -1253,25 +1255,26 @@ module Proxy
       map $status $ysnp_class { ~^1 info; ~^2 success; ~^3 redirect; ~^4 client_errors; default server_errors; }
       map $ysnp_long_lived $ysnp_timed_count { "" 1; default 0; }
       map $ysnp_long_lived $ysnp_timed_seconds { "" $request_time; default 0; }
-      map $ysnp_long_lived $ysnp_duration_metric {
-        "" request;
-        websocket websocket_connection;
-        default stream_connection;
+      # Only fixed keys are used; ordinary requests skip both counter writes.
+      # Evaluate the classification when response headers are prepared, not
+      # when the tunnel closes. The same cached result is used at request end.
+      map $ysnp_long_lived $ysnp_standing_open {
+        default "";
+        websocket standing_websocket_opened;
+        stream standing_stream_opened;
       }
-      map $ysnp_long_lived $ysnp_upstream_metric {
-        "" upstream;
-        websocket websocket_handshake;
-        default stream_header;
+      map $ysnp_long_lived $ysnp_standing_close {
+        default "";
+        websocket standing_websocket_closed;
+        stream standing_stream_closed;
       }
-      map $ysnp_long_lived $ysnp_upstream_time {
-        "" $upstream_response_time;
-        default $upstream_header_time;
-      }
-      map $ysnp_upstream_time $ysnp_last_time {
+      map $ysnp_long_lived $ysnp_duration_metric { "" request; default ""; }
+      map $upstream_response_time $ysnp_last_time {
         default "";
         "~(?<ysnp_seconds>[0-9]+[.][0-9]+)$" $ysnp_seconds;
       }
-      map $ysnp_last_time $ysnp_origin { "" ""; default $ysnp_upstream_metric; }
+      map $ysnp_long_lived $ysnp_origin { "" $ysnp_timed_origin; default ""; }
+      map $ysnp_last_time $ysnp_timed_origin { "" ""; default upstream; }
       map "$upstream_status:$upstream_header_time" $ysnp_failure {
         default "";
         "~(502|504):.*-$" failures;

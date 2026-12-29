@@ -416,7 +416,8 @@ class ProxyTest < GateTest
     skip 'Angie required' unless system('angie', '-v', out: File::NULL, err: File::NULL)
     @checks = AccessListener.new
     listener = fixture_listener
-    paths = %w[normal slow failed sse mjpeg ws]
+    paths = %w[normal slow failed sse mjpeg ws ws-client]
+    release = Queue.new
     backend = Thread.new do
       paths.size.times do
         socket = listener.accept
@@ -424,13 +425,13 @@ class ProxyTest < GateTest
           path = socket.gets.split[1].delete_prefix('/')
           while (line = socket.gets) && line != "\r\n"; end
           case path
-          when 'ws'
+          when 'ws', 'ws-client'
             socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
-            sleep 0.1
+            release.pop
           when 'sse', 'mjpeg'
             type = path == 'sse' ? 'Text/Event-Stream; charset=utf-8' : 'multipart/x-mixed-replace; boundary=frame'
             socket.write("HTTP/1.1 200 OK\r\nContent-Type: #{type}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n")
-            sleep 0.1
+            release.pop
             socket.write('ok')
           else
             sleep 0.1 if path == 'slow'
@@ -451,11 +452,38 @@ class ProxyTest < GateTest
     pid = spawn('angie', '-e', 'stderr', '-p', "#{Proxy.directory}/", '-c', file, '-g', 'daemon off;')
     Timeout.timeout(15) do
       sleep 0.01 until Proxy.serving?(revision)
+      opened = {'stream'=>0, 'websocket'=>0}
       paths.each do |path|
-        if path == 'ws'
+        if %w[ws ws-client sse mjpeg].include?(path)
+          kind = path.start_with?('ws') ? 'websocket' : 'stream'
           TCPSocket.open('127.0.0.1', Proxy.http_port) do |client|
-            client.write("GET /ws HTTP/1.1\r\nHost: latency.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
-            assert_match(/\AHTTP\/1\.1 101 /, client.read)
+            connection = kind == 'websocket' ? "Connection: Upgrade\r\nUpgrade: websocket\r\n" : "Connection: close\r\n"
+            client.write("GET /#{path} HTTP/1.1\r\nHost: latency.test\r\n#{connection}\r\n")
+            # The backend holds the response open. Counting must not wait
+            # for a completed access log or HTTP duration sample.
+            opened[kind] += 1
+            loop do
+              counts = AngieMetrics.read&.dig(:standing, kind)
+              if counts && counts[:opened] == opened[kind]
+                assert_equal 1, counts[:active]
+                assert_equal opened[kind]-1, counts[:closed]
+                break
+              end
+              sleep 0.01
+            end
+            if path == 'ws-client'
+              assert_match(/\AHTTP\/1\.1 101 /, client.gets)
+              client.close
+            else
+              release << true
+              assert_match(/\AHTTP\/1\.1 #{kind == 'websocket' ? 101 : 200} /, client.read)
+            end
+            loop do
+              counts = AngieMetrics.read&.dig(:standing, kind)
+              break if counts && counts[:closed] == opened[kind] && counts[:active].zero?
+              sleep 0.01
+            end
+            release << true if path == 'ws-client'
           end
         else
           headers = {'Host'=>'latency.test', 'Connection'=>'close'}
@@ -468,18 +496,14 @@ class ProxyTest < GateTest
       sample = AngieMetrics.read
       assert sample
       traffic = sample[:traffic].fetch("hosts:#{host['id']}")
-      assert_equal [6,3], traffic.values_at(:requests,:timed_requests)
+      assert_equal [7,3], traffic.values_at(:requests,:timed_requests)
       assert_operator traffic[:duration_seconds], :>=, 0.08
       histograms = sample[:histograms]
       assert_equal 3, histograms.fetch('request')[:buckets].last
       assert_equal 3, histograms.fetch('upstream')[:buckets].last
-      assert_equal 1, histograms.fetch('websocket_connection')[:buckets].last
-      assert_equal 1, histograms.fetch('websocket_handshake')[:buckets].last
-      assert_equal 2, histograms.fetch('stream_connection')[:buckets].last
-      assert_equal 2, histograms.fetch('stream_header')[:buckets].last
-      assert_operator histograms['websocket_connection'][:sum], :>=, 0.08
-      assert_operator histograms['stream_connection'][:sum], :>=, 0.16
-      assert_operator histograms['stream_header'][:sum], :<, histograms['stream_connection'][:sum]
+      assert_equal %w[request upstream], histograms.keys.sort
+      assert_equal({active:0,opened:2,closed:2}, sample[:standing]['websocket'])
+      assert_equal({active:0,opened:2,closed:2}, sample[:standing]['stream'])
     end
     Process.kill('QUIT', pid)
     Process.wait(pid)
@@ -488,7 +512,7 @@ class ProxyTest < GateTest
       event = JSON.parse(line)
       event if event['scope'] == "hosts:#{host['id']}"
     end
-    assert_equal [0,0,0,1,1,1], events.map { |row| row['long_lived'] }
+    assert_equal [0,0,0,1,1,1,1], events.map { |row| row['long_lived'] }
   ensure
     backend&.kill if backend&.alive?
     backend&.join

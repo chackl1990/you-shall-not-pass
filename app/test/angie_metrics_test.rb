@@ -41,7 +41,9 @@ class AngieMetricsTest < GateTest
     zones = root['http']['metric_zones']
     zones['ysnp_totals'] = {'discarded'=>0, 'metrics'=>{
       'hosts_1_success'=>7, 'hosts_1_info'=>2, 'hosts_1_client_errors'=>1,
-      'hosts_1_seconds'=>3600, 'hosts_1_timed_count'=>3, 'hosts_1_timed_seconds'=>0.6}}
+      'hosts_1_seconds'=>3600, 'hosts_1_timed_count'=>3, 'hosts_1_timed_seconds'=>0.6,
+      'standing_websocket_opened'=>8, 'standing_websocket_closed'=>2,
+      'standing_stream_opened'=>5, 'standing_stream_closed'=>3}}
     histogram = ->(count, seconds) { {'hist'=>AngieMetrics::LIMITS.to_h { |le| [le, le == 'inf' ? count : 0] }, 'sum'=>seconds} }
     zones['ysnp_latency'] = {'discarded'=>0, 'metrics'=>{'request'=>histogram.call(10,3600)}}
     zones['ysnp_latency_v2'] = {'discarded'=>0, 'metrics'=>{
@@ -54,14 +56,18 @@ class AngieMetricsTest < GateTest
     summary = AngieMetrics.summary(sample)
     assert_equal 200, summary['request_mean']
     assert_equal 100, summary['upstream_mean']
-    assert_equal 3_600_000, summary['websocket_connection_mean']
-    assert_equal 20, summary['websocket_handshake_mean']
-    assert_equal 200_000, summary['stream_connection_mean']
-    assert_equal 20, summary['stream_header_mean']
+    assert_equal [6,8,2], summary.values_at('standing_websocket_active','standing_websocket_opened','standing_websocket_closed')
+    assert_equal [2,5,3], summary.values_at('standing_stream_active','standing_stream_opened','standing_stream_closed')
+    refute summary.key?('websocket_connection_mean')
     output = AngieMetrics.prometheus(sample,['hosts:1'])
     assert_includes output, "angie_request_duration_seconds_count 3\n"
-    assert_includes output, "angie_websocket_connection_duration_seconds_count 2\n"
-    assert_includes output, "angie_stream_header_duration_seconds_sum 0.1\n"
+    assert_includes output, %(angie_standing_connections_active{type="websocket"} 6\n)
+    assert_includes output, %(angie_standing_connections_opened_total{type="stream"} 5\n)
+    assert_includes output, %(angie_standing_connections_closed_total{type="stream"} 3\n)
+    refute_includes output, 'angie_websocket_connection_duration_seconds'
+    refute_includes output, 'angie_stream_header_duration_seconds'
+    zones['ysnp_totals']['metrics']['standing_websocket_opened'] = -1
+    assert_nil AngieMetrics.parse(JSON.generate(root))
   end
 
   def test_export_appends_to_the_response_and_rechecks_configured_scopes

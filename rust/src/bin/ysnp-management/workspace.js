@@ -385,7 +385,7 @@ document.querySelectorAll('select[multiple]').forEach(choiceList);
   }
 }
 
-// One signed form per table or host toolbar. Bind the row version and action when opening
+// One signed form per table or service toolbar. Bind the row version and action when opening
 // the dialog, then encrypt them with the confirmation on submission.
 (() => {
   const dialog = document.querySelector('#credential-dialog');
@@ -416,7 +416,9 @@ document.querySelectorAll('select[multiple]').forEach(choiceList);
     const credentials = requiresConfirmation && !!auth.querySelector('input');
     const messages = {
       enable: 'Enable “' + target + '”?',
-      disable: 'Disable “' + target + '”? Requests to this host will no longer be routed.',
+      disable: 'Disable “' + target + '”? ' + (form.getAttribute('action') === '/streams'
+        ? 'This stream will stop accepting connections and current connections will close.'
+        : 'Requests to this host will no longer be routed.'),
       maintenance_on: 'Enable maintenance mode for “' + target + '”? The saved maintenance response will replace the upstream while the host is enabled.',
       maintenance_off: 'Disable maintenance mode for “' + target + '”? The upstream will handle requests while the host is enabled.',
       delete: caption + ' “' + target + '”? This cannot be undone.',

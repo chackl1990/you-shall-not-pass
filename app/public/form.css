@@ -31,3 +31,18 @@ ul{list-style:none;padding:0;font:13px/1.8 monospace;overflow-wrap:anywhere}
 #grant .btn:disabled{opacity:.55;cursor:not-allowed}
 #grant .btn-danger{color:#812431;border-color:#bf5764}
 @media(prefers-color-scheme:dark){#grant .btn-danger{color:#ffc3ca;border-color:#e48c97}}
+
+.page:has(#grant){width:min(100%,40rem)}
+#grant :is(h1,.stream-peer){overflow-wrap:anywhere}
+#grant h1{margin-bottom:.25rem}
+#grant p{margin-block:0 .7rem}
+#grant .stream-peer,#grant .stream-hint{font-size:.87rem;color:var(--muted)}
+#grant #status{font-weight:650;margin-bottom:.15rem}
+#grant #windows{font-size:.9rem;font-variant-numeric:tabular-nums}
+#grant .stream-controls{display:flex;flex-wrap:wrap;gap:.45rem;margin-bottom:.5rem}
+#grant .stream-controls .btn{flex:1 1 11rem;margin:0;font-size:.9rem}
+#grant .btn[hidden]{display:none}
+#grant #pause{color:light-dark(#8a4603,#ffcd8b);border-color:light-dark(#be7727,#d2985c)}
+#grant .table td[colspan]{text-align:center;color:var(--muted)}
+#grant .table th:first-child,#grant .table td:first-child{padding-left:0}
+#grant .table th:last-child,#grant .table td:last-child{padding-right:0}

@@ -592,7 +592,7 @@ fn render_field(
     }
     let size = match k {
         "allow_ids" => "col-md-6 rule-allow",
-        "bypass_ids" if kind == "hosts" => "col-md-6 rule-allow",
+        "bypass_ids" if resource(kind) => "col-md-6 rule-allow",
         "deny_ids" | "global_ids" => "col-md-6 rule-deny",
         "cloudflare_only" => "col-12",
         "geoip_source" => "col-md-8",
@@ -620,7 +620,7 @@ fn render_field(
     } else {
         let icon = match k {
             "deny_ids" | "global_ids" => r#"<span aria-hidden="true">×</span> "#,
-            "bypass_ids" if kind == "hosts" => r#"<span aria-hidden="true">✓</span> "#,
+            "bypass_ids" if resource(kind) => r#"<span aria-hidden="true">✓</span> "#,
             "allow_ids" => r#"<span aria-hidden="true">✓</span> "#,
             _ => "",
         };
@@ -871,7 +871,13 @@ fn public_url(kind: &str, row: &Value) -> Option<String> {
         Some(format!("{scheme}://{host}{port}{path}"))
     }
 }
-fn host_actions(html: &mut String, row: &Value, allow_delete: bool) -> Result<()> {
+fn service_actions(
+    html: &mut String,
+    kind: &str,
+    row: &Value,
+    admin: bool,
+    list: bool,
+) -> Result<()> {
     let mut button = |action: &str, title: &str, path: &str, attributes: &str| {
         write!(
             html,
@@ -890,7 +896,7 @@ fn host_actions(html: &mut String, row: &Value, allow_delete: bool) -> Result<()
     } else {
         button("enable", "Enable", "M7 4l13 8-13 8z", "")?;
     }
-    if row["type"] == "proxy" {
+    if kind == "hosts" && row["type"] == "proxy" {
         let barrier = "M3 7h18v8H3zM6 15v5m12-5v5M6 4v3m12-3v3M3 13l6-6m-2 8 8-8m-2 8 8-8";
         if row["maintenance_enabled"] == true {
             button(
@@ -908,13 +914,23 @@ fn host_actions(html: &mut String, row: &Value, allow_delete: bool) -> Result<()
             )?;
         }
     }
-    if allow_delete {
+    if admin && kind == "streams" && row["login"] != "none" {
+        button(
+            "revoke",
+            "Revoke browser access",
+            "M5.6 5.6l12.8 12.8M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0",
+            "",
+        )?;
+    }
+    if list && admin {
         button("delete", "Delete", ui::TRASH_ICON, "")?;
     }
     Ok(())
 }
 
-fn host_editor_header(
+fn service_editor_header(
+    kind: &str,
+    admin: bool,
     row: &Value,
     id: i64,
     revision: &str,
@@ -927,11 +943,12 @@ fn host_editor_header(
         .or_else(|| row["domains"][0].as_str())
         .unwrap_or_default();
     let label = escape(name);
+    let service = if kind == "streams" { "Stream" } else { "Host" };
     let mut html = format!(
-        r#"<h2 class="card-title me-auto text-truncate">Edit {label}</h2><div class="host-actions ms-auto" role="group" aria-label="Host actions" data-host-tools data-id="{id}" data-version="{revision}" data-label="{label}">"#
+        r#"<h2 class="card-title me-auto text-truncate">Edit {label}</h2><div class="host-actions ms-auto" role="group" aria-label="{service} actions" data-host-tools data-id="{id}" data-version="{revision}" data-label="{label}">"#
     );
     if writable {
-        host_actions(&mut html, row, false)?;
+        service_actions(&mut html, kind, row, admin, false)?;
     }
     let mut link = |title: &str, target: &str, path: &str, close: &str| {
         write!(
@@ -939,10 +956,10 @@ fn host_editor_header(
             r#"<a class="btn btn-icon btn-sm host-action" href="{target}" title="{title}" aria-label="{title}" {close}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{path}"/></svg></a>"#
         )
     };
-    if row["type"] != "management" {
+    if kind == "streams" || row["type"] != "management" {
         link(
             "View logs",
-            &format!("/logs?log=access&amp;scope=hosts:{id}"),
+            &format!("/logs?log=access&amp;scope={kind}:{id}"),
             ui::LOG_ICON,
             "",
         )?;
@@ -954,8 +971,8 @@ fn host_editor_header(
 
 fn row_actions(html: &mut String, kind: &str, view: &Value, row: &Value) -> Result<()> {
     let admin = view["admin"] == true;
-    if kind == "hosts" && view["writable"] == true {
-        return host_actions(html, row, admin);
+    if resource(kind) && view["writable"] == true {
+        return service_actions(html, kind, row, admin, true);
     }
     if view["writable"] != true || !(admin || kind == "locks" && row["type"] == "soft") {
         return Ok(());
@@ -963,11 +980,6 @@ fn row_actions(html: &mut String, kind: &str, view: &Value, row: &Value) -> Resu
     if kind == "lists" && row["type"] == "feed" && row["enabled"] != false {
         html.push_str(
             r#"<button type="button" class="btn btn-sm" data-operation="refresh">Refresh</button>"#,
-        );
-    }
-    if kind == "streams" && row["login"] != "none" {
-        html.push_str(
-            r#"<button type="button" class="btn btn-sm" data-operation="revoke">Revoke</button>"#,
         );
     }
     let label = if kind == "locks" { "Remove" } else { "Delete" };
@@ -978,10 +990,10 @@ fn row_actions(html: &mut String, kind: &str, view: &Value, row: &Value) -> Resu
     Ok(())
 }
 fn action_dialog(e: &Editor<'_>, kind: &str, view: &Value) -> String {
-    if view["writable"] != true || !(view["admin"] == true || matches!(kind, "locks" | "hosts")) {
+    if view["writable"] != true || !(view["admin"] == true || kind == "locks" || resource(kind)) {
         return String::new();
     }
-    let auth = if e.admin || kind == "hosts" {
+    let auth = if e.admin || resource(kind) {
         ui::dialog_fields(e.factor)
     } else {
         String::new()
@@ -1036,10 +1048,11 @@ fn list(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
         ],
         "streams" => vec![
             ("name", "Name"),
-            ("incoming_port", "Incoming port"),
+            ("enabled", "Status"),
+            ("incoming_port", "Incoming"),
             ("target", "Destination"),
-            ("connection_mode", "Browser connection mode"),
             ("login", "Login"),
+            ("connection_mode", "Window"),
         ],
         "users" | "members" => vec![
             ("username", "Username"),
@@ -1065,7 +1078,7 @@ fn list(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
     if kind == "users" {
         columns.push(("admin", "Administrator"));
     }
-    if !matches!(kind, "locks" | "hosts") {
+    if kind != "locks" && !resource(kind) {
         columns.push(("enabled", "Status"));
     }
     write!(
@@ -1077,8 +1090,8 @@ fn list(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
     for (_, label) in &columns {
         write!(html, "<th>{label}</th>")?;
     }
-    let actions = kind != "hosts" || view["writable"] == true;
-    if kind == "hosts" && actions {
+    let actions = !resource(kind) || view["writable"] == true;
+    if resource(kind) && actions {
         html.push_str(r#"<th data-no-sort class="text-end">Actions</th>"#);
     } else if actions {
         html.push_str("<th data-no-sort>Actions</th>");
@@ -1126,12 +1139,40 @@ fn list(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
                     )?;
                     continue;
                 }
+                "connection_mode" if kind == "streams" => {
+                    value = if row["login"] == "none" {
+                        r#"<span class="text-secondary" title="No browser authorization">—</span>"#
+                            .into()
+                    } else if row[k] == "restricted" {
+                        r#"<span title="Restricted · 60 seconds per protocol">60 s</span>"#.into()
+                    } else {
+                        r#"<span class="text-danger" title="Unrestricted (Insecure) · IP-wide access">Unlimited</span>"#.into()
+                    };
+                }
+                "login" if kind == "streams" => {
+                    value = match row[k].as_str() {
+                        Some("none") => "None".into(),
+                        Some("gui") => "GUI".into(),
+                        Some("gui_totp") => "GUI + TOTP".into(),
+                        Some("totp") => "TOTP".into(),
+                        _ => value,
+                    };
+                }
                 "type" | "login" | "connection_mode" => {
                     if let Some((_, caption)) =
                         options(kind, k).iter().find(|(key, _)| row[k] == *key)
                     {
                         value = escape(caption);
                     }
+                }
+                "name" if kind == "streams" => {
+                    value = if let Some(url) = link.as_deref() {
+                        format!(
+                            r#"<strong><a href="{url}" target="_blank" rel="noopener noreferrer" title="Authorize access in a new tab">{value}<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6M20 4l-10 10M10 5H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-5"/></svg><span class="visually-hidden"> Authorize</span></a></strong>"#
+                        )
+                    } else {
+                        format!("<strong>{value}</strong>")
+                    };
                 }
                 "name" if kind == "hosts" => {
                     value = if let Some(url) = link.as_deref() {
@@ -1157,13 +1198,7 @@ fn list(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
                         .filter_map(|(k, p)| (row[k] == true).then_some(p))
                         .collect::<Vec<_>>()
                         .join(" / ");
-                    write!(value, " {protocols}")?;
-                    if let Some(url) = link.as_deref() {
-                        write!(
-                            value,
-                            r#"<br><a href="{url}" target="_blank" rel="noopener noreferrer">Authorize</a>"#
-                        )?;
-                    }
+                    write!(value, r#" <span class="text-secondary">{protocols}</span>"#)?;
                 }
                 "enabled"
                     if kind == "hosts"
@@ -1179,6 +1214,9 @@ fn list(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
                 && !value.is_empty()
                 && let Some(n) = row["port"].as_i64()
             {
+                if value.contains(':') && !value.starts_with('[') {
+                    value = format!("[{value}]");
+                }
                 write!(value, ":{n}")?;
             }
             if k == "name" && row["migration_blocked"] == true {
@@ -1189,13 +1227,18 @@ fn list(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
             {
                 value = format!(r#"<time data-time="{n}">{n}</time>"#);
             }
-            write!(html, r#"<td class="text-wrap text-break">{value}</td>"#)?;
+            let class = if kind == "streams" {
+                "stream-value"
+            } else {
+                "text-wrap text-break"
+            };
+            write!(html, r#"<td class="{class}">{value}</td>"#)?;
         }
         if !actions {
             html.push_str("</tr>");
             continue;
         }
-        html.push_str(if kind == "hosts" {
+        html.push_str(if resource(kind) {
             r#"<td><div class="host-actions">"#
         } else {
             r#"<td><div class="d-flex justify-content-end gap-2">"#
@@ -1206,7 +1249,7 @@ fn list(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
                 r#"<a class="btn btn-sm" href="/members?list_id={id}">Members</a> "#
             )?;
         }
-        if kind != "hosts" {
+        if !resource(kind) {
             write!(html, r#"<a class="btn btn-sm" href="{base}/{id}">Edit</a>"#)?;
         }
         row_actions(&mut html, kind, view, row)?;
@@ -1226,11 +1269,7 @@ fn protection(
     view: &Value,
     id: Option<i64>,
 ) -> Result<()> {
-    let (tone, button) = if kind == "hosts" {
-        ("rule-deny", "btn-outline-danger")
-    } else {
-        ("", "btn-primary")
-    };
+    let (tone, button) = ("rule-deny", "btn-outline-danger");
     write!(
         html,
         r#"<section id="panel-protection" class="{tone}" aria-labelledby="protection-title"><h3 id="protection-title" class="mb-2">Sign-in protection</h3>"#
@@ -1384,6 +1423,7 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
     let form_id = match kind {
         "lists" => r#"id="list-editor""#,
         "hosts" => r#"id="host-editor""#,
+        "streams" => r#"id="stream-editor""#,
         _ => "",
     };
     let selected = if let Some(n) = id {
@@ -1411,10 +1451,10 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
     } else {
         "Add"
     };
-    let header = if kind == "hosts"
+    let header = if resource(kind)
         && let Some(n) = id
     {
-        host_editor_header(row, n, &revision, writable, &back)?
+        service_editor_header(kind, admin, row, n, &revision, writable, &back)?
     } else {
         format!(
             r#"<h2 class="card-title me-auto">{heading_text}</h2><a href="{back}" class="btn-close" aria-label="Close" data-editor-close></a>"#
@@ -1572,25 +1612,24 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
     let confirm = e.confirm();
     let mut footer = String::new();
     if writable {
-        let logs = id.filter(|_| kind == "streams").map(|n|format!(r#"<a class="btn me-auto" href="/logs?log=access&amp;scope={kind}:{n}">View logs</a>"#)).unwrap_or_default();
         let routine = if resource(kind) && id.is_some() {
             "data-routine"
         } else {
             ""
         };
         write!(html, r#"<div class="card-body" {routine}>{confirm}</div>"#)?;
-        let owner = if kind == "hosts" {
-            r#"form="host-editor""#
-        } else {
-            ""
+        let owner = match kind {
+            "hosts" => r#"form="host-editor""#,
+            "streams" => r#"form="stream-editor""#,
+            _ => "",
         };
         write!(
             footer,
-            r#"<div class="card-footer d-flex gap-2 justify-content-end">{logs}<a href="{back}" class="btn">Cancel</a><button type="submit" {owner} class="btn btn-primary">Save changes</button></div>"#
+            r#"<div class="card-footer d-flex gap-2 justify-content-end"><a href="{back}" class="btn">Cancel</a><button type="submit" {owner} class="btn btn-primary">Save changes</button></div>"#
         )?;
     }
-    if kind == "hosts" {
-        // Keep the separately sealed rule forms outside the host form. Its
+    if resource(kind) {
+        // Keep the separately sealed rule forms outside the service form. Its
         // submit button can follow them via the native form association.
         html.push_str("</form>");
         protection(&mut html, e, kind, view, id)?;
@@ -1598,9 +1637,6 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
     } else {
         html.push_str(&footer);
         html.push_str("</form>");
-        if kind == "streams" {
-            protection(&mut html, e, kind, view, id)?;
-        }
     }
     if admin
         && kind == "user_lists"
@@ -1630,20 +1666,12 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
         if writable && kind == "lists" && row["type"] == "feed" && row["enabled"] != false {
             extra("refresh", "Refresh feed", "btn-outline-primary", "")?;
         }
-        if writable && !matches!(kind, "locks" | "hosts") {
+        if writable && kind != "locks" && !resource(kind) {
             if row["enabled"] == true {
                 extra("disable", "Disable", "btn-outline-warning", "")?;
             } else {
                 extra("enable", "Enable", "btn-outline-success", "")?;
             }
-        }
-        if admin && kind == "streams" && row["login"] != "none" {
-            extra(
-                "revoke",
-                "Revoke all active browser grants",
-                "btn-outline-danger",
-                "",
-            )?;
         }
         if resource(kind) && admin {
             extra(
@@ -1705,7 +1733,7 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
             title(kind)
         );
     }
-    if kind == "hosts" && id.is_some() && writable {
+    if resource(kind) && id.is_some() && writable {
         html.push_str(&action_dialog(e, kind, view));
     }
     Ok(heading(e, kind, view, &html))

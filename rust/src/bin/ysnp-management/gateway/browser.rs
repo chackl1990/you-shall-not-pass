@@ -418,8 +418,10 @@ fn action(fields: &Fields) -> Option<Action> {
         ("stream", Some("0")) => (Action::Stream, &[]),
         ("stream", Some("1")) if get("action") == Some("confirm") => (Action::Stream, &["action"]),
         ("stream", Some("1"))
-            if matches!(get("action")?, "start" | "stop" | "pulse" | "renew")
-                && get("token")?.len() == 64 =>
+            if matches!(
+                get("action")?,
+                "start" | "stop" | "pulse" | "renew" | "pause" | "resume"
+            ) && get("token")?.len() == 64 =>
         {
             (Action::Stream, &["action", "token"])
         }

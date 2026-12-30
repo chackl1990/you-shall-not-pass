@@ -111,7 +111,7 @@ fn post(op: &str, values: &mut Fields, prefix: &str, stream: bool) -> Option<()>
             stream
                 && match v("action") {
                     "confirm" => values.len() == 1,
-                    "start" | "pulse" | "renew" | "stop" => {
+                    "start" | "pulse" | "renew" | "pause" | "resume" | "stop" => {
                         values.len() == 2 && hex(v("token"), 64)
                     }
                     _ => false,

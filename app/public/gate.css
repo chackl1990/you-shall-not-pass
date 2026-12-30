@@ -195,7 +195,7 @@ th[aria-sort=descending] .column-sort::after{content:"↓";opacity:1}
 .certificate-table time{white-space:nowrap}
 .certificate-table time span{display:block}
 .certificate-table tr[hidden]{display:none!important}
-#host-editor .card-header{flex-wrap:nowrap}
+:is(#host-editor,#stream-editor) .card-header{flex-wrap:nowrap}
 .host-actions{display:flex;align-items:center;justify-content:flex-end;gap:.3rem}
 .host-actions .host-action{--action-hover:#46596c;--action-color:light-dark(#516476,#bfcdd9);width:2rem;height:2rem;min-width:2rem;padding:0;color:var(--action-color);border-color:var(--tblr-border-color);background:var(--tblr-bg-surface)}
 .host-actions [data-operation=enable]{--action-color:light-dark(#14723f,#82e4aa);--action-hover:#14723f}
@@ -205,8 +205,43 @@ th[aria-sort=descending] .column-sort::after{content:"↓";opacity:1}
 .host-actions [aria-pressed=true]{--action-color:light-dark(#884604,#ffda8b);border-color:light-dark(#eac171,#986525);background:light-dark(#fff0cc,#4d3518)}
 .host-actions [data-operation=delete]{--action-color:light-dark(#ad2534,#ff9da7);--action-hover:#b22335;margin-inline-start:.25rem}
 .host-actions .host-action:is(:hover,:focus-visible){color:#fff;background:var(--action-hover);border-color:var(--action-hover)}
-#hosts .badge{letter-spacing:0;font-size:.8rem}
+:is(#hosts,#streams) .badge{letter-spacing:0;font-size:.8rem}
 #hosts td:nth-child(3){width:1%;white-space:nowrap!important}
+/* The stream table competes with the sidebar, so size it to its card. */
+.host-actions [data-operation=revoke]{--action-hover:#954901;--action-color:light-dark(#a35606,#ffca82)}
+.table-responsive:has(>#streams){container:stream-list / inline-size}
+#streams :is(td,th){padding-inline:.55rem;white-space:nowrap;vertical-align:middle}
+#streams :is(td,th):first-child{padding-left:1rem}
+#streams :is(td,th):last-child{padding-right:1rem}
+#streams .stream-value{font-variant-numeric:tabular-nums}
+#streams .stream-value:is(:nth-child(2),:nth-child(5)){white-space:normal;overflow-wrap:anywhere;word-break:normal;min-width:9rem}
+#streams td:nth-child(2){width:27%}
+#streams td:nth-child(2) svg{vertical-align:-.1em;margin-inline-start:.3em}
+#streams td:nth-child(5){width:20%}
+#streams td:last-child:has(.host-actions){width:1%}
+#streams tr[hidden]{display:none!important}
+@container stream-list (max-width:56rem){
+ #streams,#streams tbody{display:block;width:100%}
+ #streams thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+ #streams tr[data-row]{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:.24rem .5rem;padding:.75rem 1rem;border-bottom:1px solid var(--tblr-border-color)}
+ #streams.table tr[data-row] td{display:block;width:auto;min-width:0;border:0;padding:0;white-space:normal}
+ #streams td.record-id{grid-area:5/1}
+ #streams td.record-id:before{content:"#"}
+ #streams td:nth-child(2){grid-area:1/1}
+ #streams td:nth-child(3){grid-area:1/2;text-align:right}
+ #streams td:nth-child(4){grid-area:2/1/3/3}
+ #streams td:nth-child(5){grid-area:3/1/4/3}
+ #streams td:nth-child(6){grid-area:4/1}
+ #streams td:nth-child(7){grid-area:4/2;text-align:right}
+ #streams td:nth-child(8){grid-area:5/2}
+ #streams td:nth-child(4):before,#streams td:nth-child(5):before,#streams td:nth-child(6):before,#streams td:nth-child(7):before{color:var(--tblr-secondary);font-size:.82rem;margin-right:.45rem}
+ #streams td:nth-child(4):before{content:"Incoming"}
+ #streams td:nth-child(5):before{content:"Destination"}
+ #streams td:nth-child(6):before{content:"Login"}
+ #streams td:nth-child(7):before{content:"Window"}
+ #streams .host-actions{gap:.4rem;margin-top:.25rem}
+ #streams .host-action{width:2.4rem;height:2.4rem}
+}
 .certificate-actions{display:flex;align-items:center;justify-content:flex-end;gap:.25rem}
 @media(max-width:767px){
  #hosts,#hosts tbody{display:block;width:100%}

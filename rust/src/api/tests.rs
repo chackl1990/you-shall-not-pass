@@ -223,6 +223,22 @@ fn nginx_aliases_native_versions_availability_and_streams() -> Result<()> {
     );
     assert_eq!(stream["connection_mode"], "restricted");
     assert_eq!(stream["enabled"], false);
+    let stream_id = id(&stream)?;
+    site.lease.write(&site.dir, |db, _| {
+        let mut old = managed::get(db, "streams", stream_id)?;
+        old.as_object_mut().unwrap().remove("connection_mode");
+        save(db, "streams", &mut old)?;
+        Ok(())
+    })?;
+    let edit = management::view(&site.dir, "alice", "streams", Some(stream_id), None, true)?;
+    assert_eq!(edit["record"]["connection_mode"], "unrestricted");
+    assert_eq!(
+        site.put(
+            &format!("v1/streams/{stream_id}"),
+            json!({"connection_mode":"restricted"})
+        )["connection_mode"],
+        "restricted"
+    );
     assert_eq!(
         site.get(&format!("nginx/streams/{}", id(&stream)?))["forwarding_host"],
         "example.net"

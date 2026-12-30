@@ -140,11 +140,20 @@ pub fn page(req: &Request, result: &V) -> Option<String> {
                 _ => return None,
             };
             let timeout = values["timeout"].as_u64()?;
-            write!(html,r#"<section id="grant" data-timeout="{timeout}"><h1>{}</h1><p id="status" role="status">Requesting access…</p><p>Authorized IP <strong>{}</strong> · {} {protocols}</p><p class="alert">Keep this tab open. Other devices sharing your public IP can use this stream while new connections are allowed. A lost connection expires after {timeout} seconds.</p><p id="windows"></p>"#,field("name")?,field("ip")?,values["port"].as_u64()?).ok()?;
+            write!(html,r#"<section id="grant" data-timeout="{timeout}"><h1>{}</h1>
+<p class="stream-peer">Authorized IP <strong>{}</strong> · {} {protocols}</p>
+<p class="alert">Keep this tab open. Other devices sharing your public IP can use this stream while new connections are allowed. A lost connection expires after {timeout} seconds.</p>
+<p id="status" role="status">Requesting access…</p><p id="windows"></p>"#,field("name")?,field("ip")?,values["port"].as_u64()?).ok()?;
             html.push_str(if flags.contains('r'){
-                r#"<p><strong>Restricted access.</strong> New flows are admitted for 60 seconds after the first connection or datagram of each protocol.</p><button id="renew" class="btn" type="button" disabled>Allow new connections for 60 seconds</button>"#
-            }else{r#"<p class="alert alert-danger">Unrestricted (Insecure). Any client sharing your public IP can open new connections during this grant.</p>"#});
-            write!(html,r#"<table class="table"><thead><tr><th>Protocol</th><th>Source port</th><th>Duration</th></tr></thead><tbody id="connections"></tbody></table><form action="{p}logout" method="post">{hidden}<button class="btn">Revoke access and sign out</button></form></section><script src="{p}stream.js" defer></script>"#).ok()?;
+                r#"<p class="stream-hint">Restricted · The first TCP connection or UDP datagram starts a separate 60-second window for that protocol.</p>"#
+            }else{r#"<p class="alert alert-danger">Unrestricted (Insecure) · This mode has no automatic time limit for new connections.</p>"#});
+            html.push_str(r#"<div class="stream-controls"><button id="pause" class="btn" type="button" disabled>Block new connections</button>"#);
+            html.push_str(if flags.contains('r'){
+                r#"<button id="renew" class="btn btn-primary" type="button" disabled>Allow new connections for 60 seconds</button>"#
+            }else{r#"<button id="resume" class="btn btn-primary" type="button" disabled hidden>Allow new connections</button>"#});
+            write!(html,r#"</div><p class="stream-hint">Blocking applies to this IP and keeps existing connections open.</p>
+<table class="table" aria-label="Active connections"><thead><tr><th>Protocol</th><th>Source port</th><th>Duration</th></tr></thead><tbody id="connections"></tbody></table>
+<form action="{p}logout" method="post">{hidden}<button class="btn btn-danger">Revoke access and sign out</button></form></section><script src="{p}stream.js" defer></script>"#).ok()?;
         }
         _ => return None,
     }

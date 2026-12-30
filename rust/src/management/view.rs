@@ -251,6 +251,12 @@ fn records(
                     json!(locations.iter().any(|r| r["access"]["login"] == "basic"));
                 view["location_tls"] = json!(locations.iter().all(|r| r["scheme"] == "https"));
             }
+            // Legacy streams and NPM imports without a mode admit new flows
+            // for the whole grant. Show that actual default so a deliberate
+            // switch to restricted is submitted by the change-only form.
+            if kind == "streams" && row["connection_mode"].is_null() {
+                record["connection_mode"] = json!("unrestricted");
+            }
             if kind == "streams" && admin && row.get("auth_certificate_id").is_none() {
                 // Older streams used one field for the sign-in page and TCP.
                 record["auth_certificate_id"] = if browser_login(&row) {

@@ -44,6 +44,9 @@ struct Tab {
 }
 struct Group {
     generation: String,
+    // Admission belongs to the stream/IP pair, including any other live tabs.
+    // Pausing leaves the generation of established flows unchanged.
+    paused: bool,
     tcp: Option<Instant>,
     udp: Option<Instant>,
     tabs: HashMap<Key, Tab>,
@@ -209,6 +212,7 @@ impl Grants {
             if let std::collections::hash_map::Entry::Vacant(slot) = self.groups.entry(client) {
                 slot.insert(Group {
                     generation: random_hex::<16>()?,
+                    paused: false,
                     tcp: None,
                     udp: None,
                     tabs: HashMap::new(),
@@ -232,7 +236,10 @@ impl Grants {
                 .ok_or("tab expired")?;
             match action {
                 "pulse" => (),
+                "pause" => group.paused = true,
+                "resume" if !service.restricted => group.paused = false,
                 "renew" if service.restricted => {
+                    group.paused = false;
                     let end = Instant::now() + WINDOW;
                     group.tcp = service.tcp.then_some(end);
                     group.udp = service.udp.then_some(end);
@@ -248,7 +255,9 @@ impl Grants {
             if !service.enabled(p) {
                 continue;
             }
-            windows[p] = if service.restricted {
+            windows[p] = if group.paused {
+                json!(0)
+            } else if service.restricted {
                 json!(end.map(|until| {
                     until
                         .saturating_duration_since(stamp)
@@ -266,10 +275,15 @@ impl Grants {
         } else {
             "unrestricted"
         };
-        if action != "pulse" {
+        let paused = group.paused;
+        // The relay asks about every new flow. Admission changes never need
+        // a revision change or a sweep of already authorized connections.
+        if action == "start" {
             self.notify();
         }
-        Ok(json!({"active":true,"mode":mode,"windows":windows,"connections":connections}))
+        Ok(
+            json!({"active":true,"mode":mode,"paused":paused,"windows":windows,"connections":connections}),
+        )
     }
     pub fn permit(
         &mut self,
@@ -294,7 +308,7 @@ impl Grants {
             return json!(false);
         }
         if let Some(p) = proto {
-            if !service.enabled(p) {
+            if group.paused || !service.enabled(p) {
                 return json!(false);
             }
             if service.restricted {
@@ -360,6 +374,65 @@ pub(super) struct Browser<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn blocking_new_connections_spans_tabs_and_preserves_live_flows() -> Result<()> {
+        for mode in ["restricted", "unrestricted"] {
+            let (notice, _rx) = UnixStream::pair()?;
+            let mut grants = Grants::default();
+            grants.register(
+                &[
+                    json!({"id":4,"login":"gui","enabled":true,"tcp":true,"udp":true,
+                "incoming_port":4433,"connection_mode":mode}),
+                ],
+                notice,
+            )?;
+            let ip = "192.0.2.3".parse()?;
+            let tab = |session| Browser {
+                client: (4, ip),
+                session,
+                uid: 3,
+                expires: 1000,
+                network: false,
+            };
+            let first = "a".repeat(64);
+            let second = "b".repeat(64);
+            grants.touch(tab("one"), "start", &first, 100)?;
+            let generation = grants.permit(4, ip, Some("tcp"), Decision::Login, 100);
+            assert!(generation.is_string());
+            assert!(grants.touch(tab("other"), "pause", &first, 100).is_err());
+            let paused = grants.touch(tab("one"), "pause", &first, 101)?;
+            assert_eq!(paused["windows"], json!({"tcp":0,"udp":0}));
+            assert_eq!(
+                grants.touch(tab("two"), "start", &second, 102)?["paused"],
+                true
+            );
+            assert_eq!(
+                grants.touch(tab("one"), "pulse", &first, 105)?["paused"],
+                true
+            );
+            for p in ["tcp", "udp"] {
+                assert_eq!(grants.permit(4, ip, Some(p), Decision::Login, 105), false);
+            }
+            assert_eq!(grants.permit(4, ip, None, Decision::Login, 105), generation);
+            let (open, wrong) = if mode == "restricted" {
+                ("renew", "resume")
+            } else {
+                ("resume", "renew")
+            };
+            assert!(grants.touch(tab("two"), wrong, &second, 106).is_err());
+            let active = grants.touch(tab("two"), open, &second, 106)?;
+            assert_eq!(active["paused"], false);
+            for p in ["tcp", "udp"] {
+                assert_eq!(
+                    grants.permit(4, ip, Some(p), Decision::Login, 107),
+                    generation
+                );
+            }
+            assert_eq!(grants.permit(4, ip, None, Decision::Login, 137), false);
+        }
+        Ok(())
+    }
+
     #[test]
     fn only_a_manual_renewal_opens_an_expired_window() -> Result<()> {
         let (notify, _rx) = UnixStream::pair()?;

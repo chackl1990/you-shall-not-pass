@@ -248,17 +248,37 @@ fn npm(input: &Value, ty: &str, old: &Value) -> Result<Value> {
         ));
     }
     if ty == "stream" {
-        out["stream_tls"] = json!(
-            out.get("tcp").unwrap_or(&old["tcp"]) == true
-                && !out
-                    .get("certificate_id")
-                    .unwrap_or(&old["certificate_id"])
-                    .is_null()
-        );
+        // NPM has only a TCP certificate. A partial edit must never turn a
+        // legacy browser sign-in certificate into a TLS listener.
+        if out.get("tcp").unwrap_or(&old["tcp"]) != true {
+            out["stream_tls"] = json!(false);
+        } else if let Some(cert) = out.get("certificate_id") {
+            out["stream_tls"] = json!(!cert.is_null());
+        }
     } else {
         out["type"] = json!(ty);
     }
     Ok(out)
+}
+
+#[test]
+fn npm_stream_requires_an_explicit_tcp_certificate() -> Result<()> {
+    let old = json!({"tcp":true,"login":"gui","certificate_id":7,"stream_tls":false});
+    let update = npm(&json!({"forwarding_port":80}), "stream", &old)?;
+    assert!(update.get("stream_tls").is_none());
+    assert_eq!(
+        npm(&json!({"certificate_id":8}), "stream", &old)?["stream_tls"],
+        true
+    );
+    assert_eq!(
+        npm(&json!({"certificate_id":0}), "stream", &old)?["stream_tls"],
+        false
+    );
+    assert_eq!(
+        npm(&json!({"tcp_forwarding":false}), "stream", &old)?["stream_tls"],
+        false
+    );
+    Ok(())
 }
 
 impl Api<'_> {
@@ -295,7 +315,7 @@ impl Api<'_> {
                 result[k] = v.clone();
             }
         }
-        if result["certificate_id"].is_null() {
+        if result["certificate_id"].is_null() || ty == "stream" && row["stream_tls"] != true {
             result["certificate_id"] = json!(0);
         }
         if ty == "proxy" {

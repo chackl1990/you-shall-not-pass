@@ -993,10 +993,18 @@ pub fn render(data: &GatewayData, ipv6: bool) -> Result<Routes> {
         let name = name(field(stream, "auth_domain", "")?, false)?;
         row["domains"] = json!([name]);
         row["type"] = json!("stream");
-        renderer.add(&row, true)?;
+        let id = id(stream)?;
+        renderer
+            .add(&row, true)
+            .map_err(|error| format!("streams:{id}: {error}"))?;
     }
     for row in data.hosts.iter().filter(active) {
-        renderer.add(row, false)?;
+        // Keep private startup diagnostics actionable without logging the
+        // domain, upstream address or the contents of the record.
+        let id = id(row)?;
+        renderer
+            .add(row, false)
+            .map_err(|error| format!("hosts:{id}: {error}"))?;
     }
     if renderer.pools.len() > 64 {
         return Err("too many keepalive pools".into());

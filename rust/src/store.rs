@@ -215,15 +215,20 @@ fn record(row: &rusqlite::Row<'_>) -> Result<(i64, Value)> {
 // without the separate risk acknowledgement. Resolve these rows on read,
 // both for the gateway and for GUI/API edits. Never persist a migration on
 // startup. New writes and contradictory switches still use strict validation.
-fn service_record(kind: &str, row: &rusqlite::Row<'_>) -> Result<(i64, Value)> {
-    let (id, mut value) = record(row)?;
-    if kind == "hosts"
-        && value["type"] == "proxy"
+pub(crate) fn default_legacy_upstream_tls(value: &mut Value) {
+    if value["type"] == "proxy"
         && value["scheme"] == "https"
         && value.get("upstream_verify").is_none_or(|v| v == false)
         && value.get("upstream_insecure").is_none_or(|v| v == false)
     {
         value["upstream_verify"] = json!(true);
+    }
+}
+
+fn service_record(kind: &str, row: &rusqlite::Row<'_>) -> Result<(i64, Value)> {
+    let (id, mut value) = record(row)?;
+    if kind == "hosts" {
+        default_legacy_upstream_tls(&mut value);
     }
     Ok((id, value))
 }

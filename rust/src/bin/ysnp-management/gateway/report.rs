@@ -86,7 +86,7 @@ fn host_issue(settings: &Value, row: &Value, reason: &str) -> &'static str {
         | "hostnames required"
         | "invalid hostname" => "invalid hostname or unsupported source folder",
         "invalid or recursive HTTP-01 destination"
-        | "HTTP-01 passthrough requires an HTTP proxy destination" => {
+        | "HTTP-01 passthrough requires a proxy destination" => {
             "invalid HTTP-01 passthrough destination"
         }
         "invalid or recursive destination"

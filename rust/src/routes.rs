@@ -107,10 +107,15 @@ fn challenge(host: &Value, live: bool) -> Result<String> {
     if !flag(host, "acme_passthrough", false)? {
         return Ok("include /run/config/http01.conf;\n".into());
     }
-    if host["type"] != "proxy" || field(host, "scheme", "http")? != "http" {
-        return Err("HTTP-01 passthrough requires an HTTP proxy destination".into());
+    if host["type"] != "proxy" || !matches!(field(host, "scheme", "http")?, "http" | "https") {
+        return Err("HTTP-01 passthrough requires a proxy destination".into());
     }
-    let ip = field(host, "target", "")?.parse::<IpAddr>()?.to_canonical();
+    // A device proof always uses plain HTTP and the original challenge URI.
+    // Only the pinned IP is shared with the application, never its scheme,
+    // port or folder. The application route separately validates the folder.
+    let target = field(host, "target", "")?;
+    let address = target.split_once('/').map_or(target, |(ip, _)| ip);
+    let ip = address.parse::<IpAddr>()?.to_canonical();
     let port = host.get("acme_port").map(number).transpose()?.unwrap_or(80);
     if ip.is_unspecified()
         || ip.is_multicast()
@@ -945,14 +950,38 @@ mod tests {
     }
 
     #[test]
+    fn http01_forwards_to_the_device_http_port_without_the_application_folder() -> Result<()> {
+        for scheme in ["http", "https"] {
+            let mut h = host();
+            h["scheme"] = json!(scheme);
+            h["upstream_verify"] = json!(true);
+            h["upstream_tls_name"] = json!("device.example.org");
+            h["target"] = json!("192.0.2.1/app");
+            h["port"] = json!(8443);
+            h["acme_passthrough"] = json!(true);
+            h["acme_port"] = json!(8081);
+            let device = challenge(&h, true)?;
+            assert!(device.contains("proxy_pass http://192.0.2.1:8081;"));
+            assert!(!device.contains("/app") && !device.contains("8443"));
+            assert!(device.contains("error_page 461 = @ysnp_device_proof;"));
+            let c = config(&h)?;
+            assert!(c.contains(&format!("proxy_pass {scheme}://192.0.2.1:8443/app/;")));
+            assert_eq!(c.contains("proxy_ssl_verify on;"), scheme == "https");
+            h.as_object_mut().unwrap().remove("acme_port");
+            assert!(challenge(&h, true)?.contains("proxy_pass http://192.0.2.1:80;"));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn invalid_device_proof_destinations_fail_closed() {
         for (field, value) in [
-            ("target", json!("192.0.2.1/prefix")),
+            ("target", json!("192.0.2.1/../private")),
             ("target", json!("host.example.org")),
             ("acme_port", json!("80; return 200;")),
             ("acme_port", json!(0)),
             ("acme_port", json!(65536)),
-            ("scheme", json!("https")),
+            ("scheme", json!("ftp")),
             ("type", json!("dead")),
             ("acme_passthrough", json!("on")),
         ] {

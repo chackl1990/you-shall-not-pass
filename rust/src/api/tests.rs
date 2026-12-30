@@ -88,6 +88,52 @@ impl Site {
 }
 
 #[test]
+fn legacy_proxy_tls_is_secure_when_restoring_an_encrypted_host_revision() -> Result<()> {
+    let site = Site::new()?;
+    let (id, revision, snapshot) = site.lease.write(&site.dir, |db, key| {
+        let mut current = json!({
+            "domains":["app.test"], "type":"proxy", "scheme":"https", "enabled":false,
+            "target":"192.0.2.1", "port":443, "upstream_http_version":"3",
+            "upstream_verify":false, "upstream_insecure":true, "upstream_tls_name":"later.test"
+        });
+        let id = save(db, "hosts", &mut current)?;
+        let legacy = json!({
+            "id":id, "domains":["app.test"], "type":"proxy", "scheme":"https",
+            "target":"192.0.2.1", "port":443, "enabled":false, "websockets":true
+        });
+        let snapshot = save(
+            db,
+            "revisions",
+            &mut json!({
+                "scope":format!("hosts:{id}"),"at":now(),
+                "snapshot":key.encrypt(legacy.to_string().as_bytes())?
+            }),
+        )?;
+        Ok((id, management::digest(&current), snapshot))
+    })?;
+    management::execute(
+        &site.dir,
+        &site.lease,
+        "alice",
+        "hosts",
+        management::Change::Restore {
+            id,
+            revision,
+            snapshot,
+        },
+    )?;
+    site.lease.read(&site.dir, |db, _| {
+        let restored = get(db, "hosts", id)?;
+        assert_eq!(restored["upstream_http_version"], "1.1");
+        assert_eq!(restored["websockets"], true);
+        assert_eq!(restored["upstream_verify"], true);
+        assert!(restored.get("upstream_insecure").is_none());
+        assert_eq!(restored["upstream_tls_name"], "");
+        Ok(())
+    })
+}
+
+#[test]
 fn management_bearer_only_and_recent_confirmation() -> Result<()> {
     let mut site = Site::new()?;
     for path in [

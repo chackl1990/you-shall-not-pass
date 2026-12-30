@@ -307,31 +307,81 @@
       for (const input of dialog.querySelectorAll('[data-secret]')) input.value = '';
     });
   }
-  const badges = document.querySelectorAll('[data-status-id]');
-  if (badges.length) {
-    const active = () => Array.from(badges).some(cell =>
-      /^(pending|Queued|Validating|Waiting for DNS Timeout|revoking)$/.test(cell.textContent.trim()));
+  const events = byId('certificate-events');
+  if (events) {
+    const log = events.closest('details');
+    const latest = () => {
+      if (log.open) requestAnimationFrame(() => { events.scrollTop = events.scrollHeight; });
+    };
+    log.addEventListener('toggle', latest);
+    latest();
+  }
+  const badges = [...document.querySelectorAll('[data-status-id]')];
+  const failures = byId('certificate-failures');
+  if (badges.length && failures) {
+    function showFailures() {
+      const fragment = document.createDocumentFragment();
+      for (const cell of badges) {
+        const {statusId, validation, failure, retry} = cell.dataset;
+        if (!validation || !failure) continue;
+        const alert = document.createElement('div');
+        alert.className = 'alert alert-danger d-block mb-2';
+        const title = line(alert, cell.closest('[data-label]').dataset.label, 'a');
+        title.href = '/certificates/' + statusId;
+        title.className = 'alert-link';
+        line(alert, ' · ' + validation, 'span');
+        line(alert, failure);
+        if (Number(retry) > 0) {
+          const time = new Date(Number(retry) * 1000);
+          line(alert, 'Next attempt · ' + time.toLocaleString(), 'small');
+        }
+        fragment.append(alert);
+      }
+      failures.replaceChildren(fragment);
+    }
+    function schedule() {
+      let delay = Infinity;
+      for (const cell of badges) {
+        if (/^(pending|queued|validating|waiting for dns timeout|revoking)$/.test(cell.dataset.state)) {
+          delay = 5000;
+          break;
+        }
+        const retry = Number(cell.dataset.retry) * 1000;
+        if (retry > 0) delay = Math.min(delay, Math.max(retry - Date.now(), 5000));
+      }
+      if (Number.isFinite(delay)) setTimeout(refresh, Math.min(delay, 300000));
+    }
     async function refresh() {
-      if (!active()) return;
       if (!document.hidden) {
         try {
           const resp = await fetch('/certificates/status', {cache:'no-store',redirect:'error'});
           if (resp.status === 403) return;
           if (resp.ok) {
             const statuses = await resp.json();
+            let changed = false;
             for (const cell of badges) {
-              const value = statuses[cell.dataset.statusId];
-              if (typeof value === 'string') {
+              const id = cell.dataset.statusId;
+              const value = statuses[id];
+              if (typeof value !== 'string') continue;
+              const detail = statuses.diagnostics?.[id];
+              const message = detail?.message || '';
+              const retry = String(detail?.retry || 0);
+              if (value !== cell.textContent || message !== cell.dataset.failure || retry !== cell.dataset.retry) {
                 cell.textContent = value;
                 cell.dataset.state = value.toLowerCase();
+                cell.dataset.failure = message;
+                cell.dataset.retry = retry;
+                changed = true;
               }
             }
+            if (changed) showFailures();
           }
         } catch { /* Leave the last successful result visible. */ }
       }
-      if (active()) setTimeout(refresh, 5000);
+      schedule();
     }
-    if (active()) setTimeout(refresh, 5000);
+    showFailures();
+    schedule();
   }
 })();
 

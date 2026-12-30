@@ -2,6 +2,8 @@
 //! Credentials are supplied separately and never serialized in a definition.
 //! There is no expression evaluator, dynamic module, shell or file lookup.
 pub mod catalog;
+mod failure;
+pub(crate) use failure::StepFailure;
 pub mod http;
 mod native;
 mod routing;
@@ -403,7 +405,7 @@ impl Step {
                 Text::Contains(s) => answer.contains(s),
             };
             if !valid {
-                return Err("unexpected DNS response".into());
+                return Err("unexpected DNS text".into());
             }
         }
         if self.capture.is_empty()
@@ -426,19 +428,27 @@ impl Step {
                     && found.is_some_and(Value::is_u64)
                     && found.unwrap().to_string() == expected)
             {
-                return Err("unexpected DNS response".into());
+                return Err(if found.is_none() {
+                    "missing expected field"
+                } else {
+                    "unexpected DNS response"
+                }
+                .into());
             }
         }
         if self.absent.iter().any(|key| {
             reply
                 .pointer(key)
                 .is_some_and(|v| !v.is_null() && v != false)
-        }) || self
+        }) {
+            return Err("unexpected present field".into());
+        }
+        if self
             .present
             .iter()
             .any(|key| reply.pointer(key).is_none_or(Value::is_null))
         {
-            return Err("unexpected DNS response fields".into());
+            return Err("missing required field".into());
         }
         let mut selected = &reply;
         for (selection, all) in self
@@ -464,7 +474,10 @@ impl Step {
                 .collect::<Result<Vec<_>>>()?;
             for row in rows {
                 let matches = conditions.iter().all(|(k, v)| row.pointer(k) == Some(v));
-                if (all && !matches) || (!all && matches && match_row.replace(row).is_some()) {
+                if all && !matches {
+                    return Err("unmatched DNS result".into());
+                }
+                if !all && matches && match_row.replace(row).is_some() {
                     return Err("ambiguous DNS result".into());
                 }
             }
@@ -673,39 +686,56 @@ impl Provider {
 
     fn execute(
         &self,
+        phase: &'static str,
         steps: &[Step],
         env: &mut Fields,
         transport: &mut impl Transport,
     ) -> Result<()> {
-        let mut previous: Option<Vec<u8>> = None;
+        let mut previous: Option<Reply> = None;
         for (index, step) in steps.iter().enumerate() {
+            let fail = |status| {
+                move |err: Box<dyn std::error::Error>| {
+                    StepFailure::from_error(
+                        phase,
+                        Some((index, &step.method)),
+                        status,
+                        err.as_ref(),
+                    )
+                }
+            };
             if step.poll.is_some()
                 && let Some(data) = previous.take()
-                && step.result(&data, env)?
+                && step
+                    .result(&data.body, env)
+                    .map_err(fail(Some(data.status)))?
             {
                 continue;
             }
             let mut attempts = if step.poll.is_some() { 30 } else { 1 };
             loop {
-                let mut call = step.request(self, env)?;
-                signing::sign(&self.protocol, &mut call, env)?;
-                let response = transport.send(call)?;
+                let mut call = step.request(self, env).map_err(fail(None))?;
+                signing::sign(&self.protocol, &mut call, env).map_err(fail(None))?;
+                let response = transport.send(call).map_err(fail(None))?;
+                let status = Some(response.status);
                 if step.missing {
                     if response.status != 404 {
-                        return Err("record already exists or could not be checked".into());
+                        return Err(fail(status)(
+                            "record already exists or could not be checked".into(),
+                        )
+                        .into());
                     }
                     break;
                 }
-                let body = response.accepted()?.body;
-                if step.result(&body, env)? {
+                let response = response.accepted().map_err(fail(status))?;
+                if step.result(&response.body, env).map_err(fail(status))? {
                     if steps.get(index + 1).is_some_and(|s| s.poll.is_some()) {
-                        previous = Some(body);
+                        previous = Some(response);
                     }
                     break;
                 }
                 attempts -= 1;
                 if attempts == 0 {
-                    return Err("DNS action timed out".into());
+                    return Err(fail(status)("DNS action timed out".into()).into());
                 }
                 std::thread::sleep(std::time::Duration::from_secs(1));
             }
@@ -736,14 +766,15 @@ impl Provider {
             return Err("expected a Duck DNS zone".into());
         }
         if self.protocol == "cloudflare" {
-            native::cloudflare_zone(&mut env, transport)?;
+            native::cloudflare_zone(&mut env, transport).map_err(|e| {
+                StepFailure::from_error("Cloudflare zone lookup", None, None, e.as_ref())
+            })?;
         }
-        self.execute(&self.create, &mut env, transport)?;
+        self.execute("create", &self.create, &mut env, transport)?;
         let verification = self
-            .execute(&self.verify, &mut env, transport)
+            .execute("verify", &self.verify, &mut env, transport)
             .and_then(|_| challenge());
-        self.execute(&self.delete, &mut env, transport)
-            .map_err(|_| "DNS cleanup failed; review the TXT record")?;
+        self.execute("delete", &self.delete, &mut env, transport)?;
         verification
     }
 }

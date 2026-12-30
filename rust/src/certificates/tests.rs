@@ -175,3 +175,77 @@ fn deferred_acme_order_requires_email_and_dns_for_wildcards() -> Result<()> {
         Ok(())
     })
 }
+
+#[test]
+fn show_only_current_redacted_acme_errors_in_management() {
+    let mut row = json!({"status":"error","type":"acme","error":"untrusted-provider-payload","next_attempt":1234});
+    let earlier = failure_detail(&row).unwrap();
+    assert!(!earlier.to_string().contains("untrusted-provider-payload"));
+    row["diagnostic_version"] = json!(1);
+    row["error"] = json!("DNS-01 TXT operation failed (create[0] · HTTP 403).");
+    let report = failure_detail(&row).unwrap();
+    assert_eq!(report["message"], row["error"]);
+    assert_eq!(report["retry"], 1234);
+    assert!(summary(&row).get("diagnostic").is_none());
+    assert!(summary(&row).get("error").is_none());
+    row["status"] = json!("revoke_failed");
+    assert!(failure_detail(&row).unwrap()["retry"].is_null());
+    row["deferred"] = json!(true);
+    assert!(failure_detail(&row).is_none());
+    row["deferred"] = json!(false);
+    clear_failure(&mut row);
+    assert!(row.get("diagnostic_version").is_none());
+    row["status"] = json!("ready");
+    assert!(failure_detail(&row).is_none());
+}
+
+#[test]
+fn encrypted_account_on_an_existing_mount_keeps_its_mode_and_identity() -> Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+    let f = Fixture::new()?;
+    let key = Secrets::new(&[17; 32])?;
+    let label = format!("account-{}.json", "a".repeat(64));
+    let path = files::path(&f.0).join(&label);
+    let account = json!({"kid":"https://acme.example.org/account/1","key":"demo"});
+    files::save_secret(&f.0, &label, &key, &account)?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+    let inode = path.metadata()?.ino();
+    assert_eq!(files::secret(&f.0, &label, &key)?, Some(account));
+    assert_eq!(path.metadata()?.ino(), inode);
+    assert_eq!(path.metadata()?.mode() & 0o777, 0o755);
+    assert!(files::secret(&f.0, &label, &Secrets::new(&[0; 32])?).is_err());
+
+    let other = files::path(&f.0).join("other.json");
+    fs::copy(&path, &other)?;
+    assert!(files::secret(&f.0, "other.json", &key).is_err());
+    let alias = files::path(&f.0).join(format!("account-{}.json", "b".repeat(64)));
+    symlink(&path, &alias)?;
+    assert!(files::secret(&f.0, alias.file_name().unwrap().to_str().unwrap(), &key).is_err());
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o775))?;
+    assert!(files::secret(&f.0, &label, &key).is_err());
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    fs::hard_link(&path, files::path(&f.0).join("duplicate"))?;
+    assert!(files::secret(&f.0, &label, &key).is_err());
+    Ok(())
+}
+
+#[test]
+fn acme_log_keeps_the_latest_hundred_in_chronological_order() -> Result<()> {
+    let f = Fixture::new()?;
+    f.1.write(&f.0, |db, _| {
+        for i in 0..103 {
+            save(
+                db,
+                "certificate_events",
+                &mut json!({"at":123,"certificate_id":7,"message":format!("entry {i}")}),
+            )?;
+        }
+        let view = listing(db, true)?;
+        let events = view["events"].as_array().unwrap();
+        assert_eq!(events.len(), 100);
+        for (i, event) in events.iter().enumerate() {
+            assert_eq!(event["message"], format!("entry {}", i + 3));
+        }
+        Ok(())
+    })
+}

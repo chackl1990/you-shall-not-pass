@@ -280,7 +280,8 @@ fn page(e: &Editor<'_>, view: &Value, notice: &str, latest: &str) -> String {
 {}{}</details>"#, e.plain(),include_str!("http-controls.html")).unwrap();
             html.push_str("</section>");
         }
-        html.push_str(r#"<section class="card mb-3"><div class="card-header"><h2 class="card-title me-auto">Certificates</h2><input class="form-control w-auto" data-filter placeholder="Filter certificates" aria-label="Filter certificates"></div>
+        html.push_str(r#"<div id="certificate-failures" role="region" aria-label="ACME errors" aria-live="polite"></div>
+<section class="card mb-3"><div class="card-header"><h2 class="card-title me-auto">Certificates</h2><input class="form-control w-auto" data-filter placeholder="Filter certificates" aria-label="Filter certificates"></div>
 <div class="table-responsive"><table class="table table-vcenter card-table certificate-table" data-list="/certificates" data-sort-by="1"><thead><tr><th>ID</th><th>Name</th><th>Source</th><th>Status</th><th>Expires</th><th>Renewal</th><th class="text-end" data-no-sort>Actions</th></tr></thead><tbody>"#);
         for row in view["records"].as_array().into_iter().flatten() {
             let Some(id) = row["id"].as_i64() else {
@@ -313,6 +314,25 @@ fn page(e: &Editor<'_>, view: &Value, notice: &str, latest: &str) -> String {
                 "internal" => "Internal CA",
                 _ => kind,
             };
+            let diagnostic = if kind == "acme" {
+                let mode = if row["staging"] == true {
+                    "staging"
+                } else {
+                    "production"
+                };
+                let validation = match row["dns_provider"].as_str().filter(|s| !s.is_empty()) {
+                    Some(slug) => format!("DNS-01 · {} · {mode}", escape(slug)),
+                    None => format!("HTTP-01 · {mode}"),
+                };
+                let note = &row["diagnostic"];
+                format!(
+                    r#" data-validation="{validation}" data-failure="{}" data-retry="{}""#,
+                    escape(note["message"].as_str().unwrap_or_default()),
+                    note["retry"].as_i64().unwrap_or_default()
+                )
+            } else {
+                String::new()
+            };
             let stamp = |v: &Value| {
                 v.as_i64()
                     .map(|ts| format!(r#"<time data-time="{ts}">{ts}</time>"#))
@@ -323,7 +343,7 @@ fn page(e: &Editor<'_>, view: &Value, notice: &str, latest: &str) -> String {
                 r#"<tr data-row data-edit="/certificates/{id}" data-label="{name} · #{id}">
 <td class="text-secondary">{id}</td>
 <td class="certificate-name"><a href="/certificates/{id}"><strong>{name}</strong></a><div class="text-secondary small">{names}</div></td>
-<td data-column="Source">{}{}</td><td data-column="Status"><span class="certificate-status" data-status-id="{id}" data-state="{}">{}</span></td>
+<td data-column="Source">{}{}</td><td data-column="Status"><span class="certificate-status" data-status-id="{id}" data-state="{}"{diagnostic}>{}</span></td>
 <td data-column="Expires">{}</td><td data-column="Renewal">{}</td><td><div class="certificate-actions">"#,
                 escape(source),
                 if row["staging"] == true {

@@ -11,7 +11,7 @@ tags:
 
 ## DNS timeout
 
-For DNS-01 the default delay is 60 seconds. Select a certificate under **Certificates**, change **DNS timeout (seconds)** and save a value from 0 to 900. A paused order stays **Queued**. After creating the TXT record the worker shows **Waiting for DNS Timeout** until validation begins. A change during the wait takes effect relative to TXT creation and applies to subsequent renewals. Reducing the delay below elapsed time starts validation immediately. The status refreshes without reloading open forms.
+For DNS-01 the default delay is 60 seconds. Select a certificate under **Certificates**, change **DNS timeout (seconds)** and save a value from 0 to 900. A paused order stays **Queued**. The request log records when the worker creates the TXT record and starts waiting for DNS propagation. A change during the wait takes effect relative to TXT creation and applies to subsequent renewals. Reducing the delay below elapsed time starts validation immediately. The status refreshes without reloading open forms.
 
 ## First start
 
@@ -23,7 +23,16 @@ The **Let's Encrypt requests** switch at the top of **Certificates** saves immed
 
 While paused, new requests and due renewals stay queued. An order already underway can finish, including DNS cleanup. Existing certificates remain usable until expiry. Revocations are blocked and must be requested explicitly after resuming. Local issuance and PEM uploads remain available. Switching on wakes the worker to process all queued requests sequentially, including queued retries. Review the queue first to avoid unnecessary production orders.
 
-Open **ACME & DNS request log** and use **Refresh log** to see up to 500 lines from `/data/logs/acme/acme.log`. Use **View ACME history** to load earlier days. These also appear in the container output. Logs show the domain, validation method, provider, staging or production, pauses, TXT creation, propagation wait, validation and cleanup. The log excludes DNS credentials, TXT contents and raw provider responses. Restrict access to container logs because they include domain names.
+## Diagnose an ACME failure
+
+A failed order shows the certificate name and ID, validation method, DNS provider when applicable, staging or production, the failed step and the next retry in local time. Click the certificate name to inspect its **ACME and DNS request log**. **Refresh log** reads the latest 100 certificate events in chronological order. The most recent event is at the bottom. Older attempts can lack details. A new attempt records its own diagnostic.
+
+- For **HTTP-01**, check all advertised IPv4 and IPv6 addresses and public TCP port 80. A routing test covers a temporary proof. The issuer also checks the actual challenge and domain authorization.
+- For **DNS-01**, check the provider name and the step in its [JSON definition](dns-providers.md#define-a-provider-in-the-console). `create[0] · POST · HTTP 403` identifies the first create request. Confirm the token's permissions for that zone. A successful HTTP response followed by `capture failed` means the response did not supply the expected identifier. Verify the JSON pointer and type.
+- If cleanup failed, inspect the zone for the specific leftover TXT record. Other orders may still need records at the same name.
+- A revocation failure needs an explicit retry. Check the issuing account and confirm the certificate's state before resubmitting.
+
+The console shows known error categories and HTTP status codes. It omits request URLs, headers, credentials, TXT values and raw provider or issuer messages.
 
 ## Test HTTP-01 routing
 
@@ -133,11 +142,11 @@ The record enters `revoking` before contacting the issuer. A successful response
 
 The certificate worker runs a scheduled check once an hour. It records the last completed check using the modification time of `/data/certificates/.certificate-check.lock`. Restarting the worker or the container with the same data directory preserves the remaining interval. On first startup, after a restore without the marker or after at least an hour of downtime, the worker checks once immediately. A scheduled check reviews local records. The log shows how many certificates needed work. Startup still prepares the local management and fallback certificates so Angie can start.
 
-Under **Certificates**, choose **Renew at remaining lifetime** and **Save threshold**. Choose 1/2, 1/4 (default), 1/8, 1/16 or 1/32. A previously saved fraction outside these choices stays in effect until you save a new one. The due date is the leaf expiry minus the selected fraction of its original validity period. For a 90-day certificate, 1/4 means 22 days and 12 hours remaining. The setting recalculates existing managed certificates and applies to new ones, including local and management certificates. Imported PEM certificates require manual replacement. Choose a fraction that leaves enough time for the hourly interval, DNS validation and retries.
+Under **Certificates**, choose **Remaining lifetime** and **Save threshold**. Choose 1/2, 1/4 (default), 1/8, 1/16 or 1/32. A previously saved fraction outside these choices stays in effect until you save a new one. The due date is the leaf expiry minus the selected fraction of its original validity period. For a 90-day certificate, 1/4 means 22 days and 12 hours remaining. The setting recalculates existing managed certificates and applies to new ones, including local and management certificates. Imported PEM certificates require manual replacement. Choose a fraction that leaves enough time for the hourly interval, DNS validation and retries.
 
-**Check certificates now** queues an administrator check without changing the hourly schedule. Open the certificate log and select **Refresh log** for the result. The log retains the latest 100 events including the threshold, records checked, due or pending records, installations and failures. Manual checks respect the Let's Encrypt switch. The separate per-certificate renewal action can still request an early renewal.
+**Check certificates now** queues an administrator check without changing the hourly schedule. Open the certificate log and select **Refresh log** for the result. The log retains the latest 100 events including orders, installations and failures. Manual checks respect the Let's Encrypt switch. The separate per-certificate renewal action can still request an early renewal.
 
-The worker reuses encrypted ACME account keys from existing installations, including P-256 and P-384. New accounts use P-256. If an order failed during account setup, keep the account files and the existing certificate record. Use **Renew** on that record after upgrading or wait for its scheduled retry. The event log identifies failed steps and reports recognized issuer errors without recording challenges, provider credentials or raw response text.
+The worker reuses encrypted ACME account keys from existing installations, including P-256 and P-384. New accounts use P-256. A previously saved encrypted account can be read from a regular, singly linked file with mode `0755`. The worker validates the encrypted data with the installation’s master key. It refuses symbolic links and group or other write access. Plaintext TLS keys must remain private. If an order failed during account setup, keep the account files and the existing certificate record. Use **Renew** on that record after upgrading or wait for its scheduled retry. The event log identifies failed steps and reports recognized issuer errors without recording challenges, provider credentials or raw response text.
 
 New orders, resumed requests and retries wake the worker independently of the hourly check. Failed attempts use increasing delays up to twelve hours. Check the certificate status and retry after correcting configuration. A request failure does not replace the live certificate. A forced shutdown during DNS-01 validation can leave a TXT record behind. Verify the exact TXT record before removing it to avoid affecting another pending order.
 

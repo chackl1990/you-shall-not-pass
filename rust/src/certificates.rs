@@ -396,6 +396,7 @@ fn install(
     let due = renewal_time(start, end, divisor(&get(db, "settings", 1)?));
     let fields = row.as_object_mut().ok_or("invalid certificate record")?;
     fields.remove("deferred");
+    fields.remove("diagnostic_version");
     fields.extend(json!({"status":"ready","leaf_names":info["domains"],"sha256":info["sha256"],
         "expires_at":end,"valid_from":start,"renew_at":due,"error":null,"failures":0,"next_attempt":0}).as_object().unwrap().clone());
     save(db, KIND, row)?;
@@ -661,16 +662,57 @@ pub fn summary(row: &Value) -> Value {
     out
 }
 
+// Older records may contain arbitrary issuer or provider response text in
+// "error". Only show diagnostics produced by the redacted error formatter.
+// Keep diagnostics out of the public certificate metadata and token API.
+pub(crate) fn failure_detail(row: &Value) -> Option<Value> {
+    if row["type"] != "acme"
+        || row["deferred"] == true
+        || !matches!(row["status"].as_str(), Some("error" | "revoke_failed"))
+    {
+        return None;
+    }
+    let message = row["error"].as_str()
+        .filter(|s| row["diagnostic_version"] == 1
+            && !s.trim().is_empty() && s.len() <= 600 && !s.chars().any(char::is_control))
+        .unwrap_or("No diagnostic was recorded for this attempt. Review the request log or retry for more details.");
+    let retry = row["next_attempt"]
+        .as_i64()
+        .filter(|&ts| row["status"] == "error" && ts > 0);
+    Some(json!({"message":message,"retry":retry}))
+}
+
+fn clear_failure(row: &mut Value) {
+    row["error"] = Value::Null;
+    if let Some(fields) = row.as_object_mut() {
+        fields.remove("diagnostic_version");
+    }
+}
+
 pub fn listing(db: &Connection, writable: bool) -> Result<Value> {
     let settings = get(db, "settings", 1)?;
-    let records = all(db, KIND)?.iter().map(summary).collect::<Vec<_>>();
+    let records = all(db, KIND)?
+        .iter()
+        .map(|row| {
+            let mut out = summary(row);
+            if let Some(detail) = failure_detail(row) {
+                out["diagnostic"] = detail;
+            }
+            out
+        })
+        .collect::<Vec<_>>();
     let mut q = db.prepare(
         "SELECT payload FROM records WHERE kind='certificate_events' ORDER BY id DESC LIMIT 100",
     )?;
-    let events=q.query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().filter_map(|s|{
-        let row:Value=serde_json::from_str(&s).ok()?;
-        Some(json!({"at":row["at"],"message":row["message"],"certificate_id":row["certificate_id"]}))
-    }).collect::<Vec<_>>();
+    // Pick the newest 100, then display them in insertion order. Using
+    // IDs keeps start and completion in order even within the same second.
+    let events = q.query_map([], |r|r.get::<_,String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter().rev()
+        .filter_map(|s| {
+            let row:Value=serde_json::from_str(&s).ok()?;
+            Some(json!({"at":row["at"],"message":row["message"],"certificate_id":row["certificate_id"]}))
+        }).collect::<Vec<_>>();
     Ok(
         json!({"records":records,"providers":dns::catalog::list(db)?,"events":events,"requests":settings["acme_enabled"]==true,"divisor":divisor(&settings),"writable":writable}),
     )
@@ -811,7 +853,7 @@ pub(crate) fn execute_checked(
             Renew{id}=>{
                 let mut row=get(db,KIND,id)?;
                 if row["type"]=="import"||!active(&row){return Err("renewal not possible".into());}
-                row["status"]=json!("pending");row["error"]=Value::Null;
+                row["status"]=json!("pending");clear_failure(&mut row);
                 row["next_attempt"]=json!(0);row["failures"]=json!(0);
                 if row["type"]=="acme"&&get(db,"settings",1)?["acme_enabled"]!=true{
                     row["deferred"]=json!(true);
@@ -834,7 +876,7 @@ pub(crate) fn execute_checked(
                     row["status"]=json!("revoking");
                     row["revocation_reason"]=json!(reason);
                     row["generation"]=json!(random_hex::<16>()?);
-                    row["error"]=Value::Null;save(db,KIND,&mut row)?;
+                    clear_failure(&mut row);save(db,KIND,&mut row)?;
                     wake=true;
                 }
                 reply=summary(&row);event="Certificate revocation requested";

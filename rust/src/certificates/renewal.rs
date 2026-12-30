@@ -233,13 +233,23 @@ impl Worker<'_> {
             };
             let id = row["id"].as_i64();
             if revoking {
-                let ok = acme::revoke(self.dir, &key, &row).is_ok();
-                self.lease.write(self.dir,|db,_|{
-                    let mut row=current(db,&row)?;
-                    if ok{row["status"]=json!("revoked");row["revoked_at"]=json!(now());}
-                    else{row["status"]=json!("revoke_failed");row["error"]=json!("Revocation could not be confirmed. Verify the issuing account and retry.");}
-                    save(db,KIND,&mut row)?;
-                    event(db,id,if ok{"Certificate revoked."}else{"Revocation could not be confirmed."})
+                let failure = acme::revoke(self.dir, &key, &row)
+                    .map_err(acme::stage("ACME revocation"))
+                    .err()
+                    .map(|e| acme::revocation_message(e.as_ref()));
+                self.lease.write(self.dir, |db, _| {
+                    let mut row = current(db, &row)?;
+                    if let Some(message) = &failure {
+                        row["status"] = json!("revoke_failed");
+                        row["error"] = json!(message);
+                        row["diagnostic_version"] = json!(1);
+                    } else {
+                        row["status"] = json!("revoked");
+                        row["revoked_at"] = json!(now());
+                        clear_failure(&mut row);
+                    }
+                    save(db, KIND, &mut row)?;
+                    event(db, id, failure.as_deref().unwrap_or("Certificate revoked."))
                 })?;
                 continue;
             }
@@ -271,6 +281,9 @@ impl Worker<'_> {
                 current["next_attempt"] = json!(next);
                 current["status"] = json!("error");
                 current["error"] = json!(error);
+                if current["type"] == "acme" {
+                    current["diagnostic_version"] = json!(1);
+                }
                 save(db, KIND, &mut current)?;
                 schedule(next);
                 event(db, id, &error)

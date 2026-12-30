@@ -317,3 +317,65 @@ fn reference_txt_transports() -> Result<()> {
     assert_eq!(providers.len(), 80);
     Ok(())
 }
+
+#[test]
+fn custom_provider_reports_step_and_field_without_response_or_credentials() -> Result<()> {
+    let provider = Provider::parse(&json!({
+        "slug":"demotest","label":"Test DNS","host":"api.example.org",
+        "fields":["api_token"],"headers":{"Authorization":"Bearer {credential.api_token}"},
+        "create":[{"method":"POST","path":"/records","json":{"name":"{name}","value":"{value}"},"capture":{"id":"/id"}}],
+        "verify":[{"method":"GET","path":"/records/{result.id}","expect":{"/name":"{name}"}}],
+        "delete":[{"method":"DELETE","path":"/records/{result.id}"}]
+    }).to_string())?;
+    let fields = Fields::from([("api_token".into(), "hidden-credential".into())]);
+    let created = (201, json!({"id":"private-id"}));
+    let verified = (200, json!({"name":NAME}));
+    let private = json!({"details":"private-payload"});
+    for (calls, needle) in [
+        (
+            vec![(403, private.clone())],
+            "create[0] · POST · HTTP 403 · check token permissions",
+        ),
+        (
+            vec![(200, private.clone())],
+            "create[0] · POST · HTTP 200 · capture failed",
+        ),
+        (
+            vec![created.clone(), (200, private.clone()), (204, Value::Null)],
+            "verify[0] · GET · HTTP 200 · expect failed",
+        ),
+        (
+            vec![created, verified, (429, private)],
+            "delete[0] · DELETE · HTTP 429 · provider rate limit",
+        ),
+    ] {
+        let mut mock = Mock {
+            calls: Vec::new(),
+            replies: calls.into(),
+        };
+        let err = provider
+            .with_txt(&mut mock, &fields, "example.test", NAME, TXT, || Ok(()))
+            .unwrap_err();
+        let message = err.to_string();
+        assert!(
+            err.is::<StepFailure>() && message.contains(needle),
+            "{message}"
+        );
+        assert_eq!(
+            message.contains("TXT cleanup was not confirmed"),
+            needle.starts_with("delete")
+        );
+        assert!(mock.replies.is_empty());
+        for omitted in [
+            "private-id",
+            "private-payload",
+            "hidden-credential",
+            "api.example.org",
+            NAME,
+            TXT,
+        ] {
+            assert!(!message.contains(omitted));
+        }
+    }
+    Ok(())
+}

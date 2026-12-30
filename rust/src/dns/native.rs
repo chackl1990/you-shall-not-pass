@@ -71,9 +71,11 @@ pub(super) fn run<T>(
         value: &env["value"],
         quoted: &env["quoted"],
     };
-    let receipt = change(&mut ctx, None)?;
+    let receipt = change(&mut ctx, None)
+        .map_err(|e| super::StepFailure::from_error("create", None, None, e.as_ref()))?;
     let result = challenge();
-    change(&mut ctx, Some(&receipt)).map_err(|_| "DNS cleanup failed; review the TXT record")?;
+    change(&mut ctx, Some(&receipt))
+        .map_err(|e| super::StepFailure::from_error("delete", None, None, e.as_ref()))?;
     result
 }
 pub(super) struct Context<'a> {

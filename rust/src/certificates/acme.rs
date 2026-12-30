@@ -1,4 +1,4 @@
-//! ACME v2 for the same two Let's Encrypt directories as the Ruby client.
+//! ACME v2 for the production and staging directories of Let’s Encrypt.
 //! Keep the account distinct from the leaf key. Never print an upstream
 //! response, request, token, or provider error.
 use super::*;
@@ -60,11 +60,11 @@ struct Client<'a, T: Transport> {
     jwk: Value,
     kid: Option<String>,
 }
-// Ruby used prime256v1. An earlier Rust build saved rcgen's default
+// Existing accounts use prime256v1. Some installations saved rcgen's default
 // P-384 key before the first registration attempt. Reuse either identity
 // without replacing an encrypted account file or losing its existing kid.
 fn account_signer(pem: &str) -> Result<(EcdsaKeyPair, &'static str, Value)> {
-    let pair = pem::parse(pem)?;
+    let pair = pem::parse(pem).map_err(|_| "invalid account key PEM")?;
     for (alg, curve, size, signing) in [
         (
             "ES256",
@@ -160,25 +160,64 @@ pub(super) fn stage(name: &'static str) -> impl FnOnce(Error) -> Error {
         if error.is::<Failure>() {
             return error;
         }
-        let reason = if let Some(http) = error.downcast_ref::<dns::http::Failure>() {
+        let reason = if let Some(step) = error.downcast_ref::<dns::StepFailure>() {
+            step.to_string()
+        } else if let Some(http) = error.downcast_ref::<dns::http::Failure>() {
             http.to_string()
+        } else if error.is::<serde_json::Error>() {
+            "invalid JSON structure".to_owned()
+        } else if error.is::<base64::DecodeError>() || error.is::<std::str::Utf8Error>() {
+            "invalid encoding in the saved file".to_owned()
         } else if let Some(io) = error.downcast_ref::<std::io::Error>() {
             match io.kind() {
                 std::io::ErrorKind::PermissionDenied => "permission denied",
                 std::io::ErrorKind::NotFound => "file or service unavailable",
+                std::io::ErrorKind::ReadOnlyFilesystem => "read-only filesystem",
+                std::io::ErrorKind::StorageFull => "no free space on the filesystem",
                 _ => "I/O error",
             }
             .to_owned()
         } else {
             match error.to_string().as_str() {
                 "DNS cleanup failed; review the TXT record" => return error,
-                "invalid account key" => "invalid account key",
+                "invalid certificate file" => "expected a nonempty regular file with one link, at most 128 KiB and no group or other write access",
+                "unexpected certificate link" => "symbolic links are not allowed for account files",
+                "certificate file changed" => "account file changed while being read",
+                "authentication failed" => "cannot authenticate the saved account with the current master key. Check that the files belong to the same backup",
+                "invalid encrypted value" => "the saved account file is incomplete",
+                "ACME account unavailable" => "the saved issuing account or account ID is missing",
+                "invalid account key PEM" => "the saved account key is not a valid PEM file",
+                "invalid account key" | "invalid account public key" => "the account needs a valid P-256 or P-384 key",
+                "ACME signing failed" => "the account key could not sign the request",
                 "missing ACME header" => "required header missing",
                 "missing ACME field" => "required field missing",
                 "invalid ACME response" => "invalid issuer response",
                 "untrusted ACME endpoint" => "unexpected issuer endpoint",
                 "terms not accepted" => "terms not accepted",
                 "no matching Cloudflare zone" => "check Zone Read permission and zone",
+                "no matching DNS zone" | "challenge outside zone" | "invalid route zone" => {
+                    "check the zone suffix and the configured DNS routes"
+                }
+                "invalid DNS panel configuration" | "unsupported endpoint" => {
+                    "check the operator-supplied DNS endpoint"
+                }
+                "invalid DNS credential"
+                | "missing DNS credentials"
+                | "missing DNS credential"
+                | "unexpected credential fields" => {
+                    "check the required credentials in the selected provider definition"
+                }
+                "DNS provider changed; re-enter credentials" => {
+                    "the provider definition changed. Re-enter its credentials"
+                }
+                "unknown provider" | "invalid custom DNS provider" | "invalid DNS route" => {
+                    "check the provider slug and JSON definition"
+                }
+                "challenge unavailable" => "issuer did not offer the selected challenge type",
+                "invalid challenge" => "issuer returned an invalid challenge",
+                "authorization unavailable" => "authorization no longer pending",
+                "unexpected authorization name" => "issuer returned a domain outside this order",
+                "ACME nonce retry limit" => "nonce retry limit reached",
                 _ => "",
             }
             .to_owned()
@@ -190,6 +229,12 @@ pub(super) fn stage(name: &'static str) -> impl FnOnce(Error) -> Error {
     }
 }
 
+pub(super) fn revocation_message(error: &(dyn std::error::Error + 'static)) -> String {
+    if let Some(failure) = error.downcast_ref::<Failure>() {
+        return format!("{failure}. Verify the issuing account and retry.");
+    }
+    "Revocation could not be confirmed. Verify the issuing account and retry.".into()
+}
 pub(super) fn failure_message(error: &(dyn std::error::Error + 'static)) -> String {
     if let Some(failure) = error.downcast_ref::<Failure>() {
         return format!("{failure}. Retry scheduled.");
@@ -219,23 +264,29 @@ fn encoded(v: &Value) -> Result<String> {
 impl<'a, T: Transport> Client<'a, T> {
     fn open(http: &'a mut T, dir: &Path, key: &Secrets, row: &Value) -> Result<Self> {
         let host = if row["staging"] == true { STAGE } else { PROD };
-        let email = field(row, "email")?;
+        let email = field(row, "email").map_err(stage("ACME account email lookup"))?;
         let url = format!("https://{host}/directory");
         let label = format!("account-{:x}.json", Sha256::digest(format!("{url}{email}")));
         let revoking = row["status"] == "revoking";
-        let mut account = match files::secret(dir, &label, key)? {
-            Some(saved) => saved,
-            None if revoking => return Err("ACME account unavailable".into()),
-            None => {
-                let account = json!({"key":KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?.serialize_pem()});
-                files::save_secret(dir, &label, key, &account)?;
-                account
-            }
-        };
-        let (signer, algorithm, jwk) = account_signer(field(&account, "key")?)?;
+        let mut account =
+            match files::secret(dir, &label, key).map_err(stage("ACME account file read"))? {
+                Some(saved) => saved,
+                None if revoking => return Err("ACME account unavailable".into()),
+                None => {
+                    let generated = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+                        .map_err(|e| stage("ACME account key generation")(e.into()))?;
+                    let account = json!({"key":generated.serialize_pem()});
+                    files::save_secret(dir, &label, key, &account)
+                        .map_err(stage("ACME account file creation"))?;
+                    account
+                }
+            };
+        let (signer, algorithm, jwk) = field(&account, "key")
+            .and_then(account_signer)
+            .map_err(stage("ACME account key loading"))?;
         let kid = account["kid"].as_str().map(String::from);
         if let Some(kid) = &kid {
-            endpoint(host, kid)?;
+            endpoint(host, kid).map_err(stage("ACME account ID validation"))?;
         } else if revoking {
             return Err("ACME account unavailable".into());
         }
@@ -273,9 +324,10 @@ impl<'a, T: Transport> Client<'a, T> {
             accepted(&reply, "ACME account registration")?;
             let location =
                 header(&reply, "location").map_err(stage("ACME account registration"))?;
-            endpoint(host, &location)?;
+            endpoint(host, &location).map_err(stage("ACME account registration"))?;
             account["kid"] = json!(location);
-            files::save_secret(dir, &label, key, &account)?;
+            files::save_secret(dir, &label, key, &account)
+                .map_err(stage("ACME account ID storage"))?;
             client.kid = Some(location);
         }
         Ok(client)
@@ -367,14 +419,36 @@ impl<'a, T: Transport> Client<'a, T> {
             )?;
         }
     }
-    fn validate(&mut self, url: &str) -> Result<()> {
+    fn validate(&mut self, url: &str, dns: bool) -> Result<()> {
         let r = read(
             &self
                 .post(url, Some(json!({})))
                 .map_err(stage("ACME challenge submission"))?,
             "ACME challenge submission",
         )?;
-        self.poll(url, r, "valid")?;
+        self.poll(url, r, "valid").map_err(|error| {
+            let Some(details) = error
+                .downcast_ref::<Failure>()
+                .filter(|v| v.stage == "ACME validation")
+            else {
+                return error;
+            };
+            let (stage, hint) = if dns {
+                (
+                    "DNS-01 validation",
+                    "check authoritative TXT visibility and the DNS timeout",
+                )
+            } else {
+                (
+                    "HTTP-01 validation",
+                    "check public A and AAAA records and TCP port 80",
+                )
+            };
+            Box::new(Failure {
+                stage,
+                reason: format!("{} · {hint}", details.reason),
+            }) as Error
+        })?;
         Ok(())
     }
     fn authorize(
@@ -421,10 +495,17 @@ impl<'a, T: Transport> Client<'a, T> {
             let txt = URL.encode(Sha256::digest(proof.as_bytes()));
             let record = format!("_acme-challenge.{name}");
             account
-                .with_txt(&mut account.transport(&record)?, &record, &txt, || {
-                    wait()?;
-                    self.validate(url).map_err(stage("DNS-01 validation"))
-                })
+                .with_txt(
+                    &mut account
+                        .transport(&record)
+                        .map_err(stage("DNS-01 provider selection"))?,
+                    &record,
+                    &txt,
+                    || {
+                        wait()?;
+                        self.validate(url, true).map_err(stage("DNS-01 validation"))
+                    },
+                )
                 .map_err(stage("DNS-01 TXT operation"))
         } else {
             let _reservation = reserve(
@@ -432,7 +513,8 @@ impl<'a, T: Transport> Client<'a, T> {
                 b"ok\n",
             )
             .map_err(stage("HTTP-01 challenge registration"))?;
-            self.validate(url).map_err(stage("HTTP-01 validation"))
+            self.validate(url, false)
+                .map_err(stage("HTTP-01 validation"))
         }
     }
 

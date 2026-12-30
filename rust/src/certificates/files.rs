@@ -95,7 +95,15 @@ pub(super) fn secret(dir: &Path, label: &str, key: &Secrets) -> Result<Option<Va
     if !exists(&p)? {
         return Ok(None);
     }
-    let mut bytes = key.decrypt(std::str::from_utf8(&read(&p, 128 * 1024, true)?)?)?;
+    // Account files on existing mounts can be readable or executable by
+    // others (e.g. 0755). Only these authenticated ciphertexts may use the
+    // relaxed read mask. No extra write access, links or plaintext keys.
+    let account = label
+        .strip_prefix("account-")
+        .and_then(|s| s.strip_suffix(".json"))
+        .is_some_and(|id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()));
+    let data = read(&p, 128 * 1024, !account)?;
+    let mut bytes = key.decrypt(std::str::from_utf8(&data)?)?;
     let result = serde_json::from_slice(&bytes);
     bytes.fill(0);
     Ok(Some(result?))

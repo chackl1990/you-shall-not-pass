@@ -107,12 +107,15 @@ pub fn run(data: &Path, lease: &Lease, actor: &str, command: Command) -> Result<
                 CertificateStatus => {
                     let mut out = json!({});
                     for row in managed::all(db, "certificates")? {
-                        out[row["id"].as_i64().ok_or("no certificate ID")?.to_string()] =
-                            if row["deferred"] == true {
-                                json!("Queued")
-                            } else {
-                                row["status"].clone()
-                            };
+                        let id = row["id"].as_i64().ok_or("no certificate ID")?.to_string();
+                        if let Some(detail) = certificates::failure_detail(&row) {
+                            out["diagnostics"][&id] = detail;
+                        }
+                        out[id] = if row["deferred"] == true {
+                            json!("Queued")
+                        } else {
+                            row["status"].clone()
+                        };
                     }
                     Ok(Some(out))
                 }

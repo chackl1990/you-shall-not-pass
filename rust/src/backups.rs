@@ -8,11 +8,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     ffi::CString,
-    fs::{self, File, Permissions},
+    fs::{self, File},
     io::{self, Read, Write},
     os::unix::{
         ffi::OsStrExt,
-        fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+        fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     },
     path::{Path, PathBuf},
 };
@@ -34,7 +34,7 @@ fn exists(p: &Path) -> Result<bool> {
 }
 fn owned(p: &Path) -> Result<()> {
     let st = p.symlink_metadata()?;
-    if !st.is_dir() || st.uid() != unsafe { libc::geteuid() } || st.mode() & 0o022 != 0 {
+    if !st.is_dir() || st.mode() & 0o022 != 0 {
         return Err("untrusted directory".into());
     }
     Ok(())
@@ -120,11 +120,7 @@ fn lock(p: &Path) -> Result<File> {
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(p)?;
     let st = f.metadata()?;
-    if !st.is_file()
-        || st.nlink() != 1
-        || st.uid() != unsafe { libc::geteuid() }
-        || st.mode() & 0o022 != 0
-    {
+    if !st.is_file() || st.nlink() != 1 {
         return Err("unsafe backup lock".into());
     }
     f.try_lock().map_err(|_| Busy)?;
@@ -140,18 +136,10 @@ fn root(data: &Path) -> Result<PathBuf> {
         .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
         .open(&dir)?;
     let meta = handle.metadata()?;
-    if meta.uid() != unsafe { libc::geteuid() } {
-        return Err("unexpected backup owner".into());
-    }
-    if meta.mode() & 0o7777 != 0o700 {
-        handle.set_permissions(Permissions::from_mode(0o700))?;
-    }
+    // This directory may itself be a host bind. Validate the opened inode
+    // without modifying an existing mode, ACL or owner.
     let current = dir.symlink_metadata()?;
-    if !current.is_dir()
-        || current.ino() != meta.ino()
-        || current.dev() != meta.dev()
-        || current.mode() & 0o7777 != 0o700
-    {
+    if !current.is_dir() || current.ino() != meta.ino() || current.dev() != meta.dev() {
         return Err("untrusted backup mount".into());
     }
     Ok(dir)

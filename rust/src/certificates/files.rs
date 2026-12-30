@@ -29,7 +29,7 @@ fn exists(p: &Path) -> Result<bool> {
 }
 fn directory(p: &Path) -> Result<()> {
     let meta = p.symlink_metadata()?;
-    if !meta.is_dir() || meta.mode() & 0o022 != 0 || meta.uid() != unsafe { libc::geteuid() } {
+    if !meta.is_dir() || meta.mode() & 0o022 != 0 {
         return Err("unsafe certificate directory".into());
     }
     Ok(())
@@ -53,11 +53,7 @@ pub(super) fn lock(dir: &Path, label: &str) -> Result<File> {
         .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
         .open(path(dir).join(format!(".{label}.lock")))?;
     let st = f.metadata()?;
-    if !st.is_file()
-        || st.nlink() != 1
-        || st.uid() != unsafe { libc::geteuid() }
-        || st.mode() & 0o022 != 0
-    {
+    if !st.is_file() || st.nlink() != 1 || st.mode() & 0o022 != 0 {
         return Err("untrusted certificate lock".into());
     }
     f.try_lock().map_err(|_| "certificate worker busy")?;
@@ -71,7 +67,6 @@ fn read(p: &Path, limit: u64, private: bool) -> Result<Vec<u8>> {
     let meta = f.metadata()?;
     if !meta.is_file()
         || meta.nlink() != 1
-        || meta.uid() != unsafe { libc::geteuid() }
         || meta.mode() & if private { 0o077 } else { 0o022 } != 0
         || !(1..=limit).contains(&meta.len())
     {

@@ -152,7 +152,8 @@ pub fn activate(data: &Path, _lease: &Lease) -> Result<Option<Trial>> {
     }
     let job = data.join(STAGE);
     owned(&job)?;
-    if job.symlink_metadata()?.mode() & 0o077 != 0 {
+    let stage = job.symlink_metadata()?;
+    if stage.uid() != unsafe { libc::geteuid() } || stage.mode() & 0o077 != 0 {
         return Err("private restore directory required".into());
     }
     let mut trial: Trial = metadata(&job.join("request.json"))?;

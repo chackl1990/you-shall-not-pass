@@ -7,7 +7,7 @@ case ${1:-} in
     --data) exec "$base/dockerbuild/rust/preview-install.sh" "$@" ;;
     --help|-h)
         echo 'Usage: ./install.sh [--manage-data DIR | --volume] [--migration DIR] [--host]'
-        echo 'Default: bridge networking and writable ./data. Use a private backup before migrating an existing installation.'
+        echo 'Default: bridge networking and writable ./data. Take an offline backup before migrating an existing installation.'
         echo 'Use --manage-data /data for an existing writable host directory. Keep Ruby stopped.'
         echo '       ./install.sh --preview [--data DIR] for an isolated local preview.'
         exit 0 ;;

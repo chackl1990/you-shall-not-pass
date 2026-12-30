@@ -68,6 +68,65 @@ pub fn landlock(paths: &[(&str, u64)]) -> Result<()> {
     Ok(())
 }
 
+/// First layer on PID 1, inherited across fork, exec and reconfiguration.
+/// Only packaged programs, verified releases and the Angie slots may run.
+/// Each service further narrows these rights after changing its identity.
+pub fn supervisor() -> Result<()> {
+    use std::{fs, path::Path};
+    const READ: u64 = 4;
+    const LIST: u64 = READ | 8;
+    const EXEC: u64 = 1;
+    const WRITE: u64 = 2;
+    const REGULAR: u64 = LIST | WRITE | 16 | 32 | 128 | 256 | 8192 | 16384;
+    const SOCKETS: u64 = REGULAR | 512;
+
+    let mut paths = Vec::new();
+    for (path, rights) in [
+        ("/usr/local/bin", LIST | EXEC),
+        ("/var/lib/ysnp-updates", REGULAR | EXEC),
+        ("/var/lib/ysnp-console", REGULAR),
+        ("/var/lib/ysnp-gateway", REGULAR),
+        ("/data", crate::backups::RIGHTS),
+        ("/migration", LIST),
+        ("/opt/angie", LIST),
+        ("/opt/angie/lib", LIST | EXEC),
+        ("/opt/angie/usr/sbin", LIST | EXEC),
+        ("/opt/angie/run/engine", REGULAR | EXEC),
+        ("/opt/angie/run/config", SOCKETS),
+        ("/opt/angie/run/console", SOCKETS),
+        ("/opt/angie/run/gateway", SOCKETS),
+        ("/opt/angie/run/ysnp", SOCKETS),
+        ("/opt/angie/run/certificates", SOCKETS),
+        ("/opt/angie/var/cache/angie", REGULAR),
+        ("/opt/angie/var/log/angie", REGULAR),
+        ("/run/ysnp", SOCKETS),
+        ("/run/ysnp-members", SOCKETS),
+        ("/run/ysnp-jobs", SOCKETS),
+        ("/run/ysnp-management", SOCKETS),
+        ("/run/ysnp-sources", REGULAR),
+        ("/run/ysnp-patch", REGULAR | 4096),
+        ("/run/secrets", LIST),
+        ("/etc", LIST),
+        ("/vendor-keys", LIST),
+        ("/lib", LIST | EXEC),
+        ("/usr/lib", LIST),
+        ("/sbin/apk", READ | EXEC),
+        ("/proc", LIST),
+        ("/sys/fs/cgroup", LIST),
+        ("/dev/null", READ | WRITE),
+        ("/dev/urandom", READ),
+        ("/dev/random", READ),
+    ] {
+        match fs::symlink_metadata(Path::new(path)) {
+            Ok(meta) if !meta.is_symlink() => paths.push((path, rights)),
+            Ok(_) => return Err("unexpected link at container policy root".into()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    landlock(&paths)
+}
+
 // Grant individual inodes only. A neighbouring backup, key or plugin must
 // never become readable simply because it lives in the same directory.
 pub fn angie(slot: crate::engine::Slot) -> Result<()> {

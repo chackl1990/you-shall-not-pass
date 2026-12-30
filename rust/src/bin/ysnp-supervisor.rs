@@ -139,6 +139,7 @@ fn main() -> Result<()> {
         [op] if op == "check" => guard::run(true),
         [op] if op == "run" => guard::run(false),
         [op, mode] if op == "launch" && matches!(mode.as_str(), "run" | "check") => {
+            ysnp::isolation::supervisor()?;
             releases::command(&args, &VerifyingKey::from_public_key_pem(KEY)?)
         }
         [op, bin, rest @ ..]

@@ -683,18 +683,9 @@ pub(super) fn launch(dir: &Path, mode: &str) -> Result<()> {
         _ => return Err("YSNP_RUST_METRICS must be 0 or 1".into()),
     };
     let data = Path::new("/data");
-    // A brand new Docker bind or named volume is usually created as 0755.
-    // Never change existing data permissions or follow a directory link.
-    if mode == "run" && routing == "live" && data.try_exists()? {
-        let meta = data.symlink_metadata()?;
-        if meta.is_dir()
-            && meta.uid() == 0
-            && meta.mode() & 0o077 != 0
-            && data.read_dir()?.next().is_none()
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(data, fs::Permissions::from_mode(0o700))?;
-        }
+    // Preserve the host mount as provided. Restrict only newly created files.
+    unsafe {
+        libc::umask(0o077);
     }
     let mut trial = None;
     let lease = if data.try_exists()? && ysnp::store::managed::writable(data)? {
@@ -708,7 +699,7 @@ pub(super) fn launch(dir: &Path, mode: &str) -> Result<()> {
         None
     };
     if routing == "live" && lease.is_none() {
-        return Err("live routing requires a private writable installation".into());
+        return Err("live routing requires a writable data mount".into());
     }
     // Open before starting the first read-only helper and retain for the
     // service lifetime. Never pass this SQLite connection to any worker.

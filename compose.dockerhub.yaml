@@ -51,7 +51,9 @@ services:
       - console:/var/lib/ysnp-console
     read_only: true
     cap_drop: [ALL]
-    cap_add: [SYS_CHROOT, SETUID, SETGID, KILL, NET_BIND_SERVICE]
+    # Landlock confines the root tasks to the installation and service files.
+    # Preserve host ownership and ACLs. Network-facing workers drop DAC_OVERRIDE.
+    cap_add: [SYS_CHROOT, SETUID, SETGID, KILL, NET_BIND_SERVICE, DAC_OVERRIDE]
     security_opt: [no-new-privileges:true]
     pids_limit: 128
     tmpfs:

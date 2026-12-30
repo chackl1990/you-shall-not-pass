@@ -50,7 +50,7 @@ Add an explicit publication per TCP or UDP stream. Keep internal proxy ports on 
 
 This path is for **YouShallNotPass on Ruby**. Keep the complete directory, including hidden files, `gate.sqlite`, the matching `master.key`, certificate material, account data, provider files and backups. Never print or commit these files. Stop the old gateway before taking an offline copy. Copy with ownership, permissions and relative links intact. A live copy of the SQLite file alone can miss WAL changes.
 
-The directory must be private (mode `0700`) and owned by container UID 0. Account for user namespace mapping on a rootless host. Check the owner of the backup directory on very old installations. Do not make private keys world-readable to resolve a permission error. Keep `/data` outside the source tree when possible.
+The host controls its mount ownership, mode and ACLs. The gateway does not require a fixed UID or mode at `/data` and does not change it. Keep the directory on trusted storage with a working write path and SQLite locking. Host-side access to the master key and backups gives access to the installation. Keep those files private. Keep `/data` outside the source tree when possible.
 
 **On a separate test host**, mount the copied host directory. For example, when the host directory is `/data`, use
 
@@ -124,7 +124,7 @@ Over the Christmas holidays, those small decisions became an AI-assisted project
 
 Angie terminates public HTTP, HTTPS and QUIC connections. Management serves HTTPS on port 81 and supplies access decisions over private Unix sockets. A separate metrics role handles port 82. The public renderer receives only the data needed for an application page. The supervisor owns service lifecycle and the exclusive installation lock. Restricted helpers perform individual administrative transactions.
 
-The launcher applies Landlock and seccomp to the isolated roles. Angie runs in a restricted filesystem. It sees generated routes and the live certificates for those routes. Management users never grant application access. Assign application user lists explicitly.
+PID 1 installs a mandatory Landlock policy before starting services. Workers inherit it and apply additional role-specific Landlock and seccomp restrictions. Angie runs in a restricted filesystem. It sees generated routes and the live certificates for those routes. Management users never grant application access. Assign application user lists explicitly.
 
 Read [the process and storage boundaries](docs/architecture.md) and [the Rust components](docs/rust-components.md).
 

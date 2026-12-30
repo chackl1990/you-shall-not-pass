@@ -202,12 +202,7 @@ fn read_geo(data: &Path, name: &str) -> Result<Vec<u8>> {
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(data.join(name))?;
     let m = file.metadata()?;
-    if !m.is_file()
-        || m.nlink() != 1
-        || m.len() > 64 * 1024 * 1024
-        || m.uid() != data.metadata()?.uid()
-        || m.mode() & 0o022 != 0
-    {
+    if !m.is_file() || m.nlink() != 1 || m.len() > 64 * 1024 * 1024 || m.mode() & 0o022 != 0 {
         return Err("untrusted country file".into());
     }
     let mut bytes = Vec::with_capacity(m.len() as usize);

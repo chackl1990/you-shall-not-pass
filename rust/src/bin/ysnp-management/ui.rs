@@ -110,6 +110,8 @@ pub(super) struct Software {
     public_required: bool,
     #[serde(default)]
     public_started: bool,
+    #[serde(default)]
+    supervisor_abi: Option<u32>,
     #[serde(skip)]
     timezone: &'static str,
     #[serde(skip)]
@@ -148,6 +150,9 @@ pub(super) fn software(
     value.timezone = timezone;
     value.connection = Some((connected, effective));
     VERSIONS.replace(value);
+}
+pub(super) fn supervisor_abi() -> Option<u32> {
+    VERSIONS.with_borrow(|v| v.supervisor_abi)
 }
 pub(super) fn public_status() -> &'static str {
     VERSIONS.with_borrow(|v| {

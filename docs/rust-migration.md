@@ -50,7 +50,11 @@ export YSNP_DATA_DIR=/data
 ./install.sh --manage-data "$YSNP_DATA_DIR"
 ```
 
-The path must be a directory owned by container UID 0 with mode `0700`. Use the UID mapping of your Docker daemon. An operator with Docker access does not have to browse the directory or relax its permissions. The explicit bind refuses to create a missing source. Do not mount individual database files. No setup token or NPM import is involved.
+The operator controls host ownership, modes and ACLs. The live gateway does not require a fixed mode or owner at the data mount. It never runs `chmod` or `chown` on that directory or an existing backup mount. New private files use restrictive creation modes. Keep the host storage trusted and private. Landlock protects processes inside the container and cannot restrict independent processes on the host.
+
+The container grants `DAC_OVERRIDE` to root service tasks for compatibility with existing host UIDs. It has no `CHOWN` capability. The mandatory Landlock policy confines filesystem access from startup. Network listeners drop the extra capability and apply narrower policies. This does not turn a read-only mount into writable storage. Docker user namespaces, NFS root squashing and the backing filesystem can still prevent access. SQLite must support its normal locks and WAL files. A symlink in place of a regular database or key, a hard-linked key or a mismatched key stops startup.
+
+The explicit bind refuses to create a missing source. Do not mount individual database files. No setup token or NPM import is involved.
 
 ### Existing Compose service
 

@@ -481,6 +481,9 @@ fn render_field(
             .map(|n| format!("Enforced · ABI {n}"))
             .unwrap_or_else(|| "Unavailable".into());
         let public = super::ui::public_status();
+        let supervisor = super::ui::supervisor_abi()
+            .map(|n| format!("Enforced · ABI {n}"))
+            .unwrap_or_else(|| "Unavailable".into());
         write!(
             out,
             r#"<section class="col-12" id="isolation">
@@ -488,7 +491,8 @@ fn render_field(
 <p>Active mode <strong>Strict</strong> · Landlock <strong>{status}</strong></p>
 <div class="table-responsive"><table class="table table-vcenter">
 <thead><tr><th>Service</th><th>Landlock</th><th>Access</th></tr></thead>
-<tbody><tr><td>Rust-Management</td><td>Enforced</td><td>Private sessions. Separate workers handle authorized changes to installation data.</td></tr>
+<tbody><tr><td>Supervisor</td><td>{supervisor}</td><td>All services inherit the supervisor policy. Workers apply narrower rules for their roles.</td></tr>
+<tr><td>Rust-Management</td><td>Enforced</td><td>Private sessions. Separate workers handle authorized changes to installation data.</td></tr>
 <tr><td>Angie</td><td>Enforced</td><td>Generated routes, active TLS keys, private service sockets and temporary buffers.</td></tr>
 <tr><td>Rust-Public</td><td>{public}</td><td>Sign-in forms use private sockets. The renderer cannot open files or initiate network connections.</td></tr>
 </tbody></table></div>

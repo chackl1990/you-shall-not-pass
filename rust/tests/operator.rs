@@ -2,7 +2,7 @@
 //! operator tests. Neither setup nor an invalid argument should open the site.
 use serde_json::{Value, json};
 use std::fs;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use ysnp::{
@@ -40,6 +40,8 @@ fn operator_rejects_bad_arguments_and_active_sites() -> Result<()> {
     let site = Site::new()?;
     let data = site.0.join("data");
     fs::DirBuilder::new().mode(0o700).create(&data)?;
+    // The operator owns the mount's ACLs. The service must not chmod it.
+    fs::set_permissions(&data, fs::Permissions::from_mode(0o775))?;
     let run = |args: &[&str]| site.invoke(&data, args);
     let help = run(&[])?;
     assert!(help.status.success());
@@ -63,6 +65,8 @@ fn operator_rejects_bad_arguments_and_active_sites() -> Result<()> {
     assert!(data.read_dir()?.next().is_none());
     let lease = Lease::acquire(&data)?;
     lease.initialize(&data)?;
+    assert_eq!(data.metadata()?.mode() & 0o777, 0o775);
+    assert_eq!(data.join("master.key").metadata()?.mode() & 0o077, 0);
     let archive = site.0.join("private copy.zip");
     let file = archive.to_str().ok_or("invalid test path")?;
     for args in [

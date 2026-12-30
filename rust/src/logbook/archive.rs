@@ -76,7 +76,7 @@ pub fn directory(path: &Path, create: bool) -> Result<()> {
         }
     }
     let st = fs::symlink_metadata(path)?;
-    if !st.is_dir() || st.uid() != unsafe { libc::geteuid() } || st.mode() & 0o077 != 0 {
+    if !st.is_dir() {
         return Err("unsafe log directory".into());
     }
     Ok(())
@@ -90,11 +90,7 @@ fn open(path: &Path, append: bool) -> Result<File> {
         .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
         .open(path)?;
     let st = file.metadata()?;
-    if !st.is_file()
-        || st.nlink() != 1
-        || st.uid() != unsafe { libc::geteuid() }
-        || st.mode() & 0o077 != 0
-    {
+    if !st.is_file() || st.nlink() != 1 {
         return Err("unsafe log file".into());
     }
     Ok(file)

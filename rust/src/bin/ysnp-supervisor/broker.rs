@@ -132,6 +132,7 @@ pub(super) fn serve(
                 "current":value["current"],"angie":value["angie"],
                 "restart":value["restart_required"]==true,
                 "migration":Path::new("/migration").is_dir(),
+                "supervisor_abi":ysnp::isolation::enforced_abi(),
                 "public_required":Path::new(ysnp::public::PRIVATE).exists(),
                 "public_started":Path::new(ysnp::public::SOCKET).exists()
             }))?;

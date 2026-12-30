@@ -19,20 +19,13 @@ pub fn writable(dir: &Path) -> Result<bool> {
     if !meta.is_dir() {
         return Err("invalid installation directory".into());
     }
-    if flags.f_flag & libc::ST_RDONLY != 0 {
-        return Ok(false);
-    }
-    if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
-        return Err("writable data requires a private owner-only directory".into());
-    }
-    Ok(true)
+    // Bind mounts can be owned by a different host UID or ACL. Do not
+    // change their metadata. The lock and SQLite opens enforce real access.
+    Ok(flags.f_flag & libc::ST_RDONLY == 0)
 }
 
 fn regular(meta: &fs::Metadata) -> bool {
-    meta.is_file()
-        && meta.nlink() == 1
-        && meta.uid() == unsafe { libc::geteuid() }
-        && meta.mode() & 0o022 == 0
+    meta.is_file() && meta.nlink() == 1
 }
 
 fn private() -> fs::OpenOptions {

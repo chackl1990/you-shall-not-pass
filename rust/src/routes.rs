@@ -5,6 +5,23 @@ use crate::{Result, access::Policy};
 use serde_json::Value;
 use std::{collections::BTreeSet, fmt::Write, net::IpAddr};
 
+mod responses;
+mod wildcards;
+pub use responses::pages;
+pub use wildcards::check_overlap;
+
+pub fn check_pool_limit(config: &str) -> Result<()> {
+    if config
+        .lines()
+        .filter(|line| line.starts_with("upstream ysnp_pool_"))
+        .count()
+        > 64
+    {
+        return Err("upstream keepalive pool limit exceeded".into());
+    }
+    Ok(())
+}
+
 // Match the original request URI, not a decoded or internally rewritten
 // location. The named device fallback must apply the same checks again.
 macro_rules! proof_guard {
@@ -61,7 +78,7 @@ fn challenge(host: &Value) -> Result<String> {
     let port = host.get("acme_port").map(number).transpose()?.unwrap_or(80);
     if ip.is_unspecified()
         || ip.is_multicast()
-        || ip.is_loopback() && matches!(port, 8181 | 19080 | 19081 | 19443)
+        || ip.is_loopback() && matches!(port, 8181 | 8182 | 19080 | 19081 | 19443)
     {
         return Err("invalid or recursive HTTP-01 destination".into());
     }
@@ -217,7 +234,47 @@ fn tuning(host: &Value, out: &mut String, ws: bool) -> Result<()> {
     Ok(())
 }
 
-fn proxy(host: &Value, out: &mut String) -> Result<()> {
+fn upstream_tls(host: &Value, out: &mut String) -> Result<()> {
+    let insecure = flag(host, "upstream_insecure", false)?;
+    let verify = flag(host, "upstream_verify", false)?;
+    if insecure == verify || (insecure && host["upstream_verify"] != false) {
+        return Err("explicit upstream TLS policy required".into());
+    }
+    let raw = field(host, "upstream_ca_pem", "")?;
+    let ca = if raw.is_empty() {
+        "/etc/ssl/certs/ca-certificates.crt"
+    } else {
+        raw.strip_prefix("/run/config/ca-")
+            .and_then(|s| s.strip_suffix(".pem"))
+            .filter(|s| {
+                s.len() == 64
+                    && s.bytes()
+                        .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+            })
+            .ok_or("invalid upstream CA file")?;
+        raw
+    };
+    let expected = field(host, "upstream_tls_name", "")?;
+    if verify || !expected.is_empty() {
+        let expected = name(expected, false).map_err(|_| "expected DNS name required")?;
+        if expected.parse::<IpAddr>().is_ok() {
+            return Err("expected DNS name required".into());
+        }
+        writeln!(out, "proxy_ssl_server_name on;\nproxy_ssl_name {expected};")?;
+    }
+    out.push_str("proxy_ssl_session_reuse off;\n");
+    if verify {
+        writeln!(
+            out,
+            "proxy_ssl_verify on;\nproxy_ssl_trusted_certificate {ca};\nproxy_ssl_verify_depth 4;"
+        )?;
+    } else {
+        out.push_str("proxy_ssl_verify off;\n");
+    }
+    Ok(())
+}
+
+fn proxy(host: &Value, out: &mut String, pool: &mut String, id: i64) -> Result<()> {
     let scheme = field(host, "scheme", "http")?;
     let raw = field(host, "target", "")?;
     let (ip, folder) = raw.split_once('/').unwrap_or((raw, ""));
@@ -225,11 +282,18 @@ fn proxy(host: &Value, out: &mut String) -> Result<()> {
     let port = number(&host["port"])?;
     if ip.is_unspecified()
         || ip.is_multicast()
-        || ip.is_loopback() && matches!(port, 8181 | 19080 | 19081 | 19443)
+        || ip.is_loopback() && matches!(port, 8181 | 8182 | 19080 | 19081 | 19443)
     {
         return Err("invalid or recursive destination".into());
     }
     let mut target = std::net::SocketAddr::new(ip, port).to_string();
+    if flag(host, "upstream_keepalive", false)? {
+        writeln!(
+            pool,
+            "upstream ysnp_pool_{id}_0 {{ server {target}; keepalive 2; keepalive_timeout 15s; keepalive_requests 100; }}"
+        )?;
+        target = format!("ysnp_pool_{id}_0");
+    }
     if raw.contains('/') {
         let path = folder.strip_suffix('/').unwrap_or(folder);
         if folder.len() > 2048
@@ -255,25 +319,7 @@ fn proxy(host: &Value, out: &mut String) -> Result<()> {
         return Err("unsupported upstream protocol".into());
     }
     if scheme == "https" {
-        if !flag(host, "upstream_verify", false)?
-            || flag(host, "upstream_insecure", false)?
-            || !field(host, "upstream_ca_pem", "")?.trim().is_empty()
-        {
-            return Err("verified upstream with system trust required".into());
-        }
-        let expected = name(field(host, "upstream_tls_name", "")?, false)?;
-        if expected.parse::<IpAddr>().is_ok() {
-            return Err("expected DNS name required".into());
-        }
-        writeln!(
-            out,
-            "proxy_ssl_server_name on;
-proxy_ssl_name {expected};
-proxy_ssl_verify on;
-proxy_ssl_session_reuse off;
-proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
-proxy_ssl_verify_depth 4;"
-        )?;
+        upstream_tls(host, out)?;
     }
     let backend = match field(host, "upstream_host", "")? {
         "" => "$host".to_owned(),
@@ -380,23 +426,19 @@ fn eligible(host: &Value, settings: &Value) -> Result<()> {
     {
         return Err("unsupported host or policy configuration".into());
     }
-    for key in [
-        "cloudflare_only",
-        "cache",
-        "upstream_keepalive",
-        "maintenance_enabled",
-    ] {
+    for key in ["cloudflare_only", "cache"] {
         if flag(host, key, false)? {
             return Err("unsupported host feature".into());
         }
     }
-    if !matches!(
-        field(host, "error_page_mode", "inherit")?,
-        "inherit" | "neutral"
-    ) || field(settings, "error_page_mode", "neutral")? != "neutral"
-        || field(host, "offline_action", "neutral")? != "neutral"
+    if flag(host, "upstream_keepalive", false)?
+        && (host["type"] != "proxy"
+            || host["scheme"] != "http"
+            || field(host, "upstream_http_version", "1.1")? != "1.1"
+            || host["proxy_redirect"] != false
+            || flag(host, "forward_auth", false)?)
     {
-        return Err("unsupported custom response".into());
+        return Err("invalid upstream keepalive settings".into());
     }
     let ids = host.get("user_list_ids");
     match field(host, "login", "none")? {
@@ -441,6 +483,7 @@ pub fn render(host: &Value, settings: &Value, lists: &[Value], locks: &[Value]) 
             return Err("duplicate hostname".into());
         }
     }
+    let guard = wildcards::guard(host, id, &names)?;
     let names = names.into_iter().collect::<Vec<_>>().join(" ");
     let basic = host["login"] == "basic";
     let gui = matches!(host["login"].as_str(), Some("gui" | "gui_totp" | "totp"));
@@ -462,18 +505,14 @@ pub fn render(host: &Value, settings: &Value, lists: &[Value], locks: &[Value]) 
         "403" => "return 403 'Request failed';",
         _ => return Err("invalid denial policy".into()),
     };
-    let unauthorized = if gui {
-        "= @ysnp_login"
-    } else {
-        "@ysnp_failure"
-    };
+    let responses = responses::Responses::new(host, settings)?;
+    let close = forbidden == "return 444;";
+    let errors = responses.errors(gui, close, false);
+    let mut pool = String::new();
     let mut body = format!(
         r#"server_name {names};
 server_tokens off;
-error_page 400 414 505 /_ysnp_failure;
-error_page 404 405 408 411 413 429 500 501 502 503 504 @ysnp_failure;
-error_page 401 {unauthorized};
-error_page 403 = @ysnp_denied;
+{errors}
 location = /_ysnp_failure {{ internal; default_type text/plain; return 200 'Request failed'; }}
 location @ysnp_failure {{ default_type text/plain; return 200 'Request failed'; }}
 location @ysnp_denied {{ default_type text/plain; {forbidden} }}
@@ -516,7 +555,21 @@ if ($uri ~* "/(\.env|\.git|\.svn)(/|$)") { return 403; }
 "#);
     }
     match field(host, "type", "")? {
-        "proxy" => proxy(host, &mut body)?,
+        "proxy" if responses.maintenance => {
+            // try_files follows the access phase. A rewrite-phase return
+            // here would show the maintenance page before authentication.
+            body.push_str("root /;\ntry_files /_ysnp_absent @ysnp_alternative;\n");
+        }
+        "proxy" => {
+            if responses.recover() {
+                writeln!(
+                    body,
+                    "{}\nproxy_intercept_errors off;",
+                    responses.errors(gui, close, true)
+                )?;
+            }
+            proxy(host, &mut body, &mut pool, id)?;
+        }
         kind @ ("dead" | "redirect") => {
             // A plain return in the public location precedes auth_request.
             // Jump only after the access phase, using a fixed absent path.
@@ -536,7 +589,7 @@ if ($uri ~* "/(\.env|\.git|\.svn)(/|$)") { return 403; }
     let plain = if force {
         format!("server_name {names};\nlocation / {{ return 444; }}\n")
     } else {
-        body.clone()
+        format!("{body}{}", responses.locations("")?)
     };
     let http2 = if h2 { "on" } else { "off" };
     // Both headers belong to the TLS server. A location-level add_header
@@ -554,23 +607,33 @@ if ($uri ~* "/(\.env|\.git|\.svn)(/|$)") { return 403; }
     // Keep every TLS name on the shared UDP listener. An exact disabled
     // name must take precedence over a wildcard. Reject requests arriving
     // on another name's existing QUIC connection before the access phase.
+    let alt_svc = r#"add_header Alt-Svc 'h3=":19443"; ma=3600' always;"#;
     let http3 = if h3 {
-        r#"http3 on;
-add_header Alt-Svc 'h3=":19443"; ma=3600' always;"#
+        "http3 on;"
     } else {
         "http3 off;\nif ($http3) { return 421 'Request failed'; }"
     };
+    let headers = format!("{}\n{hsts}", if h3 { alt_svc } else { "" });
+    body.push_str(&responses.locations(&headers)?);
+    let zone = if settings["monitoring_enabled"] == true
+        && settings.get("native_metrics").is_none_or(|v| v == true)
+    {
+        format!("status_zone hosts_{id};\n")
+    } else {
+        String::new()
+    };
     let http01 = challenge(host)?;
+    let wildcards::Guard { map, common, tls } = guard;
     Ok(format!(
-        "server {{
+        "{pool}{map}server {{
 listen 127.0.0.1:19080;
-{http01}{plain}}}
+{zone}{common}{http01}{plain}}}
 server {{
 listen 127.0.0.1:19443 ssl;
 listen 127.0.0.1:19443 quic;
-http2 {http2};
+{zone}{common}{tls}http2 {http2};
 {http3}
-{hsts}
+{headers}
 location ^~ /.well-known/acme-challenge/ {{ return 404; }}
 {body}}}
 "
@@ -583,7 +646,7 @@ mod tests {
     use serde_json::json;
 
     fn host() -> Value {
-        json!({"id":7,"enabled":true,"type":"proxy","domains":["proxy.example.org","*.LAB.example.org"],
+        json!({"id":7,"enabled":true,"type":"proxy","domains":["proxy.example.org"],
             "target":"192.0.2.1","port":8080,"scheme":"http","proxy_request_buffering":false,
             "websockets":true,"proxy_buffering":true,"block_exploits":true})
     }
@@ -594,7 +657,9 @@ mod tests {
 
     #[test]
     fn loopback_routes_use_private_authorization_and_filter_headers() -> Result<()> {
-        let c = config(&host())?;
+        let mut h = host();
+        h["domains"] = json!(["proxy.example.org", "*.LAB.example.org"]);
+        let c = config(&h)?;
         assert_eq!(
             c.matches("server_name *.lab.example.org proxy.example.org;")
                 .count(),
@@ -624,6 +689,53 @@ mod tests {
         ] {
             assert_eq!(c.matches(directive).count(), 2, "{directive}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn wildcard_accepts_only_anonymous_matching_authorities() -> Result<()> {
+        let mut h = host();
+        h["domains"] = json!(["*.LAB.example.org", "exact.example.org"]);
+        let c = config(&h)?;
+        assert_eq!(
+            c.matches("if ($ysnp_authority_7 = 0) { return 444; }")
+                .count(),
+            2
+        );
+        assert!(c.contains("map $host $ysnp_authority_7 {"));
+        assert!(c.contains("?[.]lab[.]example[.]org$"));
+        assert!(c.contains("^exact[.]example[.]org$"));
+        assert_eq!(c.matches("if ($ssl_server_name != $host)").count(), 1);
+        h["forward_auth"] = json!(true);
+        assert!(config(&h).is_err());
+        h["forward_auth"] = json!(false);
+        h["user_list_ids"] = json!([8]);
+        for method in ["gui", "basic", "gui_totp"] {
+            h["login"] = json!(method);
+            assert!(config(&h).is_err());
+        }
+        h["login"] = json!("totp");
+        h["totp_keys"] = json!([{"name":"masked","secret":"masked"}]);
+        assert!(config(&h).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn status_zones_only_use_the_numeric_host_id_when_enabled() -> Result<()> {
+        for (settings, expected) in [
+            (json!({}), 0),
+            (json!({"monitoring_enabled":false,"native_metrics":true}), 0),
+            (json!({"monitoring_enabled":true,"native_metrics":false}), 0),
+            (json!({"monitoring_enabled":true}), 2),
+            (json!({"monitoring_enabled":true,"native_metrics":true}), 2),
+        ] {
+            let text = render(&host(), &settings, &[], &[])?;
+            assert_eq!(text.matches("status_zone hosts_7;").count(), expected);
+        }
+        let mut h = host();
+        h["target"] = json!("127.0.0.1");
+        h["port"] = json!(8182);
+        assert!(config(&h).is_err());
         Ok(())
     }
 
@@ -784,7 +896,7 @@ mod tests {
             h[field] = value;
             assert!(config(&h).is_err(), "{field}");
         }
-        for port in [8181, 19080, 19081, 19443] {
+        for port in [8181, 8182, 19080, 19081, 19443] {
             let mut h = host();
             h["acme_passthrough"] = json!(true);
             h["target"] = json!("::ffff:127.0.0.1");
@@ -882,7 +994,7 @@ mod tests {
             ("locations", json!([{"path":"/","access":{"blocked":true}}])),
             ("certificate_id", json!(7)),
             ("cloudflare_only", json!(true)),
-            ("maintenance_enabled", json!(true)),
+            ("maintenance_enabled", json!("yes")),
             ("login", json!("gui")),
             ("login", json!("basic")),
             ("allow_ids", json!([999])),

@@ -107,6 +107,12 @@ fn administration(title: &str, hidden: &str, current: &str, content: &str) -> St
         "M3 4h18v6H3z M3 14h18v6H3z M6 7h1 M6 17h1",
     );
     let streams = nav_link(current, "/streams", "Streams", "M3 7h18l-4 -4 M21 17H3l4 4");
+    let certificates = nav_link(
+        current,
+        "/certificates",
+        "Certificates",
+        "M4 4h16v13h-4 M8 17H4V4 M8 8h8 M9 15a3 3 0 1 0 6 0a3 3 0 1 0 -6 0 M10 18v4l2 -1 2 1v-4",
+    );
     let security = nav_link(
         current,
         "/locks",
@@ -167,6 +173,7 @@ fn administration(title: &str, hidden: &str, current: &str, content: &str) -> St
           {overview}
           {hosts}
           {streams}
+          {certificates}
           {inventory}
           <li class="nav-label">Operations</li>
           {security}
@@ -456,6 +463,21 @@ struct Inventory {
     counts: Counts,
     hosts: Vec<Host>,
     streams: Vec<Stream>,
+    #[serde(default)]
+    certificates: Vec<Certificate>,
+    earliest_expiry: Option<u64>,
+    earliest_renewal: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct Certificate {
+    id: u64,
+    source: String,
+    status: String,
+    domains: Vec<String>,
+    deferred: bool,
+    expires_at: Option<u64>,
+    renew_at: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -529,10 +551,10 @@ fn table(html: &mut String, title: &str, columns: &[&str], shown: usize, total: 
         html.push_str(r#"<div class="empty py-5"><h3>No records to display</h3></div></section>"#);
         return;
     }
-    let (list, sort) = if title == "Hosts" {
-        ("hosts", 2)
-    } else {
-        ("streams", 1)
+    let (list, sort) = match title {
+        "Hosts" => ("hosts", 2),
+        "Certificates" => ("certificates", 4),
+        _ => ("streams", 1),
     };
     write!(
         html,
@@ -547,7 +569,209 @@ fn table(html: &mut String, title: &str, columns: &[&str], shown: usize, total: 
     html.push_str("</tr></thead><tbody>");
 }
 
-fn dashboard(counts: &Counts) -> String {
+fn live_monitoring(html: &mut String) {
+    html.push_str(
+        r#"<section id="live-monitoring" class="mt-4" aria-labelledby="live-heading">
+  <div class="d-flex align-items-center gap-2 flex-wrap mb-2">
+    <h2 class="h2 m-0" id="live-heading">Live monitoring</h2>
+    <span class="badge bg-secondary-lt" id="monitor-state" role="status">Connecting…</span>
+    <span class="ms-auto text-secondary small" id="monitor-updated"></span>
+  </div>
+  <p class="text-secondary" id="monitor-detail">Reading the private Angie status endpoint.</p>
+  <div id="monitor-sample" hidden>
+  <div class="row row-cards">"#,
+    );
+    for (field, label, color) in [
+        ("requests", "Requests per second", "blue"),
+        ("sent", "Outbound traffic per second", "teal"),
+    ] {
+        write!(html, r#"<div class="col-md-6" data-native><div class="card"><div class="card-body">
+          <div class="subheader">{label}</div><div class="h1 mt-2" data-rate="{field}">—</div>
+          <svg class="text-{color}" viewBox="0 0 360 64" width="100%" height="64" preserveAspectRatio="none" role="img" aria-label="{label} over the last minute">
+            <path d="M0 4H360 M0 32H360 M0 60H360" stroke="currentColor" opacity=".15"/>
+            <polyline data-chart="{field}" points="" fill="none" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke"/>
+          </svg>
+          <div class="d-flex justify-content-between small text-secondary"><span>60 seconds ago</span><span>Now</span></div>
+        </div></div></div>"#).unwrap();
+    }
+    let cards: &[(&str, &[(&str, &str)])] = &[
+        (
+            "Connections",
+            &[
+                ("active", "Active"),
+                ("reading", "Reading"),
+                ("writing", "Writing"),
+                ("waiting", "Idle"),
+            ],
+        ),
+        (
+            "Service traffic",
+            &[
+                ("requests", "Requests"),
+                ("processing", "In progress"),
+                ("received", "Received"),
+                ("sent", "Sent"),
+            ],
+        ),
+        (
+            "Requests by protocol",
+            &[
+                ("http", "HTTP"),
+                ("https", "HTTPS"),
+                ("http2", "HTTP/2"),
+                ("http3", "HTTP/3"),
+            ],
+        ),
+        (
+            "Request latency",
+            &[
+                ("request_ms", "Mean"),
+                ("request_p95", "95th percentile"),
+                ("upstream_ms", "Upstream mean"),
+            ],
+        ),
+        (
+            "Open connections",
+            &[
+                ("websocket", "WebSockets"),
+                ("stream", "Other long-lived HTTP"),
+            ],
+        ),
+        (
+            "Errors",
+            &[
+                ("client_errors", "Client errors (4xx)"),
+                ("server_errors", "Server errors (5xx)"),
+                ("discarded", "Discarded"),
+                ("failures", "Upstream failures"),
+            ],
+        ),
+        (
+            "TLS handshakes",
+            &[
+                ("handshaked", "Completed"),
+                ("reuses", "Reused sessions"),
+                ("failed", "Failed"),
+                ("timedout", "Timed out"),
+            ],
+        ),
+        (
+            "Shared memory",
+            &[("used", "Pages in use"), ("free", "Pages free")],
+        ),
+    ];
+    for (index, (heading, fields)) in cards.iter().enumerate() {
+        let attr = if index == 0 { "" } else { " data-native" };
+        write!(
+            html,
+            r#"<div class="col-md-6 col-xl-3"{attr}><div class="card h-100"><div class="card-body">
+          <h3 class="card-title">{heading}</h3><dl class="mb-0">"#
+        )
+        .unwrap();
+        for &(key, label) in *fields {
+            write!(html, r#"<div class="d-flex justify-content-between gap-2 py-1"><dt class="text-secondary fw-normal">{label}</dt><dd class="fw-semibold mb-0" data-metric="{key}">—</dd></div>"#).unwrap();
+        }
+        html.push_str("</dl></div></div></div>");
+    }
+    html.push_str(r#"</div>
+    <p class="text-secondary small mt-3" data-native>Counters cover the current Angie runtime. Latency excludes successful upgrades and recognized long-lived streams. Charts collect samples while this tab is visible.</p>
+  </div>
+  <noscript>Enable JavaScript to display live monitoring.</noscript>
+</section>"#);
+}
+
+fn deadline(at: Option<u64>, now: u64, warning: &str) -> String {
+    let Some(t) = at.filter(|n| (1..=253_402_300_799).contains(n)) else {
+        return "—".into();
+    };
+    let mut stamp = format!(r#"<time data-time="{t}">{t}</time>"#);
+    if t <= now {
+        write!(stamp, r#" <span class="badge bg-red-lt">{warning}</span>"#).unwrap();
+    }
+    stamp
+}
+
+fn certificate_summary(data: &Inventory, now: u64) -> String {
+    let total = data.counts.certificates;
+    let expiry = deadline(data.earliest_expiry, now, "Expired");
+    let renewal = deadline(data.earliest_renewal, now, "Renewal due");
+    format!(
+        r#"<section class="card mb-3">
+  <div class="card-header"><h2 class="card-title"><a href="/certificates">TLS certificates</a></h2>
+    <span class="ms-auto text-secondary">{total} saved</span></div>
+  <div class="card-body">
+    <dl class="row mb-0"><dt class="col-md-4">Earliest expiry</dt><dd class="col-md-8">{expiry}</dd>
+    <dt class="col-md-4">Earliest renewal</dt><dd class="col-md-8">{renewal}</dd></dl>
+    <p class="text-secondary mb-0">Dates cover saved certificates with ready, pending or error status. This preview does not renew certificates.</p>
+  </div>
+</section>"#
+    )
+}
+
+fn certificate_list(data: &Inventory, now: u64) -> String {
+    let mut html = String::from(
+        r#"<div class="alert alert-info d-block"><strong>Read-only preview.</strong> Saved metadata does not verify the live certificate. Imported certificates need manual replacement. Times use your browser’s time zone. Up to 100 records are shown. Some aliases may be omitted.</div>"#,
+    );
+    html.push_str(&certificate_summary(data, now));
+    if !data.certificates.is_empty() {
+        html.push_str(r#"<div class="mb-3"><input class="form-control" data-filter placeholder="Filter certificates" type="search" aria-label="Filter certificates"></div>"#);
+    }
+    table(
+        &mut html,
+        "Certificates",
+        &[
+            "Domains",
+            "Source",
+            "Saved status",
+            "Expires",
+            "Renewal due",
+        ],
+        data.certificates.len().min(100),
+        data.counts.certificates,
+    );
+    for row in data.certificates.iter().take(100) {
+        let source = match row.source.as_str() {
+            "self_signed" => "Self-signed",
+            "internal" => "Internal CA",
+            "acme" => "Let's Encrypt",
+            "import" => "Imported PEM",
+            _ => "Unknown",
+        };
+        let (status, color) = match row.status.as_str() {
+            "revoked" => ("Revoked", "secondary"),
+            "revoking" => ("Revoking", "orange"),
+            "revoke_failed" => ("Revocation failed", "red"),
+            "awaiting_upload" => ("Awaiting upload", "orange"),
+            _ if row.deferred => ("Queued", "orange"),
+            "error" => ("Error", "red"),
+            "pending" => ("Pending", "orange"),
+            "ready" if row.expires_at.is_some_and(|t| t <= now) => ("Expired", "red"),
+            "ready" => ("Ready", "green"),
+            _ => ("Unknown", "secondary"),
+        };
+        let expiry = deadline(row.expires_at, now, "Expired");
+        let renewal = if row.source == "import" {
+            "Manual replacement".into()
+        } else {
+            deadline(row.renew_at, now, "Renewal due")
+        };
+        write!(html, r#"<tr data-row><th class="record-id" scope="row">{}</th><td class="text-wrap text-break">"#, row.id).unwrap();
+        if row.domains.is_empty() {
+            html.push_str("—");
+        }
+        for domain in row.domains.iter().take(16) {
+            write!(html, "<div><bdi>{}</bdi></div>", escape(domain)).unwrap();
+        }
+        write!(html,r#"</td><td>{source}</td><td><span class="badge bg-{color}-lt">{status}</span></td><td>{expiry}</td><td>{renewal}</td></tr>"#).unwrap();
+    }
+    if !data.certificates.is_empty() {
+        html.push_str("</tbody></table></div></section>");
+    }
+    html
+}
+
+fn dashboard(data: &Inventory, now: u64) -> String {
+    let counts = &data.counts;
     let mut html =
         String::from(r#"<section class="row row-cards mb-4" aria-label="Record counts">"#);
     for (label, count, color, url) in [
@@ -576,15 +800,29 @@ fn dashboard(counts: &Counts) -> String {
     html.push_str(r#"</section>
 <div class="alert alert-info d-block"><strong>Read-only preview.</strong> These counts come from the saved snapshot. Active services are enabled hosts and streams. Sign-in locks count saved block rules, excluding whitelist entries. Live traffic and new sign-in attempts are outside this snapshot.</div>
 <p class="text-secondary">Open <a href="/compatibility">Migration check</a> to see which saved services can run on container loopback.</p>"#);
+    if counts.certificates > 0 {
+        html.push_str(&certificate_summary(data, now));
+    }
+    live_monitoring(&mut html);
     html
 }
 
 fn records(data: Inventory, path: &str) -> String {
     const LIMIT: usize = 100;
-    let counts = data.counts;
-    if path == "/" {
-        return dashboard(&counts);
+    if matches!(path, "/" | "/certificates") {
+        // The snapshot is cached across page loads. Re-evaluate the UTC
+        // warning boundaries at display time without another database read.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        return if path == "/" {
+            dashboard(&data, now)
+        } else {
+            certificate_list(&data, now)
+        };
     }
+    let counts = data.counts;
     let mut html = String::from(
         r#"<div class="alert alert-info d-block"><strong>Read-only preview.</strong> Optional routing is restricted to container loopback. The saved state can differ from the routes in use. Each list shows up to 100 records. Private destinations, source paths and some aliases are omitted.</div>"#,
     );
@@ -696,6 +934,7 @@ pub(super) fn overview(csrf: &str, path: &str, data: &str) -> String {
     let title = match path {
         "/hosts" => "Hosts",
         "/streams" => "Streams",
+        "/certificates" => "Certificates",
         "/inventory" => "Inventory",
         "/" => "Overview",
         _ => return String::new(),
@@ -743,6 +982,7 @@ mod tests {
             r#"href="/""#,
             r#"href="/hosts""#,
             r#"href="/streams""#,
+            r#"href="/certificates""#,
             r#"href="/inventory""#,
             r#"href="/updates""#,
             r#"href="/compatibility""#,
@@ -804,6 +1044,48 @@ mod tests {
             assert!(!overview("csrf", path, "PRIVATE").contains("PRIVATE"));
         }
         assert!(overview("csrf", "/undesired", &data).is_empty());
+    }
+
+    #[test]
+    fn certificates_are_read_only_and_recheck_dates_after_cached_reads() {
+        let payload = json!({
+            "counts":{"hosts":0,"streams":0,"lists":0,"members":0,"users":1,"certificates":4},
+            "earliest_expiry": 200, "earliest_renewal": 100,
+            "hosts":[],"streams":[],
+            "certificates":[
+                {"id":1,"domains":["a.test","*.test","<img>"],"source":"acme","deferred":true,"expires_at":200,"renew_at":100,"status":"ready","private_key":"PRIVATE"},
+                {"id":2,"domains":[],"source":"import","deferred":false,"expires_at":210,"status":"ready","name":"PRIVATE","path":"PRIVATE"},
+                {"id":3,"domains":[],"source":"self_signed","deferred":false,"status":"revoked","error":"PRIVATE"},
+                {"id":4,"domains":[],"source":"PRIVATE","deferred":false,"status":"PRIVATE"}
+            ]
+        });
+        let html = overview("key", "/certificates", &payload.to_string());
+        assert_admin_assets(&html);
+        for expected in [
+            r#"aria-current="page" href="/certificates""#,
+            "Showing 4 of 4",
+            "Let's Encrypt",
+            "Queued",
+            "Imported PEM",
+            "Manual replacement",
+            "Revoked",
+            "&lt;img&gt;",
+            "Unknown",
+            r#"<time data-time="210">"#,
+        ] {
+            assert!(html.contains(expected), "{expected}");
+        }
+        assert!(!html.contains("PRIVATE"));
+        assert_eq!(html.matches("<form ").count(), 1);
+        assert!(html.contains(r#"action="/logout""#));
+        let data: Inventory = serde_json::from_value(payload).unwrap();
+        let before = dashboard(&data, 99);
+        assert!(!before.contains("Renewal due") && !before.contains("Expired"));
+        let due = dashboard(&data, 100);
+        assert!(due.contains("Renewal due") && !due.contains("Expired"));
+        let expired = dashboard(&data, 200);
+        assert!(expired.contains("Expired") && !expired.contains("a.test"));
+        assert!(!overview("key", "/certificates", "{}").contains("Renewal due"));
     }
 
     #[test]

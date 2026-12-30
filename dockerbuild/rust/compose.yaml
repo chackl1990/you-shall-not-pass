@@ -5,6 +5,7 @@ services:
     image: ${YSNP_RUST_IMAGE:-ysnp-rust-dev-angie:local}
     pull_policy: never
     environment:
+      YSNP_RUST_METRICS: "${YSNP_RUST_METRICS:-0}"
       YSNP_RUST_ROUTING: "${YSNP_RUST_ROUTING:-0}"
     ports:
       - "127.0.0.1:8181:8181"

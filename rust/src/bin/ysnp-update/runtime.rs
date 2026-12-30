@@ -5,7 +5,7 @@ use std::{
     fs::{self, File},
     io,
     os::{
-        fd::AsRawFd,
+        fd::{AsRawFd, FromRawFd},
         unix::{
             ffi::OsStrExt,
             fs::{MetadataExt, OpenOptionsExt},
@@ -107,7 +107,8 @@ fn routing(value: Option<&OsStr>) -> Result<&'static str> {
     match value.map(OsStr::as_bytes) {
         None | Some(b"0") => Ok("0"),
         Some(b"1") => Ok("1"),
-        _ => Err("YSNP_RUST_ROUTING must be 0 or 1".into()),
+        Some(b"test") => Ok("test"),
+        _ => Err("YSNP_RUST_ROUTING must be 0, 1 or test".into()),
     }
 }
 
@@ -135,17 +136,50 @@ fn root_command(dir: &Path, binary: &str, mode: &str) -> Command {
     command
 }
 
+fn console_profile(dir: &Path, mask: &libc::sigset_t) -> Result<File> {
+    let fd = unsafe {
+        libc::memfd_create(
+            c"ysnp-management".as_ptr(),
+            libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
+        )
+    };
+    check(fd)?;
+    let raw = unsafe { File::from_raw_fd(fd) };
+    // Leave descriptors 3 and 4 available for the service socket and ELF.
+    let fd = unsafe { libc::fcntl(raw.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 10) };
+    check(fd)?;
+    let profile = unsafe { File::from_raw_fd(fd) };
+    drop(raw);
+    let mut helper = root_command(dir, "ysnp-management", "console-profile");
+    helper.arg(fd.to_string());
+    unsafe {
+        helper.pre_exec(move || check(libc::fcntl(fd, libc::F_SETFD, 0)));
+    }
+    preflight(&mut helper, mask, "management profile rejected")?;
+    check(unsafe {
+        libc::fcntl(
+            fd,
+            libc::F_ADD_SEALS,
+            libc::F_SEAL_WRITE | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL,
+        )
+    })?;
+    if !(1..=8 * 1024 * 1024).contains(&profile.metadata()?.len()) {
+        return Err("invalid management profile length".into());
+    }
+    Ok(profile)
+}
+
 enum Worker<'a> {
-    Management(&'a UnixStream),
+    Management(&'a UnixStream, &'a File),
     Certificates,
 }
 
 fn worker(dir: &Path, role: Worker<'_>) -> Result<i32> {
     let (binary, uid, channel) = match role {
-        Worker::Management(socket) => (
+        Worker::Management(socket, profile) => (
             dir.join("ysnp-management"),
             SERVICE,
-            Some(socket.as_raw_fd()),
+            Some((socket.as_raw_fd(), profile.as_raw_fd())),
         ),
         Worker::Certificates => (dir.join("ysnp-certificates"), CERTIFICATES, None),
     };
@@ -160,7 +194,10 @@ fn worker(dir: &Path, role: Worker<'_>) -> Result<i32> {
         return Err("unsafe worker executable".into());
     }
     let program = CString::new(binary.as_os_str().as_bytes())?;
-    let exe = file.as_raw_fd();
+    let descriptor = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 5) };
+    check(descriptor)?;
+    let executable = unsafe { File::from_raw_fd(descriptor) };
+    let exe = executable.as_raw_fd();
     if exe < 3 || (exe == 3 && channel.is_some()) {
         return Err("conflicting service descriptors".into());
     }
@@ -181,10 +218,12 @@ fn worker(dir: &Path, role: Worker<'_>) -> Result<i32> {
     unsafe {
         command.pre_exec(move || {
             reset_child()?;
-            let first = if let Some(fd) = channel {
+            let first = if let Some((fd, profile)) = channel {
                 check(libc::dup2(fd, 3))?;
                 check(libc::fcntl(3, libc::F_SETFD, 0))?;
-                4u32
+                check(libc::dup2(profile, 4))?;
+                check(libc::fcntl(4, libc::F_SETFD, 0))?;
+                5u32
             } else {
                 3u32
             };
@@ -224,7 +263,7 @@ fn worker(dir: &Path, role: Worker<'_>) -> Result<i32> {
     Ok(command.spawn()?.id() as i32)
 }
 
-fn broker(dir: &Path, parent: UnixStream, client: &UnixStream) -> Result<i32> {
+fn broker(dir: &Path, profile: &File, parent: UnixStream, client: &UnixStream) -> Result<i32> {
     let pid = unsafe { libc::fork() };
     check(pid)?;
     if pid == 0 {
@@ -232,6 +271,7 @@ fn broker(dir: &Path, parent: UnixStream, client: &UnixStream) -> Result<i32> {
         // a separate process so slow downloads cannot stall signal forwarding.
         unsafe {
             libc::close(client.as_raw_fd());
+            libc::close(profile.as_raw_fd());
             if libc::setpgid(0, 0) != 0
                 || libc::clearenv() != 0
                 || libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) != 0
@@ -253,6 +293,7 @@ struct Children {
     broker: i32,
     gateway: i32,
     certificates: i32,
+    monitoring: i32,
 }
 
 fn send(pid: i32, sig: i32) {
@@ -271,13 +312,14 @@ fn stop_group(pid: i32) {
 }
 
 impl Children {
-    fn ids(&self) -> [i32; 5] {
+    fn ids(&self) -> [i32; 6] {
         [
             self.guard,
             self.management,
             self.broker,
             self.gateway,
             self.certificates,
+            self.monitoring,
         ]
     }
     fn stop(&self, sig: i32) {
@@ -295,6 +337,7 @@ impl Children {
             &mut self.broker,
             &mut self.gateway,
             &mut self.certificates,
+            &mut self.monitoring,
         ] {
             if *entry == pid {
                 *entry = 0;
@@ -449,7 +492,16 @@ pub(super) fn launch(dir: &Path, mode: &str) -> Result<()> {
         return Err("invalid runtime launch".into());
     }
     let routing = routing(std::env::var_os("YSNP_RUST_ROUTING").as_deref())?;
+    let scrape = match std::env::var_os("YSNP_RUST_METRICS")
+        .as_deref()
+        .map(OsStr::as_bytes)
+    {
+        None | Some(b"0") => false,
+        Some(b"1") => true,
+        _ => return Err("YSNP_RUST_METRICS must be 0 or 1".into()),
+    };
     let mask = block_signals()?;
+    let profile = console_profile(dir, &mask)?;
     preflight(
         root_command(dir, "ysnp-management", "prepare-routes").arg(routing),
         &mask,
@@ -472,10 +524,18 @@ pub(super) fn launch(dir: &Path, mode: &str) -> Result<()> {
         .spawn()?
         .id() as i32;
     children.guard = root_command(dir, "ysnp-supervisor", "run").spawn()?.id() as i32;
-    // Allocate the client first so fd 3 is occupied even after the fork.
+    let mut monitor = root_command(dir, "ysnp-management", "monitoring");
+    if std::env::var_os("YSNP_METRICS_TOKEN_FILE").is_some() {
+        monitor.env("YSNP_METRICS_TOKEN_FILE", "configured");
+    }
+    if scrape {
+        monitor.arg("--scrape");
+    }
+    children.monitoring = monitor.spawn()?.id() as i32;
     let (client, parent) = UnixStream::pair()?;
-    children.broker = broker(dir, parent, &client)?;
-    children.management = worker(dir, Worker::Management(&client))?;
+    children.broker = broker(dir, &profile, parent, &client)?;
+    children.management = worker(dir, Worker::Management(&client, &profile))?;
+    drop(profile);
     drop(client);
     children.supervise(&mask)
 }
@@ -489,9 +549,11 @@ fn tracks_only_owned_service_processes() {
         broker: 12,
         gateway: 13,
         certificates: 14,
+        monitoring: 16,
     });
     assert!(!children.remove(15));
-    assert_eq!(children.ids(), [10, 11, 12, 13, 14]);
+    assert_eq!(children.ids(), [10, 11, 12, 13, 14, 16]);
+    assert!(children.remove(16));
     assert!(children.remove(13));
     assert!(!children.remove(0));
     assert!(children.remove(14));
@@ -506,6 +568,7 @@ fn tracks_only_owned_service_processes() {
 #[test]
 fn routing_is_disabled_by_default_and_rejects_ambiguous_values() {
     assert_eq!(routing(None).unwrap(), "0");
+    assert_eq!(routing(Some(OsStr::new("test"))).unwrap(), "test");
     assert_eq!(routing(Some(OsStr::new("0"))).unwrap(), "0");
     assert_eq!(routing(Some(OsStr::new("1"))).unwrap(), "1");
     for invalid in [

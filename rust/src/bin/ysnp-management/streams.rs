@@ -42,7 +42,7 @@ fn port(raw: &Value) -> Result<u16> {
     Ok(n)
 }
 fn reserved(n: u16) -> bool {
-    n < 1024 || matches!(n, 8181 | 19080 | 19081 | 19082 | 19083 | 19443)
+    n < 1024 || matches!(n, 8181 | 8182 | 19080 | 19081 | 19082 | 19083 | 19443)
 }
 fn limit(row: &Value, name: &str, default: u64) -> Result<u64> {
     match row.get(name) {
@@ -105,11 +105,10 @@ impl Snapshot {
                     return Err("stream listener conflict".into());
                 }
             }
+            // Policy::compile handles both defaults and allow/deny conflicts.
+            // Even a full login exception for an authenticated stream only
+            // waives credentials at the portal. It still needs a browser lease.
             if row["login"] != "none"
-                || row["default_rule"] != "deny"
-                || !row["allow_ids"]
-                    .as_array()
-                    .is_some_and(|ids| !ids.is_empty())
                 || ["stream_tls", "migration_blocked", "cloudflare_only"]
                     .iter()
                     .any(|&k| row.get(k).is_some_and(|v| v != false))
@@ -171,7 +170,9 @@ impl Snapshot {
         let Some([op, rev, id, ip, proto]) = msg.as_array().map(Vec::as_slice) else {
             return false;
         };
-        if op != "allow" || rev != &json!(REV) {
+        if op != "allow"
+            || !matches!(rev.as_array().map(Vec::as_slice), Some([a,b]) if *a == REV[0] && *b == REV[1])
+        {
             return false;
         }
         let Some(service) = id.as_u64().and_then(|id| self.policies.get(&id)) else {
@@ -416,6 +417,85 @@ mod tests {
     }
 
     #[test]
+    fn static_deny_and_default_for_new_flows_and_rechecks() -> Result<()> {
+        let mut r = row();
+        r["default_rule"] = json!("allow");
+        r["deny_ids"] = json!([2]);
+        r["allow_ids"] = json!([]);
+        r["bypass_ids"] = json!([2]);
+        r["logic"] = json!("or");
+        let rules = policy(r.clone())?;
+        assert_eq!(rules.routes.len(), 1);
+        for proto in [json!("tcp"), json!("udp"), Value::Null] {
+            for (ip, allowed) in [
+                ("127.0.0.1", false),
+                ("127.0.0.2", true),
+                ("10.0.0.1", false),
+            ] {
+                assert_eq!(
+                    rules.permit(&json!(["allow", REV, 5, ip, proto]), 3),
+                    allowed
+                );
+            }
+        }
+        r["default_rule"] = json!("deny");
+        let closed = policy(r)?;
+        assert!(!closed.permit(&json!(["allow", REV, 5, "127.0.0.2", "tcp"]), 3));
+        Ok(())
+    }
+
+    #[test]
+    fn combined_ranges_respect_conflict_global_blocks_and_invalid_sources() -> Result<()> {
+        let mut lists = lists();
+        lists.push(
+            json!({"id":3,"name":"local subnet","type":"network","entries":["127.0.0.0/30"]}),
+        );
+        lists.push(json!({"id":4,"name":"local group","type":"combined","list_ids":[3]}));
+        let mut r = row();
+        r["allow_ids"] = json!([4]);
+        r["deny_ids"] = json!([2]);
+        let build = |r: &Value, settings: Value, lists: &[Value]| {
+            Snapshot::build(&settings, std::slice::from_ref(r), lists, &[])
+        };
+        let rules = build(&r, json!({}), &lists)?;
+        assert!(!rules.permit(&request(), 3));
+        assert!(rules.permit(&json!(["allow", REV, 5, "127.0.0.2", "udp"]), 3));
+        assert!(!rules.permit(&json!(["allow", REV, 5, "127.0.0.4", "udp"]), 3));
+        r["conflict"] = json!("allow");
+        assert!(build(&r, json!({}), &lists)?.permit(&request(), 3));
+        assert!(!build(&r, json!({"global_ids":[2]}), &lists)?.permit(&request(), 3));
+        r["default_rule"] = json!("allow");
+        r["deny_ids"] = json!([4]);
+        r["allow_ids"] = json!([]);
+        for source in ["dns", "country", "feed"] {
+            lists[1]["type"] = json!(source);
+            assert!(build(&r, json!({}), &lists)?.routes.is_empty());
+        }
+        lists[2]["list_ids"] = json!([4]);
+        assert!(build(&r, json!({}), &lists)?.routes.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn network_exemption_never_opens_browser_guarded_streams() -> Result<()> {
+        for (login, key, value) in [
+            ("gui", "bypass_ids", json!([2])),
+            ("gui_totp", "logic", json!("or")),
+            ("totp", "otp_bypass_ids", json!([2])),
+        ] {
+            let mut r = row();
+            r["login"] = json!(login);
+            r[key] = value;
+            let acl = Policy::compile(&json!({}), Some(&r), "streams:5", &lists(), &[])?;
+            assert_eq!(acl.check("127.0.0.1", 3), Decision::Allow);
+            let rules = policy(r)?;
+            assert!(rules.routes.is_empty());
+            assert!(!rules.permit(&request(), 3));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn skip_unsupported_and_invalid_routes() -> Result<()> {
         for (k, v) in [
             ("login", json!("gui")),
@@ -423,16 +503,19 @@ mod tests {
             ("enabled", json!(false)),
             ("stream_tls", json!(true)),
             ("migration_blocked", json!(true)),
-            ("allow_ids", json!([])),
             ("allow_ids", json!([88])),
-            ("default_rule", json!("allow")),
+            ("deny_ids", json!([88])),
+            ("default_rule", json!("invalid")),
+            ("conflict", json!("invalid")),
             ("incoming_port", json!("19080")),
             ("incoming_port", json!(8181)),
+            ("incoming_port", json!(8182)),
             ("incoming_port", json!(443)),
             ("target", json!("example.com")),
             ("target", json!("0.0.0.0")),
             ("port", json!(19443)),
             ("port", json!(19081)),
+            ("port", json!(8182)),
         ] {
             let mut r = row();
             r[k] = v;

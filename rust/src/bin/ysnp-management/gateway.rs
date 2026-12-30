@@ -2,6 +2,8 @@
 //! renderer can write configuration. The request service runs as UID 111.
 #[path = "gateway/browser.rs"]
 mod browser;
+#[path = "gateway/destinations.rs"]
+mod destinations;
 #[path = "gateway/portal.rs"]
 mod portal;
 #[path = "gateway/report.rs"]
@@ -10,7 +12,7 @@ use super::{locks::Locks, streams};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     fs::{self, File, Permissions},
     io::{self, Read, Write},
     net::IpAddr,
@@ -69,6 +71,7 @@ struct Plan {
     names: Vec<String>,
     certificates: HashMap<u64, Vec<String>>,
     hosts: HashMap<String, Host>,
+    files: HashMap<String, String>,
 }
 
 fn certificate_id(row: &Value) -> Result<Option<u64>> {
@@ -134,33 +137,29 @@ fn plan(data: Option<&GatewayData>) -> Result<Plan> {
         names: vec!["localhost".into()],
         certificates: HashMap::new(),
         hosts: HashMap::new(),
+        files: HashMap::new(),
     };
     let Some(data) = data else { return Ok(result) };
-    let mut used = HashSet::new();
-    // A skipped or folder-specific service must never fall through to a
-    // broader wildcard. Reserve every hostname, including disabled records.
-    for row in &data.hosts {
-        let mut own = HashSet::new();
-        for name in row["domains"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-        {
-            let base = name
-                .split('/')
-                .next()
-                .unwrap()
-                .trim_end_matches('.')
-                .to_ascii_lowercase();
-            if base.starts_with("*.") {
-                return Err("wildcard requires complete host coverage".into());
-            }
-            if own.insert(base.clone()) && !used.insert(base) {
-                return Err("overlapping snapshot hostnames".into());
-            }
-        }
+    if data.settings["monitoring_enabled"] == true
+        && data
+            .settings
+            .get("native_metrics")
+            .is_none_or(|v| v == true)
+    {
+        result.config = result
+            .config
+            .replace(
+                " default_server;",
+                " default_server; status_zone default_http;",
+            )
+            .replace(
+                "quic reuseport default_server; status_zone default_http;",
+                "quic reuseport default_server;",
+            );
+        result.config.push_str(super::monitoring::NATIVE);
+        result.config.push('\n');
     }
+    routes::check_overlap(&data.hosts, &data.streams, &data.settings)?;
     for row in &data.hosts {
         if row["enabled"] != true {
             continue;
@@ -191,9 +190,46 @@ fn plan(data: Option<&GatewayData>) -> Result<Plan> {
         {
             return Err("duplicate host id".into());
         }
+        for (name, body) in routes::pages(row, &data.settings)? {
+            if body.len() > 256 * 1024 || !ysnp::isolation::asset(&name) {
+                return Err("invalid generated error page".into());
+            }
+            result.files.entry(name).or_insert_with(|| body.to_string());
+        }
         result.config.push_str(&conf);
     }
+    routes::check_pool_limit(&result.config)?;
     Ok(result)
+}
+
+// Docker forwards host-loopback publications to the container interface.
+// Reject any unsupported active service before opening these listeners. Do
+// not change the health, API, relay or private management bindings.
+fn host_test(config: &mut Plan, data: &GatewayData) -> Result<()> {
+    for row in &data.hosts {
+        if !row["enabled"].is_boolean()
+            || (row["enabled"] == true
+                && !config.hosts.contains_key(&format!("/hosts/{}", row["id"])))
+        {
+            return Err("unsupported active host, check the compatibility report".into());
+        }
+    }
+    let streams = streams::supported(data)?;
+    for row in &data.streams {
+        if !row["enabled"].is_boolean()
+            || (row["enabled"] == true
+                && !row["id"].as_u64().is_some_and(|id| streams.contains(&id)))
+        {
+            return Err("unsupported active stream, check the compatibility report".into());
+        }
+    }
+    for port in [19080, 19443] {
+        config.config = config.config.replace(
+            &format!("listen 127.0.0.1:{port}"),
+            &format!("listen 0.0.0.0:{port}"),
+        );
+    }
+    Ok(())
 }
 
 fn pem(label: &str, der: &[u8]) -> String {
@@ -225,10 +261,34 @@ fn prepare(plan: &Plan, create: bool, data: Option<&GatewayData>) -> Result<()> 
     let root = Path::new(CONFIG);
     ysnp::isolation::gateway_dir(CONFIG, 0)?;
     let existing = root.join("routes.conf").try_exists()?;
+    let mut budget = 8 * 1024 * 1024usize;
+    let mut account = |bytes: usize| -> Result<()> {
+        budget = budget
+            .checked_sub(bytes.next_multiple_of(4096))
+            .ok_or("generated configuration exceeds 8 MiB")?;
+        Ok(())
+    };
+    account(plan.config.len())?;
+    account(routes::HTTP01.len())?;
+    account(256 * 1024)?;
+    for (name, value) in &plan.files {
+        if !ysnp::isolation::asset(name) {
+            return Err("unexpected asset name".into());
+        }
+        account(value.len())?;
+        if existing || !create {
+            if fs::read(root.join(name))? != value.as_bytes() {
+                return Err("configuration asset changed, recreate the preview".into());
+            }
+        } else {
+            file(name, value)?;
+        }
+    }
     if create {
         for (&id, names) in &plan.certificates {
             let (cert, key) = certificate(data.ok_or("no data")?, id, names)?;
             for (ext, value) in [("pem", cert), ("key", key)] {
+                account(value.len())?;
                 let name = format!("server-{id}.{ext}");
                 if existing {
                     if fs::read(root.join(&name))? != value {
@@ -655,7 +715,8 @@ pub(super) fn command(args: &[String]) -> Result<()> {
             let dir = Path::new("/data");
             super::snapshot_files(dir)?;
             drop(ysnp::isolation::exec_gate()?);
-            let data = ysnp::store::gateway(dir)?;
+            let mut data = ysnp::store::gateway(dir)?;
+            destinations::prepare(&mut data)?;
             report::show(&data)?;
             return Ok(());
         }
@@ -681,16 +742,29 @@ pub(super) fn command(args: &[String]) -> Result<()> {
     if unsafe { libc::geteuid() } != 0 {
         return Err("root startup helper required".into());
     }
-    let data = match args[1].as_str() {
+    let mut data = match args[1].as_str() {
         "0" => None,
-        "1" => {
+        "1" | "test" => {
             let dir = Path::new("/data");
             super::snapshot_files(dir)?;
             Some(ysnp::store::gateway(dir)?)
         }
         _ => return Err("invalid routing flag".into()),
     };
-    let plan = plan(data.as_ref())?;
+    let ca = data
+        .as_mut()
+        .map(destinations::prepare)
+        .transpose()?
+        .unwrap_or_default();
+    let mut plan = plan(data.as_ref())?;
+    for (name, pem) in ca {
+        if plan.config.contains(&format!("/run/config/{name};")) {
+            plan.files.insert(name, pem);
+        }
+    }
+    if args[1] == "test" {
+        host_test(&mut plan, data.as_ref().ok_or("missing snapshot")?)?;
+    }
     let create = args[0] == "prepare-routes";
     if create && let Some(data) = &data {
         streams::supported(data)?;
@@ -736,11 +810,29 @@ fn disabled_and_protected_names_never_become_public() -> Result<()> {
         user_lists: vec![],
     };
     assert_eq!(plan(Some(&data))?.hosts.len(), 1);
+    let mut bridged = plan(Some(&data))?;
+    host_test(&mut bridged, &data)?;
+    assert!(bridged.config.contains("listen 0.0.0.0:19443 quic;"));
+    assert!(bridged.config.contains("listen 0.0.0.0:19080;"));
+    assert!(!bridged.config.contains("listen 127.0.0.1:"));
+    data.streams
+        .push(json!({"id":8,"enabled":true,"login":"gui"}));
+    assert!(host_test(&mut bridged, &data).is_err());
+    data.streams.clear();
     data.hosts[0]["login"] = json!("gui_totp");
     assert!(plan(Some(&data))?.hosts.is_empty());
+    assert!(host_test(&mut plan(Some(&data))?, &data).is_err());
     data.hosts.push(host);
     assert!(plan(Some(&data)).is_err());
     data.hosts[0]["domains"] = json!(["*.local"]);
+    assert!(plan(Some(&data)).is_err());
+    data.hosts.pop();
+    data.hosts[0]["domains"] = json!(["*.lab.example.org"]);
+    assert!(plan(Some(&data))?.hosts.is_empty());
+    data.hosts[0]["login"] = json!("none");
+    assert_eq!(plan(Some(&data))?.hosts.len(), 1);
+    data.hosts
+        .push(json!({"id":8,"enabled":false,"domains":["app.lab.example.org"]}));
     assert!(plan(Some(&data)).is_err());
     Ok(())
 }

@@ -1,5 +1,5 @@
 //! Generate a disposable, offline dataset for the private loopback probes.
-//! Usage: gateway_fixture NEW_DIRECTORY
+//! Usage: gateway_fixture NEW_DIRECTORY [--admin]
 //! Never deploy these public demonstration credentials or expose this fixture.
 use argon2::password_hash::rand_core::{OsRng, RngCore};
 use base64::{
@@ -79,7 +79,7 @@ fn certificate(dir: &Path) -> Result<()> {
     )
 }
 
-fn create(dir: &Path) -> Result<()> {
+fn create(dir: &Path, admin: bool) -> Result<()> {
     private_dir(dir)?;
     let dir = dir.canonicalize()?;
     let master = random()?;
@@ -99,9 +99,11 @@ fn create(dir: &Path) -> Result<()> {
          CREATE TABLE metrics_auth(id INTEGER PRIMARY KEY, encrypted_key TEXT NOT NULL);
          CREATE TABLE used_codes(key TEXT PRIMARY KEY, at INTEGER NOT NULL);",
     )?;
+    let metrics_key = URL_SAFE_NO_PAD.encode(random()?);
+    write_new(&dir.join("metrics-probe.token"), metrics_key.as_bytes())?;
     tx.execute(
         "INSERT INTO metrics_auth VALUES(1,?)",
-        [secrets.encrypt(URL_SAFE_NO_PAD.encode(random()?).as_bytes())?],
+        [secrets.encrypt(metrics_key.as_bytes())?],
     )?;
     let insert = |kind: &str, row: Value| -> Result<()> {
         tx.execute(
@@ -116,12 +118,20 @@ fn create(dir: &Path) -> Result<()> {
     };
     insert(
         "settings",
-        json!({"id":1,"check":secrets.encrypt(b"gate")?}),
+        json!({"id":1,"check":secrets.encrypt(b"gate")?,"monitoring_enabled":true,"metrics_allow_ids":[2]}),
     )?;
     insert(
         "lists",
         json!({"id":2,"type":"ip","name":"loopback","entries":["127.0.0.1"]}),
     )?;
+    if admin {
+        insert(
+            "users",
+            json!({"id":201,"username":"alice","enabled":true,"admin":true,
+            "password_hash":bcrypt::hash("SyntheticAdministrator_12345",6)?,
+            "totp_required":true,"totp_secret":secrets.encrypt(DEMO_FACTOR.as_bytes())?}),
+        )?;
+    }
     for list in [3, 15] {
         insert(
             "user_lists",
@@ -175,7 +185,9 @@ fn create(dir: &Path) -> Result<()> {
     ] {
         row["id"] = json!(id);
         row["domains"] = json!([format!("{name}.test")]);
-        row["enabled"] = json!(true);
+        // Include an invalid active host only for the exclusion probe.
+        // The admin dataset also exercises strict Docker host validation.
+        row["enabled"] = json!(!admin || id != 14);
         row["type"] = json!("proxy");
         row["target"] = json!("127.0.0.1");
         row["scheme"] = json!("http");
@@ -218,19 +230,24 @@ fn create(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn destination(mut args: impl Iterator<Item = OsString>) -> Result<PathBuf> {
+fn destination(mut args: impl Iterator<Item = OsString>) -> Result<(PathBuf, bool)> {
     let Some(path) = args.next() else {
-        return Err("Usage: gateway_fixture NEW_DIRECTORY".into());
+        return Err("Usage: gateway_fixture NEW_DIRECTORY [--admin]".into());
+    };
+    let admin = match args.next() {
+        None => false,
+        Some(a) if a == "--admin" => true,
+        _ => return Err("invalid fixture option".into()),
     };
     if args.next().is_some() || path.is_empty() || path.as_bytes().starts_with(b"-") {
-        return Err("Usage: gateway_fixture NEW_DIRECTORY".into());
+        return Err("Usage: gateway_fixture NEW_DIRECTORY [--admin]".into());
     }
-    Ok(path.into())
+    Ok((path.into(), admin))
 }
 
 fn main() -> Result<()> {
-    let dir = destination(std::env::args_os().skip(1))?;
-    create(&dir)?;
+    let (dir, admin) = destination(std::env::args_os().skip(1))?;
+    create(&dir, admin)?;
     println!("Created a private test snapshot with public demo credentials. Never expose it.");
     Ok(())
 }
@@ -247,16 +264,33 @@ mod tests {
     }
 
     #[test]
+    fn isolated_admin_fixture_requires_the_real_second_factor() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("ysnp-demo-admin-{}", std::process::id()));
+        create(&dir, true)?;
+        let _cleanup = Temp(dir.clone());
+        let profile = ysnp::store::console_profile(&dir)?;
+        assert_eq!(profile["users"][0]["ysnp_totp_plain"], DEMO_FACTOR);
+        assert!(
+            profile["users"][0]["password_hash"]
+                .as_str()
+                .is_some_and(ysnp::basic::usable)
+        );
+        assert_eq!(profile["users"].as_array().unwrap().len(), 1);
+        Ok(())
+    }
+
+    #[test]
     fn private_snapshot_roundtrip() -> Result<()> {
         let root =
             std::env::temp_dir().join(format!("ysnp-demo-{}", URL_SAFE_NO_PAD.encode(random()?)));
         private_dir(&root)?;
         let temp = Temp(root);
         let dir = temp.0.join("data");
-        create(&dir)?;
+        create(&dir, false)?;
         assert_eq!(dir.metadata()?.mode() & 0o777, 0o700);
         for path in [
             "master.key",
+            "metrics-probe.token",
             "gate.sqlite",
             "certificates/live/tls.test--12/privkey.pem",
         ] {
@@ -288,8 +322,8 @@ mod tests {
         let cert = &data.certificates[0];
         ysnp::live_certs::pair(&dir, cert, &["tls.test".into()])?;
         assert!(ysnp::live_certs::pair(&dir, cert, &["other.test".into()]).is_err());
-        assert!(create(&dir).is_err());
-        assert!(create(&temp.0).is_err());
+        assert!(create(&dir, false).is_err());
+        assert!(create(&temp.0, false).is_err());
         assert_eq!(ysnp::store::inspect(&dir)?, 21);
         Ok(())
     }

@@ -8,7 +8,7 @@ trap 'rm -rf "$work"' EXIT
 cp install.sh update.sh "$work/"
 mkdir -p "$work/dockerbuild/rust"
 cp dockerbuild/rust/build.sh "$work/dockerbuild/rust/"
-unset YSNP_RUST_ROUTING INSTALLED_ROUTING
+unset YSNP_RUST_ROUTING INSTALLED_ROUTING YSNP_RUST_METRICS INSTALLED_METRICS
 export TEST_ROOT="$work" PATH="$work:$PATH"
 # Never inherit the production checkout's Compose settings.
 export COMPOSE_PROJECT_NAME=production COMPOSE_FILE=compose.yaml COMPOSE_REMOVE_ORPHANS=1
@@ -39,6 +39,7 @@ fi
 if [ "$1" = inspect ]; then
     case "$*" in
         *'.Config.Env'*'YSNP_RUST_ROUTING'*) printf '%s\n' "${INSTALLED_ROUTING-}" ;;
+        *'.Config.Env'*'YSNP_RUST_METRICS'*) printf '%s\n' "${INSTALLED_METRICS-}" ;;
         *'/data'*) echo "${DATA_SOURCE:-}" ;;
         *'/opt/angie/usr/sbin'*) echo "${OVERRIDE:-}" ;;
         *) exit 88 ;;
@@ -47,9 +48,17 @@ if [ "$1" = inspect ]; then
 fi
 test "$1 $2 $3 $4 $5" = 'compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml'
 shift 5
-if [ "$1" = -f ]; then
+if [ "$1" = -f ] && [ "$2" = dockerbuild/rust/install-data.yaml ]; then
     test "$2" = dockerbuild/rust/install-data.yaml
     printf '%s\n' "$YSNP_RUST_DATA" >>"$TEST_ROOT/binds"
+    shift 2
+fi
+if [ "${YSNP_RUST_ROUTING-0}" = test ]; then
+    test "$1 $2" = '-f dockerbuild/rust/test-host.yaml'
+    shift 2
+fi
+if [ "${YSNP_RUST_METRICS-0}" = 1 ]; then
+    test "$1 $2" = '-f dockerbuild/rust/test-metrics.yaml'
     shift 2
 fi
 printf '%s\n' "$*" >>"$TEST_ROOT/calls"
@@ -60,6 +69,8 @@ case "$*" in
         printf '%s\n' "${YSNP_RUST_ROUTING-missing}" >>"$TEST_ROOT/routing"
         case "$*" in *'launch check') exit "${PROBE:-0}" ;; esac ;;
     build*) exit 85 ;;
+    *'angie admin-compatibility'|*'ysnp-management admin-compatibility') exit "${ADMIN_CHECK:-0}" ;;
+    *'angie compatibility'|*'ysnp-management compatibility') exit 0 ;;
     *'angie check-store'|*'ysnp-management check-store') exit "${STORE:-0}" ;;
     *'ysnp-update stage'*) exit "${STAGE:-0}" ;;
     'exec -T --user 110:110 angie /usr/local/bin/ysnp-management ready')
@@ -104,6 +115,9 @@ for bad in '' 01 false true 2; do
     YSNP_RUST_ROUTING=$bad reject ./update.sh
     test ! -s calls
 done
+YSNP_RUST_METRICS=bad reject ./install.sh
+YSNP_RUST_METRICS=1 reject ./install.sh
+YSNP_RUST_ROUTING=test reject ./install.sh
 YSNP_RUST_ROUTING=1 reject ./install.sh
 no_build
 reject ./install.sh --data missing
@@ -172,6 +186,9 @@ echo wal >data/gate.sqlite-wal
 reject ./install.sh
 echo shm >data/gate.sqlite-shm
 STORE=1 reject ./install.sh
+ADMIN_CHECK=1 reject ./install.sh
+YSNP_RUST_ROUTING=test YSNP_RUST_METRICS=1 run_test ./install.sh
+expect_routing test
 YSNP_RUST_ROUTING=1 run_test ./install.sh
 expect_routing 1
 grep -q '^buildx create .*cpu-quota=400000 ' calls
@@ -259,3 +276,13 @@ for old in 0 1; do
     grep -q '^buildx create .*cpu-quota=400000 ' calls
     unset YSNP_RUST_ROUTING
 done
+export INSTALLED_ROUTING=test INSTALLED_METRICS=1
+printf 'yes\n' | run_test ./update.sh --rebuild-image
+expect_routing test
+printf 'yes\n' | run_test ./update.sh --restart
+expect_routing test
+YSNP_RUST_METRICS=0 reject ./update.sh --restart
+grep -q 'A restart preserves metrics' log
+no_build
+INSTALLED_METRICS=11 reject ./update.sh --rebuild-image
+no_build

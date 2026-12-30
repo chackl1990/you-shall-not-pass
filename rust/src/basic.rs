@@ -100,7 +100,7 @@ fn valid_name(name: &str) -> bool {
             .any(|c| c == ':' || c.is_whitespace() || c.is_control())
 }
 
-fn usable(hash: &str) -> bool {
+pub fn usable(hash: &str) -> bool {
     // Limit memory and work before invoking the verifier on imported hashes.
     if hash.len() > 256 || !hash.is_ascii() {
         return false;

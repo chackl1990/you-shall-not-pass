@@ -259,6 +259,32 @@ fn domains(v: &Value) -> Vec<String> {
 }
 
 fn summary(kind: &str, id: i64, v: &Value) -> Option<Value> {
+    if kind == "certificates" {
+        // Never forward display names, errors, account details, PEM or paths.
+        let source = match v["type"].as_str() {
+            Some(s @ ("acme" | "internal" | "self_signed" | "import")) => s,
+            _ => "unknown",
+        };
+        let status = match v["status"].as_str() {
+            Some(
+                s @ ("ready" | "pending" | "error" | "revoked" | "revoking" | "revoke_failed"
+                | "awaiting_upload"),
+            ) => s,
+            _ => "unknown",
+        };
+        let date = |key: &str| {
+            v[key]
+                .as_i64()
+                .filter(|n| (1..=253_402_300_799).contains(n))
+        };
+        let renew = matches!(source, "acme" | "internal" | "self_signed")
+            && matches!(status, "ready" | "pending" | "error");
+        return Some(json!({
+            "id":id, "domains":domains(&v["domains"]), "source":source,
+            "status":status, "deferred":v["deferred"] == true,
+            "expires_at":date("expires_at"), "renew_at":if renew {date("renew_at")} else {None}
+        }));
+    }
     let enabled = v.get("enabled").is_none_or(|value| value == true);
     // Expose the method only. Neither free text nor account assignments are
     // part of the read-only overview.
@@ -303,7 +329,7 @@ fn summary(kind: &str, id: i64, v: &Value) -> Option<Value> {
 // and never copy raw records, credentials, targets or certificate material.
 pub fn inventory(dir: &Path) -> Result<Value> {
     verified_read(dir, |db| {
-        let mut report = json!({"counts":{},"hosts":[],"streams":[]});
+        let mut report = json!({"counts":{},"hosts":[],"streams":[],"certificates":[]});
         // Count all stored services, not just the first 100 preview rows.
         // Missing enabled flags follow summary() for older snapshots. A
         // string or integer must never be treated as a JSON boolean.
@@ -346,6 +372,47 @@ pub fn inventory(dir: &Path) -> Result<Value> {
                     }
                 }
             }
+        }
+        // Keep absolute dates in the broker's snapshot cache. Include active
+        // records beyond the table limit. Imports are always replaced by hand.
+        let (expiry, renewal): (Option<i64>, Option<i64>) = db.query_row(
+            "SELECT min(CASE WHEN json_type(payload,'$.expires_at')='integer'
+                              AND json_extract(payload,'$.expires_at') BETWEEN 1 AND 253402300799
+                             THEN json_extract(payload,'$.expires_at') END),
+                    min(CASE WHEN json_extract(payload,'$.type') IN ('acme','internal','self_signed')
+                              AND json_type(payload,'$.renew_at')='integer'
+                              AND json_extract(payload,'$.renew_at') BETWEEN 1 AND 253402300799
+                             THEN json_extract(payload,'$.renew_at') END)
+             FROM records WHERE kind='certificates'
+               AND json_extract(payload,'$.status') IN ('ready','pending','error')",
+            [],
+            |row| Ok((row.get(0)?,row.get(1)?)),
+        )?;
+        report["earliest_expiry"] = json!(expiry);
+        report["earliest_renewal"] = json!(renewal);
+        // Share the broker's existing reply limit. A large set of aliases
+        // must never hide the dashboard or displace existing service rows.
+        let mut remaining = (96usize * 1024).saturating_sub(serde_json::to_vec(&report)?.len());
+        let mut rows = sample.query(["certificates"])?;
+        let entries = report["certificates"].as_array_mut().unwrap();
+        while let Some(row) = rows.next()? {
+            if row.get_ref(1)?.as_bytes()?.len() > 1024 * 1024 {
+                continue;
+            }
+            let (id, mut v) = record(row)?;
+            if id < 1 {
+                return Err("invalid inventory certificate id".into());
+            }
+            if let Some(names) = v["domains"].as_array_mut() {
+                names.retain(|name| name.as_str().is_some_and(|s| !s.contains('/')));
+            }
+            let entry = summary("certificates", id, &v).ok_or("invalid certificate metadata")?;
+            let size = serde_json::to_vec(&entry)?.len() + 1;
+            if size > remaining {
+                break;
+            }
+            entries.push(entry);
+            remaining -= size;
         }
         if serde_json::to_vec(&report)?.len() > 96 * 1024 {
             return Err("inventory size limit".into());
@@ -470,7 +537,9 @@ fn inventory_is_bounded_and_exposes_only_public_route_metadata() -> Result<()> {
             "counts":{"hosts":2,"streams":1,"lists":1,"users":1,"members":1,"certificates":1,"active":1,"locks":2},
             "hosts":[{"id":10,"kind":"proxy","domains":["app.test","*.example.org","::1"],"buffering":false,"enabled":true,"login":"gui_totp","maintenance":true},
                      {"id":11,"kind":"unknown","domains":[],"buffering":null,"enabled":false,"login":"unknown","maintenance":false}],
-            "streams":[{"id":12,"port":3389,"tcp":true,"udp":false,"enabled":false,"login":"none"}]
+            "streams":[{"id":12,"port":3389,"tcp":true,"udp":false,"enabled":false,"login":"none"}],
+            "earliest_expiry": null, "earliest_renewal": null,
+            "certificates":[{"id":5,"domains":[],"source":"unknown","status":"unknown","expires_at":null,"renew_at":null,"deferred":false}]
         })
     );
     let aliases = (0..35)
@@ -486,17 +555,62 @@ fn inventory_is_bounded_and_exposes_only_public_route_metadata() -> Result<()> {
             json!({"id":id+200,"incoming_port":65535,"udp":true,"enabled":id != 124,"login":"gui"}),
         )?;
     }
+    for id in 400..505 {
+        insert(
+            "certificates",
+            json!({"id":id,"type":"acme","status":"ready","domains":aliases,"expires_at":1000-id,"renew_at":900-id}),
+        )?;
+    }
     drop(writer);
     let large = inventory(&dir)?;
     assert_eq!(large["counts"]["hosts"], 107);
     assert_eq!(large["counts"]["streams"], 106);
     assert_eq!(large["counts"]["active"], 210);
+    assert_eq!(large["counts"]["certificates"], 106);
+    assert_eq!(large["earliest_expiry"], 496);
+    assert_eq!(large["earliest_renewal"], 396);
+    assert!((1..=100).contains(&large["certificates"].as_array().unwrap().len()));
     assert_eq!(large["counts"]["locks"], 2);
     assert_eq!(large["hosts"].as_array().unwrap().len(), 100);
     assert_eq!(large["streams"].as_array().unwrap().len(), 100);
     assert_eq!(large["hosts"][2]["buffering"], true);
     let output = serde_json::to_string(&large)?;
     assert!(output.len() <= 96 * 1024 && !output.contains("PRIVATE"));
+    fs::remove_dir_all(&dir)?;
+    Ok(())
+}
+
+#[test]
+fn certificate_inventory_keeps_only_saved_public_metadata() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!("ysnp-cert-inventory-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let writer = fixture(&dir)?;
+    for item in [
+        json!({"id":2,"name":"PRIVATE","type":"acme","status":"ready","domains":["A.test","*.A.test","A.test","PRIVATE/config","<PRIVATE>"],"expires_at":70,"renew_at":55,"deferred":true,"private_key":"PRIVATE","error":"PRIVATE","credentials":"PRIVATE"}),
+        json!({"id":3,"type":"import","status":"ready","expires_at":65,"renew_at":25}),
+        json!({"id":4,"type":"internal","status":"revoked","expires_at":10,"renew_at":5}),
+        json!({"id":5,"type":"PRIVATE","status":"PRIVATE","expires_at":-2,"renew_at":0}),
+        json!({"id":6,"type":"self_signed","status":"error","expires_at":85,"renew_at":40}),
+    ] {
+        writer.execute(
+            "INSERT INTO records VALUES (?,'certificates',?)",
+            rusqlite::params![item["id"].as_i64().unwrap(), item.to_string()],
+        )?;
+    }
+    let report = inventory(&dir)?;
+    assert!(!report.to_string().contains("PRIVATE"));
+    assert_eq!(report["earliest_expiry"], 65);
+    assert_eq!(report["earliest_renewal"], 40);
+    let certs = &report["certificates"];
+    assert_eq!(
+        certs[0],
+        json!({"id":2,"domains":["a.test","*.a.test"],"source":"acme","status":"ready","expires_at":70,"renew_at":55,"deferred":true})
+    );
+    for i in [1, 2, 3] {
+        assert!(certs[i]["renew_at"].is_null());
+    }
+    assert!(certs[3]["expires_at"].is_null());
+    drop(writer);
     fs::remove_dir_all(&dir)?;
     Ok(())
 }
@@ -817,5 +931,207 @@ fn application_factors_are_authenticated_and_replay_watermarks_imported() -> Res
     assert!(users[1].get("ysnp_totp_plain").is_none() && users[1].get("ysnp_totp_floor").is_none());
     users[0]["totp_secret"] = json!("tampered");
     assert!(application_enrollments(&hosts, &mut users, &db, &key).is_err());
+    Ok(())
+}
+
+// The web and monitoring workers never receive the master key or raw rows.
+// Derive each view under a single verified read transaction. No fields
+// supplied under private ysnp_* names may become authoritative.
+fn project(
+    db: &Connection,
+    kind: &str,
+    keys: &[&str],
+    max: usize,
+    budget: &mut usize,
+) -> Result<Vec<Value>> {
+    let mut query = db.prepare("SELECT id,payload FROM records WHERE kind=? ORDER BY id")?;
+    let mut rows = query.query([kind])?;
+    let mut result = Vec::new();
+    while let Some(row) = rows.next()? {
+        if result.len() >= max {
+            return Err("profile row limit".into());
+        }
+        *budget = budget
+            .checked_sub(row.get_ref(1)?.as_bytes()?.len())
+            .ok_or("profile input limit")?;
+        let (id, mut value) = record(row)?;
+        if id < 1 {
+            return Err("invalid profile id".into());
+        }
+        value
+            .as_object_mut()
+            .ok_or("invalid profile data")?
+            .retain(|k, _| k == "id" || keys.contains(&k.as_str()));
+        result.push(value);
+    }
+    Ok(result)
+}
+fn network_view(db: &Connection, budget: &mut usize) -> Result<(Vec<Value>, Vec<Value>)> {
+    let lists = project(
+        db,
+        "lists",
+        &["name", "type", "enabled", "entries", "list_ids"],
+        4096,
+        budget,
+    )?;
+    let mut locks = project(
+        db,
+        "locks",
+        &["type", "scope", "expires_at", "rule", "automatic", "at"],
+        65536,
+        budget,
+    )?;
+    locks.retain(|v| {
+        !v["scope"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("hosts:") || s.starts_with("streams:"))
+    });
+    Ok((lists, locks))
+}
+pub fn console_profile(dir: &Path) -> Result<Value> {
+    verified_secrets(dir, |db, secrets| {
+        let mut budget = 32 * 1024 * 1024;
+        let mut users = project(
+            db,
+            "users",
+            &[
+                "list_id",
+                "username",
+                "enabled",
+                "admin",
+                "password_hash",
+                "force_change",
+                "totp_required",
+                "npm_reset_required",
+                "totp_secret",
+            ],
+            4096,
+            &mut budget,
+        )?;
+        if users.is_empty() {
+            return Ok(Value::Null);
+        }
+        for user in &mut users {
+            let item = user.as_object_mut().ok_or("invalid console user")?;
+            let saved = item.remove("totp_secret").unwrap_or(Value::Null);
+            if item.get("admin") != Some(&Value::Bool(true))
+                || item.get("enabled") != Some(&Value::Bool(true))
+                || item.contains_key("list_id")
+            {
+                item.remove("password_hash");
+                continue;
+            }
+            if !saved.is_null() && saved != "" {
+                let (secret, floor) =
+                    enrollment(saved.as_str().ok_or("invalid factor")?, db, secrets)?;
+                user["totp_secret"] = json!("present");
+                save_enrollment(user, (secret, floor));
+            }
+        }
+        let settings = project(
+            db,
+            "settings",
+            &[
+                "global_ids",
+                "login_delay",
+                "session_hours",
+                "remember_days",
+                "admin_remember",
+            ],
+            1,
+            &mut budget,
+        )?
+        .pop()
+        .ok_or("missing settings")?;
+        let (lists, locks) = network_view(db, &mut budget)?;
+        Ok(json!({"users":users,"lists":lists,"locks":locks,"settings":settings}))
+    })
+}
+
+pub type MonitorView = (Value, crate::access::Policy, Vec<u8>, Vec<Value>);
+pub fn monitoring(dir: &Path) -> Result<MonitorView> {
+    verified_secrets(dir, |db, secrets| {
+        let mut budget = 32 * 1024 * 1024;
+        let settings = project(
+            db,
+            "settings",
+            &[
+                "monitoring_enabled",
+                "native_metrics",
+                "metrics_allow_ids",
+                "global_ids",
+                "trusted_proxies",
+            ],
+            1,
+            &mut budget,
+        )?
+        .pop()
+        .ok_or("missing settings")?;
+        let (lists, locks) = network_view(db, &mut budget)?;
+        let policy = crate::access::Policy::compile(&settings, None, "admin", &lists, &locks)?;
+        let key: String = db.query_row(
+            "SELECT encrypted_key FROM metrics_auth WHERE id=1",
+            [],
+            |row| row.get(0),
+        )?;
+        let certs = project(
+            db,
+            "certificates",
+            &["name", "status", "valid_from", "expires_at", "deferred"],
+            4096,
+            &mut budget,
+        )?;
+        Ok((settings, policy, secrets.decrypt(&key)?, certs))
+    })
+}
+
+#[test]
+fn profiles_separate_administrators_and_monitoring_secrets() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!("ysnp-profile-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let db = fixture(&dir)?;
+    assert_eq!(console_profile(&dir)?, Value::Null);
+    let factor = Secrets::new(&[7; 32])?.encrypt(b"JBSWY3DPEHPK3PXP")?;
+    db.execute_batch("CREATE TABLE used_codes(key TEXT,at INTEGER)")?;
+    for (id, kind, row) in [
+        (
+            2,
+            "users",
+            json!({"id":2,"username":"admin","admin":true,"enabled":true,"password_hash":"adminhash","totp_secret":factor,"ysnp_totp_plain":"spoof","ysnp_totp_floor":[1,2],"extra":"private"}),
+        ),
+        (
+            3,
+            "users",
+            json!({"id":3,"admin":false,"password_hash":"private","totp_secret":"bad"}),
+        ),
+        (
+            4,
+            "certificates",
+            json!({"id":4,"name":"test","private_key":"private"}),
+        ),
+    ] {
+        db.execute(
+            "INSERT INTO records VALUES (?,?,?)",
+            rusqlite::params![id, kind, row.to_string()],
+        )?;
+    }
+    let view = console_profile(&dir)?;
+    assert_eq!(view["users"][0]["ysnp_totp_plain"], "JBSWY3DPEHPK3PXP");
+    assert_eq!(view["users"][0]["totp_secret"], "present");
+    for key in [
+        "private",
+        "check",
+        "metrics fixture",
+        "ysnp_totp_floor",
+        factor.as_str(),
+    ] {
+        assert!(!view.to_string().contains(key));
+    }
+    let (settings, _, token, certs) = monitoring(&dir)?;
+    assert_eq!(token, b"metrics fixture");
+    assert_eq!(settings, json!({"id":1}));
+    assert_eq!(certs, vec![json!({"id":4,"name":"test"})]);
+    drop(db);
+    fs::remove_dir_all(&dir)?;
     Ok(())
 }

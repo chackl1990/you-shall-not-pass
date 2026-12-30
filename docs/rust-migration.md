@@ -11,7 +11,7 @@ tags:
 [Handbook](README.md) · [Component status and NPM import](rust-components.md) · [GUI compatibility](rust-gui.md) · [Legacy recovery](recovery.md)
 
 > [!WARNING]
-> Keep the working gateway and its backups. This branch is a development preview. It starts a local HTTPS management console, isolated Angie and private Rust services. Only a subset of saved routes can be tested, and they stay on container loopback. Do not switch DNS, ports or production traffic.
+> Keep the working gateway and its backups. This branch is a development preview. It starts a local HTTPS management console, isolated Angie and private Rust services. Test selected saved routes on container loopback or use the strict Docker host rehearsal below. Do not switch DNS, ports or production traffic.
 
 ## Build and start
 
@@ -27,7 +27,7 @@ cd ysnp-rust
 ./install.sh --data /absolute/path/to/data-copy
 ```
 
-With no argument, `./install.sh` detects `./data` in the checkout. Missing or empty default data starts a clean preview without a gateway database. An explicit path must already exist. Installation builds the image, checks supplied data, verifies the selected binaries and runs isolated `angie -t`. It refuses to overwrite an existing preview. The final readiness check expects both an Angie health response and a successful HTTPS sign-in page with the current local certificate.
+With no argument, `./install.sh` detects `./data` in the checkout. Missing or empty default data starts a clean preview without a gateway database. An explicit path must already exist. Installation builds the image, checks supplied data, verifies the selected binaries and runs isolated `angie -t`. It refuses to overwrite an existing preview. The final readiness check expects both an Angie health response and a successful HTTPS request for the public form stylesheet with the current local certificate.
 
 ## Build CPU limit
 
@@ -54,7 +54,7 @@ Local Alpine Linux 6.18.71 VM tests used two CPU-bound tasks per virtual CPU for
 1. Save a verified backup including certificates, configuration, the entire database and its matching 32-byte `master.key`. Keep the backup private and outside the checkout. Retain the previous image and application version.
 2. Prefer an independent, consistent copy taken after a clean stop of the source, or use SQLite's backup facility and copy the matching installation key. Never copy just `gate.sqlite` from a running installation. Missing committed changes in an omitted WAL cannot be detected from the main file alone.
 3. Put `gate.sqlite` and `master.key` together in the test directory. A live WAL requires both `gate.sqlite-wal` and a populated `gate.sqlite-shm`. A checkpointed snapshot without either sidecar is also supported. Never remove sidecars to resolve an error. On incomplete sidecars or a pending recovery journal, create a fresh consistent backup with the original software.
-4. The bind is read-only. Preflight verifies the installation marker, encrypted metrics credential and JSON record IDs. It does not validate every secret, policy or external service. For a missing schema, wrong key or permission error, check the snapshot and original version. Do not create a replacement key or make private files world-readable.
+4. The bind is read-only. Preflight verifies the installation marker, encrypted metrics credential and JSON record IDs. Installation and rebuild also check whether saved administrator records are eligible for the console. If there are users but no eligible administrator, correct the source setup before retrying. It does not validate every secret, policy or external service. For a missing schema, wrong key or permission error, check the snapshot and original version. Do not create a replacement key or make private files world-readable.
 5. On a subsequent image rebuild, the script recovers the existing read-only bind. If the preview was created without data, attach a copy using `./update.sh --rebuild-image --data /absolute/path/to/data-copy`. A second data directory cannot silently replace an existing bind.
 
 NPM is a separate format. Use the [Rust importer on a separate offline snapshot](rust-components.md#try-a-read-only-npm-preview). Never point the import destination at live data.
@@ -81,7 +81,7 @@ Use [synthetic data](rust-components.md#start-with-synthetic-data) or a consiste
 docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml exec -T --user 0:0 angie /usr/local/bin/ysnp-management compatibility
 ```
 
-A matching result describes the startup plan. Disabled or unsupported services stay inactive. A wildcard or conflicting hostname can prevent the entire preview from starting with routing enabled. No target health check or live authorization is implied. Review destinations and restrict outgoing traffic before submitting requests. Use a disposable network. A read-only data bind cannot prevent changes at an upstream service.
+A matching result describes the startup plan. Disabled or unsupported services stay inactive. A conflicting hostname or wildcard can prevent the entire preview from starting with routing enabled. No target health check or live authorization is implied. Review destinations and restrict outgoing traffic before submitting requests. Use a disposable network. A read-only data bind cannot prevent changes at an upstream service.
 
 To opt in on a new installation, use `YSNP_RUST_ROUTING=1 ./install.sh --data /absolute/path/to/data-copy`. For an existing preview, run only the relevant command.
 
@@ -94,7 +94,7 @@ YSNP_RUST_ROUTING=0 ./update.sh --rebuild-image
 
 The installer requires a nonempty snapshot for private routing. An ordinary image rebuild retains the installed choice. A restart cannot change the switch. When recreating the service manually, explicitly set the same value along with the data bind and any Angie package overrides.
 
-- **HTTP and TLS** use 127.0.0.1 inside the container on 19080 and 19443. Supported TLS routes can offer HTTP/2 and HTTP/3. Keep the matching `certificates/live` tree from the snapshot for assigned certificates. Invalid key material stops preparation. The fallback identity is temporary and self-signed. An assigned pair is never silently replaced by that identity.
+- **HTTP and TLS** in mode 1 use 127.0.0.1 inside the container on 19080 and 19443. Supported TLS routes can offer HTTP/2 and HTTP/3. Keep the matching `certificates/live` tree from the snapshot for assigned certificates. Invalid key material stops preparation. The fallback identity is temporary and self-signed. An assigned pair is never silently replaced by that identity.
 - **Authentication** uses application list members only. Supported browser routes use sealed credentials, a session bound to the service and source IP, and an existing TOTP enrollment when required. TOTP-only hosts use separate encrypted host keys. An incomplete second step cannot grant access. Login and authorization failures remain subject to limits and IP rules. Use the private `gateway` volume for each installation and retain it across restarts. The source database stays unchanged.
 - **Streams** use private listeners and the saved port. Only eligible TCP and UDP services with static admission rules and no browser sign-in can start. Do not remove authentication to make an existing stream qualify.
 - **HTTP-01** can be tested without DNS changes. The first command below registers a temporary proof, verifies it through the local listener and releases it. The next two commands inspect or lift an automatic application lock. Replace `2` with the actual host ID and the example address with the exact peer. They cannot change snapshot rules or clear a temporary rate limit.
@@ -107,9 +107,46 @@ docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml exec -T --user 
 
 See [component details](rust-components.md#private-routing-and-worker-interfaces) for account, certificate, network and relay restrictions.
 
+## Docker host rehearsal
+
+Use an isolated machine and a private copy of test data. Review the saved backend names and destinations first. The compatibility command resolves DNS and requests during a rehearsal may reach real services. Do not mix the test network with untrusted containers.
+
+| `YSNP_RUST_ROUTING` | HTTP and HTTPS | Unsupported active service |
+| --- | --- | --- |
+| `0` (default) | No saved routes | Review the report without forwarding |
+| `1` | Container loopback | Individual services may be omitted |
+| `test` | Docker host loopback on 19080 TCP and 19443 TCP/UDP | Reject the plan before activating it |
+
+The strict option checks each enabled host and stream. Streams remain on container loopback in both modes. A successful plan checks configuration and the selected local certificates. It cannot verify live backends, client address translation, application permissions or complete feature parity. The installer preserves these settings during rebuilds unless explicitly changed. A restart cannot change them.
+
+```sh
+# New, separate installation
+YSNP_RUST_ROUTING=test ./install.sh --data /absolute/path/to/data-copy
+
+# Or change an existing preview, preserving its original data bind
+YSNP_RUST_ROUTING=test ./update.sh --rebuild-image
+
+# Replace the example hostname with an assigned test name
+curl --resolve example.test:19443:127.0.0.1 https://example.test:19443/
+```
+
+Use a trusted client CA for the test certificate. Check an allowed and a denied request, each login step, WebSockets, redirects and the server-side protocol. Do not disable existing authentication, lists or TLS checks to force the test to pass. Disable the rehearsal and local scrape with `YSNP_RUST_ROUTING=0 YSNP_RUST_METRICS=0 ./update.sh --rebuild-image`. The current gateway continues to own the public ports.
+
+## Monitoring
+
+**Overview** gets live data from an authenticated endpoint. A worker running as UID 114 reads fixed loopback Angie status endpoints on demand. The browser requests a sample every three seconds while the graph is visible, retries unavailable data after ten seconds and pauses on a hidden tab. The worker shares a short-lived sample between dashboard and scraper. HTTP protocol counts, activity, errors and latency use native Angie counters when native metrics are enabled. Standing connections have separate counts and do not enter the ordinary latency histogram.
+
+`YSNP_RUST_METRICS=1 ./update.sh --rebuild-image` requests a local Prometheus endpoint at `http://127.0.0.1:8182/metrics`. This is an IPv4 test interface. Keep port 8182 private. The worker requires monitoring enabled in the snapshot, a valid saved bearer token and explicit static IP or network allow lists. Global and admin locks still apply. Docker may translate the peer address. If an external token file or trusted forwarding proxies are configured, this listener stays off. An empty or disabled configuration produces no anonymous scrape. Native metrics disabled means only the available basic connection and application samples remain. The full legacy metrics catalog is still incomplete.
+
 ## Console locks and recovery
 
-A failed sign-in or sensitive confirmation starts a five-second delay. A blocked retry returns HTTP 429 with `Retry-After` without testing another code. A 60-second window permits five failures per address or IPv6 /64 and 60 per service for each stage. The preview uses the direct peer address. A tunnel or shared NAT can give several people the same address.
+Use a separate test account and authenticator. Sign in with an enabled administrator's saved credentials. A configured authenticator requires a second step. Password changes, new enrollments, recovery codes and manager scopes are unavailable. A database with user records never enables CLI-only login. To see the eligibility check without usernames or secrets, run the following command.
+
+```sh
+docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml exec -T --user 0:0 angie /usr/local/bin/ysnp-management admin-compatibility
+```
+
+A failed sign-in or sensitive confirmation starts the saved delay, five seconds by default. A blocked retry returns HTTP 429 with `Retry-After` without testing another code. A 60-second window permits five failures per address or IPv6 /64 and 60 per service for each stage. The preview uses the direct peer address. A tunnel or shared NAT can give several people the same address.
 
 Five consecutive failed checks for the same exact address across sign-in and confirmations create a persistent soft lock. A correct code cannot unlock it. A successful check before the fifth failure resets the consecutive count. The service stores locks and up to 2,048 recent login records in the separate `console` volume. Preserve that volume and the `updates` volume across restarts. The check never writes to the original gateway database.
 
@@ -133,7 +170,7 @@ docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml logs --tail 30 
 docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml exec -T --user 110:110 angie /usr/local/bin/ysnp-management token
 ```
 
-Visit **https://127.0.0.1:8181**. For a remote machine, tunnel the same local port over SSH. Compare the browser certificate fingerprint with the log before entering the code. The certificate is generated again on each start. The code expires after ten minutes. A new code invalidates the previous unused one. One administrator session is supported, expiring after 15 minutes without extension. Restarting clears all sessions and codes.
+Visit **https://127.0.0.1:8181**. For a remote machine, tunnel the same local port over SSH. Compare the browser certificate fingerprint with the log before entering the code. The certificate is generated again on each start. The code expires after ten minutes. A new code invalidates the previous unused one. For an empty user store the one-time login session lasts 15 minutes. Saved administrators use the configured session lifetime and optional remember policy. A console code only confirms a sensitive action for a signed-in administrator when user records exist. Restarting clears all sessions and codes.
 
 Under **Updates**, select the channel in **Update source**. **Published release tag** appears only for **Custom Release**. Review the selection and enter a fresh code to **Save channel**. The private named volume retains the selection. **Check for updates** resolves the published tag. A published tag alone does not guarantee compatible binaries. **Stage update** needs another fresh code. It downloads and verifies the selected release and leaves the running processes alone. Inspect **Selected for next restart** before restarting.
 
@@ -210,9 +247,15 @@ The pair and baseline must be mounted read-only together. If preflight fails, ke
 
 Run `sh dockerbuild/test/compose_scripts.sh` at the repository root and `cargo test --locked --release --all-targets` in `rust/`. The script tests simulate Docker. On a dedicated Docker test host with Python 3, run `sh dockerbuild/test/rust_preview.sh --run` for a disposable capped build, startup, console checks and image inspection without published ports or gateway data. This opt-in test returns 77 if the Docker daemon is unavailable. The examples in `rust/examples` are disposable VM probes. The console example changes the saved channel and session. The upload example needs the test locations from `dockerbuild/rust-probe/upload.conf`. Never add those test paths to a public listener.
 
+### Local validation on the migration branch
+
+The local release run passed 168 Rust tests. Two offline QEMU guests running Alpine and Angie OSS 1.12.8 passed 46 runtime checks each on AMD64 and ARM64. The checks covered administrator password and TOTP login, session rotation, active locks across restarts, invalid route rejection, the strict listener configuration, restricted metrics, DNS names from the guest hosts file, CA file generation, custom maintenance and offline HTML, WebSocket upgrade, TCP and UDP. The protocol origins reported HTTP/1.1, HTTP/2 and HTTP/3. The 160 MiB fixed-length and 16 MiB chunked uploads passed. The executable digest remained unchanged.
+
+Chromium checked ten pages at 1366 and 375 pixels with local fixtures. Synthetic monitor responses tested chart updates. The Compose configuration and shell tests passed. No Docker daemon was available for an actual image build, network publication, rollback or CPU quota test in Docker. The VM checks used cross-compiled musl executables and isolated runtime filesystems. No live credentials, public DNS or operator data were used.
+
 ### What still prevents a cutover
 
-- Existing administrator and manager sign-in, permissions, the full API, service editors, writable configuration and role-scoped operations are incomplete. Request buffering is displayed and honored for supported snapshots. Editing it still requires the existing gateway.
-- The routing subset lacks public serving, complete IP source support, custom directives and locations, wildcard routing, maintenance and fallback responses, and some TLS and upstream options. Browser-authorized streams and the full account lifecycle, including enrollment, recovery and password changes, remain pending.
-- ACME orders, renewals, DNS provider adapters, live monitoring, access log archives, backups and restore are still missing. Offline NPM import is separate from the management UI.
+- Manager access, the full API, service editors, writable configuration and role-scoped operations are incomplete. Request buffering is displayed and honored for supported snapshots. Editing it still requires the existing gateway.
+- The routing subset lacks public serving, complete IP source support, custom directives and locations, authenticated wildcards, caching and some TLS and upstream options. Browser-authorized streams and the full account lifecycle, including enrollment, recovery and password changes, remain pending.
+- ACME orders, renewals, DNS provider adapters, some monitoring families, access log archives, backups and restore are still missing. Offline NPM import is separate from the management UI.
 - Require a real Docker installation and rollback on both architectures, browser and external upstream interoperability, representative migrated data and end-to-end equivalence tests before replacing a gateway. The current VM tests use synthetic data.

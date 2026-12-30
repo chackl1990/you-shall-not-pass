@@ -29,6 +29,70 @@ fn private_file(m: std::fs::Metadata, uid: u32, gid: u32) -> Result<()> {
 }
 
 impl Locks {
+    /// The console owns its writable replay state. Loading an older source
+    /// snapshot must never roll a locally consumed time step backwards.
+    pub(super) fn restore_codes(&mut self, floors: &[(String, i64)]) -> Result<()> {
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS used_codes(key TEXT PRIMARY KEY,at INTEGER NOT NULL)",
+        )?;
+        for (key, at) in floors {
+            tx.execute(
+                "INSERT INTO used_codes(key,at) VALUES(?1,?2)
+                 ON CONFLICT(key) DO UPDATE SET at=excluded.at WHERE used_codes.at<excluded.at",
+                (key, at),
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(super) fn blocked_peer(&self, peer: IpAddr) -> Result<bool> {
+        Ok(self
+            .0
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM records WHERE kind='locks'
+             AND json_extract(payload,'$.scope')='admin'
+             AND json_extract(payload,'$.type')='soft'
+             AND json_extract(payload,'$.rule')=?1)",
+            )?
+            .query_row([peer.to_canonical().to_string()], |r| r.get(0))?)
+    }
+
+    // Whitelists are immutable snapshot policy. Never save them as local
+    // exceptions that could survive a later, more restrictive snapshot.
+    pub(super) fn admin_attempt(
+        &mut self,
+        peer: IpAddr,
+        verified: bool,
+        white: bool,
+    ) -> Result<bool> {
+        if !white {
+            return self.attempt(peer, verified);
+        }
+        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+        let ip = peer.to_canonical().to_string();
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if verified {
+            tx.execute(
+                "DELETE FROM failed_attempts WHERE scope='admin' AND ip=?1",
+                [&ip],
+            )?;
+        }
+        let record =
+            serde_json::json!({"scope":"admin","ip":ip,"success":verified,"setup":false,"at":now});
+        tx.execute(
+            "INSERT INTO records(kind,payload,updated) VALUES('login_logs',?1,?2)",
+            (record.to_string(), now),
+        )?;
+        tx.commit()?;
+        Ok(verified)
+    }
+
     pub(super) fn open() -> Result<Self> {
         Self::open_at(Path::new(DIRECTORY), 110, 110)
     }
@@ -284,6 +348,33 @@ mod tests {
         assert!(locks.unlock_id(rows[0].id)?);
         assert!(!locks.unlock_id(rows[0].id)?);
         assert!(locks.activity(true, i64::MAX)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn snapshot_exemptions_are_temporary_but_locks_and_replay_floors_survive() -> Result<()> {
+        let dir = Directory::create()?;
+        let ip = "192.0.2.27".parse()?;
+        let mut locks = dir.open()?;
+        locks.restore_codes(&[("digest".into(), 300)])?;
+        for _ in 0..5 {
+            assert!(!locks.admin_attempt(ip, false, false)?);
+        }
+        assert!(locks.blocked_peer(ip)?);
+        assert!(!locks.admin_attempt(ip, false, true)?);
+        assert!(locks.admin_attempt(ip, true, true)?);
+        drop(locks);
+        let mut locks = dir.open()?;
+        assert!(locks.blocked_peer(ip)?);
+        assert!(!locks.admin_attempt(ip, true, false)?);
+        locks.restore_codes(&[("digest".into(), 270)])?;
+        assert_eq!(
+            locks
+                .0
+                .query_row("SELECT at FROM used_codes WHERE key='digest'", [], |r| r
+                    .get::<_, i64>(0))?,
+            300
+        );
         Ok(())
     }
 

@@ -1,5 +1,7 @@
 // Local preview console. No general HTTP router, forwarded identities, remote
 // sessions or filesystem access outside the private console lock database.
+#[path = "admin.rs"]
+pub(crate) mod admin;
 use super::ui;
 use argon2::password_hash::rand_core::{OsRng, RngCore};
 use sha2::{Digest, Sha256};
@@ -39,6 +41,7 @@ fn equal(a: &str, b: &str) -> bool {
 
 #[derive(Default)]
 struct Access {
+    admin: Option<admin::Profile>,
     limits: FormLimits,
     code: Option<([u8; 32], Instant)>,
     session: Option<(String, String, Instant)>,
@@ -108,9 +111,8 @@ struct Request {
     cookies: BTreeMap<String, String>,
     form: BTreeMap<String, String>,
 }
-fn decode(s: &str) -> Result<String> {
-    // Tokens, enumerations and release tags have no whitespace.
-    let mut out = String::new();
+fn decode(s: &str, credential: bool) -> Result<String> {
+    let mut out = Vec::with_capacity(s.len());
     let mut b = s.bytes();
     while let Some(c) = b.next() {
         let c = if c == b'%' {
@@ -118,6 +120,9 @@ fn decode(s: &str) -> Result<String> {
                 b.next().ok_or("short escape")?,
                 b.next().ok_or("short escape")?,
             ];
+            if !pair.iter().all(u8::is_ascii_hexdigit) {
+                return Err("invalid escape".into());
+            }
             u8::from_str_radix(std::str::from_utf8(&pair)?, 16)?
         } else {
             if c == b'+' {
@@ -125,12 +130,14 @@ fn decode(s: &str) -> Result<String> {
             }
             c
         };
-        if !c.is_ascii_alphanumeric() && !b"-_.+".contains(&c) {
+        if c.is_ascii_control()
+            || (!credential && !c.is_ascii_alphanumeric() && !b"-_.+".contains(&c))
+        {
             return Err("invalid form value".into());
         }
-        out.push(c as char);
+        out.push(c);
     }
-    Ok(out)
+    Ok(String::from_utf8(out)?)
 }
 fn record_id(value: &str) -> Result<i64> {
     let n: i64 = value.parse()?;
@@ -168,11 +175,14 @@ fn request(input: &mut impl Read) -> Result<Request> {
     let post = match (req.method, path.as_str()) {
         (
             Some("GET"),
-            "/" | "/hosts" | "/streams" | "/logs" | "/locks" | "/updates" | "/inventory"
-            | "/compatibility",
+            "/" | "/hosts" | "/streams" | "/certificates" | "/logs" | "/locks" | "/updates"
+            | "/inventory" | "/compatibility" | "/login" | "/_gate/verify" | "/api/monitoring",
         ) => false,
         (Some("GET"), asset) if static_content(asset).is_some() => false,
-        (Some("POST"), "/login" | "/logout" | "/locks" | "/updates") => true,
+        (
+            Some("POST"),
+            "/login" | "/login/challenge" | "/_gate/verify" | "/logout" | "/locks" | "/updates",
+        ) => true,
         _ => return Err("unknown request".into()),
     };
     let mut h = BTreeMap::new();
@@ -187,17 +197,24 @@ fn request(input: &mut impl Read) -> Result<Request> {
     if !matches!(host, "127.0.0.1:8181" | "localhost:8181") {
         return Err("untrusted host".into());
     }
-    let length = h
-        .get("content-length")
-        .copied()
-        .unwrap_or("0")
-        .parse::<usize>()?;
-    if length > 1024
+    let length = h.get("content-length").copied().unwrap_or("0");
+    if !length.bytes().all(|c| c.is_ascii_digit()) {
+        return Err("invalid length".into());
+    }
+    let length = length.parse::<usize>()?;
+    let credentials = matches!(
+        path.as_str(),
+        "/login" | "/login/challenge" | "/_gate/verify"
+    );
+    let content_type = h.get("content-type").copied().unwrap_or_default();
+    let form_type = content_type.eq_ignore_ascii_case("application/x-www-form-urlencoded")
+        || content_type.eq_ignore_ascii_case("application/x-www-form-urlencoded;charset=UTF-8")
+        || content_type.eq_ignore_ascii_case("application/x-www-form-urlencoded; charset=UTF-8");
+    if length > (if credentials { 32768 } else { 1024 })
         || used - header_end > length
         || (!post && length != 0)
         || (post
-            && (h.get("origin").copied() != Some(format!("https://{host}").as_str())
-                || h.get("content-type").copied() != Some("application/x-www-form-urlencoded")))
+            && (h.get("origin").copied() != Some(format!("https://{host}").as_str()) || !form_type))
     {
         return Err("invalid request origin or length".into());
     }
@@ -219,13 +236,29 @@ fn request(input: &mut impl Read) -> Result<Request> {
     if post {
         for field in std::str::from_utf8(&body)?.split('&') {
             let (k, v) = field.split_once('=').ok_or("malformed form")?;
-            if !matches!(
-                k,
-                "token" | "_csrf" | "action" | "channel" | "tag" | "confirm" | "lock_id"
-            ) || form.insert(k.into(), decode(v)?).is_some()
-            {
+            let allowed = k == "_csrf"
+                || match path.as_str() {
+                    "/login" => {
+                        matches!(k, "token" | "_sealed" | "_form" | "username" | "remember")
+                    }
+                    "/login/challenge" => matches!(k, "operation" | "_form"),
+                    "/_gate/verify" => matches!(k, "_sealed" | "_form"),
+                    "/locks" => matches!(k, "lock_id" | "confirm"),
+                    "/updates" => matches!(k, "action" | "channel" | "tag" | "confirm"),
+                    _ => false,
+                };
+            if !allowed || form.insert(k.into(), decode(v, credentials)?).is_some() {
                 return Err("unknown or duplicate field".into());
             }
+        }
+    }
+    if let Some(token) = h.get("x-csrf-token") {
+        if path != "/login/challenge"
+            || !post
+            || !valid(token)
+            || form.insert("_csrf".into(), token.to_string()).is_some()
+        {
+            return Err("unexpected CSRF header".into());
         }
     }
     Ok(Request {
@@ -251,6 +284,7 @@ fn static_content(path: &str) -> Option<(&'static str, &'static str)> {
     }
     match path {
         "/login/form.css" => Some(("text/css", public!("form.css"))),
+        "/login/auth.js" => Some(("text/javascript", public!("auth.js"))),
         "/_gate/tabler.min.css" => Some(("text/css", public!("tabler.min.css"))),
         "/_gate/gate.css" => Some(("text/css", public!("gate.css"))),
         "/_gate/tabler.min.js" => Some(("text/javascript", public!("tabler.min.js"))),
@@ -262,7 +296,7 @@ fn static_content(path: &str) -> Option<(&'static str, &'static str)> {
 }
 fn response(status: &str, headers: &str, body: &str) -> String {
     format!(
-        "HTTP/1.1 {status}\r\nConnection: close\r\nCache-Control: no-store\r\nContent-Type: text/html; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; img-src 'self' data:; style-src 'self'; script-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'\r\n{headers}Content-Length: {}\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\nConnection: close\r\nCache-Control: no-store\r\nContent-Type: text/html; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'\r\n{headers}Content-Length: {}\r\n\r\n{body}",
         body.len()
     )
 }
@@ -303,17 +337,29 @@ impl Console {
         Ok(String::from_utf8(out)?)
     }
     fn handle(&self, r: Request, peer: std::net::IpAddr) -> Result<String> {
+        let peer = peer.to_canonical();
         let get = |name: &str| r.form.get(name).map(String::as_str).unwrap_or("");
         let id = r.cookies.get(COOKIE).map(String::as_str).unwrap_or("");
         let csrf = r.cookies.get(CSRF).map(String::as_str).unwrap_or("");
+        if r.post && !equal(csrf, get("_csrf")) {
+            return Err("csrf".into());
+        }
+        let mut state = self.access.lock().map_err(|_| "session unavailable")?;
+        let public_asset = matches!(r.path.as_str(), "/login/form.css" | "/login/auth.js");
+        let preview = state.admin.is_none();
+        let Access { admin, limits, .. } = &mut *state;
+        let administrator = if !public_asset && let Some(profile) = admin {
+            let mut store = self.locks.lock().map_err(|_| "lock database unavailable")?;
+            match profile.route(&r, peer, limits, &mut store)? {
+                admin::Outcome::Reply(text) => return Ok(text),
+                admin::Outcome::Signed(user) => Some(user),
+            }
+        } else {
+            None
+        };
+        let signed = administrator.is_some() || (preview && state.signed_in(id, csrf));
         if let Some((kind, content)) = static_content(&r.path) {
-            if r.path != "/login/form.css"
-                && !self
-                    .access
-                    .lock()
-                    .map_err(|_| "session unavailable")?
-                    .signed_in(id, csrf)
-            {
+            if !public_asset && !signed {
                 return Ok(response("404 Not Found", "", ""));
             }
             return Ok(format!(
@@ -321,11 +367,10 @@ impl Console {
                 content.len()
             ));
         }
-        if r.post && !equal(csrf, get("_csrf")) {
-            return Err("csrf".into());
+        if preview && matches!(r.path.as_str(), "/login/challenge" | "/_gate/verify") {
+            return Ok(response("403 Forbidden", "", ""));
         }
-        let mut state = self.access.lock().map_err(|_| "session unavailable")?;
-        let login = r.path == "/login";
+        let login = preview && r.post && r.path == "/login";
         let unlocking = r.post && r.path == "/locks";
         let lock_id = if unlocking {
             if r.form.len() != 3 || !r.form.contains_key("confirm") {
@@ -337,13 +382,16 @@ impl Console {
         };
         let confirmation = unlocking
             || (r.post && r.path == "/updates" && matches!(get("action"), "stage" | "channel"));
-        if login || (confirmation && state.signed_in(id, csrf)) {
+        if login || (confirmation && signed) {
             let stage = if login {
                 Stage::Otp
             } else {
                 Stage::Confirmation
             };
-            let wait = state.limits.wait("admin", peer, None, stage);
+            let name = administrator.as_ref().map(|user| user.name.as_str());
+            let white = administrator.as_ref().is_some_and(|user| user.white);
+            let delay = administrator.as_ref().map_or(5, |user| user.delay);
+            let wait = state.limits.wait("admin", peer, name, stage);
             let accepted = if wait.is_some() {
                 false
             } else {
@@ -355,11 +403,14 @@ impl Console {
                 self.locks
                     .lock()
                     .map_err(|_| "lock database unavailable")?
-                    .attempt(peer, verified)?
+                    .admin_attempt(peer, verified, white)?
             };
             if !accepted {
-                let seconds = wait
-                    .unwrap_or_else(|| state.limits.record_failure("admin", peer, None, stage, 5));
+                let seconds = wait.unwrap_or_else(|| {
+                    state
+                        .limits
+                        .record_failure("admin", peer, name, stage, delay)
+                });
                 drop(state);
                 let mut headers = format!("Retry-After: {seconds}\r\n");
                 let status = if wait.is_some() {
@@ -402,7 +453,10 @@ impl Console {
             state.session = Some((id, nonce, Instant::now()));
             return Ok(response("303 See Other", &headers, ""));
         }
-        if !state.signed_in(id, csrf) {
+        if !signed {
+            if r.path == "/api/monitoring" {
+                return Ok(response("403 Forbidden", "", ""));
+            }
             let nonce = random();
             let message = if r.post {
                 "Sign-in failed or expired."
@@ -413,6 +467,15 @@ impl Console {
                 if r.post { "403 Forbidden" } else { "200 OK" },
                 &cookie(CSRF, &nonce),
                 &ui::login(&nonce, message),
+            ));
+        }
+        if r.path == "/api/monitoring" {
+            drop(state);
+            let body = super::monitoring::dashboard();
+            return Ok(response("200 OK", "", &body).replacen(
+                "Content-Type: text/html;",
+                "Content-Type: application/json;",
+                1,
             ));
         }
         if matches!(r.path.as_str(), "/locks" | "/logs") {
@@ -448,7 +511,10 @@ impl Console {
             let report = self.call(&["compatibility"]).unwrap_or_default();
             return Ok(response("200 OK", "", &ui::compatibility(csrf, &report)));
         }
-        if matches!(r.path.as_str(), "/" | "/hosts" | "/streams") {
+        if matches!(
+            r.path.as_str(),
+            "/" | "/hosts" | "/streams" | "/certificates"
+        ) {
             drop(state);
             let inventory = self.call(&["inventory"]).unwrap_or_default();
             return Ok(response(
@@ -516,6 +582,7 @@ pub(super) fn serve() -> Result<()> {
     if unsafe { libc::geteuid() } != 110 || unsafe { libc::fcntl(3, libc::F_GETFD) } < 0 {
         return Err("unprivileged service and private channel required".into());
     }
+    let snapshot = admin::inherited()?;
     let control = unsafe { UnixStream::from_raw_fd(3) };
     control.peer_addr()?;
     control.set_read_timeout(Some(Duration::from_secs(1250)))?;
@@ -537,10 +604,15 @@ pub(super) fn serve() -> Result<()> {
             )?,
     );
     let listener = UnixListener::bind(SOCKET)?;
-    let state = Arc::new(Mutex::new(Access::default()));
+    let mut store = super::console_store()?;
+    let admin = admin::Profile::load(snapshot, &mut store)?;
+    let state = Arc::new(Mutex::new(Access {
+        admin,
+        ..Access::default()
+    }));
     let console = Arc::new(Console {
         access: state.clone(),
-        locks: Mutex::new(super::console_store()?),
+        locks: Mutex::new(store),
         control: Mutex::new(control),
     });
     std::thread::Builder::new()
@@ -616,7 +688,11 @@ mod tests {
             .unwrap()
             .0;
         assert!(js.contains(tables) && js.contains(theme.trim()) && js.contains(channel));
-        assert!(!js.contains("fetch(") && !js.contains("sealAction"));
+        assert!(
+            !js.replace("fetch('/api/monitoring', {", "")
+                .contains("fetch(")
+        );
+        assert!(!js.contains("sealAction") && !js.contains("innerHTML"));
     }
 
     #[test]
@@ -657,6 +733,20 @@ mod tests {
         assert!(submit(&id, &csrf, rows[1].id)?.starts_with("HTTP/1.1 403"));
         assert_eq!(console.locks.lock().unwrap().blocked()?, ["192.0.2.1"]);
         Ok(())
+    }
+
+    #[test]
+    fn certificate_inventory_has_only_an_exact_get_route() {
+        let raw = "GET /certificates HTTP/1.1\r\nHost: localhost:8181\r\n\r\n";
+        assert_eq!(request(&mut raw.as_bytes()).unwrap().path, "/certificates");
+        for other in [
+            "POST /certificates",
+            "GET /certificates?before=1",
+            "GET /certificates/1",
+            "GET /certificates/ca.pem",
+        ] {
+            assert!(request(&mut raw.replace("GET /certificates", other).as_bytes()).is_err());
+        }
     }
 
     #[test]

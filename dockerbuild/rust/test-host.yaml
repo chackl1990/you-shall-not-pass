@@ -1,0 +1,7 @@
+# Explicit test mode only. Do not bind these listeners to a public interface.
+services:
+  angie:
+    ports:
+      - "127.0.0.1:19080:19080/tcp"
+      - "127.0.0.1:19443:19443/tcp"
+      - "127.0.0.1:19443:19443/udp"

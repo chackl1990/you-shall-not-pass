@@ -1,0 +1,1015 @@
+//! Management credentials never come from application lists. PID 1 supplies a
+//! sealed, read-only projection of the immutable snapshot once, before serving.
+//! Only a literal null from that loader selects the empty preview sign-in.
+use super::super::locks::Locks;
+use super::{COOKIE, CSRF, Request, cookie, random, response, static_content};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{HashMap, HashSet},
+    fs::File,
+    net::IpAddr,
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::fs::FileExt,
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use ysnp::{
+    Result,
+    access::{Decision, Lock, Policy},
+    basic::usable,
+    envelopes::{Binding, Forms, Stage},
+    identity::{Verifier, accept_code},
+    throttle::{FormLimits, Stage as Limit},
+};
+
+const SCOPE: &str = "admin";
+const LOGIN: &str = "/login";
+const VERIFY: &str = "/_gate/verify";
+const CHALLENGE: &str = "/login/challenge";
+const MAX_SESSIONS: usize = 512;
+const PROFILE_MAX: u64 = 8 * 1024 * 1024;
+type Key = [u8; 32];
+
+pub(super) fn inherited() -> Result<Value> {
+    if unsafe { libc::fcntl(4, libc::F_GETFD) } < 0 {
+        return Err("missing management profile".into());
+    }
+    read_profile(unsafe { File::from_raw_fd(4) })
+}
+
+fn read_profile(file: File) -> Result<Value> {
+    let seals = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GET_SEALS) };
+    let required = libc::F_SEAL_WRITE | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL;
+    let meta = file.metadata()?;
+    if seals < 0
+        || seals & required != required
+        || !meta.is_file()
+        || !(1..=PROFILE_MAX).contains(&meta.len())
+    {
+        return Err("untrusted management profile".into());
+    }
+    let mut bytes = vec![0; meta.len() as usize];
+    file.read_exact_at(&mut bytes, 0)?;
+    drop(file);
+    let parsed = serde_json::from_slice(&bytes);
+    bytes.fill(0);
+    parsed.map_err(|_| "invalid management profile".into())
+}
+
+struct User {
+    hash: String,
+    factor: Option<String>,
+}
+
+#[derive(Clone)]
+struct Ticket {
+    name: String,
+    ip: IpAddr,
+    csrf: Key,
+    expires: Instant,
+    remember: bool,
+    pending: bool,
+}
+
+pub(super) struct Profile {
+    policy: Policy,
+    users: HashMap<String, User>,
+    forms: Forms,
+    tickets: HashMap<Key, Ticket>,
+    verifier: Option<Verifier>,
+    delay: u64,
+    session: u64,
+    remember: Option<u64>,
+}
+
+pub(super) struct Administrator {
+    pub(super) name: String,
+    pub(super) white: bool,
+    pub(super) delay: u64,
+}
+
+pub(super) enum Outcome {
+    Signed(Administrator),
+    Reply(String),
+}
+
+fn denied() -> Outcome {
+    Outcome::Reply(response("403 Forbidden", "", ""))
+}
+fn redirect(path: &str, headers: &str) -> Outcome {
+    Outcome::Reply(response(
+        "303 See Other",
+        &format!("Location: {path}\r\n{headers}"),
+        "",
+    ))
+}
+
+fn duration(settings: &Value, key: &str, default: u64, min: u64, max: u64) -> Result<u64> {
+    match settings.get(key) {
+        None => Ok(default),
+        Some(value) => value
+            .as_u64()
+            .filter(|v| (min..=max).contains(v))
+            .ok_or_else(|| "invalid management setting".into()),
+    }
+}
+
+fn username(name: &str) -> bool {
+    (1..=512).contains(&name.len())
+        && name.chars().count() <= 128
+        && !name
+            .chars()
+            .any(|c| c == ':' || c.is_whitespace() || c.is_control())
+}
+
+// This command has no access to the writable console state. Like the sealed
+// startup projection, it deliberately excludes recovery codes. Ruby consumes
+// those by deleting a row, which a read-only snapshot cannot do on rollback.
+pub(crate) fn compatibility() -> Result<()> {
+    use std::{io::Write, path::Path};
+    if unsafe { libc::geteuid() } != 0 {
+        return Err("Administrator compatibility requires root".into());
+    }
+    let dir = Path::new("/data");
+    let value = if dir.try_exists()? {
+        let files = super::super::snapshot_files(dir)?;
+        ysnp::isolation::landlock(&files)?;
+        drop(ysnp::isolation::exec_gate()?);
+        ysnp::store::console_profile(dir).map_err(
+            |_| "Administrator profile unavailable. Check the snapshot and enrollment data.",
+        )?
+    } else {
+        Value::Null
+    };
+    let (text, ready) = report(value)?;
+    std::io::stdout().write_all(text.as_bytes())?;
+    if !ready {
+        return Err(
+            "No eligible administrator. Correct the source accounts before migrating.".into(),
+        );
+    }
+    Ok(())
+}
+
+fn report(value: Value) -> Result<(String, bool)> {
+    use std::fmt::Write;
+    if value.is_null() {
+        return Ok((
+            "No saved users. Preview sign-in requires a local one-time code.\n".into(),
+            true,
+        ));
+    }
+    // Measure the exact same projection as the startup helper without writing
+    // credentials to disk or printing any part of it.
+    let mut bytes = serde_json::to_vec(&value)?;
+    let size = bytes.len() as u64;
+    bytes.fill(0);
+    drop(bytes);
+    if size > PROFILE_MAX {
+        return Err("Administrator profile exceeds the startup size limit".into());
+    }
+    let mut text = String::from("Administrator sign-in eligibility for the read-only snapshot\n");
+    let mut total = 0;
+    let (profile, _) = Profile::parse(value, |id, reason| {
+        total += 1;
+        writeln!(text, "User #{id}  {reason}").unwrap();
+    })
+    .map_err(
+        |_| "Invalid administrator profile. Check identities, settings and network policies.",
+    )?;
+    writeln!(
+        text,
+        "{} of {total} user records support administrator sign-in.",
+        profile.users.len()
+    )?;
+    text.push_str(
+        "Local codes cannot replace sign-in. Recovery codes are unavailable in read-only mode.\n",
+    );
+    text.push_str("This checks account configuration only. Check snapshot IP policy with ysnp-management check-access admin IP and local locks with ysnp-management blocked as 110:110.\n");
+    Ok((text, !profile.users.is_empty()))
+}
+
+impl Profile {
+    pub(super) fn load(value: Value, locks: &mut Locks) -> Result<Option<Self>> {
+        if value.is_null() {
+            return Ok(None);
+        }
+        let (profile, floors) = Self::parse(value, |_, _| {})?;
+        locks.restore_codes(&floors)?;
+        Ok(Some(profile))
+    }
+
+    // One eligibility decision for both the HTTPS worker and the root-only
+    // assessment. Diagnostics must never include strings from the snapshot.
+    fn parse(
+        value: Value,
+        mut note: impl FnMut(i64, &'static str),
+    ) -> Result<(Self, Vec<(String, i64)>)> {
+        let settings = &value["settings"];
+        let lists = value["lists"].as_array().ok_or("missing network lists")?;
+        let policy = Policy::compile(
+            settings,
+            None,
+            SCOPE,
+            lists,
+            value["locks"].as_array().ok_or("missing locks")?,
+        )?;
+        let mut users = HashMap::new();
+        let mut names = HashSet::new();
+        let mut ids = HashSet::new();
+        let mut floors = Vec::new();
+        let rows = value["users"].as_array().ok_or("missing user records")?;
+        for row in rows {
+            let uid = row["id"]
+                .as_i64()
+                .filter(|id| *id > 0)
+                .ok_or("invalid management ID")?;
+            let name = row["username"]
+                .as_str()
+                .filter(|s| username(s))
+                .ok_or("invalid management name")?;
+            if !ids.insert(uid) || !names.insert(name.to_lowercase()) {
+                return Err("ambiguous management identity".into());
+            }
+            // This preview offers global inventory and update operations. A
+            // manager or application member must never reach these pages.
+            if row["enabled"] != true {
+                note(uid, "Excluded. Account disabled or missing enabled flag.");
+                continue;
+            }
+            if row["admin"] != true || row.get("list_id").is_some() {
+                note(
+                    uid,
+                    "Excluded. The preview excludes managers and list members.",
+                );
+                continue;
+            }
+            if ["force_change", "npm_reset_required"]
+                .iter()
+                .any(|k| row.get(*k).is_some_and(|v| v != false))
+            {
+                note(
+                    uid,
+                    "Excluded. Complete the required password reset in the source installation.",
+                );
+                continue;
+            }
+            if row.get("totp_required").is_some_and(|v| !v.is_boolean()) {
+                note(uid, "Excluded. Invalid TOTP requirement.");
+                continue;
+            }
+            let Some(hash) = row["password_hash"].as_str().filter(|s| usable(s)) else {
+                note(uid, "Excluded. Missing or unsupported password hash.");
+                continue;
+            };
+            let required = row["totp_required"] == true
+                || row.get("ysnp_totp_plain").is_some()
+                || row
+                    .get("totp_secret")
+                    .is_some_and(|v| !v.is_null() && v != "");
+            let factor = if required {
+                let Some(secret) = row["ysnp_totp_plain"].as_str() else {
+                    note(
+                        uid,
+                        "Excluded. Complete TOTP enrollment in the source installation.",
+                    );
+                    continue;
+                };
+                let raw = secret.trim_end_matches('=');
+                if !(8..=128).contains(&raw.len())
+                    || secret.len() > 134
+                    || !raw
+                        .bytes()
+                        .all(|c| c.is_ascii_alphabetic() || matches!(c, b'2'..=b'7'))
+                {
+                    note(uid, "Excluded. Invalid TOTP enrollment.");
+                    continue;
+                }
+                if let Some(mark) = row.get("ysnp_totp_floor") {
+                    let expected = format!("{:x}", Sha256::digest(secret));
+                    let at = mark[1]
+                        .as_i64()
+                        .filter(|n| *n >= 0)
+                        .ok_or("invalid authenticator timestamp")?;
+                    if mark[0].as_str() != Some(&expected) {
+                        return Err("invalid replay key".into());
+                    }
+                    floors.push((expected, at));
+                }
+                Some(secret.to_owned())
+            } else {
+                None
+            };
+            note(
+                uid,
+                if factor.is_some() {
+                    "Eligible. Password and authenticator required."
+                } else {
+                    "Eligible. Password required."
+                },
+            );
+            users.insert(
+                name.to_owned(),
+                User {
+                    hash: hash.to_owned(),
+                    factor,
+                },
+            );
+        }
+        let remember = match settings.get("admin_remember") {
+            None | Some(Value::Bool(false)) => None,
+            Some(Value::Bool(true)) => {
+                Some(duration(settings, "remember_days", 30, 1, 90)? * 86400)
+            }
+            _ => return Err("invalid remember option".into()),
+        };
+        let profile = Self {
+            policy,
+            users,
+            forms: Forms::new()?,
+            tickets: HashMap::new(),
+            verifier: None,
+            delay: duration(settings, "login_delay", 5, 2, 60)?,
+            session: duration(settings, "session_hours", 12, 1, 24)? * 3600,
+            remember,
+        };
+        Ok((profile, floors))
+    }
+
+    fn issue(
+        &mut self,
+        ip: IpAddr,
+        name: String,
+        pending: bool,
+        remember: bool,
+    ) -> Result<Outcome> {
+        let id = random();
+        let csrf = random();
+        let ttl = if pending {
+            300
+        } else if remember {
+            self.remember.ok_or("remember disabled")?
+        } else {
+            self.session
+        };
+        let now = Instant::now();
+        self.tickets.retain(|_, t| t.expires > now);
+        if self.tickets.len() >= MAX_SESSIONS {
+            return Err("session limit".into());
+        }
+        let key: Key = Sha256::digest(&id).into();
+        if self.tickets.contains_key(&key) {
+            return Err("invalid session".into());
+        }
+        self.tickets.insert(
+            key,
+            Ticket {
+                name,
+                ip,
+                csrf: Sha256::digest(&csrf).into(),
+                expires: now + Duration::from_secs(ttl),
+                remember,
+                pending,
+            },
+        );
+        let age = if !pending && remember {
+            format!("; Max-Age={ttl}")
+        } else {
+            String::new()
+        };
+        let header = |key: &str, val: &str| {
+            format!("Set-Cookie: {key}={val}; Secure; HttpOnly; SameSite=Strict; Path=/{age}\r\n")
+        };
+        Ok(redirect(
+            if pending { VERIFY } else { "/" },
+            &(header(COOKIE, &id) + &header(CSRF, &csrf)),
+        ))
+    }
+
+    fn prompt(
+        &self,
+        binding: &Binding<'_>,
+        now: i64,
+        wait: Option<u64>,
+        failed: bool,
+    ) -> Result<Outcome> {
+        let csrf = binding.csrf;
+        let form = self.forms.issue(binding, now)?;
+        let operation = binding.operation;
+        let verify = operation == VERIFY;
+        let (heading, fields) = if verify {
+            (
+                "Two-step verification",
+                r#"<label class="form-label" for="code">Authenticator code</label>
+<input id="code" name="code" class="form-control mb-3" autocomplete="one-time-code" inputmode="numeric" maxlength="6" required spellcheck="false" data-secret disabled>"#,
+            )
+        } else {
+            (
+                "Sign in",
+                r#"<label class="form-label" for="username">Username</label>
+<input id="username" name="username" class="form-control mb-3" autocomplete="username" autocapitalize="none" required>
+<label class="form-label" for="password">Password</label>
+<input id="password" name="password" type="password" class="form-control mb-3" autocomplete="current-password" required data-secret disabled>"#,
+            )
+        };
+        let remember = if !verify && self.remember.is_some() {
+            r#"<label class="form-check"><input class="form-check-input" type="checkbox" name="remember" value="1">Stay signed in on this trusted device</label>"#
+        } else {
+            ""
+        };
+        let mut headers = if verify {
+            String::new()
+        } else {
+            cookie(CSRF, csrf)
+        };
+        let mut notice = if failed {
+            String::from(
+                r#"<div class="alert alert-danger" role="alert">Access denied. Check your credentials.</div>"#,
+            )
+        } else {
+            String::new()
+        };
+        if let Some(delay) = wait {
+            headers.push_str(&format!("Retry-After: {delay}\r\n"));
+            notice.push_str(&format!(r#"<p role="status" data-retry-after="{delay}">Please wait before trying again.</p>"#));
+        }
+        let body = format!(
+            r#"<!doctype html>
+<html lang="en" data-bs-theme="light"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Access</title><link rel="stylesheet" href="/login/form.css">
+<script src="/login/auth.js" defer></script></head><body>
+<div class="page page-center"><main class="container container-tight py-5"><div class="card card-md"><div class="card-body">
+<h1 class="h2 mb-3">{heading}</h1>{notice}
+<form method="post" action="{operation}" data-sealed>
+<input type="hidden" name="_csrf" value="{csrf}">
+<input type="hidden" name="_form" value="{form}">
+{fields}{remember}
+<button type="submit" class="btn btn-primary w-100 mt-2">Continue</button>
+<noscript>Enable JavaScript for secure sign-in.</noscript>
+</form></div></div></main></div></body></html>"#
+        );
+        Ok(Outcome::Reply(response(
+            if failed { "403 Forbidden" } else { "200 OK" },
+            &headers,
+            &body,
+        )))
+    }
+
+    pub(super) fn route(
+        &mut self,
+        r: &Request,
+        ip: IpAddr,
+        limits: &mut FormLimits,
+        locks: &mut Locks,
+    ) -> Result<Outcome> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)?
+            .as_secs()
+            .try_into()?;
+        self.route_at(r, ip, limits, locks, now)
+    }
+
+    fn route_at(
+        &mut self,
+        r: &Request,
+        ip: IpAddr,
+        limits: &mut FormLimits,
+        locks: &mut Locks,
+        now: i64,
+    ) -> Result<Outcome> {
+        let exact = ip.to_string();
+        if self.policy.check(&exact, now) != Decision::Allow {
+            return Ok(denied());
+        }
+        let white = self.policy.lock(&exact, now)? == Some(Lock::White);
+        let allowed =
+            self.policy.credentials_allowed(&exact, now) && (white || !locks.blocked_peer(ip)?);
+        let token = r
+            .cookies
+            .get(COOKIE)
+            .map(String::as_str)
+            .unwrap_or_default();
+        let nonce = r.cookies.get(CSRF).cloned().unwrap_or_else(random);
+        let key: Key = Sha256::digest(token).into();
+        let csrf: Key = Sha256::digest(&nonce).into();
+        let ticket = self
+            .tickets
+            .get(&key)
+            .filter(|t| t.expires > Instant::now() && t.ip == ip && t.csrf == csrf)
+            .cloned();
+        let path = r.path.as_str();
+        if path == "/logout" && ticket.is_some() {
+            self.tickets.remove(&key);
+            return Ok(redirect("/", &(cookie(COOKIE, "") + &cookie(CSRF, ""))));
+        }
+        if let Some(t) = &ticket
+            && !t.pending
+            && allowed
+        {
+            if matches!(path, LOGIN | VERIFY | CHALLENGE) {
+                return Ok(if r.post { denied() } else { redirect("/", "") });
+            }
+            return Ok(Outcome::Signed(Administrator {
+                name: t.name.clone(),
+                white,
+                delay: self.delay,
+            }));
+        }
+        if static_content(path).is_some() {
+            return Ok(Outcome::Reply(response("404 Not Found", "", "")));
+        }
+        if path == "/api/monitoring" {
+            return Ok(denied());
+        }
+        let pending = ticket.filter(|t| t.pending && allowed);
+        let operation = if pending.is_some() { VERIFY } else { LOGIN };
+        let session = pending.as_ref().map(|_| URL_SAFE_NO_PAD.encode(key));
+        let binding = Binding {
+            scope: SCOPE,
+            ip,
+            csrf: &nonce,
+            session: session.as_deref(),
+            operation,
+            login: None,
+        };
+        let get = |key: &str| r.form.get(key).map(String::as_str).unwrap_or_default();
+        let (stage, limit) = if pending.is_some() {
+            (Stage::Otp, Limit::Otp)
+        } else {
+            (Stage::Password, Limit::Password)
+        };
+        if !r.post {
+            if path == VERIFY && pending.is_none() {
+                return Ok(redirect(LOGIN, ""));
+            }
+            if path != VERIFY && pending.is_some() {
+                return Ok(redirect(VERIFY, ""));
+            }
+            let name = pending.as_ref().map(|t| t.name.as_str());
+            return self.prompt(&binding, now, limits.wait(SCOPE, ip, name, limit), false);
+        }
+        if !allowed {
+            return Ok(denied());
+        }
+        if path == CHALLENGE {
+            if r.form.len() != 3 || get("operation") != operation {
+                return Ok(denied());
+            }
+            if !limits.challenge_allowed(ip) {
+                return Ok(Outcome::Reply(response(
+                    "429 Too Many Requests",
+                    "Retry-After: 5\r\n",
+                    "",
+                )));
+            }
+            let challenge = self.forms.challenge(&binding, get("_form"), now)?;
+            let json = serde_json::to_string(&challenge)?;
+            return Ok(Outcome::Reply(response("200 OK", "", &json).replacen(
+                "Content-Type: text/html;",
+                "Content-Type: application/json;",
+                1,
+            )));
+        }
+        if path != operation {
+            return Ok(denied());
+        }
+        let (name, remember) = match &pending {
+            Some(t) if r.form.len() == 3 => (t.name.as_str(), t.remember),
+            None if username(get("username"))
+                && (r.form.len() == 4 && !r.form.contains_key("remember")
+                    || r.form.len() == 5 && get("remember") == "1" && self.remember.is_some()) =>
+            {
+                (get("username"), r.form.contains_key("remember"))
+            }
+            _ => return Ok(denied()),
+        };
+        if let Some(wait) = limits.wait(SCOPE, ip, Some(name), limit) {
+            return Ok(Outcome::Reply(response(
+                "429 Too Many Requests",
+                &format!("Retry-After: {wait}\r\n"),
+                "",
+            )));
+        }
+        let secrets = self
+            .forms
+            .open(&binding, get("_form"), get("_sealed"), stage, now)?;
+        let user = self.users.get(name);
+        let verified = if pending.is_some() {
+            let secret = user
+                .and_then(|u| u.factor.as_deref())
+                .ok_or("unavailable factor")?;
+            accept_code(&locks.0, secret, &secrets["code"], now)?
+        } else {
+            if self.verifier.is_none() {
+                self.verifier = Some(Verifier::new()?);
+            }
+            self.verifier
+                .as_ref()
+                .unwrap()
+                .matches(user.map(|u| u.hash.as_str()), &secrets["password"])
+        };
+        drop(secrets);
+        if verified && pending.is_none() && user.is_some_and(|u| u.factor.is_some()) {
+            // A password alone must not clear failures or grant an exemption.
+            return self.issue(ip, name.to_owned(), true, remember);
+        }
+        if locks.admin_attempt(ip, verified, white)? {
+            self.tickets.remove(&key);
+            limits.remember_success(SCOPE, ip, name);
+            return self.issue(ip, name.to_owned(), false, remember);
+        }
+        let wait = limits.record_failure(SCOPE, ip, Some(name), limit, self.delay);
+        self.prompt(&binding, now, Some(wait), true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Access, Console, request};
+    use super::*;
+    use base64::engine::general_purpose::STANDARD;
+    use ring::{aead, agreement, hkdf, rand::SystemRandom};
+    use serde_json::json;
+    use std::{
+        collections::BTreeMap,
+        io::Write,
+        os::unix::net::UnixStream,
+        sync::{Arc, Mutex},
+    };
+
+    const NOW: i64 = 1_234_567_890;
+    const IP: &str = "2001:db8::1";
+    const KEY: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+
+    fn database() -> Result<Locks> {
+        let db = rusqlite::Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE records(id INTEGER PRIMARY KEY,kind TEXT,payload TEXT,updated INTEGER);
+            CREATE TABLE failed_attempts(scope TEXT, ip TEXT, attempts INTEGER,PRIMARY KEY(scope,ip));")?;
+        Ok(Locks(db))
+    }
+
+    fn profile() -> Result<Value> {
+        Ok(
+            json!({"settings":{"admin_remember":true,"remember_days":2,"login_delay":8},
+            "lists":[],"locks":[],"users":[{"id":2,"username":"alice","admin":true,"enabled":true,
+                "password_hash":bcrypt::hash("correct",4)?}]}),
+        )
+    }
+    fn req(path: &str, post: bool, id: &str, csrf: &str) -> Request {
+        let mut r = Request {
+            path: path.into(),
+            post,
+            before: i64::MAX,
+            cookies: BTreeMap::new(),
+            form: BTreeMap::new(),
+        };
+        if !id.is_empty() {
+            r.cookies.insert(COOKIE.into(), id.into());
+        }
+        if !csrf.is_empty() {
+            r.cookies.insert(CSRF.into(), csrf.into());
+            if post {
+                r.form.insert("_csrf".into(), csrf.into());
+            }
+        }
+        r
+    }
+    fn reply(out: Outcome) -> String {
+        let Outcome::Reply(text) = out else {
+            panic!("unexpected grant")
+        };
+        text
+    }
+    fn hidden<'a>(text: &'a str, name: &str) -> &'a str {
+        text.split_once(&format!("name=\"{name}\" value=\""))
+            .unwrap()
+            .1
+            .split('"')
+            .next()
+            .unwrap()
+    }
+    fn cookie_value<'a>(text: &'a str, name: &str) -> &'a str {
+        text.split_once(&format!("Set-Cookie: {name}="))
+            .unwrap()
+            .1
+            .split(';')
+            .next()
+            .unwrap()
+    }
+
+    fn encrypted(challenge: &str, secrets: Value) -> Result<String> {
+        let data: Value = serde_json::from_str(challenge.split_once("\r\n\r\n").unwrap().1)?;
+        let id = data["id"].as_str().unwrap();
+        let key = STANDARD.decode(data["public_key"].as_str().unwrap())?;
+        let server = agreement::UnparsedPublicKey::new(&agreement::X25519, &key[12..]);
+        let pair =
+            agreement::EphemeralPrivateKey::generate(&agreement::X25519, &SystemRandom::new())
+                .unwrap();
+        let public = format!(
+            "MCowBQYDK2VuAyEA{}",
+            STANDARD.encode(pair.compute_public_key().unwrap().as_ref())
+        );
+        let secret = agreement::agree_ephemeral(pair, &server, |bits| {
+            hkdf::Salt::new(hkdf::HKDF_SHA256, id.as_bytes())
+                .extract(bits)
+                .expand(&[b"secure form submission"], &aead::AES_256_GCM)
+                .map(aead::UnboundKey::from)
+                .unwrap()
+        })
+        .unwrap();
+        let mut payload = serde_json::to_vec(&secrets)?;
+        let iv = [8; 12];
+        aead::LessSafeKey::new(secret)
+            .seal_in_place_append_tag(
+                aead::Nonce::assume_unique_for_key(iv),
+                aead::Aad::from(id.as_bytes()),
+                &mut payload,
+            )
+            .unwrap();
+        Ok(
+            json!({"id":id,"key":public,"data":STANDARD.encode(payload),"iv":STANDARD.encode(iv)})
+                .to_string(),
+        )
+    }
+
+    fn attempt(
+        profile: &mut Profile,
+        limits: &mut FormLimits,
+        db: &mut Locks,
+        id: &str,
+        csrf: &str,
+        value: &str,
+    ) -> Result<String> {
+        let ip = IP.parse()?;
+        let path = if id.is_empty() { LOGIN } else { VERIFY };
+        let page = reply(profile.route_at(&req(path, false, id, csrf), ip, limits, db, NOW)?);
+        assert!(page.contains("data-sealed") && page.contains("data-secret disabled"));
+        let body = page.split_once("\r\n\r\n").unwrap().1;
+        assert!(!body.contains("ysnp") && !page.contains(KEY));
+        let form = hidden(&page, "_form");
+        let mut challenge = req(CHALLENGE, true, id, csrf);
+        challenge.form.insert("_form".into(), form.into());
+        challenge.form.insert("operation".into(), path.into());
+        let sealed = reply(profile.route_at(&challenge, ip, limits, db, NOW)?);
+        let mut fields = req(path, true, id, csrf);
+        let secrets = if id.is_empty() {
+            fields.form.insert("username".into(), "alice".into());
+            fields.form.insert("remember".into(), "1".into());
+            json!({"password":value})
+        } else {
+            json!({"code":value})
+        };
+        fields.form.insert("_form".into(), form.into());
+        fields
+            .form
+            .insert("_sealed".into(), encrypted(&sealed, secrets)?);
+        Ok(reply(profile.route_at(&fields, ip, limits, db, NOW)?))
+    }
+
+    #[test]
+    fn only_a_sealed_projection_can_enable_or_disable_preview() -> Result<()> {
+        fn mem(raw: &[u8], seal: bool) -> Result<File> {
+            let fd = unsafe { libc::memfd_create(c"profile".as_ptr(), libc::MFD_ALLOW_SEALING) };
+            assert!(fd >= 0);
+            let mut file = unsafe { File::from_raw_fd(fd) };
+            file.write_all(raw)?;
+            if seal {
+                let seals = libc::F_SEAL_WRITE
+                    | libc::F_SEAL_GROW
+                    | libc::F_SEAL_SHRINK
+                    | libc::F_SEAL_SEAL;
+                assert_eq!(unsafe { libc::fcntl(fd, libc::F_ADD_SEALS, seals) }, 0);
+            }
+            Ok(file)
+        }
+        assert!(read_profile(mem(b"null", false)?).is_err());
+        assert!(read_profile(mem(b"", true)?).is_err());
+        assert!(read_profile(mem(b"broken", true)?).is_err());
+        let mut db = database()?;
+        assert!(Profile::load(read_profile(mem(b"null", true)?)?, &mut db)?.is_none());
+        assert!(Profile::load(json!({}), &mut db).is_err());
+        let original = profile()?;
+        for (field, flag) in [
+            ("enabled", json!(false)),
+            ("admin", json!(false)),
+            ("force_change", json!(true)),
+            ("npm_reset_required", json!(true)),
+            ("list_id", json!(3)),
+            ("totp_required", json!(true)),
+            ("totp_secret", json!("unavailable")),
+            ("ysnp_totp_plain", json!("malformed!")),
+        ] {
+            let mut value = original.clone();
+            value["users"][0][field] = flag;
+            let admin = Profile::load(value, &mut db)?.unwrap();
+            assert!(admin.users.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn enrolled_factor_preserves_failure_count_until_verified_and_rejects_reuse() -> Result<()> {
+        let mut db = database()?;
+        let mut value = profile()?;
+        value["users"][0]["ysnp_totp_plain"] = json!(KEY);
+        let mut state = Profile::load(value.clone(), &mut db)?.unwrap();
+        let mut limits = FormLimits::default();
+        let ip = IP.parse()?;
+        assert!(!db.attempt(ip, false)?);
+        let pending = attempt(&mut state, &mut limits, &mut db, "", &random(), "correct")?;
+        assert!(pending.contains("Location: /_gate/verify") && !pending.contains("Max-Age"));
+        assert_eq!(
+            db.0.query_row("SELECT attempts FROM failed_attempts", [], |row| row
+                .get::<_, i64>(0))?,
+            1
+        );
+        let (id, csrf) = (cookie_value(&pending, COOKIE), cookie_value(&pending, CSRF));
+        assert!(
+            reply(state.route_at(
+                &req("/locks", false, id, csrf),
+                ip,
+                &mut limits,
+                &mut db,
+                NOW
+            )?)
+            .contains("Location: /_gate/verify")
+        );
+        let signed = attempt(&mut state, &mut limits, &mut db, id, csrf, "005924")?;
+        assert!(signed.contains("Location: /\r\n") && signed.contains("Max-Age=172800"));
+        let token = cookie_value(&signed, COOKIE);
+        assert_ne!(token, id);
+        let signed = req("/locks", false, token, cookie_value(&signed, CSRF));
+        assert!(matches!(
+            state.route_at(&signed, ip, &mut limits, &mut db, NOW)?,
+            Outcome::Signed(_)
+        ));
+        assert!(matches!(
+            state.route_at(&signed, "2001:db8::2".parse()?, &mut limits, &mut db, NOW)?,
+            Outcome::Reply(_)
+        ));
+        assert_eq!(
+            db.0.query_row("SELECT count(*) FROM failed_attempts", [], |r| r
+                .get::<_, i64>(0))?,
+            0
+        );
+        // Reload the projection with an older watermark from Ruby.
+        value["users"][0]["ysnp_totp_floor"] =
+            json!([format!("{:x}", Sha256::digest(KEY)), NOW - 30]);
+        let mut state = Profile::load(value, &mut db)?.unwrap();
+        let pending = attempt(&mut state, &mut limits, &mut db, "", &random(), "correct")?;
+        let failed = attempt(
+            &mut state,
+            &mut limits,
+            &mut db,
+            cookie_value(&pending, COOKIE),
+            cookie_value(&pending, CSRF),
+            "005924",
+        )?;
+        assert!(failed.starts_with("HTTP/1.1 403") && failed.contains("Retry-After: 8"));
+        assert!(state.tickets.values().all(|t| t.pending));
+        Ok(())
+    }
+
+    #[test]
+    fn account_assessment_matches_sign_in_without_printing_private_data() -> Result<()> {
+        let (empty, ok) = report(Value::Null)?;
+        assert!(ok && empty.contains("Preview sign-in"));
+        let mut data = profile()?;
+        let mut eligible = data["users"][0].clone();
+        eligible["username"] = json!("SecondUser");
+        eligible["id"] = json!(3);
+        eligible["ysnp_totp_plain"] = json!(KEY);
+        data["users"].as_array_mut().unwrap().push(eligible);
+        for (index, (field, flag)) in [
+            ("enabled", json!(false)),
+            ("admin", json!(false)),
+            ("force_change", json!(true)),
+            ("totp_required", json!(true)),
+            ("password_hash", json!("InvalidHash")),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut row = data["users"][0].clone();
+            row["id"] = json!(4 + index);
+            row["username"] = json!(format!("Private{index}"));
+            row[field] = flag;
+            data["users"].as_array_mut().unwrap().push(row);
+        }
+        let (text, ok) = report(data.clone())?;
+        assert!(ok && text.contains("2 of 7 user records"));
+        for label in [
+            "#2  Eligible. Password required",
+            "#3  Eligible. Password and authenticator",
+            "disabled",
+            "manager",
+            "password reset",
+            "Complete TOTP",
+            "unsupported password hash",
+        ] {
+            assert!(text.contains(label));
+        }
+        for secret in ["alice", "SecondUser", KEY, "Private", "InvalidHash", "$2b$"] {
+            assert!(!text.contains(secret));
+        }
+        data["users"].as_array_mut().unwrap().drain(..2);
+        let (text, ok) = report(data.clone())?;
+        assert!(!ok && text.contains("0 of 5 user records"));
+        assert!(!text.contains("Preview sign-in"));
+        data["users"][1]["username"] = json!("private0");
+        let err = report(data).unwrap_err().to_string();
+        assert!(err.contains("Invalid administrator profile") && !err.contains("private0"));
+        Ok(())
+    }
+
+    #[test]
+    fn no_eligible_administrator_does_not_restore_token_sign_in() -> Result<()> {
+        let mut db = database()?;
+        let mut data = profile()?;
+        data["users"][0]["admin"] = json!(false);
+        let mut state = Access {
+            admin: Profile::load(data, &mut db)?,
+            ..Access::default()
+        };
+        let code = state.issue();
+        let csrf = random();
+        let ip = IP.parse()?;
+        let (control, _other) = UnixStream::pair()?;
+        let console = Console {
+            locks: Mutex::new(db),
+            access: Arc::new(Mutex::new(state)),
+            control: Mutex::new(control),
+        };
+        let mut login = req(LOGIN, true, "", &csrf);
+        login.form.insert("token".into(), code);
+        assert!(console.handle(login, ip)?.starts_with("HTTP/1.1 403"));
+        let page = console.handle(req("/", false, "", &csrf), ip)?;
+        assert!(page.contains("data-sealed") && !page.contains("name=\"token\""));
+        assert!(console.access.lock().unwrap().session.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn cli_code_can_confirm_an_action_but_cannot_replace_the_login() -> Result<()> {
+        let mut db = database()?;
+        let mut state = Access {
+            admin: Profile::load(profile()?, &mut db)?,
+            ..Access::default()
+        };
+        let code = state.issue();
+        let csrf = random();
+        let ip = IP.parse()?;
+        let (control, _other) = UnixStream::pair()?;
+        let console = Console {
+            locks: Mutex::new(db),
+            access: Arc::new(Mutex::new(state)),
+            control: Mutex::new(control),
+        };
+        let mut bypass = req(LOGIN, true, "", &csrf);
+        bypass.form.insert("token".into(), code.clone());
+        assert!(console.handle(bypass, ip)?.starts_with("HTTP/1.1 403"));
+        let page = console.handle(req("/", false, "", &csrf), ip)?;
+        assert!(page.contains("/login/auth.js") && !page.contains("server console"));
+        let form = hidden(&page, "_form");
+        let body = format!("operation=%2Flogin&_form={form}");
+        let wire = format!(
+            "POST /login/challenge HTTP/1.1\r\nHost: localhost:8181\r\nOrigin: https://localhost:8181\r\nCookie: {CSRF}={csrf}\r\nX-CSRF-Token: {csrf}\r\nContent-Type: application/x-www-form-urlencoded;charset=UTF-8\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let wrong = wire.replace(
+            &format!("X-CSRF-Token: {csrf}"),
+            &format!("X-CSRF-Token: {}", random()),
+        );
+        assert!(console.handle(request(&mut wrong.as_bytes())?, ip).is_err());
+        let challenge = console.handle(request(&mut wire.as_bytes())?, ip)?;
+        assert!(challenge.contains("application/json"));
+        let mut login = req(LOGIN, true, "", &csrf);
+        login.form.insert("username".into(), "alice".into());
+        login.form.insert("_form".into(), form.into());
+        login.form.insert(
+            "_sealed".into(),
+            encrypted(&challenge, json!({"password":"correct"}))?,
+        );
+        let active = console.handle(login, ip)?;
+        let (id, csrf) = (cookie_value(&active, COOKIE), cookie_value(&active, CSRF));
+        let mut lock = req("/locks", true, id, csrf);
+        lock.form.insert("lock_id".into(), "1".into());
+        lock.form.insert("confirm".into(), code.clone());
+        assert!(console.handle(lock, ip)?.starts_with("HTTP/1.1 409"));
+        let mut lock = req("/locks", true, id, csrf);
+        lock.form.insert("lock_id".into(), "1".into());
+        lock.form.insert("confirm".into(), code);
+        assert!(console.handle(lock, ip)?.starts_with("HTTP/1.1 403"));
+        console.handle(req("/logout", true, id, csrf), ip)?;
+        assert!(
+            !console
+                .handle(req("/locks", false, id, csrf), ip)?
+                .contains("navbar-vertical")
+        );
+        Ok(())
+    }
+}

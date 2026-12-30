@@ -286,7 +286,7 @@ mod tests {
         path::PathBuf,
     };
 
-    fn pem(label: &str, data: &[u8]) -> Vec<u8> {
+    pub(super) fn pem(label: &str, data: &[u8]) -> Vec<u8> {
         format!(
             "-----BEGIN {label}-----\n{}\n-----END {label}-----\n",
             STANDARD.encode(data)
@@ -501,4 +501,59 @@ mod tests {
         assert!(check(&[&expired, &ca]).is_err());
         Ok(())
     }
+}
+
+/// A trust bundle must contain only CA certificates. In particular we never
+/// interpret a persisted value as a local path in the Angie filesystem.
+pub fn ca_bundle(data: &[u8]) -> Result<String> {
+    if data.len() > 65536 {
+        return Err(INVALID.into());
+    }
+    let expected = blocks(data, false)?;
+    if expected > 16 {
+        return Err(INVALID.into());
+    }
+    let mut count = 0;
+    for der in CertificateDer::pem_slice_iter(data) {
+        let der = der.map_err(|_| INVALID)?;
+        let (rest, cert) = parse_x509_certificate(der.as_ref()).map_err(|_| INVALID)?;
+        if !rest.is_empty()
+            || !cert
+                .basic_constraints()
+                .map_err(|_| INVALID)?
+                .is_some_and(|ext| ext.value.ca)
+        {
+            return Err(INVALID.into());
+        }
+        count += 1;
+    }
+    if expected != count {
+        return Err(INVALID.into());
+    }
+    Ok(format!("ca-{:x}.pem", Sha256::digest(data)))
+}
+
+#[test]
+fn trust_bundles_are_ca_only_and_never_paths() -> Result<()> {
+    use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair};
+    let mut params = CertificateParams::new(vec!["ca.test".into()])?;
+    let key = KeyPair::generate()?;
+    let leaf = String::from_utf8(tests::pem(
+        "CERTIFICATE",
+        params.clone().self_signed(&key)?.der(),
+    ))?;
+    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let ca = String::from_utf8(tests::pem("CERTIFICATE", params.self_signed(&key)?.der()))?;
+    assert!(ca_bundle(ca.repeat(2).as_bytes())?.starts_with("ca-"));
+    for invalid in [
+        ca.repeat(17),
+        leaf.clone(),
+        ca.clone() + &leaf,
+        ca.clone() + &String::from_utf8(tests::pem("PRIVATE KEY", &key.serialize_der()))?,
+        "/run/config/ca-example.pem".into(),
+        "X".repeat(65537),
+    ] {
+        assert!(ca_bundle(invalid.as_bytes()).is_err());
+    }
+    Ok(())
 }

@@ -136,3 +136,122 @@ for (const table of document.querySelectorAll('table[data-sort-by]')) {
   source.addEventListener('change', syncTag);
   syncTag();
 })();
+
+// Authenticated overview only. Keep at most a minute in this tab, never
+// store responses, and stop on session expiry or disabled monitoring.
+(() => {
+  const panel = document.getElementById('live-monitoring');
+  if (!panel) return;
+  const state = document.getElementById('monitor-state');
+  const detail = document.getElementById('monitor-detail');
+  const stamp = document.getElementById('monitor-updated');
+  const values = document.getElementById('monitor-sample');
+  const count = new Intl.NumberFormat(undefined, {maximumFractionDigits: 2});
+  const charts = [...panel.querySelectorAll('[data-chart]')].map(line => ({
+    line, name: line.dataset.chart, points: [],
+    label: panel.querySelector('[data-rate="' + line.dataset.chart + '"]')
+  }));
+  function bytes(n) {
+    const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+    let unit = 0;
+    while (n >= 1024 && unit < units.length - 1) { n /= 1024; unit++; }
+    return count.format(n) + ' ' + units[unit];
+  }
+  function display(key, n) {
+    if (!Number.isFinite(n) || n < 0) return '—';
+    if (key === 'sent' || key === 'received') return bytes(n);
+    return count.format(n) + (key.endsWith('_ms') || key === 'request_p95' ? ' ms' : '');
+  }
+
+  let previous, timer, pending, stopped = false;
+  function reset() {
+    previous = null;
+    for (const chart of charts) {
+      chart.points = [];
+      chart.line.setAttribute('points', '');
+      chart.label.textContent = '—';
+    }
+  }
+  function rates(sample) {
+    const seconds = previous && sample.at - previous.at;
+    if (!sample.traffic || !seconds || seconds < 0 || seconds > 12 ||
+        charts.some(c => sample.traffic[c.name] < previous.traffic[c.name])) {
+      reset();
+    }
+    if (previous) {
+      for (const chart of charts) {
+        const rate = (sample.traffic[chart.name] - previous.traffic[chart.name]) / seconds;
+        if (!Number.isFinite(rate)) continue;
+        chart.label.textContent = display(chart.name, rate) + '/s';
+        chart.points.push({at: sample.at, rate});
+        chart.points = chart.points.filter(p => p.at >= sample.at - 60);
+        const scale = Math.max(1, ...chart.points.map(p => p.rate));
+        chart.line.setAttribute('points', chart.points.map(p =>
+          (360 - (sample.at - p.at) * 6) + ',' + (60 - p.rate / scale * 56)
+        ).join(' '));
+      }
+    }
+    previous = sample.traffic ? sample : null;
+  }
+  function show(label, color, text) {
+    state.textContent = label;
+    state.className = 'badge bg-' + color + '-lt';
+    detail.textContent = text;
+    if (values.hidden) { stamp.textContent = ''; reset(); }
+  }
+  function render(sample) {
+    values.hidden = !sample.connections;
+    if (sample.state === 'disabled') {
+      stopped = true;
+      show('Disabled', 'secondary', 'Monitoring is off or no supported monitoring configuration is mounted.');
+      return;
+    }
+    if (values.hidden || !Number.isSafeInteger(sample.at)) throw new Error();
+    const status = sample.traffic ? 'Live' : 'Connections only';
+    const note = sample.state === 'partial' ? 'Native traffic data unavailable. ' :
+      sample.native ? '' : 'Native traffic counters are off. ';
+    show(status, sample.state === 'partial' ? 'orange' : 'green', note +
+      (sample.scrape ? 'The /metrics endpoint on port 8182 requires an allowed IP address and a bearer token.' :
+        'The /metrics endpoint is off.'));
+    stamp.textContent = 'Updated ' + new Date(sample.at * 1000).toLocaleTimeString();
+    for (const item of panel.querySelectorAll('[data-native]')) item.hidden = !sample.traffic;
+    for (const elem of panel.querySelectorAll('[data-metric]')) {
+      const field = elem.dataset.metric;
+      elem.textContent = display(field, sample.traffic?.[field] ?? sample.connections[field]);
+    }
+    rates(sample);
+  }
+
+  async function poll() {
+    if (pending || stopped || document.hidden) return;
+    const controller = new AbortController();
+    pending = controller;
+    const deadline = setTimeout(() => controller.abort(), 4000);
+    try {
+      const reply = await fetch('/api/monitoring', {
+        cache: 'no-store', credentials: 'same-origin', redirect: 'error', signal: controller.signal
+      });
+      if ([401, 403].includes(reply.status) || reply.headers.get('Content-Type')?.startsWith('text/html')) {
+        stopped = true;
+        values.hidden = true;
+        show('Session expired', 'orange', 'Sign in again to see live monitoring.');
+        return;
+      }
+      if (!reply.ok) throw new Error();
+      render(await reply.json());
+    } catch {
+      values.hidden = true;
+      show('Unavailable', 'orange', 'No current Angie sample. Retrying automatically.');
+    } finally {
+      clearTimeout(deadline);
+      pending = null;
+      if (!stopped && !document.hidden) timer = setTimeout(poll, values.hidden ? 10000 : 3000);
+    }
+  }
+  document.addEventListener('visibilitychange', () => {
+    clearTimeout(timer);
+    if (document.hidden) { pending?.abort(); reset(); }
+    else poll();
+  });
+  poll();
+})();

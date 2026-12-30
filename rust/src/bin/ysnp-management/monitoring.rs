@@ -1,0 +1,415 @@
+//! An on-demand, isolated read-only monitor. No anonymous console endpoint,
+//! background polling, input paths from HTTP or unfiltered status forwarding.
+#[path = "monitoring/sample.rs"]
+mod sample;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{
+    io::{self, Read, Write},
+    net::{TcpListener, TcpStream},
+    os::{
+        fd::AsRawFd,
+        linux::net::SocketAddrExt,
+        unix::net::{SocketAddr, UnixListener, UnixStream},
+    },
+    path::Path,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use subtle::ConstantTimeEq;
+use ysnp::{
+    Result,
+    access::{Decision, Policy},
+    isolation,
+};
+
+pub(super) const NATIVE: &str = include_str!("monitoring/native.conf");
+const DOWN: &str = r#"{"state":"unavailable"}"#;
+const DISABLED: &str = r#"{"state":"disabled"}"#;
+const UID: u32 = 114;
+const CONSOLE: u32 = 110;
+const MAX_JSON: usize = 8192;
+
+fn now() -> Result<i64> {
+    Ok(SystemTime::now()
+        .duration_since(UNIX_EPOCH)?
+        .as_secs()
+        .try_into()?)
+}
+
+fn address() -> io::Result<SocketAddr> {
+    SocketAddr::from_abstract_name(b"ysnp-management-monitor-v1")
+}
+
+// Abstract sockets have no filesystem ACLs. Verify both peers, including
+// the server on the client side, before sending or accepting any data.
+fn trusted(socket: &UnixStream, expected: u32) -> bool {
+    let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut len = size_of::<libc::ucred>() as libc::socklen_t;
+    let rc = unsafe {
+        libc::getsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut cred as *mut libc::ucred).cast(),
+            &mut len,
+        )
+    };
+    rc == 0
+        && len as usize == size_of::<libc::ucred>()
+        && cred.uid == expected
+        && cred.gid == expected
+}
+
+pub(super) fn dashboard() -> String {
+    fn request() -> Result<String> {
+        let socket = UnixStream::connect_addr(&address()?)?;
+        if !trusted(&socket, UID) {
+            return Err("untrusted monitor".into());
+        }
+        socket.set_read_timeout(Some(Duration::from_secs(2)))?;
+        let mut data = String::new();
+        socket
+            .take((MAX_JSON + 1) as u64)
+            .read_to_string(&mut data)?;
+        if data.len() > MAX_JSON || !data.starts_with('{') || !data.ends_with('}') {
+            return Err("invalid monitoring sample".into());
+        }
+        Ok(data)
+    }
+    request().unwrap_or_else(|_| DOWN.into())
+}
+
+fn valid_key(key: &[u8]) -> bool {
+    (32..=128).contains(&key.len())
+        && key
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(b))
+}
+
+struct Auth {
+    policy: Policy,
+    expected: [u8; 32],
+}
+impl Auth {
+    fn new(settings: &Value, policy: Policy, mut token: Vec<u8>, scrape: bool) -> Option<Self> {
+        let ok = scrape
+            && settings["monitoring_enabled"] == true
+            && settings["metrics_allow_ids"].as_array().is_some_and(|ids| {
+                !ids.is_empty() && ids.iter().all(|v| v.as_i64().is_some_and(|id| id > 0))
+            })
+            && settings
+                .get("trusted_proxies")
+                .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty))
+            && valid_key(&token);
+        let expected = Sha256::digest(&token).into();
+        token.fill(0);
+        ok.then_some(Self { policy, expected })
+    }
+
+    fn accepts(&self, raw: &[u8]) -> bool {
+        let mut headers = [httparse::EMPTY_HEADER; 32];
+        let mut req = httparse::Request::new(&mut headers);
+        if !matches!(req.parse(raw), Ok(httparse::Status::Complete(n)) if n == raw.len())
+            || req.method != Some("GET")
+            || req.path != Some("/metrics")
+        {
+            return false;
+        }
+        let mut bearer = None;
+        let mut host = false;
+        let mut length = false;
+        for h in req.headers {
+            match h.name.to_ascii_lowercase().as_str() {
+                "host" if !host && !h.value.is_empty() => host = true,
+                "authorization" if bearer.is_none() => bearer = Some(h.value),
+                "content-length" if !length && h.value == b"0" => length = true,
+                "connection"
+                    if (h.value.eq_ignore_ascii_case(b"close")
+                        || h.value.eq_ignore_ascii_case(b"keep-alive")) =>
+                {
+                    ()
+                }
+                "host"
+                | "authorization"
+                | "content-length"
+                | "transfer-encoding"
+                | "upgrade"
+                | "expect"
+                | "proxy-authorization"
+                | "connection" => return false,
+                _ => (),
+            }
+        }
+        let Some(value) = bearer else { return false };
+        if !host
+            || value.len() < 7
+            || !value[..7].eq_ignore_ascii_case(b"Bearer ")
+            || !valid_key(&value[7..])
+        {
+            return false;
+        }
+        let hash: [u8; 32] = Sha256::digest(&value[7..]).into();
+        bool::from(self.expected.ct_eq(&hash))
+    }
+}
+
+struct Sample {
+    dashboard: String,
+    metrics: String,
+    at: Instant,
+}
+struct Monitor {
+    native: bool,
+    auth: Option<Auth>,
+    certificates: Vec<Value>,
+    cache: Mutex<Option<Arc<Sample>>>,
+}
+
+impl Monitor {
+    fn read(scrape: bool) -> Result<Option<Self>> {
+        let dir = Path::new("/data");
+        if !dir.try_exists()? {
+            return Ok(None);
+        }
+        // Never silently fall back to the stored token if a mounted secret
+        // was requested. External rotation is not available in the preview.
+        let scrape = scrape
+            && std::env::var_os("YSNP_METRICS_TOKEN_FILE").is_none()
+            && matches!(std::fs::symlink_metadata("/run/secrets/metrics_token"),Err(e) if e.kind()==io::ErrorKind::NotFound);
+        isolation::landlock(&super::snapshot_files(dir)?)?;
+        let (settings, policy, key, certificates) = ysnp::store::monitoring(dir)?;
+        if settings["monitoring_enabled"] != true {
+            return Ok(None);
+        }
+        let auth = Auth::new(&settings, policy, key, scrape);
+        let native = settings.get("native_metrics").is_none_or(|v| v == true);
+        Ok(Some(Self {
+            native,
+            auth,
+            certificates,
+            cache: Mutex::new(None),
+        }))
+    }
+
+    fn sample(&self) -> Result<Arc<Sample>> {
+        let mut cache = self.cache.lock().map_err(|_| "monitor unavailable")?;
+        if let Some(old) = cache
+            .as_ref()
+            .filter(|v| v.at.elapsed() < Duration::from_secs(1))
+        {
+            return Ok(old.clone());
+        }
+        let value = Arc::new(sample::collect(
+            now()?,
+            self.native,
+            self.auth.is_some(),
+            &self.certificates,
+        ));
+        *cache = Some(value.clone());
+        Ok(value)
+    }
+
+    fn scrape(&self, mut socket: TcpStream) -> Result<()> {
+        let auth = self.auth.as_ref().ok_or("metrics disabled")?;
+        let ip = socket.peer_addr()?.ip().to_canonical().to_string();
+        socket.set_write_timeout(Some(Duration::from_secs(2)))?;
+        if auth.policy.check_metrics(&ip, now()?) != Decision::Allow {
+            return Ok(());
+        }
+        let until = Instant::now() + Duration::from_secs(1);
+        let mut buf = [0; 8192];
+        let mut n = 0;
+        loop {
+            let time = until
+                .checked_duration_since(Instant::now())
+                .ok_or("request timeout")?;
+            socket.set_read_timeout(Some(time))?;
+            let count = socket.read(&mut buf[n..])?;
+            if count == 0 {
+                return Ok(());
+            }
+            n += count;
+            if buf[(n - count).saturating_sub(3)..n]
+                .windows(4)
+                .any(|s| s == b"\r\n\r\n")
+            {
+                break;
+            }
+        }
+        let valid = auth.accepts(&buf[..n]);
+        buf[..n].fill(0);
+        if !valid {
+            socket.write_all(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\nCache-Control: no-store\r\n\r\n")?;
+            return Ok(());
+        }
+        let value = self.sample()?;
+        write!(
+            socket,
+            "HTTP/1.1 200 OK\r\nConnection: close\r\nCache-Control: no-store\r\nContent-Type: text/plain; version=0.0.4; charset=utf-8\r\nContent-Length: {}\r\n\r\n",
+            value.metrics.len()
+        )?;
+        socket.write_all(value.metrics.as_bytes())?;
+        Ok(())
+    }
+}
+
+fn isolate() -> Result<()> {
+    // This final ruleset also removes the snapshot grant. No key material,
+    // database descriptors or administrative control sockets are retained.
+    isolation::landlock(&[])?;
+    let hdr = [0x20080522u32, 0];
+    let caps = [0u32; 6];
+    unsafe {
+        if libc::setgroups(0, std::ptr::null()) != 0
+            || libc::setresgid(UID, UID, UID) != 0
+            || libc::setresuid(UID, UID, UID) != 0
+            || libc::syscall(libc::SYS_capset, hdr.as_ptr(), caps.as_ptr()) != 0
+            || libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) != 0
+        {
+            return Err("monitor isolation failed".into());
+        }
+    }
+    drop(isolation::exec_gate()?);
+    Ok(())
+}
+
+pub(super) fn serve(scrape: bool) -> Result<()> {
+    let monitor = match Monitor::read(scrape) {
+        Ok(v) => v.map(Arc::new),
+        Err(_) => {
+            eprintln!("Monitoring disabled: snapshot or monitoring policy unavailable");
+            None
+        }
+    };
+    isolate()?;
+    let local = UnixListener::bind_addr(&address()?)?;
+    if let Some(m) = monitor.as_ref().filter(|m| m.auth.is_some()).cloned() {
+        let tcp = TcpListener::bind("0.0.0.0:8182")?;
+        // A slow scrape must never delay the admin console. One blocking
+        // listener bounds memory use without spawning a thread per client.
+        std::thread::Builder::new()
+            .name("metrics".into())
+            .spawn(move || {
+                for socket in tcp.incoming().flatten() {
+                    let _ = m.scrape(socket);
+                }
+            })?;
+    } else if scrape {
+        eprintln!(
+            "Metrics listener disabled: monitoring, key and explicit network restrictions required"
+        );
+    }
+    for mut socket in local.incoming().flatten() {
+        if !trusted(&socket, CONSOLE)
+            || socket
+                .set_write_timeout(Some(Duration::from_secs(1)))
+                .is_err()
+        {
+            continue;
+        }
+        let sample = monitor.as_ref().and_then(|m| m.sample().ok());
+        let reply = match &sample {
+            Some(data) => data.dashboard.as_str(),
+            None if monitor.is_none() => DISABLED,
+            None => DOWN,
+        };
+        let _ = socket.write_all(reply.as_bytes());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn auth(settings: &Value, key: &[u8], opt_in: bool) -> Option<Auth> {
+        let lists = [json!({"type":"ip","id":9,"name":"local","entries":["127.0.0.1"]})];
+        let policy = Policy::compile(settings, None, "admin", &lists, &[]).ok()?;
+        Auth::new(settings, policy, key.to_vec(), opt_in)
+    }
+
+    #[test]
+    fn metrics_require_opt_in_saved_network_policy_and_token() {
+        let settings = json!({"monitoring_enabled":true,"metrics_allow_ids":[9]});
+        let key = [b'X'; 43];
+        assert!(auth(&settings, &key, false).is_none());
+        for v in [
+            json!({}),
+            json!({"monitoring_enabled":false,"metrics_allow_ids":[9]}),
+            json!({"monitoring_enabled":true,"metrics_allow_ids":[]}),
+            json!({"monitoring_enabled":true,"metrics_allow_ids":[9],"trusted_proxies":["127.0.0.1"]}),
+        ] {
+            assert!(auth(&v, &key, true).is_none());
+        }
+        assert!(auth(&settings, b"invalid", true).is_none());
+        let access = auth(&settings, &key, true).unwrap();
+        assert_eq!(
+            access.policy.check_metrics("127.0.0.1", 100),
+            Decision::Allow
+        );
+        assert_ne!(
+            access.policy.check_metrics("127.0.0.2", 100),
+            Decision::Allow
+        );
+        let token = std::str::from_utf8(&key).unwrap();
+        let raw = format!(
+            "GET /metrics HTTP/1.1\r\nHost: local\r\nAuthorization: Bearer {token}\r\n\r\n"
+        );
+        assert!(access.accepts(raw.as_bytes()));
+        assert!(access.accepts(raw.replace("Bearer", "bearer").as_bytes()));
+        for invalid in [
+            raw.replace("GET", "HEAD"),
+            raw.replace("/metrics", "/metrics?query"),
+            raw.replace(token, &token.to_ascii_lowercase()),
+            raw.replace("Bearer ", "Basic "),
+            raw.replace("Host: local", "Host: local\r\nTransfer-Encoding: chunked"),
+            raw.replace("Host: local", "Host: local\r\nContent-Length: 1"),
+            raw.replace("Host: local", "Host: local\r\nAuthorization: wrong"),
+            raw.replace("Host: local", "Host: local\r\nHost: another"),
+            raw.replace("Authorization", "X-Forwarded-Authorization"),
+            format!("{raw}{raw}"),
+        ] {
+            assert!(!access.accepts(invalid.as_bytes()));
+        }
+    }
+
+    #[test]
+    fn listener_uses_peer_ip_and_caches_one_response() -> Result<()> {
+        let monitor = Monitor {
+            native: false,
+            auth: auth(
+                &json!({"monitoring_enabled":true,"metrics_allow_ids":[9]}),
+                &[b'X'; 43],
+                true,
+            ),
+            certificates: vec![],
+            cache: Mutex::new(Some(Arc::new(Sample {
+                dashboard: "{}".into(),
+                metrics: "angie_up 1\n".into(),
+                at: Instant::now(),
+            }))),
+        };
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        for valid in [false, true] {
+            let mut socket = TcpStream::connect(listener.local_addr()?)?;
+            let key = if valid {
+                "X".repeat(43)
+            } else {
+                "Y".repeat(43)
+            };
+            write!(
+                socket,
+                "GET /metrics HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {key}\r\n\r\n"
+            )?;
+            monitor.scrape(listener.accept()?.0)?;
+            let mut response = String::new();
+            socket.read_to_string(&mut response)?;
+            assert_eq!(response.starts_with("HTTP/1.1 200 "), valid);
+            assert_eq!(response.contains("angie_up 1"), valid);
+            assert!(!response.contains(&key));
+        }
+        Ok(())
+    }
+}

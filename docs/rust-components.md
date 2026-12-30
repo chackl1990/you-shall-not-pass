@@ -11,7 +11,7 @@ tags:
 [Handbook](README.md) · [Rust installation and updates](rust-migration.md) · [NPM migration](migration.md) · [Access policies](access.md)
 
 > [!WARNING]
-> Use a disposable Linux test environment. Keep the existing gateway running. The Rust preview supports a subset of saved routes on **container loopback only**. Never publish the test listeners, point production DNS at them or mount live data.
+> Use a disposable Linux test environment. Keep the existing gateway running. The Rust preview supports a subset of saved routes on **container or Docker host loopback**. Never expose the test listeners publicly, point production DNS at them or mount live data.
 
 ## What starts
 
@@ -21,19 +21,19 @@ The image contains seven Rust programs. The console and application gateway run 
 | --- | --- |
 | `ysnp-update` | Starts and supervises the runtime, brokers console operations and verifies staged application binaries. |
 | `ysnp-supervisor` | Checks the generated configuration with Angie and guards the isolated Angie process. |
-| `ysnp-management` | Prepares the snapshot, serves the HTTPS console as UID 110 and handles application access decisions in a separate gateway as UID 111. |
+| `ysnp-management` | Prepares the snapshot, serves the HTTPS console as UID 110 and handles application access decisions in a separate gateway as UID 111. A dedicated metrics process runs as UID 114. |
 | `ysnp-certificates` | Runs the in-memory HTTP-01 proof broker and local probe as UID 112. |
 | `ysnp-portal` | Renders browser sign-in pages as UID 113 when a supported GUI host needs them. |
 | `ysnp-relay` | Handles TCP and UDP when the gateway has eligible static stream routes. |
 | `ysnp-migrate` | Runs an offline NPM preview or import on explicit invocation. |
 
-Compose publishes only the management console at **https://127.0.0.1:8181**. The private Angie health check uses port 19081. HTTP tests use 19080 and HTTPS tests use 19443 on container loopback. The default `YSNP_RUST_ROUTING=0` leaves saved services inactive. The local HTTP-01 probe works without a mounted database.
+By default Compose publishes only the management console at **https://127.0.0.1:8181**. The private Angie health check uses port 19081. HTTP tests use 19080 and HTTPS tests use 19443 on container loopback. The default `YSNP_RUST_ROUTING=0` leaves saved services inactive. The local HTTP-01 probe works without a mounted database.
 
-**Overview**, **Hosts**, **Streams** and **Inventory** show a read-only snapshot. Counts cover all records. The service tables show up to 100 rows each. Enabled services and saved sign-in locks are database counts, not live traffic or current preview locks. **Migration check** explains which active IDs qualify for loopback testing. A successful report can include exclusions. It does not check connectivity or prove a production migration is safe.
+**Hosts**, **Streams**, **Certificates** and **Inventory** show a read-only snapshot. **Overview** adds live Angie samples and the earliest saved certificate deadlines. Counts cover all records. The service tables show up to 100 rows each. Enabled services and saved sign-in locks are database counts, not live traffic or current preview locks. **Migration check** explains which active IDs qualify for loopback testing. A successful report can include exclusions. It does not check connectivity or prove a production migration is safe.
 
 ## Start with synthetic data
 
-From the repository root on a dedicated Linux test host with Cargo installed, create a private fixture outside the checkout. The example takes exactly one new directory path and refuses to reuse an existing directory. The host command builds a test helper. The runtime image contains no compiler.
+From the repository root on a dedicated Linux test host with Cargo installed, create a private fixture outside the checkout. The example takes one new directory path and an optional `--admin` switch. It refuses to reuse an existing directory. The host command builds a test helper. The runtime image contains no compiler.
 
 ```sh
 test_root=$(mktemp -d) || exit 1
@@ -41,7 +41,7 @@ cargo run --manifest-path rust/Cargo.toml --locked --release --example gateway_f
 YSNP_RUST_ROUTING=1 ./install.sh --data "$test_root/data"
 ```
 
-The fixture contains 21 synthetic records, two local application lists, fresh encrypted test data and a new self-signed identity for `tls.test`. **Its demo password and both TOTP test factors are public.** The fixture contains no management account. Use the [console code procedure](rust-migration.md#open-updates). Keep the directory while the preview uses it. Never reuse its credentials, keys or certificate.
+The fixture contains 21 synthetic records, two local application lists, fresh encrypted test data and a new self-signed identity for `tls.test`. **Its demo password and both TOTP test factors are public.** The default fixture contains no management account. Use the [console code procedure](rust-migration.md#open-updates). Keep the directory while the preview uses it. Never reuse its credentials, keys or certificate.
 
 | Fixture | Expected behavior with the corresponding local probe running |
 | --- | --- |
@@ -52,7 +52,9 @@ The fixture contains 21 synthetic records, two local application lists, fresh en
 | `unsupported.test` | Exclude the TOTP-only host with no keys and report the missing enrollment. |
 | TCP 20011 and UDP 20012 | Forward loopback traffic to the test echo servers on 20001 and 20002. |
 
-The fixture creates data only. It never starts backend servers. Run the probes in the same disposable runtime environment as the gateway. A request from the Docker host's own loopback cannot reach the container's internal listeners.
+The fixture creates data only. It never starts backend servers. Run the probes in the same disposable runtime environment as the gateway. In mode 1 a request from the Docker host's own loopback cannot reach the internal listeners.
+
+For the local administrator rehearsal, append `--admin` after a fresh directory name. This adds user `alice` with the public example password and RFC test authenticator in [admin_probe.rs](../rust/examples/admin_probe.rs). The invalid TOTP test host is inactive so the strict plan can pass. Use only a disposable VM disconnected from other networks. Never use public example credentials on a shared host.
 
 ### Test both HTTP connections in an isolated VM
 
@@ -101,7 +103,11 @@ The importer checks SQLite integrity, the destination key and encrypted metrics 
 
 At startup the gateway reads the mounted snapshot, prepares private configuration and checks it with Angie before serving requests. Unsupported individual routes can be omitted. Ambiguous hostnames, conflicting listeners or a missing selected certificate can block startup. Inspect **Migration check** with routing disabled first when evaluating an existing backup.
 
-The renderer supports numeric upstream addresses. Plain HTTP uses HTTP/1.1. HTTPS can select HTTP/1.1, HTTP/2 or HTTP/3 with system trust and an expected certificate DNS name. Classic WebSocket upgrades use HTTP/1.1. HTTP/3 advertisement does not demonstrate a completed QUIC connection. Private upstream CAs, unchecked HTTPS, arbitrary directives, custom locations, dynamic feeds and maintenance or fallback pages remain outside this subset.
+Destinations accept IP addresses or validated DNS names. At startup each DNS name resolves to one address, with the original name retained for certificate verification unless the administrator supplied a different expected name. The resolver ignores loopback, link-local, multicast, unspecified and broadcast answers. DNS failover needs a fresh configuration. If the second rendering no longer matches, the service refuses to start.
+
+Plain HTTP uses HTTP/1.1. HTTPS can select HTTP/1.1, HTTP/2 or HTTP/3. Classic WebSocket upgrades use HTTP/1.1. A verified HTTPS origin can use the system trust store or a saved bundle of up to 16 CA certificates and 64 KiB. Only an explicit saved verification opt-out with the insecure acknowledgement disables verification. This exposes the primary connection to impersonation. Secondary HTTPS destinations always require system trust and a DNS name.
+
+Supported maintenance and offline rules can serve a neutral response, a static HTML page or an alternate target. Access checks still apply before showing maintenance content. The startup helper deduplicates custom pages and CA bundles by digest. Angie reads only the resulting files alongside the generated configuration. Numeric keepalive pools are bounded and apply only to compatible plain HTTP/1.1 destinations. Anonymous single-label wildcards must be unambiguous even against disabled hosts. Custom directives, locations, authenticated wildcards, response caches and dynamic feeds remain unavailable.
 
 A saved certificate is checked against its assigned names and matching private key. The startup helper copies the selected pair into restricted configuration tmpfs. Angie cannot read the original data directory. Hosts without an assigned certificate use the temporary test identity. When enabled, HSTS uses a one-year lifetime and optionally covers subdomains. Do not visit a real hostname with this test setup. A browser can remember HSTS after you stop the test.
 
@@ -127,7 +133,7 @@ The check cannot verify public DNS, firewall rules or internet reachability. ACM
 
 ### TCP and UDP relay
 
-The gateway launches the relay with `YSNP_LOOPBACK_ONLY=1`, a wake descriptor on standard input and a private decision channel on descriptor 3. Eligible streams require a numeric destination, no login, a default-deny policy and an explicit static allow list. Reserved ports, including ports below 1024, are excluded. Do not start a standalone relay to bypass these restrictions.
+The gateway launches the relay with `YSNP_LOOPBACK_ONLY=1`, a wake descriptor on standard input and a private decision channel on descriptor 3. Eligible streams use an IP or a startup-resolved DNS destination and explicit `login=none`. Static allow and deny lists, combined networks, defaults, conflict ordering and global rules apply. Even an IP exemption cannot replace a required live browser grant. Reserved ports, including ports below 1024, are excluded. Do not start a standalone relay to bypass these restrictions.
 
 The relay checks new TCP connections and UDP associations and rechecks permissions periodically. Loss of the control channel stops the relay. The shared capacity is 384 flows with per-service and per-client limits. Browser grants, shared-IP admission windows, stream TLS termination and live policy editing are unavailable in this preview.
 
@@ -153,6 +159,8 @@ The [Rust examples](../rust/examples) are development tools. Build them on the t
 | Example | What to check |
 | --- | --- |
 | `gateway_fixture NEW_DIRECTORY` | Creates the synthetic dataset above. Its unit tests check permissions, encrypted data, TLS name matching and refusal to reuse a directory. |
+| `gateway_fixture NEW_DIRECTORY --admin`, `admin_probe` | Use a separate fixture with a disposable enabled administrator and TOTP. The invalid TOTP test host is inactive for strict validation. Run the probe as UID 110 to check password, second factor, dashboard, one-time confirmation and logout. |
+| `metrics_probe < NEW_DIRECTORY/metrics-probe.token` | Only in the isolated VM. Enable metrics on the synthetic fixture and run after the gateway probe. Check denials and authenticated protocol, latency and certificate samples. The generated test token file has mode 0600. Remove it with the fixture. |
 | `gateway_probe` | Starts temporary test backends and checks TCP, UDP, proxy denial, Basic credential stripping, HTTP-01 passthrough and invalid requests, WebSocket echo, the saved TLS identity and HTTP/3 advertisement. |
 | `browser_probe`, `browser_probe --otp`, `browser_probe --code-only` | Run sequentially on port 20005. Check sealed login, session cookies, application cookie preservation, logout and both TOTP modes. Wait for a new code interval before repeating a successful TOTP run. |
 | `console` | Exercises HTTPS sign-in, cached inventory, console logs and locks, channel changes, replay rejection and logout. Use a disposable console volume because the probe changes the saved channel. |

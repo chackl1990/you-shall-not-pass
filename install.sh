@@ -6,6 +6,8 @@ usage() {
     echo 'Usage: ./install.sh [--data DIR]'
     echo 'Build the Rust preview at 50% of Docker CPU capacity. Existing ./data is read-only.'
     echo 'Set YSNP_RUST_ROUTING=1 to enable private loopback routing with a read-only data copy. Default 0.'
+    echo 'YSNP_RUST_ROUTING=test also publishes HTTP/HTTPS on Docker host loopback only, requiring a complete plan.'
+    echo 'YSNP_RUST_METRICS=1 requests a protected local scrape on port 8182 (default 0).'
     echo 'Use ./update.sh --rebuild-image to rebuild an installed preview.'
 }
 
@@ -15,8 +17,12 @@ case ${1:-} in
     --rebuild-image|--restart) action=$1; shift ;;
 esac
 case ${YSNP_RUST_ROUTING-0} in
+    0|1|test) ;;
+    *) fail 'YSNP_RUST_ROUTING must be 0, 1 or test.' ;;
+esac
+case ${YSNP_RUST_METRICS-0} in
     0|1) ;;
-    *) fail 'YSNP_RUST_ROUTING must be 0 or 1.' ;;
+    *) fail 'YSNP_RUST_METRICS must be 0 or 1.' ;;
 esac
 source_dir=''
 mount=''
@@ -32,6 +38,12 @@ unset YSNP_RUST_IMAGE COMPOSE_FILE COMPOSE_ENV_FILES COMPOSE_PROJECT_NAME COMPOS
 export COMPOSE_DISABLE_ENV_FILE=1 COMPOSE_REMOVE_ORPHANS=0
 probe_timeout=''
 compose() {
+    if [ "${YSNP_RUST_METRICS-0}" = 1 ]; then
+        set -- -f dockerbuild/rust/test-metrics.yaml "$@"
+    fi
+    if [ "${YSNP_RUST_ROUTING-0}" = test ]; then
+        set -- -f dockerbuild/rust/test-host.yaml "$@"
+    fi
     if [ -n "${YSNP_RUST_DATA:-}" ]; then
         set -- -f dockerbuild/rust/install-data.yaml "$@"
     fi
@@ -53,7 +65,7 @@ fi
 existing=$(compose ps --all --quiet angie)
 if [ "$action" = install ]; then
     [ -z "$existing" ] || fail 'The Rust preview already exists. Use ./update.sh.'
-    export YSNP_RUST_ROUTING="${YSNP_RUST_ROUTING-0}"
+    export YSNP_RUST_ROUTING="${YSNP_RUST_ROUTING-0}" YSNP_RUST_METRICS="${YSNP_RUST_METRICS-0}"
     if [ -z "$source_dir" ] && { [ -e ./data ] || [ -L ./data ]; }; then
         source_dir=$PWD/data
     fi
@@ -61,10 +73,20 @@ else
     [ -n "$existing" ] || fail 'No Rust preview. Use ./install.sh first.'
     # Inspect only this setting. Never expose the rest of the environment.
     # An absent setting on an older preview means private routing was off.
-    installed=$(docker inspect --type container --format '{{range .Config.Env}}{{if eq (index (split . "=") 0) "YSNP_RUST_ROUTING"}}{{if eq . "YSNP_RUST_ROUTING=1"}}1{{else if eq . "YSNP_RUST_ROUTING=0"}}0{{else}}invalid{{end}}{{end}}{{end}}' "$existing")
+    installed=$(docker inspect --type container --format '{{range .Config.Env}}{{if eq (index (split . "=") 0) "YSNP_RUST_ROUTING"}}{{if eq . "YSNP_RUST_ROUTING=1"}}1{{else if eq . "YSNP_RUST_ROUTING=0"}}0{{else if eq . "YSNP_RUST_ROUTING=test"}}test{{else}}invalid{{end}}{{end}}{{end}}' "$existing")
+    metrics=$(docker inspect --type container --format '{{range .Config.Env}}{{if eq (index (split . "=") 0) "YSNP_RUST_METRICS"}}{{if eq . "YSNP_RUST_METRICS=1"}}1{{else if eq . "YSNP_RUST_METRICS=0"}}0{{else}}invalid{{end}}{{end}}{{end}}' "$existing")
+    case "$metrics" in
+        '') metrics=0 ;;
+        0|1) ;;
+        *) fail 'Invalid or duplicate metrics setting in the installed preview.' ;;
+    esac
+    export YSNP_RUST_METRICS="${YSNP_RUST_METRICS-$metrics}"
+    if [ "$action" = --restart ] && [ "$YSNP_RUST_METRICS" != "$metrics" ]; then
+        fail 'A restart preserves metrics. Rebuild to change YSNP_RUST_METRICS.'
+    fi
     case "$installed" in
         '') installed=0 ;;
-        0|1) ;;
+        0|1|test) ;;
         *) fail 'Invalid or duplicate routing setting in the installed preview.' ;;
     esac
     export YSNP_RUST_ROUTING="${YSNP_RUST_ROUTING-$installed}"
@@ -107,7 +129,7 @@ if [ -n "$source_dir" ]; then
         fi
         export YSNP_RUST_DATA="$source_dir"
         echo 'Existing data will be verified and mounted read-only. No migration or writes.'
-    elif [ "$YSNP_RUST_ROUTING" = 1 ]; then
+    elif [ "$YSNP_RUST_ROUTING" != 0 ]; then
         fail 'Private routing requires a non-empty data copy.'
     elif [ -n "${mount:-}" ]; then
         fail 'The previously mounted data directory is now empty.'
@@ -116,11 +138,19 @@ if [ -n "$source_dir" ]; then
     fi
 fi
 
-if [ "$YSNP_RUST_ROUTING" = 1 ]; then
+if [ "$YSNP_RUST_ROUTING" != 0 ]; then
     [ -n "${YSNP_RUST_DATA:-}" ] || fail 'Private routing requires an existing data copy. Use --data DIR.'
-    echo 'Private routing is enabled on container loopback. Review the saved destinations before testing.'
+    if [ "$YSNP_RUST_ROUTING" = test ]; then
+        echo 'Test routing on Docker host loopback only. Keep other containers off this network. Review destinations and client IP policy.'
+    else
+        echo 'Private routing is enabled on container loopback. Review the saved destinations before testing.'
+    fi
 else
     echo 'Private routing is disabled.'
+fi
+if [ "$YSNP_RUST_METRICS" = 1 ]; then
+    [ -n "${YSNP_RUST_DATA:-}" ] || fail 'Metrics require a verified snapshot.'
+    echo 'Requesting metrics on 127.0.0.1:8182. A token and an explicit allow list are required.'
 fi
 compose config --quiet
 if [ "$action" = --restart ]; then
@@ -131,6 +161,12 @@ else
 fi
 if [ -n "${YSNP_RUST_DATA:-}" ]; then
     probe /usr/local/bin/ysnp-management check-store || fail 'Read-only data verification failed. Check the key and SQLite snapshot. No service changed.'
+    if [ "$action" != --restart ]; then
+        probe /usr/local/bin/ysnp-management admin-compatibility || fail 'No usable administrator or invalid profile. Existing services unchanged.'
+        if [ "$YSNP_RUST_ROUTING" = test ]; then
+            probe /usr/local/bin/ysnp-management compatibility
+        fi
+    fi
 fi
 probe /usr/local/bin/ysnp-update launch check
 
@@ -161,8 +197,13 @@ while :; do
 done
 probe_timeout=''
 compose ps angie
-printf '\n%sOpen https://127.0.0.1:8181 on the Docker host. Verify the TLS fingerprint before entering a token.%s\n' "$yellow" "$reset"
+printf '\n%sOpen https://127.0.0.1:8181 on the Docker host. Verify the TLS fingerprint before signing in.%s\n' "$yellow" "$reset"
 echo "$logs"
+echo 'Sign in with the saved administrator account and its configured factors. Managers and pending password resets are not supported.'
+echo 'Only an empty management user store allows a token as the initial login.'
+if [ "$YSNP_RUST_ROUTING" = test ]; then
+    echo 'Test the configured names locally on TCP 19080 and TCP/UDP 19443. Streams stay on container loopback.'
+fi
 echo 'Generate a single-use token in a private terminal. It expires after 10 minutes.'
 echo 'docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml exec -T --user 110:110 angie /usr/local/bin/ysnp-management token'
 echo 'Generate a fresh token for each sensitive action.'

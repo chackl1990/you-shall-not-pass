@@ -1,0 +1,5 @@
+# Optional local scrape. The worker also enforces IP policy and Bearer auth.
+services:
+  angie:
+    ports:
+      - "127.0.0.1:8182:8182/tcp"

@@ -120,9 +120,14 @@ pub fn angie() -> Result<()> {
             let (id, ext) = pair.split_once('.').ok_or("invalid certificate name")?;
             if !matches!(ext, "pem" | "key")
                 || id.parse::<std::num::NonZeroU64>()?.to_string() != id
-                || inputs.len() >= 1028
+                || inputs.len() >= 2564
             {
                 return Err("invalid certificate path".into());
+            }
+            inputs.push(format!("/run/config/{name}"));
+        } else if asset(name) {
+            if inputs.len() >= 2564 {
+                return Err("generated asset limit".into());
             }
             inputs.push(format!("/run/config/{name}"));
         }
@@ -376,4 +381,27 @@ pub fn gateway_dir(name: &str, uid: u32) -> Result<u64> {
         return Err("invalid gateway tmpfs".into());
     }
     Ok(parent.dev())
+}
+
+pub fn asset(name: &str) -> bool {
+    [("page-", ".html"), ("ca-", ".pem")]
+        .iter()
+        .any(|(prefix, suffix)| {
+            name.strip_prefix(prefix)
+                .and_then(|x| x.strip_suffix(suffix))
+                .is_some_and(|x| {
+                    x.len() == 64
+                        && x.bytes()
+                            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+                })
+        })
+}
+#[test]
+fn generated_asset_names_have_a_closed_alphabet() {
+    let digest = "ab".repeat(32);
+    assert!(asset(&format!("page-{digest}.html")));
+    assert!(asset(&format!("ca-{digest}.pem")));
+    for bad in ["../page-", "ca-", "page-/", "page-A", "page-../"] {
+        assert!(!asset(&format!("{bad}{digest}.html")));
+    }
 }

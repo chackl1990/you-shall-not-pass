@@ -1,7 +1,7 @@
 # <img src="app/public/mark.svg" width="48" height="48" align="center" alt=""> YouShallNotPass
 
 > [!WARNING]
-> **Keep your working gateway on the current version.** This Rust development branch can test selected services on container loopback. It cannot replace a complete installation yet. Do not move your host, data, DNS or public traffic to this branch. The architecture, screenshots and operator guides under “Ruby gateway reference” describe the existing gateway.
+> **Keep your working gateway on the current version.** This Rust development branch can test selected services on Docker host or container loopback. It cannot replace a complete installation yet. Do not move your host, data, DNS or public traffic to this branch. The architecture, screenshots and operator guides under “Ruby gateway reference” describe the existing gateway.
 
 ## Rust preview
 
@@ -13,11 +13,13 @@ cd ysnp-rust
 ./install.sh --data /absolute/path/to/data-copy
 ```
 
-Open **https://127.0.0.1:8181** on the Docker host. Verify the certificate fingerprint in the logs first. The installer prints the command for a single-use code valid for ten minutes. After five consecutive failures, [unlock the exact console IP from the Docker host](docs/rust-migration.md#console-locks-and-recovery).
+Open **https://127.0.0.1:8181** on the Docker host. Verify the certificate fingerprint in the logs first. Sign in with a saved, enabled administrator account and its enrolled authenticator when required. An empty user store uses the single-use CLI code. Each sensitive action needs its own fresh code, valid for ten minutes. After five consecutive failures, [unlock the exact console IP from the Docker host](docs/rust-migration.md#console-locks-and-recovery).
 
-The [English console](docs/rust-gui.md) reuses the local Tabler assets, sidebar, color preference, filtering, sorting and browser time display. **Overview**, **Hosts**, **Streams** and **Inventory** show saved data. **Security** and **Logs** manage automatic console locks and display recent sign-ins. The console uses single-use codes. Existing administrator accounts, managers, service editors and live monitoring are still pending.
+The [English console](docs/rust-gui.md) reuses the local Tabler assets, sidebar, color preference, filtering, sorting and browser time display. **Overview**, **Hosts**, **Streams** and **Inventory** show saved data. **Security** and **Logs** manage automatic console locks and display recent sign-ins. **Overview** shows live Angie measurements and **Certificates** shows saved validity and renewal information. Manager access, editors and automatic certificate renewal remain pending.
 
 Open **Migration check** to review individual host and stream exclusions before [testing private routes](docs/rust-migration.md#private-route-tests). Routing defaults to off. Use [synthetic data](docs/rust-components.md#start-with-synthetic-data) on a dedicated test host. The Rust services support a subset of HTTP and TLS routes, classic WebSockets, IP controls, Basic, browser sign-in with existing TOTP factors, TOTP-only sign-in, local HTTP-01 checks and restricted TCP/UDP forwarding.
+
+For a local rehearsal, [test mode](docs/rust-migration.md#docker-host-rehearsal) checks every active route before publishing HTTP on 127.0.0.1:19080 and HTTPS on 127.0.0.1:19443 over TCP and UDP. Optional [Prometheus access](docs/rust-migration.md#monitoring) requires a saved token and explicit IP rules. No default change to ports 80 or 443 is needed.
 
 In **Updates**, choose **Release**, **Prerelease** or **Custom Release** with an exact published tag. Saving a channel, checking it, staging signed binaries and restarting are separate actions.
 

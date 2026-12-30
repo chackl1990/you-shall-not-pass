@@ -16,7 +16,7 @@ if ! docker info >/dev/null 2>&1; then
     exit 77
 fi
 unset COMPOSE_FILE COMPOSE_ENV_FILES COMPOSE_PROJECT_NAME COMPOSE_PROFILES COMPOSE_COMPATIBILITY
-unset YSNP_RUST_ROUTING YSNP_RUST_DATA ANGIE_PATCH
+unset YSNP_RUST_ROUTING YSNP_RUST_METRICS YSNP_RUST_DATA ANGIE_PATCH
 export COMPOSE_DISABLE_ENV_FILE=1 COMPOSE_REMOVE_ORPHANS=0
 nonce=$(python3 -IB -c 'import secrets; print(secrets.token_hex(12))')
 project=ysnp-smoke-$nonce

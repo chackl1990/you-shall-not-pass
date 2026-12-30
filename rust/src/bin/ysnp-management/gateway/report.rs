@@ -66,20 +66,19 @@ fn host_issue(settings: &Value, row: &Value, reason: &str) -> &'static str {
     if set(row, "advanced") || set(row, "locations") {
         return "custom directives or locations require review";
     }
-    if row["type"] == "proxy" && !numeric(row, true) {
-        return "numeric upstream IP required";
-    }
     for (field, message) in [
         ("cloudflare_only", "Cloudflare policy needs a live feed"),
         ("cache", "response caching unavailable"),
-        ("upstream_keepalive", "upstream keepalive unavailable"),
-        ("maintenance_enabled", "maintenance mode unavailable"),
     ] {
         if row[field] == true {
             return message;
         }
     }
     match reason {
+        "wildcard authentication unavailable" => {
+            "wildcards require anonymous access without authorization forwarding"
+        }
+        "invalid wildcard hostname" => "invalid wildcard hostname",
         "unsupported host type" => "unsupported host type",
         "invalid hostname or unsupported source folder"
         | "invalid hostname count"
@@ -95,13 +94,24 @@ fn host_issue(settings: &Value, row: &Value, reason: &str) -> &'static str {
         | "invalid port or status"
         | "positive number required" => "invalid or reserved destination, port or path",
         "unsupported upstream protocol" => "unsupported upstream protocol or scheme",
-        "verified upstream with system trust required" | "expected DNS name required" => {
-            "verified HTTPS and expected DNS name required"
+        "explicit upstream TLS policy required" => {
+            "review upstream TLS verification and exception flags"
+        }
+        "expected DNS name required" => "expected certificate DNS name required",
+        "invalid upstream CA file" => "invalid private upstream CA",
+        "invalid upstream keepalive settings" => {
+            "keepalive requires plain HTTP/1.1 with proxy redirects and authorization forwarding disabled"
         }
         "invalid host tuning" | "unsupported proxy tuning" | "invalid tuning switch" => {
             "invalid or unsupported proxy tuning"
         }
-        "unsupported custom response" => "custom or fallback responses unavailable",
+        "invalid custom HTML" => "empty or oversized custom HTML",
+        "invalid error page mode"
+        | "invalid availability action"
+        | "maintenance requires proxy" => "invalid error or maintenance page settings",
+        "invalid alternative destination" => {
+            "invalid or recursive alternative destination, or missing TLS name"
+        }
         "unsupported redirect"
         | "missing redirect scheme"
         | "invalid redirect scheme"
@@ -113,6 +123,9 @@ fn host_issue(settings: &Value, row: &Value, reason: &str) -> &'static str {
             "unsupported sign-in or membership settings"
         }
         "invalid login delay" => "invalid login delay",
+        _ if row["type"] == "proxy" && !numeric(row, true) => {
+            "invalid or unresolved upstream address"
+        }
         _ if set(row, "certificate_id") => "certificate unavailable or invalid",
         _ if row["login"] == "basic" => "check Basic membership and network policy",
         _ => "unsupported settings or invalid network policy",
@@ -122,15 +135,20 @@ fn stream_issue(row: &Value, failed: bool) -> &'static str {
     if row["migration_blocked"] == true {
         return "import requires review";
     }
+    if row.get("login").is_none_or(|v| !v.is_string()) {
+        return "missing or invalid login setting";
+    }
     if row["login"] != "none" {
-        return "browser grants unavailable or login setting missing";
+        return "browser grants required even for login exceptions";
     }
     if row["stream_tls"] == true {
         return "stream TLS termination unavailable";
     }
-    if row["default_rule"] != "deny" || !row["allow_ids"].as_array().is_some_and(|a| !a.is_empty())
+    if ["default_rule", "conflict"]
+        .iter()
+        .any(|key| row.get(*key).is_some_and(|v| v != "allow" && v != "deny"))
     {
-        return "a default-deny policy with a static allow list is required";
+        return "invalid default or conflict rule";
     }
     if row["tcp"] != true && row["udp"] != true {
         return "TCP or UDP must be selected";
@@ -139,7 +157,7 @@ fn stream_issue(row: &Value, failed: bool) -> &'static str {
         return "Cloudflare policy unavailable";
     }
     if !numeric(row, false) {
-        return "numeric upstream IP required";
+        return "invalid or unresolved stream destination";
     }
     if failed {
         return "stream plan blocked";
@@ -148,11 +166,10 @@ fn stream_issue(row: &Value, failed: bool) -> &'static str {
 }
 fn plan_issue(reason: &str) -> &'static str {
     match reason {
-        "wildcard requires complete host coverage" => {
-            "wildcard hostnames require complete coverage"
-        }
+        "invalid wildcard hostname" => "invalid wildcard hostname",
         "overlapping snapshot hostnames" => "overlapping hostnames, including disabled hosts",
         "route limit exceeded" => "route or configuration size limit exceeded",
+        "upstream keepalive pool limit exceeded" => "more than 64 keepalive pools",
         "duplicate host id" => "duplicate host ID",
         "duplicate stream id" => "duplicate stream ID",
         "stream listener conflict" => "duplicate stream listener",
@@ -203,6 +220,20 @@ fn write_report(data: &GatewayData, out: &mut impl Write) -> Result<()> {
             if invalid.is_empty() {
                 eligible += 1;
                 writeln!(out, "Host #{number} included in loopback plan")?;
+                if row["maintenance_enabled"] == true {
+                    writeln!(
+                        out,
+                        "Host #{number} maintenance mode bypasses the primary application"
+                    )?;
+                } else if row["scheme"] == "https"
+                    && row["upstream_verify"] == false
+                    && row["upstream_insecure"] == true
+                {
+                    writeln!(
+                        out,
+                        "Host #{number} warning: upstream certificate verification is disabled"
+                    )?;
+                }
             } else if row["certificate_id"]
                 .as_u64()
                 .is_some_and(|id| invalid.contains(&id))
@@ -262,7 +293,7 @@ fn write_report(data: &GatewayData, out: &mut impl Write) -> Result<()> {
     )?;
     writeln!(
         out,
-        "Remaining migration work includes public routing, full multi-factor sign-in and stream grants, certificate issuance and renewal, DNS providers, monitoring, backups and restore."
+        "Remaining migration work includes public routing, full multi-factor sign-in and stream grants, certificate issuance and renewal, DNS providers, full monitoring coverage, backups and restore."
     )?;
     Ok(())
 }
@@ -280,7 +311,7 @@ mod tests {
             settings: json!({}),
             hosts: vec![
                 json!({"id":11,"enabled":true,"domains":["private.test"],"type":"proxy","target":"127.0.0.1","scheme":"http","port":20003}),
-                json!({"id":12,"enabled":true,"domains":["internal.test"],"type":"proxy","target":"secret.service","port":81}),
+                json!({"id":12,"enabled":true,"domains":["internal.test"],"type":"proxy","target":"secret.service!","port":81}),
                 json!({"id":13,"enabled":true,"domains":["login.test"],"login":"totp","totp_keys":["SECRET"]}),
                 json!({"id":14,"enabled":false,"domains":["disabled.test"]}),
             ],
@@ -303,7 +334,7 @@ mod tests {
         for required in [
             "Production cutover is blocked",
             "Host #11 included",
-            "Host #12 excluded: numeric upstream IP",
+            "Host #12 excluded: invalid or unresolved upstream address",
             "Host #13 excluded: missing or invalid TOTP keys",
             "Hosts included: 1/3 active, 1 inactive",
             "Stream #21 included",
@@ -323,6 +354,24 @@ mod tests {
         ] {
             assert!(!text.contains(hidden));
         }
+        Ok(())
+    }
+    #[test]
+    fn static_deny_lists_are_supported_but_network_exceptions_still_need_browser_grants()
+    -> Result<()> {
+        let mut data = sample();
+        data.streams[0]["default_rule"] = json!("allow");
+        data.streams[0]["allow_ids"] = json!([]);
+        data.streams[0]["deny_ids"] = json!([1]);
+        data.streams[1]["bypass_ids"] = json!([1]);
+        let mut output = Vec::new();
+        write_report(&data, &mut output)?;
+        let text = String::from_utf8(output)?;
+        assert!(text.contains("Stream #21 included"));
+        assert!(
+            text.contains("Stream #22 excluded: browser grants required even for login exceptions")
+        );
+        assert!(text.contains("Streams included: 1/2 active"));
         Ok(())
     }
     #[test]

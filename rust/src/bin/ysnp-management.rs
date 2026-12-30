@@ -2,6 +2,8 @@
 mod gateway;
 #[path = "ysnp-management/locks.rs"]
 mod locks;
+#[path = "ysnp-management/monitoring.rs"]
+mod monitoring;
 #[path = "ysnp-management/server.rs"]
 mod server;
 #[path = "ysnp-management/streams.rs"]
@@ -11,6 +13,22 @@ mod ui;
 use std::path::Path;
 fn main() -> ysnp::Result<()> {
     match std::env::args().nth(1).as_deref() {
+        Some("monitoring") if std::env::args().len() == 2 => monitoring::serve(false)?,
+        Some("monitoring")
+            if std::env::args().len() == 3
+                && std::env::args().nth(2).as_deref() == Some("--scrape") =>
+        {
+            monitoring::serve(true)?
+        }
+        Some("console-profile") if std::env::args().len() == 3 => console_profile(
+            std::env::args()
+                .nth(2)
+                .ok_or("missing profile fd")?
+                .parse()?,
+        )?,
+        Some("admin-compatibility") if std::env::args().len() == 2 => {
+            server::admin::compatibility()?
+        }
         Some("blocked") if std::env::args().len() == 2 => {
             for ip in console_store()?.blocked()? {
                 println!("{ip}");
@@ -91,11 +109,15 @@ fn ready() -> ysnp::Result<()> {
         .with_no_client_auth();
     let client = ClientConnection::new(Arc::new(config), ServerName::try_from("127.0.0.1")?)?;
     let mut tls = StreamOwned::new(client, connect(8181)?);
-    tls.write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1:8181\r\nConnection: close\r\n\r\n")?;
+    tls.write_all(
+        b"GET /login/form.css HTTP/1.1\r\nHost: 127.0.0.1:8181\r\nConnection: close\r\n\r\n",
+    )?;
     tls.flush()?;
     text.clear();
     tls.take(65536).read_to_string(&mut text)?;
-    if !text.starts_with("HTTP/1.1 200 ") || !text.contains("action=\"/login\"") {
+    if !text.starts_with("HTTP/1.1 200 ")
+        || !text.to_ascii_lowercase().contains("content-type: text/css")
+    {
         return Err("management is not ready".into());
     }
     Ok(())
@@ -187,4 +209,40 @@ fn snapshot_files(dir: &Path) -> ysnp::Result<Vec<(&'static str, u64)>> {
         }
     }
     Ok(files)
+}
+
+// Invoked only by PID 1 with a new anonymous file. Never serialize
+// credentials to a path, terminal, pipe or inherited standard descriptor.
+fn console_profile(fd: i32) -> ysnp::Result<()> {
+    use std::{
+        fs::File,
+        os::{
+            fd::FromRawFd,
+            unix::fs::{FileExt, MetadataExt},
+        },
+    };
+    if fd < 10 || unsafe { libc::geteuid() != 0 || libc::fcntl(fd, libc::F_GET_SEALS) != 0 } {
+        return Err("invalid profile descriptor".into());
+    }
+    let file = unsafe { File::from_raw_fd(fd) };
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.uid() != 0 || meta.nlink() != 0 || meta.len() != 0 {
+        return Err("invalid anonymous profile".into());
+    }
+    let dir = Path::new("/data");
+    let profile = if dir.try_exists()? {
+        let files = snapshot_files(dir)?;
+        ysnp::isolation::landlock(&files)?;
+        drop(ysnp::isolation::exec_gate()?);
+        ysnp::store::console_profile(dir)?
+    } else {
+        serde_json::Value::Null
+    };
+    let mut bytes = serde_json::to_vec(&profile)?;
+    if bytes.len() > 8 * 1024 * 1024 {
+        return Err("profile too large".into());
+    }
+    file.write_all_at(&bytes, 0)?;
+    bytes.fill(0);
+    Ok(())
 }

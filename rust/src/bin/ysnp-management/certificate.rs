@@ -103,6 +103,7 @@ fn create(e: &Editor<'_>, view: &Value) -> String {
     format!(
         include_str!("certificate.html"),
         sealed = sealed,
+        controls = include_str!("http-controls.html"),
         options = options,
         fields = fields,
         plan_name = escape(view["plan"]["name"].as_str().unwrap_or_default()),
@@ -206,27 +207,13 @@ fn page(e: &Editor<'_>, view: &Value, notice: &str, latest: &str) -> String {
             html.push_str(&action(e, 0, "ca", "Download local CA", ""));
             html.push_str(&action(e, 0, "check", "Check certificates now", ""));
             html.push_str("</div>");
-            let status = if enabled {
-                "Enabled"
-            } else {
-                "Paused. Queued orders wait until requests are enabled."
-            };
-            let _ = write!(html, r#"<p>Let’s Encrypt · {status}</p>"#);
-            html.push_str(&action(
-                e,
-                0,
-                "requests",
-                if enabled {
-                    "Pause requests"
-                } else {
-                    "Enable requests"
-                },
-                if enabled {
-                    ""
-                } else {
-                    r#"<input type="hidden" name="enabled" value="1">"#
-                },
-            ));
+            let checked = if enabled { " checked" } else { "" };
+            write!(html, r#"<form method="post" action="/certificates" class="my-3">
+{}<input type="hidden" name="action" value="requests">
+<label class="form-check form-switch"><input class="form-check-input" id="acme-enabled" type="checkbox" role="switch" name="enabled" value="1"{checked}>
+<span class="form-check-label">Enable Let’s Encrypt requests</span></label>
+<p class="form-hint">While requests are paused, new orders and renewals stay in the queue.</p>
+<noscript><button class="btn" type="submit">Save request setting</button></noscript></form>"#, e.plain()).unwrap();
             let mut options = String::new();
             for d in DIVISORS {
                 let selected = if view["divisor"] == d {
@@ -241,14 +228,14 @@ fn page(e: &Editor<'_>, view: &Value, notice: &str, latest: &str) -> String {
                 "<p>Hourly check · renew at 1/{} of the original lifetime remaining.</p>",
                 view["divisor"].as_i64().unwrap_or(4)
             );
-            html.push_str(&action(e,0,"divisor","Change renewal threshold",&format!(r#"<label class="form-label">Remaining lifetime<select class="form-select" name="fraction">{options}</select></label>"#)));
-            html.push_str(&format!(r#"<section id="http-test" class="pt-3"><h3>Test HTTP-01 routing</h3>{latest}
-<form method="post" action="/certificates/http-test">{}<label class="form-label">Domain to test<input name="domain" required class="form-control" placeholder="www.example.org"></label>
-<p class="text-secondary">A local test checks the exact challenge path through Angie. It does not check public DNS or a remote firewall.</p>
-<button type="submit" class="btn" name="mode" value="local">Run local test</button>
-<details class="mt-3"><summary>External test · Privacy notice</summary><p>Let’s Debug receives the domain and a temporary HTTP-01 proof. The result and the domain are public. This test does not request a certificate.</p>
-<label class="form-check"><input class="form-check-input" type="checkbox" name="consent" value="1">I agree to submit this domain and publish the result.</label>
-<button type="submit" class="btn" name="mode" value="external">Run external test</button></details></form></section>"#,e.plain()));
+            html.push_str(&action(e,0,"divisor","Save threshold",&format!(r#"<label class="form-label">Remaining lifetime<select class="form-select" id="renewal-divisor" name="fraction">{options}</select></label>"#)));
+            let open = if latest.is_empty() { "" } else { " open" };
+            write!(html,r#"<details class="pt-3" id="http-test"{open}>
+<summary class="fw-semibold">Test HTTP-01 routing · Local or Let’s Debug</summary>
+<p class="text-secondary mt-2">Both tests serve a temporary proof on TCP port 80. All IPs can request that exact token, including blocked IPs. The local proof takes priority over device passthrough. Neither test changes your certificates.</p>
+{latest}<label class="form-label" for="http-domain">Domain name</label>
+<input class="form-control" id="http-domain" type="text" required maxlength="253" placeholder="app.example.org" autocomplete="off" spellcheck="false">
+{}{}</details>"#, e.plain(),include_str!("http-controls.html")).unwrap();
             html.push_str("</section>");
         }
         html.push_str(r#"<section class="card mb-3"><div class="card-header"><h2 class="card-title me-auto">Certificates</h2><input class="form-control w-auto" data-filter placeholder="Filter certificates" aria-label="Filter certificates"></div>
@@ -314,8 +301,10 @@ fn page(e: &Editor<'_>, view: &Value, notice: &str, latest: &str) -> String {
 <label class="form-label">Private key (leave empty to keep it)<textarea name="private_key" data-secret disabled class="form-control" spellcheck="false"></textarea></label>"#));
                 }
                 if kind == "acme" {
-                    if row["dns_provider"].as_str().is_some_and(|s| !s.is_empty()) {
-                        html.push_str(&action(e,id,"propagation","Change DNS timeout",&format!(r#"<label class="form-label">Seconds<input class="form-control" type="number" min="0" max="900" required name="propagation" value="{}"></label>"#,row["propagation"].as_u64().unwrap_or(60))));
+                    if detail.is_some()
+                        && row["dns_provider"].as_str().is_some_and(|s| !s.is_empty())
+                    {
+                        html.push_str(&action(e,id,"propagation","Save timeout",&format!(r#"<label class="form-label">Seconds<input class="form-control" type="number" min="0" max="900" required id="dns-timeout" name="propagation" value="{}"></label>"#,row["propagation"].as_u64().unwrap_or(60))));
                     }
                     if enabled
                         && row["expires_at"].is_number()
@@ -328,23 +317,37 @@ fn page(e: &Editor<'_>, view: &Value, notice: &str, latest: &str) -> String {
             }
             html.push_str("</td></tr>");
         }
-        html.push_str(r#"</tbody></table></div></section><section class="card card-body"><h2 class="card-title">ACME and DNS request log</h2>"#);
+        let open = if e.get("log") == "1" || detail.is_some() {
+            " open"
+        } else {
+            ""
+        };
+        let refresh = detail.map_or_else(
+            || "/certificates?log=1".to_string(),
+            |id| format!("/certificates/{id}"),
+        );
+        let _ = write!(
+            html,
+            r#"</tbody></table></div></section><details class="card card-body"{open}><summary class="fw-semibold">ACME and DNS request log</summary>
+<a href="{refresh}" class="my-2">Refresh log</a><pre class="log-window" id="certificate-events">"#
+        );
         for event in view["events"].as_array().into_iter().flatten() {
             if detail.is_some_and(|n| event["certificate_id"] != n) {
                 continue;
             }
             let _ = write!(
                 html,
-                r#"<div><time data-time="{}"></time> · {} · {}</div>"#,
+                r#"<time data-time="{}"></time> · {}{}
+"#,
                 event["at"].as_i64().unwrap_or(0),
                 event["certificate_id"]
                     .as_i64()
-                    .map(|id| format!("#{id}"))
+                    .map(|id| format!("Certificate ID {id} · "))
                     .unwrap_or_default(),
                 escape(event["message"].as_str().unwrap_or(""))
             );
         }
-        html.push_str("</section>");
+        html.push_str("</pre></details>");
     }
     ui::workspace(
         "Certificates",
@@ -459,7 +462,18 @@ impl Console {
                         "Local HTTP-01 check failed or busy."
                     }
                 }
-                _ => return Ok(response("303 See Other", "Location: /certificates\r\n", "")),
+                _ => {
+                    let location = match action {
+                        "propagation" | "replace" => format!("/certificates/{}?saved=1", e.id()?),
+                        "check" => "/certificates?log=1".into(),
+                        _ => "/certificates?saved=1".into(),
+                    };
+                    return Ok(response(
+                        "303 See Other",
+                        &format!("Location: {location}\r\n"),
+                        "",
+                    ));
+                }
             }
         }
         let mut view = self.perform(

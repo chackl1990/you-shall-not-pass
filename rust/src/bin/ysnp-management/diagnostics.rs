@@ -96,7 +96,7 @@ impl Console {
         let domain = escape(info["domain"].as_str().unwrap_or(""));
         let message = escape(info["message"].as_str().unwrap_or(""));
         let mut html = format!(
-            r#"<div class="alert alert-info d-block"><strong>{kind} HTTP-01 · {domain}</strong><p>{message}</p>"#
+            r#"<div id="http-test-result" class="alert alert-info d-block"><strong>{kind} HTTP-01 · {domain}</strong><p>{message}</p>"#
         );
         for item in info["findings"]
             .as_array()

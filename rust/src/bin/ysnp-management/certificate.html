@@ -53,7 +53,23 @@
         </div>
         <div class="col-12" id="http-description">
           Ensure each domain points to this installation. Allow public TCP port 80. During validation, all source IPs can request the matching token, even if blocked. The certificate service serves HTTP-01 proofs from memory through Angie.
+          <div class="border rounded p-2 mt-2">
+            <strong>Test HTTP-01 routing</strong>
+            <label id="test-domain-choice" class="form-label mt-2" hidden>Domain to test
+              <select id="test-domain" class="form-select"></select>
+            </label>
+            {controls}
+            <div id="http-domain-results" class="mt-2" hidden aria-live="polite">
+              <div class="table-responsive http-domain-results">
+                <table class="table table-sm mb-1">
+                  <thead><tr><th>Domain</th><th>Status</th><th>Local</th><th>External</th></tr></thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+              <p class="form-hint mb-0">Either test can pass. Failed, warning or untested domains trigger a warning before saving, but you can continue.</p>
+            </div>
           </div>
+        </div>
         <div class="col-12" id="dns-settings" hidden>
           {fields}
           <input type="hidden" name="dns_credentials" id="dns-credentials" data-secret disabled>

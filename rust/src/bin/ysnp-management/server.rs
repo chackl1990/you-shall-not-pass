@@ -289,7 +289,11 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
     let raw_path = if managed && req.method == Some("GET") {
         raw_path
             .strip_suffix("?saved=1")
-            .or_else(|| raw_path.strip_suffix("?log=1"))
+            .or_else(|| {
+                raw_path
+                    .strip_suffix("?log=1")
+                    .filter(|p| *p != "/certificates")
+            })
             .filter(|p| {
                 matches!(
                     *p,
@@ -314,6 +318,9 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
     {
         filters.insert("period".into(), period.into());
         (base.to_owned(), i64::MAX)
+    } else if managed && req.method == Some("GET") && raw_path == "/certificates?log=1" {
+        filters.insert("log".into(), "1".into());
+        ("/certificates".into(), i64::MAX)
     } else if managed && req.method == Some("GET") && raw_path == "/certificates?diagnostics=1" {
         ("/certificates".into(), i64::MAX)
     } else if managed

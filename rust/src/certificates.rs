@@ -782,6 +782,7 @@ pub(crate) fn execute_checked(
             Issue{input}=>{
                 let row=issue(dir,db,key,&mut changes,input)?;
                 wake=row["type"]=="acme"&&row["deferred"]!=true;
+                if row["deferred"]==true {renewal::deferred(db,&row)?;}
                 reply=summary(&row);event="Certificate created";
             }
             Placeholder{name,domains}=>{
@@ -812,7 +813,10 @@ pub(crate) fn execute_checked(
                 if row["type"]=="import"||!active(&row){return Err("renewal not possible".into());}
                 row["status"]=json!("pending");row["error"]=Value::Null;
                 row["next_attempt"]=json!(0);row["failures"]=json!(0);
-                if row["type"]=="acme"&&get(db,"settings",1)?["acme_enabled"]!=true{row["deferred"]=json!(true);}
+                if row["type"]=="acme"&&get(db,"settings",1)?["acme_enabled"]!=true{
+                    row["deferred"]=json!(true);
+                    renewal::deferred(db,&row)?;
+                }
                 save(db,KIND,&mut row)?;reply=summary(&row);
                 event="Certificate renewal requested";wake=true;
             }
@@ -848,6 +852,7 @@ pub(crate) fn execute_checked(
                     for mut row in all(db,KIND)?{
                         if row["type"]=="acme"&&renewal::due(&row,now())&&row["deferred"]!=true{
                             row["deferred"]=json!(true);save(db,KIND,&mut row)?;
+                            renewal::deferred(db,&row)?;
                         }
                     }
                 }
@@ -865,7 +870,10 @@ pub(crate) fn execute_checked(
                 settings["renewal_divisor"]=json!(fraction);save(db,"settings",&mut settings)?;
                 wake=true;manual=true;
             }
-            Check=>{wake=true;manual=true;event="Certificate check requested";}
+            Check=>{
+                renewal::event(db,None,"Manual certificate check queued.")?;
+                wake=true;manual=true;event="Certificate check requested";
+            }
             Probe{domain}=>{
                 if !dns::domain(&domain){return Err("invalid probe domain".into());}
                 reply["probe"]=json!(acme::probe(&domain).is_ok());event="HTTP-01 local check";

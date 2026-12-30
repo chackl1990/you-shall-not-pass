@@ -1,0 +1,13 @@
+<div data-http-controls class="mt-2">
+  <p class="form-hint mb-2">A local test checks Angie on this installation. An external test checks public routing through Let’s Debug.</p>
+  <div class="d-flex flex-wrap gap-2">
+    <button class="btn" type="button" data-test-mode="local">Run local test</button>
+    <button class="btn btn-outline-primary" type="button" data-test-mode="external" disabled>Run external test</button>
+  </div>
+  <p class="form-hint mt-2 mb-1"><strong>Privacy notice.</strong> Let’s Debug receives the selected hostname, random test path and expected value, sees your server’s public IP and may contact Let’s Encrypt staging. Recent tests and results are public.</p>
+  <label class="form-check mb-0">
+    <input class="form-check-input" type="checkbox" data-consent autocomplete="off">
+    <span class="form-check-label">I control this domain and agree to send it to letsdebug.net for a public test.</span>
+  </label>
+  <div class="mt-2 text-break" role="status"></div>
+</div>

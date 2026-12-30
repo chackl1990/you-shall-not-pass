@@ -28,7 +28,7 @@ pub(super) fn due(row: &Value, at: i64) -> bool {
         && row["type"] != "import"
         && (row["status"] != "ready" || row["renew_at"].as_i64().unwrap_or(0) <= at)
 }
-fn event(db: &Connection, id: Option<i64>, message: &'static str) -> Result<()> {
+pub(super) fn event(db: &Connection, id: Option<i64>, message: &str) -> Result<()> {
     save(
         db,
         "certificate_events",
@@ -36,6 +36,32 @@ fn event(db: &Connection, id: Option<i64>, message: &'static str) -> Result<()> 
     )?;
     db.execute("DELETE FROM records WHERE kind='certificate_events' AND id < (SELECT id FROM records WHERE kind='certificate_events' ORDER BY id DESC LIMIT 1 OFFSET 99)",[])?;
     Ok(())
+}
+// Record only method and environment. API replies, TXT records and
+// credentials are never part of a certificate event.
+fn request_event(db: &Connection, row: &Value, message: &'static str) -> Result<()> {
+    let method = if row["dns_provider"].as_str().is_some_and(|s| !s.is_empty()) {
+        "DNS-01"
+    } else {
+        "HTTP-01"
+    };
+    let target = if row["staging"] == true {
+        "staging"
+    } else {
+        "production"
+    };
+    event(
+        db,
+        row["id"].as_i64(),
+        &format!("{method} · {target} · {message}"),
+    )
+}
+pub(super) fn deferred(db: &Connection, row: &Value) -> Result<()> {
+    request_event(
+        db,
+        row,
+        "Request skipped because Let's Encrypt requests are switched off. Queued for later.",
+    )
 }
 fn current(db: &Connection, original: &Value) -> Result<Value> {
     let id = original["id"].as_i64().ok_or("missing certificate")?;
@@ -109,11 +135,7 @@ impl Worker<'_> {
                     if row["deferred"] != true && row["status"] != "revoking" {
                         row["deferred"] = json!(true);
                         save(db, KIND, &mut row)?;
-                        event(
-                            db,
-                            row["id"].as_i64(),
-                            "ACME requests disabled. Queued for later.",
-                        )?;
+                        deferred(db, &row)?;
                     }
                     return Ok(None);
                 }
@@ -125,9 +147,9 @@ impl Worker<'_> {
                     row["next_attempt"] = json!(0);
                     save(db, KIND, &mut row)?;
                 }
-                event(
+                request_event(
                     db,
-                    row["id"].as_i64(),
+                    &row,
                     if row["status"] == "revoking" {
                         "Starting revocation."
                     } else {
@@ -159,12 +181,27 @@ impl Worker<'_> {
             _ => Err("unsupported renewal".into()),
         }
     }
-    fn tick(&mut self, check: bool) -> Result<(bool, Option<i64>)> {
+    fn tick(&mut self, check: bool, manual: bool) -> Result<(bool, Option<i64>)> {
         let _lock = files::lock(self.dir, "renewal")?;
         let mut changes = Changes::default();
         let mut changed = if check {
             self.lease.publish(self.dir, |db, key| {
-                let renewed = management(self.dir, &get(db, "settings", 1)?, key, &mut changes)?;
+                let settings = get(db, "settings", 1)?;
+                let kind = if manual { "Manual" } else { "Scheduled" };
+                let threshold = divisor(&settings);
+                let state = if settings["acme_enabled"] == true {
+                    "enabled"
+                } else {
+                    "paused"
+                };
+                event(
+                    db,
+                    None,
+                    &format!(
+                        "{kind} certificate check · requests {state} · threshold 1/{threshold}"
+                    ),
+                )?;
+                let renewed = management(self.dir, &settings, key, &mut changes)?;
                 Ok((renewed, renewed))
             })?
         } else {
@@ -275,7 +312,7 @@ pub fn serve(dir: &Path, lease: &Lease) -> Result<()> {
         let scheduled = Instant::now() >= next;
         let manual = std::mem::take(&mut worker.manual);
         worker.pending = false;
-        let delay = match worker.tick(scheduled || manual) {
+        let delay = match worker.tick(scheduled || manual, manual) {
             Ok((_changed, retry)) => {
                 if scheduled {
                     next = Instant::now() + HOUR;

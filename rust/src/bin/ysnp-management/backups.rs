@@ -96,7 +96,14 @@ fn page(e: &Editor<'_>, view: &Value) -> Result<String> {
             .as_u64()
             .map(|v| format!("{} KiB", v.div_ceil(1024)))
             .unwrap_or_else(|| "Folder".into());
-        let verified = time(&entry["verified_at"]);
+        let verified = if entry["previous_check_at"].is_i64() {
+            format!(
+                r#"<div class="text-secondary">Previous check · {}</div><strong class="text-warning">File metadata changed. Verify again.</strong>"#,
+                time(&entry["previous_check_at"])
+            )
+        } else {
+            time(&entry["verified_at"])
+        };
         write!(
             html,
             r#"<tr><td>{}</td><td><code>{id}</code></td><td>{size}</td><td>{verified}</td>

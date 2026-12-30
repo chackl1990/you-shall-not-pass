@@ -151,6 +151,27 @@ fn modified_archives_and_expired_confirmation_are_not_activated() -> Result<()> 
     Ok(())
 }
 #[test]
+fn verification_distinguishes_a_replaced_file() -> Result<()> {
+    let s = Site::new()?;
+    let name = s.make()?;
+    let list = s.run(Command::List {})?;
+    let at = &list["entries"][0]["verified_at"];
+    assert!(at.is_i64());
+    let dir = root(&s.0)?;
+    let path = dir.join(&name);
+    let copy = dir.join(".copy");
+    fs::copy(&path, &copy)?;
+    fs::rename(copy, path)?;
+    let stale = s.run(Command::List {})?;
+    assert!(stale["entries"][0]["verified_at"].is_null());
+    assert_eq!(stale["entries"][0]["previous_check_at"], *at);
+    s.run(Command::Verify { name })?;
+    let verified = s.run(Command::List {})?;
+    assert!(verified["entries"][0]["verified_at"].is_i64());
+    assert!(verified["entries"][0]["previous_check_at"].is_null());
+    Ok(())
+}
+#[test]
 fn scheduled_retention_spares_manual_snapshots_and_skips_busy_jobs() -> Result<()> {
     let s = Site::new()?;
     let manual = s.make()?;

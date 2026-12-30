@@ -183,7 +183,8 @@ fn info(name: &str) -> Option<(i64, &str)> {
         kind,
     ))
 }
-// A timestamp describes a specific file. Hide it on replacement or change.
+// A timestamp describes a specific file. Keep a previous check separate if
+// metadata changed, including when a volume was moved or remounted.
 // Restore never relies on this display metadata. It always reads the archive.
 fn version(m: &fs::Metadata) -> Value {
     json!([
@@ -234,17 +235,21 @@ fn entries(dir: &Path, schedule: &Value) -> Result<Vec<Value>> {
             meta.is_dir()
         } {
             let check = &schedule["checks"][&name];
-            let checked = if check["file"] == version(&meta) {
-                check["at"].as_i64()
-            } else if check.is_null() && schedule["verified"] == name {
-                schedule["verified_at"]
-                    .as_i64()
-                    .filter(|t| *t >= meta.ctime())
+            let (checked, previous) = if check.is_null() && schedule["verified"] == name {
+                // Older installations kept only the most recent check, without
+                // a file identity. Preserve its original freshness constraint.
+                let at = schedule["verified_at"].as_i64();
+                (
+                    at.filter(|t| *t >= meta.ctime()),
+                    at.filter(|t| *t < meta.ctime()),
+                )
+            } else if check["file"] == version(&meta) {
+                (check["at"].as_i64(), None)
             } else {
-                None
+                (None, check["at"].as_i64())
             };
             list.push(json!({"name":name,"created":created,"type":kind,
-                "bytes":meta.is_file().then_some(meta.len()),"verified_at":checked}));
+                "bytes":meta.is_file().then_some(meta.len()),"verified_at":checked, "previous_check_at":previous}));
         }
     }
     list.sort_unstable_by(|a, b| b["name"].as_str().cmp(&a["name"].as_str()));

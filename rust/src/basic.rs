@@ -20,10 +20,20 @@ pub const MAX_HOST_KEYS: usize = 64;
 
 struct Member {
     id: i64,
+    password: Candidate,
     hash: String,
     factor: Factor,
 }
 
+#[derive(Clone)]
+pub struct Candidate {
+    pub id: i64,
+    pub forced: bool,
+    pub required: bool,
+    pub enrolled: bool,
+    pub legacy: bool,
+    pub stamp: String,
+}
 enum Factor {
     Password,
     Authenticator(String),
@@ -137,7 +147,7 @@ pub fn usable(hash: &str) -> bool {
             .is_ok_and(|parts| (4..=14).contains(&parts.get_cost()))
 }
 
-fn credentials(header: &str) -> Option<String> {
+pub fn credentials(header: &str) -> Option<String> {
     if header.len() > 2054 {
         return None;
     }
@@ -306,6 +316,17 @@ impl Accounts {
             // matching, weaker credential on another list could win by default.
             candidates.push(Member {
                 id: uid,
+                password: Candidate {
+                    id: uid,
+                    required: login == "gui_totp"
+                        || login == "gui" && member["totp_required"] == true,
+                    enrolled: member["totp_secret"]
+                        .as_str()
+                        .is_some_and(|s| !s.is_empty()),
+                    forced: member["force_change"] == true,
+                    legacy: hash.starts_with("$2"),
+                    stamp: crate::management::member::stamp(member),
+                },
                 hash: hash.to_owned(),
                 factor: Factor::for_member(login, member),
             });
@@ -511,7 +532,7 @@ impl Accounts {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn finish(
+    pub fn finish(
         &self,
         name: Option<&str>,
         verified: bool,
@@ -1052,6 +1073,69 @@ mod tests {
             )?,
             1
         );
+        Ok(())
+    }
+}
+
+// The managed gateway can perform pending actions against the installation.
+// Preview readers continue to refuse any account that needs a write.
+impl Accounts {
+    pub fn candidate(&self, uid: i64, name: &str) -> Option<Candidate> {
+        Some(
+            self.by_name
+                .get(name)?
+                .iter()
+                .find(|m| m.id == uid)?
+                .password
+                .clone(),
+        )
+    }
+    pub fn select(&self, name: &str, password: &str, skip_otp: bool) -> Result<Option<Candidate>> {
+        if !valid_name(name)
+            || !(1..=512).contains(&password.len())
+            || password.contains(['\0', '\r', '\n'])
+        {
+            return Ok(None);
+        }
+        let verifier = Verifier::new()?;
+        let Some(members) = self.by_name.get(name) else {
+            verifier.matches(None, password);
+            return Ok(None);
+        };
+        let mut matches: Vec<_> = members
+            .iter()
+            .filter(|m| verifier.matches(Some(&m.hash), password))
+            .map(|m| m.password.clone())
+            .collect();
+        // Keep the strongest common requirement if imported, equally valid
+        // passwords match more than one explicit list. Conflicts fail closed.
+        let otp = !skip_otp && matches.iter().any(|m| m.required);
+        let change = matches.iter().any(|m| m.forced);
+        matches.retain(|m| (!otp || m.required) && (!change || m.forced));
+        matches.sort_by_key(|m| !m.enrolled);
+        Ok(matches.into_iter().next())
+    }
+    pub fn refresh(&mut self, uid: i64, name: &str, update: &Value) -> Result<()> {
+        if let Some(member) = self
+            .by_name
+            .get_mut(name)
+            .and_then(|ms| ms.iter_mut().find(|m| m.id == uid))
+        {
+            member.hash = update["hash"]
+                .as_str()
+                .filter(|v| usable(v))
+                .ok_or("invalid verifier")?
+                .into();
+            let candidate = &mut member.password;
+            candidate.stamp = update["stamp"]
+                .as_str()
+                .filter(|s| crate::management::account::valid_digest(s))
+                .ok_or("invalid member revision")?
+                .into();
+            candidate.legacy = member.hash.starts_with("$2");
+            candidate.forced = update["forced"].as_bool().ok_or("missing change status")?;
+            candidate.enrolled |= update["enrolled"] == true;
+        }
         Ok(())
     }
 }

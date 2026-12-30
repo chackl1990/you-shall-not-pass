@@ -79,7 +79,7 @@ fn auth_location(index: usize, path: &str, basic: bool, upgrade: bool) -> String
 }
 fn auth(index: usize) -> String {
     format!(
-        "auth_request /_nrg/check/{index};\nauth_request_set $ysnp_visitor $upstream_http_x_gate_visitor;\n"
+        "auth_request /_nrg/check/{index};\nauth_request_set $ysnp_visitor $upstream_http_x_gate_visitor;\nauth_request_set $ysnp_change $upstream_http_x_gate_redirect;\n"
     )
 }
 fn guarded(target: &str, index: usize, location: &str) -> String {
@@ -95,6 +95,20 @@ fn header(status: &str) -> Result<String> {
         _ => return Err("invalid block status".into()),
     }
     .into())
+}
+fn basic_errors(errors: &str) -> String {
+    errors
+        .lines()
+        .map(|line| {
+            if line.starts_with("error_page 401 ") {
+                "error_page 401 = @ysnp_basic;"
+            } else {
+                line
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n"
 }
 fn privacy(r: &Responses<'_>, status: &str, gui: bool) -> Result<String> {
     let denied = header(status)?;
@@ -512,7 +526,7 @@ impl Renderer<'_> {
                 .entry(name)
                 .or_insert_with(|| body.to_string());
         }
-        if console && gui {
+        if console && (gui || row["login"] == "basic") {
             self.result.config += &console_maps(n);
         }
         let mut routes = Vec::new();
@@ -655,7 +669,30 @@ impl Renderer<'_> {
                     "set $ysnp_mismatch $ssl_server_name;\nif ($scheme = http) { set $ysnp_mismatch $host; }\nif ($ysnp_mismatch != $host) { return 421 'Request failed'; }\n"
                 };
             }
-            server += &privacy(&responses, self.status, gui)?;
+            let basic_host = row["login"] == "basic";
+            let errors = privacy(&responses, self.status, gui)?;
+            server += &if basic_host {
+                basic_errors(&errors)
+            } else {
+                errors
+            };
+            if basic_host
+                || routes
+                    .iter()
+                    .any(|(_, _, policy, _)| policy.as_ref().is_some_and(|p| p["login"] == "basic"))
+            {
+                let prefix = if console { "/_access" } else { "/_gate" };
+                writeln!(
+                    server,
+                    r#"location @ysnp_basic {{
+absolute_redirect off;
+if ($ysnp_change = change) {{ return 303 {prefix}/login; }}
+add_header WWW-Authenticate 'Basic realm="Restricted", charset="UTF-8"' always;
+default_type text/plain;
+return 401 'Request failed';
+}}"#
+                )?;
+            }
             server += &responses.locations(&headers)?;
             server += &if force {
                 "include /run/config/http01.conf;\n".to_string()
@@ -665,7 +702,7 @@ impl Renderer<'_> {
             if flag(row, "block_exploits", false)? {
                 server += EXPLOITS;
             }
-            if gui || stream {
+            if gui || stream || basic_host {
                 server += &portal(row, stream, console)?;
                 server.push('\n');
             } else if !console {
@@ -719,15 +756,13 @@ impl Renderer<'_> {
                                 writeln!(server, "auth_delay {delay}s;")?;
                             }
                             if responses.recover() || own.is_some() {
-                                writeln!(
-                                    server,
-                                    "{}\nproxy_intercept_errors off;",
-                                    responses.errors(
-                                        gui && own.is_none(),
-                                        self.status == "444",
-                                        responses.recover()
-                                    )
-                                )?;
+                                let error = responses.errors(
+                                    gui && own.is_none(),
+                                    self.status == "444",
+                                    responses.recover(),
+                                );
+                                let error = if basic { basic_errors(&error) } else { error };
+                                writeln!(server, "{error}\nproxy_intercept_errors off;")?;
                             }
                             if responses.maintenance {
                                 server += "root /;\ntry_files /_ysnp_absent @ysnp_alternative;\n";

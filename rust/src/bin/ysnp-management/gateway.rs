@@ -643,6 +643,9 @@ impl Checks {
                 if auth.is_empty() {
                     return Ok((401, peer));
                 }
+                if self.browser.live {
+                    return Ok((browser::member::basic(self, r.path, auth, peer, now)?, peer));
+                }
                 if self.verifier.is_none() {
                     self.verifier = Some(Verifier::new()?)
                 }
@@ -705,6 +708,7 @@ impl Checks {
         });
         let (status, cookie) = match checked {
             Ok((204, raw)) => ("204 No Content", application_cookies(raw)),
+            Ok((470, _)) => ("401 Unauthorized\r\nX-Gate-Redirect: change", None),
             Ok((401, _)) => (
                 "401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"Restricted\"",
                 None,
@@ -731,11 +735,14 @@ fn run(dir: &Path, data: Option<GatewayData>, plan: Plan) -> Result<()> {
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(dir.join("ysnp-relay"))?;
     drop(reserve);
-    let mut portal = if plan.hosts.values().any(|h| h.gui) {
-        Some(portal::Portal::launch(dir)?)
-    } else {
-        None
-    };
+    let mut portal =
+        if plan.hosts.values().any(|h| {
+            h.gui || plan.live && h.accounts.as_ref().is_some_and(|a| a.login() == "basic")
+        }) {
+            Some(portal::Portal::launch(dir)?)
+        } else {
+            None
+        };
     let low = data
         .as_ref()
         .filter(|_| plan.live)
@@ -771,10 +778,13 @@ fn run(dir: &Path, data: Option<GatewayData>, plan: Plan) -> Result<()> {
         return Err("invalid socket group".into());
     }
     fs::set_permissions(CHECKS, Permissions::from_mode(0o660))?;
-    let browser = data
+    let mut browser = data
         .as_ref()
         .map(|d| browser::Browser::from_settings(&d.settings))
         .unwrap_or_else(browser::Browser::new)?;
+    if plan.live {
+        browser.resume(&plan.hosts)?;
+    }
     let replay: Vec<_> = data
         .iter()
         .flat_map(|d| {

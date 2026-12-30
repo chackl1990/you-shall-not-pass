@@ -4,6 +4,8 @@ mod gateway;
 mod grants;
 #[path = "ysnp-management/locks.rs"]
 mod locks;
+#[path = "ysnp-management/members.rs"]
+mod members;
 #[path = "ysnp-management/migration.rs"]
 mod migration;
 #[path = "ysnp-management/monitoring.rs"]
@@ -22,6 +24,7 @@ use std::path::Path;
 fn main() -> ysnp::Result<()> {
     match std::env::args().nth(1).as_deref() {
         Some("operation") if std::env::args().len() == 3 => operations::command()?,
+        Some("members") if std::env::args().len() == 3 => members::serve()?,
         Some("migrate") => migration::command()?,
         Some("monitoring") if std::env::args().len() == 2 => monitoring::serve(false)?,
         Some("monitoring")

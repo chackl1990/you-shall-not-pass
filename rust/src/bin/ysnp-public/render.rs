@@ -62,6 +62,12 @@ pub fn page(req: &Request, result: &V) -> Option<String> {
                     let basic = flags.contains('b');
                     let form = token(values["form"].as_str()?, 104)?;
                     if stage == "verify" && flags.contains('q') {
+                        if let Some(label)=values["label"].as_str(){
+                            let secret=values["secret"].as_str()?;
+                            if secret.len()!=32||!secret.bytes().all(|c|c.is_ascii_uppercase()||matches!(c,b'2'..=b'7')){return None}
+                            let qr=ysnp::identity::enrollment_qr(label,secret,"Access").ok()?;
+                            html.push_str(&qr);
+                        }
                         write!(html, r#"<p>Enter this key in your authenticator app, then enter its six-digit code.</p><code>{}</code>"#, field("secret")?).ok()?;
                     } else if stage == "change" {
                         html.push_str("<p>Enter your current password and choose a new one with at least 10 characters.</p>");

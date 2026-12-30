@@ -1,5 +1,9 @@
 //! Management side of the isolated portal. Account and policy snapshots never
-//! leave this process. A new gateway invalidates all sessions and challenges.
+//! leave this process. The private worker can resume current application
+//! sessions on replacement. Challenges never survive a gateway change.
+#[path = "member.rs"]
+pub(super) mod member;
+const CHANGE: &str = "/_gate/change";
 use super::{Checks, blocked};
 use crate::grants;
 const NETWORK: i64 = -1;
@@ -31,6 +35,7 @@ const MAX_SESSIONS: usize = 4096;
 type Key = [u8; 32];
 type Fields = BTreeMap<String, String>;
 
+#[derive(Clone)]
 struct Session {
     scope: String,
     ip: IpAddr,
@@ -43,12 +48,15 @@ struct Session {
 // First-factor tickets are never inserted into the authenticated session
 // store. They can only open the second step of the same browser's sign-in.
 struct Pending {
+    enroll: Option<String>,
+    change: bool,
     identity: Session,
     csrf: Key,
     remember: bool,
 }
 
 pub(super) struct Browser {
+    pub(super) live: bool,
     pub(super) grants: grants::Shared,
     forms: Forms,
     sessions: HashMap<Key, Session>,
@@ -76,6 +84,7 @@ impl Browser {
             }
         };
         Ok(Self {
+            live: false,
             grants: Default::default(),
             forms: Forms::new()?,
             sessions: HashMap::new(),
@@ -174,6 +183,18 @@ impl Browser {
         remember: bool,
         now: i64,
     ) -> Result<Value> {
+        self.establish(binding, uid, name, remember, now, false)
+    }
+
+    fn establish(
+        &mut self,
+        binding: &Binding<'_>,
+        uid: i64,
+        name: &str,
+        remember: bool,
+        now: i64,
+        skip_otp: bool,
+    ) -> Result<Value> {
         let duration = if remember {
             self.remember_secs
         } else {
@@ -189,6 +210,22 @@ impl Browser {
                 .lock()
                 .map_err(|_| "grants unavailable")?
                 .revoke(oldest, None);
+        }
+        if self.live && uid > 0 {
+            use ysnp::management::member::{Job, Ticket};
+            let ticket = Ticket {
+                scope: binding.scope.into(),
+                ip: binding.ip.to_canonical(),
+                uid,
+                name: name.into(),
+                expires,
+                stamp: String::new(),
+                token: ysnp::management::account::hash(&token),
+                skip_otp,
+            };
+            if crate::members::request(Job::Login { ticket, remember })? != true {
+                return Err("session refused".into());
+            }
         }
         self.sessions.insert(
             key,
@@ -333,6 +370,8 @@ enum Action {
     Logout,
     Account,
     SignOut,
+    Change,
+    Save,
 }
 
 // The portal has checked HTTPS, origin, content type and double-submit CSRF.
@@ -373,6 +412,14 @@ fn action(fields: &Fields) -> Option<Action> {
                 &["username", "_form", "_sealed", "remember"],
             )
         }
+        ("change", Some("0")) => (Action::Change, &[]),
+        ("change", Some("1"))
+            if (1..=32768).contains(&get("_sealed")?.len())
+                && get("_form")?.len() == 104
+                && get("username").is_none_or(|v| (1..=512).contains(&v.len())) =>
+        {
+            (Action::Save, &["username", "_form", "_sealed"])
+        }
         ("verify", Some("0")) => (Action::Verify, &[]),
         ("verify", Some("1"))
             if (1..=32768).contains(&get("_sealed")?.len()) && get("_form")?.len() == 104 =>
@@ -380,7 +427,8 @@ fn action(fields: &Fields) -> Option<Action> {
             (Action::Code, &["_form", "_sealed"])
         }
         ("challenge", Some("1"))
-            if matches!(get("operation")?, LOGIN | VERIFY) && get("_form")?.len() == 104 =>
+            if matches!(get("operation")?, LOGIN | VERIFY | CHANGE)
+                && get("_form")?.len() == 104 =>
         {
             (Action::Challenge, &["operation", "_form"])
         }
@@ -417,11 +465,11 @@ pub(super) fn decide(checks: &mut Checks, fields: Fields, now: i64) -> Result<Va
     else {
         return Ok(denied(None));
     };
-    let Some(host) = checks
-        .hosts
-        .get(&format!("/{kind}/{id}"))
-        .filter(|h| h.gui && h.scope == scope)
-    else {
+    let Some(host) = checks.hosts.get(&format!("/{kind}/{id}")).filter(|h| {
+        h.scope == scope
+            && (h.gui
+                || checks.browser.live && h.accounts.as_ref().is_some_and(|a| a.login() == "basic"))
+    }) else {
         return Ok(denied(None));
     };
     let Some(accounts) = &host.accounts else {
@@ -463,6 +511,10 @@ pub(super) fn decide(checks: &mut Checks, fields: Fields, now: i64) -> Result<Va
             || get("operation") == Some(VERIFY)
         {
             VERIFY
+        } else if matches!(action, Action::Change | Action::Save)
+            || get("operation") == Some(CHANGE)
+        {
+            CHANGE
         } else {
             LOGIN
         },
@@ -470,6 +522,18 @@ pub(super) fn decide(checks: &mut Checks, fields: Fields, now: i64) -> Result<Va
     };
     let browser = &mut checks.browser;
     if matches!(action, Action::Logout | Action::SignOut) {
+        if browser.live
+            && let Some(token) = binding.session
+            && browser
+                .lookup(scope, ip, token, now)
+                .is_some_and(|s| s.uid > 0)
+        {
+            crate::members::request(ysnp::management::member::Job::Logout {
+                scope: scope.into(),
+                token: ysnp::management::account::hash(token),
+                all: action == Action::SignOut,
+            })?;
+        }
         return Ok(browser.sign_out(&binding, now, action == Action::SignOut));
     }
 
@@ -534,6 +598,20 @@ pub(super) fn decide(checks: &mut Checks, fields: Fields, now: i64) -> Result<Va
         if network && action == Action::Login && allowed {
             return Ok(json!([303,{"location":STREAM},null]));
         }
+    }
+    if browser.live && !code_only {
+        return member::decide(
+            checks,
+            &binding,
+            &fields,
+            action,
+            allowed,
+            visitor.skip_otp,
+            now,
+        );
+    }
+    if binding.operation == CHANGE {
+        return Ok(denied(None));
     }
     let pending = browser.pending_key(&binding, now).filter(|_| allowed);
     if binding.operation == VERIFY && pending.is_none() {
@@ -727,6 +805,8 @@ pub(super) fn decide(checks: &mut Checks, fields: Fields, now: i64) -> Result<Va
         Some(SignIn::Active(uid)) => browser.sign_in(&binding, uid, name, remember, now),
         Some(SignIn::Pending(uid)) => {
             let pending = Pending {
+                change: false,
+                enroll: None,
                 identity: Session {
                     scope: scope.into(),
                     ip,

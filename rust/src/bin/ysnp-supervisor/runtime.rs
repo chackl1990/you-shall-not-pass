@@ -333,6 +333,7 @@ struct Children {
     certificates: i32,
     monitoring: i32,
     renewal: i32,
+    members: i32,
 }
 
 fn send(pid: i32, sig: i32) {
@@ -351,7 +352,7 @@ fn stop_group(pid: i32) {
 }
 
 impl Children {
-    fn ids(&self) -> [i32; 7] {
+    fn ids(&self) -> [i32; 8] {
         [
             self.guard,
             self.management,
@@ -360,6 +361,7 @@ impl Children {
             self.certificates,
             self.monitoring,
             self.renewal,
+            self.members,
         ]
     }
     fn stop(&self, sig: i32) {
@@ -379,6 +381,7 @@ impl Children {
             &mut self.certificates,
             &mut self.monitoring,
             &mut self.renewal,
+            &mut self.members,
         ] {
             if *entry == pid {
                 *entry = 0;
@@ -602,6 +605,17 @@ pub(super) fn launch(dir: &Path, mode: &str) -> Result<()> {
     private_runtime()?;
     let mut children = Children::default();
     children.certificates = worker(dir, Worker::Certificates)?;
+    if let Some(lock) = &lease
+        && routing == "live"
+    {
+        let fd = lock.fd();
+        let mut job = root_command(dir, "ysnp-management", "members");
+        job.arg(fd.to_string());
+        unsafe {
+            job.pre_exec(move || check(libc::fcntl(fd, libc::F_SETFD, 0)));
+        }
+        children.members = job.spawn()?.id() as i32;
+    }
     runtime.start(&mut children, view)?;
     if let Some(lock) = &lease {
         children.renewal = certificate_job(dir, "renew", lock).spawn()?.id() as i32;
@@ -625,9 +639,10 @@ fn tracks_only_owned_service_processes() {
         certificates: 14,
         monitoring: 16,
         renewal: 17,
+        members: 18,
     });
     assert!(!children.remove(15));
-    assert_eq!(children.ids(), [10, 11, 12, 13, 14, 16, 17]);
+    assert_eq!(children.ids(), [10, 11, 12, 13, 14, 16, 17, 18]);
     assert!(children.remove(16));
     assert!(children.remove(13));
     assert!(!children.remove(0));

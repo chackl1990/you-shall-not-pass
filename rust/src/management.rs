@@ -2,6 +2,7 @@
 //! the HTML console and the HTTP API. No request determines its own role.
 pub mod account;
 pub mod fields;
+pub mod member;
 mod validation;
 pub(crate) use validation::acl_policy;
 mod view;

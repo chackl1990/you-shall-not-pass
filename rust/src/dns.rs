@@ -111,7 +111,7 @@ pub struct Reply {
 impl Reply {
     fn accepted(self) -> Result<Self> {
         if !(200..300).contains(&self.status) {
-            return Err("DNS API rejected the request".into());
+            return Err(http::Failure::Status(self.status).into());
         }
         Ok(self)
     }

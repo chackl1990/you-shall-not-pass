@@ -169,7 +169,8 @@ impl Worker<'_> {
                 } else {
                     Some(
                         self.lease
-                            .read(self.dir, |db, key| dns::Account::load(db, key, row))?,
+                            .read(self.dir, |db, key| dns::Account::load(db, key, row))
+                            .map_err(acme::stage("DNS-01 provider configuration"))?,
                     )
                 };
                 let dir = self.dir;
@@ -242,21 +243,24 @@ impl Worker<'_> {
                 })?;
                 continue;
             }
-            let result = self.load(&row, &key).and_then(|material| {
+            let result: Result<()> = self.load(&row, &key).and_then(|material| {
                 let mut changes = Changes::default();
-                self.lease.publish(self.dir, |db, _| {
-                    current(db, &row)?;
-                    install(self.dir, db, &mut changes, &mut row, material)?;
-                    event(db, id, "Certificate installed.")?;
-                    Ok(((), assignments(db, id.ok_or("certificate ID missing")?)?.0))
-                })?;
+                self.lease
+                    .publish(self.dir, |db, _| {
+                        current(db, &row)?;
+                        install(self.dir, db, &mut changes, &mut row, material)?;
+                        event(db, id, "Certificate installed.")?;
+                        Ok(((), assignments(db, id.ok_or("certificate ID missing")?)?.0))
+                    })
+                    .map_err(acme::stage("Certificate verification or installation"))?;
                 changes.commit();
                 Ok(())
             });
-            if result.is_ok() {
+            let Err(cause) = result else {
                 changed = true;
                 continue;
-            }
+            };
+            let error = acme::failure_message(cause.as_ref());
             self.lease.write(self.dir, |db, _| {
                 let Ok(mut current) = current(db, &initial) else {
                     return Ok(());
@@ -266,18 +270,10 @@ impl Worker<'_> {
                 current["failures"] = json!(failures);
                 current["next_attempt"] = json!(next);
                 current["status"] = json!("error");
-                let cleanup = result
-                    .as_ref()
-                    .is_err_and(|e| e.to_string().starts_with("DNS cleanup failed"));
-                let error = if cleanup {
-                    "DNS cleanup failed. Check the DNS zone."
-                } else {
-                    "Certificate operation failed. Retry scheduled."
-                };
                 current["error"] = json!(error);
                 save(db, KIND, &mut current)?;
                 schedule(next);
-                event(db, id, error)
+                event(db, id, &error)
             })?;
         }
         if check {

@@ -56,8 +56,39 @@ struct Client<'a, T: Transport> {
     endpoints: Value,
     nonce: Option<String>,
     key: EcdsaKeyPair,
+    algorithm: &'static str,
     jwk: Value,
     kid: Option<String>,
+}
+// Ruby used prime256v1. An earlier Rust build saved rcgen's default
+// P-384 key before the first registration attempt. Reuse either identity
+// without replacing an encrypted account file or losing its existing kid.
+fn account_signer(pem: &str) -> Result<(EcdsaKeyPair, &'static str, Value)> {
+    let pair = pem::parse(pem)?;
+    for (alg, curve, size, signing) in [
+        (
+            "ES256",
+            "P-256",
+            32,
+            &signature::ECDSA_P256_SHA256_FIXED_SIGNING,
+        ),
+        (
+            "ES384",
+            "P-384",
+            48,
+            &signature::ECDSA_P384_SHA384_FIXED_SIGNING,
+        ),
+    ] {
+        if let Ok(key) = EcdsaKeyPair::from_pkcs8(signing, pair.contents(), &SystemRandom::new()) {
+            let pk = key.public_key().as_ref();
+            if pk.len() != 1 + 2 * size || pk[0] != 4 {
+                return Err("invalid account public key".into());
+            }
+            let jwk = json!({"crv":curve,"kty":"EC","x":URL.encode(&pk[1..=size]),"y":URL.encode(&pk[size+1..])});
+            return Ok((key, alg, jwk));
+        }
+    }
+    Err("invalid account key".into())
 }
 fn endpoint(host: &str, url: &str) -> Result<()> {
     let uri = url.parse::<Uri>().map_err(|_| "invalid ACME endpoint")?;
@@ -80,15 +111,107 @@ fn header(reply: &Reply, key: &str) -> Result<String> {
         .map(String::from)
         .ok_or_else(|| "missing ACME header".into())
 }
-fn accepted(reply: &Reply) -> Result<()> {
+// Only labels from this module and numeric HTTP statuses can reach the
+// event log. In particular a problem document's detail, URL, subproblems and
+// arbitrary type strings may contain challenge values or account information.
+#[derive(Debug)]
+struct Failure {
+    stage: &'static str,
+    reason: String,
+}
+impl std::fmt::Display for Failure {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(out, "{} failed", self.stage)?;
+        if !self.reason.is_empty() {
+            write!(out, " ({})", self.reason)?;
+        }
+        Ok(())
+    }
+}
+impl std::error::Error for Failure {}
+type Error = Box<dyn std::error::Error>;
+
+fn problem(value: &Value) -> &'static str {
+    match value["type"]
+        .as_str()
+        .and_then(|s| s.strip_prefix("urn:ietf:params:acme:error:"))
+    {
+        Some("badCSR") => "invalid certificate request",
+        Some("badNonce") => "invalid nonce",
+        Some("accountDoesNotExist") => "account not found",
+        Some("badPublicKey") => "invalid account public key",
+        Some("invalidContact" | "unsupportedContact") => "invalid account contact",
+        Some("caa") => "CAA restriction",
+        Some("dns") => "DNS validation error",
+        Some("connection") => "challenge endpoint unreachable",
+        Some("malformed") => "malformed request",
+        Some("orderNotReady") => "order not ready",
+        Some("rateLimited") => "rate limited by issuer",
+        Some("rejectedIdentifier" | "unsupportedIdentifier") => "domain rejected",
+        Some("serverInternal") => "issuer unavailable",
+        Some("tls") => "challenge TLS error",
+        Some("unauthorized") => "authorization rejected",
+        _ => "request rejected",
+    }
+}
+
+pub(super) fn stage(name: &'static str) -> impl FnOnce(Error) -> Error {
+    move |error| {
+        if error.is::<Failure>() {
+            return error;
+        }
+        let reason = if let Some(http) = error.downcast_ref::<dns::http::Failure>() {
+            http.to_string()
+        } else if let Some(io) = error.downcast_ref::<std::io::Error>() {
+            match io.kind() {
+                std::io::ErrorKind::PermissionDenied => "permission denied",
+                std::io::ErrorKind::NotFound => "file or service unavailable",
+                _ => "I/O error",
+            }
+            .to_owned()
+        } else {
+            match error.to_string().as_str() {
+                "DNS cleanup failed; review the TXT record" => return error,
+                "invalid account key" => "invalid account key",
+                "missing ACME header" => "required header missing",
+                "missing ACME field" => "required field missing",
+                "invalid ACME response" => "invalid issuer response",
+                "untrusted ACME endpoint" => "unexpected issuer endpoint",
+                "terms not accepted" => "terms not accepted",
+                "no matching Cloudflare zone" => "check Zone Read permission and zone",
+                _ => "",
+            }
+            .to_owned()
+        };
+        Box::new(Failure {
+            stage: name,
+            reason,
+        })
+    }
+}
+
+pub(super) fn failure_message(error: &(dyn std::error::Error + 'static)) -> String {
+    if let Some(failure) = error.downcast_ref::<Failure>() {
+        return format!("{failure}. Retry scheduled.");
+    }
+    if error.to_string().starts_with("DNS cleanup failed") {
+        return "DNS cleanup failed. Check the DNS zone.".into();
+    }
+    "Certificate operation failed. Retry scheduled.".into()
+}
+fn accepted(reply: &Reply, name: &'static str) -> Result<()> {
     if !(200..300).contains(&reply.status) {
-        return Err("ACME operation failed".into());
+        let doc = serde_json::from_slice::<Value>(&reply.body).unwrap_or_default();
+        return Err(Box::new(Failure {
+            stage: name,
+            reason: format!("HTTP {} · {}", reply.status, problem(&doc)),
+        }));
     }
     Ok(())
 }
-fn read(reply: &Reply) -> Result<Value> {
-    accepted(reply)?;
-    serde_json::from_slice(&reply.body).map_err(|_| "invalid ACME response".into())
+fn read(reply: &Reply, name: &'static str) -> Result<Value> {
+    accepted(reply, name)?;
+    serde_json::from_slice(&reply.body).map_err(|_| stage(name)("invalid ACME response".into()))
 }
 fn encoded(v: &Value) -> Result<String> {
     Ok(URL.encode(serde_json::to_vec(v)?))
@@ -104,42 +227,33 @@ impl<'a, T: Transport> Client<'a, T> {
             Some(saved) => saved,
             None if revoking => return Err("ACME account unavailable".into()),
             None => {
-                let account = json!({"key":KeyPair::generate()?.serialize_pem()});
+                let account = json!({"key":KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?.serialize_pem()});
                 files::save_secret(dir, &label, key, &account)?;
                 account
             }
         };
-        let pair = pem::parse(field(&account, "key")?)?;
-        let signer = EcdsaKeyPair::from_pkcs8(
-            &signature::ECDSA_P256_SHA256_FIXED_SIGNING,
-            pair.contents(),
-            &SystemRandom::new(),
-        )
-        .map_err(|_| "invalid account key")?;
-        let pk = signer.public_key().as_ref();
-        if pk.len() != 65 || pk[0] != 4 {
-            return Err("invalid account public key".into());
-        }
-        let jwk =
-            json!({"crv":"P-256","kty":"EC","x":URL.encode(&pk[1..33]),"y":URL.encode(&pk[33..])});
+        let (signer, algorithm, jwk) = account_signer(field(&account, "key")?)?;
         let kid = account["kid"].as_str().map(String::from);
         if let Some(kid) = &kid {
             endpoint(host, kid)?;
         } else if revoking {
             return Err("ACME account unavailable".into());
         }
-        let response = http.send(Call {
-            url,
-            method: "GET".into(),
-            headers: Fields::new(),
-            body: vec![],
-        })?;
+        let response = http
+            .send(Call {
+                url,
+                method: "GET".into(),
+                headers: Fields::new(),
+                body: vec![],
+            })
+            .map_err(stage("ACME directory lookup"))?;
         let mut client = Self {
             http,
             host,
-            endpoints: read(&response)?,
+            endpoints: read(&response, "ACME directory lookup")?,
             nonce: None,
             key: signer,
+            algorithm,
             jwk,
             kid,
         };
@@ -148,12 +262,17 @@ impl<'a, T: Transport> Client<'a, T> {
                 return Err("terms not accepted".into());
             }
             let url = field(&client.endpoints, "newAccount")?.to_owned();
-            let reply = client.post(
-                &url,
-                Some(json!({"termsOfServiceAgreed":true,"contact":[format!("mailto:{email}")]})),
-            )?;
-            accepted(&reply)?;
-            let location = header(&reply, "location")?;
+            let reply = client
+                .post(
+                    &url,
+                    Some(
+                        json!({"termsOfServiceAgreed":true,"contact":[format!("mailto:{email}")]}),
+                    ),
+                )
+                .map_err(stage("ACME account registration"))?;
+            accepted(&reply, "ACME account registration")?;
+            let location =
+                header(&reply, "location").map_err(stage("ACME account registration"))?;
             endpoint(host, &location)?;
             account["kid"] = json!(location);
             files::save_secret(dir, &label, key, &account)?;
@@ -174,14 +293,14 @@ impl<'a, T: Transport> Client<'a, T> {
             headers: Fields::new(),
             body: vec![],
         })?;
-        accepted(&reply)?;
+        accepted(&reply, "ACME nonce request")?;
         header(&reply, "replay-nonce")
     }
     fn post(&mut self, url: &str, body: Option<Value>) -> Result<Reply> {
         endpoint(self.host, url)?;
         let payload = body.as_ref().map(encoded).transpose()?.unwrap_or_default();
         for _ in 0..3 {
-            let mut protected = json!({"alg":"ES256","url":url,"nonce":self.fresh_nonce()?});
+            let mut protected = json!({"alg":self.algorithm,"url":url,"nonce":self.fresh_nonce().map_err(stage("ACME nonce request"))?});
             if let Some(kid) = &self.kid {
                 protected["kid"] = json!(kid);
             } else {
@@ -231,14 +350,30 @@ impl<'a, T: Transport> Client<'a, T> {
                 Some("pending" | "processing" | "ready")
             ) || Instant::now() >= deadline
             {
-                return Err("ACME validation failed or expired".into());
+                return Err(Box::new(Failure {
+                    stage: "ACME validation",
+                    reason: if Instant::now() >= deadline {
+                        "timed out"
+                    } else {
+                        problem(&state["error"])
+                    }
+                    .into(),
+                }));
             }
             std::thread::sleep(Wait::from_secs(2));
-            state = read(&self.post(url, None)?)?;
+            state = read(
+                &self.post(url, None).map_err(stage("ACME status check"))?,
+                "ACME status check",
+            )?;
         }
     }
     fn validate(&mut self, url: &str) -> Result<()> {
-        let r = read(&self.post(url, Some(json!({})))?)?;
+        let r = read(
+            &self
+                .post(url, Some(json!({})))
+                .map_err(stage("ACME challenge submission"))?,
+            "ACME challenge submission",
+        )?;
         self.poll(url, r, "valid")?;
         Ok(())
     }
@@ -285,16 +420,19 @@ impl<'a, T: Transport> Client<'a, T> {
         if let Some(account) = dns {
             let txt = URL.encode(Sha256::digest(proof.as_bytes()));
             let record = format!("_acme-challenge.{name}");
-            account.with_txt(&mut account.transport(&record)?, &record, &txt, || {
-                wait()?;
-                self.validate(url)
-            })
+            account
+                .with_txt(&mut account.transport(&record)?, &record, &txt, || {
+                    wait()?;
+                    self.validate(url).map_err(stage("DNS-01 validation"))
+                })
+                .map_err(stage("DNS-01 TXT operation"))
         } else {
             let _reservation = reserve(
                 json!({"op":"register","domain":name,"token":token,"proof":proof}),
                 b"ok\n",
-            )?;
-            self.validate(url)
+            )
+            .map_err(stage("HTTP-01 challenge registration"))?;
+            self.validate(url).map_err(stage("HTTP-01 validation"))
         }
     }
 
@@ -310,7 +448,7 @@ impl<'a, T: Transport> Client<'a, T> {
             .map(|s| json!({"type":"dns","value":s}))
             .collect::<Vec<_>>();
         let response = self.post(&url, Some(json!({"identifiers":identifiers})))?;
-        let order = read(&response)?;
+        let order = read(&response, "ACME order creation")?;
         let location = header(&response, "location")?;
         endpoint(self.host, &location)?;
         let authorizations = order["authorizations"]
@@ -318,19 +456,36 @@ impl<'a, T: Transport> Client<'a, T> {
             .filter(|v| !v.is_empty() && v.len() <= names.len())
             .ok_or("invalid authorization count")?;
         for url in authorizations {
-            let auth = read(&self.post(url.as_str().ok_or("authorization URL")?, None)?)?;
-            self.authorize(auth, &names, dns, &mut wait)?;
+            let auth = read(
+                &self
+                    .post(url.as_str().ok_or("authorization URL")?, None)
+                    .map_err(stage("ACME authorization lookup"))?,
+                "ACME authorization lookup",
+            )?;
+            self.authorize(auth, &names, dns, &mut wait)
+                .map_err(stage("ACME authorization"))?;
         }
         let ready = self.poll(&location, order, "ready")?;
-        let key = KeyPair::generate()?;
-        let csr = CertificateParams::new(names)?.serialize_request(&key)?;
-        let finalized = read(&self.post(
-            field(&ready, "finalize")?,
-            Some(json!({"csr":URL.encode(csr.der())})),
-        )?)?;
+        let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?;
+        // rcgen's default CN is a placeholder for self-signed certificates.
+        // An ACME CSR must contain only identifiers from this order.
+        let mut params = CertificateParams::new(names)?;
+        params.distinguished_name = DistinguishedName::new();
+        let csr = params.serialize_request(&key)?;
+        let finalized = read(
+            &self
+                .post(
+                    field(&ready, "finalize")?,
+                    Some(json!({"csr":URL.encode(csr.der())})),
+                )
+                .map_err(stage("ACME order finalization"))?,
+            "ACME order finalization",
+        )?;
         let valid = self.poll(&location, finalized, "valid")?;
-        let cert = self.post(field(&valid, "certificate")?, None)?;
-        accepted(&cert)?;
+        let cert = self
+            .post(field(&valid, "certificate")?, None)
+            .map_err(stage("ACME certificate download"))?;
+        accepted(&cert, "ACME certificate download")?;
         if cert.body.len() > MAX_CHAIN {
             return Err("certificate too large".into());
         }
@@ -347,7 +502,10 @@ pub(super) fn order(
     dns: Option<&dns::Account>,
     wait: impl FnMut() -> Result<()>,
 ) -> Result<Material> {
-    Client::open(&mut Https::default(), dir, key, row)?.issue(domains(row)?, dns, wait)
+    Client::open(&mut Https::default(), dir, key, row)
+        .map_err(stage("ACME account setup"))?
+        .issue(domains(row)?, dns, wait)
+        .map_err(stage("ACME order creation"))
 }
 pub(super) fn revoke(dir: &Path, key: &Secrets, row: &Value) -> Result<()> {
     let pair = files::pair(dir, &live_certs::folder(row)?)?;
@@ -368,7 +526,7 @@ pub(super) fn revoke(dir: &Path, key: &Secrets, row: &Value) -> Result<()> {
     {
         return Ok(());
     }
-    accepted(&reply)
+    accepted(&reply, "ACME revocation")
 }
 
 pub fn activity() -> Result<u8> {
@@ -379,4 +537,69 @@ pub fn activity() -> Result<u8> {
     let mut code = [0];
     socket.read_exact(&mut code)?;
     Ok(code[0])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ring::signature::{ECDSA_P256_SHA256_FIXED, ECDSA_P384_SHA384_FIXED, UnparsedPublicKey};
+
+    #[test]
+    fn acme_reuses_ruby_and_existing_rust_account_keys() -> Result<()> {
+        for (curve, algorithm, size, signer, verify) in [
+            (
+                "P-256",
+                "ES256",
+                32,
+                &rcgen::PKCS_ECDSA_P256_SHA256,
+                &ECDSA_P256_SHA256_FIXED,
+            ),
+            (
+                "P-384",
+                "ES384",
+                48,
+                &rcgen::PKCS_ECDSA_P384_SHA384,
+                &ECDSA_P384_SHA384_FIXED,
+            ),
+        ] {
+            let pem = KeyPair::generate_for(signer)?.serialize_pem();
+            let (key, alg, jwk) = account_signer(&pem)?;
+            assert_eq!(alg, algorithm);
+            assert_eq!(jwk["crv"], curve);
+            let mut pk = vec![4];
+            for coordinate in ["x", "y"] {
+                let value = URL.decode(field(&jwk, coordinate)?)?;
+                assert_eq!(value.len(), size);
+                pk.extend(value);
+            }
+            let signature = key
+                .sign(&SystemRandom::new(), b"offline ACME test")
+                .unwrap();
+            UnparsedPublicKey::new(verify, pk)
+                .verify(b"offline ACME test", signature.as_ref())
+                .unwrap();
+        }
+        assert!(account_signer("invalid").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn order_errors_identify_the_step_without_exposing_provider_details() {
+        for (kind, expected) in [
+            ("rateLimited", "rate limited by issuer"),
+            ("sensitive-example", "request rejected"),
+        ] {
+            let reply = Reply {
+                status: 429, headers: Default::default(),
+                body: json!({"type":format!("urn:ietf:params:acme:error:{kind}"),"detail":"sensitive-example"}).to_string().into_bytes()
+            };
+            let error = accepted(&reply, "ACME order creation").unwrap_err();
+            let message = failure_message(error.as_ref());
+            assert!(
+                message.contains(expected)
+                    && message.contains("HTTP 429")
+                    && !message.contains("sensitive-example")
+            );
+        }
+    }
 }

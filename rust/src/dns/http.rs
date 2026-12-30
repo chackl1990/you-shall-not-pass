@@ -81,6 +81,36 @@ impl Resolver for Public {
     }
 }
 
+// This classification crosses the worker boundary. Never forward a URL,
+// request header, provider response or an underlying transport error.
+#[derive(Debug)]
+pub(crate) enum Failure {
+    Connection(&'static str),
+    Status(u16),
+}
+impl std::fmt::Display for Failure {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Connection(reason) => out.write_str(reason),
+            Self::Status(code) => write!(out, "HTTP {code}"),
+        }
+    }
+}
+impl std::error::Error for Failure {}
+fn connection_error(error: ureq::Error) -> Failure {
+    use ureq::Error;
+    Failure::Connection(match error {
+        Error::HostNotFound => "DNS lookup failed or address blocked",
+        Error::Timeout(_) => "connection timed out",
+        Error::Rustls(_) | Error::Tls(_) => "TLS verification or handshake failed",
+        Error::Io(ref io) if io.kind() == std::io::ErrorKind::PermissionDenied => {
+            "network access denied"
+        }
+        Error::Protocol(_) => "invalid HTTP response",
+        _ => "HTTPS connection failed",
+    })
+}
+
 pub struct Https(pub(crate) ureq::Agent);
 impl Default for Https {
     fn default() -> Self {
@@ -122,13 +152,15 @@ impl Transport for Https {
         for (key, value) in call.headers {
             req = req.header(key, value);
         }
-        let mut reply = self
-            .0
-            .run(
-                req.body(call.body)
-                    .map_err(|_| "invalid provider request")?,
-            )
-            .map_err(|_| "DNS API connection failed")?;
+        // ureq treats even an empty Vec as an explicit request body.
+        // Leave bodyless operations (notably directory GET and nonce HEAD)
+        // unframed. A signed POST-as-GET still has its JWS body.
+        let mut reply = if call.body.is_empty() && matches!(call.method.as_str(), "GET" | "HEAD") {
+            self.0.run(req.body(())?)
+        } else {
+            self.0.run(req.body(call.body)?)
+        }
+        .map_err(connection_error)?;
         let status = reply.status().as_u16();
         let mut bytes = Vec::new();
         reply

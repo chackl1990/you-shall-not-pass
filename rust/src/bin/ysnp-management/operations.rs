@@ -156,6 +156,12 @@ fn host_issue(reason: &str) -> Option<&'static str> {
         "invalid, reserved or duplicate location" | "invalid location destination" => {
             "Check each custom location path and destination. Paths must be unique."
         }
+        "invalid upstream keepalive settings" => {
+            "Reuse HTTP/1.1 upstream connections requires plain HTTP/1.1 on every destination, Proxy redirects and Pass Authorization off, and no custom HTTP, host or location directives. Client HTTPS is supported."
+        }
+        "too many keepalive pools" | "upstream keepalive pool limit exceeded" => {
+            "At most 64 upstream connection pools are supported across hosts and custom locations."
+        }
         "upstream HTTP/2 or HTTP/3 requires TLS" => {
             "HTTP/2 and HTTP/3 upstreams require HTTPS for clients, the primary destination and every custom location."
         }

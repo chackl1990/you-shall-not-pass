@@ -69,6 +69,39 @@
     ? field(key).querySelector('input:checked')?.value : field(key)?.value;
   const checked = key => field(key)?.checked;
   let priorForce;
+  const hasDirectives = text => String(text ?? '').split(/\r?\n/).some(line => !/^\s*(#|$)/.test(line));
+  // These conditions mirror the worker's keepalive validation. Never change
+  // a destination, protocol or credential policy just to enable pooling.
+  const reuseConnections = (proxy, routes) => {
+    const toggle = field('upstream_keepalive');
+    const hint = document.getElementById('keepalive-hint');
+    if (!toggle || !hint) return;
+    let reason = '';
+    if (entry('scheme') !== 'http' || entry('upstream_http_version') !== '1.1')
+      reason = 'Unavailable for HTTPS, HTTP/2 or HTTP/3 upstreams. This option applies only to plain HTTP/1.1.';
+    else if (!routes || routes.some(route => route.scheme !== 'http'))
+      reason = 'Every custom location must also use plain HTTP.';
+    else if (checked('proxy_redirect'))
+      reason = 'Unavailable while Proxy redirects is enabled.';
+    else if (checked('forward_auth') || routes.some(route => route.access?.forward_auth))
+      reason = 'Unavailable while this host or a custom location passes Authorization to the upstream.';
+    else if (form.dataset.customHttp === 'true')
+      reason = 'Unavailable with custom global HTTP directives in Settings.';
+    else if (hasDirectives(entry('advanced')) || routes.some(route => hasDirectives(route.advanced)))
+      reason = 'Unavailable with custom Angie directives on this host or a location.';
+    const blocked = !proxy || Boolean(reason);
+    if (blocked !== toggle.disabled) {
+      if (blocked) {
+        toggle.dataset.preference = String(toggle.checked);
+        toggle.checked = false;
+      } else {
+        toggle.checked = toggle.dataset.preference === 'true';
+      }
+      toggle.disabled = blocked;
+    }
+    toggle.setAttribute('aria-describedby', hint.id);
+    hint.textContent = reason || 'Plain HTTP/1.1 destinations only. Client HTTPS is supported.';
+  };
   const protocols = (proxy, consoleHost) => {
     const force = field('force_ssl');
     if (consoleHost) {
@@ -93,14 +126,15 @@
       if (save) save.disabled = blocked;
       hint('console-description').hidden = !consoleHost;
     }
+    let routes = [];
     let locationsTLS = form.dataset.locationTls === 'true';
     let basic = form.dataset.locationBasic === 'true';
     if (field('locations')) {
       try {
-        const routes = JSON.parse(locations);
+        routes = JSON.parse(locations);
         locationsTLS = routes.every(route => route.scheme === 'https');
         basic = routes.some(route => route.access?.login === 'basic');
-      } catch { return; }
+      } catch { reuseConnections(proxy, null); return; }
     }
     const secure = consoleHost || force?.checked || (proxy && basic) ||
       !['', 'none', undefined].includes(entry('login')) || (field('certificate_id') ? Number(entry('certificate_id')) > 0 : form.dataset.certificate === 'true');
@@ -117,6 +151,7 @@
     const version = field('upstream_http_version');
     version.disabled = !proxy || !secure || entry('scheme') !== 'https' || !locationsTLS;
     if (proxy && version.disabled) version.value = '1.1';
+    reuseConnections(proxy, routes);
     const acme = field('acme_port');
     if (acme) {
       acme.required = proxy && checked('acme_passthrough');
@@ -359,7 +394,12 @@
       // Location radio names group the visual control. Only the JSON is stored.
       for (const field of form.querySelectorAll('input[data-policy][name]')) data.delete(field.name);
       if (!original) return;
+      // Older records may omit proxy_redirect. On an explicit opt-in send
+      // the visible off switch even if it matches the editor's initial value.
+      const enablingReuse = data.getAll('upstream_keepalive').includes('1') &&
+        !original.getAll('upstream_keepalive').includes('1');
       for (const key of new Set(data.keys())) {
+        if (enablingReuse && key === 'proxy_redirect') continue;
         if (key.startsWith('_') || ['id', 'action', 'revision'].includes(key)) continue;
         // A form opened on a legacy row can display defaults for absent keys.
         // Leave unchanged values on the server exactly as they were.

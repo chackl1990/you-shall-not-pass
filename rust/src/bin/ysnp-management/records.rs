@@ -747,6 +747,7 @@ fn render_field(
         "type" if kind=="hosts" => out.push_str(r#"<div id="console-description" hidden class="form-hint">The console uses its own management login over HTTPS. This hostname cannot serve other applications.</div><div id="console-conflict" class="alert alert-warning" role="alert" hidden>Remove assigned managers, custom locations and custom directives before changing the host to a management console.</div>"#),
         "port" if kind=="hosts" => out.push_str(r#"<div id="console-port-hint" class="form-hint" hidden>To publish this management console on port 81, select Management console for the host type.</div>"#),
         "acme_port" => out.push_str(r#"<div class="form-hint" id="acme-routing"></div>"#),
+        "upstream_keepalive" => out.push_str(r#"<div class="form-hint" id="keepalive-hint" role="status">Plain HTTP/1.1 destinations only. Client HTTPS is supported.</div>"#),
         "upstream_http_version" => out.push_str(r#"<div class="form-hint" id="protocol-hint">HTTP/2 and HTTP/3 require HTTPS for clients, the upstream and all custom locations.</div>"#),
         "cloudflare_only"=>out.push_str(r#"<div class="form-hint" id="cloudflare-rule-hint">Only accept requests from verified Cloudflare ranges. Use CF-Connecting-IP as the visitor address for access rules.</div>"#),
         "http3"=>out.push_str(r#"<div class="form-hint" id="http3-hint">Publish UDP port 443 alongside TCP 443. Clients can still use HTTPS over TCP.</div>"#),
@@ -1306,6 +1307,7 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
     let service_type = text_value(&row["type"]);
     let locations_tls = view["location_tls"] != false;
     let locations_basic = view["location_basic"] == true;
+    let custom_http = view["custom_http"] == true;
     let has_certificate = row["certificate_id"].as_i64().is_some_and(|id| id > 0);
     let heading_text = if kind == "settings" {
         "Configuration"
@@ -1316,7 +1318,7 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
     };
     write!(
         html,
-        r#"<form class="card resource-editor" {form_id} autocomplete="off" data-kind="{kind}" data-type="{service_type}" data-location-tls="{locations_tls}" data-location-basic="{locations_basic}" data-certificate="{has_certificate}" method="post" action="{base}" data-sealed>{versioned}
+        r#"<form class="card resource-editor" {form_id} autocomplete="off" data-kind="{kind}" data-type="{service_type}" data-location-tls="{locations_tls}" data-location-basic="{locations_basic}" data-custom-http="{custom_http}" data-certificate="{has_certificate}" method="post" action="{base}" data-sealed>{versioned}
 <input type="hidden" name="action" value="save"><div class="card-header"><h2 class="card-title me-auto">{heading_text}</h2><a href="{back}" class="btn-close" aria-label="Close"></a></div>"#
     )?;
     for (field, title) in [

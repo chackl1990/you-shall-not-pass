@@ -208,6 +208,14 @@ fn records(
         view["parent"] = item("user_lists", &list);
     }
     if let Some(n) = selected {
+        if admin && kind == "hosts" {
+            let settings = get(db, "settings", 1)?;
+            view["custom_http"] = json!(settings["advanced_http"].as_str().is_some_and(|s| {
+                s.lines()
+                    .map(str::trim)
+                    .any(|line| !line.is_empty() && !line.starts_with('#'))
+            }));
+        }
         let record = if n == 0 {
             if !admin || kind == "settings" {
                 return Err("cannot create record".into());

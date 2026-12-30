@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 pub struct Routes {
     pub config: String,
     pub workers: u64,
+    pub protocols: protocol::Targets,
     pub checks: BTreeMap<String, Value>,
     pub files: HashMap<String, String>,
     pub certificates: HashMap<u64, Vec<String>>,
@@ -854,7 +855,7 @@ return 401 'Request failed';
                                     n,
                                     *i,
                                     Some(&uri),
-                                    true,
+                                    Some(&mut self.result.protocols),
                                 )?;
                                 if !pools.is_empty() {
                                     self.pools.insert(pools);
@@ -888,11 +889,6 @@ return 401 'Request failed';
                                     server += "expires $asset_age;\n";
                                 }
                                 server += &extra.text;
-                                writeln!(
-                                    server,
-                                    "set $gate_proxy_suffix \"-http{}\";",
-                                    field(row, "upstream_http_version", "1.1")?
-                                )?;
                             }
                             server += "}\n";
                         }
@@ -961,6 +957,7 @@ pub fn render(data: &GatewayData, ipv6: bool) -> Result<Routes> {
             .any(|h| https_enabled(h) && h["http3"] != false);
     let mut result = Routes {
         config: GLOBAL.into(),
+        protocols: protocol::Targets::default(),
         workers,
         checks: BTreeMap::new(),
         files: HashMap::new(),

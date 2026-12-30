@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::Path;
 mod http01;
-mod tls;
+pub(crate) mod tls;
 mod upstream;
 pub use upstream::Input;
 

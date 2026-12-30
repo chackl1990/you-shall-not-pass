@@ -8,6 +8,7 @@ use std::{collections::BTreeSet, fmt::Write, net::IpAddr};
 mod directives;
 pub(crate) use directives::importable;
 pub mod live;
+pub mod protocol;
 mod responses;
 pub use directives::validate as validate_directives;
 mod wildcards;
@@ -326,7 +327,7 @@ fn upstream_tls(host: &Value, out: &mut String) -> Result<()> {
 }
 
 fn proxy(host: &Value, out: &mut String, pool: &mut String, id: i64) -> Result<()> {
-    proxy_location(host, out, pool, id, 0, None, false)
+    proxy_location(host, out, pool, id, 0, None, None)
 }
 
 fn proxy_location(
@@ -336,8 +337,9 @@ fn proxy_location(
     id: i64,
     index: usize,
     uri: Option<&str>,
-    live: bool,
+    protocols: Option<&mut protocol::Targets>,
 ) -> Result<()> {
+    let live = protocols.is_some();
     let scheme = field(host, "scheme", "http")?;
     let raw = field(host, "target", "")?;
     let (ip, folder) = raw.split_once('/').unwrap_or((raw, ""));
@@ -393,9 +395,13 @@ fn proxy_location(
     writeln!(
         out,
         "proxy_pass {scheme}://{target};
-proxy_http_version {version};
 proxy_set_header Host {backend};"
     )?;
+    if let Some(targets) = protocols {
+        targets.configure(host, std::net::SocketAddr::new(ip, port), version, out)?;
+    } else {
+        writeln!(out, "proxy_http_version {version};")?;
+    }
     let ws = flag(host, "websockets", false)?;
     if ws {
         out.push_str(
@@ -411,7 +417,11 @@ proxy_set_header Connection $ysnp_connection;
 "#,
         );
         if version != "1.1" {
-            out.push_str("if ($ysnp_upgrade) { proxy_http_version 1.1; }\n");
+            if live {
+                out.push_str("if ($ysnp_upgrade) { proxy_http_version 1.1; set $gate_proxy_suffix \"-http1.1\"; }\n");
+            } else {
+                out.push_str("if ($ysnp_upgrade) { proxy_http_version 1.1; }\n");
+            }
         }
     } else {
         out.push_str("proxy_set_header Upgrade '';\nproxy_set_header Connection '';\n");

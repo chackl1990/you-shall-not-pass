@@ -19,7 +19,7 @@ use x509_parser::prelude::*;
 type Der = CertificateDer<'static>;
 
 #[derive(Debug)]
-pub(super) struct Trust {
+pub(crate) struct Trust {
     verifier: Option<Arc<WebPkiServerVerifier>>,
     devices: Vec<Der>,
     intermediates: Vec<Der>,

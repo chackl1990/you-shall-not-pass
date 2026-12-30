@@ -79,32 +79,32 @@ The test lists the certificate chain and any additional certificates sent by the
 
 ### Upstream HTTP version
 
-Select **Hosts → General → Upstream HTTP version** for each proxy host. Angie applies [proxy_http_version](https://en.angie.software/angie/docs/configuration/modules/http/http_proxy/) to the default destination and every custom location. The client can use a different HTTP version. The SSL/TLS tab controls client connections. ACME passthrough continues to use HTTP/1.1.
+Under **Hosts → General → Upstream HTTP version**, select the highest version Angie may use for the origin. Each saved destination, including each custom location, negotiates independently of the visitor’s HTTP version. The **SSL/TLS** tab controls the client connection. ACME passthrough continues to use HTTP/1.1.
 
-| Choice | Backend requirements |
+| Choice | Allowed upstream protocols, in order of preference |
 | --- | --- |
 | HTTP/1.1 | Default for existing, new and imported hosts. Classic WebSockets use this transport for all three choices. |
-| HTTP/2 | An HTTPS host and HTTP/2 over TLS on every backend TCP port. |
-| HTTP/3 (QUIC) | An HTTPS host, HTTPS on every destination and outbound UDP to each forward port. A TCP-only origin cannot serve these requests. |
+| Up to HTTP/2 | HTTP/2, HTTP/1.1, HTTP/1.0 over TLS on TCP |
+| Up to HTTP/3 (QUIC) | HTTP/3 on UDP, then HTTP/2, HTTP/1.1 or HTTP/1.0 over TLS on TCP |
 
-For a QUIC origin, set **Upstream protocol** to **https**, enter the origin DNS name and its UDP port, then choose **HTTP/3 (QUIC)**. Use a certificate valid for the destination and trusted by the container's system CA bundle. Verification is on by default. The public Host header is preserved unless overridden. WebSocket upgrade is available for both versions.
+For either higher limit, enable HTTPS on the host and every destination. A TCP-only origin works with either selection. To use QUIC, allow UDP to the same destination port. The origin’s TLS identity and trust settings apply to every version. A lower HTTP version never changes an HTTPS URL to plain HTTP. The public Host header is preserved unless overridden.
 
 When you remove HTTPS from the host or any destination, the editor resets the selector to HTTP/1.1 and disables it. Partial API edits that remove HTTPS also reset the upstream version. Review this change before saving, especially if you rely on upstream certificate verification. Restore HTTPS and choose the desired version again to re-enable it.
 
-At request time, a failed connection never switches protocols. A successful configuration check does not prove that the destination accepts QUIC. Confirm the negotiated protocol in the backend log, including for custom locations. Check UDP routing, the backend certificate chain and its DNS name if forwarding fails. Revert to HTTP/1.1 and recheck any WebSocket requirements to restore the prior transport.
+A gateway worker checks TLS ALPN on TCP and, for the HTTP/3 limit, QUIC on UDP. When a TLS server omits ALPN, the worker sends an unauthenticated `OPTIONS *` to distinguish HTTP/1.0 from HTTP/1.1. It sends no visitor data and follows no redirects. Matching destinations share results. The worker checks on activation and every five minutes, retrying unreachable destinations after 30 seconds. When startup finds only TCP under the HTTP/3 limit, the worker rechecks that result once after 30 seconds. A timeout keeps the previous choice for that policy. Before the first successful check the compatibility setting is HTTP/1.1 over TLS. The gateway keeps the results in tmpfs and Angie selects [proxy_http_version](https://en.angie.software/angie/docs/configuration/modules/http/http_proxy/) before forwarding. It never replays a request to try another protocol. Check the [access log](monitoring.md) for the version used.
 
 ### Classic WebSockets
 
 Enable **Hosts → General → WebSocket upgrade** independently of **Upstream HTTP version**. Check older hosts because versions that disabled WebSockets when choosing HTTP/2 or HTTP/3 may have saved the switch as off. New hosts default to on. No database conversion is required.
 
 | Incoming request with upgrades enabled | Selected HTTP/2 backend | Selected HTTP/3 backend |
-| --- | --- | --- |
+| Incoming request with upgrades enabled | Up to HTTP/2 | Up to HTTP/3 |
 | Ordinary page, API or media request | HTTP/2 over TLS/TCP | HTTP/3 over QUIC/UDP |
-| Classic WebSocket opening handshake | HTTP/1.1 over TLS/TCP | HTTP/1.1 over TLS/TCP |
+| Ordinary page, API or media request | Best available up to HTTP/2 | Best available up to HTTP/3 |
 
 Allow TCP on the same backend port as UDP for a QUIC origin that also serves WebSockets. The backend must speak HTTP/1.1 there. A WebSocket connection can coexist with a page served over HTTP/3. Failed normal requests are never replayed on another transport.
 
-Angie evaluates lazy maps for a classic HTTP/1.1 GET with `Upgrade: websocket` and an `Upgrade` token in `Connection`. For HTTP/2 and HTTP/3 upstreams, an [in-location proxy_http_version](https://en.angie.software/angie/docs/configuration/modules/http/http_proxy/#proxy-http-version) selects HTTP/1.1 before connecting. The existing location keeps its access controls, URL mapping, cookie policy and upstream TLS settings. Angie requires no additional backend capability probe. A successful tunnel returns 101. Check the access log after the connection closes for `https1.1-http1.1` on a secure classic handshake.
+Angie evaluates lazy maps for a classic HTTP/1.1 GET with `Upgrade: websocket` and an `Upgrade` token in `Connection`. For HTTP/2 and HTTP/3 upstreams, an [in-location proxy_http_version](https://en.angie.software/angie/docs/configuration/modules/http/http_proxy/#proxy-http-version) selects HTTP/1.1 before connecting. The existing location keeps its access controls, URL mapping, cookie policy and upstream TLS settings. A successful tunnel returns 101. Check the access log after the connection closes for `https1.1-http1.1` on a secure classic handshake.
 
 **Extended CONNECT.** [RFC 8441](https://www.rfc-editor.org/rfc/rfc8441.html) and [RFC 9220](https://www.rfc-editor.org/rfc/rfc9220.html) require the server to advertise `SETTINGS_ENABLE_CONNECT_PROTOCOL` (0x08) with value 1. In local TLS and QUIC tests, Angie OSS 1.12.7 advertised HTTP/2 settings 0x03, 0x04 and 0x05 and HTTP/3 settings 0x01 and 0x07. Neither listener advertised 0x08. Clients need classic HTTP/1.1 WebSocket support. This setting does not enable a general CONNECT tunnel.
 

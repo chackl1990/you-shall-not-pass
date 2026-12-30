@@ -306,7 +306,7 @@ pub(super) fn protocol(raw: &str) -> bool {
     matches!(
         front,
         "http" | "https" | "http1.1" | "https1.1" | "http2" | "http3"
-    ) && matches!(back, "" | "http1.1" | "http2" | "http3")
+    ) && matches!(back, "" | "http1.0" | "http1.1" | "http2" | "http3")
 }
 pub(super) fn visible_name(host: &str) -> bool {
     host.len() <= 253

@@ -262,8 +262,8 @@ fn options(kind: &str, k: &str) -> Vec<(&'static str, &'static str)> {
         ],
         "upstream_http_version" => vec![
             ("1.1", "HTTP/1.1 (default)"),
-            ("2", "HTTP/2"),
-            ("3", "HTTP/3 (QUIC)"),
+            ("2", "Up to HTTP/2"),
+            ("3", "Up to HTTP/3 (QUIC)"),
         ],
         "login" => vec![
             ("none", "No authentication"),
@@ -748,7 +748,7 @@ fn render_field(
         "port" if kind=="hosts" => out.push_str(r#"<div id="console-port-hint" class="form-hint" hidden>To publish this management console on port 81, select Management console for the host type.</div>"#),
         "acme_port" => out.push_str(r#"<div class="form-hint" id="acme-routing"></div>"#),
         "upstream_keepalive" => out.push_str(r#"<div class="form-hint" id="keepalive-hint" role="status">Plain HTTP/1.1 destinations only. Client HTTPS is supported.</div>"#),
-        "upstream_http_version" => out.push_str(r#"<div class="form-hint" id="protocol-hint">HTTP/2 and HTTP/3 require HTTPS for clients, the upstream and all custom locations.</div>"#),
+        "upstream_http_version" => out.push_str(r#"<div class="form-hint" id="protocol-hint">Each destination uses the highest available version up to this limit, including HTTP/1.1 and HTTP/1.0 for older servers. HTTP/2 and HTTP/3 require HTTPS for clients and all destinations.</div>"#),
         "cloudflare_only"=>out.push_str(r#"<div class="form-hint" id="cloudflare-rule-hint">Only accept requests from verified Cloudflare ranges. Use CF-Connecting-IP as the visitor address for access rules.</div>"#),
         "http3"=>out.push_str(r#"<div class="form-hint" id="http3-hint">Publish UDP port 443 alongside TCP 443. Clients can still use HTTPS over TCP.</div>"#),
         "logic"=>out.push_str(r#"<div class="alert alert-warning mt-2" id="or-warning" hidden>With the default rule set to Allow, OR lets visitors from unmatched addresses in without signing in.</div>"#),

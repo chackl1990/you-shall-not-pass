@@ -69,6 +69,7 @@ struct Host {
 
 struct Plan {
     live: bool,
+    protocols: routes::protocol::Targets,
     workers: u64,
     stream_config: String,
     config: String,
@@ -184,6 +185,7 @@ fn live_plan(data: &GatewayData) -> Result<Plan> {
     let config = rendered.config;
     Ok(Plan {
         live: true,
+        protocols: rendered.protocols,
         stream_config: streams::live(data, &mut rendered.certificates)?,
         workers: rendered.workers,
         config,
@@ -197,6 +199,7 @@ fn live_plan(data: &GatewayData) -> Result<Plan> {
 fn plan(data: Option<&GatewayData>) -> Result<Plan> {
     let mut result = Plan {
         live: false,
+        protocols: routes::protocol::Targets::default(),
         stream_config: String::new(),
         workers: 1,
         config: DEFAULT.into(),
@@ -762,6 +765,7 @@ fn relay_signature(data: &GatewayData) -> Result<Option<[u8; 32]>> {
 
 fn refresh(
     checks: &mut Checks,
+    protocols: Option<&routes::protocol::Negotiator>,
     signature: Option<[u8; 32]>,
     renderer: bool,
     channel: &mut UnixStream,
@@ -782,13 +786,16 @@ fn refresh(
         return Ok(false);
     }
     let plan = live_plan(&data)?;
-    if requires_renderer(&plan) != renderer {
+    if requires_renderer(&plan) != renderer || protocols.is_none() && !plan.protocols.is_empty() {
         return Ok(false);
     }
     let mut browser = browser::Browser::from_settings(&data.settings)?;
     browser.resume(&plan.hosts)?;
     if signature.is_some() {
         browser.inherit_streams(&mut checks.browser);
+    }
+    if let Some(worker) = protocols {
+        worker.replace(plan.protocols, &snapshot.ca)?;
     }
     checks.browser = browser;
     checks.hosts = plan.hosts;
@@ -892,6 +899,7 @@ fn run(dir: &Path, data: Option<GatewayData>, plan: Plan) -> Result<()> {
         None
     };
     ysnp::isolation::bind_capability(false)?;
+    let protocols = routes::protocol::Negotiator::start(plan.protocols, &plan.files)?;
     let mut locks = if plan.live {
         // The authoritative lock and failure counters are in gate.sqlite.
         // Cache newly imposed locks only until the next validated reload.
@@ -986,7 +994,13 @@ fn run(dir: &Path, data: Option<GatewayData>, plan: Plan) -> Result<()> {
                 continue;
             }
             if id == 0 {
-                let kept = refresh(&mut checks, signature, portal.is_some(), control)?;
+                let kept = refresh(
+                    &mut checks,
+                    protocols.as_ref(),
+                    signature,
+                    portal.is_some(),
+                    control,
+                )?;
                 control.write_all(if kept { b"K" } else { b"R" })?;
                 continue;
             }

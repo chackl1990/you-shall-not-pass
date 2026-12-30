@@ -1,9 +1,0 @@
-<details class="card-body border-top" id="http-test" <%= 'open' if @params['diagnostics'] == '1' %>>
-  <summary class="fw-semibold">Test HTTP-01 routing · Local or Let’s Debug</summary>
-  <p class="text-secondary mt-2">Both tests serve a temporary proof on TCP port 80. All IPs can request that exact token, including blocked IPs. The local proof takes priority over device passthrough. Neither test changes your certificates.</p>
-  <%= partial('http_test_result') %>
-  <label class="form-label" for="http-domain">Domain name</label>
-  <input class="form-control" id="http-domain" type="text" required maxlength="253" placeholder="app.example.org" autocomplete="off" spellcheck="false">
-  <%= csrf_field %>
-  <%= partial('http_test_controls') %>
-</details>

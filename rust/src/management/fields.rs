@@ -319,7 +319,9 @@ pub fn label(key: &str) -> String {
         "log_interval" => "Read Angie access logs every (seconds, 1–60)".into(),
         "logic" => "Combine network and login".into(),
         "login" => "Authentication".into(),
-        "login_delay" => "Login delay (seconds, fixed at 5 for TOTP Only)".into(),
+        "login_delay" => {
+            "Login delay (seconds, minimum 5 for sign-in, fixed at 5 for TOTP Only)".into()
+        }
         "maintenance_action" => "During maintenance".into(),
         "maintenance_enabled" => "Enable maintenance mode".into(),
         "maintenance_html" => "Maintenance custom HTML".into(),

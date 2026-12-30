@@ -614,7 +614,11 @@ location / {{
         if !(2..=60).contains(&delay) {
             return Err("invalid login delay".into());
         }
-        writeln!(body, "auth_delay {delay}s;")?;
+        writeln!(
+            body,
+            "auth_delay {}s;",
+            u64::from(delay).max(crate::throttle::FAILURE_SECONDS)
+        )?;
     }
     if flag(host, "block_exploits", false)? {
         body.push_str(r#"if ($args ~* "(union.+select|base64_decode|proc/self/environ|(%3c|<)script|=\.\./|=https?://)") { return 403; }

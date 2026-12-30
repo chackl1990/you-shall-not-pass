@@ -45,18 +45,31 @@
     window.sealAction = (fields, csrf) => seal(fields, '/action-confirmation', csrf);
   }
 
-  const notice = document.querySelector('[data-retry-after]');
-  const retryAt = notice ? performance.now() + Number(notice.dataset.retryAfter) * 1000 : 0;
-  if (notice) {
-    const buttons = document.querySelectorAll('form[data-sealed] button');
-    function tick() {
-      const remaining = Math.ceil((retryAt - performance.now()) / 1000);
-      for (const button of buttons) button.disabled = remaining > 0;
-      if (remaining <= 0) return notice.remove();
-      notice.textContent = 'Try again in ' + remaining + (remaining === 1 ? ' second.' : ' seconds.');
-      setTimeout(tick, 1000);
+  // A submitted login stays locked until a new page arrives. A previous
+  // denial must disappear immediately, even while requesting the challenge.
+  const lockLogin = form => {
+    const button = form.querySelector('button[type="submit"]');
+    if (!button || button.disabled) return false;
+    button.disabled = true;
+    form.closest('.card-body')?.querySelector('[role="alert"]')?.remove();
+    return true;
+  };
+  for (const form of document.querySelectorAll('form[data-login]')) {
+    const button = form.querySelector('button[type="submit"]');
+    // Only a longer configured limit or an early reload can leave a
+    // residual cooldown. Never display a timer or announce the wait.
+    if (button.dataset.unlockAfter) {
+      setTimeout(() => { if (!form.dataset.busy) button.disabled = false; },
+        Number(button.dataset.unlockAfter) * 1000);
     }
-    tick();
+    if (!form.hasAttribute('data-sealed')) {
+      form.addEventListener('submit', event => {
+        if (!lockLogin(form)) event.preventDefault();
+      });
+    }
+    window.addEventListener('pageshow', event => {
+      if (event.persisted && button.disabled) location.replace(location.pathname);
+    });
   }
   for (const form of document.querySelectorAll('form[data-sealed]')) {
     const warn = msg => {
@@ -80,7 +93,8 @@
     }
     form.addEventListener('submit', async e => {
       e.preventDefault();
-      if (form.dataset.busy || performance.now() < retryAt) return;
+      const login = form.hasAttribute('data-login');
+      if (form.dataset.busy || (login && !lockLogin(form))) return;
       form.dataset.busy = '1';
       try {
         const action = new URL(form.getAttribute('action'), location.href);
@@ -103,6 +117,7 @@
         }
       } catch (error) {
         delete form.dataset.busy;
+        if (login) form.querySelector('button[type="submit"]').disabled = false;
         if (error instanceof ChallengeError) warn(error.message);
         else if (error.name === 'NotSupportedError') warn('This browser does not support the required Web Crypto algorithms. Update it and retry.');
         else warn('Could not encrypt this form. Reload the page and try again.');

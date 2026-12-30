@@ -724,17 +724,19 @@ impl Profile {
         } else {
             cookie(CSRF, csrf)
         };
-        let mut notice = if failed {
+        let notice = if failed {
             String::from(
                 r#"<div class="alert alert-danger" role="alert">Access denied. Check your credentials.</div>"#,
             )
         } else {
             String::new()
         };
-        if let Some(delay) = wait {
+        let lock = if let Some(delay) = ysnp::throttle::remaining(wait, failed) {
             headers.push_str(&format!("Retry-After: {delay}\r\n"));
-            notice.push_str(&format!(r#"<p role="status" data-retry-after="{delay}">Please wait before trying again.</p>"#));
-        }
+            format!(r#" disabled data-unlock-after="{delay}""#)
+        } else {
+            String::new()
+        };
         let body = format!(
             r#"<!doctype html>
 <html lang="en" data-bs-theme="light"><head><meta charset="utf-8">
@@ -743,11 +745,11 @@ impl Profile {
 <script src="/login/auth.js" defer></script></head><body>
 <div class="page page-center"><main class="container container-tight py-5"><div class="card card-md"><div class="card-body">
 <h1 class="h2 mb-3">{heading}</h1>{notice}
-<form method="post" action="{operation}" data-sealed>
+<form method="post" action="{operation}" data-sealed data-login>
 <input type="hidden" name="_csrf" value="{csrf}">
 <input type="hidden" name="_form" value="{form}">
 {fields}{remember}
-<button type="submit" class="btn btn-primary w-100 mt-2">Continue</button>
+<button type="submit" class="btn btn-primary w-100 mt-2"{lock}>Continue</button>
 <noscript>Enable JavaScript for secure sign-in.</noscript>
 </form></div></div></main></div></body></html>"#
         );
@@ -1330,7 +1332,11 @@ mod tests {
             cookie_value(&pending, CSRF),
             "005924",
         )?;
-        assert!(failed.starts_with("HTTP/1.1 403") && failed.contains("Retry-After: 8"));
+        assert!(
+            failed.starts_with("HTTP/1.1 403")
+                && failed.contains("Retry-After: 3")
+                && !failed.contains("data-retry-after")
+        );
         assert!(state.tickets.values().all(|t| t.pending));
         Ok(())
     }

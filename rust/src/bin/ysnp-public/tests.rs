@@ -21,7 +21,7 @@ fn parse(bytes: &[u8]) -> Option<Request> {
 
 #[test]
 fn login_over_private_channel() -> Result<()> {
-    let (mut client, mut worker) = UnixStream::pair()?;
+    let (mut client, worker) = UnixStream::pair()?;
     let (mut policy, mut channel) = UnixStream::pair()?;
     client.write_all(&scgi(
         "GET",
@@ -29,7 +29,8 @@ fn login_over_private_channel() -> Result<()> {
         "",
         &[("COOKIE", "unrelated=never-forward")],
     ))?;
-    let task = std::thread::spawn(move || serve(&mut worker, &mut channel).is_ok());
+    let failures = FailureReplies::start()?;
+    let task = std::thread::spawn(move || serve(worker, &mut channel, &failures).is_ok());
     let mut size = [0; 4];
     policy.read_exact(&mut size)?;
     let mut raw = vec![0; u32::from_be_bytes(size) as usize];
@@ -151,12 +152,11 @@ fn wrong_channel_unknown_operations_and_injection_denied() {
 
 #[test]
 fn failed_channel_stops_worker() -> Result<()> {
-    let (mut client, mut worker) = UnixStream::pair()?;
+    let (mut client, worker) = UnixStream::pair()?;
     let (policy, mut channel) = UnixStream::pair()?;
     drop(policy);
     client.write_all(&scgi("GET", "/_gate/login", "", &[]))?;
-    assert!(serve(&mut worker, &mut channel).is_err());
-    drop(worker);
+    assert!(serve(worker, &mut channel, &FailureReplies::start()?).is_err());
     let mut text = String::new();
     client.read_to_string(&mut text)?;
     assert!(text.starts_with("Status: 503\r\n") && text.ends_with("\r\n\r\n"));

@@ -71,7 +71,7 @@ Choose **Save changes** or the specific operation. For [sensitive actions](auth.
 
 ## Security settings
 
-Open **Settings → Security** as an administrator. **Login delay** is measured in whole seconds from 2 to 60. The default is 5. Basic and password forms use this setting. TOTP Only always waits five seconds after an incorrect code. [Sign-in protection](auth.md) explains the scope per source IP and service.
+Open **Settings → Security** as an administrator. **Login delay** defaults to five seconds. The retry setting accepts 2 to 60 seconds. Sign-ins enforce a minimum of five seconds even with a shorter setting. TOTP Only always waits five seconds after an incorrect code. The submit button stays locked until the server answers. [Sign-in protection](auth.md) describes separate limits for each client network and service.
 
 **Landlock enforcement** shows the enforced supervisor ABI and the Management, Angie and Public service boundaries. The supervisor installs the first layer before launching services. Each worker inherits those restrictions and narrows access by role. An unavailable kernel policy prevents normal startup. See [filesystem access](architecture.md#filesystem-access).
 

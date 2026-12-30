@@ -827,7 +827,11 @@ return 401 'Request failed';
                                 if !(2..=60).contains(&delay) {
                                     return Err("invalid authentication delay".into());
                                 }
-                                writeln!(server, "auth_delay {delay}s;")?;
+                                writeln!(
+                                    server,
+                                    "auth_delay {}s;",
+                                    delay.max(crate::throttle::FAILURE_SECONDS)
+                                )?;
                             }
                             if responses.recover() || own.is_some() {
                                 let error = responses.errors(

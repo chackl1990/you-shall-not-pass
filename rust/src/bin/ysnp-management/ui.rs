@@ -88,6 +88,7 @@ pub(super) fn login(csrf: &str, message: &str) -> String {
   <meta name="referrer" content="same-origin">
   <title>Access</title>
   <link rel="stylesheet" href="/login/form.css">
+  <script src="/login/auth.js" defer></script>
 </head>
 <body>
 <div class="page page-center">
@@ -97,7 +98,7 @@ pub(super) fn login(csrf: &str, message: &str) -> String {
         <h1 class="h2 mb-3">Sign in</h1>
         {status}
         <p class="text-secondary">Enter the latest one-time code from the server console. It expires after 10 minutes.</p>
-        <form method="post" action="/login">
+        <form method="post" action="/login" data-login>
           {hidden}
           <label class="form-label" for="token">One-time code</label>
           <input id="token" class="form-control mb-3" type="password" name="token" autocomplete="one-time-code" spellcheck="false" required>
@@ -1451,6 +1452,8 @@ mod tests {
         let html = login("a\"b", "<img src=x> & 'error'");
         assert!(html.contains(r#"method="post" action="/login""#));
         assert!(html.contains(r#"href="/login/form.css""#));
+        assert!(html.contains(r#"<script src="/login/auth.js" defer></script>"#));
+        assert!(html.contains(r#"action="/login" data-login"#));
         assert!(html.contains(r#"class="page page-center""#));
         assert!(!html.contains("/_gate/"));
         assert!(html.contains(r#"name="_csrf" value="a&quot;b""#));
@@ -1461,7 +1464,7 @@ mod tests {
             "YouShallNotPass",
             "angie",
             "<img",
-            "<script",
+            "<script>",
             "http://",
             "https://",
         ] {

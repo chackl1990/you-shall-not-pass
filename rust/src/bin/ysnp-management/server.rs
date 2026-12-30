@@ -44,7 +44,7 @@ use std::{
 use subtle::ConstantTimeEq;
 use ysnp::{
     Result,
-    throttle::{FormLimits, Stage},
+    throttle::{FailureReplies, FormLimits, Stage},
 };
 
 const SOCKET: &str = "/run/ysnp-management/token.sock";
@@ -1155,15 +1155,19 @@ impl Console {
                         .record_failure("admin", peer, name, stage, delay)
                 });
                 drop(state);
-                let mut headers = format!("Retry-After: {seconds}\r\n");
+                let mut headers = ysnp::throttle::remaining(Some(seconds), login && wait.is_none())
+                    .map(|left| format!("Retry-After: {left}\r\n"))
+                    .unwrap_or_default();
                 let status = if wait.is_some() {
                     "429 Too Many Requests"
                 } else {
                     "403 Forbidden"
                 };
-                let message = format!(
-                    "Sign-in or confirmation failed. Wait {seconds} seconds before retrying."
-                );
+                let message = if login {
+                    String::from("Access denied. Check your credentials.")
+                } else {
+                    format!("Confirmation failed. Wait {seconds} seconds before retrying.")
+                };
                 let body = if login {
                     let nonce = random();
                     headers.push_str(&cookie(CSRF, &nonce));
@@ -1560,10 +1564,45 @@ fn console_socket() -> Result<UnixListener> {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o660))?;
     Ok(listener)
 }
+fn sign_in(request: &Request) -> bool {
+    request.post
+        && (matches!(
+            request.path.as_str(),
+            "/login" | "/_gate/verify" | "/_gate/setup"
+        ) || request.api.as_ref().is_some_and(|api| api.login()))
+}
+
+// Use the same write boundary for the TLS listener and the socket behind
+// an internal management host. Dispatch has released every lock by now.
+fn send_reply<S: Write + Send + 'static>(
+    failures: &FailureReplies,
+    login: bool,
+    reply: String,
+    mut attachment: Vec<u8>,
+    mut socket: S,
+    finish: impl FnOnce(&mut S) + Send + 'static,
+) {
+    let delayed =
+        login && (reply.starts_with("HTTP/1.1 403 ") || reply.starts_with("HTTP/1.1 401 "));
+    let write = move || {
+        if socket.write_all(reply.as_bytes()).is_ok() {
+            let _ = socket.write_all(&attachment);
+        }
+        attachment.fill(0);
+        finish(&mut socket);
+    };
+    if delayed {
+        failures.defer(write);
+    } else {
+        write();
+    }
+}
+
 fn forwarded_console(
     listener: UnixListener,
     console: Arc<Console>,
     tls: Arc<Mutex<Arc<rustls::ServerConfig>>>,
+    failures: FailureReplies,
 ) {
     for mut socket in listener.incoming().flatten() {
         let mut peer: libc::ucred = unsafe { std::mem::zeroed() };
@@ -1591,6 +1630,7 @@ fn forwarded_console(
             continue;
         }
         let mut attachment = Vec::new();
+        let mut login = false;
         let reply = request_for(&mut socket, true)
             .and_then(|mut request| {
                 if request.api.is_some()
@@ -1600,6 +1640,7 @@ fn forwarded_console(
                     return Ok(response("404 Not Found", "", ""));
                 }
                 let ip = request.visitor.ok_or("verified peer required")?;
+                login = sign_in(&request);
                 request.forwarded = None;
                 request.real_ip = None;
                 console.respond(request, ip, &mut attachment)
@@ -1609,10 +1650,7 @@ fn forwarded_console(
                 attachment.clear();
                 response("403 Forbidden", "", "")
             });
-        if socket.write_all(reply.as_bytes()).is_ok() {
-            let _ = socket.write_all(&attachment);
-        }
-        attachment.fill(0);
+        send_reply(&failures, login, reply, attachment, socket, |_| {});
     }
 }
 pub(super) fn serve() -> Result<()> {
@@ -1683,13 +1721,15 @@ pub(super) fn serve() -> Result<()> {
     std::thread::Builder::new()
         .name("console-tokens".into())
         .spawn(move || tokens(listener, state))?;
+    let failures = FailureReplies::start()?;
     if let Some(listener) = proxy {
         for socket in [listener.try_clone()?, listener] {
             let proxy = console.clone();
             let cache = tls.clone();
+            let failures = failures.clone();
             std::thread::Builder::new()
                 .name("console-host".into())
-                .spawn(move || forwarded_console(socket, proxy, cache))?;
+                .spawn(move || forwarded_console(socket, proxy, cache, failures))?;
         }
     }
     let work = move |listener: TcpListener| {
@@ -1711,19 +1751,21 @@ pub(super) fn serve() -> Result<()> {
             };
             let mut stream = rustls::StreamOwned::new(tls, socket);
             let mut attachment = Vec::new();
+            let mut login = false;
             let output = request_for(&mut stream, managed)
-                .and_then(|r| console.respond(r, peer.ip(), &mut attachment))
+                .and_then(|r| {
+                    login = sign_in(&r);
+                    console.respond(r, peer.ip(), &mut attachment)
+                })
                 .unwrap_or_else(|_| {
                     attachment.fill(0);
                     attachment.clear();
                     response("403 Forbidden", "", "")
                 });
-            if stream.write_all(output.as_bytes()).is_ok() {
-                let _ = stream.write_all(&attachment);
-            }
-            attachment.fill(0);
-            stream.conn.send_close_notify();
-            let _ = stream.flush();
+            send_reply(&failures, login, output, attachment, stream, |stream| {
+                stream.conn.send_close_notify();
+                let _ = stream.flush();
+            });
         }
     };
     for _ in 0..3 {

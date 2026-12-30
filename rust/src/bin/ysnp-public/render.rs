@@ -52,10 +52,12 @@ pub fn page(req: &Request, result: &V) -> Option<String> {
                 )
                 .ok()?;
             }
-            if flags.contains('d') {
+            let lock = if flags.contains('d') {
                 let seconds = values["delay"].as_str()?.parse::<u32>().ok()?;
-                write!(html,r#"<p role="status" data-retry-after="{seconds}">Please wait before trying again.</p>"#).ok()?;
-            }
+                format!(r#" disabled data-unlock-after="{seconds}""#)
+            } else {
+                String::new()
+            };
             match stage {
                 "login" | "change" | "verify" => {
                     let otp = stage == "login" && flags.contains('o');
@@ -72,7 +74,7 @@ pub fn page(req: &Request, result: &V) -> Option<String> {
                     } else if stage == "change" {
                         html.push_str("<p>Enter your current password and choose a new one with at least 10 characters.</p>");
                     }
-                    write!(html, r#"<form action="{p}{stage}" method="post" data-sealed>{hidden}<input type="hidden" name="_form" value="{form}">"#).ok()?;
+                    write!(html, r#"<form action="{p}{stage}" method="post" data-sealed data-login>{hidden}<input type="hidden" name="_form" value="{form}">"#).ok()?;
                     if (stage == "login" && !otp) || (stage == "change" && basic) {
                         html.push_str(r#"<label class="form-label" for="username">Username</label><input class="form-control mb-3" name="username" id="username" required autocomplete="username" autocapitalize="none" spellcheck="false" pattern="[^\s:]{1,128}">"#);
                     }
@@ -101,7 +103,7 @@ pub fn page(req: &Request, result: &V) -> Option<String> {
                         "verify" => "Verify code",
                         _ => "Update password",
                     };
-                    write!(html, r#"<button type="submit" class="btn btn-primary w-100 mt-2">{label}</button><noscript>Enable JavaScript to send encrypted credentials.</noscript></form>"#).ok()?;
+                    write!(html, r#"<button type="submit" class="btn btn-primary w-100 mt-2"{lock}>{label}</button><noscript>Enable JavaScript to send encrypted credentials.</noscript></form>"#).ok()?;
                     if matches!(stage, "verify" | "change") && !basic {
                         // Separate, CSRF-protected POST. No secret fields, no
                         // required inputs, and no retry timer on cancellation.
@@ -180,7 +182,8 @@ mod tests {
         for prefix in ["/_gate/", "/_access/"] {
             let req = request(prefix, "hosts:8");
             let html = page(&req, &prompt("verify", "ted")).unwrap();
-            assert!(html.contains(r#"data-retry-after="5""#));
+            assert!(html.contains(r#"disabled data-unlock-after="5""#));
+            assert!(!html.contains("Please wait") && !html.contains("data-retry-after"));
             assert!(html.contains("&lt;unsafe&gt;"));
             assert!(html.contains(r#"inputmode="numeric" pattern="[0-9]{6}""#));
             assert!(html.contains(r#"maxlength="6""#));

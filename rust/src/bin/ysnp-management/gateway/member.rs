@@ -166,7 +166,7 @@ impl Browser {
                 "Access denied. Check your credentials."
             });
         }
-        if let Some(wait) = delay {
+        if let Some(wait) = ysnp::throttle::remaining(delay, error) {
             flags.push('d');
             values["delay"] = json!(wait.to_string());
             headers["retry-after"] = json!(wait.to_string());

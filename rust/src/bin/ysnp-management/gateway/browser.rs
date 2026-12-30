@@ -343,7 +343,7 @@ impl Browser {
             flags.push('e');
             values["error"] = json!("Access denied. Check your credentials.");
         }
-        if let Some(seconds) = delay {
+        if let Some(seconds) = ysnp::throttle::remaining(delay, error) {
             flags.push('d');
             values["delay"] = json!(seconds.to_string());
             headers["retry-after"] = values["delay"].clone();
@@ -1063,8 +1063,8 @@ mod tests {
         assert_eq!(decide(&mut checks, fields, NOW)?[0], 403);
         let replay = sealed(&mut checks, SCOPE, None, json!({"code":CODE}))?;
         let reply = decide(&mut checks, replay, NOW)?;
-        assert_eq!(reply[2]["flags"], "oed");
-        assert_eq!(reply[1]["retry-after"], "5");
+        assert_eq!(reply[2]["flags"], "oe");
+        assert!(reply[1]["retry-after"].is_null());
         assert!(checks.verifier.is_none() && checks.browser.pending.is_empty());
         assert_eq!(checks.browser.sessions.len(), 1);
         Ok(())
@@ -1144,7 +1144,7 @@ mod tests {
         let replay = sealed(&mut checks, "hosts:9", Some(&second), json!({"code":CODE}))?;
         let rejected = decide(&mut checks, replay, NOW)?;
         assert_eq!(rejected[2]["stage"], "verify");
-        assert_eq!(rejected[1]["retry-after"], "8");
+        assert_eq!(rejected[1]["retry-after"], "3");
         assert_eq!(checks.browser.sessions.len(), 1);
         assert_eq!(
             checks.locks.0.query_row(
@@ -1295,7 +1295,7 @@ mod tests {
         let wrong = login(&mut checks, "wrong")?;
         let right = login(&mut checks, "correct")?;
         let reply = decide(&mut checks, wrong, NOW)?;
-        assert_eq!(reply[1]["retry-after"], "8");
+        assert_eq!(reply[1]["retry-after"], "3");
         assert_eq!(reply[2]["flags"], "ed");
         assert_eq!(decide(&mut checks, right.clone(), NOW)?[0], 429);
         assert_eq!(

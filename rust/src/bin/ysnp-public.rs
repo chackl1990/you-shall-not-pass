@@ -16,7 +16,7 @@ use std::{
     },
     time::Duration,
 };
-use ysnp::{Result, isolation};
+use ysnp::{Result, isolation, throttle::FailureReplies};
 
 fn session_name(scope: &str) -> String {
     format!(
@@ -144,20 +144,39 @@ fn reject(client: &mut UnixStream, status: u16) {
     );
 }
 
-fn serve(client: &mut UnixStream, channel: &mut UnixStream) -> Result<()> {
-    let Some(request) = request::parse(client) else {
-        reject(client, 403);
+fn serve(
+    mut client: UnixStream,
+    channel: &mut UnixStream,
+    failures: &FailureReplies,
+) -> Result<()> {
+    let Some(request) = request::parse(&mut client) else {
+        reject(&mut client, 403);
         return Ok(());
     };
-    let answer = decide(&request, channel)
-        .ok()
-        .and_then(|d| response(&request, &d));
-    let Some(answer) = answer else {
+    let decision = decide(&request, channel).ok();
+    let Some(answer) = decision.as_ref().and_then(|d| response(&request, d)) else {
         // Never reuse a damaged channel or replay a submitted credential.
-        reject(client, 503);
+        reject(&mut client, 503);
         return Err("private portal channel failed".into());
     };
-    let _ = client.write_all(answer.as_bytes());
+    // A public form can return HTTP 200 with a fresh encrypted form on
+    // denial. Delay the entire SCGI response, including the headers, before
+    // Angie can send any of it to the browser.
+    let failed = request.data.contains_key("_sealed")
+        && decision.as_ref().is_some_and(|d| {
+            d[0] == 403
+                || d[0] == 401
+                || d[2]["flags"]
+                    .as_str()
+                    .is_some_and(|flags| flags.contains('e'))
+        });
+    if failed {
+        failures.defer(move || {
+            let _ = client.write_all(answer.as_bytes());
+        });
+    } else {
+        let _ = client.write_all(answer.as_bytes());
+    }
     Ok(())
 }
 
@@ -280,17 +299,19 @@ fn main() -> Result<()> {
     // Complete per-thread inheritance before synchronizing the stricter
     // allow-list. No worker can serve a client during initialization.
     isolation::landlock(&[])?;
+    let failures = FailureReplies::start()?;
     let barrier = Arc::new(Barrier::new(count));
     let first = channels.remove(0);
     for channel in channels {
         let listener = Arc::clone(&listener);
         let barrier = Arc::clone(&barrier);
+        let failures = failures.clone();
         std::thread::Builder::new()
             .stack_size(768 * 1024)
             .spawn(move || {
                 barrier.wait();
                 barrier.wait();
-                if worker(&listener, channel).is_err() {
+                if worker(&listener, channel, failures).is_err() {
                     // A failed private channel terminates the renderer. The
                     // supervisor detects the hangup and rebuilds the group.
                     unsafe { libc::_exit(1) }
@@ -300,13 +321,17 @@ fn main() -> Result<()> {
     barrier.wait();
     sandbox()?;
     barrier.wait();
-    worker(&listener, first)
+    worker(&listener, first, failures)
 }
 
-fn worker(listener: &UnixListener, mut channel: UnixStream) -> Result<()> {
+fn worker(
+    listener: &UnixListener,
+    mut channel: UnixStream,
+    failures: FailureReplies,
+) -> Result<()> {
     channel.write_all(b"P")?;
     loop {
-        let (mut client, _) = listener.accept()?;
+        let (client, _) = listener.accept()?;
         let mut peer: libc::ucred = unsafe { std::mem::zeroed() };
         let mut len = std::mem::size_of_val(&peer) as libc::socklen_t;
         if unsafe {
@@ -324,7 +349,7 @@ fn worker(listener: &UnixListener, mut channel: UnixStream) -> Result<()> {
         }
         let limit = Some(Duration::from_secs(5));
         if client.set_read_timeout(limit).is_ok() && client.set_write_timeout(limit).is_ok() {
-            serve(&mut client, &mut channel)?;
+            serve(client, &mut channel, &failures)?;
         }
     }
 }

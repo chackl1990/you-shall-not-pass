@@ -9,6 +9,57 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Hold a failed sign-in response on the server. No HTTP or SCGI headers,
+/// status or body leave the process before this monotonic deadline.
+pub const FAILURE_SECONDS: u64 = 5;
+
+type Reply = (Instant, Box<dyn FnOnce() + Send>);
+
+/// One bounded queue per process. A failure retains only the socket and
+/// response, never the request, credentials, database or session lock.
+#[derive(Clone)]
+pub struct FailureReplies(std::sync::mpsc::SyncSender<Reply>);
+
+impl FailureReplies {
+    pub fn start() -> std::io::Result<Self> {
+        let (sender, queue) = std::sync::mpsc::sync_channel::<Reply>(64);
+        std::thread::Builder::new()
+            .name("login-reply".into())
+            .stack_size(512 * 1024)
+            .spawn(move || {
+                while let Ok((deadline, reply)) = queue.recv() {
+                    // A wakeup can be spurious. Recheck before writing even
+                    // the status line. Parking uses the existing futex policy.
+                    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+                        std::thread::park_timeout(left);
+                    }
+                    reply();
+                }
+            })?;
+        Ok(Self(sender))
+    }
+
+    pub fn defer(&self, reply: impl FnOnce() + Send + 'static) {
+        let deadline = Instant::now() + Duration::from_secs(FAILURE_SECONDS);
+        // Apply backpressure at capacity. Drop the socket if the worker has
+        // stopped. There is deliberately no immediate fallback response.
+        let _ = self.0.send((deadline, Box::new(reply)));
+    }
+}
+
+/// A longer configured cooldown or a rate limit may outlast the response.
+/// Do not count the server-side hold a second time on the next form.
+pub fn remaining(wait: Option<u64>, failed: bool) -> Option<u64> {
+    wait.map(|seconds| {
+        if failed {
+            seconds.saturating_sub(FAILURE_SECONDS)
+        } else {
+            seconds
+        }
+    })
+    .filter(|&seconds| seconds > 0)
+}
+
 const LIMIT: usize = 4096;
 const WINDOW: Duration = Duration::from_secs(60);
 const RECENT: Duration = Duration::from_secs(86_400);
@@ -144,7 +195,14 @@ impl FormLimits {
             let delay = if stage == Stage::Otp && name.is_none() && scope != "admin" {
                 5
             } else {
-                delay.clamp(2, 60)
+                delay.clamp(
+                    if stage == Stage::Confirmation {
+                        2
+                    } else {
+                        FAILURE_SECONDS
+                    },
+                    60,
+                )
             };
             self.deadlines.put(key, now + Duration::from_secs(delay));
             wait = delay;
@@ -286,6 +344,14 @@ mod tests {
     }
 
     #[test]
+    fn failed_form_does_not_repeat_the_server_wait() {
+        assert_eq!(remaining(Some(5), true), None);
+        assert_eq!(remaining(Some(2), true), None);
+        assert_eq!(remaining(Some(8), true), Some(3));
+        assert_eq!(remaining(Some(4), false), Some(4));
+    }
+
+    #[test]
     fn grouped_ipv6_mapped_ipv4_and_challenge_bursts() {
         let mut f = FormLimits::default();
         let start = Instant::now();
@@ -293,7 +359,7 @@ mod tests {
         let b = "2001:db8:0:1:ff::ffff".parse().unwrap();
         let c = "2001:db8:0:2::1".parse().unwrap();
         f.at(HOST, a, None, Password, start, Some(1));
-        assert_eq!(f.at(HOST, b, None, Password, start, None), Some(2));
+        assert_eq!(f.at(HOST, b, None, Password, start, None), Some(5));
         assert_eq!(f.at(HOST, c, None, Password, start, None), None);
         assert_eq!(
             f.at(

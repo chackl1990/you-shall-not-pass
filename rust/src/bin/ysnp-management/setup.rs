@@ -39,7 +39,7 @@ fn form(csrf: &str, token: &str, failed: bool) -> String {
 <body><div class="page page-center"><main class="container container-tight py-5"><div class="card card-md"><div class="card-body">
 <h1 class="h2 mb-3">Initial setup</h1>{notice}
 <p class="text-secondary">Use the one-time token from the server console. It expires after 10 minutes.</p>
-<form method="post" action="/_gate/setup" data-sealed>
+<form method="post" action="/_gate/setup" data-sealed data-login>
 <input type="hidden" name="_csrf" value="{csrf}"><input type="hidden" name="_form" value="{token}">
 <label class="form-label" for="token">One-time setup token</label>
 <input class="form-control mb-3" type="password" id="token" name="token" maxlength="64" required autocomplete="off" data-secret disabled>
@@ -144,9 +144,12 @@ impl Console {
                 .as_ref()
                 .ok_or("setup unavailable")?
                 .issue(&binding, now)?;
+            let headers = ysnp::throttle::remaining(Some(wait), true)
+                .map(|left| format!("Retry-After: {left}\r\n"))
+                .unwrap_or_default();
             return Ok(response(
                 "403 Forbidden",
-                &format!("Retry-After: {wait}\r\n"),
+                &headers,
                 &form(&nonce, &fresh, true),
             ));
         }

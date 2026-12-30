@@ -48,7 +48,7 @@ When management applies a change, it prepares the new policies and validates the
 **IP deny exception for HTTP-01.** On TCP port 80, all source IPs can request `/.well-known/acme-challenge/<token>` with GET or HEAD and no query when either condition holds.
 
 - A test, issuance or renewal is active for this exact domain and token.
-- **Let's Encrypt port 80 passthrough** is enabled for this proxy host. This includes the time between tests.
+- **Acme passthrough** is enabled for this proxy host. This includes the time between tests.
 
 Global blocks, host deny lists, hard locks, required Cloudflare connections and sign-in do not restrict these requests. [Local proofs take priority](http01-traffic.svg). For other paths the usual evaluation order applies.
 
@@ -73,6 +73,10 @@ Global blocks, host deny lists, hard locks, required Cloudflare connections and 
 
 - **444 · Close connection without a response** is the default. [Angie records 444](https://en.angie.software/angie/docs/configuration/modules/http/http_rewrite/) internally and sends no HTTP status line. Over HTTPS the TLS handshake has already completed. With HTTP/2 or HTTP/3 the client may see a stream error. Cloudflare may return [error 520](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-520/).
 - **403 · Forbidden** gives clients an explicit HTTP error. The reason stays in the gateway's [access logs and metrics](monitoring.md#blocked-http-requests).
+
+To close both denied connections and unknown HTTP hosts, choose **444** and set **Unmatched requests** to **Follow blocked connection handling**. An explicit 404 remains in effect until changed.
+
+![Blocked addresses and unknown hostnames on the same settings tab](screenshots/error-codes.png)
 
 | Reason | Decision |
 | --- | --- |

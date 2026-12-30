@@ -58,7 +58,7 @@ Angie sends eligible HTTP-01 requests to the private responder. An exact active 
 
 ### Browser sign-in
 
-Management normally uses the dedicated HTTPS port 81. A [console proxy host](proxy.md#local-management-console) can require a separate outer application sign-in. The console still requires its own login, including any enrolled second factor. Keep enrollment on the direct trusted management endpoint. See [form handling](login-forms.md).
+The supervisor opens port 81 and passes the socket to Management, which serves HTTPS and authenticates administrators and managers directly. A [console proxy host](proxy.md#local-management-console) can require a separate outer application sign-in. The console still requires its own login, including any enrolled second factor. Keep enrollment on the direct trusted management endpoint. See [form handling](login-forms.md).
 
 ### On-demand stream process
 

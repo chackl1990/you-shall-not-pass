@@ -15,11 +15,11 @@ Connect to the HTTPS management port (81 by default). Verify the bootstrap certi
 
 The one-time token expires 10 minutes after issuance. Running the command again immediately invalidates the previous token. The service keeps only a verifier and deadline in memory. Neither startup nor expiration generates a token. If the service restarts or the token expires, run the command again. Keep the terminal output private.
 
-Setup creates the administrator, stores the time zone and can begin authenticator enrollment. To restrict the management hostname later, open Settings through that exact hostname first. Angie returns HTTP 421 for other hostnames, including localhost. If locked out, follow the [recovery guide](recovery.md).
+Setup creates the administrator, stores the time zone and can begin authenticator enrollment. To restrict the management hostname later, open Settings through that exact hostname first. Management returns HTTP 421 for other hostnames, including localhost. If locked out, follow the [recovery guide](recovery.md).
 
 The management portal accepts enabled administrators and users assigned as managers of at least one host or stream. Management rights alone do not grant application access. Application users are separate members of local lists. A host or stream only accepts enabled members of its explicitly assigned, enabled lists. Each local list owns its passwords, allowing the same username to have different passwords in different lists.
 
-The management sign-in form uses `/login` for GET and POST. Its public files and form challenge use `/login/`. Existing management bookmarks pointing at `/_gate/login` redirect to `/login` when signed out. Sign out by posting the CSRF-protected form at `/_gate/logout`. Use `/_gate/account` to change your password or sign out all sessions.
+On port 81 the supervisor passes the listening socket directly to Management. Management handles TLS, the login form, credential checks and the management session. The management sign-in form uses `/login` for GET and POST. Its public files and form challenge use `/login/`. Existing management bookmarks pointing at `/_gate/login` redirect to `/login` when signed out. Sign out by posting the CSRF-protected form at `/_gate/logout`. Use `/_gate/account` to change your password or sign out all sessions.
 
 Ordinary host and stream sign-in pages use `/_gate/login`. On a [management console host](proxy.md#local-management-console), the optional host sign-in uses `/_access/login` and separate cookies. Completing that step allows you to reach the console sign-in. It grants no management rights. Angie sends the authorization request to the gateway. Public renders the sign-in form. See the [request path](architecture.md#request-path).
 

@@ -11,7 +11,11 @@ tags:
 
 Open **Operations → Monitoring** to configure traffic collection, allowed source IP lists and API key access. Select **Save** and confirm once. The server applies all three sections together. If another administrator has changed the settings, reload the page and review the current values before saving again. A mounted bearer token always takes precedence.
 
+![All monitoring settings share a single Save button](screenshots/monitoring-settings.png)
+
 Administrators can switch off **Operations → Monitoring → Enable monitoring**. It is on by default. Saving with the switch off stops all access logging, even for services with persistence enabled. Angie disables access logging and the samplers, archive writer and Angie error reader stop. The gateway removes the temporary `access.log` and `access.log.old` from its private RAM directory. Existing archives are preserved. Angie can still use tmpfs for temporary request and response buffers. Custom file logging or external Angie includes can override the logging policy. Remove them before turning monitoring off. The dashboard hides measurements and stops polling. Both `/metrics` and `/monitoring/live` return 404, even with a valid key. The key and log preferences are retained. The existing history still follows the log retention policy.
+
+![Password confirmation when pausing monitoring](screenshots/monitoring-confirmation.png)
 
 Authentication, security records, stream authorization checks and startup checks keep working. Re-enabling monitoring starts a new measurement window. Requests during the pause are never replayed. Angie's own server-wide counters can still include traffic during the pause.
 

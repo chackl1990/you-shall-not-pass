@@ -148,7 +148,7 @@ Use **AND** when a local IP denial must stop the request. With **OR**, allowed a
 
 [![HTTP-01 request through Angie to the certificate responder or a trusted device](docs/http01-traffic.svg)](docs/http01-traffic.svg)
 
-**IP deny exception.** All source IPs, including blocked addresses, can fetch an active HTTP-01 proof for the matching domain and token. With **Hosts → SSL/TLS → Let's Encrypt port 80 passthrough** enabled, this also applies to valid challenge paths for that host between tests. Only GET and HEAD without a query string qualify. Other paths keep their access rules.
+**IP deny exception.** All source IPs, including blocked addresses, can fetch an active HTTP-01 proof for the matching domain and token. With **Hosts → SSL/TLS → Acme passthrough** enabled, this also applies to valid challenge paths for that host between tests. Only GET and HEAD without a query string qualify. Other paths keep their access rules.
 
 Angie checks with the challenge handler first. A local test or validation takes priority over the device. Only an explicit miss can reach the [configured HTTP challenge port](docs/proxy.md). Enable passthrough only for a device you trust to obtain certificates for that hostname.
 
@@ -169,15 +169,15 @@ With **Persist access logs** enabled, open **Logs → Access → [HTTP-01 source
 
 ### External test
 
-Read the privacy notice and confirm before selecting **Run external test**. This example uses a simulated Let’s Debug response. The warning indicates that different IP addresses returned inconsistent responses. No domain was submitted for these screenshots.
+Read the privacy notice and confirm before selecting **Run external test**. The example shows the consent control before submission. No domain was submitted to an external service for these screenshots.
 
-[![Certificates page showing the Let’s Debug privacy notice, consent checkbox and simulated warning about multiple IP addresses](docs/screenshots/http01-external.png)](docs/screenshots/http01-external.png)
+[![Let’s Debug privacy notice and consent before an external test](docs/screenshots/http01-external.png)](docs/screenshots/http01-external.png)
 
 ### Dashboard result
 
-Administrators see the latest result at the top of **Overview** for up to five minutes. A completed external test links to the public report. The screenshot shows the same simulated warning and one minute of sample traffic.
+Administrators see the latest result at the top of **Overview** for up to five minutes. A completed external test links to the public report. The example shows the successful local proof and its dismiss button.
 
-[![Overview dashboard with the sidebar, latest HTTP-01 result and one minute of sample traffic](docs/screenshots/http01-dashboard.png)](docs/screenshots/http01-dashboard.png)
+[![Overview dashboard with the sidebar, dismissible local HTTP-01 result](docs/screenshots/http01-dashboard.png)](docs/screenshots/http01-dashboard.png)
 
 </details>
 
@@ -186,7 +186,7 @@ Administrators see the latest result at the top of **Overview** for up to five m
 
 | Certificates → Let's Encrypt | Hosts → SSL/TLS |
 | --- | --- |
-| ![New certificate with staging selected, both HTTP-01 tests and sample passed, failed (simulated external) and untested domains](docs/screenshots/acme-validation.png) | ![Passthrough to HTTP port 8080 with the application on HTTPS port 5001](docs/screenshots/acme-passthrough.png) |
+| ![New certificate with staging selected, a successful local test and an untested domain](docs/screenshots/acme-validation.png) | ![Passthrough to HTTP port 8080 with the application on HTTPS port 5001](docs/screenshots/acme-passthrough.png) |
 
 </details>
 
@@ -202,9 +202,7 @@ With **No authentication**, the network rules decide whether Relay forwards traf
 
 ## Screenshots
 
-The following images illustrate the original workflows. Some labels and layouts have changed in the Rust console.
-
-These screenshots show fictional services, simulated traffic and a sample SQLite database.
+These screenshots show the Rust console with fictional records and sample traffic from an isolated Linux test system. The resource readings come from an emulator and do not predict production performance.
 
 ![Overview with HTTP traffic, process resources, relay traffic and Angie latency and TLS metrics](docs/screenshots/angie-overview.png)
 
@@ -246,9 +244,9 @@ This loopback example uses one incoming port for both protocols. For a deploymen
 
 ![Stream Access tab with Home allowed, Blocked devices denied and Deny wins selected](docs/screenshots/stream-access.png)
 
-**Login** requires membership in the Streaming application list. Home skips the TOTP code only. The password and live browser grant are still required.
+**Login** requires membership in the Operations application list. Home skips the TOTP code only. The password and live browser grant are still required.
 
-![Stream Login tab with GUI login and TOTP, the Streaming user list and Home OTP exemption](docs/screenshots/stream-login.png)
+![Stream Login tab with GUI login and TOTP, the Operations user list and Home OTP exemption](docs/screenshots/stream-login.png)
 
 </details>
 
@@ -274,17 +272,17 @@ Unrestricted mode explicitly warns that new flows can be opened by anyone sharin
 <details>
 <summary><strong>Security hardening</strong> · Sensitive-action confirmation, upstream trust and session settings</summary>
 
-![One-time confirmation while saving a host](docs/screenshots/security-confirmation.png)
+![Password confirmation for a single host change](docs/screenshots/security-confirmation.png)
 
-**Hosts → General → Test upstream connection** checks the unsaved primary destination. [Troubleshoot TLS failures and empty HTTP 200 responses](docs/proxy.md#test-the-primary-destination). The test shows HTTP/1.1, HTTP/2, HTTP/3 and WebSockets separately. Enter a WebSocket path if the application uses a dedicated endpoint. A new host selects the highest confirmed eligible version unless you choose one manually. Existing hosts get a recommendation. WebSocket upgrade defaults to on.
+**Hosts → General → Connection and TLS diagnostics → Test upstream connection** checks the unsaved primary destination. [Troubleshoot TLS failures and empty HTTP 200 responses](docs/proxy.md#test-the-primary-destination). The test shows HTTP/1.1, HTTP/2, HTTP/3 and WebSockets separately. Enter a WebSocket path if the application uses a dedicated endpoint. A new host selects the highest confirmed eligible version unless you choose one manually. Existing hosts get a recommendation. WebSocket upgrade defaults to on.
 
 ![Enter the host and destination before testing the backend](docs/screenshots/upstream-general.png)
 
-![Four protocol results on a disposable HTTPS listener with an explicitly accepted test certificate](docs/screenshots/upstream-protocols.png)
+![Four protocol results on a disposable HTTPS listener with a trusted private certificate chain](docs/screenshots/upstream-protocols.png)
 
-The test shows the available certificate chain, including local issuers when available. Verify the SHA-256 fingerprints with the operator before choosing **Add selected CAs**. Retest the draft and save only after verification succeeds.
+The first entry is selectable. Verify the SHA-256 fingerprints independently before choosing **Add selected certificates**. A self-signed device certificate can be trusted directly. An issued server certificate needs its trusted CA chain. Test again before saving.
 
-![Select intermediate or root certificates from the upstream chain](docs/screenshots/upstream-chain.png)
+![Selectable server certificate, intermediate and root CA](docs/screenshots/upstream-chain.png)
 
 ![Untrusted server certificate and name mismatch](docs/screenshots/upstream-certificate.png)
 
@@ -397,6 +395,8 @@ For a fresh gateway, use `./install.sh --migration /absolute/path/to/npm-snapsho
 
 Sign in as an administrator and open **NPM import**. The link appears when the snapshot is mounted. Preview first. Review warnings, TLS coverage and every ambiguous identity. Import once, then review the disabled resources before enabling them individually. TLS plans can point to matching replacement certificates. A plan never enables services.
 
+![Read-only preview before importing disabled services](docs/screenshots/angie-migration.png)
+
 Remove the snapshot after review by recreating the service with the original project, installation and port mappings, omitting the migration overlay. A routine `./upgrade.sh` preserves an existing import mount. See [the full guide](docs/migration.md) for identity conflicts, access-list conversion, default sites, CLI import and review procedures.
 
 ## Backups and updates
@@ -421,6 +421,8 @@ Keep the service private while recovering access. Stop it and use `ysnp-manageme
 ## Monitor Angie
 
 Open **Overview** for HTTP traffic, per-host responses, process CPU and memory, and TCP/UDP throughput. The visible page refreshes every three seconds. Under **Operations → Monitoring**, choose the collection settings, allowed source IP lists and API key requirement. Select **Save** and confirm once to apply all three sections together.
+
+[![Traffic collection, source IP lists and API key access with one Save button](docs/screenshots/monitoring-settings.png)](docs/monitoring.md)
 
 Under **Angie · HTTP history without Management Console**, choose **24 hours** or **7 days**. The three [per-host charts](docs/monitoring.md#http-history-by-host) show requests, bytes sent and bytes received separately. Each host keeps the same color. Select a bar segment for details or focus the bar to read the interval breakdown.
 

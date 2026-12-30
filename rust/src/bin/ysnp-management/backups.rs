@@ -153,7 +153,7 @@ impl Console {
         Ok(response(
             status,
             "",
-            &ui::administration("Backups", &e.plain(), "/backups", &html),
+            &ui::workspace("Backups", &e.plain(), "/backups", &html, e.admin, e.name),
         ))
     }
 }

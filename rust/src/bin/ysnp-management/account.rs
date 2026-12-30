@@ -145,6 +145,7 @@ impl Profile {
                     "/account",
                     &out,
                     user.admin,
+                    name,
                 ),
             )));
         }

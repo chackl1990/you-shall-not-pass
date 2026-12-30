@@ -32,14 +32,6 @@
       }
     });
   }
-  bind('check-entries', 'entry-result', '/lists/check-entries',
-    () => ({entries:field('entries')}), (info, out) => {
-      if (info.valid) out.textContent = 'All addresses are valid.';
-      else if (Number.isInteger(info.invalid)) {
-        const entries = [...new Set(field('entries').split(/[\s,]+/).filter(Boolean))];
-        out.textContent = 'Invalid address · ' + (entries[info.invalid] || 'check entries');
-      }
-    });
   bind('suggest-certificate', 'match-result', '/hosts/certificate',
     () => ({domains:field('domains')}), (info, out) => {
       const select = byId('f-certificate_id');

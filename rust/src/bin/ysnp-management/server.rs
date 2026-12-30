@@ -187,6 +187,7 @@ struct Request {
     path: String,
     before: i64,
     post: bool,
+    unchanged: bool,
     cookies: BTreeMap<String, String>,
     form: BTreeMap<String, String>,
 }
@@ -288,9 +289,9 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
                 matches!(
                     *p,
                     "/certificates" | "/monitoring" | "/backups" | "/settings"
-                ) || p
-                    .strip_prefix("/certificates/")
-                    .is_some_and(|id| record_id(id).is_ok())
+                ) || records::kind(p).is_some() && raw_path.ends_with("?saved=1")
+                    || p.strip_prefix("/certificates/")
+                        .is_some_and(|id| record_id(id).is_ok())
             })
             .unwrap_or(raw_path)
     } else {
@@ -406,7 +407,7 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
             | "/monitoring/history?days=7",
         ) if managed => false,
         (Some(m @ ("GET" | "POST")), route) if managed && diagnostics::path(route) => m == "POST",
-        (Some("GET"), "/backups" | "/updates/status") if managed => false,
+        (Some("GET"), "/backups" | "/updates/status" | "/metrics") if managed => false,
         (Some("POST"), "/monitoring" | "/backups" | "/resource-confirmation") if managed => true,
         (Some("GET"), "/account") => false,
         (Some("POST"), "/account") => true,
@@ -515,6 +516,7 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
         let api = api::parse(raw_path, req.method.ok_or("missing method")?, &h, &body)?;
         body.fill(0);
         return Ok(Request {
+            unchanged: false,
             visitor,
             forwarded,
             real_ip,
@@ -636,7 +638,11 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
             return Err("unexpected CSRF header".into());
         }
     }
+    let unchanged = !post
+        && h.get("if-none-match")
+            .is_some_and(|tag| static_content(&path).is_some_and(|(_, _, digest)| *tag == digest));
     Ok(Request {
+        unchanged,
         visitor,
         forwarded,
         real_ip,
@@ -659,27 +665,36 @@ struct Console {
     batch: Mutex<UnixStream>,
 }
 // Embedded, allowlisted assets only. No path is constructed from a request.
-fn static_content(path: &str) -> Option<(&'static str, &'static str)> {
+fn static_content(path: &str) -> Option<(&'static str, &'static str, &'static str)> {
     macro_rules! public {
         ($file:literal) => {
             include_str!(concat!("../../../../app/public/", $file))
         };
     }
+    macro_rules! asset {
+        ($kind:literal, $text:expr) => {{
+            static TAG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+            let text: &'static str = $text;
+            let tag = TAG.get_or_init(|| format!(r#""{:x}""#, Sha256::digest(text.as_bytes())));
+            Some(($kind, text, tag.as_str()))
+        }};
+    }
     match path {
-        "/login/form.css" => Some(("text/css", public!("form.css"))),
-        "/_gate/locations.js" => Some(("text/javascript", public!("locations.js"))),
-        "/_gate/locations.css" => Some(("text/css", public!("locations.css"))),
-        "/_gate/certificates.js" => Some(("text/javascript", public!("certificates.js"))),
-        "/login/auth.js" => Some(("text/javascript", public!("auth.js"))),
-        "/_gate/tabler.min.css" => Some(("text/css", public!("tabler.min.css"))),
-        "/_gate/gate.css" => Some(("text/css", public!("gate.css"))),
-        "/_gate/tabler.min.js" => Some(("text/javascript", public!("tabler.min.js"))),
-        "/_gate/diagnostics.js" => Some(("text/javascript", include_str!("diagnostics.js"))),
-        "/_gate/live.js" => Some(("text/javascript", include_str!("live.js"))),
-        "/_gate/forms.js" => Some(("text/javascript", include_str!("forms.js"))),
-        "/_gate/gate.js" => Some(("text/javascript", include_str!("workspace.js"))),
-        "/_gate/mark.svg" => Some(("image/svg+xml", public!("mark.svg"))),
-        "/_gate/icon.svg" => Some(("image/svg+xml", public!("icon.svg"))),
+        "/login/form.css" => asset!("text/css", public!("form.css")),
+        "/_gate/access.js" => asset!("text/javascript", public!("access.js")),
+        "/_gate/locations.js" => asset!("text/javascript", public!("locations.js")),
+        "/_gate/locations.css" => asset!("text/css", public!("locations.css")),
+        "/_gate/certificates.js" => asset!("text/javascript", public!("certificates.js")),
+        "/login/auth.js" => asset!("text/javascript", public!("auth.js")),
+        "/_gate/tabler.min.css" => asset!("text/css", public!("tabler.min.css")),
+        "/_gate/gate.css" => asset!("text/css", public!("gate.css")),
+        "/_gate/tabler.min.js" => asset!("text/javascript", public!("tabler.min.js")),
+        "/_gate/diagnostics.js" => asset!("text/javascript", include_str!("diagnostics.js")),
+        "/_gate/live.js" => asset!("text/javascript", include_str!("live.js")),
+        "/_gate/forms.js" => asset!("text/javascript", include_str!("forms.js")),
+        "/_gate/gate.js" => asset!("text/javascript", include_str!("workspace.js")),
+        "/_gate/mark.svg" => asset!("image/svg+xml", public!("mark.svg")),
+        "/_gate/icon.svg" => asset!("image/svg+xml", public!("icon.svg")),
         _ => None,
     }
 }
@@ -807,8 +822,29 @@ impl Console {
         peer: std::net::IpAddr,
         attachment: &mut Vec<u8>,
     ) -> Result<String> {
+        match self.dispatch(r, peer, attachment) {
+            Err(error) => {
+                let denial = error.downcast::<editor::Denied>()?;
+                attachment.fill(0);
+                attachment.clear();
+                Ok(denial.reply())
+            }
+            Ok(result) => Ok(result),
+        }
+    }
+
+    fn dispatch(
+        &self,
+        r: Request,
+        peer: std::net::IpAddr,
+        attachment: &mut Vec<u8>,
+    ) -> Result<String> {
         if PROFILE_DIRTY.load(Ordering::Acquire) {
             return Err("profile changed".into());
+        }
+        // The dashboard listener is never an alternate metrics endpoint.
+        if r.path == "/metrics" {
+            return Ok(response("404 Not Found", "", ""));
         }
         let mut peer = peer.to_canonical();
         if (r.forwarded.is_some() || r.real_ip.is_some())
@@ -842,12 +878,24 @@ impl Console {
             None
         };
         let signed = administrator.is_some() || (preview && state.signed_in(id, csrf));
-        if let Some((kind, content)) = static_content(&r.path) {
+        if let Some((kind, content, tag)) = static_content(&r.path) {
             if !public_asset && !signed {
                 return Ok(response("404 Not Found", "", ""));
             }
+            // The console and its embedded editors must be from the same
+            // revision immediately after a service or container update.
+            if !public_asset && r.unchanged {
+                return Ok(format!(
+                    "HTTP/1.1 304 Not Modified\r\nConnection: close\r\nCache-Control: private, no-cache\r\nETag: {tag}\r\n\r\n"
+                ));
+            }
+            let cache = if public_asset {
+                "no-store".to_string()
+            } else {
+                format!("private, no-cache\r\nETag: {tag}")
+            };
             return Ok(format!(
-                "HTTP/1.1 200 OK\r\nConnection: close\r\nCache-Control: private, max-age=300\r\nContent-Type: {kind}; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; frame-ancestors 'none'\r\nContent-Length: {}\r\n\r\n{content}",
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nCache-Control: {cache}\r\nContent-Type: {kind}; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; frame-ancestors 'none'\r\nContent-Length: {}\r\n\r\n{content}",
                 content.len()
             ));
         }
@@ -1221,6 +1269,7 @@ impl Console {
                     get("action") == "new",
                     &editor.form,
                     editor.factor,
+                    editor.name,
                 ),
             ));
         }
@@ -1283,6 +1332,7 @@ impl Console {
                     csrf,
                     &result,
                     protection.as_ref().map(|(f, b)| (f.as_str(), *b)),
+                    &actor.name,
                 ),
             ));
         }

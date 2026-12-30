@@ -24,6 +24,7 @@
 !rust/src/store/schema.sql
 !app/public/certificates.js
 !rust/src/bin/ysnp-management/*.html
+!app/public/access.js
 !app/public/locations.js
 !app/public/locations.css
 !app/catalog/feeds.json

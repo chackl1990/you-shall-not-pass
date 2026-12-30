@@ -39,7 +39,7 @@ fn settings(e: &Editor<'_>, view: &Value) -> Result<String> {
     metrics_path: /metrics
     scrape_interval: 15s
 {}    static_configs:
-      - targets: ["proxy.example.test:8182"]</code></pre></div></div></section>
+      - targets: ["proxy.example.test:82"]</code></pre></div></div></section>
         <section class="col-lg-7"><div class="card"><div class="card-header"><h2 class="card-title">Prometheus access</h2></div>
         <form method="post" action="/monitoring" class="card-body" data-sealed>{}{hidden}<input type="hidden" name="action" value="access">
         <label class="form-label" for="metrics-allow">Allowed source IP lists</label>
@@ -90,7 +90,7 @@ fn settings(e: &Editor<'_>, view: &Value) -> Result<String> {
     }
     html.push_str(r#"</select><p class="form-hint mb-3">Only static IP, network and range lists are available. An empty selection allows any source IP. Global blocks and the API key policy still apply. <a href="/lists">Manage lists</a></p>"#);
     if view["external"] == true {
-        html.push_str(r#"<div class="alert alert-info">A mounted secret controls access. A missing or invalid secret blocks every scrape.</div>"#)
+        html.push_str(r#"<div class="alert alert-info">Token configured. A mounted secret controls access. A missing or invalid secret blocks every scrape.</div>"#)
     } else {
         html.push_str(r#"<input type="hidden" name="access_policy" value="1">"#);
         html.push_str(&checkbox(
@@ -242,11 +242,13 @@ impl Console {
             return Ok(response(
                 "409 Conflict",
                 "",
-                &ui::administration(
+                &ui::workspace(
                     "Monitoring",
                     &e.plain(),
                     "/monitoring",
                     r#"<p class="alert alert-danger">Could not load or update this policy. Check the selected lists and reload.</p><a class="btn" href="/monitoring">Reload</a>"#,
+                    e.admin,
+                    e.name,
                 ),
             ));
         }
@@ -256,11 +258,13 @@ impl Console {
         Ok(response(
             "200 OK",
             "",
-            &ui::administration(
+            &ui::workspace(
                 "Monitoring",
                 &e.plain(),
                 "/monitoring",
                 &settings(e, &view)?,
+                e.admin,
+                e.name,
             ),
         ))
     }
@@ -395,6 +399,7 @@ impl Console {
                 "/",
                 &html,
                 actor.admin,
+                &actor.name,
             ),
         ))
     }

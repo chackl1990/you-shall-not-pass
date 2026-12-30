@@ -308,8 +308,18 @@ impl Monitor {
                 break;
             }
         }
+        // The isolated metrics port does not expose a login or dashboard.
+        // Query strings on the scrape endpoint are explicitly forbidden.
+        let other_path = auth.managed
+            && buf[..n].split(|c| *c == b' ').nth(1).is_some_and(|path| {
+                path.starts_with(b"/") && path != b"/metrics" && !path.starts_with(b"/metrics?")
+            });
         let valid = auth.accepts(&buf[..n]);
         buf[..n].fill(0);
+        if other_path {
+            socket.write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\nCache-Control: no-store\r\n\r\n")?;
+            return Ok(());
+        }
         if !valid {
             socket.write_all(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\nCache-Control: no-store\r\n\r\n")?;
             return Ok(());

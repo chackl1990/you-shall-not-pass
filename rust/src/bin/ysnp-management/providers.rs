@@ -1,4 +1,4 @@
-use super::ui::{administration, escape, hidden};
+use super::ui::{escape, hidden, workspace};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::fmt::Write;
@@ -41,7 +41,14 @@ const EXAMPLE: &str = r#"{
   }]
 }"#;
 
-pub(super) fn page(csrf: &str, view: &Value, new: bool, token: &str, factor: bool) -> String {
+pub(super) fn page(
+    csrf: &str,
+    view: &Value,
+    new: bool,
+    token: &str,
+    factor: bool,
+    username: &str,
+) -> String {
     let sealed = super::ui::secure(csrf, token);
     let confirm = super::ui::confirmation(factor);
     let hidden = hidden(csrf);
@@ -152,5 +159,12 @@ pub(super) fn page(csrf: &str, view: &Value, new: bool, token: &str, factor: boo
         }
         out.push_str(r#"<a class="btn btn-link" href="/dns-providers">Back to providers</a></form></section>"#);
     }
-    administration("DNS providers", &hidden, "/dns-providers", &out)
+    workspace(
+        "DNS providers",
+        &hidden,
+        "/dns-providers",
+        &out,
+        true,
+        username,
+    )
 }

@@ -100,6 +100,11 @@ pub(super) fn login(csrf: &str, message: &str) -> String {
 }
 
 fn nav_link(current: &str, path: &str, label: &str, icon: &str) -> String {
+    let badge = if path == "/updates" && MANAGED.get().is_some() {
+        r#"<span id="restart-dot" class="ms-2 status-dot bg-orange" role="status" title="Restart required" aria-label="Restart required" hidden></span>"#
+    } else {
+        ""
+    };
     let active = if current == path {
         r#" selected" aria-current="page"#
     } else {
@@ -108,7 +113,7 @@ fn nav_link(current: &str, path: &str, label: &str, icon: &str) -> String {
     format!(
         r#"<li class="nav-item">
       <a class="nav-link{active}" href="{path}">
-        <svg class="icon me-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{icon}"/></svg>{label}
+        <svg class="icon me-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{icon}"/></svg>{label}{badge}
       </a>
     </li>"#
     )
@@ -117,7 +122,7 @@ fn nav_link(current: &str, path: &str, label: &str, icon: &str) -> String {
 // Match the shared console layout. Only expose routes implemented by the
 // Rust server. Account operations remain separate from application access.
 pub(super) fn administration(title: &str, hidden: &str, current: &str, content: &str) -> String {
-    workspace(title, hidden, current, content, true)
+    workspace(title, hidden, current, content, true, "")
 }
 pub(super) fn workspace(
     title: &str,
@@ -125,9 +130,19 @@ pub(super) fn workspace(
     current: &str,
     content: &str,
     admin: bool,
+    username: &str,
 ) -> String {
     let managed = MANAGED.get().is_some();
     let role = if admin { "Administrator" } else { "Manager" };
+    let role = if managed && !username.is_empty() {
+        format!(
+            r#"<span class="text-truncate account-name">{}</span><span class="visually-hidden"> · {role}</span>"#,
+            escape(username)
+        )
+    } else {
+        role.to_string()
+    };
+    let logout = if managed { "/_gate/logout" } else { "/logout" };
     let initial = if admin { "A" } else { "M" };
     let users = nav_link(
         current,
@@ -322,7 +337,7 @@ pub(super) fn workspace(
             <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path fill="currentColor" d="M12 3a9 9 0 0 1 0 18Z"/></svg>
           </button>
           <a class="d-flex align-items-center link-body-emphasis" href="/account" title="My account"><span class="avatar avatar-sm bg-teal-lt me-2" aria-hidden="true">{initial}</span>{role}</a>
-          <form method="post" action="/logout">{hidden}<button type="submit" class="btn btn-sm">Sign out</button></form>
+          <form method="post" action="{logout}">{hidden}<button type="submit" class="btn btn-sm">Sign out</button></form>
         </div>
       </div>
     </header>

@@ -1,6 +1,6 @@
 use super::{
     editor::{self, Editor},
-    ui::{administration, escape},
+    ui::escape,
     *,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -160,7 +160,9 @@ fn page(e: &Editor<'_>, view: &Value, notice: &str, latest: &str) -> String {
     if view.get("error").is_some() {
         html.push_str(r#"<div class="alert alert-danger" role="alert">Certificate operation unavailable. Check the request, certificate material, current assignments and account permissions.</div><a href="/certificates">Return to certificates</a>"#);
     } else if e.get("action") == "new" && writable {
+        html.push_str(r#"<dialog id="record-editor" aria-label="Add certificate">"#);
         html.push_str(&create(e, view));
+        html.push_str("</dialog>");
     } else {
         let detail = e.get("id").parse::<i64>().ok();
         let enabled = view["requests"] == true;
@@ -279,7 +281,7 @@ fn page(e: &Editor<'_>, view: &Value, notice: &str, latest: &str) -> String {
             };
             let _ = write!(
                 html,
-                r#"<tr data-row><td>{id}</td><td class="text-wrap"><a href="/certificates/{id}"><strong>{}</strong></a><div>{names}</div></td><td>{}{}</td><td data-status-id="{id}">{}</td><td>{}</td><td>{}</td><td>"#,
+                r#"<tr data-row data-edit="/certificates/{id}"><td>{id}</td><td class="text-wrap"><a href="/certificates/{id}"><strong>{}</strong></a><div>{names}</div></td><td>{}{}</td><td data-status-id="{id}">{}</td><td>{}</td><td>{}</td><td>"#,
                 escape(row["name"].as_str().unwrap_or("")),
                 escape(kind),
                 if row["staging"] == true {
@@ -344,7 +346,14 @@ fn page(e: &Editor<'_>, view: &Value, notice: &str, latest: &str) -> String {
         }
         html.push_str("</section>");
     }
-    administration("Certificates", &e.plain(), "/certificates", &html)
+    ui::workspace(
+        "Certificates",
+        &e.plain(),
+        "/certificates",
+        &html,
+        e.admin,
+        e.name,
+    )
 }
 
 impl Console {

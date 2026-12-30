@@ -315,7 +315,7 @@ impl Console {
         Ok(response(
             "200 OK",
             "",
-            &ui::administration("Updates", &e.plain(), "/updates", &body),
+            &ui::workspace("Updates", &e.plain(), "/updates", &body, e.admin, e.name),
         ))
     }
 }

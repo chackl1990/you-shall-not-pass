@@ -81,7 +81,7 @@ fn auth_location(index: usize, path: &str, basic: bool, upgrade: bool) -> String
 }
 fn auth(index: usize) -> String {
     format!(
-        "auth_request /_nrg/check/{index};\nauth_request_set $ysnp_visitor $upstream_http_x_gate_visitor;\nauth_request_set $ysnp_change $upstream_http_x_gate_redirect;\nauth_request_set $ysnp_reason $upstream_http_x_gate_block;\nauth_request_set $ysnp_auth_status $upstream_status;\n"
+        "auth_request /_nrg/check/{index};\nrecursive_error_pages on;\nauth_request_set $ysnp_visitor $upstream_http_x_gate_visitor;\nauth_request_set $ysnp_change $upstream_http_x_gate_redirect;\nauth_request_set $ysnp_reason $upstream_http_x_gate_block;\nauth_request_set $ysnp_auth_status $upstream_status;\n"
     )
 }
 fn guarded(target: &str, index: usize, location: &str) -> String {
@@ -115,6 +115,7 @@ fn basic_errors(errors: &str) -> String {
 fn privacy(r: &Responses<'_>, status: &str, gui: bool) -> Result<String> {
     let denied = header(status)?;
     Ok(format!("{}\nlocation = /_ysnp_failure {{ internal; default_type text/plain; return 200 'Request failed'; }}
+location @ysnp_redirect {{ default_type text/plain; return 200 'Redirect'; }}
 location @ysnp_failure {{ default_type text/plain; return 200 'Request failed'; }}
 location @ysnp_denied {{ default_type text/plain; {denied} }}
 location ^~ /_nrg/ {{ return 404; }}\n",r.errors(gui,status=="444",false)))
@@ -256,6 +257,7 @@ location = /metrics { return 404; }
 location = /_gate/setup { return 404; }
 location / {
     auth_request /_nrg/check/0;
+    recursive_error_pages on;
     auth_request_set $ysnp_visitor $upstream_http_x_gate_visitor;
     proxy_pass http://unix:/run/console/http.sock;
     proxy_http_version 1.1;
@@ -333,7 +335,11 @@ fn defaults(
     for (name, page) in pages(&host, settings)? {
         files.insert(name, page.into());
     }
-    let mut content = privacy(&r, status, false)?;
+    let mut content = privacy(&r, status, false)?.replace(
+        "error_page 400 414 505 ",
+        "error_page 400 =444 /_nrg/invalid-request;\nerror_page 414 505 ",
+    );
+    content += "location = /_nrg/invalid-request { internal; return 444; }\n";
     content += &r.locations("")?;
     content += &auth_location(0, "/global", false, false);
     content += &guarded("ysnp_default", 0, "/");

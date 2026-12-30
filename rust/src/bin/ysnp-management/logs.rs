@@ -165,7 +165,14 @@ impl Console {
         Ok(response(
             "200 OK",
             "",
-            &ui::workspace("Logs", &ui::hidden(csrf), "/logs", &html, actor.admin),
+            &ui::workspace(
+                "Logs",
+                &ui::hidden(csrf),
+                "/logs",
+                &html,
+                actor.admin,
+                &actor.name,
+            ),
         ))
     }
 }

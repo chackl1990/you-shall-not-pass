@@ -177,9 +177,12 @@
     document.querySelector('#feed-catalog').addEventListener('change', event => {
       const option = event.target.selectedOptions[0]
       if (!option.value) return
+      field('type').value = 'feed'
+      field('type').dispatchEvent(new Event('change', {bubbles:true}))
       field('url').value = option.value
       field('format').value = option.dataset.format
-      field('column').value = option.dataset.column
+      field('column').value = option.dataset.column || ''
+      field('format').dispatchEvent(new Event('change', {bubbles:true}))
       if (!field('name').value) field('name').value = option.text
     })
     update()

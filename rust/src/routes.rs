@@ -550,6 +550,7 @@ pub fn render(host: &Value, settings: &Value, lists: &[Value], locks: &[Value]) 
 server_tokens off;
 {errors}
 location = /_ysnp_failure {{ internal; default_type text/plain; return 200 'Request failed'; }}
+location @ysnp_redirect {{ default_type text/plain; return 200 'Redirect'; }}
 location @ysnp_failure {{ default_type text/plain; return 200 'Request failed'; }}
 location @ysnp_denied {{ default_type text/plain; {forbidden} }}
 {portal}
@@ -572,6 +573,7 @@ location = /_ysnp_check {{
 }}
 location / {{
     auth_request /_ysnp_check;
+    recursive_error_pages on;
 "#
     );
     if basic {

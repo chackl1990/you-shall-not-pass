@@ -186,7 +186,11 @@ impl<'a> Responses<'a> {
         } else {
             fallback
         };
-        format!("error_page 400 414 505 {early};
+        // Defining one error_page in a location stops inheritance. Keep
+        // neutral redirect and TLS error bodies alongside every policy.
+        format!("error_page 301 302 303 307 308 @ysnp_redirect;
+error_page 494 495 496 497 =400 @ysnp_failure;
+error_page 400 414 505 {early};
 error_page 402 404 405 406 407 408 409 410 411 412 413 415 416 417 421 422 423 424 425 426 428 429 431 451 500 501 503 506 507 508 {fallback};
 error_page 401 {login};
 error_page 403 {blocked};

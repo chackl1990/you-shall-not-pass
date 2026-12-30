@@ -71,7 +71,14 @@ impl Console {
         Ok(response(
             "200 OK",
             "",
-            &ui::administration("Angie configuration", &e.plain(), "/config", &body),
+            &ui::workspace(
+                "Angie configuration",
+                &e.plain(),
+                "/config",
+                &body,
+                e.admin,
+                e.name,
+            ),
         ))
     }
     pub(super) fn latest_diagnostic(&self) -> String {

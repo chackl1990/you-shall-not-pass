@@ -22,6 +22,8 @@
   }
 
   function render(data, message) {
+    const restart = document.getElementById('restart-dot');
+    if (restart && data) restart.hidden = !data.restart_required;
     const traffic = data?.traffic;
     status.textContent = message || (traffic ? 'Last ' + traffic.window_seconds + ' seconds · ' +
       new Date(data.at * 1000).toLocaleTimeString() : 'No current traffic sample');

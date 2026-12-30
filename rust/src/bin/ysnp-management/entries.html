@@ -1,0 +1,34 @@
+<div class="col-12" data-types="addresses country">
+  <textarea hidden id="list-values" name="entries">{}</textarea>
+  <div class="row g-3">
+    <div class="col-12" data-types="country">
+      <label class="form-label" for="country-search">Search countries</label>
+      <input id="country-search" class="form-control" type="search" placeholder="Search by name or code" autocomplete="off">
+      <div class="d-flex flex-wrap gap-2 mt-2 align-items-center">
+        <button type="button" class="btn btn-outline-primary" id="country-all">Select all</button>
+        <button type="button" class="btn btn-outline-danger" id="country-none">Remove all</button>
+        <button type="button" class="btn btn-outline-secondary" id="country-invert">Invert selection</button>
+        <span class="form-hint ms-auto" id="country-scope" role="status"></span>
+      </div>
+    </div>
+    <div class="col-md-6" data-types="addresses">
+      <label class="form-label" for="entries">Add addresses</label>
+      <textarea class="form-control font-monospace" id="entries" rows="5" spellcheck="false" placeholder="192.0.2.1&#10;2001:db8::/32&#10;192.0.2.10-192.0.2.20&#10;office.example.org"></textarea>
+      <div class="form-hint">Paste IPs, networks, ranges or DNS names separated by commas or new lines. Lists containing DNS names cannot skip OTP.</div>
+      <button type="button" class="btn btn-outline-primary mt-2" id="add-entries">Add entries</button>
+      <div id="entry-feedback" role="status" class="small mt-2 text-break"></div>
+    </div>
+    <div class="col-md-6" data-types="country">
+      <div class="form-label">Available countries</div>
+      <div id="country-options" class="entry-rows border rounded mt-2"></div>
+      <div class="form-hint">Install a country database before assigning this list.</div>
+    </div>
+    <div class="col-md-6">
+      <div class="form-label">Selected entries <span class="badge bg-secondary-lt" id="entry-count" aria-live="polite"></span></div>
+      <div data-types="addresses"><input id="entry-filter" aria-label="Filter selected entries" class="form-control" type="search" placeholder="Filter selected entries" autocomplete="off"></div>
+      <div class="entry-rows border rounded mt-2" id="selected-entries"></div>
+      <div class="form-hint">Changes take effect when you save the list.</div>
+    </div>
+  </div>
+</div>
+<script defer src="/_gate/access.js"></script>

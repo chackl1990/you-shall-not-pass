@@ -423,6 +423,10 @@ fn render_field(
     if admin && kind == "hosts" && k == "locations" {
         return locations(out, row, view);
     }
+    if kind == "lists" && k == "entries" {
+        write!(out, include_str!("entries.html"), text_value(&row[k]))?;
+        return Ok(());
+    }
     let v = &row[k];
     let label = match (kind, k) {
         ("hosts" | "streams", "name") => "Service name".to_string(),
@@ -437,9 +441,6 @@ fn render_field(
         ("locks", "expires_at") => "Expires (UTC Unix time, optional)".to_string(),
         ("hosts", "upstream_insecure") => {
             "I accept the risk of skipping verification of this HTTPS upstream".to_string()
-        }
-        ("lists", "entries") => {
-            "Entries · one address, network, DNS name or country code per line".to_string()
         }
         ("lists", "url") => "HTTPS feed URL".to_string(),
         ("members", "list_id") => "User list".to_string(),
@@ -619,9 +620,6 @@ fn render_field(
 <button type="button" class="btn btn-primary" id="test-upstream">Test upstream connection</button>
 <div class="mt-2 text-break" role="status" id="probe-result"></div></details>"#);
     }
-    if admin && kind == "lists" && k == "entries" {
-        out.push_str(r#"<button type="button" class="btn btn-sm mt-2" id="check-entries">Check addresses</button><div class="mt-1" role="status" id="entry-result"></div>"#);
-    }
     if admin && kind == "hosts" && k == "certificate_id" {
         out.push_str(r#"<button type="button" class="btn btn-sm mt-2" id="suggest-certificate">Find a matching certificate</button><div class="mt-1" role="status" id="match-result"></div>"#);
     }
@@ -650,6 +648,7 @@ fn heading(e: &Editor<'_>, kind: &str, view: &Value, body: &str) -> String {
         &current,
         body,
         view["admin"] == true && e.admin,
+        e.name,
     )
 }
 fn warning(kind: &str) -> &'static str {
@@ -726,7 +725,7 @@ fn list(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
         html,
         r#"<section class="card"><div class="card-header d-flex flex-wrap gap-2"><h2 class="card-title me-auto">{title}</h2>{new}</div>
 <div class="card-body"><input type="search" data-filter="{kind}" class="form-control" placeholder="Filter {title}" aria-label="Filter {title}"></div>
-<div class="table-responsive"><table class="table table-vcenter card-table" data-list="{kind}" id="{kind}" data-sort-by="0"><thead><tr>"#
+<div class="table-responsive"><table class="table table-vcenter card-table" data-list="{base}" id="{kind}" data-sort-by="0"><thead><tr>"#
     )?;
     for (_, label) in &columns {
         write!(html, "<th>{label}</th>")?;
@@ -803,6 +802,11 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
     } else {
         base.clone()
     };
+    let form_id = if kind == "lists" {
+        r#"id="list-editor""#
+    } else {
+        ""
+    };
     let selected = if let Some(n) = id {
         format!(r#"<input type="hidden" name="id" value="{n}">"#)
     } else {
@@ -826,7 +830,7 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
     };
     write!(
         html,
-        r#"<form class="card resource-editor" autocomplete="off" data-kind="{kind}" data-type="{service_type}" method="post" action="{base}" data-sealed>{versioned}
+        r#"<form class="card resource-editor" {form_id} autocomplete="off" data-kind="{kind}" data-type="{service_type}" method="post" action="{base}" data-sealed>{versioned}
 <input type="hidden" name="action" value="save"><div class="card-header"><h2 class="card-title me-auto">{heading_text}</h2><a href="{back}" class="btn-close" aria-label="Close"></a></div>"#
     )?;
     for (field, title) in [
@@ -862,8 +866,10 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
         for item in catalog {
             write!(
                 html,
-                r#"<option value="{}">{}</option>"#,
-                escape(&item.to_string()),
+                r#"<option value="{}" data-format="{}" data-column="{}">{}</option>"#,
+                text_value(&item["url"]),
+                text_value(&item["format"]),
+                text_value(&item["column"]),
                 text_value(&item["name"])
             )?;
         }
@@ -1043,6 +1049,12 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
             )?;
         }
     }
+    if kind != "settings" {
+        html = format!(
+            r#"<dialog id="record-editor" aria-label="{} · {heading_text}">{html}</dialog>"#,
+            title(kind)
+        );
+    }
     Ok(heading(e, kind, view, &html))
 }
 
@@ -1102,6 +1114,7 @@ impl Console {
                         title(kind)
                     ),
                     e.admin,
+                    e.name,
                 ),
             )
         };
@@ -1205,7 +1218,7 @@ impl Console {
             return Ok(response(
                 "200 OK",
                 "",
-                &ui::workspace("Authenticator", &e.plain(), &base, &html, e.admin),
+                &ui::workspace("Authenticator", &e.plain(), &base, &html, e.admin, e.name),
             ));
         }
         let location = if action == "duplicate" {
@@ -1213,7 +1226,7 @@ impl Console {
         } else if kind == "members" && !e.get("list_id").is_empty() {
             format!("/members?list_id={}", record_id(e.get("list_id"))?)
         } else {
-            base
+            format!("{base}?saved=1")
         };
         Ok(response(
             "303 See Other",

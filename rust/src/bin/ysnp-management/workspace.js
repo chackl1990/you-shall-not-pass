@@ -1,4 +1,4 @@
-// Shared table ordering, filtering, local times and theme from app/public/gate.js.
+// Management tables, filtering, local times and theme.
 // Keep form handlers separate. This console confirms changes with one-time codes.
 (() => {
 const recordOrder = new Intl.Collator('en', {numeric:true, sensitivity:'base'});
@@ -89,6 +89,83 @@ for (const table of document.querySelectorAll('table[data-sort-by]')) {
   sortRows();
 }
 
+// The select stays the form's source of truth, including for location JSON.
+function choiceList(select) {
+  const panel = document.createElement('div');
+  panel.className = 'choices';
+  const label = select.labels?.[0];
+  const title = select.getAttribute('aria-label') || label?.textContent.trim() || 'Options';
+  panel.setAttribute('role', 'group');
+  panel.setAttribute('aria-label', title);
+  const search = document.createElement('input');
+  search.type = 'search';
+  search.className = 'form-control';
+  search.placeholder = 'Search…';
+  search.setAttribute('aria-label', 'Search ' + title);
+  if (label && select.id) {
+    search.id = select.id + '-search';
+    label.htmlFor = search.id;
+  }
+  search.addEventListener('keydown', e => { if (e.key === 'Enter') e.preventDefault(); });
+  const rows = document.createElement('div');
+  rows.className = 'choice-rows';
+  const status = document.createElement('div');
+  status.className = 'choice-status';
+  status.setAttribute('aria-live', 'polite');
+  const update = () => {
+    const query = search.value.trim().toLowerCase();
+    let matches = 0;
+    for (const row of rows.children) {
+      row.hidden = !row.textContent.toLowerCase().includes(query);
+      if (!row.hidden) matches++;
+    }
+    const count = select.selectedOptions.length;
+    status.textContent = !rows.childElementCount ? 'No entries available' :
+      (matches ? matches + ' shown' : 'No matches') + ' · ' + count + ' selected';
+  };
+  for (const option of [...select.options].sort((a, b) => recordOrder.compare(a.text, b.text))) {
+    const row = document.createElement('label');
+    const box = document.createElement('input');
+    box.className = 'form-check-input';
+    box.type = 'checkbox';
+    box.checked = option.selected;
+    box.disabled = option.disabled;
+    box.addEventListener('change', () => {
+      option.selected = box.checked;
+      select.dispatchEvent(new Event('input', {bubbles:true}));
+      select.dispatchEvent(new Event('change', {bubbles:true}));
+      update();
+    });
+    row.append(box, document.createTextNode(option.text));
+    rows.append(row);
+  }
+  search.addEventListener('input', update);
+  panel.append(search, rows, status);
+  if (select.nextElementSibling?.classList.contains('choices')) select.nextElementSibling.remove();
+  select.hidden = true;
+  select.after(panel);
+  update();
+}
+
+// Location overrides use the same keyboard-accessible, searchable list.
+window.choiceList = choiceList;
+document.querySelectorAll('select[multiple]').forEach(choiceList);
+  const editor = document.querySelector('#record-editor');
+  if (editor) {
+    editor.showModal();
+    editor.addEventListener('cancel', event => {
+      event.preventDefault();
+      editor.querySelector('.btn-close').click();
+    });
+  }
+
+  if (new URLSearchParams(location.search).get('saved') === '1') {
+    const saved = document.createElement('div');
+    saved.className = 'alert alert-success';
+    saved.setAttribute('role','status');
+    saved.textContent = 'Changes saved.';
+    document.querySelector('main .page-header')?.after(saved);
+  }
   const root = document.documentElement;
   const theme = document.querySelector('#theme');
   const pref = localStorage.getItem('nrg-mode');
@@ -278,19 +355,6 @@ for (const table of document.querySelectorAll('table[data-sort-by]')) {
   });
   poll();
 })();
-
-document.getElementById('feed-catalog')?.addEventListener('change', event => {
-  const selector = event.currentTarget;
-  if (!selector.value) return;
-  const item = JSON.parse(selector.value);
-  const fields = selector.form.elements;
-  for (const [field, value] of Object.entries({type:'feed', name:item.name, format:item.format, url:item.url, column:item.column || ''})) {
-    const input = fields.namedItem(field);
-    if (!input || input.disabled) continue;
-    input.value = value;
-    input.dispatchEvent(new Event('change', {bubbles:true}));
-  }
-});
 
 {
   const auto = document.getElementById('auto-refresh');

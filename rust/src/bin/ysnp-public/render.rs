@@ -138,10 +138,10 @@ pub fn page(req: &Request, result: &V) -> Option<String> {
                 _ => return None,
             };
             let timeout = values["timeout"].as_u64()?;
-            write!(html,r#"<section id="grant" data-timeout="{timeout}"><h1>{}</h1><p id="status" role="status">Requesting access…</p><p>Authorized IP <strong>{}</strong> · {} {protocols}</p><p class="alert">Keep this tab open. Other devices sharing your IP can use this stream while new connections are allowed. A lost connection expires after {timeout} seconds.</p><p id="windows"></p>"#,field("name")?,field("ip")?,values["port"].as_u64()?).ok()?;
+            write!(html,r#"<section id="grant" data-timeout="{timeout}"><h1>{}</h1><p id="status" role="status">Requesting access…</p><p>Authorized IP <strong>{}</strong> · {} {protocols}</p><p class="alert">Keep this tab open. Other devices sharing your public IP can use this stream while new connections are allowed. A lost connection expires after {timeout} seconds.</p><p id="windows"></p>"#,field("name")?,field("ip")?,values["port"].as_u64()?).ok()?;
             html.push_str(if flags.contains('r'){
-                r#"<p>New flows are admitted for 60 seconds after the first connection or datagram of each protocol.</p><button id="renew" class="btn" type="button" disabled>Allow new connections for 60 seconds</button>"#
-            }else{r#"<p class="alert alert-danger">Unrestricted (Insecure). Any client sharing your IP can open new connections during this grant.</p>"#});
+                r#"<p><strong>Restricted access.</strong> New flows are admitted for 60 seconds after the first connection or datagram of each protocol.</p><button id="renew" class="btn" type="button" disabled>Allow new connections for 60 seconds</button>"#
+            }else{r#"<p class="alert alert-danger">Unrestricted (Insecure). Any client sharing your public IP can open new connections during this grant.</p>"#});
             write!(html,r#"<table class="table"><thead><tr><th>Protocol</th><th>Source port</th><th>Duration</th></tr></thead><tbody id="connections"></tbody></table><form action="{p}logout" method="post">{hidden}<button class="btn">Revoke access and sign out</button></form></section><script src="{p}stream.js" defer></script>"#).ok()?;
         }
         _ => return None,

@@ -259,8 +259,11 @@
     mask(editor, false);
     if (index !== null && !visual.hidden && rows.children[index]) rows.children[index].open = true;
     displayIssue((index === null ? '' : 'Location ' + (index + 1) + ' · ') + message);
+    for (let node = editor.parentElement; node && node !== source.form; node = node.parentElement) {
+      if (node.tagName === 'DETAILS') node.open = true;
+    }
     issue.scrollIntoView({block:'center'});
-  });
+  }, true);
   const visibility = () => mask(editor, hostType && hostType.value !== 'proxy' && source.value.trim() === '[]');
   hostType?.addEventListener('change', visibility);
   mask(modes, false);

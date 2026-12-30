@@ -11,7 +11,7 @@ pub(super) fn command() -> ysnp::Result<()> {
     Ok(())
 }
 
-use super::ui::{administration, escape, hidden};
+use super::ui::{escape, hidden, workspace};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::fmt::Write;
@@ -100,9 +100,14 @@ pub(super) fn summary(report: Value, imported: bool) -> Result<Value> {
 }
 
 pub(super) fn page(csrf: &str, view: &Value) -> String {
-    build(csrf, view, None)
+    build(csrf, view, None, "")
 }
-pub(super) fn build(csrf: &str, view: &Value, protection: Option<(&str, bool)>) -> String {
+pub(super) fn build(
+    csrf: &str,
+    view: &Value,
+    protection: Option<(&str, bool)>,
+    username: &str,
+) -> String {
     let hidden = hidden(csrf);
     let secure = protection.map(|(form, factor)| {
         format!(
@@ -316,5 +321,5 @@ pub(super) fn build(csrf: &str, view: &Value, protection: Option<(&str, bool)>) 
             }
         }
     }
-    administration("NPM import", &hidden, "/migration", &out)
+    workspace("NPM import", &hidden, "/migration", &out, true, username)
 }

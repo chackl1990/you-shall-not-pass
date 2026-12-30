@@ -1,0 +1,11 @@
+# Enabled only after checking the host path. Neither create nor relabel it.
+services:
+  angie:
+    volumes:
+      - type: bind
+        source: ${YSNP_RUST_DATA:?Choose an existing data directory}
+        target: /data
+        read_only: true
+        bind:
+          create_host_path: false
+          propagation: rprivate

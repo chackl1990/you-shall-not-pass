@@ -58,46 +58,82 @@ pub fn landlock(paths: &[(&str, u64)]) -> Result<()> {
     Ok(())
 }
 
+// Grant individual inodes only. A neighbouring backup, key or plugin must
+// never become readable simply because it lives in the same directory.
 pub fn angie() -> Result<()> {
-    const READ: u64 = 4 | 8;
-    const TEMP: u64 = READ | 2 | 16 | 32 | 128 | 256 | 512 | 16384;
+    use std::{ffi::CString, fs, os::unix::fs::MetadataExt};
+    const READ: u64 = 4;
+    const EXEC: u64 = 1;
+    const TEMP: u64 = READ | 8 | 2 | 16 | 32 | 128 | 256 | 16384;
     let loader = if cfg!(target_arch = "aarch64") {
         "/lib/ld-musl-aarch64.so.1"
     } else {
         "/lib/ld-musl-x86_64.so.1"
     };
     let mut paths = vec![
-        ("/usr/sbin/angie-debug", 5),
-        (loader, 5),
-        ("/lib", READ),
-        ("/usr/lib", READ),
-        ("/etc/angie", READ),
-        ("/etc/ssl", READ),
-        ("/var/cache/angie", TEMP),
-        ("/run/ysnp", TEMP),
-        ("/dev/null", 4 | 2 | 16384),
+        (crate::engine::ANGIE, READ | EXEC),
+        (loader, READ | EXEC),
+        ("/usr/lib/libz.so.1", READ),
+        ("/usr/lib/libcrypto.so.3", READ),
+        ("/usr/lib/libssl.so.3", READ),
+        ("/usr/lib/libpcre2-8.so.0", READ),
+        (crate::engine::MODULE, READ),
+        ("/etc/angie/ysnp.conf", READ),
+        ("/etc/ssl/certs/ca-certificates.crt", READ),
+        ("/etc/resolv.conf", READ),
     ];
-    for path in [
-        "/etc/passwd",
-        "/etc/group",
-        "/etc/hosts",
-        "/etc/resolv.conf",
-        "/etc/localtime",
-        "/dev/random",
-        "/dev/urandom",
-    ] {
-        if std::path::Path::new(path).exists() {
-            paths.push((path, 4))
+    let flags = |name: &str| -> Result<libc::statvfs> {
+        if fs::canonicalize(name)? != std::path::Path::new(name) {
+            return Err("Angie paths must be canonical".into());
         }
+        let path = CString::new(name)?;
+        let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+        checked(unsafe { libc::statvfs(path.as_ptr(), &mut st) } as _)?;
+        Ok(st)
+    };
+    if flags("/")?.f_flag & libc::ST_RDONLY == 0 {
+        return Err("Angie requires a read-only root".into());
+    }
+    for &(path, _) in &paths {
+        let meta = fs::symlink_metadata(path)?;
+        if !meta.is_file()
+            || meta.uid() != 0
+            || meta.mode() & 0o022 != 0
+            || flags(path)?.f_flag & libc::ST_RDONLY == 0
+        {
+            return Err("unsafe Angie input".into());
+        }
+    }
+    let mut devices = Vec::new();
+    for (name, limit) in [("/var/log/angie", 32u64), ("/var/cache/angie", 96)] {
+        let st = flags(name)?;
+        let mut info: libc::statfs = unsafe { std::mem::zeroed() };
+        checked(unsafe { libc::statfs(CString::new(name)?.as_ptr(), &mut info) } as _)?;
+        let meta = fs::symlink_metadata(name)?;
+        let required = libc::ST_NOEXEC | libc::ST_NOSUID | libc::ST_NODEV;
+        if i128::from(info.f_type) != i128::from(libc::TMPFS_MAGIC)
+            || st.f_flag & (required | libc::ST_RDONLY) != required
+            || st.f_blocks == 0
+            || st.f_blocks.saturating_mul(st.f_frsize) > (limit << 20)
+            || !meta.is_dir()
+            || meta.uid() != 100
+            || meta.gid() != 101
+            || meta.mode() & 0o777 != 0o700
+            || devices.contains(&meta.dev())
+        {
+            return Err("unsafe Angie log or buffer tmpfs".into());
+        }
+        devices.push(meta.dev());
+        paths.push((name, TEMP));
     }
     landlock(&paths)
 }
 
 pub fn probe_landlock() -> Result<()> {
-    std::fs::File::open("/etc/passwd")?;
-    landlock(&[("/etc/group", 4)])?;
-    std::fs::File::open("/etc/group")?;
-    if std::fs::File::open("/etc/passwd")
+    std::fs::File::open("/etc/ysnp/angie.sha256")?;
+    landlock(&[("/etc/ysnp/angie.version", 4)])?;
+    std::fs::File::open("/etc/ysnp/angie.version")?;
+    if std::fs::File::open("/etc/ysnp/angie.sha256")
         .err()
         .and_then(|e| e.raw_os_error())
         != Some(libc::EACCES)
@@ -139,18 +175,143 @@ pub fn probe_seccomp() -> Result<()> {
         len: code.len().try_into()?,
         filter: code.as_mut_ptr(),
     };
-    std::fs::File::open("/etc/passwd")?;
+    std::fs::File::open("/etc/ysnp/angie.sha256")?;
     no_new_privs()?;
     let res = checked(unsafe { libc::syscall(libc::SYS_seccomp, 1u32, 1u32, &filter) })?;
     if res != 0 {
         return Err("seccomp TSYNC failed".into());
     }
-    if std::fs::File::open("/etc/passwd")
+    if std::fs::File::open("/etc/ysnp/angie.sha256")
         .err()
         .and_then(|e| e.raw_os_error())
         != Some(libc::EPERM)
     {
         return Err("seccomp ineffective".into());
     }
+    Ok(())
+}
+
+// A one-use listener admits the single trusted execve made by the launcher
+// before it becomes Angie. No listener survives to authorize later exec calls.
+// execveat is always denied. Forked workers inherit the same filter.
+pub fn exec_gate() -> Result<OwnedFd> {
+    #[cfg(target_arch = "x86_64")]
+    const ARCH: u32 = 0xc000003e;
+    #[cfg(target_arch = "aarch64")]
+    const ARCH: u32 = 0xc00000b7;
+    let ins = |code, jt, jf, k| libc::sock_filter { code, jt, jf, k };
+    let deny = libc::SECCOMP_RET_ERRNO | libc::EPERM as u32;
+    let mut code = vec![
+        ins(0x20, 0, 0, 4),
+        ins(0x15, 1, 0, ARCH),
+        ins(6, 0, 0, libc::SECCOMP_RET_KILL_PROCESS),
+        ins(0x20, 0, 0, 0),
+        // Reject x32, which shares the audit architecture with x86_64.
+        ins(0x35, 0, 1, 0x40000000),
+        ins(6, 0, 0, deny),
+        ins(0x15, 0, 1, libc::SYS_execve as u32),
+        ins(6, 0, 0, libc::SECCOMP_RET_USER_NOTIF),
+    ];
+    for nr in [
+        libc::SYS_execveat,
+        libc::SYS_memfd_create,
+        libc::SYS_memfd_secret,
+        libc::SYS_shmat,
+        libc::SYS_personality,
+        libc::SYS_userfaultfd,
+        libc::SYS_clone3,
+        libc::SYS_ptrace,
+        libc::SYS_process_vm_readv,
+        libc::SYS_process_vm_writev,
+        libc::SYS_pidfd_getfd,
+        libc::SYS_fsopen,
+        libc::SYS_fsmount,
+        libc::SYS_open_tree,
+        libc::SYS_move_mount,
+        libc::SYS_mount_setattr,
+        libc::SYS_mount,
+        libc::SYS_chroot,
+        libc::SYS_setns,
+        libc::SYS_unshare,
+        libc::SYS_open_by_handle_at,
+        libc::SYS_bpf,
+        libc::SYS_io_uring_setup,
+        libc::SYS_seccomp,
+    ] {
+        code.push(ins(0x15, 0, 1, nr as u32));
+        code.push(ins(6, 0, 0, deny));
+    }
+    // Permit musl's file-backed ELF mappings. Never allow anonymous executable
+    // mappings, namespace creation via clone, or a switch to executable memory.
+    const ARG0: u32 = 16;
+    const ARG2: u32 = ARG0 + 16;
+    const ARG3: u32 = ARG0 + 24;
+    let namespaces = libc::CLONE_NEWUSER
+        | libc::CLONE_NEWNS
+        | libc::CLONE_NEWPID
+        | libc::CLONE_NEWCGROUP
+        | libc::CLONE_NEWNET
+        | libc::CLONE_NEWIPC
+        | libc::CLONE_NEWUTS;
+    for (nr, arg, bits) in [
+        (libc::SYS_clone, ARG0, namespaces),
+        (libc::SYS_mprotect, ARG2, libc::PROT_EXEC),
+        (libc::SYS_pkey_mprotect, ARG2, libc::PROT_EXEC),
+    ] {
+        code.extend([
+            ins(0x15, 0, 3, nr as u32),
+            ins(0x20, 0, 0, arg),
+            ins(0x45, 0, 1, bits as u32),
+            ins(6, 0, 0, deny),
+            ins(0x20, 0, 0, 0),
+        ]);
+    }
+    code.extend([
+        ins(0x15, 0, 5, libc::SYS_mmap as u32),
+        ins(0x20, 0, 0, ARG2),
+        ins(0x45, 0, 3, libc::PROT_EXEC as u32),
+        ins(0x20, 0, 0, ARG3),
+        ins(0x45, 0, 1, libc::MAP_ANONYMOUS as u32),
+        ins(6, 0, 0, deny),
+        ins(6, 0, 0, libc::SECCOMP_RET_ALLOW),
+    ]);
+    let filter = libc::sock_fprog {
+        len: code.len().try_into()?,
+        filter: code.as_mut_ptr(),
+    };
+    no_new_privs()?;
+    let fd = checked(unsafe {
+        libc::syscall(
+            libc::SYS_seccomp,
+            libc::SECCOMP_SET_MODE_FILTER,
+            libc::SECCOMP_FILTER_FLAG_NEW_LISTENER,
+            &filter,
+        )
+    })?;
+    Ok(unsafe { OwnedFd::from_raw_fd(fd as i32) })
+}
+pub fn authorize_once(listener: OwnedFd, pid: i32) -> Result<()> {
+    let fd = listener.as_raw_fd();
+    let mut poll = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    if unsafe { libc::poll(&mut poll, 1, 5000) } != 1 || poll.revents & libc::POLLIN == 0 {
+        return Err("no exec notification".into());
+    }
+    let mut req: libc::seccomp_notif = unsafe { std::mem::zeroed() };
+    checked(unsafe { libc::ioctl(fd, libc::SECCOMP_IOCTL_NOTIF_RECV, &mut req) } as _)?;
+    if req.pid != pid as u32 || req.data.nr != libc::SYS_execve as i32 {
+        return Err("unexpected exec request".into());
+    }
+    let resp = libc::seccomp_notif_resp {
+        id: req.id,
+        val: 0,
+        error: 0,
+        flags: libc::SECCOMP_USER_NOTIF_FLAG_CONTINUE as u32,
+    };
+    checked(unsafe { libc::ioctl(fd, libc::SECCOMP_IOCTL_NOTIF_SEND, &resp) } as _)?;
+    drop(listener);
     Ok(())
 }

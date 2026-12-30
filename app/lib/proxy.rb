@@ -59,7 +59,7 @@ module Proxy
 
   def new_host(websockets: true)
     {'force_ssl'=>true, 'upstream_verify'=>true, 'upstream_http_version'=>'1.1', 'http2'=>true, 'http3'=>true, 'websockets'=>websockets, 'block_exploits'=>true,
-     'proxy_redirect'=>false, 'proxy_buffering'=>false, 'proxy_request_buffering'=>true, 'upstream_keepalive'=>false,
+     'proxy_redirect'=>false, 'proxy_buffering'=>false, 'proxy_request_buffering'=>false, 'upstream_keepalive'=>false,
      'tuning'=>TUNING.merge('proxy_read_timeout'=>websockets ? '3600s' : '120s').transform_values { |value| {'enabled'=>true, 'value'=>value} }}
   end
 

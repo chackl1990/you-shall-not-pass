@@ -477,6 +477,40 @@ class ConsoleTest < GateTest
     end
   end
 
+  def test_request_buffering_in_general_is_admin_only_and_preserves_legacy_settings
+    admin = Store.save('users', 'password_hash'=>action_hash, 'username'=>'admin', 'admin'=>true, 'enabled'=>true)
+    token = Identity.issue('admin', Store.settings, admin)
+    manager = Identity.issue('admin', Store.settings, @owner)
+    field = /<input [^>]*type="checkbox" name="proxy_request_buffering"[^>]*>/
+    page = request('GET','/hosts/new',token:token).body
+    general = page[%r{<section id="panel-0"[^>]*>.*?</section>}m]
+    assert_equal 1, page.scan(field).size
+    assert_includes general, 'Response buffering'
+    assert_includes general, 'Request buffering (uploads)'
+    refute_includes general[field], 'checked'
+    host = Store.save('hosts', 'domains'=>['upload.test'], 'type'=>'proxy', 'manager_ids'=>[@owner['id']],
+                      'scheme'=>'http', 'target'=>'primary.test', 'port'=>80, 'enabled'=>true)
+    path = "/hosts/#{host['id']}"
+    assert_includes request('GET',path,token:token).body[field], 'checked'
+    manager_page = request('GET',path,token:manager)
+    assert_equal 200, manager_page.status
+    refute_match field, manager_page.body
+    refute_match field, request('GET',"/streams/#{@service['id']}",token:token).body
+    assert_raises(Management::Forbidden) do
+      Management.save('hosts', {'id'=>host['id'],'proxy_request_buffering'=>false}, @owner)
+    end
+    params = {'type'=>'proxy','scheme'=>'http','domains'=>['upload.test'],'target'=>'primary.test',
+              'port'=>'80','enabled'=>'1','manager_ids'=>[@owner['id'].to_s]}
+    Proxy.stub(:apply,true) do
+      [false,true].each do |buffer|
+        data = params.merge('proxy_request_buffering'=>buffer ? '1' : '0')
+        assert_equal 303, confirmed_post(path,token:token,params:data).status
+        assert_equal buffer, Store.get('hosts',host['id'])['proxy_request_buffering']
+        assert_equal buffer, request('GET',path,token:token).body[field].include?('checked')
+      end
+    end
+  end
+
   def test_host_login_tab_places_full_login_exception_before_otp_exception
     admin = Store.save('users', 'username'=>'admin', 'admin'=>true, 'enabled'=>true)
     token = Identity.issue('admin', Store.settings, admin)

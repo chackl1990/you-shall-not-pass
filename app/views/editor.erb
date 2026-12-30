@@ -30,7 +30,9 @@
          ['upstream_verify','Verify HTTPS upstream certificate',:check,!r['id']],['upstream_host','Upstream Host override (optional)'],['upstream_tls_name','Expected certificate DNS name (primary destination, optional)'],['upstream_ca_pem','Private upstream CA certificates (PEM, optional)',:area],
          ['cache','Cache assets',:check],
          ['block_exploits','Block common exploits',:check],
-         ['proxy_redirect','Proxy redirects',:check,true],['proxy_buffering','Proxy buffering',:check,true],['redirect_url','Redirect destination'],['redirect_code','HTTP status',%w[301 302 303 307 308]],
+         ['proxy_buffering','Response buffering',:check,true]]
+       sections['General'] << ['proxy_request_buffering','Request buffering (uploads)',:check,true] if admin
+       sections['General'] += [['proxy_redirect','Proxy redirects',:check,true],['redirect_url','Redirect destination'],['redirect_code','HTTP status',%w[301 302 303 307 308]],
          ['preserve_path','Preserve path and query',:check], log_setting]
        sections['Availability'] = [
          ['offline_action','When the destination is unavailable',Proxy::AVAILABILITY_ACTIONS.merge('neutral'=>'Default error page'),'neutral'],
@@ -64,7 +66,7 @@
      sections['Login'] += [['otp_bypass_ids','Skip OTP only · IP and network lists',opts.call(@editor_lists.select { |l| %w[ip network].include?(l['type']) })],['new_key','Create a named TOTP-only key']]
      sections['Login'] << ['forward_auth','Pass Authorization to upstream',:check] if web
      sections['Managers'] = [['manager_ids','Assigned managers',opts.call(Store.all('users'))]] if admin
-     sections['Advanced'] = [['upstream_keepalive','Reuse HTTP/1.1 upstream connections',:check,false],['proxy_request_buffering','Buffer request bodies before forwarding',:check,true],['tuning','Proxy settings',:area],['locations','Custom locations · JSON array',:area,[]],['advanced','Custom Angie configuration · Server directives',:area]] if admin && web
+     sections['Advanced'] = [['upstream_keepalive','Reuse HTTP/1.1 upstream connections',:check,false],['tuning','Proxy settings',:area],['locations','Custom locations · JSON array',:area,[]],['advanced','Custom Angie configuration · Server directives',:area]] if admin && web
    elsif %w[users members].include?(@kind)
      sections['Account'] = [['username','Username'],['name','Display name'],['email','Email'],['enabled','Active',:check]]
      sections['Account'] << ['admin','Administrator',:check] if @kind == 'users'
@@ -170,7 +172,7 @@
           <% if web && key == 'upstream_http_version' %><h3 class="col-12 mb-0" data-proxy-only>Protocol and WebSockets</h3><% end %>
           <% if web && key == 'upstream_verify' %><h3 class="col-12 mb-0" data-proxy-only>Backend identity and trust</h3><% end %>
           <% if web && key == 'cache' %><h3 class="col-12 mb-0" data-proxy-only>Proxy options</h3><% end %>
-          <div <%= 'data-proxy-only' if web && %w[upstream_verify upstream_tls_name upstream_host upstream_ca_pem].include?(key) %> class="<%= mode==:area || hints.key?(key) ? 'col-12' : 'col-md-6' %><%= ' switch-field' if mode==:check %><%= " rule-#{effect}" if effect %>"<%= ' data-non-console' if web && key == 'persist_access_log' %>>
+          <div <%= 'data-proxy-only' if web && %w[upstream_verify upstream_tls_name upstream_host upstream_ca_pem proxy_request_buffering].include?(key) %> class="<%= mode==:area || hints.key?(key) ? 'col-12' : 'col-md-6' %><%= ' switch-field' if mode==:check %><%= ' align-self-start' if admin && %w[proxy_buffering proxy_request_buffering].include?(key) %><%= " rule-#{effect}" if effect %>"<%= ' data-non-console' if web && key == 'persist_access_log' %>>
           <% if service && !admin && Management::ADMIN_RESOURCE_FIELDS.include?(key) && key != 'type' && key != 'certificate_id' %>
             <label class="form-label"><%= h label %></label>
             <div class="form-control-plaintext"><%= h(key == 'upstream_ca_pem' ? (value.to_s.empty? ? 'System trust store' : 'Private CA bundle configured') : Array(value).map { |v| mode.is_a?(Hash) ? mode.fetch(v,v) : v }.join(', ')) %></div>
@@ -240,7 +242,7 @@
               <% end %>
               <p class="form-hint">Use time units such as 30s or 5m. Buffer sizes accept bytes, k or m. Large buffers can increase memory use during concurrent uploads.</p>
               <p class="form-hint"><strong>client_max_body_size</strong> limits the entire request body. Use bytes, k, m or g. New hosts use 100m. Turning it off inherits the Angie limit (normally 1m). A value of 0 removes the limit.</p>
-              <p class="form-hint">Large uploads can fill the default 128 MiB tmpfs. To stream uploads to the destination, turn off <strong>Buffer request bodies before forwarding</strong>.</p>
+              <p class="form-hint">These presets also change <strong>General → Request buffering (uploads)</strong>. Standard and Upload enable buffering. Streaming turns it off. All three keep the body size limit.</p>
             </div>
           <% elsif key=='locations' %>
             <%= partial('locations') %>
@@ -274,7 +276,7 @@
             <% elsif key == 'upstream_keepalive' %>
               <div class="form-hint">Opt in for HTTP/1.1 HTTP destinations with proxy redirects off, no forwarded Authorization and no custom Angie directives. Two idle connections per worker and destination.</div>
             <% elsif key == 'proxy_request_buffering' %>
-              <div class="form-hint">Turn off for large uploads to stream directly to the destination. Slow clients hold an upstream connection for longer.</div>
+              <div class="form-hint"><code>proxy_request_buffering</code> · Leave off to stream large uploads to the destination. Slow clients can keep a connection open longer. When enabled, uploads can fill the shared 128 MiB tmpfs. Set the size limit in Advanced.</div>
             <% elsif key == 'native_metrics' %>
               <div class="form-hint">Native counters are sampled through the private status socket. Existing logs and security metrics remain available.</div>
             <% elsif key == 'persist_access_log' %>

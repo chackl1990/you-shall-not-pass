@@ -1,0 +1,130 @@
+---
+aliases:
+  - "Rust preview installation and updates"
+tags:
+  - ysnp/development
+  - ysnp/migration
+---
+
+# Rust preview installation and updates
+
+[Handbook](README.md) · [Component status and NPM import](rust-components.md) · [Legacy recovery](recovery.md)
+
+> [!WARNING]
+> Keep the working gateway and its backups. This branch is a development preview. It starts a local HTTPS update console and an isolated Angie health endpoint. It neither serves your sites nor enforces the policies of an existing installation. Do not switch DNS, ports or production traffic.
+
+## Build and start
+
+Use a dedicated Linux test host with recent Docker Engine, BuildKit and Compose. Use a separate checkout of `rust-dev`. The two scripts target only project `ysnp-rust-dev`, service `angie`. The default Compose file at repository root still runs the Ruby gateway.
+
+- AMD64 and ARM64 use native musl binaries. The image build downloads locked Rust dependencies, an official Angie Minimal Alpine image and signed Angie packages. The final filesystem contains the seven Rust executables, the restricted Angie tree, APK tools and trust material. There is no shell, compiler, Ruby interpreter or gem installation at startup.
+- The kernel and container policy must support Landlock ABI 3 or later, seccomp user notification, `PR_SET_MDWE`, `close_range` and `execveat`. Use a recent kernel such as Linux 6.18 with Landlock enabled. Startup fails when required controls are unavailable. Do not switch to privileged mode or disable seccomp.
+- The preview publishes **127.0.0.1:8181/tcp** only. The server listens on the container interface so keep untrusted containers off its network. Angie serves **127.0.0.1:19081/health** inside the container. Public HTTP, HTTPS, stream and metrics ports remain closed in this preview.
+
+```sh
+git clone --branch rust-dev --single-branch https://github.com/chackl1990/you-shall-not-pass.git ysnp-rust
+cd ysnp-rust
+./install.sh --data /absolute/path/to/data-copy
+```
+
+With no argument, `./install.sh` detects `./data` in the checkout. Missing or empty default data starts a clean preview without a gateway database. An explicit path must already exist. Installation builds the image, checks supplied data, verifies the selected binaries and runs isolated `angie -t`. It refuses to overwrite an existing preview. The final readiness check expects both an Angie health response and a successful HTTPS sign-in page with the current local certificate.
+
+## Existing data and manual preparation
+
+**No database conversion is required for verification.** The preview does not migrate or modify your original data. It cannot yet take over a running gateway.
+
+1. Save a verified backup including certificates, configuration, the entire database and its matching 32-byte `master.key`. Keep the backup private and outside the checkout. Retain the previous image and application version.
+2. Prefer an independent, consistent copy taken after a clean stop of the source, or use SQLite's backup facility and copy the matching installation key. Never copy just `gate.sqlite` from a running installation. Missing committed changes in an omitted WAL cannot be detected from the main file alone.
+3. Put `gate.sqlite` and `master.key` together in the test directory. A live WAL requires both `gate.sqlite-wal` and a populated `gate.sqlite-shm`. A checkpointed snapshot without either sidecar is also supported. Never remove sidecars to resolve an error. On incomplete sidecars or a pending recovery journal, create a fresh consistent backup with the original software.
+4. The bind is read-only. Preflight verifies the installation marker, encrypted metrics credential and JSON record IDs. It does not validate every secret, policy or external service. For a missing schema, wrong key or permission error, check the snapshot and original version. Do not create a replacement key or make private files world-readable.
+5. On a subsequent image rebuild, the script recovers the existing read-only bind. If the preview was created without data, attach a copy using `./update.sh --rebuild-image --data /absolute/path/to/data-copy`. A second data directory cannot silently replace an existing bind.
+
+NPM is a separate format. Use the [Rust importer on a separate offline snapshot](rust-components.md#try-a-read-only-npm-preview). Never point the import destination at live data.
+
+## Open Updates
+
+From the checkout on the Docker host, display the TLS certificate SHA-256 fingerprint and issue a single-use code in a private terminal.
+
+```sh
+docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml logs --tail 30 angie
+docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml exec -T --user 110:110 angie /usr/local/bin/ysnp-management token
+```
+
+Visit **https://127.0.0.1:8181**. For a remote machine, tunnel the same local port over SSH. Compare the browser certificate fingerprint with the log before entering the code. The certificate is generated again on each start. The code expires after ten minutes. A new code invalidates the previous unused one. One administrator session is supported, expiring after 15 minutes without extension. Restarting clears all sessions and codes.
+
+Under **Updates**, select a channel and enter a fresh code to **Save channel**. The private named volume retains the selection. **Check for updates** resolves the published tag. A published tag alone does not guarantee compatible binaries. **Stage update** needs another fresh code. It downloads and verifies the selected release and leaves the running processes alone. Inspect **Selected for next restart** before restarting.
+
+| Selection | Resolution in chackl1990/you-shall-not-pass |
+| --- | --- |
+| Release (default) | GitHub's latest published stable release |
+| Prerelease | Newest published prerelease by publication time among the first 100 returned releases |
+| Custom Release | Exact published stable or prerelease tag, e.g. `v1.2.3-rc.1`. No branches, raw commits, paths or arbitrary URLs |
+
+## Command line
+
+Run one staging command. An explicit channel applies once. It does not change the saved preference.
+
+```sh
+./update.sh
+./update.sh release
+./update.sh prerelease
+./update.sh custom v1.2.3-rc.1
+```
+
+- **Activate** with `./update.sh --restart`. After preflight type `yes`. The preview disconnects clients and restarts. Finish any independent certificate work first. No automated restart or scheduler is enabled.
+- **Rebuild the development image** with `./update.sh --rebuild-image` from a reviewed checkout. Only this option and initial installation build an image. Compilation happens in a separate Docker build stage. The script does not pull Git commits. The saved binary selection survives a rebuild and takes priority over the image. An active Angie patch requires explicit review.
+- **Roll back** by running the command below and then `./update.sh --restart`. It swaps the current selection with the previous selection after verification. An empty previous selection means the bundled version. If the service cannot start, use the recovery command instead of exec, then start the stopped container with the original project and mounts.
+
+```sh
+docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml exec -T --user 0:0 angie /usr/local/bin/ysnp-update rollback
+```
+
+Recovery for a **stopped** preview only, without rebuilding or changing the installed container's binds:
+
+```sh
+docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml run --rm --no-deps --pull never --entrypoint /usr/local/bin/ysnp-update angie rollback
+docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml start angie
+docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml exec -T --user 110:110 angie /usr/local/bin/ysnp-management ready
+```
+
+Stop the preview with `docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml stop angie`. No rollback of Ruby data is necessary. Preserve the updates volume. Never use a volume-removal command as a migration step.
+
+## Signed application binaries
+
+Staging uses the fixed public GitHub repository, with no build, release creation, Actions workflow or source download. Existing Ruby release archives cannot be used. If a signed Rust release is unavailable the selected binaries remain unchanged.
+
+On a trusted release host, place the seven static executables in `/release` using their unprefixed names. Use `ysnp-update manifest COMMIT TAG release` or `ysnp-update manifest COMMIT TAG prerelease` on the target architecture. COMMIT is the full lowercase 40-hex source revision. Save stdout verbatim to `manifest.json`. Have the trusted signer sign those exact bytes with Ed25519 and save the raw 64-byte signature as `manifest.sig`. Keep the private key outside the image. The public key is embedded from `dockerbuild/update-signing.pub`. Use `ysnp-update verify COMMIT` on the complete directory before publishing.
+
+Prefix each uploaded filename with `x86_64-` or `aarch64-`, including the manifest and signature. For example, `aarch64-ysnp-management` and `aarch64-manifest.sig`. The seven names are `ysnp-management`, `ysnp-supervisor`, `ysnp-migrate`, `ysnp-update`, `ysnp-relay`, `ysnp-portal` and `ysnp-certificates`. Each ELF is limited to 64 MiB. The immutable image launcher checks the signature, repository, tag, release type, architecture, commit and SHA-256 file set. The launcher and broker themselves remain image-controlled. The running preview only starts the selected supervisor and management service. Refreshing the trust anchor requires a reviewed image rebuild.
+
+## Angie emergency update
+
+An administrator can stage the latest matching **newer** Angie and headers-more APKs from the fixed Angie Alpine v3.24 repository. Set `ANGIE_PATCH` to the exact vendor version including its revision. The minimum baseline is 1.12.8-r0. The updater rejects older, repeated, unsigned, missing or mismatched packages. It extracts the versioned pair and a new digest baseline outside Angie's filesystem without executing package scripts.
+
+```sh
+docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml exec -T --user 0:0 angie /usr/local/bin/ysnp-update angie "${ANGIE_PATCH:?Set the exact newer vendor version}"
+```
+
+Activation requires a Compose implementation with volume subpaths. Preserve the original data bind and review all mounts. For an installation using a data copy, set `YSNP_RUST_DATA` to that same absolute path. For a preview without data, omit only the data override and its environment variable. Use the same files on subsequent recreations.
+
+```sh
+export ANGIE_PATCH="${ANGIE_PATCH:?Set the staged version}"
+export YSNP_RUST_DATA="${YSNP_RUST_DATA:?Set the original absolute data directory}"
+preview() {
+  docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml \
+    -f dockerbuild/rust/install-data.yaml -f dockerbuild/rust/angie-patch.yaml "$@"
+}
+preview config
+preview run --rm --no-deps --pull never angie check
+# Continue only after a successful check and during an approved interruption.
+preview up -d --no-deps --no-build --pull never --force-recreate angie
+preview exec -T --user 110:110 angie /usr/local/bin/ysnp-management ready
+```
+
+The pair and baseline must be mounted read-only together. If preflight fails, keep the current service. If activation fails, recreate with the previous reviewed override or original bundled configuration, preserving the data bind. An ABI or library change may require a new image.
+
+## Verification and release blockers
+
+Run `sh dockerbuild/test/compose_scripts.sh` at the repository root and `cargo test --locked --release --all-targets` in `rust/`. Shell tests simulate Docker and cannot establish Docker compatibility. The examples in `rust/examples` are disposable VM probes. The console example changes the saved channel and session. The upload example needs the test locations from `dockerbuild/rust-probe/upload.conf`. Never add those test paths to a public listener.
+
+The preview is missing the complete management API and dashboard, role and application policy enforcement, account and service throttling, host and stream editors and configuration generation, integrated browser grants, certificate issuance and renewal, DNS provider adapters, live monitoring, log archive, backups and restore. The request buffering switch in the existing Ruby editor is separate from the preview console. See [component boundaries](rust-components.md). Require end-to-end equivalence tests on both architectures and a successful real Docker deployment before any production migration.

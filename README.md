@@ -1,5 +1,26 @@
 # <img src="app/public/mark.svg" width="48" height="48" align="center" alt=""> YouShallNotPass
 
+> [!WARNING]
+> **rust-dev is an isolated migration preview.** The Rust console supports application updates. Angie only serves an internal health endpoint. No proxy hosts or streams are activated. Keep your existing gateway running. The architecture, screenshots, ports and management features below the preview instructions describe the Ruby gateway.
+
+## Rust preview
+
+Use a separate checkout on a Linux test host with Docker Compose. Build and start with a consistent copy of the existing data, or omit `--data` for automatic detection of `./data`. The preview verifies the database and installation key read-only. It can start without data.
+
+```sh
+git clone --branch rust-dev --single-branch https://github.com/chackl1990/you-shall-not-pass.git ysnp-rust
+cd ysnp-rust
+./install.sh --data /absolute/path/to/data-copy
+```
+
+Open **https://127.0.0.1:8181** on the Docker host. Verify the certificate fingerprint in the logs first. The installer prints the command for a single-use code valid for ten minutes. In **Updates**, choose **Release**, **Prerelease** or **Custom Release** with an exact published tag. Saving a channel, checking it, staging signed binaries and restarting are separate actions.
+
+`./update.sh` stages signed release binaries from the saved channel. `./update.sh --restart` asks for confirmation before activation. With no compatible signed Rust assets, use a reviewed checkout and `./update.sh --rebuild-image` for a new local development image. Compilers run only in the Docker builder. The running image contains no Ruby, gems, shell or build tools.
+
+Read [installation, migration and rollback](docs/rust-migration.md) and [component status and NPM import](docs/rust-components.md) before testing. Plain `docker compose up` at the repository root still targets the legacy gateway.
+
+## Ruby gateway reference
+
 > [!NOTE]
 > **Pre-release — long-term testing in progress.** YouShallNotPass is already undergoing long-term testing in real-world test environments. Feedback and bug reports are welcome. Production use is not yet recommended, and the development branch may introduce breaking changes.
 
@@ -252,20 +273,9 @@ docker compose run --rm --no-deps --entrypoint ruby gate --disable=all bin/ysnp 
 
 After the enforcement test passes, run `docker compose up -d gate` and continue with [Verify startup](#verify-startup). Keep `./data` and the named gem volume. This installation takes application code from the image. Container recreation replaces in-console application changes. See [storage and upgrades](docs/dockerhub.md#storage-and-upgrades) before updating. The checkout instructions below are a separate option.
 
-#### Build from a Git checkout
+#### Build the legacy gateway from a Git checkout
 
-[install.sh](install.sh) validates Compose, builds the local image, tests Landlock and starts the gateway only if the probe succeeds. Run it from a trusted checkout after reviewing the ports above. It refuses to replace an existing container.
-
-```sh
-git clone https://github.com/chackl1990/you-shall-not-pass.git
-cd you-shall-not-pass
-./install.sh
-docker compose logs -f gate
-```
-
-Continue with [Verify startup](#verify-startup) below.
-
-#### Manual alternative
+Use a separate checkout of `main` for these legacy instructions. Keep its data directory separate from the preview. The scripts on `rust-dev` only operate on the preview.
 
 **Check Landlock before the first installation.** The default **Protected** mode requires Landlock ABI 3 or newer to install missing gems. Support depends on the running Linux kernel and the container policy. The same check works on Alpine and Debian Docker hosts.
 
@@ -287,14 +297,7 @@ docker compose logs -f gate
 
 #### Update an existing local image
 
-Back up the installation and finish certificate operations first. Run [update.sh](update.sh) in the same project with the same Compose settings. It rebuilds from the current checkout with fresh base and package layers, checks Landlock and displays the Ruby and Angie versions. Check them before typing `yes` to recreate the container. This interrupts traffic and removes temporary runtime patches. Cancelling leaves the current container running with the new image already built locally.
-
-```sh
-./update.sh
-docker compose logs -f gate
-```
-
-Use **Operations → Updates** for [signed application updates and individual gem updates](docs/updates.md). Neither script pulls Git changes or deletes `./data` or `./app/gems`. A Ruby restart alone cannot add the prebuilt gems to an old image. For registry images use the [published image procedure](docs/updates.md#pull-a-published-image).
+Back up the installation and finish certificate operations first. Use the update script from the existing Ruby checkout on `main`. For registry images use the [published image procedure](docs/updates.md#pull-a-published-image). See [signed application updates and individual gem updates](docs/updates.md) for in-console operations.
 
 #### Verify startup
 

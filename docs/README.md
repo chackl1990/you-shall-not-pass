@@ -13,6 +13,7 @@ Open the **docs** folder as a vault in Obsidian and bookmark **README**. Follow 
 
 | I want to… | Start here | Then check |
 | --- | --- | --- |
+| Test the isolated Rust preview | [Installation and migration](rust-migration.md) | [Component status and NPM](rust-components.md) |
 | Install or publish Docker Hub images | [Docker Hub](dockerhub.md) | [Updates](updates.md) |
 | Set up the first administrator | [Authentication](auth.md) | [Management console](console.md) |
 | Recover a locked console | [Shell recovery](recovery.md) | [IP rules and whitelist](ip-filtering.md) |

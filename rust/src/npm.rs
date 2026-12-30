@@ -1,4 +1,7 @@
 // Offline NPM snapshot import. Only selected columns cross the trust boundary.
+mod accounts;
+mod history;
+mod services;
 use crate::{Result, identity, store};
 use rusqlite::{Connection, OpenFlags, types::ValueRef};
 use serde_json::{Value as V, json};
@@ -51,9 +54,29 @@ fn rows(db: &Connection, table: &str, fields: &str) -> Result<Vec<V>> {
             .chain(fields.split_whitespace())
             .filter(|f| columns.contains(*f)),
     );
+    let mut fields = names.clone();
+    if let Some(index) = names.iter().position(|name| *name == "meta") {
+        // Never materialize DNS credentials, API tokens or unrelated account metadata.
+        fields[index] = match table {
+            "certificate" => "CASE WHEN json_valid(meta) THEN json_extract(meta, '$.dns_provider') END",
+            "auth" => "CASE WHEN meta IS NULL OR meta='' THEN NULL WHEN json_valid(meta) THEN
+                       CASE WHEN json_type(meta)='object' THEN json_object('totp_enabled',json_extract(meta,'$.totp_enabled'),
+                                'totp_secret',json_extract(meta,'$.totp_secret')) ELSE 'invalid' END
+                       ELSE 'invalid' END",
+            _ => return Err("unexpected metadata column".into()),
+        };
+    }
+    let restriction = if table == "auth" {
+        if !columns.contains("type") {
+            return Err("invalid NPM auth schema".into());
+        }
+        " WHERE type='password'"
+    } else {
+        ""
+    };
     let mut st = db.prepare(&format!(
-        "SELECT {} FROM \"{table}\" ORDER BY id",
-        names.join(",")
+        "SELECT {} FROM \"{table}\"{restriction} ORDER BY id",
+        fields.join(",")
     ))?;
     let mut cursor = st.query([])?;
     let mut result = vec![];
@@ -162,6 +185,19 @@ fn rules(input: &[&V]) -> Result<V> {
     Ok(out)
 }
 
+fn by_access_list(rows: &[V]) -> Result<HashMap<i64, Vec<&V>>> {
+    let mut groups = HashMap::<i64, Vec<&V>>::new();
+    for row in rows {
+        let key = services::reference(&row["access_list_id"])?;
+        if key == 0 {
+            return Err("invalid NPM access list reference".into());
+        }
+        groups.entry(key).or_default().push(row);
+    }
+    Ok(groups)
+}
+
+#[derive(Default)]
 struct Plan<'a> {
     target: Option<&'a Connection>,
     counts: BTreeMap<String, usize>,
@@ -198,18 +234,21 @@ impl Plan<'_> {
             "access_list_client",
             "access_list_id directive address",
         )?;
+        let mut by_account = by_access_list(&accounts)?;
+        let mut by_network = by_access_list(&networks)?;
         let mut seen = HashMap::new();
         for l in rows(src, "access_list", "name pass_auth satisfy_any")? {
             let key = id(&l)?;
-            let users: Vec<_> = accounts
-                .iter()
-                .filter(|a| a["access_list_id"] == key)
-                .collect();
-            let ips: Vec<_> = networks
-                .iter()
-                .filter(|a| a["access_list_id"] == key)
-                .collect();
-            let mut policy = json!({"login":if users.is_empty(){"none"}else{"basic"},"user_list_ids":[],"allow_ids":[],"deny_ids":[],"forward_auth":users.is_empty()||flag(&l["pass_auth"]),"default_rule":if ips.is_empty(){"allow"}else{"deny"},"logic":if !users.is_empty()&&!ips.is_empty()&&flag(&l["satisfy_any"]){"or"}else{"and"},"conflict":"deny"});
+            let users = by_account.remove(&key).unwrap_or_default();
+            let ips = by_network.remove(&key).unwrap_or_default();
+            let mut policy = json!({
+                "login":if users.is_empty(){"none"}else{"basic"},
+                "user_list_ids":[],"allow_ids":[],"deny_ids":[],
+                "forward_auth":users.is_empty()||flag(&l["pass_auth"]),
+                "default_rule":if ips.is_empty(){"allow"}else{"deny"},
+                "logic":if !users.is_empty()&&!ips.is_empty()&&flag(&l["satisfy_any"]){"or"}else{"and"},
+                "conflict":"deny"
+            });
             if !users.is_empty() {
                 let mut here = HashSet::new();
                 let lid=self.save("user_lists",json!({"type":"local","name":l["name"],"enabled":false,"npm_access_list_id":key}))?;
@@ -248,13 +287,31 @@ impl Plan<'_> {
                 }
             }
             let ranges = rules(&ips)?;
+            let mut mapped = json!({});
             for mode in ["allow", "deny"] {
                 if !ranges[mode].as_array().unwrap().is_empty() {
                     let lid=self.save("lists",json!({"type":"network","name":format!("{} · {mode}",l["name"].as_str().unwrap_or("NPM")),"enabled":true,"entries":ranges[mode],"list_ids":[]}))?;
                     policy[format!("{mode}_ids")] = json!([lid]);
+                    mapped[mode] = json!(lid);
                 }
             }
+            let basic = policy["login"] == "basic";
+            if basic || !ips.is_empty() {
+                let clients: Vec<_> = ips
+                    .iter()
+                    .map(|r| json!({"address":r["address"],"directive":r["directive"]}))
+                    .collect();
+                let acl = self.save("api_acls", json!({
+                    "name":l["name"],"pass_auth":flag(&l["pass_auth"]),"satisfy_any":flag(&l["satisfy_any"]),
+                    "networks":mapped,"entries":ranges,"clients":clients,"has_items":basic,"list_id":policy["user_list_ids"][0]
+                }))?;
+                policy["api_acl_id"] = json!(acl);
+            }
             lists.insert(key, policy);
+        }
+        if !by_account.is_empty() || !by_network.is_empty() {
+            self.warnings
+                .push("Skipped NPM access rules belonging to deleted or missing lists".into());
         }
         Ok(lists)
     }
@@ -302,13 +359,11 @@ pub fn run(root: &Path, data: &Path, reviewed: Option<&str>) -> Result<V> {
     let mut transaction = None;
     let lock;
     let mut plan = Plan {
-        seq: 0,
-        target: None,
-        counts: BTreeMap::new(),
         warnings: vec![
             "Review disabled services, lists and users. Reassign certificates before activation."
                 .into(),
         ],
+        ..Plan::default()
     };
     if reviewed.is_some() {
         use std::os::unix::fs::OpenOptionsExt;
@@ -334,28 +389,49 @@ pub fn run(root: &Path, data: &Path, reviewed: Option<&str>) -> Result<V> {
     }
     let lists = plan.lists(&src)?;
     let mut inventory = vec![];
+    let mut plans = HashMap::new();
+    let mut services = vec![];
+    let mut conflicts = services::Sources::new(plan.target)?;
     for c in rows(
         &src,
         "certificate",
         "provider nice_name domain_names expires_on meta",
     )? {
-        let provider = c["meta"]
+        let provider = c["meta"].as_str().filter(|s| {
+            (1..=60).contains(&s.len())
+                && s.bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+        });
+        let n = id(&c)?;
+        let expiry = c["expires_on"]
             .as_str()
-            .and_then(|s| serde_json::from_str::<V>(s).ok())
-            .and_then(|m| m["dns_provider"].as_str().map(str::to_owned))
+            .and_then(|s| s.get(..10))
             .filter(|s| {
-                s.len() <= 60
-                    && s.bytes()
-                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+                s.bytes().enumerate().all(|(i, b)| match i {
+                    4 | 7 => b == b'-',
+                    _ => b.is_ascii_digit(),
+                })
             });
-        let item = json!({"number":id(&c)?,"domains":array(&c["domain_names"])?,"name":c["nice_name"],"provider":if c["provider"]=="letsencrypt"{"acme"}else{"import"},"dns_provider":provider,"available":false,"source":sha});
-        plan.save("certificate_plans", item.clone())?;
-        inventory.push(item);
+        let name = c["nice_name"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("NPM certificate {n}"));
+        let item = json!({
+            "number":n,"domains":array(&c["domain_names"])?,"name":name,
+            "provider":if c["provider"]=="letsencrypt"{"acme"}else{"import"},
+            "dns_provider":provider,"available":false,"source":sha,"expiry":expiry
+        });
+        let key = plan.save("certificate_plans", item.clone())?;
+        plans.insert(n, (key, inventory.len()));
+        let mut info = item;
+        info["references"] = json!(0);
+        if reviewed.is_some() {
+            info["plan_id"] = json!(key);
+        }
+        inventory.push(info);
     }
-    for u in rows(&src, "user", "email name roles")? {
-        let n = id(&u)?;
-        plan.save("users",json!({"username":format!("npm-{n}-{}",&sha[..10]),"email":u["email"],"name":u["name"],"admin":false,"enabled":false,"npm_reset_required":true,"npm_user_id":n,"password_hash":"","npm_roles":array(&u["roles"])?}))?;
-    }
+    plan.management(&src, data)?;
     for (table, kind) in [
         ("proxy_host", "proxy"),
         ("redirection_host", "redirect"),
@@ -365,10 +441,18 @@ pub fn run(root: &Path, data: &Path, reviewed: Option<&str>) -> Result<V> {
         for h in rows(
             &src,
             table,
-            "domain_names enabled owner_user_id forward_host forward_ip forward_port forward_scheme incoming_port forwarding_host forwarding_port tcp_forwarding udp_forwarding access_list_id certificate_id ssl_forced http2_support hsts_enabled hsts_subdomains caching_enabled block_exploits allow_websocket_upgrade forward_domain_name forward_http_code preserve_path advanced_config locations",
+            "domain_names enabled trust_forwarded_proto owner_user_id forward_host forward_ip forward_port forward_scheme incoming_port forwarding_host forwarding_port tcp_forwarding udp_forwarding access_list_id certificate_id ssl_forced http2_support hsts_enabled hsts_subdomains caching_enabled block_exploits allow_websocket_upgrade forward_domain_name forward_http_code preserve_path advanced_config locations",
         )? {
             let n = id(&h)?;
-            let mut rec = json!({"enabled":false,"migration_blocked":true,"npm_snapshot":sha,"npm_origin":format!("{table} #{n}"),"npm_id":n,"npm_enabled":flag(&h["enabled"]),"npm_owner_user_id":h["owner_user_id"],"npm_review_reasons":["Review imported service"],"manager_ids":[],"bypass_ids":[],"otp_bypass_ids":[],"allow_ids":[],"deny_ids":[],"user_list_ids":[],"default_rule":"deny","logic":"and","login":"none","conflict":"deny","npm_certificate_id":h["certificate_id"]});
+            let mut rec = json!({
+                "enabled":false,"migration_blocked":true,
+                "npm_snapshot":sha,"npm_origin":format!("{table} #{n}"),"npm_id":n,
+                "npm_enabled":flag(&h["enabled"]),"npm_owner_user_id":h["owner_user_id"],
+                "npm_review_reasons":["Review imported service"],"manager_ids":[],
+                "bypass_ids":[],"otp_bypass_ids":[],"allow_ids":[],"deny_ids":[],"user_list_ids":[],
+                "default_rule":"deny","logic":"and","login":"none","conflict":"deny",
+                "npm_certificate_id":h["certificate_id"]
+            });
             if kind == "stream" {
                 rec["name"] = json!(format!("Stream {}", h["incoming_port"]));
                 for (k, v) in [
@@ -385,6 +469,7 @@ pub fn run(root: &Path, data: &Path, reviewed: Option<&str>) -> Result<V> {
                 let domains = array(&h["domain_names"])?;
                 rec["name"] = domains[0].clone();
                 rec["domains"] = domains;
+                rec["forward_auth"] = json!(true);
                 rec["type"] = json!(kind);
                 for (k, v) in [
                     ("force_ssl", "ssl_forced"),
@@ -415,10 +500,7 @@ pub fn run(root: &Path, data: &Path, reviewed: Option<&str>) -> Result<V> {
                     rec["target"] = h["forward_host"].clone();
                     rec["port"] = h["forward_port"].clone();
                     rec["scheme"] = json!(h["forward_scheme"].as_str().unwrap_or("http"));
-                    rec["locations"] = json!([]);
-                    if !array(&h["locations"])?.as_array().unwrap().is_empty() {
-                        return Err("custom locations require review in the legacy importer".into());
-                    }
+                    plan.locations(&h, &mut rec, &lists)?;
                 }
             }
             if rec["target"].is_null() && !h["forward_ip"].is_null() {
@@ -431,25 +513,43 @@ pub fn run(root: &Path, data: &Path, reviewed: Option<&str>) -> Result<V> {
                 plan.warnings
                     .push(format!("{table} #{n}: custom directives excluded"))
             }
-            match h["access_list_id"].as_i64() {
-                Some(k) if k > 0 => {
-                    let policy = lists.get(&k).ok_or("unresolved access list")?;
-                    rec.as_object_mut()
-                        .unwrap()
-                        .extend(policy.as_object().unwrap().clone())
-                }
-                Some(0) => rec["default_rule"] = json!("allow"),
-                None if h["access_list_id"].is_null() => rec["default_rule"] = json!("allow"),
-                _ => return Err("invalid access list".into()),
+            if flag(&h["trust_forwarded_proto"]) {
+                plan.warnings
+                    .push(format!("{table} #{n}: review forwarded protocol trust"));
             }
-            plan.save(if kind == "stream" { "streams" } else { "hosts" }, rec)?;
+            let acl = services::reference(&h["access_list_id"])?;
+            if acl > 0 {
+                let policy = lists.get(&acl).ok_or("unresolved access list")?;
+                rec.as_object_mut()
+                    .unwrap()
+                    .extend(policy.as_object().unwrap().clone());
+            } else {
+                rec["default_rule"] = json!("allow");
+            }
+            conflicts.track(&rec, &mut plan.warnings);
+            services::attach_plan(&mut rec, &mut inventory, &plans, &mut plan.warnings)?;
+            let category = if kind == "stream" { "streams" } else { "hosts" };
+            let mut summary = json!({
+                "kind":category,"origin":rec["npm_origin"],"source_id":n,"name":rec["name"],
+                "active":rec["npm_enabled"],"login":rec["login"],
+                "locations":rec["locations"].as_array().map_or(0,Vec::len),
+                "review":rec["npm_review_reasons"],"certificate":rec["npm_certificate_id"],
+                "missing":services::reference(&rec["npm_certificate_id"])? > 0,
+                "mismatch":rec["npm_tls_mismatch"]==true
+            });
+            let saved = plan.save(category, rec)?;
+            if reviewed.is_some() {
+                summary["id"] = json!(saved);
+            }
+            services.push(summary);
         }
     }
+    plan.audit(&src)?;
+    let default_site = history::default_site(&src, &mut plan.warnings)?;
     if snapshot(root)? != path || digest(&path)? != sha {
         return Err("source changed during import".into());
     }
-    let report =
-        json!({"snapshot":sha,"counts":plan.counts,"warnings":plan.warnings,"inventory":inventory});
+    let report = json!({"default_site":default_site,"snapshot":sha,"counts":plan.counts,"warnings":plan.warnings,"inventory":inventory,"services":services});
     if reviewed.is_some() {
         plan.save("imports", report.clone())?;
         transaction.unwrap().commit()?
@@ -470,6 +570,21 @@ mod tests {
         assert_eq!(res["allow"].as_array().unwrap().len(), 4);
         Ok(())
     }
+    #[test]
+    fn ambiguous_members_rejected() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE access_list(id INTEGER,name TEXT);
+            INSERT INTO access_list VALUES(1,'A');
+            CREATE TABLE access_list_auth(id INTEGER,access_list_id TEXT,username TEXT,password TEXT);
+            INSERT INTO access_list_auth VALUES(1,'1','user','legacyA'),(2,'1','User','legacyB');")?;
+        assert!(Plan::default().lists(&db).is_err());
+        db.execute("DELETE FROM access_list_auth WHERE id=2", [])?;
+        assert_eq!(Plan::default().lists(&db)?[&1]["login"], "basic");
+        db.execute("UPDATE access_list_auth SET access_list_id=NULL", [])?;
+        assert!(Plan::default().lists(&db).is_err());
+        Ok(())
+    }
+
     #[test]
     fn offline_import() -> Result<()> {
         let dir = std::env::temp_dir().join(format!("ysnp-case-{}", std::process::id()));
@@ -501,7 +616,46 @@ mod tests {
             "INSERT INTO metrics_auth VALUES(1,?)",
             [secrets.encrypt(b"token")?],
         )?;
+        let hash = bcrypt::hash("management password", 4)?;
+        let secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+        npm.execute_batch(r#"
+            ALTER TABLE proxy_host ADD COLUMN locations TEXT;
+            ALTER TABLE proxy_host ADD COLUMN certificate_id INTEGER;
+            UPDATE proxy_host SET locations = '[
+                {"path":"/private","access_list_id":"2","forward_host":"app/internal","forward_port":"443","forward_scheme":"https","advanced_config":"EXCLUDED"},
+                {"path":"/blocked","access_list_id":99,"forward_ip":"::1","forward_port":80},
+                {"path":"/inherit","access_list_id":1,"forward_host":"app","forward_port":80}]' WHERE id=1;
+            UPDATE proxy_host SET certificate_id=4;
+            CREATE TABLE certificate(id INTEGER, provider TEXT, domain_names TEXT, meta TEXT);
+            INSERT INTO certificate VALUES (4, 'letsencrypt', '["app.example"]','{"dns_provider":"route53","dns_provider_credentials":"EXCLUDED"}');
+            CREATE TABLE user(id INTEGER, name TEXT, email TEXT, roles TEXT);
+            INSERT INTO user VALUES (1,'Alice','alice@example.test','["admin"]');
+            CREATE TABLE user_permission(id INTEGER, user_id INTEGER, visibility TEXT, streams TEXT, meta TEXT);
+            INSERT INTO user_permission VALUES (2,1,'all','manage','EXCLUDED');
+            CREATE TABLE auth(id INTEGER, user_id INTEGER, type TEXT, secret TEXT, meta TEXT);
+            INSERT INTO auth VALUES (1,1,'token','EXCLUDED', 'EXCLUDED');
+            CREATE TABLE audit_log(id INTEGER,created_on TEXT,user_id INTEGER,action TEXT,object_type TEXT,object_id INTEGER, meta TEXT);
+            INSERT INTO audit_log VALUES (2,'2026-03-01 19:29:12',2,'update','proxy-host',7,'EXCLUDED');
+            CREATE TABLE setting(id TEXT,value TEXT);
+            INSERT INTO setting VALUES ('default-site','444');
+        "#)?;
+        npm.execute(
+            "INSERT INTO auth VALUES (2,1,'password',?,?)",
+            rusqlite::params![
+                hash,
+                json!({"totp_enabled":true,"totp_secret":secret}).to_string()
+            ],
+        )?;
         let preview = run(&dir, &dir, None)?;
+        assert_eq!(preview["inventory"][0]["dns_provider"], "route53");
+        assert_eq!(preview["inventory"][0]["references"], 2);
+        assert_eq!(preview["services"][0]["locations"], 3);
+        assert_eq!(preview["services"][0]["mismatch"], false);
+        assert_eq!(preview["services"][1]["mismatch"], true);
+        assert_eq!(preview["default_site"], "444");
+        for excluded in [secret, &hash, "EXCLUDED"] {
+            assert!(!preview.to_string().contains(excluded));
+        }
         assert!(!preview.to_string().contains("legacyA"));
         assert!(run(&dir, &dir, Some("wrong")).is_err());
         npm.execute_batch("UPDATE proxy_host SET access_list_id=3 WHERE id=2")?;
@@ -512,6 +666,54 @@ mod tests {
         let report = run(&dir, &dir, Some(&sha))?;
         assert_eq!(digest(&src)?, sha);
         assert_eq!(report["counts"]["members"], 2);
+        assert_eq!(preview["counts"], report["counts"]);
+        let records = |kind: &str| -> Result<Vec<V>> {
+            let mut query = db.prepare("SELECT payload FROM records WHERE kind=? ORDER BY id")?;
+            let mut rows = query.query([kind])?;
+            let mut result = vec![];
+            while let Some(row) = rows.next()? {
+                result.push(serde_json::from_str(&row.get::<_, String>(0)?)?);
+            }
+            Ok(result)
+        };
+        let users = records("users")?;
+        let account = &users[1];
+        assert_eq!(account["admin"], false);
+        assert_eq!(account["enabled"], false);
+        assert_eq!(account["npm_permissions"]["streams"], "manage");
+        assert_eq!(account["npm_roles"], json!(["admin"]));
+        assert_eq!(account["totp_required"], true);
+        assert_eq!(account["password_hash"], hash);
+        assert_eq!(
+            secrets.decrypt(account["totp_secret"].as_str().unwrap())?,
+            secret.as_bytes()
+        );
+        let hosts = records("hosts")?;
+        assert_eq!(hosts[0]["manager_ids"], json!([]));
+        assert_eq!(
+            hosts[0]["certificate_plan_id"],
+            report["inventory"][0]["plan_id"]
+        );
+        let locations = &hosts[0]["locations"];
+        assert_eq!(locations[0]["access"]["api_acl_id"], hosts[1]["api_acl_id"]);
+        assert_eq!(
+            locations[0]["access"]["user_list_ids"],
+            hosts[1]["user_list_ids"]
+        );
+        assert_eq!(locations[0]["port"], 443);
+        assert_eq!(locations[1]["access"], json!({"blocked":true}));
+        assert!(locations[2].get("access").is_none());
+        assert_eq!(records("audit")?[0]["action"], "NPM update proxy-host #7");
+        for excluded in [secret, "EXCLUDED"] {
+            assert_eq!(
+                db.query_row(
+                    "SELECT COUNT(*) FROM records WHERE instr(payload,?)>0",
+                    [excluded],
+                    |r| r.get::<_, i64>(0)
+                )?,
+                0
+            );
+        }
         assert!(run(&dir, &dir, Some(&sha)).is_err());
         let hashes=db.prepare("SELECT json_extract(payload,'$.password_hash') FROM records WHERE kind='members' ORDER BY id")?.query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         let v = identity::Verifier::new()?;

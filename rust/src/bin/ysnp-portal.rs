@@ -1,0 +1,280 @@
+// One isolated worker. FD 3 is the private SCGI listener, FD 4 a connected
+// socketpair to Management. Never open a network endpoint or the datastore.
+#[path = "ysnp-portal/render.rs"]
+mod render;
+#[path = "ysnp-portal/request.rs"]
+mod request;
+use request::Request;
+use serde_json::Value as V;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    io::{Read, Write},
+    os::{
+        fd::FromRawFd,
+        unix::net::{UnixListener, UnixStream},
+    },
+    time::Duration,
+};
+use ysnp::{Result, isolation};
+
+fn session_name(scope: &str) -> String {
+    format!(
+        "__Host-s_{}",
+        &format!("{:x}", Sha256::digest(scope.as_bytes()))[..12]
+    )
+}
+fn local_path(value: &str, prefix: &str) -> Option<String> {
+    match value {
+        "/" => Some("/".into()),
+        "/_gate/login" | "/_gate/change" | "/_gate/verify" | "/_gate/account" | "/_gate/stream" => {
+            Some(value.replacen("/_gate/", prefix, 1))
+        }
+        _ => None,
+    }
+}
+fn decide(request: &Request, channel: &mut UnixStream) -> Result<V> {
+    let bytes = serde_json::to_vec(&request.data)?;
+    if bytes.len() > 48 * 1024 {
+        return Err("oversized portal request".into());
+    }
+    channel.write_all(&(bytes.len() as u32).to_be_bytes())?;
+    channel.write_all(&bytes)?;
+    let mut length = [0; 4];
+    channel.read_exact(&mut length)?;
+    let size = u32::from_be_bytes(length) as usize;
+    if !(1..=256 * 1024).contains(&size) {
+        return Err("invalid portal response".into());
+    }
+    let mut bytes = vec![0; size];
+    channel.read_exact(&mut bytes)?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+const SECURITY: &str = "cache-control: no-store\r\nreferrer-policy: same-origin\r\nx-content-type-options: nosniff\r\nx-frame-options: DENY\r\ncontent-security-policy: default-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'; object-src 'none'\r\n";
+fn response(req: &Request, decision: &V) -> Option<String> {
+    let [status, headers, result] = decision.as_array()?.as_slice() else {
+        return None;
+    };
+    let mut status = status.as_u64()?;
+    if !matches!(
+        status,
+        200 | 204 | 303 | 400 | 401 | 403 | 405 | 422 | 429 | 503
+    ) {
+        return None;
+    }
+    let mut extra = String::new();
+    for (name, values) in headers.as_object()? {
+        for value in values
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or(std::slice::from_ref(values))
+        {
+            let v = value.as_str()?;
+            if v.chars().any(char::is_control) {
+                return None;
+            }
+            match name.as_str() {
+                "location" if status == 303 => {
+                    extra.push_str(&format!("location: {}\r\n", local_path(v, req.prefix)?))
+                }
+                "retry-after" if !v.is_empty() && v.bytes().all(|c| c.is_ascii_digit()) => {
+                    extra.push_str(&format!("retry-after: {v}\r\n"))
+                }
+                "set-cookie"
+                    if req.asset.is_none()
+                        && v.starts_with(&format!("{}=", session_name(&req.data["scope"]))) =>
+                {
+                    extra.push_str(&format!("set-cookie: {v}\r\n"))
+                }
+                "x-gate-block"
+                    if status == 403
+                        && matches!(
+                            v,
+                            "global_block"
+                                | "deny_list"
+                                | "hard_lock"
+                                | "cloudflare_required"
+                                | "default_deny"
+                        ) =>
+                {
+                    if req.blocks {
+                        status = 460;
+                        extra.push_str(&format!("x-gate-block: {v}\r\n"));
+                    }
+                }
+                _ => return None,
+            }
+        }
+    }
+    if let Some(cookie) = &req.csrf_cookie {
+        extra.push_str(&format!("set-cookie: {cookie}\r\n"));
+    }
+    let body = if let Some(asset) = req.asset {
+        if status == 200 {
+            extra.push_str(if asset.ends_with(".css") {
+                "content-type: text/css\r\n"
+            } else {
+                "content-type: text/javascript\r\n"
+            });
+            render::asset(asset)?.to_owned()
+        } else {
+            String::new()
+        }
+    } else if status == 200 && result.get("page").is_some() {
+        extra.push_str("content-type: text/html; charset=utf-8\r\n");
+        render::page(req, result)?
+    } else if let Some(data) = result.get("data") {
+        extra.push_str("content-type: application/json\r\n");
+        data.to_string()
+    } else if result.is_null() {
+        String::new()
+    } else {
+        return None;
+    };
+    Some(format!(
+        "Status: {status}\r\nContent-Length: {}\r\n{SECURITY}{extra}\r\n{}",
+        body.len(),
+        if req.head { "" } else { &body }
+    ))
+}
+fn reject(client: &mut UnixStream, status: u16) {
+    let _ = write!(
+        client,
+        "Status: {status}\r\nContent-Length: 0\r\n{SECURITY}\r\n"
+    );
+}
+
+fn serve(client: &mut UnixStream, channel: &mut UnixStream) -> Result<()> {
+    let Some(request) = request::parse(client) else {
+        reject(client, 403);
+        return Ok(());
+    };
+    let answer = decide(&request, channel)
+        .ok()
+        .and_then(|d| response(&request, &d));
+    let Some(answer) = answer else {
+        // Never reuse a damaged channel or replay a submitted credential.
+        reject(client, 503);
+        return Err("private portal channel failed".into());
+    };
+    let _ = client.write_all(answer.as_bytes());
+    Ok(())
+}
+
+fn inherited(fd: i32, listener: bool) -> Result<()> {
+    for (opt, want) in [
+        (libc::SO_TYPE, libc::SOCK_STREAM),
+        (libc::SO_DOMAIN, libc::AF_UNIX),
+        (libc::SO_ACCEPTCONN, i32::from(listener)),
+    ] {
+        let mut got = 0i32;
+        let mut size = size_of::<i32>() as libc::socklen_t;
+        if unsafe {
+            libc::getsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                opt,
+                (&mut got as *mut i32).cast(),
+                &mut size,
+            )
+        } != 0
+            || got != want
+        {
+            return Err("private portal descriptors required".into());
+        }
+    }
+    Ok(())
+}
+
+fn sandbox() -> Result<()> {
+    isolation::landlock(&[])?;
+    // No creating sockets, connecting, opening files, forking, exec or attaching
+    // debuggers. exec_gate below additionally restricts executable memory.
+    #[cfg(target_arch = "x86_64")]
+    const ARCH: u32 = 0xc000003e;
+    #[cfg(target_arch = "aarch64")]
+    const ARCH: u32 = 0xc00000b7;
+    let cmd = |code, jt, jf, k| libc::sock_filter { code, jt, jf, k };
+    let mut rules = vec![
+        cmd(0x20, 0, 0, 4),
+        cmd(0x15, 1, 0, ARCH),
+        cmd(6, 0, 0, libc::SECCOMP_RET_KILL_PROCESS),
+        cmd(0x20, 0, 0, 0),
+    ];
+    for nr in [
+        libc::SYS_read,
+        libc::SYS_write,
+        libc::SYS_writev,
+        libc::SYS_recvfrom,
+        libc::SYS_sendto,
+        libc::SYS_close,
+        libc::SYS_accept,
+        libc::SYS_accept4,
+        libc::SYS_setsockopt,
+        libc::SYS_getsockopt,
+        libc::SYS_brk,
+        libc::SYS_mmap,
+        libc::SYS_munmap,
+        libc::SYS_madvise,
+        libc::SYS_mremap,
+        libc::SYS_futex,
+        libc::SYS_clock_gettime,
+        libc::SYS_rt_sigreturn,
+        libc::SYS_sigaltstack,
+        libc::SYS_getrandom,
+        libc::SYS_exit,
+        libc::SYS_exit_group,
+        libc::SYS_getpid,
+        libc::SYS_gettid,
+        libc::SYS_seccomp,
+        libc::SYS_prctl,
+    ] {
+        rules.push(cmd(0x15, 0, 1, nr as u32));
+        rules.push(cmd(6, 0, 0, libc::SECCOMP_RET_ALLOW));
+    }
+    rules.push(cmd(6, 0, 0, libc::SECCOMP_RET_ERRNO | libc::EPERM as u32));
+    let program = libc::sock_fprog {
+        len: rules.len().try_into()?,
+        filter: rules.as_mut_ptr(),
+    };
+    if unsafe {
+        libc::syscall(
+            libc::SYS_seccomp,
+            libc::SECCOMP_SET_MODE_FILTER,
+            0u32,
+            &program,
+        )
+    } != 0
+    {
+        return Err("cannot restrict portal".into());
+    }
+    drop(isolation::exec_gate()?);
+    Ok(())
+}
+fn main() -> Result<()> {
+    inherited(3, true)?;
+    inherited(4, false)?;
+    // The launcher supplies an unprivileged user distinct from Angie.
+    if unsafe { libc::geteuid() } < 101
+        || unsafe { libc::syscall(libc::SYS_close_range, 5u32, u32::MAX, 0u32) } != 0
+    {
+        return Err("insufficient portal isolation".into());
+    }
+    let listener = unsafe { UnixListener::from_raw_fd(3) };
+    let mut channel = unsafe { UnixStream::from_raw_fd(4) };
+    channel.peer_addr()?;
+    channel.set_read_timeout(Some(Duration::from_secs(30)))?;
+    channel.set_write_timeout(Some(Duration::from_secs(5)))?;
+    sandbox()?;
+    loop {
+        let (mut client, _) = listener.accept()?;
+        let limit = Some(Duration::from_secs(5));
+        if client.set_read_timeout(limit).is_ok() && client.set_write_timeout(limit).is_ok() {
+            serve(&mut client, &mut channel)?;
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "ysnp-portal/tests.rs"]
+mod tests;

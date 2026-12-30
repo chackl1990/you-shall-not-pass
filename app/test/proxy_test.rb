@@ -635,6 +635,10 @@ class ProxyTest < GateTest
     Proxy::TUNING.each { |key,value| assert_includes config, "#{key} #{value};" }
     assert_includes config, 'proxy_redirect off;'
     assert_includes config, 'proxy_buffering off;'
+    assert_includes config, 'proxy_request_buffering off;'
+    refute_includes Proxy.proxy_settings(item.merge('proxy_request_buffering'=>true), {}), 'proxy_request_buffering'
+    refute_includes Proxy.proxy_settings(item.except('proxy_request_buffering'), {}), 'proxy_request_buffering'
+    refute_includes Proxy.proxy_settings(item, 'advanced'=>'proxy_request_buffering on;'), 'proxy_request_buffering'
     item['tuning']['send_timeout']['enabled'] = false
     item['advanced'] = "proxy_buffering on;"
     config = Proxy.proxy_settings(item, 'advanced'=>'proxy_read_timeout 30s;')

@@ -1,0 +1,23 @@
+# Rust preview. Only the local TLS console is published.
+name: ysnp-rust-dev
+services:
+  angie:
+    build:
+      context: ../..
+      dockerfile: dockerbuild/rust/Dockerfile
+    ports:
+      - "127.0.0.1:8181:8181"
+    volumes:
+      - updates:/var/lib/ysnp-updates
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [SYS_CHROOT, SETUID, SETGID, KILL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 64
+    tmpfs:
+      - /run/ysnp-management:rw,noexec,nosuid,nodev,size=1m,uid=110,gid=110,mode=0700
+      - /opt/angie/var/log/angie:rw,noexec,nosuid,nodev,size=32m,uid=100,gid=101,mode=0700
+      - /opt/angie/var/cache/angie:rw,noexec,nosuid,nodev,size=96m,uid=100,gid=101,mode=0700
+    stop_grace_period: 30s
+volumes:
+  updates:

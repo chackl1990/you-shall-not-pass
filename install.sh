@@ -1,33 +1,142 @@
 #!/bin/sh
-# Install from a trusted local checkout with Docker Compose v2.
+# Rust preview only. Never invoke the production project's Compose file.
 set -eu
-cd -P -- "$(dirname -- "$0")"
-docker compose config --quiet
-existing=$(docker compose ps --all --quiet gate)
-if [ -n "$existing" ]; then
-    echo 'A gate container already exists. Use ./update.sh for an image rebuild.' >&2
-    exit 1
-fi
-docker compose build --pull gate
-docker compose run --rm --no-deps --pull never --entrypoint ruby gate --disable=all bin/ysnp isolation
-docker compose up -d --no-build --pull never gate
-docker compose ps gate
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+usage() {
+    echo 'Usage: ./install.sh [--data DIR]'
+    echo 'Build the isolated Rust preview from this checkout. Existing ./data is read-only.'
+    echo 'Use ./update.sh --rebuild-image to rebuild an installed preview.'
+}
 
-yellow='' reset=''
+action=install
+case ${1:-} in
+    --help|-h) usage; exit 0 ;;
+    --rebuild-image|--restart) action=$1; shift ;;
+esac
+source_dir=''
+mount=''
+if [ "$#" -ne 0 ]; then
+    [ "$#" -eq 2 ] && [ "$1" = --data ] && [ -n "$2" ] && [ "$action" != --restart ] || { usage >&2; exit 2; }
+    case "$2" in
+        /*) source_dir=$2 ;;
+        *) source_dir=$PWD/$2 ;;
+    esac
+fi
+cd -P -- "$(dirname -- "$0")"
+unset COMPOSE_FILE COMPOSE_ENV_FILES COMPOSE_PROJECT_NAME COMPOSE_PROFILES YSNP_RUST_DATA
+export COMPOSE_DISABLE_ENV_FILE=1 COMPOSE_REMOVE_ORPHANS=0
+probe_timeout=''
+compose() {
+    if [ -n "${YSNP_RUST_DATA:-}" ]; then
+        set -- -f dockerbuild/rust/install-data.yaml "$@"
+    fi
+    set -- docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml "$@"
+    if [ -n "$probe_timeout" ] && command -v timeout >/dev/null 2>&1; then
+        timeout "$probe_timeout" "$@"
+    else
+        "$@"
+    fi
+}
+
+yellow='' red='' reset=''
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
     yellow=$(printf '\033[33m')
+    red=$(printf '\033[31m')
     reset=$(printf '\033[0m')
 fi
-printf '\nFirst administrator setup\n'
-echo '1. Wait for management to start. Check the certificate fingerprint in a private terminal.'
-echo '   docker compose logs -f gate'
-echo '   Press Ctrl+C to leave the logs. The container keeps running.'
-printf '%s2. Open https://SERVER-IP:81 in your browser from a trusted network.%s\n' "$yellow" "$reset"
-echo '   Use your Docker host address and the published HTTPS management port.'
-echo '   Verify the SHA-256 fingerprint against the log before trusting the certificate.'
-echo '3. Create a one-time setup token on the Docker host with this command.'
-echo '   docker compose exec gate ruby bin/ysnp setup-token'
-echo '   The token is valid for 10 minutes. Run the command again for a new token.'
-echo '   A new token or a restart invalidates the previous token.'
-echo '4. Enter the token in the browser and create your first administrator account.'
-echo '   Once a management account exists, setup tokens are disabled.'
+
+existing=$(compose ps --all --quiet angie)
+if [ "$action" = install ]; then
+    [ -z "$existing" ] || fail 'The Rust preview already exists. Use ./update.sh.'
+    if [ -z "$source_dir" ] && { [ -e ./data ] || [ -L ./data ]; }; then
+        source_dir=$PWD/data
+    fi
+else
+    [ -n "$existing" ] || fail 'No Rust preview. Use ./install.sh first.'
+    # Recover the exact bind from the running container rather than assuming
+    # a new checkout uses the same data. An active APK override needs review.
+    mount=$(docker inspect --type container --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Type}} {{.RW}} {{.Source}}{{end}}{{end}}' "$existing")
+    case "$mount" in
+        '') ;;
+        'bind false /'*)
+            [ -z "$source_dir" ] || fail 'The installed preview already has a data bind. Omit --data to preserve it.'
+            source_dir=${mount#bind false }
+            ;;
+        *) fail 'Unexpected /data mount. Refusing to change this preview.' ;;
+    esac
+    if [ "$action" = --rebuild-image ]; then
+        patch=$(docker inspect --type container --format '{{range .Mounts}}{{if eq .Destination "/opt/angie/usr/sbin"}}patched{{end}}{{end}}' "$existing")
+        [ -z "$patch" ] || fail 'An Angie override is mounted. Rebuild with the reviewed override configuration to preserve the patch.'
+    fi
+fi
+
+if [ -n "$source_dir" ]; then
+    [ -d "$source_dir" ] && [ ! -L "$source_dir" ] || fail 'Expected an existing data directory, not a symlink.'
+    source_dir=$(cd -P -- "$source_dir" && pwd -P)
+    [ "$source_dir" != / ] || fail 'The root directory is not a data directory.'
+    first=$(find "$source_dir" -mindepth 1 -maxdepth 1 -print -quit)
+    if [ -n "$first" ]; then
+        db=$source_dir/gate.sqlite
+        for file in "$db" "$source_dir/master.key"; do
+            [ -f "$file" ] && [ -s "$file" ] && [ ! -L "$file" ] || fail 'Non-empty data requires regular gate.sqlite and master.key files.'
+        done
+        for file in "$db-wal" "$db-shm" "$db-journal"; do
+            [ ! -L "$file" ] && { [ ! -e "$file" ] || [ -f "$file" ]; } || fail 'Invalid SQLite sidecar.'
+        done
+        [ ! -s "$db-journal" ] || fail 'Rollback journal present. Use a consistent SQLite backup.'
+        if [ -e "$db-wal" ] || [ -e "$db-shm" ]; then
+            [ -f "$db-wal" ] && [ -s "$db-shm" ] || fail 'An active WAL needs both sidecars. Use a consistent SQLite backup.'
+        fi
+        export YSNP_RUST_DATA="$source_dir"
+        echo 'Existing data will be verified and mounted read-only. No migration or writes.'
+    elif [ -n "${mount:-}" ]; then
+        fail 'The previously mounted data directory is now empty.'
+    else
+        echo 'Empty data directory. Starting the isolated preview without a database.'
+    fi
+fi
+
+compose config --quiet
+if [ "$action" = --restart ]; then
+    probe() { compose exec -T --user 0:0 angie "$@"; }
+else
+    compose build --pull angie
+    probe() { entry=$1; shift; compose run --rm --no-deps --pull never --entrypoint "$entry" angie "$@"; }
+fi
+if [ -n "${YSNP_RUST_DATA:-}" ]; then
+    probe /usr/local/bin/ysnp-management check-store || fail 'Read-only data verification failed. Check the key and SQLite snapshot. No service changed.'
+fi
+probe /usr/local/bin/ysnp-update launch check
+
+if [ "$action" != install ]; then
+    printf '\n%sRestarting the Rust preview disconnects its clients and activates any staged binaries.\nWait for certificate work to finish. The legacy gateway stays running.%s\n' "$yellow" "$reset"
+    printf 'Type %syes%s to restart the Rust preview: ' "$red" "$reset"
+    IFS= read -r answer && [ "$answer" = yes ] || fail 'Preview left running without a restart.'
+fi
+after=$(compose ps --all --quiet angie)
+[ "$after" = "$existing" ] || fail 'Preview changed during preflight. Run the checks again.'
+case "$action" in
+    install) compose up -d --no-build --pull never --no-deps --no-recreate angie ;;
+    --restart) compose restart --no-deps angie ;;
+    --rebuild-image) compose up -d --no-build --pull never --no-deps --force-recreate angie ;;
+esac
+
+# A detached start can return while the TLS listener is still starting or
+# after the supervisor has failed. Never issue a token during this check.
+logs='docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml logs --tail 30 angie'
+deadline=$(( $(date +%s) + 30 ))
+while :; do
+    probe_timeout=$(( deadline - $(date +%s) ))
+    [ "$probe_timeout" -gt 0 ] || fail "Rust management was not ready within 30 seconds. Check $logs"
+    if compose exec -T --user 110:110 angie /usr/local/bin/ysnp-management ready >/dev/null 2>&1; then
+        break
+    fi
+    [ "$(date +%s)" -ge "$deadline" ] || sleep 1
+done
+probe_timeout=''
+compose ps angie
+printf '\n%sOpen https://127.0.0.1:8181 on the Docker host. Verify the TLS fingerprint before entering a token.%s\n' "$yellow" "$reset"
+echo "$logs"
+echo 'Generate a single-use token in a private terminal. It expires after 10 minutes.'
+echo 'docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml exec -T --user 110:110 angie /usr/local/bin/ysnp-management token'
+echo 'Generate a fresh token for each sensitive action.'

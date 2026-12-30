@@ -338,6 +338,9 @@ def smoke(token):
         page.fill("#f-domains", "test.device.example.org/path")
         for name in ("websockets", "block_exploits", "force_ssl", "http2", "http3"):
             assert page.locator(f"[name={name}]").is_checked(), name
+        buffering = page.locator('input[type=checkbox][name=proxy_request_buffering]')
+        assert buffering.count() == 1 and buffering.is_visible() and not buffering.is_checked()
+        assert page.get_by_role("checkbox", name="Response buffering", exact=True).is_visible()
         for name in ("proxy_redirect", "proxy_buffering", "acme_passthrough"):
             assert not page.locator(f"[name={name}]").is_checked(), name
         page.get_by_role("tab", name="SSL/TLS", exact=True).click()
@@ -374,7 +377,7 @@ def smoke(token):
         body_switch.check()
         limit.fill("125m")
         assert page.input_value("#f-client_body_buffer_size") == "128k"
-        buffering = page.locator('input[type=checkbox][name=proxy_request_buffering]')
+        assert buffering.is_hidden()
         page.get_by_role("button", name="Upload · 256 KiB").click()
         assert page.input_value("#f-client_body_buffer_size") == "256k"
         assert buffering.is_checked()
@@ -385,6 +388,8 @@ def smoke(token):
         assert page.input_value("#f-client_body_buffer_size") == "128k"
         assert page.input_value("#f-proxy_read_timeout") == "3600s"
         page.get_by_role("tab", name="General").click()
+        assert buffering.is_visible() and buffering.is_checked()
+        assert not page.locator("[name=proxy_buffering]").is_checked()
         port = page.locator("#f-port").bounding_box()
         toggle = page.locator("[name=websockets]").bounding_box()
         assert toggle["y"] >= port["y"] + port["height"]
@@ -406,6 +411,7 @@ def smoke(token):
         page.click("[data-add-domain]")
         page.locator("[data-remove-domain]").last.click()
         page.select_option("#f-type","redirect")
+        assert buffering.is_hidden()
         assert page.locator("#f-upstream_http_version").is_hidden()
         page.fill("#f-redirect_url","https://127.0.0.1:18444")
         page.get_by_role("tab", name="Login").click()

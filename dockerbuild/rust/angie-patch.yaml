@@ -1,0 +1,25 @@
+# Override only for a staged, approved Angie APK pair. Recreate to apply.
+services:
+  angie:
+    volumes:
+      - type: volume
+        source: updates
+        target: /opt/angie/usr/sbin
+        read_only: true
+        volume:
+          nocopy: true
+          subpath: angie/${ANGIE_PATCH:?Set the staged version}/sbin
+      - type: volume
+        source: updates
+        target: /opt/angie/usr/lib/angie/modules
+        read_only: true
+        volume:
+          nocopy: true
+          subpath: angie/${ANGIE_PATCH:?Set the staged version}/modules
+      - type: volume
+        source: updates
+        target: /etc/ysnp
+        read_only: true
+        volume:
+          nocopy: true
+          subpath: angie/${ANGIE_PATCH:?Set the staged version}/meta

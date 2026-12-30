@@ -1,5 +1,16 @@
 # Security notes for private testing
 
+## Rust migration preview
+
+The [rust-dev preview](docs/rust-migration.md) is not a production gateway. Keep it on a separate, trusted Docker network. Compose publishes the management console on IPv4 loopback only. Containers on the same network can still reach it. Compare the temporary certificate fingerprint with the local startup log. Do not copy tokens into logs or tickets. The preview has one temporary administrator session, single-use codes and separate confirmation per change. It does not import login permissions or apply the gateway's IP filters.
+
+The final image has a read-only root. The Angie guard enters a private filesystem root, drops privileges and capabilities, restricts reads with Landlock and checks the executable and headers-more module against an external read-only baseline. The seccomp listener authorizes the initial trusted execution once. Workers inherit the restrictions. Angie can write to separate non-executable log and cache tmpfs mounts of 32 and 96 MiB. The Rust services, APK, update volume, installation keys, database and host shell are outside its root. These controls limit file access and new program execution. They cannot prevent malicious behavior inside a compromised process, network traffic, misuse of open descriptors or resource exhaustion.
+
+Treat the Docker host, image builder, root update broker, signing keys and update volume as trusted. Signed applications and Angie packages follow separate verification paths. A valid signature alone does not establish safety or freshness. Verify the intended release and review any rollback. There is no automated publication workflow on this branch. Existing data is only checked read-only. Never treat a successful check as authorization to expose ports or retire the previous installation.
+
+## Ruby gateway
+
+
 - Keep the administrative port on a trusted network and use a dedicated hostname with a verified certificate. Browser cookies are shared across ports on one hostname. Never give an untrusted upstream the same origin as the management service.
 - Choose trusted managers. They can change the upstream, login method, access assignments and reachable network destinations of their assigned services. The central save boundary prevents them from changing domain/wildcard/path identities, certificates, stream listening ports/protocols, authorization hostnames or upstream trust settings. Internal destination reachability remains a deployment risk. This project has user separation and no tenant isolation. Restrict network egress at the deployment boundary.
 - Apply the same network restrictions to UDP 443 and TCP 443 when [HTTP/3](docs/proxy.md#http3-per-host) is enabled. Traffic reaching the gateway through another proxy may use a different HTTP version from the browser.

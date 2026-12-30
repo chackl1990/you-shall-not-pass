@@ -1,0 +1,11 @@
+**
+!LICENSE
+!rust/Cargo.toml
+!rust/Cargo.lock
+!rust/src/**/*.rs
+!dockerbuild/update-signing.pub
+!dockerbuild/rust/ysnp.conf
+!app/public/auth.js
+!app/public/form.css
+!app/public/form.js
+!app/public/stream.js

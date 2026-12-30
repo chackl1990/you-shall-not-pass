@@ -34,3 +34,5 @@ __pycache__/
 # Personal Obsidian settings and deleted notes
 /docs/.obsidian/
 /docs/.trash/
+
+/rust/target/

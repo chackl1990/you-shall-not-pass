@@ -305,7 +305,7 @@ pub fn save(db: &Connection, kind: &str, value: &mut Value) -> Result<i64> {
 pub fn get(db: &Connection, kind: &str, id: i64) -> Result<Value> {
     let mut query = db.prepare_cached("SELECT id,payload FROM records WHERE kind=? AND id=?")?;
     let mut rows = query.query((kind, id))?;
-    Ok(record(rows.next()?.ok_or("missing record")?)?.1)
+    Ok(service_record(kind, rows.next()?.ok_or("missing record")?)?.1)
 }
 
 pub fn enabled_user(db: &Connection, username: &str) -> Result<Value> {
@@ -375,7 +375,7 @@ pub fn all(db: &Connection, kind: &str) -> Result<Vec<Value>> {
         if result.len() >= 65536 {
             return Err("record limit".into());
         }
-        let (id, mut value) = record(row)?;
+        let (id, mut value) = service_record(kind, row)?;
         if kind == "user_lists" && value["type"] != "local" {
             value = json!({"id":id,"name":value["name"],"type":"retired","enabled":false});
         }
@@ -412,7 +412,7 @@ pub fn recent(db: &Connection, kind: &str, limit: i64) -> Result<Vec<Value>> {
     let mut cursor = q.query((kind, limit.clamp(1, 10000)))?;
     let mut rows = Vec::new();
     while let Some(row) = cursor.next()? {
-        rows.push(record(row)?.1);
+        rows.push(service_record(kind, row)?.1);
     }
     Ok(rows)
 }

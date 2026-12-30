@@ -43,6 +43,8 @@ Keep the independent reference checkout on `main`. Preserve the existing Compose
 
 ### Existing directory on a new host
 
+**Existing HTTPS destinations.** A stored proxy with no explicit TLS policy, or with verification turned off but no confirmed exception, starts with certificate verification enabled. This default is applied when reading the record. It does not rewrite the host on startup. A self-signed or mismatched backend can now return 502. Open **Hosts → General**, check the expected certificate name and add the private CA where appropriate. Only a confirmed per-host exception can disable verification for the primary destination. HTTPS locations keep their own identity checks. See [testing the primary destination](proxy.md#test-the-primary-destination).
+
 For a host path of `/data`, use the following in a fresh checkout. The variable is also important for later manual Compose commands. Retain it in your private project environment.
 
 ```sh

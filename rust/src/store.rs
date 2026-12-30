@@ -211,6 +211,23 @@ fn record(row: &rusqlite::Row<'_>) -> Result<(i64, Value)> {
     Ok((id, v))
 }
 
+// Older Ruby proxies can lack a TLS selection, or store "verify: false"
+// without the separate risk acknowledgement. Resolve these rows on read,
+// both for the gateway and for GUI/API edits. Never persist a migration on
+// startup. New writes and contradictory switches still use strict validation.
+fn service_record(kind: &str, row: &rusqlite::Row<'_>) -> Result<(i64, Value)> {
+    let (id, mut value) = record(row)?;
+    if kind == "hosts"
+        && value["type"] == "proxy"
+        && value["scheme"] == "https"
+        && value.get("upstream_verify").is_none_or(|v| v == false)
+        && value.get("upstream_insecure").is_none_or(|v| v == false)
+    {
+        value["upstream_verify"] = json!(true);
+    }
+    Ok((id, value))
+}
+
 pub fn inspect(dir: &Path) -> Result<usize> {
     verified_read(dir, |db| {
         let mut st = db.prepare("SELECT id,payload FROM records")?;
@@ -781,7 +798,7 @@ pub fn gateway_from(db: &Connection, secrets: &Secrets) -> Result<GatewayData> {
             budget = budget
                 .checked_sub(row.get_ref(1)?.as_bytes()?.len())
                 .ok_or("gateway snapshot limit")?;
-            values.push(record(row)?.1);
+            values.push(service_record(kind, row)?.1);
         }
         Ok(values)
     };
@@ -817,6 +834,53 @@ pub fn gateway_from(db: &Connection, secrets: &Secrets) -> Result<GatewayData> {
         user_lists: collect("user_lists", 4096)?,
         certificates: collect("certificates", 4096)?,
     })
+}
+
+#[test]
+fn legacy_proxy_tls_is_verified_unless_the_primary_exception_was_acknowledged() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    db.execute_batch(
+        r#"CREATE TABLE records (id INTEGER, kind TEXT, payload TEXT);
+           INSERT INTO records VALUES (1,'settings','{"id":1}');"#,
+    )?;
+    let key = Secrets::new(&[2; 32])?;
+    for (verify, risk, checked) in [
+        (None, None, true),
+        (Some(false), None, true),
+        (Some(false), Some(false), true),
+        (Some(true), None, true),
+        (Some(false), Some(true), false),
+    ] {
+        let mut host = json!({"id":7,"enabled":true,"type":"proxy","domains":["old.test"],
+        "scheme":"https","target":"192.0.2.1","port":443,"locations":[
+            {"path":"/other","scheme":"https","target":"192.0.2.2","port":443}
+        ]});
+        if let Some(value) = verify {
+            host["upstream_verify"] = json!(value);
+        }
+        if let Some(value) = risk {
+            host["upstream_insecure"] = json!(value);
+        }
+        db.execute("DELETE FROM records WHERE kind='hosts'", [])?;
+        db.execute(
+            "INSERT INTO records VALUES (7,'hosts',?)",
+            [host.to_string()],
+        )?;
+        let data = gateway_from(&db, &key)?;
+        assert_eq!(data.hosts[0]["upstream_verify"], checked);
+        assert_eq!(managed::get(&db, "hosts", 7)?, data.hosts[0]);
+        assert_eq!(managed::all(&db, "hosts")?, data.hosts);
+        let config = crate::routes::live::render(&data, false)?.config;
+        assert!(config.contains("proxy_ssl_verify on;"));
+        assert_eq!(config.contains("proxy_ssl_verify off;"), !checked);
+        assert!(config.contains("proxy_ssl_name 192.0.2.2;"));
+        let saved: String =
+            db.query_row("SELECT payload FROM records WHERE kind='hosts'", [], |r| {
+                r.get(0)
+            })?;
+        assert_eq!(saved, host.to_string());
+    }
+    Ok(())
 }
 
 // Authenticate each saved factor before attaching private, in-memory fields.

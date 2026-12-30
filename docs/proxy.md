@@ -97,10 +97,10 @@ A gateway worker checks TLS ALPN on TCP and, for the HTTP/3 limit, QUIC on UDP. 
 
 Enable **Hosts → General → WebSocket upgrade** independently of **Upstream HTTP version**. Check older hosts because versions that disabled WebSockets when choosing HTTP/2 or HTTP/3 may have saved the switch as off. New hosts default to on. No database conversion is required.
 
-| Incoming request with upgrades enabled | Selected HTTP/2 backend | Selected HTTP/3 backend |
 | Incoming request with upgrades enabled | Up to HTTP/2 | Up to HTTP/3 |
-| Ordinary page, API or media request | HTTP/2 over TLS/TCP | HTTP/3 over QUIC/UDP |
+| --- | --- | --- |
 | Ordinary page, API or media request | Best available up to HTTP/2 | Best available up to HTTP/3 |
+| Classic WebSocket upgrade | HTTP/1.1 over TLS/TCP | HTTP/1.1 over TLS/TCP |
 
 Allow TCP on the same backend port as UDP for a QUIC origin that also serves WebSockets. The backend must speak HTTP/1.1 there. A WebSocket connection can coexist with a page served over HTTP/3. Failed normal requests are never replayed on another transport.
 
@@ -139,13 +139,13 @@ Initial startup also validates the rendered configuration. An ambiguous transact
 
 ### HTTP/3 per host
 
-**Hosts → SSL/TLS → HTTP/2** and **HTTP/3** control how clients reach Angie. Both default to on. HTTP/3 includes HTTP/2 and HTTP/1.1, including on an older host saved with HTTP/3 on and HTTP/2 off. Turning off HTTP/2 clears HTTP/3. Turning off only HTTP/3 leaves HTTP/2 available. An assigned certificate, Force HTTPS, a login requirement or the management console type activates host HTTPS. Without HTTPS both switches are off and unavailable.
+**Hosts → SSL/TLS → HTTP/2** and **HTTP/3** control how clients reach Angie. Both default to on. HTTP/2 also accepts HTTP/1.1 and HTTP/1.0. HTTP/3 accepts all three lower versions, even on an older host saved with HTTP/3 on and HTTP/2 off. Turning off HTTP/2 clears HTTP/3. Turning off only HTTP/3 leaves HTTP/2 available. An assigned certificate, Force HTTPS, a login requirement or the management console type activates host HTTPS. Without HTTPS both switches are off and unavailable.
 
 | Host | Destination and all custom locations | Client options | Upstream options |
 | --- | --- | --- | --- |
 | HTTP only | HTTP or HTTPS | HTTP/1.x | HTTP/1.1 |
 | HTTPS enabled | At least one plain HTTP target | HTTP/1.x, HTTP/2, HTTP/3 | HTTP/1.1 |
-| HTTPS enabled | All HTTPS | HTTP/1.x, HTTP/2, HTTP/3 | HTTP/1.1, HTTP/2 or HTTP/3 |
+| HTTPS enabled | All HTTPS | HTTP/1.x, HTTP/2, HTTP/3 | HTTP/1.1, up to HTTP/2 or up to HTTP/3 |
 
 ![Client TLS protocol controls](screenshots/websocket-client.png)
 

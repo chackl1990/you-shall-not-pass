@@ -59,6 +59,35 @@ Local Alpine Linux 6.18.71 VM tests used two CPU-bound tasks per virtual CPU for
 
 NPM is a separate format. Use the [Rust importer on a separate offline snapshot](rust-components.md#try-a-read-only-npm-preview). Never point the import destination at live data.
 
+## Inspect a snapshot
+
+After signing in, select **Inventory** in the sidebar. Counts cover saved hosts, streams, network lists, management users, application members and certificates. Up to 100 hosts and 100 streams appear in detail. Host rows show up to 16 normalized domains, their saved state and the stored request buffering setting. An inherited setting may be affected by custom directives. Stream rows show the saved listening port and TCP or UDP selection. Neither view indicates traffic is flowing.
+
+The first authenticated request loads a bounded, filtered snapshot. The broker caches the result in memory until restart. A separate inspection process reads only the database, its WAL files and the key. It returns no credentials, upstream targets, host path suffixes or certificate bytes. If a data check fails, the page reports that the inventory is unavailable.
+
+To evaluate a static IP decision against the mounted backup, replace the sample scope and address. Use an actual ID from Inventory. Supported scopes are `hosts:ID`, `streams:ID`, `admin`, `global` and `metrics`.
+
+```sh
+docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml exec -T --user 0:0 angie /usr/local/bin/ysnp-management check-access hosts:2 192.0.2.5
+```
+
+This command reads the mounted snapshot on each invocation. It does not write an audit entry, grant access or test passwords. A successful command means that evaluation finished. Read the decision and lock status. Even an **Allow** result cannot grant management access or a stream session. Missing lists, invalid rules and dynamic sources without trusted data cannot generate an affirmative decision. Cloudflare, country lists, DNS and feed refreshes are not connected to the preview.
+
+## Console locks and recovery
+
+A failed sign-in or sensitive confirmation starts a five-second delay. A blocked retry returns HTTP 429 with `Retry-After` without testing another code. A 60-second window permits five failures per address or IPv6 /64 and 60 per service for each stage. The preview uses the direct peer address. A tunnel or shared NAT can give several people the same address.
+
+Five consecutive failed checks for the same exact address across sign-in and confirmations create a persistent soft lock. A correct code cannot unlock it. A successful check before the fifth failure resets the consecutive count. The service stores locks and up to 2,048 recent login records in the separate `console` volume. Preserve that volume and the `updates` volume across restarts. The check never writes to the original gateway database.
+
+List blocked addresses in a trusted terminal. Replace the example address with the one displayed. The second command removes only that address's automatic console soft lock and counter. It does not clear unrelated restrictions, a temporary cooldown or any record in the legacy gateway.
+
+```sh
+docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml exec -T --user 110:110 angie /usr/local/bin/ysnp-management blocked
+docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml exec -T --user 110:110 angie /usr/local/bin/ysnp-management unblock 192.0.2.5
+```
+
+Wait for the temporary window to expire and generate a fresh sign-in code below.
+
 ## Open Updates
 
 From the checkout on the Docker host, display the TLS certificate SHA-256 fingerprint and issue a single-use code in a private terminal.
@@ -143,6 +172,6 @@ The pair and baseline must be mounted read-only together. If preflight fails, ke
 
 ## Verification and release blockers
 
-Run `sh dockerbuild/test/compose_scripts.sh` at the repository root and `cargo test --locked --release --all-targets` in `rust/`. Shell tests simulate Docker and cannot establish Docker compatibility. The examples in `rust/examples` are disposable VM probes. The console example changes the saved channel and session. The upload example needs the test locations from `dockerbuild/rust-probe/upload.conf`. Never add those test paths to a public listener.
+Run `sh dockerbuild/test/compose_scripts.sh` at the repository root and `cargo test --locked --release --all-targets` in `rust/`. The script tests simulate Docker. On a dedicated Docker test host with Python 3, run `sh dockerbuild/test/rust_preview.sh --run` for a disposable capped build, startup, console checks and image inspection without published ports or gateway data. This opt-in test returns 77 if the Docker daemon is unavailable. The examples in `rust/examples` are disposable VM probes. The console example changes the saved channel and session. The upload example needs the test locations from `dockerbuild/rust-probe/upload.conf`. Never add those test paths to a public listener.
 
-The preview is missing the complete management API and dashboard, role and application policy enforcement, account and service throttling, host and stream editors and configuration generation, integrated browser grants, certificate issuance and renewal, DNS provider adapters, live monitoring, log archive, backups and restore. The request buffering switch in the existing Ruby editor is separate from the preview console. See [component boundaries](rust-components.md). Require end-to-end equivalence tests on both architectures and a successful real Docker deployment before any production migration.
+The preview is missing the complete management API and dashboard, integrated gateway roles, application policy enforcement and per-account throttling on live traffic, host and stream editors and configuration generation, integrated browser grants, certificate issuance and renewal, DNS provider adapters, live monitoring, log archive, backups and restore. The request buffering switch in the existing Ruby editor is separate from the preview console. See [component boundaries](rust-components.md). Require end-to-end equivalence tests on both architectures and a successful real Docker deployment before any production migration.

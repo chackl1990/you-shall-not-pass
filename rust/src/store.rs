@@ -6,7 +6,7 @@ use aes_gcm::{
 use argon2::password_hash::rand_core::{OsRng, RngCore};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rusqlite::{Connection, OpenFlags};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     fs,
     io::{self, Read},
@@ -108,7 +108,7 @@ fn immutable_uri(dir: &Path) -> Result<String> {
     Ok(uri)
 }
 
-pub fn inspect(dir: &Path) -> Result<usize> {
+fn verified_read<T>(dir: &Path, read: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
     let mut key = fs::File::options()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
@@ -144,16 +144,17 @@ pub fn inspect(dir: &Path) -> Result<usize> {
     } else {
         Connection::open_with_flags(&path, flags)?
     };
-    let count = inspect_rows(&db, &secrets)?;
+    verify_store(&db, &secrets)?;
+    let result = read(&db)?;
     // Reject a race with writer startup or a database replacement. Live
     // readers already have a consistent transaction maintained by SQLite.
     if snapshot && (!offline(dir)? || before != fingerprint()?) {
         return Err("database changed during read-only verification".into());
     }
-    Ok(count)
+    Ok(result)
 }
 
-fn inspect_rows(db: &Connection, secrets: &Secrets) -> Result<usize> {
+fn verify_store(db: &Connection, secrets: &Secrets) -> Result<()> {
     db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; BEGIN;")?;
     let check: String = db.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
     if check != "ok" {
@@ -176,17 +177,141 @@ fn inspect_rows(db: &Connection, secrets: &Secrets) -> Result<usize> {
     if secrets.decrypt(&metrics)?.is_empty() {
         return Err("empty metrics credential".into());
     }
-    let mut st = db.prepare("SELECT id,payload FROM records")?;
-    let mut rows = st.query([])?;
-    let mut count = 0;
-    while let Some(row) = rows.next()? {
-        let v: Value = serde_json::from_str(&row.get::<_, String>(1)?)?;
-        if v["id"].as_i64() != Some(row.get(0)?) {
-            return Err("record id mismatch".into());
-        }
-        count += 1;
+    Ok(())
+}
+
+fn record(row: &rusqlite::Row<'_>) -> Result<(i64, Value)> {
+    let id: i64 = row.get(0)?;
+    let v: Value = serde_json::from_slice(row.get_ref(1)?.as_bytes()?)?;
+    if v["id"].as_i64() != Some(id) {
+        return Err("record id mismatch".into());
     }
-    Ok(count)
+    Ok((id, v))
+}
+
+pub fn inspect(dir: &Path) -> Result<usize> {
+    verified_read(dir, |db| {
+        let mut st = db.prepare("SELECT id,payload FROM records")?;
+        let mut rows = st.query([])?;
+        let mut count = 0;
+        while let Some(row) = rows.next()? {
+            record(row)?;
+            count += 1;
+        }
+        Ok(count)
+    })
+}
+
+// Show only the server_name portion. Source folders may contain private
+// identifiers. Match Ruby's host labels, including wildcard and local names.
+fn authority(source: &str) -> Option<String> {
+    let name = source.split('/').next()?;
+    if name.is_empty() || name.len() > 253 {
+        return None;
+    }
+    if name.contains(':') {
+        return name
+            .parse::<std::net::Ipv6Addr>()
+            .ok()
+            .map(|ip| ip.to_string());
+    }
+    let bare = name.strip_prefix("*.").unwrap_or(name);
+    bare.split('.')
+        .all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        })
+        .then(|| name.to_ascii_lowercase())
+}
+
+fn domains(v: &Value) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut remaining = 640;
+    if let Some(items) = v.as_array() {
+        for name in items.iter().filter_map(Value::as_str).filter_map(authority) {
+            if names.contains(&name) {
+                continue;
+            }
+            // Names are ASCII and need no JSON escapes. Reserve both quotes
+            // and the comma so large aliases never crowd out later hosts.
+            if name.len() + 3 > remaining {
+                break;
+            }
+            remaining -= name.len() + 3;
+            names.push(name);
+            if names.len() == 16 {
+                break;
+            }
+        }
+    }
+    names
+}
+
+fn summary(kind: &str, id: i64, v: &Value) -> Option<Value> {
+    let enabled = v.get("enabled").is_none_or(|value| value == true);
+    if kind == "hosts" {
+        let host_type = match v["type"].as_str() {
+            Some(t @ ("proxy" | "redirect" | "dead" | "management")) => t,
+            _ => "unknown",
+        };
+        let buffering = if host_type == "proxy" {
+            v["proxy_request_buffering"].as_bool()
+        } else {
+            None
+        };
+        Some(
+            json!({"id":id,"domains":domains(&v["domains"]),"enabled":enabled,"kind":host_type,"buffering":buffering}),
+        )
+    } else {
+        let field = &v["incoming_port"];
+        let port = field
+            .as_u64()
+            .or_else(|| field.as_str()?.parse().ok())
+            .filter(|p| (1..=65535).contains(p))?;
+        Some(
+            json!({"id":id,"port":port,"tcp":v["tcp"]==true,"udp":v["udp"]==true,"enabled":enabled}),
+        )
+    }
+}
+
+// One read transaction. Counts cover every row, while previews are bounded
+// and never copy raw records, credentials, targets or certificate material.
+pub fn inventory(dir: &Path) -> Result<Value> {
+    verified_read(dir, |db| {
+        let mut report = json!({"counts":{},"hosts":[],"streams":[]});
+        let mut count = db.prepare("SELECT count(*) FROM records WHERE kind=?")?;
+        let mut sample =
+            db.prepare("SELECT id,payload FROM records WHERE kind=? ORDER BY id LIMIT 100")?;
+        for kind in [
+            "hosts",
+            "streams",
+            "lists",
+            "users",
+            "members",
+            "certificates",
+        ] {
+            let total: i64 = count.query_row([kind], |r| r.get(0))?;
+            report["counts"][kind] = json!(total);
+            if matches!(kind, "hosts" | "streams") {
+                let mut rows = sample.query([kind])?;
+                let data = report[kind].as_array_mut().unwrap();
+                while let Some(row) = rows.next()? {
+                    let (id, v) = record(row)?;
+                    if let Some(entry) = summary(kind, id, &v) {
+                        data.push(entry);
+                    }
+                }
+            }
+        }
+        if serde_json::to_vec(&report)?.len() > 96 * 1024 {
+            return Err("inventory size limit".into());
+        }
+        Ok(report)
+    })
 }
 
 #[test]
@@ -201,14 +326,10 @@ fn roundtrip() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn live_and_checkpointed_wal_are_both_readable_without_writes() -> Result<()> {
-    let dir = std::env::temp_dir().join(format!("ysnp-wal ?#%{}", std::process::id()));
-    fs::create_dir(&dir)?;
-    let path = dir.join("gate.sqlite");
-    let wal = dir.join("gate.sqlite-wal");
-    let shm = dir.join("gate.sqlite-shm");
+#[cfg(test)]
+fn fixture(dir: &Path) -> Result<Connection> {
     let key = dir.join("master.key");
+    let path = dir.join("gate.sqlite");
     fs::write(&key, [7; 32])?;
     let secrets = Secrets::new(&[7; 32])?;
     let writer = Connection::open(&path)?;
@@ -226,12 +347,25 @@ fn live_and_checkpointed_wal_are_both_readable_without_writes() -> Result<()> {
         "INSERT INTO metrics_auth VALUES (1,?)",
         [secrets.encrypt(b"metrics fixture")?],
     )?;
+    Ok(writer)
+}
+
+#[test]
+fn live_and_checkpointed_wal_are_both_readable_without_writes() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!("ysnp-wal ?#%{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let path = dir.join("gate.sqlite");
+    let wal = dir.join("gate.sqlite-wal");
+    let shm = dir.join("gate.sqlite-shm");
+    let key = dir.join("master.key");
+    let writer = fixture(&dir)?;
     writer.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
     let checkpoint = fs::read(&path)?;
     writer.execute("INSERT INTO records VALUES (2,'hosts',?)", [r#"{"id":2}"#])?;
     let pending = fs::read(&wal)?;
     assert!(!pending.is_empty());
     assert_eq!(inspect(&dir)?, 2); // The second row exists only in WAL.
+    assert_eq!(inventory(&dir)?["counts"]["hosts"], 1);
     assert_eq!(checkpoint, fs::read(&path)?);
     assert_eq!(pending, fs::read(&wal)?);
     drop(writer);
@@ -249,6 +383,194 @@ fn live_and_checkpointed_wal_are_both_readable_without_writes() -> Result<()> {
     fs::remove_file(&wal)?;
     fs::write(&key, [8; 32])?;
     assert!(inspect(&dir).is_err());
+    assert!(inventory(&dir).is_err());
     fs::remove_dir_all(&dir)?;
+    Ok(())
+}
+
+#[test]
+fn inventory_is_bounded_and_exposes_only_public_route_metadata() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!("ysnp-inventory-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let writer = fixture(&dir)?;
+    let insert = |kind: &str, mut payload: Value| -> Result<()> {
+        payload["password"] = json!("PRIVATE");
+        payload["target"] = json!("PRIVATE");
+        writer.execute(
+            "INSERT INTO records VALUES (?,?,?)",
+            rusqlite::params![payload["id"].as_i64().unwrap(), kind, payload.to_string()],
+        )?;
+        Ok(())
+    };
+    for (i, kind) in ["lists", "users", "members", "certificates", "login_logs"]
+        .iter()
+        .enumerate()
+    {
+        insert(kind, json!({"id":i+2}))?;
+    }
+    insert(
+        "hosts",
+        json!({"id":10,"type":"proxy","domains":["App.Test/PRIVATE","APP.test","*.example.org","<PRIVATE>","https://PRIVATE","user:PRIVATE@test","::1"],"proxy_request_buffering":false,"proxy_buffering":true}),
+    )?;
+    insert(
+        "hosts",
+        json!({"id":11,"type":"PRIVATE","domains":["-PRIVATE","PRIVATE."],"enabled":false}),
+    )?;
+    insert(
+        "streams",
+        json!({"id":12,"incoming_port":"3389","port":9999,"tcp":true,"udp":false,"enabled":false}),
+    )?;
+    let small = inventory(&dir)?;
+    assert_eq!(
+        small,
+        json!({
+            "counts":{"hosts":2,"streams":1,"lists":1,"users":1,"members":1,"certificates":1},
+            "hosts":[{"id":10,"kind":"proxy","domains":["app.test","*.example.org","::1"],"buffering":false,"enabled":true},
+                     {"id":11,"kind":"unknown","domains":[],"buffering":null,"enabled":false}],
+            "streams":[{"id":12,"port":3389,"tcp":true,"udp":false,"enabled":false}]
+        })
+    );
+    let aliases = (0..35)
+        .map(|i| format!("{}-{i}.example.test", "n".repeat(55)))
+        .collect::<Vec<_>>();
+    for id in 20..125 {
+        insert(
+            "hosts",
+            json!({"id":id,"type":"proxy","domains":aliases,"proxy_request_buffering":true}),
+        )?;
+        insert(
+            "streams",
+            json!({"id":id+200,"incoming_port":65535,"udp":true}),
+        )?;
+    }
+    drop(writer);
+    let large = inventory(&dir)?;
+    assert_eq!(large["counts"]["hosts"], 107);
+    assert_eq!(large["counts"]["streams"], 106);
+    assert_eq!(large["hosts"].as_array().unwrap().len(), 100);
+    assert_eq!(large["streams"].as_array().unwrap().len(), 100);
+    assert_eq!(large["hosts"][2]["buffering"], true);
+    let output = serde_json::to_string(&large)?;
+    assert!(output.len() <= 96 * 1024 && !output.contains("PRIVATE"));
+    fs::remove_dir_all(&dir)?;
+    Ok(())
+}
+
+/// Resolve a saved network policy against a single consistent read transaction.
+/// This diagnostic never creates a session, login log or stream permission.
+pub fn network_policy(dir: &Path, scope: &str) -> Result<crate::access::Policy> {
+    use crate::access::Policy;
+    let service = match scope {
+        "admin" | "global" => None,
+        _ => {
+            let (kind, number) = scope
+                .split_once(':')
+                .ok_or("expected hosts:ID or streams:ID")?;
+            if !matches!(kind, "hosts" | "streams") {
+                return Err("unknown service scope".into());
+            }
+            let id = number.parse::<i64>()?;
+            if id <= 0 || id.to_string() != number {
+                return Err("invalid resource id".into());
+            }
+            Some((kind, id))
+        }
+    };
+    verified_read(dir, |db| {
+        let one = |kind: &str, id: i64| -> Result<Value> {
+            let mut query = db.prepare("SELECT id,payload FROM records WHERE kind=?1 AND id=?2")?;
+            let mut rows = query.query((kind, id))?;
+            Ok(record(rows.next()?.ok_or("missing configuration record")?)?.1)
+        };
+        let settings = one("settings", 1)?;
+        let resource = service.map(|(kind, id)| one(kind, id)).transpose()?;
+        let mut budget = 16usize * 1024 * 1024;
+        let mut collect =
+            |sql: &str, parameters: &[&dyn rusqlite::ToSql], limit: usize| -> Result<Vec<Value>> {
+                let mut query = db.prepare(sql)?;
+                let mut rows = query.query(parameters)?;
+                let mut out = Vec::new();
+                while let Some(row) = rows.next()? {
+                    if out.len() == limit {
+                        return Err("policy row limit exceeded".into());
+                    }
+                    budget = budget
+                        .checked_sub(row.get_ref(1)?.as_bytes()?.len())
+                        .ok_or("policy input limit")?;
+                    out.push(record(row)?.1);
+                }
+                Ok(out)
+            };
+        let lists = collect(
+            "SELECT id,payload FROM records WHERE kind='lists'",
+            &[],
+            4096,
+        )?;
+        let locks = collect(
+            "SELECT id,payload FROM records WHERE kind='locks' AND json_extract(payload,'$.scope') IN ('global',?1)",
+            &[&scope],
+            65536,
+        )?;
+        Policy::compile(&settings, resource.as_ref(), scope, &lists, &locks)
+    })
+}
+
+#[test]
+fn saved_policy_reads_the_correct_service_and_pending_locks() -> Result<()> {
+    use crate::access::{Decision, Reason};
+    let dir = std::env::temp_dir().join(format!("ysnp-policy-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let writer = fixture(&dir)?;
+    let save = |kind: &str, v: Value| -> Result<()> {
+        writer.execute(
+            "INSERT INTO records VALUES (?,?,?)",
+            rusqlite::params![v["id"].as_i64().unwrap(), kind, v.to_string()],
+        )?;
+        Ok(())
+    };
+    save(
+        "lists",
+        json!({"id":8,"name":"Build","type":"network","entries":["192.0.2.0/24"]}),
+    )?;
+    save(
+        "hosts",
+        json!({"id":2,"allow_ids":[8],"default_rule":"deny","login":"gui"}),
+    )?;
+    save("streams", json!({"id":3,"enabled":false}))?;
+    let ip = "192.0.2.5";
+    let host = network_policy(&dir, "hosts:2")?;
+    assert_eq!(host.check(ip, 50), Decision::Login);
+    assert_eq!(
+        host.check("198.51.100.1", 50),
+        Decision::Deny(Reason::DefaultDeny)
+    );
+    assert_eq!(
+        network_policy(&dir, "streams:3")?.check(ip, 50),
+        Decision::Deny(Reason::Disabled)
+    );
+    save(
+        "locks",
+        json!({"id":9,"scope":"hosts:2","type":"hard","rule":ip}),
+    )?;
+    assert_eq!(
+        network_policy(&dir, "hosts:2")?.check(ip, 50),
+        Decision::Deny(Reason::HardLock)
+    );
+    assert_eq!(
+        network_policy(&dir, "admin")?.check(ip, 50),
+        Decision::Allow
+    );
+    for invalid in [
+        "hosts:3",
+        "streams:2",
+        "hosts:02",
+        "users:1",
+        "hosts:0",
+        "../admin",
+    ] {
+        assert!(network_policy(&dir, invalid).is_err());
+    }
+    drop(writer);
+    fs::remove_dir_all(dir)?;
     Ok(())
 }

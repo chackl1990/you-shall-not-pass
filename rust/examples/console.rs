@@ -118,6 +118,8 @@ fn main() -> Result<()> {
             .with_root_certificates(roots)
             .with_no_client_auth(),
     ));
+    let anonymous = client.request("/inventory", "", "", ORIGIN, 200)?;
+    assert!(!anonymous.contains("Record counts") && anonymous.contains("action=\"/login\""));
     let initial = client.request("/", "", "", ORIGIN, 200)?;
     let nonce = cookie(&initial, CSRF)?;
     assert!(
@@ -126,12 +128,42 @@ fn main() -> Result<()> {
     );
     let signin = format!("_csrf={nonce}&token={}", token()?);
     let initial_cookie = format!("{CSRF}={nonce}");
+    let mode = std::env::args().nth(1);
+    if mode.as_deref() == Some("--locked") {
+        // A fresh code must still fail after the process and memory windows reset.
+        client.request("/login", &initial_cookie, &signin, ORIGIN, 403)?;
+        println!("Persistent console lock rejected a valid code");
+        return Ok(());
+    }
     let signed = client.request("/login", &initial_cookie, &signin, ORIGIN, 303)?;
+    match mode.as_deref() {
+        Some("--lock") => {
+            // The successful sign-in cleared any old consecutive counter.
+            for attempt in 1..=5 {
+                if attempt > 1 {
+                    std::thread::sleep(Duration::from_secs(5));
+                }
+                client.request("/login", &initial_cookie, &signin, ORIGIN, 403)?;
+                client.request("/login", &initial_cookie, &signin, ORIGIN, 429)?;
+            }
+            println!("Five actual failures interleaved with blocked retries");
+            return Ok(());
+        }
+        Some("--unlocked") => {
+            println!("Fresh code accepted after targeted CLI recovery");
+            return Ok(());
+        }
+        None => (),
+        _ => return Err("unknown test mode".into()),
+    }
     assert!(signed.contains("Location: /updates\r\n"));
     let csrf = cookie(&signed, CSRF)?;
     assert!(nonce != csrf);
     let cookies = format!("{CSRF}={csrf}; {SESSION}={}", cookie(&signed, SESSION)?);
     client.request("/login", &initial_cookie, &signin, ORIGIN, 403)?;
+    let blocked = client.request("/login", &initial_cookie, &signin, ORIGIN, 429)?;
+    assert!(blocked.contains("Retry-After: "));
+    std::thread::sleep(Duration::from_secs(5));
     let updates = client.request("/updates", &cookies, "", ORIGIN, 200)?;
     assert!(
         updates.contains("Application updates")
@@ -139,6 +171,12 @@ fn main() -> Result<()> {
             && updates.contains(&format!(r#"name="_csrf" value="{csrf}""#))
     );
     println!("Console HTTPS and one-time sign-in passed");
+    for _ in 0..2 {
+        let saved = client.request("/inventory", &cookies, "", ORIGIN, 200)?;
+        assert!(saved.contains("Read-only preview.") && saved.contains("Record counts"));
+        assert!(!saved.contains("master.key") && !saved.contains("encrypted_key"));
+    }
+    println!("Console authenticated inventory and cached read passed");
     for tag in [".", "v1.lock", "v1..2", "v1."] {
         let form = format!(
             "_csrf={csrf}&action=channel&channel=custom&tag={tag}&confirm={}",
@@ -174,6 +212,11 @@ fn main() -> Result<()> {
             return Err(format!("channel not reflected in console: {channel}").into());
         }
         client.request("/updates", &cookies, &form, ORIGIN, 403)?;
+        let blocked = client.request("/updates", &cookies, &form, ORIGIN, 429)?;
+        assert!(blocked.contains("Retry-After: "));
+        if channel != "release" {
+            std::thread::sleep(Duration::from_secs(5));
+        }
         println!("Console channel {channel} and replay rejection passed");
     }
     let logout = client.request("/logout", &cookies, &format!("_csrf={csrf}"), ORIGIN, 303)?;

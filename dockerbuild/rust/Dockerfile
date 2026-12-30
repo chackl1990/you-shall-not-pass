@@ -52,7 +52,9 @@ RUN set -eu; \
     cp /package/usr/sbin/angie-debug /jail/usr/sbin/; \
     cp /package/usr/lib/angie/modules/ngx_http_headers_more_filter_module-debug.so /jail/usr/lib/angie/modules/; \
     mkdir -p /tools/etc/apk /tools/lib/apk/db /tools/var/lib/ysnp-updates /tools/usr/lib /tools/sbin /tools/lib /tools/etc/ssl/certs; \
-    chmod 0700 /tools/var/lib/ysnp-updates; \
+    mkdir /tools/var/lib/ysnp-console; \
+    chown 110:110 /tools/var/lib/ysnp-console; \
+    chmod 0700 /tools/var/lib/ysnp-console /tools/var/lib/ysnp-updates; \
     touch /tools/etc/apk/world /tools/lib/apk/db/installed; \
     cp /sbin/apk /tools/sbin/; \
     cp -a /lib/ld-musl-*.so.1 /lib/libc.musl-*.so.1 /tools/lib/; \

@@ -1,5 +1,6 @@
 // The management worker cannot open the update volume. This private pair
-// accepts only release operations and never a path, executable or URL.
+// accepts only release operations or a read-only inventory. No path, URL
+// or executable name is accepted over the socket.
 use super::github;
 use std::{
     io::{Read, Write},
@@ -11,13 +12,16 @@ use ysnp::Result;
 
 fn allowed(args: &[String]) -> bool {
     match args {
-        [op] => matches!(op.as_str(), "status" | "check" | "stage"),
+        [op] => matches!(op.as_str(), "status" | "check" | "stage" | "inventory"),
         [op, src] => op == "channel" && matches!(src.as_str(), "release" | "prerelease"),
         [op, src, tag] => op == "channel" && src == "custom" && github::valid_tag(tag),
         _ => false,
     }
 }
 pub(super) fn serve(mut channel: UnixStream, _dir: &Path) -> Result<()> {
+    // A snapshot is tied to one preview run. Do not re-scan a large archive
+    // on every page view or keep a privileged SQLite connection alive.
+    let mut snapshot: Option<String> = None;
     loop {
         let mut size = [0; 4];
         channel.read_exact(&mut size)?;
@@ -35,13 +39,27 @@ pub(super) fn serve(mut channel: UnixStream, _dir: &Path) -> Result<()> {
             continue;
         }
         // Keep the trust anchor in the immutable image.
-        let out = Command::new("/usr/local/bin/ysnp-update")
+        let inventory = args[0] == "inventory";
+        if inventory && let Some(data) = &snapshot {
+            channel.write_all(&(data.len() as u32).to_be_bytes())?;
+            channel.write_all(data.as_bytes())?;
+            continue;
+        }
+        let (program, limit) = if inventory {
+            ("/usr/local/bin/ysnp-management", 96 * 1024)
+        } else {
+            ("/usr/local/bin/ysnp-update", 2048)
+        };
+        let out = Command::new(program)
             .env_clear()
             .args(&args)
             .stdin(Stdio::null())
             .output()?;
-        let text = if out.status.success() && out.stdout.len() <= 2048 {
+        let text = if out.status.success() && out.stdout.len() <= limit {
             String::from_utf8(out.stdout)?
+        } else if inventory {
+            // Never forward database diagnostics or secrets to logs or the UI.
+            "Unavailable".to_owned()
         } else {
             eprintln!(
                 "Update command failed: {}",
@@ -51,11 +69,16 @@ pub(super) fn serve(mut channel: UnixStream, _dir: &Path) -> Result<()> {
         };
         channel.write_all(&(text.len() as u32).to_be_bytes())?;
         channel.write_all(text.as_bytes())?;
+        if inventory && out.status.success() && text.len() <= limit {
+            snapshot = Some(text);
+        }
     }
 }
 
 #[test]
 fn narrow_admin_protocol() {
+    assert!(allowed(&["inventory".into()]));
+    assert!(!allowed(&["inventory".into(), "/data".into()]));
     for arg in ["launch", "angie", "manifest", "rollback", "/bin/sh"] {
         assert!(!allowed(&[arg.into()]));
     }

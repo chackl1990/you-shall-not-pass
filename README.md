@@ -1,7 +1,7 @@
 # <img src="app/public/mark.svg" width="48" height="48" align="center" alt=""> YouShallNotPass
 
 > [!WARNING]
-> **rust-dev is an isolated migration preview.** The Rust console supports application updates. Angie only serves an internal health endpoint. No proxy hosts or streams are activated. Keep your existing gateway running. The architecture, screenshots, ports and management features below the preview instructions describe the Ruby gateway.
+> **rust-dev is an isolated migration preview.** The Rust console supports application updates and a read-only inventory. Angie only serves an internal health endpoint. No proxy hosts or streams are activated. Keep your existing gateway running. The architecture, screenshots, ports and management features below the preview instructions describe the Ruby gateway.
 
 ## Rust preview
 
@@ -13,7 +13,9 @@ cd ysnp-rust
 ./install.sh --data /absolute/path/to/data-copy
 ```
 
-Open **https://127.0.0.1:8181** on the Docker host. Verify the certificate fingerprint in the logs first. The installer prints the command for a single-use code valid for ten minutes. In **Updates**, choose **Release**, **Prerelease** or **Custom Release** with an exact published tag. Saving a channel, checking it, staging signed binaries and restarting are separate actions.
+Open **https://127.0.0.1:8181** on the Docker host. Verify the certificate fingerprint in the logs first. The installer prints the command for a single-use code valid for ten minutes. After five consecutive failures, [unlock the exact console IP from the Docker host](docs/rust-migration.md#console-locks-and-recovery).
+
+Open **Inventory** to compare saved hosts, stream listeners and resource counts with the original installation. [Check static network rules](docs/rust-migration.md#inspect-a-snapshot) from the command line. In **Updates**, choose **Release**, **Prerelease** or **Custom Release** with an exact published tag. Saving a channel, checking it, staging signed binaries and restarting are separate actions.
 
 `./update.sh` stages signed release binaries from the saved channel. `./update.sh --restart` asks for confirmation before activation. With no compatible signed Rust assets, use a reviewed checkout and `./update.sh --rebuild-image` for a new local development image. Compilers run only in the Docker builder. The running image contains no Ruby, gems, shell or build tools.
 

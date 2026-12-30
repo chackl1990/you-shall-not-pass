@@ -1,0 +1,292 @@
+//! Persistent, local counters for the preview console only. This file is
+//! independent of the read-only installation database and the update volume.
+use rusqlite::{Connection, OpenFlags, TransactionBehavior};
+use std::{
+    fs::OpenOptions,
+    io::ErrorKind,
+    net::IpAddr,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::Path,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use ysnp::{Result, access};
+
+const DIRECTORY: &str = "/var/lib/ysnp-console";
+const FILE: &str = "attempts.sqlite";
+
+pub(super) struct Locks(Connection);
+
+fn private_file(m: std::fs::Metadata, uid: u32, gid: u32) -> Result<()> {
+    if !m.is_file()
+        || m.uid() != uid
+        || m.gid() != gid
+        || m.nlink() != 1
+        || m.mode() & 0o7777 != 0o600
+    {
+        return Err("unsafe console lock file".into());
+    }
+    Ok(())
+}
+
+impl Locks {
+    pub(super) fn open() -> Result<Self> {
+        Self::open_at(Path::new(DIRECTORY), 110, 110)
+    }
+
+    fn open_at(dir: &Path, uid: u32, gid: u32) -> Result<Self> {
+        let m = dir.symlink_metadata()?;
+        if !m.is_dir()
+            || m.uid() != uid
+            || m.gid() != gid
+            || m.mode() & 0o7777 != 0o700
+            || dir.canonicalize()? != dir
+            || unsafe { libc::geteuid() } != uid
+            || unsafe { libc::getegid() } != gid
+        {
+            return Err("private console volume required".into());
+        }
+        let path = dir.join(FILE);
+        // Never follow a symlink or change ownership or mode on an existing
+        // volume. SQLite's rollback and WAL companions are private files too.
+        for suffix in ["-journal", "-wal", "-shm"] {
+            let sidecar = dir.join(format!("{FILE}{suffix}"));
+            match sidecar.symlink_metadata() {
+                Ok(m) => private_file(m, uid, gid)?,
+                Err(e) if e.kind() == ErrorKind::NotFound => (),
+                Err(e) => return Err(e.into()),
+            }
+        }
+        match OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&path)
+        {
+            Ok(_) => (),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => (),
+            Err(e) => return Err(e.into()),
+        }
+        private_file(path.symlink_metadata()?, uid, gid)?;
+        let mut db = Connection::open_with_flags(
+            &path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        db.busy_timeout(Duration::from_secs(2))?;
+        db.execute_batch(
+            "PRAGMA trusted_schema=OFF;
+             PRAGMA temp_store=MEMORY;
+             PRAGMA synchronous=FULL;
+             PRAGMA cache_size=-384;",
+        )?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Trim once per 64 inserts, including intervening lock records. The
+        // audit history retains at most 1,985 + 63 rows. Never expire locks.
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS records(
+               id INTEGER PRIMARY KEY, kind TEXT NOT NULL, payload TEXT NOT NULL, updated INTEGER NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS records_by_kind ON records(kind,id);
+             CREATE INDEX IF NOT EXISTS locks_by_scope ON records(kind,json_extract(payload,'$.scope'))
+                WHERE kind='locks';
+             CREATE TABLE IF NOT EXISTS failed_attempts(
+               scope TEXT NOT NULL, ip TEXT NOT NULL, attempts INTEGER NOT NULL CHECK(attempts BETWEEN 1 AND 4),
+               PRIMARY KEY(scope,ip)
+             );
+             CREATE TRIGGER IF NOT EXISTS trim_logins AFTER INSERT ON records
+             WHEN NEW.id % 64 = 0 BEGIN
+               DELETE FROM records WHERE kind='login_logs' AND id <= (
+                 SELECT id FROM records WHERE kind='login_logs' ORDER BY id DESC LIMIT 1 OFFSET 1985
+               );
+             END;",
+        )?;
+        tx.commit()?;
+        Ok(Self(db))
+    }
+
+    pub(super) fn attempt(&mut self, peer: IpAddr, verified: bool) -> Result<bool> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)?
+            .as_secs()
+            .try_into()?;
+        Ok(access::record_attempt(
+            &mut self.0,
+            "admin",
+            &peer.to_string(),
+            verified,
+            false,
+            now,
+        )?
+        .accepted)
+    }
+
+    pub(super) fn blocked(&self) -> Result<Vec<String>> {
+        let mut query = self.0.prepare(
+            "SELECT json_extract(payload,'$.rule') FROM records
+             WHERE kind='locks' AND json_extract(payload,'$.scope')='admin'
+               AND json_extract(payload,'$.type')='soft' AND json_type(payload,'$.automatic')='true'",
+        )?;
+        let mut addresses = Vec::new();
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            addresses.push(access::address(row.get_ref(0)?.as_str()?)?.to_string());
+        }
+        addresses.sort_unstable();
+        addresses.dedup();
+        Ok(addresses)
+    }
+
+    pub(super) fn unblock(&mut self, ip: &str) -> Result<bool> {
+        let ip = access::address(ip)?.to_string();
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let locks = tx.execute(
+            "DELETE FROM records WHERE kind='locks'
+               AND json_extract(payload,'$.scope')='admin' AND json_extract(payload,'$.type')='soft'
+               AND json_type(payload,'$.automatic')='true' AND json_extract(payload,'$.rule')=?1",
+            [&ip],
+        )?;
+        let counters = tx.execute(
+            "DELETE FROM failed_attempts WHERE scope='admin' AND ip=?1",
+            [&ip],
+        )?;
+        tx.commit()?;
+        Ok(locks + counters > 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::{
+        os::unix::fs::{DirBuilderExt, PermissionsExt, symlink},
+        path::PathBuf,
+    };
+
+    struct Directory(PathBuf);
+    impl Directory {
+        fn create() -> Result<Self> {
+            let path = std::env::temp_dir().canonicalize()?.join(format!(
+                "console-locks-{}-{}",
+                std::process::id(),
+                SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+            ));
+            fs::DirBuilder::new().mode(0o700).create(&path)?;
+            Ok(Self(path))
+        }
+        fn open(&self) -> Result<Locks> {
+            Locks::open_at(&self.0, unsafe { libc::geteuid() }, unsafe {
+                libc::getegid()
+            })
+        }
+    }
+    impl Drop for Directory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn exact_addresses_persist_and_only_automatic_locks_are_cleared() -> Result<()> {
+        let dir = Directory::create()?;
+        let mut locks = dir.open()?;
+        let first = "2001:db8::1".parse()?;
+        let second = "2001:db8::2".parse()?;
+        for _ in 0..4 {
+            assert!(!locks.attempt(first, false)?);
+        }
+        drop(locks);
+        let mut locks = dir.open()?;
+        assert!(locks.blocked()?.is_empty());
+        assert!(!locks.attempt(first, false)?);
+        assert!(locks.attempt(second, true)?);
+        for _ in 0..5 {
+            assert!(!locks.attempt("::ffff:192.0.2.1".parse()?, false)?);
+        }
+        drop(locks);
+        let mut locks = dir.open()?;
+        assert_eq!(locks.blocked()?, ["192.0.2.1", "2001:db8::1"]);
+        assert!(!locks.attempt(first, true)?);
+        assert!(locks.unblock("2001:db8:0::1")?);
+        assert!(locks.attempt(first, true)?);
+        assert!(!locks.unblock("2001:db8::1")?);
+        assert!(!locks.attempt(second, false)?);
+        assert!(locks.unblock("2001:db8::2")?);
+        for bad in [
+            "",
+            "192.0.2.1/32",
+            "2001:db8::2-2001:db8::5",
+            "*",
+            "localhost",
+            "' OR 1=1",
+        ] {
+            assert!(locks.unblock(bad).is_err());
+        }
+        for (scope, kind, automatic) in [
+            ("admin", "soft", false),
+            ("admin", "hard", true),
+            ("hosts:1", "soft", true),
+        ] {
+            let payload = serde_json::json!({"scope":scope, "rule":"192.0.2.1","type":kind,"automatic":automatic});
+            locks.0.execute(
+                "INSERT INTO records(kind,payload,updated) VALUES('locks',?1,1)",
+                [payload.to_string()],
+            )?;
+        }
+        assert!(locks.unblock("::ffff:192.0.2.1")?);
+        assert!(locks.blocked()?.is_empty());
+        assert_eq!(
+            locks
+                .0
+                .query_row("SELECT count(*) FROM records WHERE kind='locks'", [], |r| r
+                    .get::<_, usize>(0))?,
+            3
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn login_history_is_bounded_and_locks_survive_trimming() -> Result<()> {
+        let dir = Directory::create()?;
+        let mut locks = dir.open()?;
+        for _ in 0..5 {
+            assert!(!locks.attempt("127.0.0.1".parse()?, false)?);
+        }
+        locks.0.execute_batch(
+            "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<5000)
+        INSERT INTO records(kind,payload,updated) SELECT 'login_logs','{}',i FROM seq;",
+        )?;
+        let count = locks.0.query_row(
+            "SELECT count(*) FROM records WHERE kind='login_logs'",
+            [],
+            |r| r.get::<_, usize>(0),
+        )?;
+        assert!((1985..=2048).contains(&count));
+        assert_eq!(locks.blocked()?, ["127.0.0.1"]);
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_insecure_directory_and_linked_files() -> Result<()> {
+        let dir = Directory::create()?;
+        fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o750))?;
+        assert!(dir.open().is_err());
+        fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o700))?;
+        let path = dir.0.join(FILE);
+        symlink("target", &path)?;
+        assert!(dir.open().is_err());
+        fs::remove_file(&path)?;
+        drop(dir.open()?);
+        fs::hard_link(&path, dir.0.join("second"))?;
+        assert!(dir.open().is_err());
+        fs::remove_file(dir.0.join("second"))?;
+        symlink("target", dir.0.join(format!("{FILE}-journal")))?;
+        assert!(dir.open().is_err());
+        assert!(!dir.0.join("target").exists());
+        Ok(())
+    }
+}

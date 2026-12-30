@@ -1,3 +1,5 @@
+#[path = "ysnp-management/locks.rs"]
+mod locks;
 #[path = "ysnp-management/server.rs"]
 mod server;
 #[path = "ysnp-management/ui.rs"]
@@ -5,6 +7,23 @@ mod ui;
 use std::path::Path;
 fn main() -> ysnp::Result<()> {
     match std::env::args().nth(1).as_deref() {
+        Some("blocked") if std::env::args().len() == 2 => {
+            for ip in console_store()?.blocked()? {
+                println!("{ip}");
+            }
+        }
+        Some("unblock") if std::env::args().len() == 3 => {
+            let ip = std::env::args().nth(2).ok_or("expected an IP address")?;
+            if !console_store()?.unblock(&ip)? {
+                return Err("No automatic console lock for this address".into());
+            }
+            println!("Removed automatic console lock. Temporary rate limits still apply.");
+        }
+        Some("inventory") => inspect_data(None)?,
+        Some("check-access") if std::env::args().len() == 4 => {
+            let args = std::env::args().collect::<Vec<_>>();
+            inspect_data(Some((&args[2], &args[3])))?;
+        }
         Some("ready") => ready()?,
         Some("serve") => server::serve()?,
         Some("token") => server::token()?,
@@ -16,7 +35,8 @@ fn main() -> ysnp::Result<()> {
         Some("check-seccomp") => ysnp::isolation::probe_seccomp()?,
         _ => {
             return Err(
-                "Use serve, ready, token, check-store, check-landlock or check-seccomp".into(),
+                "Use serve, ready, token, blocked, unblock IP, inventory, check-access SCOPE IP, check-store, check-landlock or check-seccomp"
+                    .into(),
             );
         }
     }
@@ -67,4 +87,86 @@ fn ready() -> ysnp::Result<()> {
         return Err("management is not ready".into());
     }
     Ok(())
+}
+
+// Short-lived inspection helper. The HTTPS process never reads the database,
+// credential files or the key. Restrict the helper before SQLite reads data.
+fn inspect_data(check: Option<(&str, &str)>) -> ysnp::Result<()> {
+    use std::{io::Write, os::unix::fs::MetadataExt};
+    let dir = Path::new("/data");
+    if !dir.try_exists()? {
+        if check.is_some() {
+            return Err("missing data snapshot".into());
+        }
+        print!("{{}}");
+        return Ok(());
+    }
+    let mut flags: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c"/data".as_ptr(), &mut flags) } != 0
+        || flags.f_flag & libc::ST_RDONLY == 0
+        || !dir.symlink_metadata()?.is_dir()
+    {
+        return Err("inventory requires a read-only data directory".into());
+    }
+    let mut files = Vec::new();
+    for file in [
+        "/data/gate.sqlite",
+        "/data/master.key",
+        "/data/gate.sqlite-wal",
+        "/data/gate.sqlite-shm",
+    ] {
+        match std::fs::symlink_metadata(file) {
+            Ok(m) if m.is_file() && m.dev() == dir.metadata()?.dev() => files.push((file, 4)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            _ => return Err("unexpected inventory file".into()),
+        }
+    }
+    ysnp::isolation::landlock(&files)?;
+    drop(ysnp::isolation::exec_gate()?);
+    if let Some((scope, ip)) = check {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)?
+            .as_secs()
+            .try_into()?;
+        let ip = ysnp::access::address(ip)?.to_string();
+        let metrics = scope == "metrics";
+        let policy = ysnp::store::network_policy(dir, if metrics { "global" } else { scope })?;
+        let decision = if metrics {
+            policy.check_metrics(&ip, now)
+        } else {
+            policy.check(&ip, now)
+        };
+        println!("Static IP policy only. No access granted.");
+        println!("Decision {decision:?}, lock {:?}", policy.lock(&ip, now)?);
+        if !metrics {
+            println!(
+                "Credential checks permitted {}, skip OTP {}",
+                policy.credentials_allowed(&ip, now),
+                policy.skip_otp(&ip, now)
+            );
+        }
+        return Ok(());
+    }
+    let bytes = serde_json::to_vec(&ysnp::store::inventory(dir)?)?;
+    if bytes.len() > 96 * 1024 {
+        return Err("inventory exceeds display limit".into());
+    }
+    std::io::stdout().write_all(&bytes)?;
+    Ok(())
+}
+
+// Restrict the console to its own SQLite database and journal files. The
+// update volume and read-only migration data are never part of this grant.
+fn console_store() -> ysnp::Result<locks::Locks> {
+    if unsafe { libc::geteuid() } != 110 || unsafe { libc::getegid() } != 110 {
+        return Err("run as console service user 110:110".into());
+    }
+    unsafe {
+        libc::umask(0o077);
+    }
+    const SQLITE: u64 = 2 | 4 | 8 | 32 | 256 | 16384;
+    ysnp::isolation::landlock(&[("/var/lib/ysnp-console", SQLITE)])?;
+    drop(ysnp::isolation::exec_gate()?);
+    locks::Locks::open()
 }

@@ -8,6 +8,7 @@ services:
       - "127.0.0.1:8181:8181"
     volumes:
       - updates:/var/lib/ysnp-updates
+      - console:/var/lib/ysnp-console
     read_only: true
     cap_drop: [ALL]
     cap_add: [SYS_CHROOT, SETUID, SETGID, KILL]
@@ -19,4 +20,5 @@ services:
       - /opt/angie/var/cache/angie:rw,noexec,nosuid,nodev,size=96m,uid=100,gid=101,mode=0700
     stop_grace_period: 30s
 volumes:
+  console:
   updates:

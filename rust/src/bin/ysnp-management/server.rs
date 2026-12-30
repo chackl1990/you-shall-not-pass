@@ -1,5 +1,5 @@
 // Local preview console. No general HTTP router, forwarded identities, remote
-// sessions or filesystem access after binding the two listeners.
+// sessions or filesystem access outside the private console lock database.
 use super::ui;
 use argon2::password_hash::rand_core::{OsRng, RngCore};
 use sha2::{Digest, Sha256};
@@ -15,7 +15,10 @@ use std::{
     time::{Duration, Instant},
 };
 use subtle::ConstantTimeEq;
-use ysnp::Result;
+use ysnp::{
+    Result,
+    throttle::{FormLimits, Stage},
+};
 
 const SOCKET: &str = "/run/ysnp-management/token.sock";
 const COOKIE: &str = "__Host-ysnp_updates";
@@ -36,6 +39,7 @@ fn equal(a: &str, b: &str) -> bool {
 
 #[derive(Default)]
 struct Access {
+    limits: FormLimits,
     code: Option<([u8; 32], Instant)>,
     session: Option<(String, String, Instant)>,
 }
@@ -147,7 +151,7 @@ fn request(input: &mut impl Read) -> Result<Request> {
     }
     let path = req.path.ok_or("path")?.to_owned();
     let post = match (req.method, path.as_str()) {
-        (Some("GET"), "/" | "/updates") => false,
+        (Some("GET"), "/" | "/updates" | "/inventory") => false,
         (Some("POST"), "/login" | "/logout" | "/updates") => true,
         _ => return Err("unknown request".into()),
     };
@@ -213,6 +217,7 @@ fn request(input: &mut impl Read) -> Result<Request> {
 }
 
 struct Console {
+    locks: Mutex<super::locks::Locks>,
     access: Arc<Mutex<Access>>,
     control: Mutex<UnixStream>,
 }
@@ -244,14 +249,19 @@ impl Console {
         let mut size = [0; 4];
         s.read_exact(&mut size)?;
         let n = u32::from_be_bytes(size) as usize;
-        if !(1..=2048).contains(&n) {
+        let limit = if args == ["inventory"] {
+            96 * 1024
+        } else {
+            2048
+        };
+        if !(1..=limit).contains(&n) {
             return Err("control reply too large".into());
         }
         let mut out = vec![0; n];
         s.read_exact(&mut out)?;
         Ok(String::from_utf8(out)?)
     }
-    fn handle(&self, r: Request) -> Result<String> {
+    fn handle(&self, r: Request, peer: std::net::IpAddr) -> Result<String> {
         let get = |name: &str| r.form.get(name).map(String::as_str).unwrap_or("");
         let id = r.cookies.get(COOKIE).map(String::as_str).unwrap_or("");
         let csrf = r.cookies.get(CSRF).map(String::as_str).unwrap_or("");
@@ -259,7 +269,53 @@ impl Console {
             return Err("csrf".into());
         }
         let mut state = self.access.lock().map_err(|_| "session unavailable")?;
-        if r.path == "/login" && r.form.len() == 2 && state.consume(get("token")) {
+        let login = r.path == "/login";
+        let confirmation =
+            r.post && r.path == "/updates" && matches!(get("action"), "stage" | "channel");
+        if login || (confirmation && state.signed_in(id, csrf)) {
+            let stage = if login {
+                Stage::Otp
+            } else {
+                Stage::Confirmation
+            };
+            let wait = state.limits.wait("admin", peer, None, stage);
+            let accepted = if wait.is_some() {
+                false
+            } else {
+                let verified = if login {
+                    r.form.len() == 2 && state.consume(get("token"))
+                } else {
+                    state.consume(get("confirm"))
+                };
+                self.locks
+                    .lock()
+                    .map_err(|_| "lock database unavailable")?
+                    .attempt(peer, verified)?
+            };
+            if !accepted {
+                let seconds = wait
+                    .unwrap_or_else(|| state.limits.record_failure("admin", peer, None, stage, 5));
+                drop(state);
+                let mut headers = format!("Retry-After: {seconds}\r\n");
+                let status = if wait.is_some() {
+                    "429 Too Many Requests"
+                } else {
+                    "403 Forbidden"
+                };
+                let message = format!(
+                    "Sign-in or confirmation failed. Wait {seconds} seconds before retrying."
+                );
+                let body = if login {
+                    let nonce = random();
+                    headers.push_str(&cookie(CSRF, &nonce));
+                    ui::login(&nonce, &message)
+                } else {
+                    ui::page(csrf, &self.call(&["status"])?, &message)
+                };
+                return Ok(response(status, &headers, &body));
+            }
+        }
+        if login {
             let (id, nonce) = (random(), random());
             let headers = format!(
                 "Location: /updates\r\n{}{}",
@@ -282,6 +338,11 @@ impl Console {
                 &ui::login(&nonce, message),
             ));
         }
+        if r.path == "/inventory" {
+            drop(state);
+            let inventory = self.call(&["inventory"]).unwrap_or_default();
+            return Ok(response("200 OK", "", &ui::inventory(csrf, &inventory)));
+        }
         if r.path == "/logout" {
             state.session = None;
             return Ok(response(
@@ -296,18 +357,6 @@ impl Console {
                 return Err("route".into());
             }
             let op = get("action");
-            if matches!(op, "stage" | "channel") && !state.consume(get("confirm")) {
-                drop(state);
-                return Ok(response(
-                    "403 Forbidden",
-                    "",
-                    &ui::page(
-                        csrf,
-                        &self.call(&["status"])?,
-                        "A fresh confirmation code is required.",
-                    ),
-                ));
-            }
             match op {
                 "channel" => {
                     let channel = get("channel");
@@ -372,10 +421,9 @@ pub(super) fn serve() -> Result<()> {
     let state = Arc::new(Mutex::new(Access::default()));
     let console = Arc::new(Console {
         access: state.clone(),
+        locks: Mutex::new(super::console_store()?),
         control: Mutex::new(control),
     });
-    ysnp::isolation::landlock(&[])?;
-    drop(ysnp::isolation::exec_gate()?);
     std::thread::Builder::new()
         .name("console-tokens".into())
         .spawn(move || tokens(listener, state))?;
@@ -390,9 +438,12 @@ pub(super) fn serve() -> Result<()> {
             let Ok(tls) = rustls::ServerConnection::new(tls.clone()) else {
                 continue;
             };
+            let Ok(peer) = socket.peer_addr() else {
+                continue;
+            };
             let mut stream = rustls::StreamOwned::new(tls, socket);
             let output = request(&mut stream)
-                .and_then(|r| console.handle(r))
+                .and_then(|r| console.handle(r, peer.ip()))
                 .unwrap_or_else(|_| response("403 Forbidden", "", ""));
             let _ = stream.write_all(output.as_bytes());
             stream.conn.send_close_notify();

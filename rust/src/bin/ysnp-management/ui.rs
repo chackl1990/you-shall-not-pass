@@ -1,6 +1,7 @@
 // Fixed pages for the admin preview. No code, session or CSRF value is put in
 // a URL. Each sensitive operation has its own single-use confirmation field.
 use serde::Deserialize;
+use std::fmt::Write;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -57,6 +58,14 @@ button:hover{filter:brightness(.91)}:focus-visible{outline:3px solid #e29b23;out
 .notice{border-left:4px solid var(--blue);white-space:pre-wrap}
 .note code{display:block;margin-top:.35rem}
 .tag{color:var(--blue);font-weight:600;overflow-wrap:anywhere}
+.totals{grid-template-columns:repeat(auto-fit,minmax(7rem,1fr));margin:0;padding:0;border:0}
+.totals dd{font-size:1.55rem;font-weight:650;font-variant-numeric:tabular-nums;margin:0}
+.records{overflow:auto;min-width:0}.records table{width:100%;margin-top:.7rem;border-collapse:collapse;font-size:.92rem}
+.records td,.records th{padding:.75rem .4rem;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}
+.records thead th{color:var(--sub);font-weight:500;white-space:nowrap}
+.records tbody tr:last-child>*{border-bottom:0}
+.records td.domains{min-width:10rem;overflow-wrap:anywhere}
+.records bdi{display:block}
 .entry{min-height:100vh;display:grid;place-items:center;padding:1rem}
 .entry main{padding:0;max-width:26rem}.entry h1{font-size:1.65rem}
 .entry form,.entry .notice{margin-top:1.35rem}
@@ -176,16 +185,198 @@ pub(super) fn page(csrf: &str, status: &str, message: &str) -> String {
         Ok(state)=>(r##"<a href="#channel">Channel</a><a href="#stage">Stage update</a>"##,controls(&hidden,state)),
         Err(_)=>("",r#"<section><h2>Update status unavailable</h2><p>Reload the page to try again.</p></section>"#.to_owned()),
     };
-    document(
+    let links = format!(
+        r#"<a aria-current="page" href="/updates">Updates</a>{nav}<a href="/inventory">Inventory</a>"#
+    );
+    administration(
         "Application updates",
+        &hidden,
+        &links,
+        &format!("{message}{content}"),
+    )
+}
+
+fn administration(title: &str, hidden: &str, links: &str, content: &str) -> String {
+    document(
+        title,
         &format!(
             r#"<div class="layout">
 <aside><div class="brand">YouShallNotPass<small>Administration preview</small></div>
-<nav aria-label="Administration"><a aria-current="page" href="/updates">Updates</a>{nav}</nav>
+<nav aria-label="Administration">{links}</nav>
 <form method="post" action="/logout">{hidden}<button class="logout" type="submit">Sign out</button></form></aside>
-<main><header><div><p class="kicker">Management</p><h1>Application updates</h1>
-<p>This preview manages signed application updates only.</p></div></header>
-{message}{content}</main></div>"#
+<main><header><div><p class="kicker">Management</p><h1>{title}</h1></div></header>
+{content}</main></div>"#
+        ),
+    )
+}
+
+// Only deserialize and render the selected inventory fields. In particular,
+// unknown record attributes and error messages never reach the HTML.
+#[derive(Deserialize)]
+struct Inventory {
+    counts: Counts,
+    hosts: Vec<Host>,
+    streams: Vec<Stream>,
+}
+
+#[derive(Deserialize)]
+struct Counts {
+    hosts: u64,
+    streams: u64,
+    lists: u64,
+    users: u64,
+    members: u64,
+    certificates: u64,
+}
+
+#[derive(Deserialize)]
+struct Host {
+    id: u64,
+    domains: Vec<String>,
+    enabled: bool,
+    kind: String,
+    buffering: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct Stream {
+    id: u64,
+    port: u16,
+    tcp: bool,
+    udp: bool,
+    enabled: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoMount {}
+
+fn enabled(value: bool) -> &'static str {
+    if value { "Enabled" } else { "Disabled" }
+}
+
+fn table(html: &mut String, title: &str, columns: &[&str], shown: usize, total: u64) {
+    write!(
+        html,
+        r#"<section class="records"><h2>{title}</h2><p>Showing {shown} of {total}</p>"#
+    )
+    .unwrap();
+    if shown == 0 {
+        html.push_str("</section>");
+        return;
+    }
+    write!(html, r#"<table aria-label="{title}"><thead><tr>"#).unwrap();
+    for column in columns {
+        write!(html, r#"<th scope="col">{column}</th>"#).unwrap();
+    }
+    html.push_str("</tr></thead><tbody>");
+}
+
+fn records(data: Inventory) -> String {
+    const LIMIT: usize = 100;
+    let counts = data.counts;
+    let mut html = String::from(r#"<section aria-label="Record counts"><dl class="totals">"#);
+    for (label, count) in [
+        ("Hosts", counts.hosts),
+        ("Streams", counts.streams),
+        ("Access lists", counts.lists),
+        ("Users", counts.users),
+        ("Members", counts.members),
+        ("Certificates", counts.certificates),
+    ] {
+        write!(html, "<div><dt>{label}</dt><dd>{count}</dd></div>").unwrap();
+    }
+    html.push_str("</dl></section>");
+    table(
+        &mut html,
+        "Hosts",
+        &["ID", "Domains", "Type", "Saved state", "Request buffering"],
+        data.hosts.len().min(LIMIT),
+        counts.hosts,
+    );
+    if !data.hosts.is_empty() {
+        for row in data.hosts.iter().take(LIMIT) {
+            let kind = match row.kind.as_str() {
+                "proxy" => "Proxy",
+                "redirect" => "Redirect",
+                "dead" => "404",
+                "management" => "Management",
+                _ => "Other",
+            };
+            let buffering = match (row.kind.as_str(), row.buffering) {
+                ("proxy", Some(true)) => "On",
+                ("proxy", Some(false)) => "Off",
+                ("proxy", None) => "Inherited",
+                _ => "—",
+            };
+            write!(
+                html,
+                r#"<tr><th scope="row">{}</th><td class="domains">"#,
+                row.id
+            )
+            .unwrap();
+            if row.domains.is_empty() {
+                html.push_str("—");
+            }
+            for domain in &row.domains {
+                write!(html, "<bdi>{}</bdi>", escape(domain)).unwrap();
+            }
+            write!(
+                html,
+                "</td><td>{kind}</td><td>{}</td><td>{buffering}</td></tr>",
+                enabled(row.enabled)
+            )
+            .unwrap();
+        }
+        html.push_str("</tbody></table></section>");
+    }
+    table(
+        &mut html,
+        "Streams",
+        &["ID", "Incoming port", "Protocols", "Saved state"],
+        data.streams.len().min(LIMIT),
+        counts.streams,
+    );
+    if !data.streams.is_empty() {
+        for row in data.streams.iter().take(LIMIT) {
+            let protocols = match (row.tcp, row.udp) {
+                (true, true) => "TCP / UDP",
+                (true, false) => "TCP",
+                (false, true) => "UDP",
+                (false, false) => "None",
+            };
+            write!(
+                html,
+                r#"<tr><th scope="row">{}</th><td>{}</td><td>{protocols}</td><td>{}</td></tr>"#,
+                row.id,
+                row.port,
+                enabled(row.enabled)
+            )
+            .unwrap();
+        }
+        html.push_str("</tbody></table></section>");
+    }
+    html
+}
+
+pub(super) fn inventory(csrf: &str, data: &str) -> String {
+    let data = if data.len() <= 96 * 1024 && data.trim_start().starts_with('{') {
+        data
+    } else {
+        ""
+    };
+    let details = match serde_json::from_str::<Inventory>(data) {
+        Ok(data) => records(data),
+        Err(_) if serde_json::from_str::<NoMount>(data).is_ok() =>
+            "<section><h2>No data mounted</h2><p>Mount a read-only copy of the test data directory with its matching master key to inspect saved settings.</p></section>".to_owned(),
+        Err(_) => "<section><h2>Inventory unavailable</h2><p>No data could be read.</p></section>".to_owned(),
+    };
+    administration(
+        "Inventory",
+        &hidden(csrf),
+        r#"<a href="/updates">Updates</a><a aria-current="page" href="/inventory">Inventory</a>"#,
+        &format!(
+            r#"<div class="notice"><strong>Read-only preview.</strong> No active proxy serves these hosts or streams in this preview. Enabled and disabled refer to the saved configuration. Domain lists may omit aliases and paths.</div>{details}"#
         ),
     )
 }
@@ -194,6 +385,77 @@ pub(super) fn page(csrf: &str, status: &str, message: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn inventory_renders_saved_settings_without_credentials() {
+        let data = json!({
+            "counts":{"hosts":5,"streams":1,"lists":3,"users":2,"members":4,"certificates":1},
+            "hosts":[
+                {"id":5,"kind":"proxy","domains":["app.example","<img src=x>"],"enabled":true,"buffering":false,"password":"DO_NOT_SHOW"},
+                {"id":6,"kind":"proxy","domains":[],"enabled":false,"buffering":true},
+                {"id":7,"kind":"proxy","domains":["a&b"],"enabled":true,"buffering":null},
+                {"id":8,"kind":"<script>","domains":[],"enabled":false,"buffering":null}
+            ],
+            "streams":[{"id":10,"port":4321,"udp":true,"tcp":true,"enabled":false,"token":"DO_NOT_SHOW"}],
+            "key":"DO_NOT_SHOW"
+        });
+        let html = inventory(r#"a"b"#, &data.to_string());
+        for text in [
+            "Showing 4 of 5",
+            "Showing 1 of 1",
+            "No active proxy",
+            "Request buffering",
+            ">On<",
+            ">Off<",
+            ">Inherited<",
+            "TCP / UDP",
+            ">4321<",
+            "&lt;img src=x&gt;",
+            "a&amp;b",
+            r#"href="/updates""#,
+            r#"action="/logout""#,
+            r#"value="a&quot;b""#,
+        ] {
+            assert!(html.contains(text), "missing {text}");
+        }
+        assert_eq!(html.matches("<form ").count(), 1);
+        assert!(
+            !html.contains("<img") && !html.contains("<script") && !html.contains("DO_NOT_SHOW")
+        );
+        assert!(page("csrf", "{}", "").contains(r#"href="/inventory""#));
+    }
+
+    #[test]
+    fn inventory_handles_empty_and_invalid_input_privately() {
+        assert!(inventory("csrf", " {} ").contains("No data mounted"));
+        for raw in [
+            "invalid DO_NOT_SHOW",
+            r#"{"error":"DO_NOT_SHOW"}"#,
+            "null",
+            "[]",
+            r#"{"counts": {}}"#,
+        ] {
+            let html = inventory("csrf", raw);
+            assert!(html.contains("No data could be read."));
+            assert!(!html.contains("DO_NOT_SHOW"));
+        }
+    }
+
+    #[test]
+    fn inventory_caps_host_and_stream_rows() {
+        let hosts: Vec<_> = (1..=101)
+            .map(|id| json!({"id":id,"kind":"proxy","domains":[],"enabled":true,"buffering":null}))
+            .collect();
+        let streams: Vec<_> = (1..=101)
+            .map(|id| json!({"id":id,"port":id,"tcp":true,"udp":false,"enabled":false}))
+            .collect();
+        let html=inventory("csrf",&json!({
+            "counts":{"hosts":101,"streams":101,"lists":0,"users":0,"members":0,"certificates":0},
+            "hosts":hosts, "streams":streams
+        }).to_string());
+        assert_eq!(html.matches(r#"scope="row""#).count(), 200);
+        assert_eq!(html.matches("Showing 100 of 101").count(), 2);
+    }
 
     #[test]
     fn login_is_neutral_and_never_renders_unsanitized_values() {

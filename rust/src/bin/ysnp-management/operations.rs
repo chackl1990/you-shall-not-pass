@@ -1,0 +1,183 @@
+//! Fixed management actions, executed in short-lived workers. The HTTPS
+//! process never opens the installation key, the snapshot or gate.sqlite.
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    fs::File,
+    io::{Read, Write},
+    os::fd::FromRawFd,
+    path::Path,
+};
+use ysnp::{
+    Result,
+    store::{
+        self,
+        managed::{self, Lease},
+    },
+};
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Request {
+    pub actor: String,
+    pub operation: Operation,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields, tag = "action", rename_all = "snake_case")]
+pub(super) enum Operation {
+    Setup {
+        username: String,
+        password_hash: String,
+        timezone: String,
+    },
+    Migrations,
+    Preview,
+    Import {
+        snapshot: String,
+    },
+    Report {
+        id: i64,
+    },
+}
+
+impl Request {
+    fn perform(self, data: &Path, source: &Path, lease: Option<&Lease>) -> Result<Value> {
+        use Operation::*;
+        let writer = || lease.ok_or("installation is read-only");
+        if let Setup {
+            username,
+            password_hash,
+            timezone,
+        } = self.operation
+        {
+            if !self.actor.is_empty()
+                || !valid_name(&username)
+                || !password_hash.starts_with("$argon2id$")
+                || !ysnp::basic::usable(&password_hash)
+                || !ZONES.lines().any(|zone| zone == timezone)
+            {
+                return Err("invalid initial settings".into());
+            }
+            return writer()?.write(data, |db,_|{
+                if db.query_row("SELECT EXISTS(SELECT 1 FROM records WHERE kind='users')",[], |r|r.get::<_,bool>(0))? {
+                    return Err("initial setup already complete".into());
+                }
+                let mut settings=managed::get(db,"settings",1)?;
+                settings["timezone"]=json!(timezone);
+                managed::save(db,"settings",&mut settings)?;
+                let mut user=json!({"name":username,"username":username,"password_hash":password_hash,
+                    "enabled":true,"admin":true,"totp_required":false});
+                let id=managed::save(db,"users",&mut user)?;
+                managed::audit(db,&username,"Initial setup","admin")?;
+                Ok(json!({"id":id}))
+            });
+        }
+        let name = &self.actor;
+        if name.is_empty() {
+            return Err("authentication required".into());
+        }
+        match self.operation {
+            Migrations | Report { .. } => store::verified_read(data, |db| {
+                managed::admin(db, name)?;
+                match self.operation {
+                    Report { id } => {
+                        super::migration::summary(managed::get(db, "imports", id)?, true)
+                    }
+                    _ => super::migration::history(db, lease.is_some()),
+                }
+            }),
+            Preview | Import { .. } => {
+                let snapshot = if let Import { snapshot } = self.operation {
+                    writer()?;
+                    if !super::migration::digest(&snapshot) {
+                        return Err("invalid snapshot".into());
+                    }
+                    Some(snapshot)
+                } else {
+                    None
+                };
+                store::verified_read(data, |db| managed::admin(db, name))?;
+                let report =
+                    ysnp::npm::process(source, data, snapshot.as_deref(), lease, Some(name))?;
+                let mut summary = super::migration::summary(report, snapshot.is_some())?;
+                summary["writable"] = json!(lease.is_some());
+                Ok(summary)
+            }
+            Setup { .. } => unreachable!(),
+        }
+    }
+}
+
+pub(super) fn valid_name(name: &str) -> bool {
+    (1..=100).contains(&name.len())
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._@+-".contains(&c))
+}
+
+// IANA tzdata 2026c zone and link names, also available in the scratch image.
+pub(super) const ZONES: &str = include_str!("zones.txt");
+
+pub(super) fn command() -> Result<()> {
+    if unsafe { libc::geteuid() } != 0 {
+        return Err("private management worker required".into());
+    }
+    unsafe {
+        libc::umask(0o077);
+    }
+    let data = Path::new("/data");
+    let source = Path::new("/migration");
+    let fd = std::env::args()
+        .nth(2)
+        .ok_or("missing descriptor")?
+        .parse::<i32>()?;
+    let lease = match fd {
+        -1 => None,
+        n if n >= 3 && unsafe { libc::fcntl(n, libc::F_GETFD) } >= 0 => {
+            Some(Lease::from_file(data, unsafe { File::from_raw_fd(n) })?)
+        }
+        _ => return Err("invalid lease".into()),
+    };
+    let mut bytes = Vec::new();
+    std::io::stdin()
+        .take(ysnp::OPERATION_LIMIT as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > ysnp::OPERATION_LIMIT {
+        return Err("oversized request".into());
+    }
+    let request: Request =
+        serde_json::from_slice(&bytes).map_err(|_| "invalid management request")?;
+    bytes.fill(0);
+    let writes = matches!(
+        request.operation,
+        Operation::Setup { .. } | Operation::Import { .. }
+    );
+    let mut files = if writes {
+        lease
+            .as_ref()
+            .ok_or("read-only installation")?
+            .check(data)?;
+        const SQLITE: u64 = 2 | 4 | 8 | 32 | 256 | 16384;
+        vec![("/data", SQLITE)]
+    } else {
+        super::snapshot_files(data)?
+    };
+    if matches!(
+        request.operation,
+        Operation::Preview | Operation::Import { .. }
+    ) {
+        if managed::writable(source)? {
+            return Err("read-only NPM snapshot required".into());
+        }
+        files.push(("/migration", 4));
+    }
+    ysnp::isolation::landlock(&files)?;
+    drop(ysnp::isolation::exec_gate()?);
+    let value = request.perform(data, source, lease.as_ref())?;
+    let reply = serde_json::to_vec(&value)?;
+    if reply.len() > ysnp::REPLY_LIMIT {
+        return Err("reply too large".into());
+    }
+    Ok(std::io::stdout().write_all(&reply)?)
+}

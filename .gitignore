@@ -36,3 +36,6 @@ __pycache__/
 /docs/.trash/
 
 /rust/target/
+
+/data-rust/
+/migration/

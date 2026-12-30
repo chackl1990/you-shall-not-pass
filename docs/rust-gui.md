@@ -19,7 +19,7 @@ Start with a [disposable fixture](rust-components.md#start-with-synthetic-data).
 
 | Existing screen or flow | Available in the Rust preview | Still needed before replacing the gateway |
 | --- | --- | --- |
-| Management sign-in and account | Saved administrator passwords and enrolled TOTP, IP checks, short-lived one-time confirmations and logout. | Manager permissions, password changes, factor setup and recovery, account management and API sessions. |
+| Management sign-in and account | First administrator setup in a managed installation, saved administrator passwords and enrolled TOTP, IP checks, short-lived one-time confirmations and logout. | Manager permissions, password changes, factor setup and recovery, account management and API sessions. |
 | Overview | Snapshot counts, live Angie connection and traffic charts and certificate expiry summary. | Full operational alerts and HTTP-01 results. |
 | Hosts and Streams | Saved rows, filtering, sorting, login mode, ports and request buffering status. | Complete editor dialogs, upstream testing, validation, confirmed writes, rollback and status changes. |
 | Management users, User lists, Access lists | Inventory totals. | Membership management, invitations and resets, IP rules and country selection. |
@@ -27,7 +27,7 @@ Start with a [disposable fixture](rust-components.md#start-with-synthetic-data).
 | Certificates | Saved certificate inventory, validity and renewal information, checks for assigned pairs during route preparation and a local proof test from the CLI. | Issuance, DNS providers, renewal, import and replacement, and the original diagnostic screens. |
 | Logs | Console sign-in and confirmation history. Sort and filter the displayed page. Load older entries with a stable cursor. | Scoped gateway logs, live updates, archives and access filters. |
 | Monitoring and Backups | Live dashboard and optional restricted Prometheus endpoint. | Full metric coverage, backup scheduling, verification and restore. |
-| NPM import | Separate offline Rust importer. | Interactive review, conflict resolution and enablement after review. |
+| NPM import | Administrator preview, digest-bound staging, history and offline commands in management. | Conflict resolution and enablement after review. |
 | Angie and Settings | Read-only diagnostics under Migration check. | Global editor, service controls, configuration review and restart coordination. |
 | Updates | Release selector, conditional tag field, checking and staging signed binaries. | Full service lifecycle, restart controls and the Angie package workflow in the console. |
 | Application login | Basic, browser password, existing enrolled TOTP and TOTP-only. The portal uses the original browser scripts and neutral style. | Enrollment, recovery, password changes, browser grants and connection information for protected streams. |

@@ -339,6 +339,22 @@ impl Profile {
         Ok((profile, floors))
     }
 
+    pub(super) fn may_setup(&self, ip: IpAddr, now: i64) -> bool {
+        self.users.is_empty()
+            && self.policy.check(&ip.to_string(), now) == Decision::Allow
+            && self.policy.credentials_allowed(&ip.to_string(), now)
+    }
+    pub(super) fn first_login(&mut self, ip: IpAddr, name: String, hash: String) -> Result<String> {
+        if !self.users.is_empty() {
+            return Err("already initialized".into());
+        }
+        self.users.insert(name.clone(), User { hash, factor: None });
+        match self.issue(ip, name, false, false)? {
+            Outcome::Reply(text) => Ok(text),
+            _ => Err("session unavailable".into()),
+        }
+    }
+
     fn issue(
         &mut self,
         ip: IpAddr,

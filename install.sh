@@ -3,8 +3,9 @@
 set -eu
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 usage() {
-    echo 'Usage: ./install.sh [--data DIR]'
+    echo 'Usage: ./install.sh [--data DIR | --manage-data DIR] [--migration DIR]'
     echo 'Build the Rust preview at 50% of Docker CPU capacity. Existing ./data is read-only.'
+    echo 'Use --manage-data for a private writable installation and --migration for a read-only NPM snapshot.'
     echo 'Set YSNP_RUST_ROUTING=1 to enable private loopback routing with a read-only data copy. Default 0.'
     echo 'YSNP_RUST_ROUTING=test also publishes HTTP/HTTPS on Docker host loopback only, requiring a complete plan.'
     echo 'YSNP_RUST_METRICS=1 requests a protected local scrape on port 8182 (default 0).'
@@ -26,15 +27,28 @@ case ${YSNP_RUST_METRICS-0} in
 esac
 source_dir=''
 mount=''
-if [ "$#" -ne 0 ]; then
-    [ "$#" -eq 2 ] && [ "$1" = --data ] && [ -n "$2" ] && [ "$action" != --restart ] || { usage >&2; exit 2; }
+managed=0
+migration=''
+while [ "$#" -gt 0 ]; do
+    [ "$#" -ge 2 ] && [ -n "$2" ] && [ "$action" != --restart ] || { usage >&2; exit 2; }
     case "$2" in
-        /*) source_dir=$2 ;;
-        *) source_dir=$PWD/$2 ;;
+        /*) dir=$2 ;;
+        *) dir=$PWD/$2 ;;
     esac
-fi
+    case "$1" in
+        --data|--manage-data)
+            [ -z "$source_dir" ] || fail 'Choose a single data directory.'
+            source_dir=$dir
+            if [ "$1" = --manage-data ]; then managed=1; fi ;;
+        --migration)
+            [ -z "$migration" ] || fail 'Choose a single NPM snapshot.'
+            migration=$dir ;;
+        *) usage >&2; exit 2 ;;
+    esac
+    shift 2
+done
 cd -P -- "$(dirname -- "$0")"
-unset YSNP_RUST_IMAGE COMPOSE_FILE COMPOSE_ENV_FILES COMPOSE_PROJECT_NAME COMPOSE_PROFILES YSNP_RUST_DATA
+unset YSNP_RUST_IMAGE COMPOSE_FILE COMPOSE_ENV_FILES COMPOSE_PROJECT_NAME COMPOSE_PROFILES YSNP_RUST_DATA YSNP_RUST_MIGRATION YSNP_RUST_READ_ONLY
 export COMPOSE_DISABLE_ENV_FILE=1 COMPOSE_REMOVE_ORPHANS=0
 compose() {
     if [ "${YSNP_RUST_METRICS-0}" = 1 ]; then
@@ -42,6 +56,9 @@ compose() {
     fi
     if [ "${YSNP_RUST_ROUTING-0}" = test ]; then
         set -- -f dockerbuild/rust/test-host.yaml "$@"
+    fi
+    if [ -n "${YSNP_RUST_MIGRATION:-}" ]; then
+        set -- -f dockerbuild/rust/migration.yaml "$@"
     fi
     if [ -n "${YSNP_RUST_DATA:-}" ]; then
         set -- -f dockerbuild/rust/install-data.yaml "$@"
@@ -92,11 +109,22 @@ else
     mount=$(docker inspect --type container --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Type}} {{.RW}} {{.Source}}{{end}}{{end}}' "$existing")
     case "$mount" in
         '') ;;
-        'bind false /'*)
+        'bind false /'*|'bind true /'*)
             [ -z "$source_dir" ] || fail 'The installed preview already has a data bind. Omit --data to preserve it.'
-            source_dir=${mount#bind false }
+            case "$mount" in
+                'bind true /'*) managed=1; source_dir=${mount#bind true } ;;
+                *) source_dir=${mount#bind false } ;;
+            esac
             ;;
         *) fail 'Unexpected /data mount. Refusing to change this preview.' ;;
+    esac
+    npm_mount=$(docker inspect --type container --format '{{range .Mounts}}{{if eq .Destination "/migration"}}{{.Type}} {{.RW}} {{.Source}}{{end}}{{end}}' "$existing")
+    case "$npm_mount" in
+        '') ;;
+        'bind false /'*)
+            [ -z "$migration" ] || fail 'This installation already has a migration mount.'
+            migration=${npm_mount#bind false } ;;
+        *) fail 'Unexpected /migration mount.' ;;
     esac
     if [ "$action" = --rebuild-image ]; then
         patch=$(docker inspect --type container --format '{{range .Mounts}}{{if eq .Destination "/opt/angie/usr/sbin"}}patched{{end}}{{end}}' "$existing")
@@ -108,6 +136,10 @@ if [ -n "$source_dir" ]; then
     [ -d "$source_dir" ] && [ ! -L "$source_dir" ] || fail 'Expected an existing data directory, not a symlink.'
     source_dir=$(cd -P -- "$source_dir" && pwd -P)
     [ "$source_dir" != / ] || fail 'The root directory is not a data directory.'
+    if [ "$managed" = 1 ]; then
+        export YSNP_RUST_READ_ONLY=false
+        echo 'Writable installation. Stop the old gateway and keep a verified independent backup.'
+    fi
     first=$(find "$source_dir" -mindepth 1 -maxdepth 1 -print -quit)
     if [ -n "$first" ]; then
         db=$source_dir/gate.sqlite
@@ -122,14 +154,25 @@ if [ -n "$source_dir" ]; then
             [ -f "$db-wal" ] && [ -s "$db-shm" ] || fail 'An active WAL needs both sidecars. Use a consistent SQLite backup.'
         fi
         export YSNP_RUST_DATA="$source_dir"
-        echo 'Existing data will be mounted read-only. No migration or writes.'
+        if [ "$managed" = 0 ]; then echo 'Existing data will be mounted read-only. No migration or writes.'; fi
     elif [ "$YSNP_RUST_ROUTING" != 0 ]; then
         fail 'Private routing requires a non-empty data copy.'
     elif [ -n "${mount:-}" ]; then
         fail 'The previously mounted data directory is now empty.'
+    elif [ "$managed" = 1 ]; then
+        export YSNP_RUST_DATA="$source_dir"
     else
         echo 'Empty data directory. Starting the isolated preview without a database.'
     fi
+fi
+
+if [ -n "$migration" ]; then
+    [ -d "$migration" ] && [ ! -L "$migration" ] || fail 'Choose an existing NPM snapshot directory.'
+    migration=$(cd -P -- "$migration" && pwd -P)
+    [ "$migration" != / ] && [ -n "${YSNP_RUST_DATA:-}" ] || fail 'NPM import requires a dedicated snapshot and installation.'
+    case "$migration/" in "$source_dir/"*) fail 'Keep the NPM source outside the installation.' ;; esac
+    case "$source_dir/" in "$migration/"*) fail 'Keep the installation outside the NPM source.' ;; esac
+    export YSNP_RUST_MIGRATION="$migration"
 fi
 
 if [ "$YSNP_RUST_ROUTING" != 0 ]; then
@@ -170,7 +213,7 @@ compose ps angie
 printf '\n%sAfter startup, open https://127.0.0.1:8181 on the Docker host. Verify the TLS fingerprint before signing in.%s\n' "$yellow" "$reset"
 echo "$logs"
 echo 'Sign in with the saved administrator account and its configured factors. Managers and pending password resets are not supported.'
-echo 'Only an empty management user store allows a token as the initial login.'
+echo 'Use a token for initial setup only if no management user exists.'
 if [ "$YSNP_RUST_ROUTING" = test ]; then
     echo 'Test the configured names locally on TCP 19080 and TCP/UDP 19443. Streams stay on container loopback.'
 fi

@@ -2,7 +2,14 @@
 // sessions or filesystem access outside the private console lock database.
 #[path = "admin.rs"]
 pub(crate) mod admin;
-use super::ui;
+use super::{
+    migration,
+    operations::{self, Operation},
+    ui,
+};
+use serde_json::{Value, json};
+#[path = "setup.rs"]
+mod setup;
 use argon2::password_hash::rand_core::{OsRng, RngCore};
 use sha2::{Digest, Sha256};
 use std::{
@@ -42,6 +49,7 @@ fn equal(a: &str, b: &str) -> bool {
 #[derive(Default)]
 struct Access {
     admin: Option<admin::Profile>,
+    setup: Option<ysnp::envelopes::Forms>,
     limits: FormLimits,
     code: Option<([u8; 32], Instant)>,
     session: Option<(String, String, Instant)>,
@@ -170,18 +178,28 @@ fn request(input: &mut impl Read) -> Result<Request> {
         Some((base @ ("/locks" | "/logs"), cursor)) if req.method == Some("GET") => {
             (base.to_owned(), record_id(cursor)?)
         }
+        _ if req.method == Some("GET") && raw_path.starts_with("/migration?report=") => (
+            "/migration".into(),
+            record_id(
+                raw_path
+                    .strip_prefix("/migration?report=")
+                    .ok_or("report")?,
+            )?,
+        ),
         _ => (raw_path.to_owned(), i64::MAX),
     };
     let post = match (req.method, path.as_str()) {
         (
             Some("GET"),
             "/" | "/hosts" | "/streams" | "/certificates" | "/logs" | "/locks" | "/updates"
-            | "/inventory" | "/compatibility" | "/login" | "/_gate/verify" | "/api/monitoring",
+            | "/inventory" | "/compatibility" | "/migration" | "/_gate/setup" | "/login"
+            | "/_gate/verify" | "/api/monitoring",
         ) => false,
         (Some("GET"), asset) if static_content(asset).is_some() => false,
         (
             Some("POST"),
-            "/login" | "/login/challenge" | "/_gate/verify" | "/logout" | "/locks" | "/updates",
+            "/login" | "/login/challenge" | "/_gate/verify" | "/_gate/setup" | "/migration"
+            | "/logout" | "/locks" | "/updates",
         ) => true,
         _ => return Err("unknown request".into()),
     };
@@ -204,7 +222,7 @@ fn request(input: &mut impl Read) -> Result<Request> {
     let length = length.parse::<usize>()?;
     let credentials = matches!(
         path.as_str(),
-        "/login" | "/login/challenge" | "/_gate/verify"
+        "/login" | "/login/challenge" | "/_gate/verify" | "/_gate/setup"
     );
     let content_type = h.get("content-type").copied().unwrap_or_default();
     let form_type = content_type.eq_ignore_ascii_case("application/x-www-form-urlencoded")
@@ -243,6 +261,8 @@ fn request(input: &mut impl Read) -> Result<Request> {
                     }
                     "/login/challenge" => matches!(k, "operation" | "_form"),
                     "/_gate/verify" => matches!(k, "_sealed" | "_form"),
+                    "/_gate/setup" => matches!(k, "username" | "timezone" | "_sealed" | "_form"),
+                    "/migration" => matches!(k, "action" | "snapshot" | "confirm"),
                     "/locks" => matches!(k, "lock_id" | "confirm"),
                     "/updates" => matches!(k, "action" | "channel" | "tag" | "confirm"),
                     _ => false,
@@ -312,16 +332,10 @@ fn cookie(name: &str, value: &str) -> String {
 }
 impl Console {
     fn call(&self, args: &[&str]) -> Result<String> {
-        let mut s = self.control.try_lock().map_err(|_| "busy")?;
         let msg = serde_json::to_vec(args)?;
         if msg.len() > 512 {
             return Err("invalid message".into());
         }
-        s.write_all(&(msg.len() as u32).to_be_bytes())?;
-        s.write_all(&msg)?;
-        let mut size = [0; 4];
-        s.read_exact(&mut size)?;
-        let n = u32::from_be_bytes(size) as usize;
         let limit = if args == ["compatibility"] {
             192 * 1024
         } else if args == ["inventory"] {
@@ -329,6 +343,29 @@ impl Console {
         } else {
             2048
         };
+        self.exchange(msg, limit)
+    }
+
+    fn perform(&self, actor: &str, operation: Operation) -> Result<Value> {
+        let msg = serde_json::to_vec(&operations::Request {
+            actor: actor.into(),
+            operation,
+        })?;
+        if msg.len() > ysnp::OPERATION_LIMIT {
+            return Err("operation too large".into());
+        }
+        let result = self.exchange(msg, ysnp::REPLY_LIMIT)?;
+        Ok(serde_json::from_str(&result)?)
+    }
+
+    fn exchange(&self, mut msg: Vec<u8>, limit: usize) -> Result<String> {
+        let mut s = self.control.try_lock().map_err(|_| "busy")?;
+        s.write_all(&(msg.len() as u32).to_be_bytes())?;
+        s.write_all(&msg)?;
+        msg.fill(0);
+        let mut size = [0; 4];
+        s.read_exact(&mut size)?;
+        let n = u32::from_be_bytes(size) as usize;
         if !(1..=limit).contains(&n) {
             return Err("control reply too large".into());
         }
@@ -346,6 +383,9 @@ impl Console {
         }
         let mut state = self.access.lock().map_err(|_| "session unavailable")?;
         let public_asset = matches!(r.path.as_str(), "/login/form.css" | "/login/auth.js");
+        if state.setup.is_some() && !public_asset {
+            return self.initial_setup(&mut state, &r, peer);
+        }
         let preview = state.admin.is_none();
         let Access { admin, limits, .. } = &mut *state;
         let administrator = if !public_asset && let Some(profile) = admin {
@@ -380,7 +420,9 @@ impl Console {
         } else {
             None
         };
+        let importing = r.post && r.path == "/migration" && get("action") == "import";
         let confirmation = unlocking
+            || importing
             || (r.post && r.path == "/updates" && matches!(get("action"), "stage" | "channel"));
         if login || (confirmation && signed) {
             let stage = if login {
@@ -425,6 +467,8 @@ impl Console {
                     let nonce = random();
                     headers.push_str(&cookie(CSRF, &nonce));
                     ui::login(&nonce, &message)
+                } else if importing {
+                    migration::page(csrf, &json!({"error":"confirmation"}))
                 } else if unlocking {
                     ui::activity(
                         csrf,
@@ -505,6 +549,34 @@ impl Console {
                 "",
                 &ui::activity(csrf, locks, peer, &rows, ""),
             ));
+        }
+        if r.path == "/migration" {
+            let Some(actor) = administrator else {
+                return Ok(response(
+                    "403 Forbidden",
+                    "",
+                    &migration::page(csrf, &json!({"error":"administrator"})),
+                ));
+            };
+            let op = match (r.post, get("action")) {
+                (false, _) if r.before != i64::MAX => Operation::Report { id: r.before },
+                (false, _) => Operation::Migrations,
+                (true, "preview") if r.form.len() == 2 => Operation::Preview,
+                (true, "import") if r.form.len() == 4 && migration::digest(get("snapshot")) => {
+                    Operation::Import {
+                        snapshot: get("snapshot").into(),
+                    }
+                }
+                _ => return Err("invalid import action".into()),
+            };
+            drop(state);
+            let result = self.perform(&actor.name, op)?;
+            let status = if result.get("error").is_some() {
+                "409 Conflict"
+            } else {
+                "200 OK"
+            };
+            return Ok(response(status, "", &migration::page(csrf, &result)));
         }
         if r.path == "/compatibility" {
             drop(state);
@@ -605,9 +677,13 @@ pub(super) fn serve() -> Result<()> {
     );
     let listener = UnixListener::bind(SOCKET)?;
     let mut store = super::console_store()?;
+    let setup = (snapshot["setup"] == true)
+        .then(ysnp::envelopes::Forms::new)
+        .transpose()?;
     let admin = admin::Profile::load(snapshot, &mut store)?;
     let state = Arc::new(Mutex::new(Access {
         admin,
+        setup,
         ..Access::default()
     }));
     let console = Arc::new(Console {

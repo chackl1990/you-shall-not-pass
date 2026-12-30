@@ -6,6 +6,8 @@ mod locks;
 mod migration;
 #[path = "ysnp-management/monitoring.rs"]
 mod monitoring;
+#[path = "ysnp-management/operations.rs"]
+mod operations;
 #[path = "ysnp-management/server.rs"]
 mod server;
 #[path = "ysnp-management/streams.rs"]
@@ -15,6 +17,7 @@ mod ui;
 use std::path::Path;
 fn main() -> ysnp::Result<()> {
     match std::env::args().nth(1).as_deref() {
+        Some("operation") if std::env::args().len() == 3 => operations::command()?,
         Some("migrate") => migration::command()?,
         Some("monitoring") if std::env::args().len() == 2 => monitoring::serve(false)?,
         Some("monitoring")
@@ -191,13 +194,8 @@ fn console_store() -> ysnp::Result<locks::Locks> {
 
 fn snapshot_files(dir: &Path) -> ysnp::Result<Vec<(&'static str, u64)>> {
     use std::os::unix::fs::MetadataExt;
-    let mut flags: libc::statvfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statvfs(c"/data".as_ptr(), &mut flags) } != 0
-        || flags.f_flag & libc::ST_RDONLY == 0
-        || !dir.symlink_metadata()?.is_dir()
-    {
-        return Err("inventory requires a read-only data directory".into());
-    }
+    // Even for a managed installation, readers only receive these file grants.
+    ysnp::store::managed::writable(dir)?;
     let mut files = Vec::new();
     for file in [
         "/data/gate.sqlite",
@@ -237,7 +235,7 @@ fn console_profile(fd: i32) -> ysnp::Result<()> {
         let files = snapshot_files(dir)?;
         ysnp::isolation::landlock(&files)?;
         drop(ysnp::isolation::exec_gate()?);
-        ysnp::store::console_profile(dir)?
+        ysnp::store::console_access(dir, ysnp::store::managed::writable(dir)?)?
     } else {
         serde_json::Value::Null
     };

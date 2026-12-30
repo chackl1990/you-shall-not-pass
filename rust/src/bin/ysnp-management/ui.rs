@@ -18,7 +18,7 @@ struct Status {
     previous: Option<String>,
 }
 
-fn escape(s: &str) -> String {
+pub(super) fn escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -26,7 +26,7 @@ fn escape(s: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-fn hidden(csrf: &str) -> String {
+pub(super) fn hidden(csrf: &str) -> String {
     format!(
         r#"<input type="hidden" name="_csrf" value="{}">"#,
         escape(csrf)
@@ -93,7 +93,7 @@ fn nav_link(current: &str, path: &str, label: &str, icon: &str) -> String {
 
 // Match the shared console layout. Only expose routes implemented by the
 // Rust server. Account operations remain separate from application access.
-fn administration(title: &str, hidden: &str, current: &str, content: &str) -> String {
+pub(super) fn administration(title: &str, hidden: &str, current: &str, content: &str) -> String {
     let overview = nav_link(
         current,
         "/",
@@ -130,6 +130,12 @@ fn administration(title: &str, hidden: &str, current: &str, content: &str) -> St
         "/inventory",
         "Inventory",
         "M9 5h12 M9 12h12 M9 19h12 M3 5h1 M3 12h1 M3 19h1",
+    );
+    let npm = nav_link(
+        current,
+        "/migration",
+        "NPM import",
+        "M12 3v12 M7 10l5 5 5-5 M4 16v5h16v-5",
     );
     let migration = nav_link(
         current,
@@ -178,6 +184,7 @@ fn administration(title: &str, hidden: &str, current: &str, content: &str) -> St
           <li class="nav-label">Operations</li>
           {security}
           {logs}
+          {npm}
           {migration}
           {updates}
         </ul>

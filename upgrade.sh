@@ -4,7 +4,7 @@ set -eu
 usage() {
     echo 'Usage: ./upgrade.sh [release | prerelease | custom TAG]'
     echo '       ./upgrade.sh --restart'
-    echo '       ./upgrade.sh --rebuild-image [--data DIR]'
+    echo '       ./upgrade.sh --rebuild-image [--data DIR | --manage-data DIR] [--migration DIR]'
     echo 'Only --rebuild-image builds locally, capped at 50% of Docker CPU capacity.'
     echo 'Rebuilds retain private routing unless YSNP_RUST_ROUTING=0, 1 or test is specified. Restart cannot change it.'
     echo 'Without a channel, use the saved channel (default release). Staging does not restart the preview.'

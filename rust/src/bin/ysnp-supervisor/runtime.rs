@@ -263,7 +263,13 @@ fn worker(dir: &Path, role: Worker<'_>) -> Result<i32> {
     Ok(command.spawn()?.id() as i32)
 }
 
-fn broker(dir: &Path, profile: &File, parent: UnixStream, client: &UnixStream) -> Result<i32> {
+fn broker(
+    dir: &Path,
+    profile: &File,
+    parent: UnixStream,
+    client: &UnixStream,
+    lease: Option<&ysnp::store::managed::Lease>,
+) -> Result<i32> {
     let pid = unsafe { libc::fork() };
     check(pid)?;
     if pid == 0 {
@@ -280,7 +286,7 @@ fn broker(dir: &Path, profile: &File, parent: UnixStream, client: &UnixStream) -
                 libc::_exit(125);
             }
         }
-        let result = super::broker::serve(parent, dir);
+        let result = super::broker::serve(parent, dir, lease);
         unsafe { libc::_exit(if result.is_ok() { 0 } else { 1 }) }
     }
     Ok(pid)
@@ -500,6 +506,16 @@ pub(super) fn launch(dir: &Path, mode: &str) -> Result<()> {
         Some(b"1") => true,
         _ => return Err("YSNP_RUST_METRICS must be 0 or 1".into()),
     };
+    let data = Path::new("/data");
+    let lease = if data.try_exists()? && ysnp::store::managed::writable(data)? {
+        let lock = ysnp::store::managed::Lease::acquire(data)?;
+        if mode == "run" {
+            lock.initialize(data)?;
+        }
+        Some(lock)
+    } else {
+        None
+    };
     let mask = block_signals()?;
     let profile = console_profile(dir, &mask)?;
     preflight(
@@ -533,7 +549,7 @@ pub(super) fn launch(dir: &Path, mode: &str) -> Result<()> {
     }
     children.monitoring = monitor.spawn()?.id() as i32;
     let (client, parent) = UnixStream::pair()?;
-    children.broker = broker(dir, &profile, parent, &client)?;
+    children.broker = broker(dir, &profile, parent, &client, lease.as_ref())?;
     children.management = worker(dir, Worker::Management(&client, &profile))?;
     drop(profile);
     drop(client);

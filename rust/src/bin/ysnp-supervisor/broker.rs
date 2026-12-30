@@ -1,5 +1,5 @@
 // The management worker cannot open the update volume. This private pair
-// accepts only release operations or a read-only inventory. No path, URL
+// accepts fixed commands and framed requests to the store helper. No path
 // or executable name is accepted over the socket.
 use super::github;
 use std::{
@@ -21,7 +21,59 @@ fn allowed(args: &[String]) -> bool {
         _ => false,
     }
 }
-pub(super) fn serve(mut channel: UnixStream, _dir: &Path) -> Result<()> {
+// Only the selected management binary parses records. Never put form data,
+// credential hashes, domain names or SQL in a child argument or diagnostic.
+fn operation(
+    dir: &Path,
+    lease: Option<&ysnp::store::managed::Lease>,
+    msg: &[u8],
+) -> Result<Vec<u8>> {
+    use std::os::unix::process::CommandExt;
+    let fd = lease.map_or(-1, |l| l.fd());
+    let mut helper = Command::new(dir.join("ysnp-management"));
+    helper
+        .env_clear()
+        .arg("operation")
+        .arg(fd.to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    unsafe {
+        helper.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) != 0
+                || (fd >= 3 && libc::fcntl(fd, libc::F_SETFD, 0) < 0)
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = helper.spawn()?;
+    let sent = child
+        .stdin
+        .take()
+        .ok_or("management pipe unavailable")?
+        .write_all(msg);
+    let mut body = Vec::new();
+    let received = child
+        .stdout
+        .take()
+        .ok_or("management pipe unavailable")?
+        .take(ysnp::REPLY_LIMIT as u64 + 1)
+        .read_to_end(&mut body);
+    let status = child.wait()?;
+    sent?;
+    received?;
+    if !status.success() || body.is_empty() || body.len() > ysnp::REPLY_LIMIT {
+        return Err("data operation failed".into());
+    }
+    Ok(body)
+}
+pub(super) fn serve(
+    mut channel: UnixStream,
+    dir: &Path,
+    lease: Option<&ysnp::store::managed::Lease>,
+) -> Result<()> {
     // A snapshot is tied to one preview run. Do not re-scan a large archive
     // on every page view or keep a privileged SQLite connection alive.
     let mut inventory_cache: Option<String> = None;
@@ -30,11 +82,24 @@ pub(super) fn serve(mut channel: UnixStream, _dir: &Path) -> Result<()> {
         let mut size = [0; 4];
         channel.read_exact(&mut size)?;
         let n = u32::from_be_bytes(size) as usize;
-        if !(1..=512).contains(&n) {
+        if !(1..=ysnp::OPERATION_LIMIT).contains(&n) {
             return Err("invalid control message".into());
         }
         let mut msg = vec![0; n];
         channel.read_exact(&mut msg)?;
+        if msg.first() == Some(&b'{') {
+            let body = operation(dir, lease, &msg)
+                .unwrap_or_else(|_| br#"{"error":"unavailable"}"#.to_vec());
+            msg.fill(0);
+            inventory_cache = None;
+            report_cache = None;
+            channel.write_all(&(body.len() as u32).to_be_bytes())?;
+            channel.write_all(&body)?;
+            continue;
+        }
+        if n > 512 {
+            return Err("invalid control message".into());
+        }
         let args: Vec<String> = serde_json::from_slice(&msg)?;
         if !allowed(&args) {
             let error = b"Invalid update operation.";

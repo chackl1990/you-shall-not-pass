@@ -340,6 +340,21 @@ fn snapshot(root: &Path) -> Result<std::path::PathBuf> {
     Ok(paths[0].clone())
 }
 pub fn run(root: &Path, data: &Path, reviewed: Option<&str>) -> Result<V> {
+    let lease = reviewed
+        .map(|_| store::managed::Lease::acquire(data))
+        .transpose()?;
+    process(root, data, reviewed, lease.as_ref(), None)
+}
+
+/// The running supervisor already holds the same exclusive installation lock.
+/// Imports use the authenticated actor, never an identity from the source.
+pub fn process(
+    root: &Path,
+    data: &Path,
+    reviewed: Option<&str>,
+    lease: Option<&store::managed::Lease>,
+    actor: Option<&str>,
+) -> Result<V> {
     let path = snapshot(root)?;
     let sha = digest(&path)?;
     if reviewed.is_some_and(|s| s != sha) {
@@ -357,7 +372,6 @@ pub fn run(root: &Path, data: &Path, reviewed: Option<&str>) -> Result<V> {
     }
     let mut target;
     let mut transaction = None;
-    let lock;
     let mut plan = Plan {
         warnings: vec![
             "Review disabled services, lists and users. Reassign certificates before activation."
@@ -366,15 +380,7 @@ pub fn run(root: &Path, data: &Path, reviewed: Option<&str>) -> Result<V> {
         ..Plan::default()
     };
     if reviewed.is_some() {
-        use std::os::unix::fs::OpenOptionsExt;
-        lock = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .write(true)
-            .open(data.join(".offline.lock"))?;
-        lock.try_lock()?;
+        lease.ok_or("writable installation required")?.check(data)?;
         store::inspect(data)?;
         target = Connection::open_with_flags(
             data.join("gate.sqlite"),
@@ -384,6 +390,10 @@ pub fn run(root: &Path, data: &Path, reviewed: Option<&str>) -> Result<V> {
         let tx = target.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if !tx.query_row("SELECT EXISTS(SELECT 1 FROM records WHERE kind='users' AND json_type(payload,'$.enabled')='true' AND json_type(payload,'$.admin')='true')",[],|r|r.get::<_,bool>(0))?{return Err("complete administrator setup before import".into())}
         if tx.query_row("SELECT EXISTS(SELECT 1 FROM records WHERE kind='imports' AND substr(json_extract(payload,'$.snapshot'),1,64)=?)",[&sha],|r|r.get::<_,bool>(0))?{return Err("snapshot already imported".into())}
+        if let Some(name) = actor {
+            store::managed::admin(&tx, name)?;
+            store::managed::audit(&tx, name, "Imported disabled NPM records", "imports")?;
+        }
         transaction = Some(tx);
         plan.target = transaction.as_deref();
     }

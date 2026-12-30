@@ -22,3 +22,7 @@ pub fn valid_tag(tag: &str) -> bool {
         && !tag.ends_with('.')
         && !tag.ends_with(".lock")
 }
+
+// Both ends of the private, length-prefixed management channel use the same caps.
+pub const OPERATION_LIMIT: usize = 96 * 1024;
+pub const REPLY_LIMIT: usize = 1024 * 1024;

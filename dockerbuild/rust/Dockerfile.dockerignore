@@ -18,3 +18,5 @@
 !app/public/tabler.min.js
 !app/public/gate.css
 !rust/src/bin/ysnp-management/monitoring/native.conf
+
+!rust/src/bin/ysnp-management/zones.txt

@@ -35,6 +35,19 @@ docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml exec -T --user 
 
 The previous `./update.sh` command delegates to `./upgrade.sh`. When moving from a seven-program preview, restore the bundled selection with its original launcher before rebuilding. Old signed manifests cannot be activated with the five-program supervisor.
 
+### Editable installation
+
+Use a separate, owner-only directory on a test system. The following commands start a fresh installation. The same option accepts a stopped, consistent copy of the Ruby data directory. Keep an independent backup. A downgrade to Ruby after writing with Rust is unsupported.
+
+```sh
+mkdir -m 700 ./data-rust
+./install.sh --manage-data ./data-rust
+```
+
+A writable installation holds the Ruby `.offline.lock` throughout its lifetime. An existing database must match its original `master.key` and encrypted metrics credential. Only an empty directory can receive a new key and database. Neither a missing file nor a locked directory is an invitation to start over. The service refuses startup in those cases. The writable bind must belong to the container's root UID and be private. The scripts do not change ownership.
+
+Sign in with the existing administrator or, for an empty user store, obtain a one-time token as described below and create the first administrator over HTTPS. The form encrypts the setup token and password using the login challenge. Existing accounts, including disabled accounts, prevent this initial setup. For an NPM import add `--migration /absolute/path/to/snapshot` on installation or an image rebuild. The separate snapshot directory stays read-only. The scripts recover both mount modes on restart and rebuild.
+
 ## Build CPU limit
 
 Both `./install.sh` and `./upgrade.sh --rebuild-image` use [the same host build script](../dockerbuild/rust/build.sh). Ordinary binary updates, restarts and the running services do not use the builder. The preview Compose file only starts a local image, so it cannot silently rebuild using an uncapped default builder.
@@ -55,13 +68,13 @@ Local Alpine Linux 6.18.71 VM tests used two CPU-bound tasks per virtual CPU for
 
 ## Existing data and manual preparation
 
-**No database conversion is required for verification.** The preview does not migrate or modify your original data. It cannot yet take over a running gateway.
+**No database conversion is required for verification.** The default read-only mode does not modify the source. It cannot yet take over a running gateway.
 
 1. Save a verified backup including certificates, configuration, the entire database and its matching 32-byte `master.key`. Keep the backup private and outside the checkout. Retain the previous image and application version.
 2. Prefer an independent, consistent copy taken after a clean stop of the source, or use SQLite's backup facility and copy the matching installation key. Never copy just `gate.sqlite` from a running installation. Missing committed changes in an omitted WAL cannot be detected from the main file alone.
 3. Put `gate.sqlite` and `master.key` together in the test directory. A live WAL requires both `gate.sqlite-wal` and a populated `gate.sqlite-shm`. A checkpointed snapshot without either sidecar is also supported. Never remove sidecars to resolve an error. On incomplete sidecars or a pending recovery journal, create a fresh consistent backup with the original software.
-4. The bind is read-only. At startup the application checks the installation marker, encrypted metrics credential and saved administrator profile. If there are users but no eligible administrator, correct the source setup before retrying. It does not validate every secret, policy or external service. For a missing schema, wrong key or permission error, check the snapshot and original version. Do not create a replacement key or make private files world-readable.
-5. On a subsequent image rebuild, the script recovers the existing read-only bind. If the preview was created without data, attach a copy using `./upgrade.sh --rebuild-image --data /absolute/path/to/data-copy`. A second data directory cannot silently replace an existing bind.
+4. The `--data` bind is read-only. At startup the application checks the installation marker, encrypted metrics credential and saved administrator profile. If there are users but no eligible administrator, correct the source setup before retrying. It does not validate every secret, policy or external service. For a missing schema, wrong key or permission error, check the snapshot and original version. Do not create a replacement key or make private files world-readable.
+5. On a subsequent image rebuild, the script recovers the existing data bind. If the preview was created without data, attach a copy using `./upgrade.sh --rebuild-image --data /absolute/path/to/data-copy`. A second data directory cannot silently replace an existing bind.
 
 NPM is a separate format. Use the [Rust importer on a separate offline snapshot](rust-components.md#try-a-read-only-npm-preview). Never point the import destination at live data.
 

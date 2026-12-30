@@ -5,7 +5,7 @@ services:
       - type: bind
         source: ${YSNP_RUST_DATA:?Choose an existing data directory}
         target: /data
-        read_only: true
+        read_only: ${YSNP_RUST_READ_ONLY:-true}
         bind:
           create_host_path: false
           propagation: rprivate

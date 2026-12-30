@@ -1,3 +1,4 @@
+pub mod managed;
 use crate::Result;
 use aes_gcm::{
     Aes256Gcm, KeyInit,
@@ -108,7 +109,7 @@ fn immutable_uri(dir: &Path) -> Result<String> {
     Ok(uri)
 }
 
-fn verified_read<T>(dir: &Path, read: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+pub fn verified_read<T>(dir: &Path, read: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
     verified_secrets(dir, |db, _| read(db))
 }
 
@@ -167,6 +168,10 @@ fn verify_store(db: &Connection, secrets: &Secrets) -> Result<()> {
     if check != "ok" {
         return Err("SQLite integrity check failed".into());
     }
+    verify_key(db, secrets)
+}
+
+fn verify_key(db: &Connection, secrets: &Secrets) -> Result<()> {
     let settings: String = db.query_row(
         "SELECT payload FROM records WHERE kind='settings' AND id=1",
         [],
@@ -989,6 +994,10 @@ fn network_view(db: &Connection, budget: &mut usize) -> Result<(Vec<Value>, Vec<
     Ok((lists, locks))
 }
 pub fn console_profile(dir: &Path) -> Result<Value> {
+    console_access(dir, false)
+}
+
+pub fn console_access(dir: &Path, managed: bool) -> Result<Value> {
     verified_secrets(dir, |db, secrets| {
         let mut budget = 32 * 1024 * 1024;
         let mut users = project(
@@ -1008,7 +1017,7 @@ pub fn console_profile(dir: &Path) -> Result<Value> {
             4096,
             &mut budget,
         )?;
-        if users.is_empty() {
+        if users.is_empty() && !managed {
             return Ok(Value::Null);
         }
         for user in &mut users {
@@ -1044,7 +1053,11 @@ pub fn console_profile(dir: &Path) -> Result<Value> {
         .pop()
         .ok_or("missing settings")?;
         let (lists, locks) = network_view(db, &mut budget)?;
-        Ok(json!({"users":users,"lists":lists,"locks":locks,"settings":settings}))
+        let mut view = json!({"users":users,"lists":lists,"locks":locks,"settings":settings});
+        if managed && users.is_empty() {
+            view["setup"] = json!(true);
+        }
+        Ok(view)
     })
 }
 

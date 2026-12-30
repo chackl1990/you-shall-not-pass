@@ -40,6 +40,7 @@ if [ "$1" = inspect ]; then
     case "$*" in
         *'.Config.Env'*'YSNP_RUST_ROUTING'*) printf '%s\n' "${INSTALLED_ROUTING-}" ;;
         *'.Config.Env'*'YSNP_RUST_METRICS'*) printf '%s\n' "${INSTALLED_METRICS-}" ;;
+        *'/migration'*) echo "${MIGRATION_SOURCE:-}" ;;
         *'/data'*) echo "${DATA_SOURCE:-}" ;;
         *'/opt/angie/usr/sbin'*) echo "${OVERRIDE:-}" ;;
         *) exit 88 ;;
@@ -51,6 +52,10 @@ shift 5
 if [ "$1" = -f ] && [ "$2" = dockerbuild/rust/install-data.yaml ]; then
     test "$2" = dockerbuild/rust/install-data.yaml
     printf '%s\n' "$YSNP_RUST_DATA" >>"$TEST_ROOT/binds"
+    shift 2
+fi
+if [ "${1-}" = -f ] && [ "${2-}" = dockerbuild/rust/migration.yaml ]; then
+    printf '%s\n' "$YSNP_RUST_MIGRATION" >>"$TEST_ROOT/binds"
     shift 2
 fi
 if [ "${YSNP_RUST_ROUTING-0}" = test ]; then
@@ -199,7 +204,7 @@ reject ./upgrade.sh release extra
 reject ./upgrade.sh custom
 STAGE=1 reject ./upgrade.sh
 no_build
-DATA_SOURCE='bind true /data' reject ./upgrade.sh --rebuild-image
+DATA_SOURCE='volume true /data' reject ./upgrade.sh --rebuild-image
 OVERRIDE=patched reject ./upgrade.sh --rebuild-image
 INSTALLED_ROUTING=1 reject ./upgrade.sh --rebuild-image
 no_build
@@ -253,3 +258,12 @@ grep -q 'A restart preserves metrics' log
 no_build
 INSTALLED_METRICS=11 reject ./upgrade.sh --rebuild-image
 no_build
+
+unset INSTALLED_ROUTING INSTALLED_METRICS DATA_SOURCE CONTAINER
+mkdir fresh source
+run_test ./install.sh --manage-data fresh --migration source
+grep -Fx "$work/fresh" binds
+grep -Fx "$work/source" binds
+reject ./install.sh --manage-data fresh --migration fresh
+reject ./install.sh --manage-data fresh --data fresh
+reject ./install.sh --migration missing

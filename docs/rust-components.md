@@ -63,6 +63,10 @@ The [protocol test configuration](../dockerbuild/rust-probe/protocols.conf) is o
 3. Request `http://127.0.0.1:20100/h1`, then `/h2` and `/h3`. The client sends each request over the matching TLS protocol to the private gateway on port 19443. The generated host routes in turn use their fixed upstream HTTP version and verify the origin name `tls.test`. Check the **response body** from the origin for `HTTP/1.1`, `HTTP/2.0` and `HTTP/3.0` respectively. A successful response over QUIC exercises transfer beyond configuration syntax and Alt-Svc advertisement.
 4. Stop the test process and discard the VM and its test trust. This test does not cover browser negotiation, public networks or third-party upstreams.
 
+## NPM import in management
+
+Mount the source using `--migration DIR` and use **Operations → NPM import** with a saved administrator. **Check source and preview** reads the source without staging changes. Review counts, service names, certificate references and notices. Only a managed installation accepts writes. To import, provide a fresh local confirmation code. The exact snapshot digest is checked again. Import keeps services and users disabled. The last 20 reports are available for review. The page shows the first 100 rows in each section. The offline command returns the entire report.
+
 ## Try a read-only NPM preview
 
 Use a **trusted offline SQLite backup** from Nginx Proxy Manager. Put exactly one regular file at `database.sqlite` or `data/database.sqlite` inside a dedicated snapshot directory. Exclude signing keys, certificate files, scripts and unrelated backups. If SQLite sidecars exist, make a consistent backup again. Never remove a live journal or WAL to satisfy the check.

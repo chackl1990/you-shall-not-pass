@@ -91,7 +91,7 @@ fn high_fd(source: &impl AsRawFd) -> io::Result<OwnedFd> {
 }
 
 fn spawn(dir: &Path, listener: &UnixListener, channel: &UnixStream) -> Result<Child> {
-    let path = dir.join("ysnp-portal");
+    let path = dir.join("ysnp-public");
     let file = File::options()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -141,7 +141,7 @@ fn spawn(dir: &Path, listener: &UnixListener, channel: &UnixStream) -> Result<Ch
                 return Err(io::Error::from_raw_os_error(libc::ESRCH));
             }
             libc::umask(0o077);
-            let argv = [c"ysnp-portal".as_ptr(), std::ptr::null()];
+            let argv = [c"ysnp-public".as_ptr(), std::ptr::null()];
             let env = [std::ptr::null::<libc::c_char>()];
             libc::syscall(
                 libc::SYS_execveat,

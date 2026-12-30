@@ -8,7 +8,7 @@ usage() {
     echo 'Set YSNP_RUST_ROUTING=1 to enable private loopback routing with a read-only data copy. Default 0.'
     echo 'YSNP_RUST_ROUTING=test also publishes HTTP/HTTPS on Docker host loopback only, requiring a complete plan.'
     echo 'YSNP_RUST_METRICS=1 requests a protected local scrape on port 8182 (default 0).'
-    echo 'Use ./update.sh --rebuild-image to rebuild an installed preview.'
+    echo 'Use ./upgrade.sh --rebuild-image to rebuild an installed preview.'
 }
 
 action=install
@@ -36,7 +36,6 @@ fi
 cd -P -- "$(dirname -- "$0")"
 unset YSNP_RUST_IMAGE COMPOSE_FILE COMPOSE_ENV_FILES COMPOSE_PROJECT_NAME COMPOSE_PROFILES YSNP_RUST_DATA
 export COMPOSE_DISABLE_ENV_FILE=1 COMPOSE_REMOVE_ORPHANS=0
-probe_timeout=''
 compose() {
     if [ "${YSNP_RUST_METRICS-0}" = 1 ]; then
         set -- -f dockerbuild/rust/test-metrics.yaml "$@"
@@ -47,12 +46,7 @@ compose() {
     if [ -n "${YSNP_RUST_DATA:-}" ]; then
         set -- -f dockerbuild/rust/install-data.yaml "$@"
     fi
-    set -- docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml "$@"
-    if [ -n "$probe_timeout" ] && command -v timeout >/dev/null 2>&1; then
-        timeout "$probe_timeout" "$@"
-    else
-        "$@"
-    fi
+    docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml "$@"
 }
 
 yellow='' red='' reset=''
@@ -64,7 +58,7 @@ fi
 
 existing=$(compose ps --all --quiet angie)
 if [ "$action" = install ]; then
-    [ -z "$existing" ] || fail 'The Rust preview already exists. Use ./update.sh.'
+    [ -z "$existing" ] || fail 'The Rust preview already exists. Use ./upgrade.sh.'
     export YSNP_RUST_ROUTING="${YSNP_RUST_ROUTING-0}" YSNP_RUST_METRICS="${YSNP_RUST_METRICS-0}"
     if [ -z "$source_dir" ] && { [ -e ./data ] || [ -L ./data ]; }; then
         source_dir=$PWD/data
@@ -91,7 +85,7 @@ else
     esac
     export YSNP_RUST_ROUTING="${YSNP_RUST_ROUTING-$installed}"
     if [ "$action" = --restart ] && [ "$YSNP_RUST_ROUTING" != "$installed" ]; then
-        fail 'A restart preserves routing. Use ./update.sh --rebuild-image to change YSNP_RUST_ROUTING.'
+        fail 'A restart preserves routing. Use ./upgrade.sh --rebuild-image to change YSNP_RUST_ROUTING.'
     fi
     # Recover the exact bind from the running container rather than assuming
     # a new checkout uses the same data. An active APK override needs review.
@@ -128,7 +122,7 @@ if [ -n "$source_dir" ]; then
             [ -f "$db-wal" ] && [ -s "$db-shm" ] || fail 'An active WAL needs both sidecars. Use a consistent SQLite backup.'
         fi
         export YSNP_RUST_DATA="$source_dir"
-        echo 'Existing data will be verified and mounted read-only. No migration or writes.'
+        echo 'Existing data will be mounted read-only. No migration or writes.'
     elif [ "$YSNP_RUST_ROUTING" != 0 ]; then
         fail 'Private routing requires a non-empty data copy.'
     elif [ -n "${mount:-}" ]; then
@@ -152,23 +146,11 @@ if [ "$YSNP_RUST_METRICS" = 1 ]; then
     [ -n "${YSNP_RUST_DATA:-}" ] || fail 'Metrics require a verified snapshot.'
     echo 'Requesting metrics on 127.0.0.1:8182. A token and an explicit allow list are required.'
 fi
-compose config --quiet
-if [ "$action" = --restart ]; then
-    probe() { compose exec -T --user 0:0 angie "$@"; }
-else
+# The service verifies the selected binaries, data and Angie configuration
+# during its own startup. Integration tests run separately.
+if [ "$action" != --restart ]; then
     sh dockerbuild/rust/build.sh
-    probe() { entry=$1; shift; compose run --rm --no-deps --pull never --entrypoint "$entry" angie "$@"; }
 fi
-if [ -n "${YSNP_RUST_DATA:-}" ]; then
-    probe /usr/local/bin/ysnp-management check-store || fail 'Read-only data verification failed. Check the key and SQLite snapshot. No service changed.'
-    if [ "$action" != --restart ]; then
-        probe /usr/local/bin/ysnp-management admin-compatibility || fail 'No usable administrator or invalid profile. Existing services unchanged.'
-        if [ "$YSNP_RUST_ROUTING" = test ]; then
-            probe /usr/local/bin/ysnp-management compatibility
-        fi
-    fi
-fi
-probe /usr/local/bin/ysnp-update launch check
 
 if [ "$action" != install ]; then
     printf '\n%sRestarting the Rust preview disconnects its clients and activates any staged binaries.\nWait for certificate work to finish. The legacy gateway stays running.%s\n' "$yellow" "$reset"
@@ -176,28 +158,16 @@ if [ "$action" != install ]; then
     IFS= read -r answer && [ "$answer" = yes ] || fail 'Preview left running without a restart.'
 fi
 after=$(compose ps --all --quiet angie)
-[ "$after" = "$existing" ] || fail 'Preview changed during preflight. Run the checks again.'
+[ "$after" = "$existing" ] || fail 'Preview changed during preparation. Run the checks again.'
 case "$action" in
     install) compose up -d --no-build --pull never --no-deps --no-recreate angie ;;
     --restart) compose restart --no-deps angie ;;
     --rebuild-image) compose up -d --no-build --pull never --no-deps --force-recreate angie ;;
 esac
 
-# A detached start can return while the TLS listener is still starting or
-# after the supervisor has failed. Never issue a token during this check.
 logs='docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml logs --tail 30 angie'
-deadline=$(( $(date +%s) + 30 ))
-while :; do
-    probe_timeout=$(( deadline - $(date +%s) ))
-    [ "$probe_timeout" -gt 0 ] || fail "Rust management was not ready within 30 seconds. Check $logs"
-    if compose exec -T --user 110:110 angie /usr/local/bin/ysnp-management ready >/dev/null 2>&1; then
-        break
-    fi
-    [ "$(date +%s)" -ge "$deadline" ] || sleep 1
-done
-probe_timeout=''
 compose ps angie
-printf '\n%sOpen https://127.0.0.1:8181 on the Docker host. Verify the TLS fingerprint before signing in.%s\n' "$yellow" "$reset"
+printf '\n%sAfter startup, open https://127.0.0.1:8181 on the Docker host. Verify the TLS fingerprint before signing in.%s\n' "$yellow" "$reset"
 echo "$logs"
 echo 'Sign in with the saved administrator account and its configured factors. Managers and pending password resets are not supported.'
 echo 'Only an empty management user store allows a token as the initial login.'

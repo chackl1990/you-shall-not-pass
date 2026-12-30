@@ -1,7 +1,7 @@
 // Run in a disposable VM with the real executable at rest, before Angie
 // starts. This avoids mistaking Linux ETXTBSY for effective write isolation.
 #[allow(dead_code)]
-#[path = "../src/bin/ysnp-supervisor.rs"]
+#[path = "../src/bin/ysnp-supervisor/guard.rs"]
 mod guard;
 use std::io;
 

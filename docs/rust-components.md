@@ -15,17 +15,15 @@ tags:
 
 ## What starts
 
-The image contains seven Rust programs. The console and application gateway run as separate processes of the same executable.
+The image contains five Rust programs. The console and application gateway run as separate processes of the same executable.
 
 | Program | Role in the preview |
 | --- | --- |
-| `ysnp-update` | Starts and supervises the runtime, brokers console operations and verifies staged application binaries. |
-| `ysnp-supervisor` | Checks the generated configuration with Angie and guards the isolated Angie process. |
-| `ysnp-management` | Prepares the snapshot, serves the HTTPS console as UID 110 and handles application access decisions in a separate gateway as UID 111. A dedicated metrics process runs as UID 114. |
+| `ysnp-supervisor` | Starts and monitors the workers, brokers operations and verifies signed updates. A separate restricted process checks the configuration and guards Angie. |
+| `ysnp-management` | Handles NPM migration, prepares the snapshot, serves the HTTPS console as UID 110 and handles application access decisions in a separate gateway as UID 111. A dedicated metrics process runs as UID 114. |
 | `ysnp-certificates` | Runs the in-memory HTTP-01 proof broker and local probe as UID 112. |
-| `ysnp-portal` | Renders browser sign-in pages as UID 113 when a supported GUI host needs them. |
+| `ysnp-public` | Renders browser sign-in pages as UID 113 when a supported GUI host needs them. |
 | `ysnp-relay` | Handles TCP and UDP when the gateway has eligible static stream routes. |
-| `ysnp-migrate` | Runs an offline NPM preview or import on explicit invocation. |
 
 By default Compose publishes only the management console at **https://127.0.0.1:8181**. The private Angie health check uses port 19081. HTTP tests use 19080 and HTTPS tests use 19443 on container loopback. The default `YSNP_RUST_ROUTING=0` leaves saved services inactive. The local HTTP-01 probe works without a mounted database.
 
@@ -75,8 +73,8 @@ Set `SNAPSHOT` to the absolute path of the dedicated directory and `RUST_PREVIEW
 docker run --rm --pull=never --network none --read-only \
   --cap-drop ALL --security-opt no-new-privileges:true \
   --mount "type=bind,src=${SNAPSHOT:?Set the snapshot directory},dst=/migration,readonly" \
-  --entrypoint /usr/local/bin/ysnp-migrate \
-  "${RUST_PREVIEW_IMAGE:?Set the local preview image}" preview
+  --entrypoint /usr/local/bin/ysnp-management \
+  "${RUST_PREVIEW_IMAGE:?Set the local preview image}" migrate preview
 ```
 
 The report contains a SHA-256 snapshot identifier, counts, service and certificate inventories, warnings and a recognized default-site choice. Keep reports private. They can identify services and domains. Preview does not create a destination database or check conflicts against an existing installation.
@@ -84,7 +82,7 @@ The report contains a SHA-256 snapshot identifier, counts, service and certifica
 ### Staging on a disposable copy
 
 1. Stop all writers before copying a test installation. Verify its backup and retain the original separately. Use an **independent, disposable copy** of the entire data directory, including `gate.sqlite` and its matching `master.key`. Keep that directory outside the source snapshot.
-2. Review the report and use the exact 64-character `snapshot` digest. The write command is `ysnp-migrate import SNAPSHOT_SHA256`. For an isolated trial, keep the same image, entry point and read-only source as above, add only the disposable copy as a writable mount at `/data`, and replace `preview` with `import` and the digest. Never mount the live volume.
+2. Review the report and use the exact 64-character `snapshot` digest. The write command is `ysnp-management migrate import SNAPSHOT_SHA256`. For an isolated trial, keep the same image, entry point and read-only source as above, add only the disposable copy as a writable mount at `/data`, and replace `migrate preview` with `migrate import` and the digest. Never mount the live volume.
 3. Inspect the returned report. Only the write pass compares names, domains and stream ports against the destination. Discard the test copy after evaluation. There is no automatic undo or production cutover.
 
 The importer checks SQLite integrity, the destination key and encrypted metrics credential, and requires an enabled administrator. It takes the offline lock, stages records in one transaction, checks the source again before commit and rejects a repeated snapshot. A matching digest binds the reviewed SQLite bytes. It does not authenticate their origin.

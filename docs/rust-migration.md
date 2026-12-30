@@ -17,7 +17,7 @@ tags:
 
 Use a dedicated Linux test host with recent Docker Engine, BuildKit, Buildx and Compose. Use a separate checkout of `rust-dev`. The two scripts target only project `ysnp-rust-dev`, service `angie`. The default Compose file at repository root still runs the Ruby gateway.
 
-- AMD64 and ARM64 use native musl binaries. The image build downloads locked Rust dependencies, an official Angie Minimal Alpine image and signed Angie packages. The final filesystem contains the seven Rust executables, the restricted Angie tree, APK tools and trust material. There is no shell, compiler, Ruby interpreter or gem installation at startup.
+- AMD64 and ARM64 use native musl binaries. The image build downloads locked Rust dependencies, an official Angie Minimal Alpine image and signed Angie packages. The final filesystem contains the five Rust executables, the restricted Angie tree, APK tools and trust material. There is no shell, compiler, Ruby interpreter or gem installation at startup.
 - The kernel and container policy must support Landlock ABI 3 or later, seccomp user notification, `PR_SET_MDWE`, `close_range` and `execveat`. Use a recent kernel such as Linux 6.18 with Landlock enabled. Startup fails when required controls are unavailable. Do not switch to privileged mode or disable seccomp.
 - The preview publishes **127.0.0.1:8181/tcp** only. The server listens on the container interface so keep untrusted containers off its network. Angie serves **127.0.0.1:19081/health** inside the container. Public HTTP, HTTPS, stream and metrics ports remain closed in this preview.
 
@@ -27,11 +27,17 @@ cd ysnp-rust
 ./install.sh --data /absolute/path/to/data-copy
 ```
 
-With no argument, `./install.sh` detects `./data` in the checkout. Missing or empty default data starts a clean preview without a gateway database. An explicit path must already exist. Installation builds the image, checks supplied data, verifies the selected binaries and runs isolated `angie -t`. It refuses to overwrite an existing preview. The final readiness check expects both an Angie health response and a successful HTTPS request for the public form stylesheet with the current local certificate.
+With no argument, `./install.sh` detects `./data` in the checkout. Missing or empty default data starts a clean preview without a gateway database. An explicit path must already exist. Installation builds the image and starts the service. It refuses to overwrite an existing preview. The supervisor verifies the selected binaries, loads the saved profile and runs isolated `angie -t` before starting Angie. Neither installer nor upgrade runs tests or waits for a successful login. Run this separate readiness check after startup to verify Angie and the HTTPS management stylesheet with the current local certificate.
+
+```sh
+docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml exec -T --user 110:110 angie /usr/local/bin/ysnp-management ready
+```
+
+The previous `./update.sh` command delegates to `./upgrade.sh`. When moving from a seven-program preview, restore the bundled selection with its original launcher before rebuilding. Old signed manifests cannot be activated with the five-program supervisor.
 
 ## Build CPU limit
 
-Both `./install.sh` and `./update.sh --rebuild-image` use [the same host build script](../dockerbuild/rust/build.sh). Ordinary binary updates, restarts and the running services do not use the builder. The preview Compose file only starts a local image, so it cannot silently rebuild using an uncapped default builder.
+Both `./install.sh` and `./upgrade.sh --rebuild-image` use [the same host build script](../dockerbuild/rust/build.sh). Ordinary binary updates, restarts and the running services do not use the builder. The preview Compose file only starts a local image, so it cannot silently rebuild using an uncapped default builder.
 
 1. Read the logical CPU count from the Docker daemon. On Docker Desktop this is the capacity assigned to the Docker VM.
 2. Start a dedicated [Buildx docker-container worker](https://docs.docker.com/build/builders/drivers/docker-container/) named `ysnp-rust-dev-half`. Set a shared CPU quota of **50,000 µs per logical CPU in each 100,000 µs period**. Verify the Docker configuration and Linux cgroup value before the build. Missing controls, an unlimited quota or a conflicting builder stop the build.
@@ -54,8 +60,8 @@ Local Alpine Linux 6.18.71 VM tests used two CPU-bound tasks per virtual CPU for
 1. Save a verified backup including certificates, configuration, the entire database and its matching 32-byte `master.key`. Keep the backup private and outside the checkout. Retain the previous image and application version.
 2. Prefer an independent, consistent copy taken after a clean stop of the source, or use SQLite's backup facility and copy the matching installation key. Never copy just `gate.sqlite` from a running installation. Missing committed changes in an omitted WAL cannot be detected from the main file alone.
 3. Put `gate.sqlite` and `master.key` together in the test directory. A live WAL requires both `gate.sqlite-wal` and a populated `gate.sqlite-shm`. A checkpointed snapshot without either sidecar is also supported. Never remove sidecars to resolve an error. On incomplete sidecars or a pending recovery journal, create a fresh consistent backup with the original software.
-4. The bind is read-only. Preflight verifies the installation marker, encrypted metrics credential and JSON record IDs. Installation and rebuild also check whether saved administrator records are eligible for the console. If there are users but no eligible administrator, correct the source setup before retrying. It does not validate every secret, policy or external service. For a missing schema, wrong key or permission error, check the snapshot and original version. Do not create a replacement key or make private files world-readable.
-5. On a subsequent image rebuild, the script recovers the existing read-only bind. If the preview was created without data, attach a copy using `./update.sh --rebuild-image --data /absolute/path/to/data-copy`. A second data directory cannot silently replace an existing bind.
+4. The bind is read-only. At startup the application checks the installation marker, encrypted metrics credential and saved administrator profile. If there are users but no eligible administrator, correct the source setup before retrying. It does not validate every secret, policy or external service. For a missing schema, wrong key or permission error, check the snapshot and original version. Do not create a replacement key or make private files world-readable.
+5. On a subsequent image rebuild, the script recovers the existing read-only bind. If the preview was created without data, attach a copy using `./upgrade.sh --rebuild-image --data /absolute/path/to/data-copy`. A second data directory cannot silently replace an existing bind.
 
 NPM is a separate format. Use the [Rust importer on a separate offline snapshot](rust-components.md#try-a-read-only-npm-preview). Never point the import destination at live data.
 
@@ -87,9 +93,9 @@ To opt in on a new installation, use `YSNP_RUST_ROUTING=1 ./install.sh --data /a
 
 ```sh
 # Enable local routes on a preview with a mounted test copy.
-YSNP_RUST_ROUTING=1 ./update.sh --rebuild-image
+YSNP_RUST_ROUTING=1 ./upgrade.sh --rebuild-image
 # Return to inventory and local diagnostic checks only.
-YSNP_RUST_ROUTING=0 ./update.sh --rebuild-image
+YSNP_RUST_ROUTING=0 ./upgrade.sh --rebuild-image
 ```
 
 The installer requires a nonempty snapshot for private routing. An ordinary image rebuild retains the installed choice. A restart cannot change the switch. When recreating the service manually, explicitly set the same value along with the data bind and any Angie package overrides.
@@ -124,19 +130,19 @@ The strict option checks each enabled host and stream. Streams remain on contain
 YSNP_RUST_ROUTING=test ./install.sh --data /absolute/path/to/data-copy
 
 # Or change an existing preview, preserving its original data bind
-YSNP_RUST_ROUTING=test ./update.sh --rebuild-image
+YSNP_RUST_ROUTING=test ./upgrade.sh --rebuild-image
 
 # Replace the example hostname with an assigned test name
 curl --resolve example.test:19443:127.0.0.1 https://example.test:19443/
 ```
 
-Use a trusted client CA for the test certificate. Check an allowed and a denied request, each login step, WebSockets, redirects and the server-side protocol. Do not disable existing authentication, lists or TLS checks to force the test to pass. Disable the rehearsal and local scrape with `YSNP_RUST_ROUTING=0 YSNP_RUST_METRICS=0 ./update.sh --rebuild-image`. The current gateway continues to own the public ports.
+Use a trusted client CA for the test certificate. Check an allowed and a denied request, each login step, WebSockets, redirects and the server-side protocol. Do not disable existing authentication, lists or TLS checks to force the test to pass. Disable the rehearsal and local scrape with `YSNP_RUST_ROUTING=0 YSNP_RUST_METRICS=0 ./upgrade.sh --rebuild-image`. The current gateway continues to own the public ports.
 
 ## Monitoring
 
 **Overview** gets live data from an authenticated endpoint. A worker running as UID 114 reads fixed loopback Angie status endpoints on demand. The browser requests a sample every three seconds while the graph is visible, retries unavailable data after ten seconds and pauses on a hidden tab. The worker shares a short-lived sample between dashboard and scraper. HTTP protocol counts, activity, errors and latency use native Angie counters when native metrics are enabled. Standing connections have separate counts and do not enter the ordinary latency histogram.
 
-`YSNP_RUST_METRICS=1 ./update.sh --rebuild-image` requests a local Prometheus endpoint at `http://127.0.0.1:8182/metrics`. This is an IPv4 test interface. Keep port 8182 private. The worker requires monitoring enabled in the snapshot, a valid saved bearer token and explicit static IP or network allow lists. Global and admin locks still apply. Docker may translate the peer address. If an external token file or trusted forwarding proxies are configured, this listener stays off. An empty or disabled configuration produces no anonymous scrape. Native metrics disabled means only the available basic connection and application samples remain. The full legacy metrics catalog is still incomplete.
+`YSNP_RUST_METRICS=1 ./upgrade.sh --rebuild-image` requests a local Prometheus endpoint at `http://127.0.0.1:8182/metrics`. This is an IPv4 test interface. Keep port 8182 private. The worker requires monitoring enabled in the snapshot, a valid saved bearer token and explicit static IP or network allow lists. Global and admin locks still apply. Docker may translate the peer address. If an external token file or trusted forwarding proxies are configured, this listener stays off. An empty or disabled configuration produces no anonymous scrape. Native metrics disabled means only the available basic connection and application samples remain. The full legacy metrics catalog is still incomplete.
 
 ## Console locks and recovery
 
@@ -185,24 +191,24 @@ Under **Updates**, select the channel in **Update source**. **Published release 
 Run one staging command. An explicit channel applies once. It does not change the saved preference.
 
 ```sh
-./update.sh
-./update.sh release
-./update.sh prerelease
-./update.sh custom v1.2.3-rc.1
+./upgrade.sh
+./upgrade.sh release
+./upgrade.sh prerelease
+./upgrade.sh custom v1.2.3-rc.1
 ```
 
-- **Activate** with `./update.sh --restart`. After preflight type `yes`. The preview disconnects clients and restarts. Finish any independent certificate work first. No automated restart or scheduler is enabled.
-- **Rebuild the development image** with `./update.sh --rebuild-image` from a reviewed checkout. Only this option and initial installation build an image. Compilation happens in a separate Docker build stage. The script does not pull Git commits. The saved binary selection survives a rebuild and takes priority over the image. An active Angie patch requires explicit review.
-- **Roll back** by running the command below and then `./update.sh --restart`. It swaps the current selection with the previous selection after verification. An empty previous selection means the bundled version. If the service cannot start, use the recovery command instead of exec, then start the stopped container with the original project and mounts.
+- **Activate** with `./upgrade.sh --restart`. When prompted type `yes`. The preview disconnects clients and restarts. Finish any independent certificate work first. No automated restart or scheduler is enabled.
+- **Rebuild the development image** with `./upgrade.sh --rebuild-image` from a reviewed checkout. Only this option and initial installation build an image. Compilation happens in a separate Docker build stage. The script does not pull Git commits. The saved binary selection survives a rebuild and takes priority over the image. An active Angie patch requires explicit review.
+- **Roll back** by running the command below and then `./upgrade.sh --restart`. It swaps the current selection with the previous selection after verification. An empty previous selection means the bundled version. If the service cannot start, use the recovery command instead of exec, then start the stopped container with the original project and mounts.
 
 ```sh
-docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml exec -T --user 0:0 angie /usr/local/bin/ysnp-update rollback
+docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml exec -T --user 0:0 angie /usr/local/bin/ysnp-supervisor update rollback
 ```
 
 Recovery for a **stopped** preview only, without rebuilding or changing the installed container's binds:
 
 ```sh
-docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml run --rm --no-deps --pull never --entrypoint /usr/local/bin/ysnp-update angie rollback
+docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml run --rm --no-deps --pull never --entrypoint /usr/local/bin/ysnp-supervisor angie update rollback
 docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml start angie
 docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml exec -T --user 110:110 angie /usr/local/bin/ysnp-management ready
 ```
@@ -213,16 +219,16 @@ Stop the preview with `docker compose -p ysnp-rust-dev -f dockerbuild/rust/compo
 
 Staging uses the fixed public GitHub repository, with no build, release creation, Actions workflow or source download. Existing Ruby release archives cannot be used. If a signed Rust release is unavailable the selected binaries remain unchanged.
 
-On a trusted release host, place the seven static executables in `/release` using their unprefixed names. Use `ysnp-update manifest COMMIT TAG release` or `ysnp-update manifest COMMIT TAG prerelease` on the target architecture. COMMIT is the full lowercase 40-hex source revision. Save stdout verbatim to `manifest.json`. Have the trusted signer sign those exact bytes with Ed25519 and save the raw 64-byte signature as `manifest.sig`. Keep the private key outside the image. The public key is embedded from `dockerbuild/update-signing.pub`. Use `ysnp-update verify COMMIT` on the complete directory before publishing.
+On a trusted release host, place the five static executables in `/release` using their unprefixed names. Use `ysnp-supervisor update manifest COMMIT TAG release` or `ysnp-supervisor update manifest COMMIT TAG prerelease` on the target architecture. COMMIT is the full lowercase 40-hex source revision. Save stdout verbatim to `manifest.json`. Have the trusted signer sign those exact bytes with Ed25519 and save the raw 64-byte signature as `manifest.sig`. Keep the private key outside the image. The public key is embedded from `dockerbuild/update-signing.pub`. Use `ysnp-supervisor update verify COMMIT` on the complete directory before publishing.
 
-Prefix each uploaded filename with `x86_64-` or `aarch64-`, including the manifest and signature. For example, `aarch64-ysnp-management` and `aarch64-manifest.sig`. The seven names are `ysnp-management`, `ysnp-supervisor`, `ysnp-migrate`, `ysnp-update`, `ysnp-relay`, `ysnp-portal` and `ysnp-certificates`. Each ELF is limited to 64 MiB. The immutable image launcher checks the signature, repository, tag, release type, architecture, commit and SHA-256 file set. The launcher and broker themselves remain image-controlled. The runtime starts the supervisor, console, gateway and certificate broker. The portal and stream relay depend on the selected routes. The importer runs separately. Refreshing the trust anchor requires a reviewed image rebuild.
+Prefix each uploaded filename with `x86_64-` or `aarch64-`, including the manifest and signature. For example, `aarch64-ysnp-management` and `aarch64-manifest.sig`. The five names are `ysnp-management`, `ysnp-supervisor`, `ysnp-relay`, `ysnp-public` and `ysnp-certificates`. Each ELF is limited to 64 MiB. The immutable image launcher checks the signature, repository, tag, release type, architecture, commit and SHA-256 file set. The launcher and broker themselves remain image-controlled. The runtime starts the supervisor, console, gateway and certificate broker. The portal and stream relay depend on the selected routes. The importer runs separately. Refreshing the trust anchor requires a reviewed image rebuild.
 
 ## Angie emergency update
 
 An administrator can stage the latest matching **newer** Angie and headers-more APKs from the fixed Angie Alpine v3.24 repository. Set `ANGIE_PATCH` to the exact vendor version including its revision. The minimum baseline is 1.12.8-r0. The updater rejects older, repeated, unsigned, missing or mismatched packages. It extracts the versioned pair and a new digest baseline outside Angie's filesystem without executing package scripts.
 
 ```sh
-docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml exec -T --user 0:0 angie /usr/local/bin/ysnp-update angie "${ANGIE_PATCH:?Set the exact newer vendor version}"
+docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml exec -T --user 0:0 angie /usr/local/bin/ysnp-supervisor update angie "${ANGIE_PATCH:?Set the exact newer vendor version}"
 ```
 
 Activation requires a Compose implementation with volume subpaths. Preserve the original data bind and review all mounts. For an installation using a data copy, set `YSNP_RUST_DATA` to that same absolute path. For a preview without data, omit only the data override and its environment variable. Use the same files on subsequent recreations.

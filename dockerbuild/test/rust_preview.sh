@@ -96,7 +96,7 @@ until console ready >/dev/null 2>&1; do
     sleep 1
 done
 docker exec --user 112:112 "$cid" /usr/local/bin/ysnp-management http01 probe.test || fail 'Local HTTP-01 check failed.'
-state=$(docker exec --user 0:0 "$cid" /usr/local/bin/ysnp-update status)
+state=$(docker exec --user 0:0 "$cid" /usr/local/bin/ysnp-supervisor update status)
 [ "$state" = '{"channel":"release","selected":null,"previous":null}' ] || fail 'Expected a fresh update selection.'
 inventory=$(docker exec --user 0:0 "$cid" /usr/local/bin/ysnp-management inventory)
 [ "$inventory" = '{}' ] || fail 'Expected a preview without gateway data.'
@@ -105,7 +105,8 @@ inventory=$(docker exec --user 0:0 "$cid" /usr/local/bin/ysnp-management invento
 python3 -IB -c '
 import pathlib, re, subprocess, sys, tarfile
 required={"usr/local/bin/ysnp-"+name for name in
-          ("management","certificates","migrate","relay","portal","supervisor","update")}
+          ("management","certificates","relay","public","supervisor")}
+allowed=required.copy()
 required.add("opt/angie/usr/sbin/angie-debug")
 forbidden=re.compile(r"^(sh|ash|dash|bash|zsh|ksh|busybox|ruby|gem|bundle|bundler|rustc|cargo)([0-9.]+)?$")
 with subprocess.Popen(["docker","export",sys.argv[1]],stdout=subprocess.PIPE) as export:
@@ -113,6 +114,7 @@ with subprocess.Popen(["docker","export",sys.argv[1]],stdout=subprocess.PIPE) as
         for member in archive:
             path=pathlib.PurePosixPath(member.name)
             if (path.parts[:1]==("data",) or forbidden.fullmatch(path.name)
+                or (path.parts[:3]==("usr","local","bin") and len(path.parts)>3 and str(path) not in allowed)
                 or path.name in ("gate.sqlite","master.key") or "gems" in path.parts
                 or path.suffix in (".rb",".gem")
                 or (path.parts[:2]==("opt","angie") and path.name.startswith("ysnp-"))):

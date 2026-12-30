@@ -61,9 +61,13 @@ pub(super) fn serve(mut channel: UnixStream, _dir: &Path) -> Result<()> {
                 if report { 192 * 1024 } else { 96 * 1024 },
             )
         } else {
-            ("/usr/local/bin/ysnp-update", 2048)
+            ("/usr/local/bin/ysnp-supervisor", 2048)
         };
-        let out = Command::new(program)
+        let mut command = Command::new(program);
+        if !inventory {
+            command.arg("update");
+        }
+        let out = command
             .env_clear()
             .args(&args)
             .stdin(Stdio::null())

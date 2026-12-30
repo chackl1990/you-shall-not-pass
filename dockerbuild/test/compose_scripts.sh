@@ -1,11 +1,11 @@
 #!/bin/sh
-# Mock the Docker CLI and the readiness clock. Exercise the same shell entry points as an operator.
+# Mock the Docker CLI. Exercise the same shell entry points as an operator.
 set -eu
 cd "$(dirname "$0")/../.."
 work=$(mktemp -d)
 work=$(cd -P -- "$work" && pwd -P)
 trap 'rm -rf "$work"' EXIT
-cp install.sh update.sh "$work/"
+cp install.sh upgrade.sh update.sh "$work/"
 mkdir -p "$work/dockerbuild/rust"
 cp dockerbuild/rust/build.sh "$work/dockerbuild/rust/"
 unset YSNP_RUST_ROUTING INSTALLED_ROUTING YSNP_RUST_METRICS INSTALLED_METRICS
@@ -65,32 +65,16 @@ printf '%s\n' "$*" >>"$TEST_ROOT/calls"
 case "$*" in
     *' gate'*|*'--remove-orphans'*|*' ruby '*) exit 85 ;;
     'ps --all --quiet angie'|'ps --status running --quiet angie') echo "${CONTAINER:-}" ;;
-    'config --quiet'|'restart --no-deps angie'|up*|*'launch check')
-        printf '%s\n' "${YSNP_RUST_ROUTING-missing}" >>"$TEST_ROOT/routing"
-        case "$*" in *'launch check') exit "${PROBE:-0}" ;; esac ;;
-    build*) exit 85 ;;
-    *'angie admin-compatibility'|*'ysnp-management admin-compatibility') exit "${ADMIN_CHECK:-0}" ;;
-    *'angie compatibility'|*'ysnp-management compatibility') exit 0 ;;
-    *'angie check-store'|*'ysnp-management check-store') exit "${STORE:-0}" ;;
-    *'ysnp-update stage'*) exit "${STAGE:-0}" ;;
-    'exec -T --user 110:110 angie /usr/local/bin/ysnp-management ready')
-        test "$(cat clock)" -ge "${READY_AT:-0}" ;;
+    'restart --no-deps angie'|up*)
+        printf '%s\n' "${YSNP_RUST_ROUTING-missing}" >>"$TEST_ROOT/routing" ;;
+    *'ysnp-supervisor update stage'*) exit "${STAGE:-0}" ;;
+    'ps angie') ;;
+    *) echo "Unexpected command: $*" >&2; exit 85 ;;
 esac
 MOCK
-cat >"$work/date" <<'MOCK'
-#!/bin/sh
-test "$1" = +%s || exit 1
-cat clock
-MOCK
-cat >"$work/sleep" <<'MOCK'
-#!/bin/sh
-test "$1" = 1 || exit 1
-echo "$(( $(cat clock) + 1 ))" >clock
-MOCK
-chmod +x "$work/docker" "$work/date" "$work/sleep"
+chmod +x "$work/docker"
 cd "$work"
 run_test() {
-    echo 0 >clock
     : >calls
     : >binds
     : >routing
@@ -104,15 +88,14 @@ no_build() {
     if grep -Eq '^(up|restart|down|stop|build|buildx|info) |--build' calls; then cat calls >&2; exit 1; fi
 }
 expect_routing() {
-    # Resolved config, preflight and activation must agree.
-    test "$(wc -l <routing)" -eq 3
+    test "$(wc -l <routing)" -eq 1
     if grep -vx "$1" routing; then exit 1; fi
 }
-reject ./update.sh
+reject ./upgrade.sh
 for bad in '' 01 false true 2; do
     YSNP_RUST_ROUTING=$bad reject ./install.sh
     test ! -s calls
-    YSNP_RUST_ROUTING=$bad reject ./update.sh
+    YSNP_RUST_ROUTING=$bad reject ./upgrade.sh
     test ! -s calls
 done
 YSNP_RUST_METRICS=bad reject ./install.sh
@@ -151,15 +134,7 @@ grep -q 'cpu.cfs_quota_us' calls
 V1=1 EFFECTIVE=-1 reject ./install.sh
 BUILD=1 reject ./install.sh
 grep -qx 'buildx rm --keep-state ysnp-rust-dev-half' calls
-PROBE=1 reject ./install.sh
-ready='exec -T --user 110:110 angie /usr/local/bin/ysnp-management ready'
-if READY_AT=31 run_test ./install.sh; then exit 1; fi
-test "$(grep -Fxc "$ready" calls)" -eq 30
-grep -F 'not ready within 30 seconds' log
-grep -F 'logs --tail 30 angie' log >/dev/null
-if grep -q 'ysnp-management token' log; then exit 1; fi
-READY_AT=2 run_test ./install.sh
-test "$(grep -Fxc "$ready" calls)" -eq 3
+run_test ./install.sh
 grep -F 'https://127.0.0.1:8181' log
 grep -F '10 minutes' log
 grep -F -- '--user 110:110 angie /usr/local/bin/ysnp-management token' log
@@ -185,8 +160,6 @@ echo key >data/master.key
 echo wal >data/gate.sqlite-wal
 reject ./install.sh
 echo shm >data/gate.sqlite-shm
-STORE=1 reject ./install.sh
-ADMIN_CHECK=1 reject ./install.sh
 YSNP_RUST_ROUTING=test YSNP_RUST_METRICS=1 run_test ./install.sh
 expect_routing test
 YSNP_RUST_ROUTING=1 run_test ./install.sh
@@ -195,8 +168,6 @@ grep -q '^buildx create .*cpu-quota=400000 ' calls
 run_test ./install.sh
 expect_routing 0
 grep -Fx "$work/data" binds >/dev/null
-grep -Fx 'run --rm --no-deps --pull never --entrypoint /usr/local/bin/ysnp-management angie check-store' calls
-grep -Fx 'run --rm --no-deps --pull never --entrypoint /usr/local/bin/ysnp-update angie launch check' calls
 test "$(cat data/gate.sqlite-wal)" = wal
 test "$(cat data/master.key)" = key
 ln -s master.key data/gate.sqlite-journal
@@ -210,79 +181,75 @@ export CONTAINER=running
 reject ./install.sh
 no_build
 for channel in release prerelease; do
-    run_test ./update.sh "$channel"
-    grep -Fx "exec -T --user 0:0 angie /usr/local/bin/ysnp-update stage $channel" calls
+    run_test ./upgrade.sh "$channel"
+    grep -Fx "exec -T --user 0:0 angie /usr/local/bin/ysnp-supervisor update stage $channel" calls
     no_build
 done
 run_test ./update.sh
-grep -Fx 'exec -T --user 0:0 angie /usr/local/bin/ysnp-update stage' calls
+grep -Fx 'exec -T --user 0:0 angie /usr/local/bin/ysnp-supervisor update stage' calls
 no_build
-run_test ./update.sh custom v0.1.0-rc.2
-grep -Fx 'exec -T --user 0:0 angie /usr/local/bin/ysnp-update stage custom v0.1.0-rc.2' calls
+run_test ./upgrade.sh custom v0.1.0-rc.2
+grep -Fx 'exec -T --user 0:0 angie /usr/local/bin/ysnp-supervisor update stage custom v0.1.0-rc.2' calls
 no_build
 for tag in '../main' 'a..b' 'a.lock' 'release tag' '-option' 'tag;exit'; do
-    reject ./update.sh custom "$tag"
+    reject ./upgrade.sh custom "$tag"
     test ! -s calls
 done
-reject ./update.sh release extra
-reject ./update.sh custom
-STAGE=1 reject ./update.sh
+reject ./upgrade.sh release extra
+reject ./upgrade.sh custom
+STAGE=1 reject ./upgrade.sh
 no_build
-DATA_SOURCE='bind true /data' reject ./update.sh --rebuild-image
-OVERRIDE=patched reject ./update.sh --rebuild-image
-INSTALLED_ROUTING=1 reject ./update.sh --rebuild-image
+DATA_SOURCE='bind true /data' reject ./upgrade.sh --rebuild-image
+OVERRIDE=patched reject ./upgrade.sh --rebuild-image
+INSTALLED_ROUTING=1 reject ./upgrade.sh --rebuild-image
 no_build
-YSNP_RUST_ROUTING=1 reject ./update.sh --rebuild-image
+YSNP_RUST_ROUTING=1 reject ./upgrade.sh --rebuild-image
 no_build
-INSTALLED_ROUTING=invalid reject ./update.sh --rebuild-image
+INSTALLED_ROUTING=invalid reject ./upgrade.sh --rebuild-image
 no_build
-INSTALLED_ROUTING=11 reject ./update.sh --rebuild-image
+INSTALLED_ROUTING=11 reject ./upgrade.sh --rebuild-image
 no_build
 export DATA_SOURCE="bind false $work/existing data"
-BUILD=1 reject ./update.sh --rebuild-image
-STORE=1 reject ./update.sh --rebuild-image
-PROBE=1 reject ./update.sh --rebuild-image
-reject ./update.sh --rebuild-image
-reject ./update.sh --restart
+BUILD=1 reject ./upgrade.sh --rebuild-image
+reject ./upgrade.sh --rebuild-image
+reject ./upgrade.sh --restart
 no_build
-printf 'yes\n' | run_test ./update.sh --restart
+printf 'yes\n' | run_test ./upgrade.sh --restart
 grep -F 'Type yes to restart the Rust preview' log
 grep -Fx 'restart --no-deps angie' calls
-grep -Fx "$ready" calls
 if grep -Eq '^build |^up |--build' calls; then exit 1; fi
-printf 'yes\n' | run_test ./update.sh --rebuild-image
+printf 'yes\n' | run_test ./upgrade.sh --rebuild-image
 grep -Fx "$work/existing data" binds >/dev/null
 grep -q '^buildx create .*cpu-quota=400000 ' calls
 grep -q '^buildx build .*CARGO_BUILD_JOBS=4 ' calls
-grep -Fx "$ready" calls
 grep -Fx 'up -d --no-build --pull never --no-deps --force-recreate angie' calls
 if grep -q "$(printf '\033')" log; then exit 1; fi
 
 expect_routing 0
 for old in 0 1; do
     export INSTALLED_ROUTING=$old
-    printf 'yes\n' | run_test ./update.sh --rebuild-image
+    printf 'yes\n' | run_test ./upgrade.sh --rebuild-image
     expect_routing "$old"
     grep -q '^buildx create .*cpu-quota=400000 ' calls
-    printf 'yes\n' | run_test ./update.sh --restart
+    printf 'yes\n' | run_test ./upgrade.sh --restart
     expect_routing "$old"
     if grep -Eq '^(buildx|info|up) ' calls; then exit 1; fi
     export YSNP_RUST_ROUTING=$((1-old))
-    reject ./update.sh --restart
+    reject ./upgrade.sh --restart
     grep -q 'A restart preserves routing' log
     no_build
-    printf 'yes\n' | run_test ./update.sh --rebuild-image
+    printf 'yes\n' | run_test ./upgrade.sh --rebuild-image
     expect_routing "$YSNP_RUST_ROUTING"
     grep -q '^buildx create .*cpu-quota=400000 ' calls
     unset YSNP_RUST_ROUTING
 done
 export INSTALLED_ROUTING=test INSTALLED_METRICS=1
-printf 'yes\n' | run_test ./update.sh --rebuild-image
+printf 'yes\n' | run_test ./upgrade.sh --rebuild-image
 expect_routing test
-printf 'yes\n' | run_test ./update.sh --restart
+printf 'yes\n' | run_test ./upgrade.sh --restart
 expect_routing test
-YSNP_RUST_METRICS=0 reject ./update.sh --restart
+YSNP_RUST_METRICS=0 reject ./upgrade.sh --restart
 grep -q 'A restart preserves metrics' log
 no_build
-INSTALLED_METRICS=11 reject ./update.sh --rebuild-image
+INSTALLED_METRICS=11 reject ./upgrade.sh --rebuild-image
 no_build

@@ -1,8 +1,8 @@
 // One isolated worker. FD 3 is the private SCGI listener, FD 4 a connected
 // socketpair to Management. Never open a network endpoint or the datastore.
-#[path = "ysnp-portal/render.rs"]
+#[path = "ysnp-public/render.rs"]
 mod render;
-#[path = "ysnp-portal/request.rs"]
+#[path = "ysnp-public/request.rs"]
 mod request;
 use request::Request;
 use serde_json::Value as V;
@@ -291,5 +291,5 @@ fn main() -> Result<()> {
 }
 
 #[cfg(test)]
-#[path = "ysnp-portal/tests.rs"]
+#[path = "ysnp-public/tests.rs"]
 mod tests;

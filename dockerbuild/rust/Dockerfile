@@ -10,9 +10,11 @@ COPY app/public/mark.svg app/public/icon.svg app/public/tabler.min.css app/publi
 COPY dockerbuild/update-signing.pub /src/dockerbuild/update-signing.pub
 # Initial build only. No compiler, source or scripts go into the runtime.
 ARG CARGO_BUILD_JOBS
-RUN set -eu; test -n "$CARGO_BUILD_JOBS"; target=$(rustc -vV | sed -n 's/^host: //p'); test -n "$target"; \
+# Keep intermediate object files out of image layers. Size is a ceiling.
+RUN --mount=type=tmpfs,target=/src/rust/target,size=1073741824 \
+    set -eu; test -n "$CARGO_BUILD_JOBS"; target=$(rustc -vV | sed -n 's/^host: //p'); test -n "$target"; \
     RUSTFLAGS="-C target-feature=+crt-static" cargo build --locked --release --bins --target "$target"; mkdir /out; \
-    for task in supervisor management certificates migrate portal relay update; do \
+    for task in supervisor management certificates public relay; do \
       if readelf -l "target/$target/release/ysnp-$task" | grep -q INTERP; then exit 1; fi; \
       install -m 0555 "target/$target/release/ysnp-$task" /out/; \
     done
@@ -79,5 +81,5 @@ COPY --from=engine --chmod=0444 /angie.sha256 /etc/ysnp/angie.sha256
 COPY --from=engine /jail/ /opt/angie/
 COPY --from=build /out/ /usr/local/bin/
 COPY LICENSE /LICENSE
-ENTRYPOINT ["/usr/local/bin/ysnp-update", "launch"]
+ENTRYPOINT ["/usr/local/bin/ysnp-supervisor", "launch"]
 CMD ["run"]

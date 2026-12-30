@@ -2,6 +2,8 @@
 mod gateway;
 #[path = "ysnp-management/locks.rs"]
 mod locks;
+#[path = "ysnp-management/migration.rs"]
+mod migration;
 #[path = "ysnp-management/monitoring.rs"]
 mod monitoring;
 #[path = "ysnp-management/server.rs"]
@@ -13,6 +15,7 @@ mod ui;
 use std::path::Path;
 fn main() -> ysnp::Result<()> {
     match std::env::args().nth(1).as_deref() {
+        Some("migrate") => migration::command()?,
         Some("monitoring") if std::env::args().len() == 2 => monitoring::serve(false)?,
         Some("monitoring")
             if std::env::args().len() == 3
@@ -65,7 +68,7 @@ fn main() -> ysnp::Result<()> {
         Some("check-seccomp") => ysnp::isolation::probe_seccomp()?,
         _ => {
             return Err(
-                "Use serve, ready, token, blocked, unblock IP, inventory, check-access SCOPE IP, check-store, check-landlock or check-seccomp"
+                "Use migrate, serve, ready, token, blocked, unblock IP, inventory, check-access SCOPE IP, check-store, check-landlock or check-seccomp"
                     .into(),
             );
         }

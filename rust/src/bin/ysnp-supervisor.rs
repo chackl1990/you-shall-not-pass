@@ -1,129 +1,200 @@
-// The guard runs single threaded. After chroot the only executable visible
-// is Angie and its ELF loader. No /proc, shell, package manager or app tree.
-use std::sync::atomic::{AtomicI32, Ordering};
-use std::{io, os::unix::process::CommandExt, process::Command};
-use ysnp::{Result, isolation};
-static MASTER: AtomicI32 = AtomicI32::new(0);
-extern "C" fn forward(sig: libc::c_int) {
-    let pid = MASTER.load(Ordering::Relaxed);
-    if pid > 0 {
-        unsafe {
-            libc::kill(
-                pid,
-                if sig == libc::SIGTERM {
-                    libc::SIGQUIT
-                } else {
-                    sig
-                },
-            );
-        }
-    }
+// This binary is the immutable trust anchor in the image. Stage signed
+// binaries outside Angie's root and reverify before every activation.
+#[path = "ysnp-supervisor/apk.rs"]
+mod apk;
+#[path = "ysnp-supervisor/broker.rs"]
+mod broker;
+#[path = "ysnp-supervisor/github.rs"]
+mod github;
+#[path = "ysnp-supervisor/guard.rs"]
+mod guard;
+#[path = "ysnp-supervisor/releases.rs"]
+mod releases;
+#[path = "ysnp-supervisor/runtime.rs"]
+mod runtime;
+use ed25519_dalek::{Signature, VerifyingKey, pkcs8::DecodePublicKey};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::io::{Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::{collections::BTreeMap, fs, path::Path};
+use ysnp::Result;
+const KEY: &str = include_str!("../../../dockerbuild/update-signing.pub");
+const REPO: &str = "chackl1990/you-shall-not-pass";
+const FILES: &[&str] = &[
+    "ysnp-management",
+    "ysnp-supervisor",
+    "ysnp-relay",
+    "ysnp-public",
+    "ysnp-certificates",
+];
+#[derive(Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    repository: String,
+    commit: String,
+    architecture: String,
+    tag: String,
+    prerelease: bool,
+    files: BTreeMap<String, String>,
 }
-const ROOT: &str = "/opt/angie";
-use ysnp::engine::{ANGIE, Baseline};
-
-fn check(rc: i32) -> io::Result<()> {
-    if rc < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
+fn open(path: &Path, max: u64) -> Result<fs::File> {
+    let file = fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(path)?;
+    let st = file.metadata()?;
+    if !st.is_file() || st.len() == 0 || st.len() > max {
+        return Err("invalid release file".into());
     }
-}
-pub(crate) fn jail() -> Result<()> {
-    let baseline = Baseline::from_image()?;
-    let null = std::fs::File::open("/dev/null")?;
-    use std::os::fd::AsRawFd;
-    check(unsafe { libc::dup2(null.as_raw_fd(), libc::STDIN_FILENO) })?;
-    drop(null);
-    std::env::set_current_dir(ROOT)?;
-    unsafe {
-        check(libc::chroot(c".".as_ptr()))?;
-        check(libc::chdir(c"/".as_ptr()))?;
-        check(libc::setgroups(0, std::ptr::null()))?;
-        check(libc::setresgid(101, 101, 101))?;
-        check(libc::setresuid(100, 100, 100))?;
-        check(libc::setrlimit(
-            libc::RLIMIT_CORE,
-            &libc::rlimit {
-                rlim_cur: 0,
-                rlim_max: 0,
-            },
-        ))?;
-        check(libc::prctl(
-            libc::PR_SET_MDWE,
-            libc::PR_MDWE_REFUSE_EXEC_GAIN as libc::c_ulong,
-            0usize,
-            0usize,
-            0usize,
-        ))?;
-        check(libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0))?;
-        check(libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 0u32) as i32)?;
-    }
-    for p in ["/proc", "/bin/sh", "/usr/local/bin", "/data", "/sbin/apk"] {
-        if std::path::Path::new(p).try_exists()? {
-            return Err("unexpected file in Angie root".into());
-        }
-    }
-    isolation::angie()?;
-    baseline.verify()
+    Ok(file)
 }
 
-fn run(test: bool) -> Result<()> {
-    jail()?;
-    let mut cmd = Command::new(ANGIE);
-    cmd.env_clear()
-        .args(["-e", "stderr", "-c", "/etc/angie/ysnp.conf"]);
-    if test {
-        cmd.arg("-t");
+fn manifest(path: &Path, commit: &str, tag: &str, prerelease: bool) -> Result<Manifest> {
+    if !github::valid_tag(tag)
+        || commit.len() != 40
+        || !commit
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return Err("expected full lowercase Git SHA".into());
     }
-    let gate = isolation::exec_gate()?;
-    let pid = unsafe { libc::fork() };
-    check(pid)?;
-    if pid == 0 {
-        drop(gate);
-        // No inherited directory descriptors, environment, arguments or user code.
-        unsafe {
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
-        }
-        let _ = cmd.exec();
-        unsafe { libc::_exit(127) }
-    }
-    if let Err(e) = isolation::authorize_once(gate, pid) {
-        unsafe {
-            libc::kill(pid, libc::SIGKILL);
-            libc::waitpid(pid, std::ptr::null_mut(), 0);
-        }
-        return Err(e);
-    }
-    MASTER.store(pid, Ordering::Relaxed);
-    for sig in [libc::SIGTERM, libc::SIGQUIT, libc::SIGINT, libc::SIGHUP] {
-        if unsafe { libc::signal(sig, forward as *const () as libc::sighandler_t) } == libc::SIG_ERR
+    let mut files = BTreeMap::new();
+    for &name in FILES {
+        let mut file = open(&path.join(name), 64 << 20)?;
+        let mut sha = Sha256::new();
+        let mut header = [0; 20];
+        file.read_exact(&mut header)?;
+        let arch = if cfg!(target_arch = "aarch64") {
+            183
+        } else {
+            62
+        };
+        if !header.starts_with(b"\x7fELF\x02\x01")
+            || !matches!(header[16..18], [2 | 3, 0])
+            || header[18..20] != [arch, 0]
         {
-            unsafe {
-                libc::kill(pid, libc::SIGKILL);
-            }
-            return Err("cannot forward signals".into());
+            return Err("wrong binary architecture or type".into());
         }
+        sha.update(header);
+        std::io::copy(&mut file, &mut sha)?;
+        files.insert(name.to_string(), format!("{:x}", sha.finalize()));
     }
-    let mut status = 0;
-    loop {
-        let rc = unsafe { libc::waitpid(pid, &mut status, 0) };
-        if rc >= 0 {
-            break;
-        }
-        if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
-            check(rc)?;
-        }
+    Ok(Manifest {
+        repository: REPO.to_string(),
+        commit: commit.to_string(),
+        architecture: std::env::consts::ARCH.to_string(),
+        tag: tag.into(),
+        prerelease,
+        files,
+    })
+}
+
+fn signed_metadata(path: &Path, key: &VerifyingKey) -> Result<Manifest> {
+    let mut bytes = Vec::new();
+    open(&path.join("manifest.json"), 65536)?
+        .take(65537)
+        .read_to_end(&mut bytes)?;
+    let mut sig = Vec::new();
+    open(&path.join("manifest.sig"), 64)?
+        .take(65)
+        .read_to_end(&mut sig)?;
+    key.verify_strict(&bytes, &Signature::from_slice(&sig)?)?;
+    let signed: Manifest = serde_json::from_slice(&bytes)?;
+    if signed.repository != REPO
+        || signed.architecture != std::env::consts::ARCH
+        || !github::valid_tag(&signed.tag)
+        || !releases::commit_id(&signed.commit)
+        || signed.files.len() != FILES.len()
+        || !FILES.iter().all(|n| signed.files.contains_key(*n))
+    {
+        return Err("untrusted release metadata".into());
     }
-    if status != 0 {
-        return Err("Angie exited unsuccessfully".into());
+    Ok(signed)
+}
+
+fn verify(path: &Path, commit: &str, key: &VerifyingKey) -> Result<()> {
+    let signed = signed_metadata(path, key)?;
+    if signed != manifest(path, commit, &signed.tag, signed.prerelease)? {
+        return Err("release target or binary mismatch".into());
     }
     Ok(())
 }
 fn main() -> Result<()> {
-    match std::env::args().nth(1).as_deref() {
-        Some("check") => run(true),
-        Some("run") => run(false),
-        _ => Err("Usage: ysnp-supervisor check | run".into()),
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    match args.as_slice() {
+        [op] if op == "check" => guard::run(true),
+        [op] if op == "run" => guard::run(false),
+        [op, mode] if op == "launch" && matches!(mode.as_str(), "run" | "check") => {
+            releases::command(&args, &VerifyingKey::from_public_key_pem(KEY)?)
+        }
+        [op, ops @ ..] if op == "update" => update(ops),
+        _ => Err("Usage: ysnp-supervisor launch run|check, run, check or update COMMAND".into()),
     }
+}
+
+fn update(args: &[String]) -> Result<()> {
+    match args {
+        [op, ..] if op == "launch" => Err("invalid update operation".into()),
+        [op, rev, tag, kind]
+            if op == "manifest" && matches!(kind.as_str(), "release" | "prerelease") =>
+        {
+            std::io::stdout().write_all(&serde_json::to_vec(&manifest(
+                Path::new("/release"),
+                rev,
+                tag,
+                kind == "prerelease",
+            )?)?)?;
+            Ok(())
+        }
+        [op, rev] if op == "verify" => verify(
+            Path::new("/release"),
+            rev,
+            &VerifyingKey::from_public_key_pem(KEY)?,
+        ),
+        [op, version] if op == "angie" => apk::stage(version),
+        _ => releases::command(args, &VerifyingKey::from_public_key_pem(KEY)?),
+    }
+}
+#[test]
+fn signed_release() -> Result<()> {
+    use ed25519_dalek::{Signer, SigningKey};
+    let root = std::env::temp_dir().join(format!("ysnp-supervisor-{}", std::process::id()));
+    fs::create_dir(&root)?;
+    let key = SigningKey::from_bytes(&[17; 32]);
+    for name in FILES {
+        fs::copy(std::env::current_exe()?, root.join(name))?;
+    }
+    let sha = "a".repeat(40);
+    let mut signed = manifest(&root, &sha, "v2.0.0", false)?;
+    let sign = |m: &Manifest| -> Result<()> {
+        let bytes = serde_json::to_vec(m)?;
+        fs::write(root.join("manifest.json"), &bytes)?;
+        fs::write(root.join("manifest.sig"), key.sign(&bytes).to_bytes())?;
+        Ok(())
+    };
+    sign(&signed)?;
+    let check = || verify(&root, &sha, &key.verifying_key());
+    check()?;
+    assert!(verify(&root, &sha, &VerifyingKey::from_public_key_pem(KEY)?).is_err());
+    assert!(verify(&root, &"b".repeat(40), &key.verifying_key()).is_err());
+    signed.repository = "another/project".into();
+    sign(&signed)?;
+    assert!(check().is_err());
+    signed.repository = REPO.into();
+    signed.architecture = "wrong".into();
+    sign(&signed)?;
+    assert!(check().is_err());
+    signed.architecture = std::env::consts::ARCH.into();
+    sign(&signed)?;
+    fs::OpenOptions::new()
+        .append(true)
+        .open(root.join(FILES[0]))?
+        .write_all(b"changed")?;
+    assert!(check().is_err());
+    fs::remove_file(root.join(FILES[0]))?;
+    std::os::unix::fs::symlink(root.join(FILES[1]), root.join(FILES[0]))?;
+    assert!(check().is_err());
+    fs::remove_dir_all(root)?;
+    Ok(())
 }

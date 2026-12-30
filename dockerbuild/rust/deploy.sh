@@ -5,7 +5,9 @@ set -eu
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 ysnp_bind_directory() {
     [ -n "$1" ] && [ -d "$1" ] && [ ! -L "$1" ] || fail 'Select an existing directory, not a symlink.'
-    location=$(CDPATH= cd -P -- "$1" && pwd -P)
+    # A Docker operator may be able to mount a root-owned 0700 directory
+    # without being able to enter it. Do not loosen permissions to resolve it.
+    location=$(realpath -e -- "$1") || fail 'Cannot resolve the bind directory.'
     case "$location" in /|*:*|*'
 '*) fail 'Invalid bind directory.' ;; esac
     printf '%s\n' "$location"
@@ -146,6 +148,7 @@ if [ "$host" = 1 ]; then ysnp_add_overlay compose.host.yaml; fi
 if [ -n "$selected" ]; then
     [ "$selected" != / ] && [ -d "$selected" ] && [ ! -L "$selected" ] || fail 'Data directory unavailable.'
     export YSNP_DATA_DIR="$selected"
+    ysnp_add_overlay compose.data.yaml
 fi
 if [ -n "$migration" ]; then
     data=${selected:-$PWD/data}

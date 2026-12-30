@@ -1,0 +1,9 @@
+# Existing data must never turn into an empty installation if a bind disappears.
+services:
+  gate:
+    volumes:
+      - type: bind
+        source: ${YSNP_DATA_DIR:?Set YSNP_DATA_DIR to an existing private directory}
+        target: /data
+        bind:
+          create_host_path: false

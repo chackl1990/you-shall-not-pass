@@ -314,7 +314,7 @@ reject ./upgrade.sh --yes
 reject ./install.sh --manage-data fresh --migration fresh
 reject ./install.sh --volume --manage-data fresh
 run_test ./install.sh --manage-data fresh --migration source --host
-grep -Fxq 'compose.yaml:compose.host.yaml:compose.migration.yaml' binds
+grep -Fxq 'compose.yaml:compose.host.yaml:compose.data.yaml:compose.migration.yaml' binds
 grep -Fxq "$work/fresh" binds
 grep -Fxq "$work/source" binds
 grep -q '^up .*--no-recreate gate$' calls
@@ -331,7 +331,7 @@ MIGRATION_SOURCE="bind true $work/source" reject ./upgrade.sh --yes
 MIGRATION_SOURCE="bind false $work/source" NETWORK=host run_test ./upgrade.sh --yes
 grep -Fxq "$work/fresh" binds
 grep -Fxq "$work/source" binds
-grep -Fxq 'compose.yaml:compose.host.yaml:compose.migration.yaml' binds
+grep -Fxq 'compose.yaml:compose.host.yaml:compose.data.yaml:compose.migration.yaml' binds
 grep -q '^up .*--force-recreate gate$' calls
 export DATA_SOURCE='volume true production_data'
 reject ./upgrade.sh --manage-data fresh --yes

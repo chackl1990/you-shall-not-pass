@@ -8,7 +8,7 @@ tags:
 
 # Rust preview installation and updates
 
-[Handbook](README.md) · [Component status and NPM import](rust-components.md) · [Legacy recovery](recovery.md)
+[Handbook](README.md) · [Component status and NPM import](rust-components.md) · [GUI compatibility](rust-gui.md) · [Legacy recovery](recovery.md)
 
 > [!WARNING]
 > Keep the working gateway and its backups. This branch is a development preview. It starts a local HTTPS management console, isolated Angie and private Rust services. Only a subset of saved routes can be tested, and they stay on container loopback. Do not switch DNS, ports or production traffic.
@@ -95,7 +95,7 @@ YSNP_RUST_ROUTING=0 ./update.sh --rebuild-image
 The installer requires a nonempty snapshot for private routing. An ordinary image rebuild retains the installed choice. A restart cannot change the switch. When recreating the service manually, explicitly set the same value along with the data bind and any Angie package overrides.
 
 - **HTTP and TLS** use 127.0.0.1 inside the container on 19080 and 19443. Supported TLS routes can offer HTTP/2 and HTTP/3. Keep the matching `certificates/live` tree from the snapshot for assigned certificates. Invalid key material stops preparation. The fallback identity is temporary and self-signed. An assigned pair is never silently replaced by that identity.
-- **Authentication** uses application list members only. Supported browser routes use sealed credentials, a session bound to the service, and an existing TOTP enrollment when required. An incomplete second step cannot grant access. Login and authorization failures remain subject to limits and IP rules. Use the private `gateway` volume for each installation and retain it across restarts. The source database stays unchanged.
+- **Authentication** uses application list members only. Supported browser routes use sealed credentials, a session bound to the service and source IP, and an existing TOTP enrollment when required. TOTP-only hosts use separate encrypted host keys. An incomplete second step cannot grant access. Login and authorization failures remain subject to limits and IP rules. Use the private `gateway` volume for each installation and retain it across restarts. The source database stays unchanged.
 - **Streams** use private listeners and the saved port. Only eligible TCP and UDP services with static admission rules and no browser sign-in can start. Do not remove authentication to make an existing stream qualify.
 - **HTTP-01** can be tested without DNS changes. The first command below registers a temporary proof, verifies it through the local listener and releases it. The next two commands inspect or lift an automatic application lock. Replace `2` with the actual host ID and the example address with the exact peer. They cannot change snapshot rules or clear a temporary rate limit.
 
@@ -135,7 +135,7 @@ docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml exec -T --user 
 
 Visit **https://127.0.0.1:8181**. For a remote machine, tunnel the same local port over SSH. Compare the browser certificate fingerprint with the log before entering the code. The certificate is generated again on each start. The code expires after ten minutes. A new code invalidates the previous unused one. One administrator session is supported, expiring after 15 minutes without extension. Restarting clears all sessions and codes.
 
-Under **Updates**, select a channel and enter a fresh code to **Save channel**. The private named volume retains the selection. **Check for updates** resolves the published tag. A published tag alone does not guarantee compatible binaries. **Stage update** needs another fresh code. It downloads and verifies the selected release and leaves the running processes alone. Inspect **Selected for next restart** before restarting.
+Under **Updates**, select the channel in **Update source**. **Published release tag** appears only for **Custom Release**. Review the selection and enter a fresh code to **Save channel**. The private named volume retains the selection. **Check for updates** resolves the published tag. A published tag alone does not guarantee compatible binaries. **Stage update** needs another fresh code. It downloads and verifies the selected release and leaves the running processes alone. Inspect **Selected for next restart** before restarting.
 
 | Selection | Resolution in chackl1990/you-shall-not-pass |
 | --- | --- |
@@ -170,7 +170,7 @@ docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml start angie
 docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml exec -T --user 110:110 angie /usr/local/bin/ysnp-management ready
 ```
 
-Stop the preview with `docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml stop angie`. No rollback of Ruby data is necessary. Preserve the updates volume. Never use a volume-removal command as a migration step.
+Stop the preview with `docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml stop angie`. No rollback of Ruby data is necessary. Preserve the updates, gateway and console volumes. Never use a volume-removal command as a migration step.
 
 ## Signed application binaries
 
@@ -215,4 +215,4 @@ Run `sh dockerbuild/test/compose_scripts.sh` at the repository root and `cargo t
 - Existing administrator and manager sign-in, permissions, the full API, service editors, writable configuration and role-scoped operations are incomplete. Request buffering is displayed and honored for supported snapshots. Editing it still requires the existing gateway.
 - The routing subset lacks public serving, complete IP source support, custom directives and locations, wildcard routing, maintenance and fallback responses, and some TLS and upstream options. Browser-authorized streams and the full account lifecycle, including enrollment, recovery and password changes, remain pending.
 - ACME orders, renewals, DNS provider adapters, live monitoring, access log archives, backups and restore are still missing. Offline NPM import is separate from the management UI.
-- Require a real Docker installation and rollback on both architectures, full QUIC exchanges, representative migrated data and end-to-end equivalence tests before replacing a gateway. The current VM tests use synthetic data.
+- Require a real Docker installation and rollback on both architectures, browser and external upstream interoperability, representative migrated data and end-to-end equivalence tests before replacing a gateway. The current VM tests use synthetic data.

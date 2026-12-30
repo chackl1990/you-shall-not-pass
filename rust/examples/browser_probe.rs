@@ -30,6 +30,10 @@ use ysnp::Result;
 const LOGIN: &str = "/_gate/login";
 const VERIFY: &str = "/_gate/verify";
 const PASSWORD: &[u8] = br#"{"password":"LocalGateway_12345"}"#;
+// Independent disposable VM seeds, decoded from RFC 6238's SHA-1 example
+// and JBSWY3DPEHPK3PXP respectively. Reusing the first would trigger replay checks.
+const SECOND_FACTOR: &[u8] = b"12345678901234567890";
+const CODE_ONLY: &[u8] = b"Hello!\xde\xad\xbe\xef";
 const TIMEOUT: Duration = Duration::from_secs(20);
 const MARKER: &str = "gui-upstream-ok";
 const LIMIT: usize = 32768;
@@ -54,7 +58,7 @@ fn headers(input: &mut impl BufRead) -> Result<Vec<u8>> {
     Err("invalid HTTP header block".into())
 }
 
-fn serve(socket: TcpStream) -> Result<()> {
+fn serve(socket: TcpStream, number: usize) -> Result<()> {
     socket.set_read_timeout(Some(TIMEOUT))?;
     socket.set_write_timeout(Some(TIMEOUT))?;
     let mut reader = BufReader::new(socket);
@@ -64,14 +68,27 @@ fn serve(socket: TcpStream) -> Result<()> {
     if !req.parse(&bytes)?.is_complete() || req.method != Some("GET") || req.path != Some("/") {
         return Err("unexpected backend request".into());
     }
-    // The test browser sends only private cookies. No cookie, credentials
-    // or portal-specific headers may reach this origin.
+    // The first request contains only portal cookies. The second mixes in
+    // application state and untrusted headers that must never reach us.
     if req.headers.iter().any(|h| {
-        h.name.eq_ignore_ascii_case("Cookie")
-            || h.name.eq_ignore_ascii_case("Authorization")
+        h.name.eq_ignore_ascii_case("Authorization")
             || h.name.to_ascii_lowercase().starts_with("x-gate-")
     }) {
         return Err("private headers reached upstream".into());
+    }
+    let mut cookies = Vec::new();
+    for header in req
+        .headers
+        .iter()
+        .filter(|h| h.name.eq_ignore_ascii_case("Cookie"))
+    {
+        cookies.extend(std::str::from_utf8(header.value)?.split(';').map(str::trim));
+    }
+    cookies.sort_unstable();
+    match number {
+        1 if cookies.is_empty() => (),
+        2 if cookies == ["__Host-app=synthetic", "theme=dark"] => (),
+        _ => return Err("unexpected application cookies".into()),
     }
     write!(
         reader.get_mut(),
@@ -92,8 +109,8 @@ fn backend() -> Result<Arc<AtomicUsize>> {
     let seen = hits.clone();
     thread::spawn(move || {
         for socket in server.incoming().flatten() {
-            seen.fetch_add(1, Ordering::SeqCst);
-            if serve(socket).is_err() {
+            let number = seen.fetch_add(1, Ordering::SeqCst) + 1;
+            if serve(socket, number).is_err() {
                 eprintln!("Unexpected GUI backend request or private headers");
                 return;
             }
@@ -146,20 +163,33 @@ impl Reply {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Password,
+    TwoFactor,
+    CodeOnly,
+}
+
 struct Browser {
     tls: Arc<ClientConfig>,
     host: &'static str,
     origin: String,
+    mode: Mode,
 }
 
 impl Browser {
-    fn new(otp: bool) -> Result<Self> {
+    fn new(mode: Mode) -> Result<Self> {
         let mut roots = RootCertStore::empty();
         roots.add(CertificateDer::from_pem_file(
             "/opt/angie/run/config/gateway.pem",
         )?)?;
-        let host = if otp { "otp.test" } else { "gui.test" };
+        let host = match mode {
+            Mode::Password => "gui.test",
+            Mode::TwoFactor => "otp.test",
+            Mode::CodeOnly => "code.test",
+        };
         Ok(Self {
+            mode,
             host,
             origin: format!("https://{host}:19443"),
             tls: Arc::new(
@@ -177,6 +207,17 @@ impl Browser {
         form: Option<&str>,
         csrf: Option<&str>,
     ) -> Result<Reply> {
+        self.send(path, cookies, form, csrf, false)
+    }
+
+    fn send(
+        &self,
+        path: &str,
+        cookies: &str,
+        form: Option<&str>,
+        csrf: Option<&str>,
+        spoof: bool,
+    ) -> Result<Reply> {
         let socket = TcpStream::connect_timeout(&local(19443), TIMEOUT)?;
         socket.set_read_timeout(Some(TIMEOUT))?;
         socket.set_write_timeout(Some(TIMEOUT))?;
@@ -189,6 +230,10 @@ impl Browser {
         );
         if !cookies.is_empty() {
             request.push_str(&format!("Cookie: {cookies}\r\n"));
+        }
+        if spoof {
+            request
+                .push_str("X-Gate-Cookie: injected=reject\r\nAuthorization: Bearer synthetic\r\n");
         }
         if let Some(token) = csrf {
             request.push_str(&format!("X-CSRF-Token: {token}\r\n"));
@@ -245,11 +290,18 @@ impl Browser {
         if challenge.code != 200 {
             return Err(format!("secure form failed with HTTP {}", challenge.code).into());
         }
-        let (username, envelope) = match path {
-            LOGIN => ("&username=demo", seal(&challenge.body, PASSWORD)?),
-            VERIFY => {
+        let (username, envelope) = match (path, self.mode) {
+            (LOGIN, Mode::Password | Mode::TwoFactor) => {
+                ("&username=demo", seal(&challenge.body, PASSWORD)?)
+            }
+            (VERIFY, Mode::TwoFactor) | (LOGIN, Mode::CodeOnly) => {
                 let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-                let data = serde_json::to_vec(&json!({"code":totp(now)}))?;
+                let seed = if self.mode == Mode::CodeOnly {
+                    CODE_ONLY
+                } else {
+                    SECOND_FACTOR
+                };
+                let data = serde_json::to_vec(&json!({"code":totp(seed, now)}))?;
                 ("", seal(&challenge.body, &data)?)
             }
             _ => return Err("unknown login step".into()),
@@ -270,9 +322,8 @@ fn hex(text: &str, length: usize) -> bool {
     text.len() == length && text.bytes().all(|b| matches!(b, b'0'..=b'9'|b'a'..=b'f'))
 }
 
-// RFC 6238's public SHA-1 test seed is also the disposable VM fixture.
-fn totp(now: u64) -> String {
-    let key = hmac::Key::new(hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, b"12345678901234567890");
+fn totp(seed: &[u8], now: u64) -> String {
+    let key = hmac::Key::new(hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, seed);
     let tag = hmac::sign(&key, &(now / 30).to_be_bytes());
     let bytes = tag.as_ref();
     let offset = usize::from(bytes[19] & 15);
@@ -352,13 +403,14 @@ fn hidden<'a>(body: &'a str, field: &str, length: usize) -> Result<&'a str> {
 }
 
 fn main() -> Result<()> {
-    let otp = match std::env::args_os().skip(1).collect::<Vec<_>>().as_slice() {
-        [] => false,
-        [arg] if arg == "--otp" => true,
-        _ => return Err("Usage: browser_probe [--otp]".into()),
+    let mode = match std::env::args_os().skip(1).collect::<Vec<_>>().as_slice() {
+        [] => Mode::Password,
+        [arg] if arg == "--otp" => Mode::TwoFactor,
+        [arg] if arg == "--code-only" => Mode::CodeOnly,
+        _ => return Err("Usage: browser_probe [--otp | --code-only]".into()),
     };
     let hits = backend()?;
-    let browser = Browser::new(otp)?;
+    let browser = Browser::new(mode)?;
     let initial = browser.request("/", "", None, None)?;
     if !initial.redirect(LOGIN) || hits.load(Ordering::SeqCst) != 0 {
         return Err(format!("expected login redirect, received HTTP {}", initial.code).into());
@@ -367,9 +419,19 @@ fn main() -> Result<()> {
     if page.code != 200
         || !page.body.contains("data-sealed")
         || !page.body.contains("data-secret disabled")
-        || !page.body.contains(r#"name="password""#)
+        || (mode != Mode::CodeOnly && !page.body.contains(r#"name="password""#))
     {
         return Err(format!("expected sealed login page, received HTTP {}", page.code).into());
+    }
+    if mode == Mode::CodeOnly
+        && (page.body.matches(r#"name="code""#).count() != 1
+            || !page.body.contains(r#"pattern="[0-9]{6}""#)
+            || !page.body.contains(r#"maxlength="6""#)
+            || ["username", "password", "remember"]
+                .iter()
+                .any(|name| page.body.contains(&format!(r#"name="{name}""#))))
+    {
+        return Err("expected only a single six-digit authenticator field".into());
     }
     let csrf = hidden(&page.body, "_csrf", 64)?;
     let form = hidden(&page.body, "_form", 104)?;
@@ -377,16 +439,12 @@ fn main() -> Result<()> {
     if cookie.strip_prefix("__Host-csrf=") != Some(csrf) {
         return Err("CSRF cookie mismatch".into());
     }
-    let password = browser.submit(LOGIN, cookie, csrf, form)?;
-    let login = if otp {
-        if !password.redirect(VERIFY) {
-            return Err(format!(
-                "missing second-factor redirect after HTTP {}",
-                password.code
-            )
-            .into());
+    let first = browser.submit(LOGIN, cookie, csrf, form)?;
+    let login = if mode == Mode::TwoFactor {
+        if !first.redirect(VERIFY) {
+            return Err(format!("missing second-factor redirect after HTTP {}", first.code).into());
         }
-        let pending = password.session()?;
+        let pending = first.session()?;
         let cookies = format!("{cookie}; {pending}");
         let denied = browser.request("/", &cookies, None, None)?;
         if !denied.redirect(LOGIN) || hits.load(Ordering::SeqCst) != 0 {
@@ -422,7 +480,7 @@ fn main() -> Result<()> {
         }
         verified
     } else {
-        password
+        first
     };
     // Ruby-compatible hosts may present a same-origin continuation link
     // instead of the direct 303 after a successful login.
@@ -432,6 +490,17 @@ fn main() -> Result<()> {
         return Err(format!("login failed with HTTP {}", login.code).into());
     }
     let session = login.session()?;
+    if mode == Mode::CodeOnly
+        && login.set_cookie.iter().any(|v| {
+            v.starts_with("__Host-s_")
+                && v.split(';').any(|attr| {
+                    let key = attr.trim().split('=').next().unwrap_or_default();
+                    key.eq_ignore_ascii_case("Max-Age") || key.eq_ignore_ascii_case("Expires")
+                })
+        })
+    {
+        return Err("unexpected persistent code-only session".into());
+    }
     let (name, _) = session.split_once('=').ok_or("invalid session cookie")?;
     let cookies = format!("{cookie}; {session}");
     let protected = browser.request("/", &cookies, None, None)?;
@@ -441,6 +510,11 @@ fn main() -> Result<()> {
             protected.code
         )
         .into());
+    }
+    let mixed = format!("theme=dark; {cookie}; __Host-app=synthetic; {session}");
+    let app = browser.send("/", &mixed, None, None, true)?;
+    if app.code != 200 || app.body != MARKER || hits.load(Ordering::SeqCst) != 2 {
+        return Err(format!("application cookie filtering failed with HTTP {}", app.code).into());
     }
     let logout = browser.request(
         "/_gate/logout",
@@ -463,10 +537,12 @@ fn main() -> Result<()> {
     }
     // Keep the old browser cookie to test server-side invalidation too.
     let after = browser.request("/", &cookies, None, None)?;
-    if !after.redirect(LOGIN) || hits.load(Ordering::SeqCst) != 1 {
+    if !after.redirect(LOGIN) || hits.load(Ordering::SeqCst) != 2 {
         return Err("logged-out session still admitted".into());
     }
-    if otp {
+    if mode == Mode::CodeOnly {
+        println!("TOTP-only login, session cookie, private headers and logout passed");
+    } else if mode == Mode::TwoFactor {
         println!(
             "GUI password, mandatory TOTP, session rotation, cookie filtering and logout passed"
         );
@@ -522,7 +598,7 @@ fn otp_submission_uses_the_pending_session_and_separate_operation() -> Result<()
     let mut forms = Forms::new()?;
     let form = forms.issue(&binding, now)?;
     let challenge = forms.challenge(&binding, &form, now)?;
-    let code = totp(59);
+    let code = totp(SECOND_FACTOR, 59);
     assert!(code == "287082");
     let body = seal(
         &serde_json::to_string(&challenge)?,
@@ -538,6 +614,33 @@ fn otp_submission_uses_the_pending_session_and_separate_operation() -> Result<()
             .is_err()
     );
     let fields = forms.open(&binding, &form, &body, Stage::Verify, now)?;
+    assert!(fields.len() == 1 && fields["code"] == code);
+    Ok(())
+}
+
+#[test]
+fn code_only_submission_uses_the_login_operation() -> Result<()> {
+    use ysnp::envelopes::{Binding, Forms, Stage};
+    let now = 1_700_000_000;
+    let csrf = "c".repeat(64);
+    let binding = Binding {
+        scope: "hosts:10",
+        ip: Ipv4Addr::LOCALHOST.into(),
+        csrf: &csrf,
+        session: None,
+        operation: LOGIN,
+        login: Some("totp"),
+    };
+    let mut forms = Forms::new()?;
+    let form = forms.issue(&binding, now)?;
+    let challenge = forms.challenge(&binding, &form, now)?;
+    let code = totp(CODE_ONLY, 59);
+    assert!(code == "996554");
+    let body = seal(
+        &serde_json::to_string(&challenge)?,
+        &serde_json::to_vec(&json!({"code":code}))?,
+    )?;
+    let fields = forms.open(&binding, &form, &body, Stage::Otp, now)?;
     assert!(fields.len() == 1 && fields["code"] == code);
     Ok(())
 }

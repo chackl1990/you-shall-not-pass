@@ -655,7 +655,8 @@ pub fn gateway(dir: &Path) -> Result<GatewayData> {
             .pop()
             .filter(|v| v["id"] == 1)
             .ok_or("missing gateway settings")?;
-        let hosts = collect("hosts", 512)?;
+        let mut hosts = collect("hosts", 512)?;
+        host_enrollments(&mut hosts, db, secrets)?;
         let mut members = collect("members", 65536)?;
         application_enrollments(&hosts, &mut members, db, secrets)?;
         Ok(GatewayData {
@@ -671,6 +672,68 @@ pub fn gateway(dir: &Path) -> Result<GatewayData> {
     })
 }
 
+// Authenticate each saved factor before attaching private, in-memory fields.
+// No snapshot-provided plaintext or last-used timestamp is authoritative.
+fn enrollment(cipher: &str, db: &Connection, secrets: &Secrets) -> Result<(String, Option<Value>)> {
+    use rusqlite::OptionalExtension;
+    use sha2::{Digest, Sha256};
+    if cipher.len() > 512 {
+        return Err("invalid application enrollment".into());
+    }
+    let secret = String::from_utf8(secrets.decrypt(cipher)?).map_err(|_| "invalid enrollment")?;
+    if !(8..=128).contains(&secret.len())
+        || !secret
+            .bytes()
+            .all(|c| c.is_ascii_uppercase() || b"234567=".contains(&c))
+    {
+        return Err("unsupported application enrollment".into());
+    }
+    let hash = format!("{:x}", Sha256::digest(secret.as_bytes()));
+    let floor: Option<i64> = db
+        .query_row("SELECT at FROM used_codes WHERE key=?1", [&hash], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    Ok((secret, floor.map(|at| json!([hash, at]))))
+}
+
+fn save_enrollment(item: &mut Value, (secret, floor): (String, Option<Value>)) {
+    if let Some(mark) = floor {
+        item["ysnp_totp_floor"] = mark;
+    }
+    item["ysnp_totp_plain"] = Value::String(secret);
+}
+
+fn host_enrollments(hosts: &mut [Value], db: &Connection, secrets: &Secrets) -> Result<()> {
+    for host in hosts {
+        let active = host["enabled"] == true && host["login"] == "totp";
+        let Some(keys) = host.get_mut("totp_keys").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for item in keys.iter_mut() {
+            if let Some(fields) = item.as_object_mut() {
+                fields.remove("ysnp_totp_plain");
+                fields.remove("ysnp_totp_floor");
+            }
+        }
+        // Keep the per-request checks bounded. Accounts::totp rejects any
+        // unsupported or incomplete key set before enabling the host.
+        if !active || keys.len() > crate::basic::MAX_HOST_KEYS {
+            continue;
+        }
+        for item in keys.iter_mut() {
+            if item.get("enabled").is_some_and(|v| v != true) {
+                continue;
+            }
+            if let Some(cipher) = item.get("secret").and_then(Value::as_str) {
+                let secret = enrollment(cipher, db, secrets)?;
+                save_enrollment(item, secret);
+            }
+        }
+    }
+    Ok(())
+}
+
 // Reserved in-memory fields are never trusted from storage. Only decrypt
 // application factors required by assigned, enabled browser-login hosts.
 fn application_enrollments(
@@ -679,8 +742,6 @@ fn application_enrollments(
     db: &Connection,
     secrets: &Secrets,
 ) -> Result<()> {
-    use rusqlite::OptionalExtension;
-    use sha2::{Digest, Sha256};
     let assigned = hosts
         .iter()
         .filter(|h| h["enabled"] == true && matches!(h["login"].as_str(), Some("gui" | "gui_totp")))
@@ -701,28 +762,8 @@ fn application_enrollments(
         let Some(cipher) = user["totp_secret"].as_str().filter(|s| !s.is_empty()) else {
             continue;
         };
-        if cipher.len() > 512 {
-            return Err("invalid application enrollment".into());
-        }
-        let secret =
-            String::from_utf8(secrets.decrypt(cipher)?).map_err(|_| "invalid enrollment")?;
-        if !(8..=128).contains(&secret.len())
-            || !secret
-                .bytes()
-                .all(|c| c.is_ascii_uppercase() || b"234567=".contains(&c))
-        {
-            return Err("unsupported application enrollment".into());
-        }
-        let hash = format!("{:x}", Sha256::digest(secret.as_bytes()));
-        let floor: Option<i64> = db
-            .query_row("SELECT at FROM used_codes WHERE key=?1", [&hash], |r| {
-                r.get(0)
-            })
-            .optional()?;
-        if let Some(at) = floor {
-            user["ysnp_totp_floor"] = json!([hash, at]);
-        }
-        user["ysnp_totp_plain"] = Value::String(secret);
+        let secret = enrollment(cipher, db, secrets)?;
+        save_enrollment(user, secret);
     }
     Ok(())
 }
@@ -736,6 +777,35 @@ fn application_factors_are_authenticated_and_replay_watermarks_imported() -> Res
     let value = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
     let digest = format!("{:x}", Sha256::digest(value.as_bytes()));
     db.execute("INSERT INTO used_codes VALUES(?1,1234)", [&digest])?;
+    let mut resources = vec![
+        json!({"login":"totp","enabled":true,"totp_keys":[
+           {"secret":key.encrypt(value.as_bytes())?,"ysnp_totp_plain":"untrusted"},
+           {"enabled":false,"secret":"ignored","ysnp_totp_floor":["bad",0],"ysnp_totp_plain":"untrusted"}]}),
+        json!({"login":"none","enabled":true,"totp_keys":[{"ysnp_totp_plain":"bad"}]}),
+    ];
+    host_enrollments(&mut resources, &db, &key)?;
+    assert_eq!(resources[0]["totp_keys"][0]["ysnp_totp_plain"], value);
+    assert_eq!(
+        resources[0]["totp_keys"][0]["ysnp_totp_floor"],
+        json!([digest, 1234])
+    );
+    assert!(
+        resources[0]["totp_keys"][1]
+            .get("ysnp_totp_plain")
+            .is_none()
+    );
+    assert!(
+        resources[0]["totp_keys"][1]
+            .get("ysnp_totp_floor")
+            .is_none()
+    );
+    assert!(
+        resources[1]["totp_keys"][0]
+            .get("ysnp_totp_plain")
+            .is_none()
+    );
+    resources[0]["totp_keys"][0]["secret"] = json!("tampered");
+    assert!(host_enrollments(&mut resources, &db, &key).is_err());
     let mut users = vec![
         json!({"id":4,"list_id":3,"enabled":true,"totp_secret":key.encrypt(value.as_bytes())?}),
         json!({"id":5,"list_id":30,"enabled":true,"ysnp_totp_plain":"BAD","ysnp_totp_floor":["BAD",1000]}),

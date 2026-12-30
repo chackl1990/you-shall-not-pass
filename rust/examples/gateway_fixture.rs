@@ -157,9 +157,15 @@ fn create(dir: &Path) -> Result<()> {
             13,
             "tls",
             20003,
-            json!({"certificate_id":12,"force_ssl":true,"http3":false,"http2":false}),
+            json!({"hsts":true,"hsts_subdomains":true,"certificate_id":12,"force_ssl":true,"http3":false,"http2":false}),
         ),
         (14, "unsupported", 20003, json!({"login":"totp"})),
+        (
+            18,
+            "code",
+            20005,
+            json!({"login":"totp","totp_keys":[{"name":"Local demo", "secret":secrets.encrypt(b"JBSWY3DPEHPK3PXP")?}]}),
+        ),
         (
             17,
             "otp",
@@ -175,6 +181,20 @@ fn create(dir: &Path) -> Result<()> {
         row["scheme"] = json!("http");
         row["port"] = json!(port);
         insert("hosts", row)?;
+    }
+    // A second Angie in the disposable VM acts as both the TLS client
+    // and the reporting backend. The test image trusts the synthetic leaf.
+    for (number, version) in [(1, "1.1"), (2, "2"), (3, "3")] {
+        insert(
+            "hosts",
+            json!({
+                "id":18+number,"type":"proxy","enabled":true,
+                "domains":[format!("h{number}.test")], "force_ssl":true,
+                "target":"127.0.0.1","port":20143,"scheme":"https",
+                "upstream_http_version":version,"upstream_tls_name":"tls.test",
+                "upstream_verify":true
+            }),
+        )?;
     }
     for i in [1, 2] {
         insert(
@@ -243,12 +263,23 @@ mod tests {
             assert_eq!(dir.join(path).metadata()?.mode() & 0o777, 0o600);
         }
         assert!(!dir.join("gate.sqlite-wal").exists() && !dir.join("gate.sqlite-shm").exists());
-        assert_eq!(ysnp::store::inspect(&dir)?, 17);
+        assert_eq!(ysnp::store::inspect(&dir)?, 21);
         let data = ysnp::store::gateway(&dir)?;
         assert_eq!(
             (data.hosts.len(), data.streams.len(), data.members.len()),
-            (8, 2, 2)
+            (12, 2, 2)
         );
+        for (number, version) in [(1, "1.1"), (2, "2"), (3, "3")] {
+            let row = data
+                .hosts
+                .iter()
+                .find(|row| row["id"] == 18 + number)
+                .unwrap();
+            let text = ysnp::routes::render(row, &data.settings, &data.lists, &data.locks)?;
+            assert!(text.contains(&format!("proxy_http_version {version};")));
+            assert!(text.contains("proxy_ssl_verify on;"));
+            assert!(text.contains("proxy_ssl_name tls.test;"));
+        }
         assert!(data.members[1]["ysnp_totp_plain"] == DEMO_FACTOR);
         assert!(bcrypt::verify(
             DEMO_PASSWORD,
@@ -259,7 +290,7 @@ mod tests {
         assert!(ysnp::live_certs::pair(&dir, cert, &["other.test".into()]).is_err());
         assert!(create(&dir).is_err());
         assert!(create(&temp.0).is_err());
-        assert_eq!(ysnp::store::inspect(&dir)?, 17);
+        assert_eq!(ysnp::store::inspect(&dir)?, 21);
         Ok(())
     }
 

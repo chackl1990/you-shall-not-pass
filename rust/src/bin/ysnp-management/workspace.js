@@ -126,4 +126,13 @@ for (const table of document.querySelectorAll('table[data-sort-by]')) {
       scroller.scrollBy({top:table.getBoundingClientRect().top - view.top, behavior:'instant'});
     }
   }
+  const source = document.querySelector('#update-source');
+  if (!source) return;
+  const syncTag = () => {
+    const custom = source.value === 'custom';
+    document.querySelector('#release-tag').hidden = !custom;
+    document.querySelector('#update-tag').required = custom;
+  };
+  source.addEventListener('change', syncTag);
+  syncTag();
 })();

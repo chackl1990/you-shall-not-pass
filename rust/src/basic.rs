@@ -16,6 +16,8 @@ use std::{
     net::IpAddr,
 };
 
+pub const MAX_HOST_KEYS: usize = 64;
+
 struct Member {
     id: i64,
     hash: String,
@@ -58,26 +60,28 @@ impl Factor {
         }
         // Only the trusted snapshot loader supplies decrypted enrollments.
         // A missing or malformed secret stays unusable even on exempt IPs.
-        let Some(secret) = member["ysnp_totp_plain"].as_str() else {
-            return Self::Unavailable;
-        };
-        let raw = secret.trim_end_matches('=');
-        if !(8..=128).contains(&raw.len())
-            || secret.len() > 134
-            || !raw
-                .bytes()
-                .all(|c| c.is_ascii_alphabetic() || matches!(c, b'2'..=b'7'))
-        {
-            return Self::Unavailable;
-        }
-        Self::Authenticator(secret.into())
+        enrollment(member)
+            .map(Self::Authenticator)
+            .unwrap_or(Self::Unavailable)
     }
+}
+
+fn enrollment(record: &Value) -> Option<String> {
+    let secret = record["ysnp_totp_plain"].as_str()?;
+    let raw = secret.trim_end_matches('=');
+    ((8..=128).contains(&raw.len())
+        && secret.len() <= 134
+        && raw
+            .bytes()
+            .all(|c| c.is_ascii_alphabetic() || matches!(c, b'2'..=b'7')))
+    .then(|| secret.into())
 }
 
 pub struct Accounts {
     scope: String,
     login: &'static str,
     by_name: HashMap<String, Vec<Member>>,
+    codes: Vec<String>,
 }
 
 fn id(value: &Value) -> Result<i64> {
@@ -164,6 +168,42 @@ impl Accounts {
             "gui"
         };
         Self::load(resource, user_lists, members, mode)
+    }
+
+    /// Only call with a trusted snapshot after decrypting the enabled keys.
+    pub fn totp(resource: &Value) -> Result<Self> {
+        if resource["login"] != "totp"
+            || resource["enabled"] != true
+            || ["migration_blocked", "blocked"]
+                .iter()
+                .any(|k| resource.get(*k).is_some_and(|v| v != false))
+        {
+            return Err("unavailable authenticator policy".into());
+        }
+        let mut codes = Vec::new();
+        let keys = resource["totp_keys"]
+            .as_array()
+            .ok_or("missing authenticators")?;
+        if keys.len() > MAX_HOST_KEYS {
+            return Err("too many authenticators".into());
+        }
+        for item in keys {
+            match item.get("enabled") {
+                Some(Value::Bool(false)) => continue,
+                None | Some(Value::Bool(true)) => (),
+                _ => return Err("invalid authenticator switch".into()),
+            }
+            codes.push(enrollment(item).ok_or("invalid authenticator")?);
+        }
+        if codes.is_empty() {
+            return Err("no enabled authenticators".into());
+        }
+        Ok(Self {
+            scope: format!("hosts:{}", id(&resource["id"])?),
+            login: "totp",
+            by_name: HashMap::new(),
+            codes,
+        })
     }
 
     pub fn login(&self) -> &'static str {
@@ -267,6 +307,7 @@ impl Accounts {
             scope,
             login,
             by_name,
+            codes: Vec::new(),
         })
     }
 
@@ -317,7 +358,7 @@ impl Accounts {
         delay: u64,
         skip_otp: bool,
     ) -> Result<Option<SignIn>> {
-        if self.login == "basic" || scope != self.scope || now < 0 {
+        if !matches!(self.login, "gui" | "gui_totp") || scope != self.scope || now < 0 {
             return Err("invalid GUI scope or timestamp".into());
         }
         if !valid_name(name)
@@ -382,7 +423,7 @@ impl Accounts {
             }
         }
         let accepted = self.finish(
-            name,
+            Some(name),
             selected.is_some(),
             Stage::Password,
             limits,
@@ -411,7 +452,7 @@ impl Accounts {
         now: i64,
         delay: u64,
     ) -> Result<bool> {
-        if self.login == "basic" || scope != self.scope || now < 0 {
+        if !matches!(self.login, "gui" | "gui_totp") || scope != self.scope || now < 0 {
             return Err("invalid verification context".into());
         }
         let Some(Factor::Authenticator(secret)) = self
@@ -426,13 +467,46 @@ impl Accounts {
             return Ok(false);
         }
         let verified = accept_code(db, secret, code, now)?;
-        self.finish(name, verified, Stage::Otp, limits, db, peer, now, delay)
+        self.finish(
+            Some(name),
+            verified,
+            Stage::Otp,
+            limits,
+            db,
+            peer,
+            now,
+            delay,
+        )
+    }
+
+    pub fn verify_totp(
+        &self,
+        code: &str,
+        limits: &mut FormLimits,
+        db: &mut Connection,
+        scope: &str,
+        peer: IpAddr,
+        now: i64,
+    ) -> Result<bool> {
+        if self.login != "totp" || scope != self.scope || now < 0 {
+            return Err("invalid authenticator scope".into());
+        }
+        if limits.wait(scope, peer, None, Stage::Otp).is_some() {
+            return Ok(false);
+        }
+        // Check all enabled keys. If two produce the same six digits in this
+        // time window, a second submission must not consume the other match.
+        let mut verified = false;
+        for secret in &self.codes {
+            verified |= accept_code(db, secret, code, now)?;
+        }
+        self.finish(None, verified, Stage::Otp, limits, db, peer, now, 5)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn finish(
         &self,
-        name: &str,
+        name: Option<&str>,
         verified: bool,
         stage: Stage,
         limits: &mut FormLimits,
@@ -450,9 +524,11 @@ impl Accounts {
             now,
         )?;
         if attempt.accepted {
-            limits.remember_success(&self.scope, peer, name);
+            if let Some(name) = name {
+                limits.remember_success(&self.scope, peer, name);
+            }
         } else {
-            limits.record_failure(&self.scope, peer, Some(name), stage, delay);
+            limits.record_failure(&self.scope, peer, name, stage, delay);
         }
         Ok(attempt.accepted)
     }
@@ -767,6 +843,78 @@ mod tests {
                 false
             )?,
             None
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn code_only_ignores_disabled_keys_and_locks_exact_address_after_five_failures() -> Result<()> {
+        let mut h = json!({"id":7,"enabled":true,"login":"totp"});
+        let mut keys = vec![json!({"enabled":false}); MAX_HOST_KEYS];
+        keys[0] = json!({"ysnp_totp_plain":"AAAAAAAAAAAAAAAA"});
+        h["totp_keys"] = json!(keys);
+        assert!(Accounts::totp(&h).is_ok());
+        keys.push(json!({"enabled":false}));
+        h["totp_keys"] = json!(keys);
+        assert!(Accounts::totp(&h).is_err());
+        for keys in [
+            json!([]),
+            json!([{"enabled":false}]),
+            json!([{"secret":"not decrypted"}]),
+            json!([{"ysnp_totp_plain":"invalid"}]),
+            json!([{"enabled":"false","ysnp_totp_plain":"AAAAAAAAAAAAAAAA"}]),
+        ] {
+            h["totp_keys"] = keys;
+            assert!(Accounts::totp(&h).is_err());
+        }
+        let key = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+        h["totp_keys"] =
+            json!([{"enabled":false,"ysnp_totp_plain":key},{"ysnp_totp_plain":"AAAAAAAAAAAAAAAA"}]);
+        let accounts = Accounts::totp(&h)?;
+        let mut db = database()?;
+        db.execute_batch("CREATE TABLE used_codes(key TEXT PRIMARY KEY,at INTEGER NOT NULL)")?;
+        let peer: IpAddr = "2001:db8::1".parse()?;
+        let now = 1_234_567_890;
+        for n in 0..5 {
+            // Simulate each attempt once the previous volatile window is over.
+            let mut limits = FormLimits::default();
+            assert!(!accounts.verify_totp("005924", &mut limits, &mut db, SCOPE, peer, now)?);
+            assert_eq!(
+                limits.wait(SCOPE, "2001:db8::2".parse()?, None, Stage::Otp),
+                Some(5)
+            );
+            assert!(!accounts.verify_totp("005924", &mut limits, &mut db, SCOPE, peer, now)?);
+            assert_eq!(
+                db.query_row(
+                    "SELECT count(*) FROM records WHERE kind='login_logs'",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )?,
+                n + 1
+            );
+        }
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM used_codes", [], |r| r
+                .get::<_, i64>(0))?,
+            0
+        );
+        h["totp_keys"] = json!([{"ysnp_totp_plain":key}]);
+        let accounts = Accounts::totp(&h)?;
+        assert!(!accounts.verify_totp(
+            "005924",
+            &mut FormLimits::default(),
+            &mut db,
+            SCOPE,
+            peer,
+            now
+        )?);
+        assert_eq!(
+            db.query_row(
+                "SELECT json_extract(payload,'$.rule') FROM records WHERE kind='locks'",
+                [],
+                |r| r.get::<_, String>(0)
+            )?,
+            peer.to_string()
         );
         Ok(())
     }

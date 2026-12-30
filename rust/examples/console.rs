@@ -224,9 +224,8 @@ fn main() -> Result<()> {
             )?;
         }
         let result = client.request("/updates", &cookies, &form, ORIGIN, 200)?;
-        if !result.contains(&format!(
-            r#"name="channel" value="{channel}" required checked"#
-        )) || !result.contains(&format!(r#"name="tag" value="{tag}""#))
+        if !result.contains(&format!(r#"<option value="{channel}" selected>"#))
+            || !result.contains(&format!(r#"name="tag" value="{tag}""#))
         {
             return Err(format!("channel not reflected in console: {channel}").into());
         }

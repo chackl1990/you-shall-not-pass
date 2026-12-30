@@ -343,19 +343,17 @@ fn controls(hidden: &str, state: Status) -> String {
     let next = revision(state.selected.as_deref(), "Bundled application");
     let previous = revision(state.previous.as_deref(), "No previous selection");
     let mut choices = String::new();
-    for (value, name, info) in [
-        ("release", "Release", "Latest stable release"),
-        ("prerelease", "Prerelease", "Latest preview build"),
-        ("custom", "Custom Release", "A published release tag"),
+    for (value, name) in [
+        ("release", "Release"),
+        ("prerelease", "Prerelease"),
+        ("custom", "Custom Release"),
     ] {
-        let checked = if active == value { " checked" } else { "" };
-        write!(choices, r#"<div class="col-md-4">
-          <label class="form-check">
-            <input class="form-check-input" type="radio" name="channel" value="{value}" required{checked}>
-            <span class="form-check-label fw-semibold">{name}</span>
-            <span class="form-check-description">{info}</span>
-          </label>
-        </div>"#).unwrap();
+        let selected = if active == value { " selected" } else { "" };
+        write!(
+            choices,
+            r#"<option value="{value}"{selected}>{name}</option>"#
+        )
+        .unwrap();
     }
     format!(
         r#"<section class="card">
@@ -383,12 +381,15 @@ fn controls(hidden: &str, state: Status) -> String {
   <form method="post" action="/updates" class="card-body">
     {hidden}
     <fieldset class="border-0 p-0 m-0" aria-labelledby="channel-title">
-      <div class="row g-2">{choices}</div>
+      <label for="update-source" class="form-label">Update source</label>
+      <select class="form-select" name="channel" id="update-source" required>{choices}</select>
+      <div class="mt-2" id="release-tag">
       <label class="form-label mt-2" for="update-tag">Published release tag</label>
       <input id="update-tag" class="form-control" type="text" name="tag" value="{tag}" placeholder="v1.2.3" maxlength="128" spellcheck="false" autocomplete="off" aria-describedby="tag-hint">
       <p class="form-hint mb-2" id="tag-hint">Required only for Custom Release. Save the channel before checking for updates.</p>
+      </div>
     </fieldset>
-    <div class="row align-items-end g-2">
+    <div class="row align-items-end g-2 mt-1">
       <div class="col-sm">
         <label class="form-label" for="confirm-channel">One-time code for channel change</label>
         <input id="confirm-channel" class="form-control" type="password" name="confirm" required autocomplete="off" spellcheck="false">
@@ -402,7 +403,7 @@ fn controls(hidden: &str, state: Status) -> String {
   <form method="post" action="/updates" class="card-body">
     {hidden}
     <p>Download and verify the prebuilt application from <strong class="text-break">{label}</strong>. The selected version takes effect on the next container restart. Staging never restarts the container automatically.</p>
-    <div class="row align-items-end g-2">
+    <div class="row align-items-end g-2 mt-1">
       <div class="col-sm">
         <label class="form-label" for="confirm-stage">One-time code for staging</label>
         <input id="confirm-stage" class="form-control" type="password" name="confirm" required autocomplete="off" spellcheck="false">
@@ -950,10 +951,8 @@ mod tests {
             let state =
                 json!({"channel":channel, "selected":"a".repeat(40),"previous":"b".repeat(40)});
             let html = page("sample", &state.to_string(), "");
-            assert!(html.contains(&format!(
-                r#"name="channel" value="{active}" required checked"#
-            )));
-            assert_eq!(html.matches(" checked").count(), 1);
+            assert!(html.contains(&format!(r#"<option value="{active}" selected>"#)));
+            assert_eq!(html.matches(" selected>").count(), 1);
             assert!(html.contains(&"a".repeat(40)) && html.contains(&"b".repeat(40)));
             assert_eq!(
                 html.contains(r#"name="tag" value="v2.1.0-beta.3""#),

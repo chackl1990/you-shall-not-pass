@@ -21,6 +21,9 @@ use ysnp::{
 const LOGIN: &str = "/_gate/login";
 const VERIFY: &str = "/_gate/verify";
 const VERIFY_TTL: i64 = 300;
+// Application record IDs are strictly positive. Code-only sessions have no
+// named member and cannot expose account details or revoke anyone else.
+const ANONYMOUS: i64 = 0;
 const MAX_SESSIONS: usize = 4096;
 type Key = [u8; 32];
 type Fields = BTreeMap<String, String>;
@@ -205,7 +208,7 @@ impl Browser {
             .lookup(binding.scope, binding.ip, token, now)
             .map(|s| s.uid)
         {
-            if all {
+            if all && uid != ANONYMOUS {
                 // IDs in the records snapshot are global. Names can repeat on
                 // different lists, so never use the submitted name for this.
                 self.pending.retain(|key, pending| {
@@ -243,6 +246,8 @@ impl Browser {
     ) -> Result<Value> {
         let (stage, title, flag) = if binding.operation == VERIFY {
             ("verify", "Two-step verification", "t")
+        } else if binding.login == Some("totp") {
+            ("login", "Sign in", "o")
         } else {
             ("login", "Sign in", "")
         };
@@ -301,6 +306,7 @@ enum Action {
     Asset,
     Login,
     Submit,
+    CodeOnly,
     Challenge,
     Verify,
     Code,
@@ -320,6 +326,13 @@ fn action(fields: &Fields) -> Option<Action> {
     let (action, names): (Action, &[&str]) = match (op, get("submit")) {
         ("asset", None) => (Action::Asset, &[]),
         ("login", Some("0")) => (Action::Login, &[]),
+        ("login", Some("1"))
+            if get("username").is_none()
+                && (1..=32768).contains(&get("_sealed")?.len())
+                && get("_form")?.len() == 104 =>
+        {
+            (Action::CodeOnly, &["_form", "_sealed"])
+        }
         ("login", Some("1"))
             if (1..=512).contains(&get("username")?.len())
                 && (1..=32768).contains(&get("_sealed")?.len())
@@ -382,6 +395,10 @@ pub(super) fn decide(checks: &mut Checks, fields: Fields, now: i64) -> Result<Va
     let Some(accounts) = &host.accounts else {
         return Ok(denied(None));
     };
+    let code_only = accounts.login() == "totp";
+    if (action == Action::CodeOnly && !code_only) || (action == Action::Submit && code_only) {
+        return Ok(denied(None));
+    }
     let Ok(ip) = host.policy.client_ip(peer, get("xff"), get("real")) else {
         return Ok(denied(None));
     };
@@ -441,6 +458,9 @@ pub(super) fn decide(checks: &mut Checks, fields: Fields, now: i64) -> Result<Va
             let Some(user) = current else {
                 return Ok(json!([303,{"location":LOGIN},null]));
             };
+            if user.uid == ANONYMOUS {
+                return Ok(json!([303,{"location":"/"},null]));
+            }
             return Ok(
                 json!([200,{},{"page":"auth","stage":"account","flags":"","values":{"title":"My account","username":user.name}}]),
             );
@@ -453,7 +473,16 @@ pub(super) fn decide(checks: &mut Checks, fields: Fields, now: i64) -> Result<Va
                 &binding,
                 now,
                 false,
-                checks.limits.wait(scope, ip, None, Limit::Password),
+                checks.limits.wait(
+                    scope,
+                    ip,
+                    None,
+                    if code_only {
+                        Limit::Otp
+                    } else {
+                        Limit::Password
+                    },
+                ),
             );
         }
         _ if !allowed || current.is_some() => return Ok(denied(None)),
@@ -526,6 +555,39 @@ pub(super) fn decide(checks: &mut Checks, fields: Fields, now: i64) -> Result<Va
             )?;
             page[1]["set-cookie"] = json!(cookie(scope, &fresh, None));
             return Ok(page);
+        }
+        Action::CodeOnly => {
+            if let Some(seconds) = checks.limits.wait(scope, ip, None, Limit::Otp) {
+                return Ok(retry(seconds));
+            }
+            let Ok(secrets) = browser.forms.open(
+                &binding,
+                &fields["_form"],
+                &fields["_sealed"],
+                Stage::Otp,
+                now,
+            ) else {
+                return Ok(denied(None));
+            };
+            let allowed = accounts.verify_totp(
+                &secrets["code"],
+                &mut checks.limits,
+                &mut checks.locks.0,
+                scope,
+                ip,
+                now,
+            )?;
+            drop(secrets);
+            return if allowed {
+                browser.sign_in(&binding, ANONYMOUS, "", false, now)
+            } else {
+                browser.prompt(
+                    &binding,
+                    now,
+                    true,
+                    checks.limits.wait(scope, ip, None, Limit::Otp),
+                )
+            };
         }
         Action::Submit => (),
         _ => return Ok(denied(None)),
@@ -701,7 +763,7 @@ mod tests {
             .unwrap();
         let mut fields = fields_for(step, true);
         fields.insert("_form".into(), form);
-        if pending.is_none() {
+        if pending.is_none() && page[2]["flags"].as_str().is_some_and(|f| !f.contains('o')) {
             fields.insert("username".into(), "alice".into());
         }
         fields.insert(
@@ -744,6 +806,42 @@ mod tests {
         let token = session(scope, cookie).unwrap();
         assert!(!checks.browser.valid(scope, IP.parse()?, token, NOW));
         Ok(token.into())
+    }
+
+    #[test]
+    fn code_only_is_sealed_without_username_remember_or_password_verification() -> Result<()> {
+        let mut checks = setup()?;
+        let row = json!({"id":8,"enabled":true,"login":"totp","totp_keys":[{"enabled":false},{"ysnp_totp_plain":KEY}]});
+        let host = checks.hosts.get_mut("/hosts/8").unwrap();
+        host.policy = Policy::compile(&json!({}), Some(&row), SCOPE, &[], &[])?;
+        host.accounts = Some(Accounts::totp(&row)?);
+        assert_eq!(
+            decide(&mut checks, request("login", false), NOW)?[2]["flags"],
+            "o"
+        );
+        let fields = sealed(&mut checks, SCOPE, None, json!({"code":CODE}))?;
+        assert!(!fields.contains_key("username"));
+        for (key, value) in [("username", "alice"), ("remember", "1")] {
+            let mut bad = fields.clone();
+            bad.insert(key.into(), value.into());
+            assert_eq!(decide(&mut checks, bad, NOW)?[0], 403);
+        }
+        let password = sealed(&mut checks, SCOPE, None, json!({"password":"correct"}))?;
+        assert_eq!(decide(&mut checks, password, NOW)?[0], 403);
+        let reply = decide(&mut checks, fields.clone(), NOW)?;
+        assert_eq!(reply[2]["page"], "continue");
+        let cookie = reply[1]["set-cookie"].as_str().unwrap();
+        assert!(!cookie.contains("Max-Age"));
+        let token = session(SCOPE, cookie).unwrap();
+        assert!(checks.browser.valid(SCOPE, IP.parse()?, token, NOW));
+        assert_eq!(decide(&mut checks, fields, NOW)?[0], 403);
+        let replay = sealed(&mut checks, SCOPE, None, json!({"code":CODE}))?;
+        let reply = decide(&mut checks, replay, NOW)?;
+        assert_eq!(reply[2]["flags"], "oed");
+        assert_eq!(reply[1]["retry-after"], "5");
+        assert!(checks.verifier.is_none() && checks.browser.pending.is_empty());
+        assert_eq!(checks.browser.sessions.len(), 1);
+        Ok(())
     }
 
     #[test]

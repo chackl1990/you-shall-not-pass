@@ -41,17 +41,27 @@ cargo run --manifest-path rust/Cargo.toml --locked --release --example gateway_f
 YSNP_RUST_ROUTING=1 ./install.sh --data "$test_root/data"
 ```
 
-The fixture contains 17 synthetic records, two local application lists, fresh encrypted test data and a new self-signed identity for `tls.test`. **Its demo password and TOTP test factor are public.** The fixture contains no management account. Use the [console code procedure](rust-migration.md#open-updates). Keep the directory while the preview uses it. Never reuse its credentials, keys or certificate.
+The fixture contains 21 synthetic records, two local application lists, fresh encrypted test data and a new self-signed identity for `tls.test`. **Its demo password and both TOTP test factors are public.** The fixture contains no management account. Use the [console code procedure](rust-migration.md#open-updates). Keep the directory while the preview uses it. Never reuse its credentials, keys or certificate.
 
 | Fixture | Expected behavior with the corresponding local probe running |
 | --- | --- |
 | `proxy.test`, `deny.test` | Forward an allowed HTTP request and keep a denied request away from the backend. |
-| `basic.test`, `gui.test`, `otp.test` | Exercise Basic, sealed browser login and browser login with a mandatory second factor. |
-| `ws.test`, `tls.test` | Exercise a classic WebSocket upgrade and an assigned TLS identity with HTTP/3 disabled. |
-| `unsupported.test` | Exclude the TOTP-only host and report the unsupported setting. |
+| `basic.test`, `gui.test`, `otp.test`, `code.test` | Exercise Basic, sealed browser login, browser login with a mandatory second factor and TOTP-only sign-in. |
+| `ws.test`, `tls.test` | Exercise a classic WebSocket upgrade and an assigned TLS identity with HTTP/3 disabled and HSTS including subdomains. |
+| `h1.test`, `h2.test`, `h3.test` | Use a separate reporting origin on port 20143 in the isolated protocol test below. |
+| `unsupported.test` | Exclude the TOTP-only host with no keys and report the missing enrollment. |
 | TCP 20011 and UDP 20012 | Forward loopback traffic to the test echo servers on 20001 and 20002. |
 
 The fixture creates data only. It never starts backend servers. Run the probes in the same disposable runtime environment as the gateway. A request from the Docker host's own loopback cannot reach the container's internal listeners.
+
+### Test both HTTP connections in an isolated VM
+
+The [protocol test configuration](../dockerbuild/rust-probe/protocols.conf) is only for a disposable VM with no external interfaces. It is not part of the deployed image. Use the generated test data and the same network namespace as the private routes. Never use a real certificate or add test trust to a host operating system.
+
+1. Before making the disposable Angie filesystem read-only, append the fixture's `certificates/live/tls.test--12/fullchain.pem` to the **VM's temporary jail copy** of `/etc/ssl/certs/ca-certificates.crt`. Start the normal isolated gateway with routing enabled. Keep the synthetic key and the original data directory outside the jail.
+2. In the disposable VM, run a second test-only Angie process outside the jail with `angie-debug -e stderr -c /tmp/protocols.conf`. It reads the generated gateway certificate for verification. The process serves as both client and reporting origin. The test only uses loopback. The reporting origin listens for TCP and UDP on port 20143.
+3. Request `http://127.0.0.1:20100/h1`, then `/h2` and `/h3`. The client sends each request over the matching TLS protocol to the private gateway on port 19443. The generated host routes in turn use their fixed upstream HTTP version and verify the origin name `tls.test`. Check the **response body** from the origin for `HTTP/1.1`, `HTTP/2.0` and `HTTP/3.0` respectively. A successful response over QUIC exercises transfer beyond configuration syntax and Alt-Svc advertisement.
+4. Stop the test process and discard the VM and its test trust. This test does not cover browser negotiation, public networks or third-party upstreams.
 
 ## Try a read-only NPM preview
 
@@ -93,13 +103,15 @@ At startup the gateway reads the mounted snapshot, prepares private configuratio
 
 The renderer supports numeric upstream addresses. Plain HTTP uses HTTP/1.1. HTTPS can select HTTP/1.1, HTTP/2 or HTTP/3 with system trust and an expected certificate DNS name. Classic WebSocket upgrades use HTTP/1.1. HTTP/3 advertisement does not demonstrate a completed QUIC connection. Private upstream CAs, unchecked HTTPS, arbitrary directives, custom locations, dynamic feeds and maintenance or fallback pages remain outside this subset.
 
-A saved certificate is checked against its assigned names and matching private key. The startup helper copies the selected pair into restricted configuration tmpfs. Angie cannot read the original data directory. Hosts without an assigned certificate use the temporary test identity. Treat applications that rely on cookies with care. The current proxy drops the entire Cookie header when it contains a protected cookie name, including any application cookies in that header.
+A saved certificate is checked against its assigned names and matching private key. The startup helper copies the selected pair into restricted configuration tmpfs. Angie cannot read the original data directory. Hosts without an assigned certificate use the temporary test identity. When enabled, HSTS uses a one-year lifetime and optionally covers subdomains. Do not visit a real hostname with this test setup. A browser can remember HSTS after you stop the test.
+
+Ordinary application cookies pass directly through Angie. If a browser includes a gateway cookie, the private access check removes the gateway session and CSRF cookies before sending application cookies to the backend. Other application cookies such as `__Host-app` retain their names and values. The test rejects unexpected internal headers at the backend. Malformed or oversized mixed headers can be dropped or denied.
 
 ### Browser portal
 
 The launcher gives the portal a private Unix SCGI listener on descriptor 3 and a decision channel on descriptor 4. The worker validates HTTPS metadata, form fields, CSRF, origins and sealed envelopes. Landlock and seccomp restrict it after initialization. The gateway checks policy, opens the one-use envelope, verifies local application credentials and manages scoped sessions. The management console uses separate one-time codes.
 
-The preview supports existing enrolled TOTP factors on eligible GUI hosts. Test password-only and mandatory TOTP flows separately. Pending verification cannot authorize a backend request. A gateway restart ends browser sessions. Full account setup, password changes, factor enrollment, TOTP-only access and browser-authorized streams remain migration work.
+The preview supports existing enrolled TOTP factors on eligible GUI hosts. Test password-only, mandatory second factor and TOTP-only flows separately. TOTP-only hosts accept up to 64 configured keys, counting disabled keys towards the cap. A missing or invalid active key set cannot authorize a request. The form accepts a single six-digit code and has no username or persistent sign-in option. A failed code starts a five-second wait. Five consecutive failures create a persistent address lock. Pending verification cannot authorize a backend request. A gateway restart ends browser sessions. Full account setup, password changes, factor enrollment, recovery and browser-authorized streams remain migration work.
 
 ### HTTP-01 broker
 
@@ -142,8 +154,8 @@ The [Rust examples](../rust/examples) are development tools. Build them on the t
 | --- | --- |
 | `gateway_fixture NEW_DIRECTORY` | Creates the synthetic dataset above. Its unit tests check permissions, encrypted data, TLS name matching and refusal to reuse a directory. |
 | `gateway_probe` | Starts temporary test backends and checks TCP, UDP, proxy denial, Basic credential stripping, HTTP-01 passthrough and invalid requests, WebSocket echo, the saved TLS identity and HTTP/3 advertisement. |
-| `browser_probe`, then `browser_probe --otp` | Tests browser redirects, sealed sign-in, session cookies, logout and the mandatory TOTP step. Both runs use port 20005. |
-| `console` | Exercises HTTPS sign-in, cached inventory, channel changes, replay rejection and logout. Use a disposable console volume because the probe changes the saved channel. |
+| `browser_probe`, `browser_probe --otp`, `browser_probe --code-only` | Run sequentially on port 20005. Check sealed login, session cookies, application cookie preservation, logout and both TOTP modes. Wait for a new code interval before repeating a successful TOTP run. |
+| `console` | Exercises HTTPS sign-in, cached inventory, console logs and locks, channel changes, replay rejection and logout. Use a disposable console volume because the probe changes the saved channel. |
 | `jail`, `upload` | Require dedicated isolation and upload test setups. The upload probe expects special Angie routes and a free port 19082. |
 
 The probes do not establish production parity. Public routing, the full administrative editor and API, live monitoring, backup and restore, and the remaining authentication and certificate workflows still need end-to-end verification.

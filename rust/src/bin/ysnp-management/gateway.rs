@@ -38,6 +38,14 @@ const CONFIG: &str = "/opt/angie/run/config";
 const CHECKS: &str = "/opt/angie/run/gateway/checks.sock";
 const DB: &str = "/var/lib/ysnp-gateway";
 const DEFAULT: &str = r#"
+map $http_cookie $ysnp_mixed_cookie {
+    default "";
+    ~*(?:__Host-(?:csrf|s_|ysnp_)|nrg_) $http_cookie;
+}
+map $ysnp_mixed_cookie $ysnp_clean_cookie {
+    "" $http_cookie;
+    default $upstream_http_x_gate_cookie;
+}
 ssl_certificate /run/config/gateway.pem;
 ssl_certificate_key /run/config/gateway.key;
 ssl_protocols TLSv1.2 TLSv1.3;
@@ -99,8 +107,10 @@ fn compile(data: &GatewayData, row: &Value) -> Result<(Host, String)> {
     };
     let scope = format!("hosts:{}", row["id"]);
     let policy = Policy::compile(&data.settings, Some(row), &scope, &data.lists, &data.locks)?;
-    let gui = matches!(row["login"].as_str(), Some("gui" | "gui_totp"));
-    let accounts = if gui {
+    let gui = matches!(row["login"].as_str(), Some("gui" | "gui_totp" | "totp"));
+    let accounts = if row["login"] == "totp" {
+        Some(Accounts::totp(row)?)
+    } else if gui {
         Some(Accounts::gui(row, &data.user_lists, &data.members)?)
     } else if row["login"] == "basic" {
         Some(Accounts::compile(row, &data.user_lists, &data.members)?)
@@ -302,6 +312,72 @@ fn session<'a>(scope: &str, cookies: &'a str) -> Option<&'a str> {
             .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c)))
     .then_some(value)
 }
+// This header only travels back to Angie's private authorization subrequest.
+// Strip all gateway namespaces, but keep unrelated __Host- cookies, repeated
+// application names and the original order. Never reflect ambiguous input.
+fn application_cookies(raw: &str) -> Option<String> {
+    if raw.is_empty() || raw.len() > 7900 || !raw.bytes().all(|c| matches!(c, b' '..=b'~' | b'\t'))
+    {
+        return None;
+    }
+    let mut result = String::new();
+    for pair in raw.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+        let (name, value) = pair.split_once('=')?;
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&c))
+        {
+            return None;
+        }
+        let prefix = |s: &str| {
+            name.get(..s.len())
+                .is_some_and(|part| part.eq_ignore_ascii_case(s))
+        };
+        if name.eq_ignore_ascii_case("__Host-csrf")
+            || prefix("__Host-s_")
+            || prefix("__Host-nrg_")
+            || prefix("nrg_")
+            || prefix("__Host-ysnp_")
+        {
+            continue;
+        }
+        if value.contains(['\t', ',']) {
+            return None;
+        }
+        if !result.is_empty() {
+            result.push_str("; ");
+        }
+        result.push_str(pair);
+    }
+    if result.is_empty() || result.len() > 7900 {
+        None
+    } else {
+        Some(result)
+    }
+}
+
+#[test]
+fn application_cookie_filter_is_ordered_and_keeps_only_application_values() {
+    let mixed = "lang=de; __Host-s_0123456789ab=secret; nrg_old=secret; __Host-csrf=secret; __HOST-NRG_ACCESS=secret; __Host-ysnp_updates=secret; __Host-app=b==; lang=es";
+    assert_eq!(
+        application_cookies(mixed).as_deref(),
+        Some("lang=de; __Host-app=b==; lang=es")
+    );
+    for input in [
+        "",
+        "__Host-csrf=secret",
+        "__Host-s_abcdefabcdef=x; NRG_KEY=z",
+        "bad; ok=1",
+        "x=y\r\nX-Bad: 1",
+        "x=y, __Host-csrf=z",
+        "a=1; __Host-csrf =bad",
+    ] {
+        assert!(application_cookies(input).is_none());
+    }
+    assert!(application_cookies(&format!("foo={}", "a".repeat(8000))).is_none());
+}
+
 fn parsed(raw: &[u8]) -> Result<(&str, IpAddr, &str, &str)> {
     let mut headers = [httparse::EMPTY_HEADER; 12];
     let mut req = httparse::Request::new(&mut headers);
@@ -343,8 +419,7 @@ struct Checks {
 }
 
 impl Checks {
-    fn check(&mut self, raw: &[u8]) -> Result<u16> {
-        let (path, peer, auth, cookies) = parsed(raw)?;
+    fn check(&mut self, path: &str, peer: IpAddr, auth: &str, cookies: &str) -> Result<u16> {
         let host = self.hosts.get(path).ok_or("unknown host")?;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)?
@@ -426,14 +501,24 @@ impl Checks {
                 break;
             }
         }
-        let status = match self.check(&raw[..used]) {
-            Ok(204) => "204 No Content",
-            Ok(401) => "401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"Restricted\"",
-            _ => "403 Forbidden",
+        let checked = parsed(&raw[..used]).and_then(|(path, peer, auth, cookies)| {
+            self.check(path, peer, auth, cookies)
+                .map(|status| (status, cookies))
+        });
+        let (status, cookie) = match checked {
+            Ok((204, raw)) => ("204 No Content", application_cookies(raw)),
+            Ok((401, _)) => (
+                "401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"Restricted\"",
+                None,
+            ),
+            _ => ("403 Forbidden", None),
         };
+        let cookie = cookie
+            .map(|s| format!("X-Gate-Cookie: {s}\r\n"))
+            .unwrap_or_default();
         write!(
             socket,
-            "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            "HTTP/1.1 {status}\r\n{cookie}Content-Length: 0\r\nConnection: close\r\n\r\n"
         )?;
         Ok(())
     }
@@ -465,7 +550,13 @@ fn run(dir: &Path, data: Option<GatewayData>, plan: Plan) -> Result<()> {
         .unwrap_or_else(browser::Browser::new)?;
     let replay: Vec<_> = data
         .iter()
-        .flat_map(|d| d.members.iter())
+        .flat_map(|d| {
+            d.members.iter().chain(
+                d.hosts
+                    .iter()
+                    .flat_map(|row| row["totp_keys"].as_array().into_iter().flatten()),
+            )
+        })
         .filter_map(|m| m.get("ysnp_totp_floor").cloned())
         .collect();
     let handler = if let Some(data) = data {

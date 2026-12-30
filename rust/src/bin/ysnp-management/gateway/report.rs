@@ -46,11 +46,19 @@ fn host_issue(settings: &Value, row: &Value, reason: &str) -> &'static str {
     if row["migration_blocked"] == true {
         return "import requires review";
     }
-    if row
-        .get("login")
-        .is_some_and(|v| v != "none" && v != "basic" && v != "gui" && v != "gui_totp")
-    {
+    if row.get("login").is_some_and(|v| {
+        v != "none" && v != "basic" && v != "gui" && v != "gui_totp" && v != "totp"
+    }) {
         return "unsupported login method";
+    }
+    if row["login"] == "totp"
+        && row["totp_keys"].as_array().is_none_or(|keys| {
+            keys.is_empty()
+                || keys.len() > ysnp::basic::MAX_HOST_KEYS
+                || !keys.iter().any(|k| k["ysnp_totp_plain"].is_string())
+        })
+    {
+        return "missing or invalid TOTP keys";
     }
     if set(settings, "advanced_http") || set(settings, "trusted_proxies") {
         return "global directives or trusted proxies require review";
@@ -65,7 +73,6 @@ fn host_issue(settings: &Value, row: &Value, reason: &str) -> &'static str {
         ("cloudflare_only", "Cloudflare policy needs a live feed"),
         ("cache", "response caching unavailable"),
         ("upstream_keepalive", "upstream keepalive unavailable"),
-        ("hsts", "HSTS policy unavailable"),
         ("maintenance_enabled", "maintenance mode unavailable"),
     ] {
         if row[field] == true {
@@ -297,7 +304,7 @@ mod tests {
             "Production cutover is blocked",
             "Host #11 included",
             "Host #12 excluded: numeric upstream IP",
-            "Host #13 excluded: unsupported login",
+            "Host #13 excluded: missing or invalid TOTP keys",
             "Hosts included: 1/3 active, 1 inactive",
             "Stream #21 included",
             "Stream #22 excluded: browser grants",

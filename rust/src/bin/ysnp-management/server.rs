@@ -608,7 +608,14 @@ mod tests {
             ..shared
                 .find("  const hostType = document.querySelector('#f-type');")
                 .unwrap()];
-        assert!(js.contains(tables) && js.contains(theme.trim()));
+        let channel = shared
+            .split_once("  const source = document.querySelector('#update-source');")
+            .unwrap()
+            .1
+            .split_once("})();")
+            .unwrap()
+            .0;
+        assert!(js.contains(tables) && js.contains(theme.trim()) && js.contains(channel));
         assert!(!js.contains("fetch(") && !js.contains("sealAction"));
     }
 

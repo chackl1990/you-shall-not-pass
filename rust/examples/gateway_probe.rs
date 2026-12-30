@@ -186,6 +186,12 @@ fn get(mut socket: impl Read + Write, host: &str, auth: bool, expected: u16) -> 
     if code != expected {
         return Err(format!("{host} expected {expected}, received {code}").into());
     }
+    if host == "tls.test"
+        && !field(&lines, "strict-transport-security")
+            .is_some_and(|v| v == "max-age=31536000; includeSubDomains")
+    {
+        return Err("missing or incorrect HSTS policy".into());
+    }
     if host == "tls.test" && field(&lines, "alt-svc").is_some() {
         return Err("unexpected HTTP/3 advertisement".into());
     }
@@ -408,7 +414,7 @@ fn main() -> Result<()> {
         false,
         200,
     )?;
-    println!("Saved TLS identity and per-host HTTP/3 advertisement passed");
+    println!("Saved TLS identity, HSTS and per-host HTTP/3 advertisement passed");
     println!("gateway probe passed");
     Ok(())
 }

@@ -15,9 +15,9 @@ cd ysnp-rust
 
 Open **https://127.0.0.1:8181** on the Docker host. Verify the certificate fingerprint in the logs first. The installer prints the command for a single-use code valid for ten minutes. After five consecutive failures, [unlock the exact console IP from the Docker host](docs/rust-migration.md#console-locks-and-recovery).
 
-The English console reuses the local Tabler assets, sidebar, color preference, filtering, sorting and browser time display. **Overview**, **Hosts**, **Streams** and **Inventory** show saved data. **Security** and **Logs** manage automatic console locks and display recent sign-ins. The console uses single-use codes. Existing administrator accounts, managers, service editors and live monitoring are still pending.
+The [English console](docs/rust-gui.md) reuses the local Tabler assets, sidebar, color preference, filtering, sorting and browser time display. **Overview**, **Hosts**, **Streams** and **Inventory** show saved data. **Security** and **Logs** manage automatic console locks and display recent sign-ins. The console uses single-use codes. Existing administrator accounts, managers, service editors and live monitoring are still pending.
 
-Open **Migration check** to review individual host and stream exclusions before [testing private routes](docs/rust-migration.md#private-route-tests). Routing defaults to off. Use [synthetic data](docs/rust-components.md#start-with-synthetic-data) on a dedicated test host. The Rust services support a subset of HTTP and TLS routes, classic WebSockets, IP controls, Basic and browser sign-in with existing TOTP factors, local HTTP-01 checks and restricted TCP/UDP forwarding.
+Open **Migration check** to review individual host and stream exclusions before [testing private routes](docs/rust-migration.md#private-route-tests). Routing defaults to off. Use [synthetic data](docs/rust-components.md#start-with-synthetic-data) on a dedicated test host. The Rust services support a subset of HTTP and TLS routes, classic WebSockets, IP controls, Basic, browser sign-in with existing TOTP factors, TOTP-only sign-in, local HTTP-01 checks and restricted TCP/UDP forwarding.
 
 In **Updates**, choose **Release**, **Prerelease** or **Custom Release** with an exact published tag. Saving a channel, checking it, staging signed binaries and restarting are separate actions.
 

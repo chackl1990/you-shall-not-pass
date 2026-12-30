@@ -305,12 +305,13 @@ proxy_set_header Connection $ysnp_connection;
     } else {
         out.push_str("proxy_set_header Upgrade '';\nproxy_set_header Connection '';\n");
     }
-    // Never pass private cookies to a backend. Until the isolated portal
-    // provides a cleaned cookie string, drop mixed headers as a whole.
+    // Pure application cookies stay in Angie. Mixed headers come from the
+    // successful private check, with gateway cookies removed.
     out.push_str(
-        r#"set $ysnp_cookie $http_cookie;
-if ($http_cookie ~* "(?:__Host-|nrg_)") { set $ysnp_cookie ""; }
+        r#"auth_request_set $ysnp_cookie $ysnp_clean_cookie;
 proxy_set_header Cookie $ysnp_cookie;
+proxy_set_header X-Gate-Cookie "";
+proxy_hide_header X-Gate-Cookie;
 proxy_set_header X-Forwarded-Host $host;
 proxy_set_header X-Forwarded-Proto $scheme;
 proxy_set_header X-Forwarded-Scheme $scheme;
@@ -363,6 +364,7 @@ fn eligible(host: &Value, settings: &Value) -> Result<()> {
     }
     if !inactive(settings, "advanced_http")
         || !inactive(settings, "trusted_proxies")
+        || (host["login"] != "totp" && !inactive(host, "totp_keys"))
         || [
             "advanced",
             "locations",
@@ -372,7 +374,6 @@ fn eligible(host: &Value, settings: &Value) -> Result<()> {
             "group_ids",
             "totp_user_ids",
             "basic_credentials",
-            "totp_keys",
         ]
         .iter()
         .any(|k| !inactive(host, k))
@@ -383,7 +384,6 @@ fn eligible(host: &Value, settings: &Value) -> Result<()> {
         "cloudflare_only",
         "cache",
         "upstream_keepalive",
-        "hsts",
         "maintenance_enabled",
     ] {
         if flag(host, key, false)? {
@@ -401,6 +401,15 @@ fn eligible(host: &Value, settings: &Value) -> Result<()> {
     let ids = host.get("user_list_ids");
     match field(host, "login", "none")? {
         "none" if inactive(host, "user_list_ids") => (),
+        // The gateway authenticates the configured host keys separately.
+        // No key data or membership assignment belongs in Angie.
+        "totp"
+            if host["totp_keys"]
+                .as_array()
+                .is_some_and(|keys| !keys.is_empty()) =>
+        {
+            ()
+        }
         "basic" | "gui" | "gui_totp"
             if ids.and_then(Value::as_array).is_some_and(|ids| {
                 !ids.is_empty() && ids.iter().all(|n| n.as_i64().is_some_and(|id| id > 0))
@@ -434,18 +443,17 @@ pub fn render(host: &Value, settings: &Value, lists: &[Value], locks: &[Value]) 
     }
     let names = names.into_iter().collect::<Vec<_>>().join(" ");
     let basic = host["login"] == "basic";
-    let gui = matches!(host["login"].as_str(), Some("gui" | "gui_totp"));
+    let gui = matches!(host["login"].as_str(), Some("gui" | "gui_totp" | "totp"));
     let force = flag(host, "force_ssl", false)? || basic || gui;
-    let (portal, credential) = if gui {
-        (
-            include_str!("portal_location.conf").replace("@ID@", &id.to_string()),
-            "X-Gate-Cookie $http_cookie",
-        )
+    let portal = if gui {
+        include_str!("portal_location.conf").replace("@ID@", &id.to_string())
     } else {
-        (
-            "location ^~ /_gate/ { return 404; }".to_owned(),
-            "Authorization $http_authorization",
-        )
+        "location ^~ /_gate/ { return 404; }".to_owned()
+    };
+    let credential = if basic {
+        "proxy_set_header Authorization $http_authorization;"
+    } else {
+        ""
     };
     let h3 = flag(host, "http3", true)?;
     let h2 = flag(host, "http2", true)? || h3;
@@ -483,7 +491,9 @@ location = /_ysnp_check {{
     proxy_set_header Content-Length "";
     proxy_set_header Host internal;
     proxy_set_header X-Client-IP $remote_addr;
-    proxy_set_header {credential};
+    proxy_buffer_size 8k;
+    proxy_set_header X-Gate-Cookie $ysnp_mixed_cookie;
+    {credential}
 }}
 location / {{
     auth_request /_ysnp_check;
@@ -529,6 +539,18 @@ if ($uri ~* "/(\.env|\.git|\.svn)(/|$)") { return 403; }
         body.clone()
     };
     let http2 = if h2 { "on" } else { "off" };
+    // Both headers belong to the TLS server. A location-level add_header
+    // would mask inherited headers for the portal and error handlers.
+    let hsts = match (
+        flag(host, "hsts", false)?,
+        flag(host, "hsts_subdomains", false)?,
+    ) {
+        (true, true) => {
+            r#"add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;"#
+        }
+        (true, false) => r#"add_header Strict-Transport-Security "max-age=31536000" always;"#,
+        (false, _) => "",
+    };
     // Keep every TLS name on the shared UDP listener. An exact disabled
     // name must take precedence over a wildcard. Reject requests arriving
     // on another name's existing QUIC connection before the access phase.
@@ -548,6 +570,7 @@ listen 127.0.0.1:19443 ssl;
 listen 127.0.0.1:19443 quic;
 http2 {http2};
 {http3}
+{hsts}
 location ^~ /.well-known/acme-challenge/ {{ return 404; }}
 {body}}}
 "
@@ -588,7 +611,9 @@ mod tests {
             "proxy_pass_request_headers off;",
             "proxy_pass_request_body off;",
             "proxy_set_header X-Client-IP $remote_addr;",
-            "proxy_set_header Authorization $http_authorization;",
+            "auth_request_set $ysnp_cookie $ysnp_clean_cookie;",
+            "proxy_set_header X-Gate-Cookie $ysnp_mixed_cookie;",
+            "proxy_set_header X-Gate-Cookie \"\";",
             "proxy_set_header Authorization \"\";",
             "proxy_set_header Cookie $ysnp_cookie;",
             "proxy_set_header X-Forwarded-For $remote_addr;",
@@ -778,7 +803,67 @@ mod tests {
         assert!(!http.contains("scgi_pass") && !http.contains("proxy_pass"));
         assert!(https.contains("scgi_param GATE_SCOPE hosts:7;"));
         assert!(https.contains("error_page 401 = @ysnp_login;"));
-        assert!(https.contains("X-Gate-Cookie $http_cookie"));
+        assert!(https.contains("X-Gate-Cookie $ysnp_mixed_cookie"));
+        Ok(())
+    }
+    #[test]
+    fn hsts_and_alt_svc_are_inherited_by_portal_and_error_locations() -> Result<()> {
+        let mut h = host();
+        h["login"] = json!("gui");
+        h["user_list_ids"] = json!([42]);
+        for enabled in [false, true] {
+            for subdomains in [false, true] {
+                for quic in [false, true] {
+                    h["hsts"] = json!(enabled);
+                    h["hsts_subdomains"] = json!(subdomains);
+                    h["http3"] = json!(quic);
+                    let text = config(&h)?;
+                    let (plain, tls) = text.split_once("listen 127.0.0.1:19443 ssl;").unwrap();
+                    assert!(!plain.contains("Strict-Transport-Security"));
+                    let (server, locations) = tls.split_once("location ^~ /.well-known/").unwrap();
+                    assert!(locations.contains("scgi_pass unix:/run/config/public.sock;"));
+                    assert!(!locations.contains("add_header "));
+                    assert_eq!(server.contains("add_header Alt-Svc "), quic);
+                    assert_eq!(
+                        server
+                            .matches("add_header Strict-Transport-Security ")
+                            .count(),
+                        usize::from(enabled)
+                    );
+                    if enabled {
+                        let suffix = if subdomains {
+                            "; includeSubDomains"
+                        } else {
+                            ""
+                        };
+                        assert!(server.contains(&format!(r#"add_header Strict-Transport-Security "max-age=31536000{suffix}" always;"#)));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn host_totp_uses_only_the_tls_portal_and_never_renders_keys() -> Result<()> {
+        let mut h = host();
+        h["login"] = json!("totp");
+        for bad in [Value::Null, json!([]), json!("PRIVATE"), json!({})] {
+            h["totp_keys"] = bad;
+            assert!(config(&h).is_err());
+        }
+        h["totp_keys"] = json!([{"name":"PRIVATE","secret":"PRIVATE"}]);
+        let text = config(&h)?;
+        assert!(!text.contains("PRIVATE"));
+        let (plain, tls) = text.split_once("listen 127.0.0.1:19443 ssl;").unwrap();
+        assert!(plain.contains("return 444;"));
+        assert!(!plain.contains("scgi_pass") && !plain.contains("proxy_pass"));
+        assert!(tls.contains("scgi_param GATE_SCOPE hosts:7;"));
+        assert!(tls.contains("proxy_set_header X-Gate-Cookie $ysnp_mixed_cookie;"));
+        assert!(tls.contains("auth_request /_ysnp_check;"));
+        assert!(tls.contains("error_page 401 = @ysnp_login;"));
+        h["login"] = json!("none");
+        assert!(config(&h).is_err());
         Ok(())
     }
     #[test]
@@ -803,6 +888,8 @@ mod tests {
             ("allow_ids", json!([999])),
             ("http3", json!("on")),
             ("http2", json!(1)),
+            ("hsts", json!("on")),
+            ("hsts_subdomains", json!(1)),
             ("proxy_request_buffering", json!("off")),
             (
                 "tuning",

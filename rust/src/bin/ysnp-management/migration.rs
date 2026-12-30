@@ -1,12 +1,48 @@
 use std::path::Path;
 pub(super) fn command() -> ysnp::Result<()> {
-    let args = std::env::args().skip(2).collect::<Vec<_>>();
-    let reviewed = match args.as_slice() {
-        [op] if op == "preview" => None,
-        [op, token] if op == "import" => Some(token.as_str()),
-        _ => return Err("Usage: ysnp-management migrate preview | import SNAPSHOT_TOKEN".into()),
+    use ysnp::store::managed;
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    let snapshot = Path::new("/migration");
+    let base = std::env::var("DATA").unwrap_or_else(|_| "/data".into());
+    let data = Path::new(&base);
+    let summary = match args.as_slice() {
+        // Keep the standalone Rust preview usable without an installation.
+        [name, op] if name == "migrate" && op == "preview" => ysnp::npm::run(snapshot, data, None)?,
+        [name, op, token] if op == "import" && matches!(name.as_str(), "migrate" | "migration") => {
+            ysnp::npm::run(snapshot, data, Some(token))?
+        }
+        // The original offline operator command always locks the installation.
+        // Pin both the database and PEM bundle between review and import.
+        [name, op] if name == "migration" && matches!(op.as_str(), "preview" | "import") => {
+            if !data.is_absolute()
+                || data.canonicalize()? != data
+                || !data.join("gate.sqlite").try_exists()?
+            {
+                return Err("Run setup in the management GUI before migrating.".into());
+            }
+            let lease = managed::Lease::acquire(data)?;
+            lease.check(data)?;
+            lease.read(data, |db, _| {
+                if !managed::all(db, "users")?
+                    .iter()
+                    .any(|u| u["admin"] == true && u["enabled"] == true)
+                {
+                    return Err("No active administrator. Finish setup first.".into());
+                }
+                Ok(())
+            })?;
+            let preview = ysnp::npm::process(snapshot, data, None, Some(&lease), None)?;
+            if op == "preview" {
+                preview
+            } else {
+                let id = preview["snapshot"]
+                    .as_str()
+                    .ok_or("missing snapshot token")?;
+                ysnp::npm::process(snapshot, data, Some(id), Some(&lease), None)?
+            }
+        }
+        _ => super::operator::usage(),
     };
-    let summary = ysnp::npm::run(Path::new("/migration"), Path::new("/data"), reviewed)?;
     println!("{}", serde_json::to_string_pretty(&summary)?);
     Ok(())
 }

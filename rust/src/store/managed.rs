@@ -66,7 +66,8 @@ impl Lease {
         {
             return Err("invalid data lock".into());
         }
-        file.try_lock().map_err(|_| "data directory busy")?;
+        file.try_lock()
+            .map_err(|_| "Stop YouShallNotPass and other offline commands first.")?;
         Ok(Self(file))
     }
 

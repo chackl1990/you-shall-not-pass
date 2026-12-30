@@ -57,6 +57,11 @@ fn main() -> ysnp::Result<()> {
                 libc::umask(0o077);
             }
             let args = std::env::args().collect::<Vec<_>>();
+            if !matches!(args[2].as_str(), "create" | "restore" | "verify")
+                || !args[3].starts_with('/')
+            {
+                operator::usage();
+            }
             let data = std::env::var("DATA").unwrap_or_else(|_| "/data".into());
             ysnp::backups::offline(Path::new(&data), &args[2], Path::new(&args[3]))?;
             println!(
@@ -87,6 +92,9 @@ fn main() -> ysnp::Result<()> {
         }
         Some("unblock") if std::env::args().len() == 3 => {
             let ip = std::env::args().nth(2).ok_or("expected an IP address")?;
+            if ip.parse::<std::net::IpAddr>().is_err() {
+                operator::usage();
+            }
             if !console_store()?.unblock(&ip)? {
                 return Err("No automatic console lock for this address".into());
             }
@@ -118,12 +126,7 @@ fn main() -> ysnp::Result<()> {
         ),
         Some("check-landlock") => ysnp::isolation::probe_landlock()?,
         Some("check-seccomp") => ysnp::isolation::probe_seccomp()?,
-        _ => {
-            return Err(
-                "Use migrate, serve, ready, token, blocked, unblock IP, inventory, check-access SCOPE IP, check-store, check-landlock or check-seccomp"
-                    .into(),
-            );
-        }
+        _ => operator::usage(),
     }
     Ok(())
 }

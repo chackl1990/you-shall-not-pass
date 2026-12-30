@@ -25,7 +25,7 @@ Stop the service and take a private backup before recovery or import.
   reset-password ADMIN [--reset-totp] --confirm
   backup create|verify|restore /backup/ARCHIVE.zip
   migration preview
-  migration import SNAPSHOT_TOKEN
+  migration import [SNAPSHOT_TOKEN]
 
 One unlock removes one management or global lock. Unblock detaches a
 global list. Reset-management clears the hostname and certificate selection.
@@ -33,6 +33,10 @@ Enter a new password only at the hidden prompts. Restore requires an empty
 data volume. Mount the NPM source read-only at /migration and review the
 preview first. Imported services stay disabled for review."#;
 
+pub(super) fn usage() -> ! {
+    eprintln!("Unknown command or invalid arguments. Run ysnp-management --help.");
+    std::process::exit(2)
+}
 fn identifier(raw: &str) -> Result<i64> {
     if raw.starts_with('0') || raw.is_empty() || !raw.bytes().all(|c| c.is_ascii_digit()) {
         return Err("positive ID required".into());
@@ -209,7 +213,7 @@ pub(super) fn recover(args: &[String]) -> Result<()> {
     let action = if args == ["status"] {
         None
     } else {
-        Some(Action::parse(args)?)
+        Some(Action::parse(args).unwrap_or_else(|_| usage()))
     };
     unsafe {
         libc::umask(0o077);

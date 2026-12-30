@@ -135,7 +135,7 @@ pub fn sensitive(old: &Value, changes: &Value) -> bool {
         })
 }
 
-pub(crate) fn revoke(db: &Connection, uid: i64) -> Result<()> {
+pub fn revoke(db: &Connection, uid: i64) -> Result<()> {
     db.execute("DELETE FROM identities WHERE uid=?", [uid])?;
     db.execute("DELETE FROM api_tokens WHERE uid=?", [uid])?;
     Ok(())

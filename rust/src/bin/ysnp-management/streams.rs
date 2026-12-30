@@ -481,7 +481,11 @@ pub(super) fn launch(
                 let mut channel = Channel(BufReader::new(parent));
                 // Landlock and seccomp are per thread. Install before processing any
                 // reply from the separate relay, including the isolation handshake.
-                if ysnp::isolation::landlock(&[]).is_err() {
+                let mut rules = Vec::new();
+                if snapshot.grants.is_some() {
+                    crate::sources(&mut rules);
+                }
+                if ysnp::isolation::landlock(&rules).is_err() {
                     return;
                 }
                 let Ok(gate) = ysnp::isolation::exec_gate() else {

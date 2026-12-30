@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 libc = "0.2"
+zeroize = "1"
 ed25519-dalek = { version = "2", features = ["pem"] }
 sha2 = "0.10"
 ring = "0.17"

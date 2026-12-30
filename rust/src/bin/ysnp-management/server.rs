@@ -72,12 +72,19 @@ struct Access {
 }
 impl Access {
     fn issue(&mut self) -> String {
-        let token = random();
+        let token = if self.setup.is_some() {
+            use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+            let mut secret = [0u8; 32];
+            OsRng.fill_bytes(&mut secret);
+            URL_SAFE_NO_PAD.encode(secret)
+        } else {
+            random()
+        };
         self.code = Some((Sha256::digest(token.as_bytes()).into(), Instant::now()));
         token
     }
     fn consume(&mut self, value: &str) -> bool {
-        if !valid(value) {
+        if !valid(value) && !(self.setup.is_some() && setup_value(value)) {
             return false;
         }
         let hash: [u8; 32] = Sha256::digest(value.as_bytes()).into();
@@ -96,13 +103,26 @@ impl Access {
         })
     }
 }
-pub(super) fn token() -> Result<()> {
-    let s = UnixStream::connect(SOCKET)?;
+fn setup_value(value: &str) -> bool {
+    value.len() == 43
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+pub(super) fn token(setup: bool) -> Result<()> {
+    let mut s = UnixStream::connect(SOCKET)?;
+    s.write_all(if setup { b"S" } else { b"T" })?;
+    s.shutdown(std::net::Shutdown::Write)?;
     s.set_read_timeout(Some(Duration::from_secs(3)))?;
     let mut buf = String::new();
     s.take(65).read_to_string(&mut buf)?;
-    if !valid(&buf) {
-        return Err("token service unavailable".into());
+    if !(setup_value(&buf) || !setup && valid(&buf)) {
+        return Err(
+            "Token unavailable. Check that the service is running and setup is pending.".into(),
+        );
+    }
+    if setup_value(&buf) {
+        eprintln!("Setup token valid for 10 minutes. Any previous token is now invalid.");
     }
     println!("{buf}");
     Ok(())
@@ -122,7 +142,20 @@ fn tokens(listener: UnixListener, state: Arc<Mutex<Access>>) {
         } == 0
             && matches!(cred.uid, 0 | 110)
         {
-            let code = state.lock().unwrap().issue();
+            let mut mode = [0u8; 1];
+            if stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .is_err()
+                || stream.read_exact(&mut mode).is_err()
+            {
+                continue;
+            }
+            let Ok(mut auth) = state.lock() else { continue };
+            if mode == *b"S" && auth.setup.is_none() || !matches!(mode[0], b'S' | b'T') {
+                continue;
+            }
+            let code = auth.issue();
+            drop(auth);
             let _ = stream.write_all(code.as_bytes());
         }
     }
@@ -524,6 +557,7 @@ struct Console {
     locks: Mutex<super::locks::Locks>,
     access: Arc<Mutex<Access>>,
     control: Mutex<UnixStream>,
+    batch: Mutex<UnixStream>,
 }
 // Embedded, allowlisted assets only. No path is constructed from a request.
 fn static_content(path: &str) -> Option<(&'static str, &'static str)> {
@@ -591,10 +625,26 @@ impl Console {
         } else {
             2048
         };
-        self.exchange(msg, limit)
+        self.exchange(
+            msg,
+            limit,
+            matches!(
+                args,
+                ["stage" | "check" | "inventory" | "compatibility" | "activate"]
+            ),
+        )
     }
 
     fn perform(&self, actor: &str, operation: Operation) -> Result<Value> {
+        let batch = matches!(
+            &operation,
+            Operation::Diagnostic {
+                command: ysnp::diagnostics::Command::Upstream { .. }
+                    | ysnp::diagnostics::Command::Http01 { .. }
+            } | Operation::Backup { .. }
+                | Operation::Preview
+                | Operation::Import { .. }
+        );
         let msg = serde_json::to_vec(&operations::Request {
             actor: actor.into(),
             operation,
@@ -602,12 +652,16 @@ impl Console {
         if msg.len() > ysnp::OPERATION_LIMIT {
             return Err("operation too large".into());
         }
-        let result = self.exchange(msg, ysnp::REPLY_LIMIT)?;
+        let result = self.exchange(msg, ysnp::REPLY_LIMIT, batch)?;
         Ok(serde_json::from_str(&result)?)
     }
 
-    fn exchange(&self, mut msg: Vec<u8>, limit: usize) -> Result<String> {
-        let mut s = self.control.try_lock().map_err(|_| "busy")?;
+    fn exchange(&self, mut msg: Vec<u8>, limit: usize, batch: bool) -> Result<String> {
+        let mut s = if batch {
+            self.batch.try_lock().map_err(|_| "busy")?
+        } else {
+            self.control.lock().map_err(|_| "busy")?
+        };
         s.write_all(&(msg.len() as u32).to_be_bytes())?;
         s.write_all(&msg)?;
         msg.fill(0);
@@ -1294,6 +1348,12 @@ pub(super) fn serve() -> Result<()> {
     let control = unsafe { UnixStream::from_raw_fd(3) };
     control.peer_addr()?;
     control.set_read_timeout(Some(Duration::from_secs(1250)))?;
+    if unsafe { libc::fcntl(5, libc::F_GETFD) } < 0 {
+        return Err("missing background worker channel".into());
+    }
+    let batch = unsafe { UnixStream::from_raw_fd(5) };
+    batch.peer_addr()?;
+    batch.set_read_timeout(Some(Duration::from_secs(1250)))?;
     let tcp = TcpListener::bind("0.0.0.0:8181")?;
     let proxy = managed.then(console_socket).transpose()?;
     let tls = Arc::new(Mutex::new(tls_config(&mut snapshot)?));
@@ -1311,6 +1371,7 @@ pub(super) fn serve() -> Result<()> {
     let console = Arc::new(Console {
         last_probe: Mutex::new(None),
         access: state.clone(),
+        batch: Mutex::new(batch),
         locks: Mutex::new(store),
         control: Mutex::new(control),
     });
@@ -1438,6 +1499,7 @@ mod tests {
         let (control, _peer) = UnixStream::pair()?;
         let console = Console {
             last_probe: Mutex::new(None),
+            batch: Mutex::new(control.try_clone()?),
             locks: Mutex::new(locks),
             access: Arc::new(Mutex::new(state)),
             control: Mutex::new(control),

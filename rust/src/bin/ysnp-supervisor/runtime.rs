@@ -184,22 +184,22 @@ fn console_profile(dir: &Path, mask: &libc::sigset_t) -> Result<File> {
 }
 
 enum Worker<'a> {
-    Management(&'a UnixStream, &'a File, &'a UnixStream),
+    Management(&'a UnixStream, &'a File, &'a UnixStream, &'a UnixStream),
     Certificates,
 }
 
 fn worker(dir: &Path, role: Worker<'_>) -> Result<i32> {
     let startup = match &role {
-        Worker::Management(_, _, writer) => {
+        Worker::Management(_, _, writer, _) => {
             Stdio::from(std::os::fd::OwnedFd::from(writer.try_clone()?))
         }
         _ => Stdio::null(),
     };
     let (binary, uid, channel) = match role {
-        Worker::Management(socket, profile, _) => (
+        Worker::Management(socket, profile, _, batch) => (
             dir.join("ysnp-management"),
             SERVICE,
-            Some((socket.as_raw_fd(), profile.as_raw_fd())),
+            Some((socket.as_raw_fd(), profile.as_raw_fd(), batch.as_raw_fd())),
         ),
         Worker::Certificates => (dir.join("ysnp-certificates"), CERTIFICATES, None),
     };
@@ -214,7 +214,7 @@ fn worker(dir: &Path, role: Worker<'_>) -> Result<i32> {
         return Err("unsafe worker executable".into());
     }
     let program = CString::new(binary.as_os_str().as_bytes())?;
-    let descriptor = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 5) };
+    let descriptor = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 6) };
     check(descriptor)?;
     let executable = unsafe { File::from_raw_fd(descriptor) };
     let exe = executable.as_raw_fd();
@@ -244,13 +244,15 @@ fn worker(dir: &Path, role: Worker<'_>) -> Result<i32> {
     unsafe {
         command.pre_exec(move || {
             reset_child()?;
-            let first = if let Some((fd, profile)) = channel {
+            let first = if let Some((fd, profile, batch)) = channel {
                 libc::signal(libc::SIGUSR1, libc::SIG_IGN);
                 check(libc::dup2(fd, 3))?;
                 check(libc::fcntl(3, libc::F_SETFD, 0))?;
                 check(libc::dup2(profile, 4))?;
                 check(libc::fcntl(4, libc::F_SETFD, 0))?;
-                5u32
+                check(libc::dup2(batch, 5))?;
+                check(libc::fcntl(5, libc::F_SETFD, 0))?;
+                6u32
             } else {
                 3u32
             };
@@ -295,6 +297,8 @@ fn broker(
     profile: &File,
     parent: UnixStream,
     client: &UnixStream,
+    background: UnixStream,
+    batch: &UnixStream,
     lease: Option<&ysnp::store::managed::Lease>,
 ) -> Result<i32> {
     let mut endpoints = ysnp::dns::endpoints();
@@ -320,6 +324,7 @@ fn broker(
         // a separate process so slow downloads cannot stall signal forwarding.
         unsafe {
             libc::close(client.as_raw_fd());
+            libc::close(batch.as_raw_fd());
             libc::close(profile.as_raw_fd());
             if libc::setpgid(0, 0) != 0
                 || libc::clearenv() != 0
@@ -329,8 +334,18 @@ fn broker(
                 libc::_exit(125);
             }
         }
-        let result = super::broker::serve(parent, dir, lease, &endpoints);
-        unsafe { libc::_exit(if result.is_ok() { 0 } else { 1 }) }
+        // Keep slow, bounded diagnostic or backup operations off the channel
+        // used for authorization. No additional sockets are exposed on disk.
+        // An EOF on either private channel terminates this broker process.
+        std::thread::scope(|scope| {
+            let endpoints = &endpoints;
+            scope.spawn(move || {
+                let result = super::broker::serve(background, dir, lease, endpoints);
+                unsafe { libc::_exit(if result.is_ok() { 0 } else { 1 }) }
+            });
+            let result = super::broker::serve(parent, dir, lease, endpoints);
+            unsafe { libc::_exit(if result.is_ok() { 0 } else { 1 }) }
+        })
     }
     Ok(pid)
 }
@@ -657,9 +672,24 @@ pub(super) fn launch(dir: &Path, mode: &str) -> Result<()> {
         children.renewal = certificate_job(dir, "renew", lock).spawn()?.id() as i32;
     }
     let (client, parent) = UnixStream::pair()?;
-    children.broker = broker(dir, &profile, parent, &client, lease.as_ref())?;
+    let (stream, background) = UnixStream::pair()?;
+    // The client is installed at FD 5 after replacing FDs 3 and 4.
+    let fd = unsafe { libc::fcntl(stream.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 10) };
+    check(fd)?;
+    let batch = unsafe { UnixStream::from_raw_fd(fd) };
+    drop(stream);
+    children.broker = broker(
+        dir,
+        &profile,
+        parent,
+        &client,
+        background,
+        &batch,
+        lease.as_ref(),
+    )?;
     let (mut startup, writer) = UnixStream::pair()?;
-    children.management = worker(dir, Worker::Management(&client, &profile, &writer))?;
+    children.management = worker(dir, Worker::Management(&client, &profile, &writer, &batch))?;
+    drop(batch);
     drop(writer);
     startup.set_read_timeout(Some(Duration::from_secs(30)))?;
     let mut ack = [0u8];

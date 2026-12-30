@@ -12,6 +12,8 @@ mod migration;
 mod monitoring;
 #[path = "ysnp-management/operations.rs"]
 mod operations;
+#[path = "ysnp-management/operator.rs"]
+mod operator;
 #[path = "ysnp-management/providers.rs"]
 mod providers;
 #[path = "ysnp-management/server.rs"]
@@ -23,6 +25,22 @@ mod ui;
 use std::path::Path;
 fn main() -> ysnp::Result<()> {
     match std::env::args().nth(1).as_deref() {
+        None => println!("{}", operator::HELP),
+        Some("help" | "--help" | "-h") if std::env::args().len() == 2 => {
+            println!("{}", operator::HELP)
+        }
+        Some("status" | "unlock" | "unblock" | "reset-password" | "reset-management")
+            if std::env::args().nth(1).as_deref() != Some("unblock")
+                || std::env::args().len() != 3 =>
+        {
+            operator::recover(&std::env::args().skip(1).collect::<Vec<_>>())?
+        }
+        Some("isolation") if std::env::args().len() == 2 => {
+            ysnp::isolation::probe_landlock()?;
+            println!("Landlock enforcement check passed.")
+        }
+        Some("healthcheck") if std::env::args().len() == 2 => operator::healthcheck()?,
+        Some("setup-token") if std::env::args().len() == 2 => server::token(true)?,
         Some("operation") if std::env::args().len() == 3 => operations::command()?,
         Some("members") if std::env::args().len() == 3 => members::serve()?,
         Some("sources") if std::env::args().len() == 3 => {
@@ -45,7 +63,7 @@ fn main() -> ysnp::Result<()> {
                 "Backup operation complete. Store snapshots privately. They contain credentials and keys."
             );
         }
-        Some("migrate") => migration::command()?,
+        Some("migration" | "migrate") => migration::command()?,
         Some("monitoring") if std::env::args().len() == 2 => monitoring::serve(false)?,
         Some("monitoring")
             if std::env::args().len() == 3
@@ -90,7 +108,7 @@ fn main() -> ysnp::Result<()> {
         }
         Some("ready") => ready()?,
         Some("serve") => server::serve()?,
-        Some("token") => server::token()?,
+        Some("token") if std::env::args().len() == 2 => server::token(false)?,
         Some("check-store") => println!(
             "Verified {} records",
             ysnp::store::inspect(Path::new("/data"))?

@@ -51,6 +51,7 @@ pub(super) enum Operation {
     History {
         days: i64,
     },
+    Live,
     Attempt {
         ip: std::net::IpAddr,
         verified: bool,
@@ -237,6 +238,33 @@ impl Request {
             Monitoring { command } => {
                 ysnp::management::metrics::apply(data, writer()?, name, command)
             }
+            Live => store::verified_read(data, |db| {
+                let actor = managed::actor(db, name)?;
+                if managed::get(db, "settings", 1)?["monitoring_enabled"] == false {
+                    return Ok(json!({"disabled":true}));
+                }
+                let admin = ysnp::management::administrator(&actor);
+                // Only select stable IDs, never the contents of services or
+                // credentials. Re-read assignments for every dashboard poll.
+                let mut stmt=db.prepare("SELECT kind,id FROM records WHERE kind IN ('hosts','streams') AND
+                    (?1 OR (COALESCE(json_extract(payload,'$.type'),'')<>'management' AND
+                      EXISTS(SELECT 1 FROM json_each(records.payload,'$.manager_ids') WHERE type='integer' AND value=?2))) ORDER BY id")?;
+                let mut scopes = Vec::new();
+                let mut rows = stmt.query((admin, ysnp::management::id(&actor)?))?;
+                while let Some(row) = rows.next()? {
+                    scopes.push(format!(
+                        "{}:{}",
+                        row.get_ref(0)?.as_str()?,
+                        row.get::<_, i64>(1)?
+                    ));
+                }
+                if !admin && scopes.is_empty() {
+                    return Err("access denied".into());
+                }
+                Ok(
+                    json!({"admin":admin,"scopes":scopes,"restart_required":admin&&ysnp::activation::version()["restart_required"]==true}),
+                )
+            }),
             History { days } => {
                 store::verified_read(data, |db| ysnp::logbook::history(db, name, days))
             }
@@ -448,7 +476,10 @@ pub(super) fn command() -> Result<()> {
     }
     if matches!(
         request.operation,
-        Operation::Api { .. } | Operation::Logs { .. } | Operation::History { .. }
+        Operation::Api { .. }
+            | Operation::Logs { .. }
+            | Operation::History { .. }
+            | Operation::Live
     ) {
         files.push(("/run/ysnp-jobs", 4));
     }

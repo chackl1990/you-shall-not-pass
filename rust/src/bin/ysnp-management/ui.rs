@@ -1,7 +1,12 @@
-// Fixed pages for the admin preview. No code, session or CSRF value is put in
+// Shared screens for managed and read-only installations. No sign-in code is put in
 // a URL. Each sensitive operation has its own single-use confirmation field.
 use serde::Deserialize;
 use std::fmt::Write;
+
+static MANAGED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+pub(super) fn managed() {
+    let _ = MANAGED.set(());
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -121,6 +126,7 @@ pub(super) fn workspace(
     content: &str,
     admin: bool,
 ) -> String {
+    let managed = MANAGED.get().is_some();
     let role = if admin { "Administrator" } else { "Manager" };
     let initial = if admin { "A" } else { "M" };
     let users = nav_link(
@@ -226,6 +232,7 @@ pub(super) fn workspace(
         "Updates",
         "M3 12a9 9 0 1 1 3 6.7 M3 5v7h7 M12 7v9 M8 12l4 4 4-4",
     );
+    let security = if managed { String::new() } else { security };
     let access = if admin {
         format!("{users}{accounts}{lists}{certificates}{providers}{security}")
     } else {
@@ -237,12 +244,29 @@ pub(super) fn workspace(
         "Angie",
         "M8 6l-6 6 6 6 M16 6l6 6-6 6 M14 3l-4 18",
     );
-    let maintenance = if admin {
+    let maintenance = if admin && managed {
+        format!("{monitoring}{backups}{angie}{npm}{updates}{settings}")
+    } else if admin {
         format!("{monitoring}{backups}{angie}{npm}{migration}{updates}{settings}{inventory}")
     } else {
         String::new()
     };
     let version = env!("CARGO_PKG_VERSION");
+    let banner = if managed {
+        ""
+    } else {
+        r#"<div class="col-auto"><span class="badge bg-orange-lt">Rust preview</span></div>"#
+    };
+    let footer = if managed {
+        "Rust · Angie OSS"
+    } else {
+        "Private testing only"
+    };
+    let live = if managed && current == "/" {
+        r#"<script src="/_gate/live.js" defer></script>"#
+    } else {
+        ""
+    };
     format!(
         r##"<!doctype html>
 <html lang="en" data-bs-theme="light">
@@ -256,6 +280,7 @@ pub(super) fn workspace(
   <link rel="stylesheet" href="/_gate/gate.css">
   <script src="/_gate/tabler.min.js" defer></script>
   <script src="/_gate/gate.js" defer></script>
+  {live}
   <script src="/_gate/diagnostics.js" defer></script>
   <script src="/_gate/forms.js" defer></script>
   <script src="/login/auth.js" defer></script>
@@ -304,11 +329,11 @@ pub(super) fn workspace(
     <main class="container-xl py-3">
       <div class="page-header mb-3 mt-0"><div class="row align-items-center">
         <div class="col"><div class="page-pretitle">Administration</div><h1 class="page-title">{title}</h1></div>
-        <div class="col-auto"><span class="badge bg-orange-lt">Rust preview</span></div>
+        {banner}
       </div></div>
       {content}
     </main>
-    <footer class="footer mt-auto"><div class="container-xl d-flex flex-wrap gap-1 justify-content-between"><span>YouShallNotPass</span><span>Private testing only</span></div></footer>
+    <footer class="footer mt-auto"><div class="container-xl d-flex flex-wrap gap-1 justify-content-between"><span>YouShallNotPass</span><span>{footer}</span></div></footer>
   </div>
 </div>
 </body></html>"##

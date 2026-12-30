@@ -387,11 +387,13 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
     };
     let post = match (req.method, path.as_str()) {
         (Some(method @ ("GET" | "POST" | "PUT" | "DELETE")), _) if is_api => method != "GET",
-        (Some("GET"), "/monitoring" | "/monitoring/history" | "/monitoring/history?days=7")
-            if managed =>
-        {
-            false
-        }
+        (
+            Some("GET"),
+            "/monitoring"
+            | "/monitoring/live"
+            | "/monitoring/history"
+            | "/monitoring/history?days=7",
+        ) if managed => false,
         (Some(m @ ("GET" | "POST")), route) if managed && diagnostics::path(route) => m == "POST",
         (Some("GET"), "/backups" | "/updates/status") if managed => false,
         (Some("POST"), "/monitoring" | "/backups" | "/resource-confirmation") if managed => true,
@@ -662,6 +664,7 @@ fn static_content(path: &str) -> Option<(&'static str, &'static str)> {
         "/_gate/gate.css" => Some(("text/css", public!("gate.css"))),
         "/_gate/tabler.min.js" => Some(("text/javascript", public!("tabler.min.js"))),
         "/_gate/diagnostics.js" => Some(("text/javascript", include_str!("diagnostics.js"))),
+        "/_gate/live.js" => Some(("text/javascript", include_str!("live.js"))),
         "/_gate/forms.js" => Some(("text/javascript", include_str!("forms.js"))),
         "/_gate/gate.js" => Some(("text/javascript", include_str!("workspace.js"))),
         "/_gate/mark.svg" => Some(("image/svg+xml", public!("mark.svg"))),
@@ -844,6 +847,7 @@ impl Console {
                         | "/resource-confirmation"
                         | "/logs"
                         | "/account"
+                        | "/monitoring/live"
                         | "/monitoring/history"
                         | "/monitoring/history?days=7"
                 )
@@ -851,6 +855,33 @@ impl Console {
                 return Ok(response("403 Forbidden", "", ""));
             }
             if actor.managed {
+                if r.path == "/monitoring/live" {
+                    drop(state);
+                    let access = self.perform(&actor.name, Operation::Live)?;
+                    if access["disabled"] == true {
+                        return Ok(response("404 Not Found", "", ""));
+                    }
+                    if access.get("error").is_some() || access["admin"] != actor.admin {
+                        return Ok(response("403 Forbidden", "", ""));
+                    }
+                    let sample: Value = serde_json::from_str(&super::monitoring::dashboard())?;
+                    if !sample["at"].is_number() {
+                        return Ok(response("503 Service Unavailable", "", ""));
+                    }
+                    let body = super::monitoring::window::project(
+                        &access,
+                        &sample,
+                        ysnp::store::managed::now(),
+                    );
+                    return Ok(response("200 OK", "", &body.to_string()).replacen(
+                        "text/html;",
+                        "application/json;",
+                        1,
+                    ));
+                }
+                if matches!(r.path.as_str(), "/compatibility" | "/inventory") {
+                    return Ok(response("404 Not Found", "", ""));
+                }
                 if r.path == "/resource-confirmation" {
                     drop(state);
                     return self.resource_confirmation(&actor.name, &r);
@@ -1038,7 +1069,7 @@ impl Console {
             return Ok(response("303 See Other", &headers, ""));
         }
         if !signed {
-            if r.path == "/api/monitoring" {
+            if matches!(r.path.as_str(), "/api/monitoring" | "/monitoring/live") {
                 return Ok(response("403 Forbidden", "", ""));
             }
             let nonce = random();
@@ -1457,6 +1488,9 @@ pub(super) fn serve() -> Result<()> {
     }
     let mut snapshot = admin::inherited()?;
     let managed = snapshot["managed"] == true;
+    if managed {
+        ui::managed();
+    }
     if snapshot["managed"] == true
         && unsafe {
             libc::signal(

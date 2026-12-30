@@ -236,6 +236,15 @@ for (const table of document.querySelectorAll('table[data-sort-by]')) {
     rates(sample);
   }
 
+  if (document.getElementById('live-traffic')) {
+    document.addEventListener('ysnp:sample', event => {
+      try { render(event.detail); } catch {
+        values.hidden = true;
+        show('Unavailable', 'orange', 'No current Angie sample. Retrying automatically.');
+      }
+    });
+    return;
+  }
   async function poll() {
     if (pending || stopped || document.hidden) return;
     const controller = new AbortController();

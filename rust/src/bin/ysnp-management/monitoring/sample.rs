@@ -1,6 +1,6 @@
 //! Numeric allowlist for the two fixed, private Angie endpoints. The raw
 //! status document is discarded before publishing a sample.
-use super::{DOWN, Instant, Sample};
+use super::{DOWN, Instant, Sample, window};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -132,6 +132,12 @@ struct Traffic {
     request_p95: Option<f64>,
     used: u64,
     free: u64,
+    pages: u64,
+    capacity: u64,
+    #[serde(skip)]
+    services: window::Totals,
+    #[serde(flatten)]
+    summary: std::collections::BTreeMap<String, Value>,
 }
 struct Zone<'a> {
     name: &'a str,
@@ -154,7 +160,12 @@ fn optional(obj: &Value, name: &str) -> Option<u64> {
     }
 }
 
-fn histogram(row: &Value, kind: &str, out: &mut String) -> Option<(Option<f64>, Option<f64>)> {
+fn histogram(
+    row: &Value,
+    kind: &str,
+    out: &mut String,
+    summary: &mut std::collections::BTreeMap<String, Value>,
+) -> Option<(Option<f64>, Option<f64>)> {
     if row.is_null() {
         return Some((None, None));
     }
@@ -166,6 +177,7 @@ fn histogram(row: &Value, kind: &str, out: &mut String) -> Option<(Option<f64>, 
     let mut previous = 0u64;
     let mut low = 0.;
     let mut p95 = None;
+    let mut inserted = [false; 3];
     for bound in BUCKETS {
         let n = counter(&hist[bound])?;
         if n < previous {
@@ -175,11 +187,17 @@ fn histogram(row: &Value, kind: &str, out: &mut String) -> Option<(Option<f64>, 
         writeln!(out, "{name}_bucket{{le=\"{le}\"}} {n}").ok()?;
         if bound != "inf" {
             let high = bound.parse::<f64>().ok()?;
-            let rank = total as f64 * 0.95;
-            if p95.is_none() && n as f64 >= rank && n > previous {
-                p95 = Some(
-                    1000. * (low + (high - low) * (rank - previous as f64) / (n - previous) as f64),
-                );
+            for (i, q) in [50, 95, 99].into_iter().enumerate() {
+                let rank = total as f64 * q as f64 / 100.;
+                if !inserted[i] && n as f64 >= rank && n > previous {
+                    let value = 1000.
+                        * (low + (high - low) * (rank - previous as f64) / (n - previous) as f64);
+                    if q == 95 {
+                        p95 = Some(value);
+                    }
+                    summary.insert(format!("{kind}_p{q}"), json!((value * 100.).round() / 100.));
+                    inserted[i] = true;
+                }
             }
             low = high;
         }
@@ -187,6 +205,10 @@ fn histogram(row: &Value, kind: &str, out: &mut String) -> Option<(Option<f64>, 
     }
     writeln!(out, "{name}_count {total}\n{name}_sum {sum}").ok()?;
     let mean = (total > 0).then(|| sum * 1000. / total as f64);
+    if let Some(avg) = mean {
+        summary.insert(format!("{kind}_mean"), json!((avg * 100.).round() / 100.));
+        summary.insert(format!("{kind}_count"), json!(total));
+    }
     Some((mean, p95))
 }
 
@@ -206,14 +228,46 @@ fn native(raw: &[u8]) -> Option<(Traffic, String)> {
     let mut zones = Vec::new();
     for (name, row) in http["server_zones"].as_object()? {
         if name != "default_http"
-            && !name.strip_prefix("hosts_").is_some_and(|s| {
-                s.parse::<i64>()
-                    .is_ok_and(|id| id > 0 && id.to_string() == s)
-            })
+            && !name
+                .strip_prefix("hosts_")
+                .or_else(|| name.strip_prefix("streams_"))
+                .is_some_and(|s| {
+                    s.parse::<i64>()
+                        .is_ok_and(|id| id > 0 && id.to_string() == s)
+                })
         {
             continue;
         }
-        if zones.len() >= 513 {
+        let scope = if name == "default_http" {
+            "default".to_string()
+        } else {
+            name.replace('_', ":")
+        };
+        let mut service = window::Counts::default();
+        for (i, k) in [
+            "info",
+            "success",
+            "redirect",
+            "client_errors",
+            "server_errors",
+            "bytes",
+            "received",
+            "timed_count",
+        ]
+        .iter()
+        .enumerate()
+        {
+            service[i] = optional(totals, &format!("{name}_{k}"))?;
+        }
+        let seconds = totals
+            .get(format!("{name}_timed_seconds"))
+            .map_or(Some(0.), Value::as_f64)?;
+        if !seconds.is_finite() || seconds < 0. || seconds > i64::MAX as f64 / 1e6 {
+            return None;
+        }
+        service[8] = (seconds * 1e6).round() as u64;
+        data.services.insert(scope, service);
+        if zones.len() >= 4096 {
             return None;
         }
         let requests = &row["requests"];
@@ -324,6 +378,10 @@ fn native(raw: &[u8]) -> Option<(Traffic, String)> {
         let opened = optional(totals, &format!("standing_{name}_opened"))?;
         let closed = optional(totals, &format!("standing_{name}_closed"))?;
         *active = opened.saturating_sub(closed);
+        for (field, val) in [("active", *active), ("opened", opened), ("closed", closed)] {
+            data.summary
+                .insert(format!("standing_{name}_{field}"), json!(val));
+        }
         standing.push((name, [*active, opened, closed]));
     }
     for (i, (field, kind)) in [
@@ -344,8 +402,18 @@ fn native(raw: &[u8]) -> Option<(Traffic, String)> {
             .ok()?;
         }
     }
-    (data.request_ms, data.request_p95) = histogram(&latency["request"], "request", &mut out)?;
-    data.upstream_ms = histogram(&latency["upstream"], "upstream", &mut out)?.0;
+    (data.request_ms, data.request_p95) =
+        histogram(&latency["request"], "request", &mut out, &mut data.summary)?;
+    data.pages = data.used;
+    data.capacity = data.used.checked_add(data.free)?;
+    data.summary.remove("request_p95");
+    data.upstream_ms = histogram(
+        &latency["upstream"],
+        "upstream",
+        &mut out,
+        &mut data.summary,
+    )?
+    .0;
     Some((data, out))
 }
 
@@ -396,11 +464,17 @@ fn certificates(rows: &[Value], now: i64, out: &mut String) {
     }
 }
 
-pub(super) fn collect(at: i64, enabled: bool, scrape: bool, certs: &[Value]) -> Sample {
+pub(super) fn collect(
+    at: i64,
+    enabled: bool,
+    scrape: bool,
+    certs: &[Value],
+    window: &mut window::Window,
+) -> Sample {
     let conn = probe("/stub_status", 4096)
         .ok()
         .and_then(|b| connections(&b));
-    let native = enabled
+    let mut native = enabled
         .then(|| {
             probe("/native_http_status", 1 << 20)
                 .ok()
@@ -414,8 +488,24 @@ pub(super) fn collect(at: i64, enabled: bool, scrape: bool, certs: &[Value]) -> 
     } else {
         "ready"
     };
-    let extra = super::query(b'S').unwrap_or(Value::Null);
-    let dashboard=json!({"at":at,"state":state,"scrape":scrape,"native":enabled,"connections":conn,"system":extra["system"],"tcp":extra["tcp"],"udp":extra["udp"],"totals":extra["http"],"traffic":native.as_ref().map(|(summary,_)| summary)}).to_string();
+    let mut extra = super::query(b'S').unwrap_or(Value::Null);
+    let services = if conn.is_none() || !extra["at"].is_number() {
+        None
+    } else if enabled {
+        native
+            .as_mut()
+            .map(|(summary, _)| std::mem::take(&mut summary.services))
+    } else {
+        serde_json::from_value::<window::Totals>(extra["services"].take()).ok()
+    };
+    if enabled && let Some(rows) = services.as_ref() {
+        window::exported(&mut extra, rows);
+    }
+    if services.is_none() && extra.is_object() {
+        extra["at"] = Value::Null;
+    }
+    let recent = window.observe(at, services);
+    let dashboard=json!({"at":at,"state":state,"scrape":scrape,"native":enabled,"connections":conn,"window":recent,"countries":extra["countries"],"system":extra["system"],"tcp":extra["tcp"],"udp":extra["udp"],"totals":extra["http"],"traffic":native.as_ref().map(|(summary,_)| summary)}).to_string();
     let mut metrics = String::new();
     if scrape {
         let gauge = |out: &mut String, name: &str, value: u64| {

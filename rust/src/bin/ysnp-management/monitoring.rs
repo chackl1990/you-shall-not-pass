@@ -1,9 +1,11 @@
-//! An on-demand, isolated read-only monitor. No anonymous console endpoint,
-//! background polling, input paths from HTTP or unfiltered status forwarding.
+//! Isolated read-only sampler. The private channel carries numeric projections
+//! only. Dashboard permissions are checked again by the management worker.
 #[path = "monitoring/prometheus.rs"]
 mod prometheus;
 #[path = "monitoring/sample.rs"]
 mod sample;
+#[path = "monitoring/window.rs"]
+pub(super) mod window;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
@@ -30,7 +32,7 @@ const DOWN: &str = r#"{"state":"unavailable"}"#;
 const DISABLED: &str = r#"{"state":"disabled"}"#;
 const UID: u32 = 114;
 const CONSOLE: u32 = 110;
-const MAX_JSON: usize = 8192;
+const MAX_JSON: usize = 1024 * 1024;
 
 fn now() -> Result<i64> {
     Ok(SystemTime::now()
@@ -214,6 +216,7 @@ struct Monitor {
     native: bool,
     auth: Option<Auth>,
     certificates: Vec<Value>,
+    rolling: Mutex<window::Window>,
     cache: Mutex<Option<Arc<Sample>>>,
 }
 
@@ -243,16 +246,25 @@ impl Monitor {
             native,
             auth,
             certificates,
+            rolling: Mutex::new(window::Window::new(
+                settings["log_interval"].as_i64().unwrap_or(30),
+            )),
             cache: Mutex::new(None),
         }))
     }
 
     fn sample(&self) -> Result<Arc<Sample>> {
         let mut cache = self.cache.lock().map_err(|_| "monitor unavailable")?;
-        if let Some(old) = cache
-            .as_ref()
-            .filter(|v| v.at.elapsed() < Duration::from_secs(1))
-        {
+        if let Some(old) = cache.as_ref().filter(|v| {
+            v.at.elapsed()
+                < Duration::from_secs(
+                    if TELEMETRY.get().is_none() || v.dashboard.contains("unavailable") {
+                        1
+                    } else {
+                        5
+                    },
+                )
+        }) {
             return Ok(old.clone());
         }
         let value = Arc::new(sample::collect(
@@ -260,6 +272,10 @@ impl Monitor {
             self.native,
             self.auth.is_some(),
             &self.certificates,
+            &mut *self
+                .rolling
+                .lock()
+                .map_err(|_| "traffic window unavailable")?,
         ));
         *cache = Some(value.clone());
         Ok(value)
@@ -383,7 +399,42 @@ pub(super) fn serve(scrape: bool) -> Result<()> {
             "Metrics listener disabled: monitoring, key and explicit network restrictions required"
         );
     }
-    for mut socket in local.incoming().flatten() {
+    // Do not sample before PID 1 has finished starting all services. Poll
+    // the local listener and the next probe deadline on the same thread.
+    let mut due = Instant::now() + Duration::from_secs(5);
+    let mut poll = libc::pollfd {
+        fd: local.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    loop {
+        let mut timeout = -1;
+        if live && let Some(m) = &monitor {
+            if due <= Instant::now() {
+                let delay = if m
+                    .sample()
+                    .is_ok_and(|s| !s.dashboard.contains("unavailable"))
+                {
+                    5
+                } else {
+                    1
+                };
+                due = Instant::now() + Duration::from_secs(delay);
+            }
+            timeout = due.saturating_duration_since(Instant::now()).as_millis() as i32 + 1;
+        }
+        let count = unsafe { libc::poll(&mut poll, 1, timeout) };
+        if count < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error.into());
+        }
+        if count == 0 {
+            continue;
+        }
+        let (mut socket, _) = local.accept()?;
         if !trusted(&socket, CONSOLE)
             || socket
                 .set_write_timeout(Some(Duration::from_secs(1)))
@@ -399,7 +450,6 @@ pub(super) fn serve(scrape: bool) -> Result<()> {
         };
         let _ = socket.write_all(reply.as_bytes());
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -468,6 +518,7 @@ mod tests {
                 true,
             ),
             certificates: vec![],
+            rolling: Mutex::new(window::Window::new(30)),
             cache: Mutex::new(Some(Arc::new(Sample {
                 dashboard: "{}".into(),
                 metrics: "angie_up 1\n".into(),

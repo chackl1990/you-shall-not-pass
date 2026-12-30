@@ -66,6 +66,11 @@ map $gate_log_scope $event_details {
   default @ALL@;
   @OVERRIDES@
 }
+map "$request_method:$sent_http_content_type" $log_content_stream {
+  default false;
+  "~*^(?:CONNECT:|(?!(?:HEAD):)[A-Z]+:(?:text/event-stream|multipart/x-mixed-replace)(?:[[:space:]]*;|$))" true;
+}
+map $status $log_long_lived { default false; 101 true; 204 false; 205 false; ~^2 $log_content_stream; }
 map $event_details $event_ip { default ""; 1 $ysnp_ip; }
 map $event_details $event_method { default ""; 1 $request_method; }
 map $scheme $scheme_11 { default http1.1; https https1.1; }
@@ -102,7 +107,7 @@ map "$gate_log_scope:$uri" $event_needed {
   "admin:/metrics" 0;
   "admin:/monitoring/live" 0;
 }
-log_format safe escape=json '{"scope":"$gate_log_scope","ip":"$event_ip","method":"$event_method","bytes":$body_bytes_sent,"duration":$request_time,"status":$status,"url":"$event_url","received":$request_length,"source":"$log_source","scheme":"$log_protocol$log_proxy_suffix","block":"$event_block"}';
+log_format safe escape=json '{"scope":"$gate_log_scope","ip":"$event_ip","method":"$event_method","bytes":$body_bytes_sent,"duration":$request_time,"long_lived":$log_long_lived,"status":$status,"url":"$event_url","received":$request_length,"source":"$log_source","scheme":"$log_protocol$log_proxy_suffix","block":"$event_block"}';
 access_log syslog:server=unix:/run/config/events.sock,nohostname,tag=ysnp_access,severity=info safe if=$event_needed;
 "#;
 pub fn directives(data: &GatewayData) -> Result<String> {

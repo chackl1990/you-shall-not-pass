@@ -181,11 +181,7 @@ fn live_plan(data: &GatewayData) -> Result<Plan> {
             },
         );
     }
-    let mut config = rendered.config;
-    if data.settings["monitoring_enabled"] != false && data.settings["native_metrics"] != false {
-        config.push_str(super::monitoring::NATIVE);
-        config.push('\n');
-    }
+    let config = rendered.config;
     Ok(Plan {
         live: true,
         stream_config: streams::live(data, &mut rendered.certificates)?,

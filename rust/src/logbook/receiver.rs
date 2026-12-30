@@ -289,6 +289,8 @@ struct Event {
     #[serde(default)]
     duration: f64,
     #[serde(default)]
+    long_lived: bool,
+    #[serde(default)]
     received: u64,
     #[serde(default)]
     source: String,
@@ -359,6 +361,7 @@ struct State {
     http: [u64; 7],
     unassigned: [u64; 7],
     responses: BTreeMap<String, [u64; 5]>,
+    services: BTreeMap<String, [u64; 9]>,
     country_events: BTreeMap<String, [u64; 4]>,
     blocks: BTreeMap<String, BTreeMap<String, u64>>,
 }
@@ -399,6 +402,18 @@ impl State {
         let location = || peer.map(country).unwrap_or_else(|| "ZZ".into());
         let status = (row.status / 100).saturating_sub(1) as usize;
         let mut code = None;
+        let timed =
+            row.status != 101 && !(row.method == "CONNECT" && row.status == 200) && !row.long_lived;
+        if !stream && key != "admin" {
+            let item = self.services.entry(key.clone()).or_default();
+            item[status] = item[status].saturating_add(1);
+            item[5] = item[5].saturating_add(row.bytes);
+            item[6] = item[6].saturating_add(row.received);
+            if timed {
+                item[7] = item[7].saturating_add(1);
+                item[8] = item[8].saturating_add((row.duration * 1e6) as u64);
+            }
+        }
         if !stream && key == "default" {
             self.unassigned[0] = self.unassigned[0].saturating_add(1);
             self.unassigned[1] = self.unassigned[1].saturating_add(row.bytes);
@@ -431,10 +446,7 @@ impl State {
                 bucket[i] = bucket[i].saturating_add(*n);
                 self.http[i] = self.http[i].saturating_add(*n);
             }
-            if row.status != 101
-                && !matches!(row.method.as_str(),"CONNECT" if row.status==200)
-                && row.source != "stream"
-            {
+            if timed {
                 self.http[5] = self.http[5].saturating_add((row.duration * 1000000.0) as u64);
                 self.http[6] = self.http[6].saturating_add(1);
             }
@@ -691,6 +703,7 @@ impl State {
                     bytes: 0,
                     status: status as u16,
                     duration: 0.0,
+                    long_lived: false,
                     received: 0,
                     source: String::new(),
                     scheme: String::new(),
@@ -713,7 +726,7 @@ impl State {
         }
         publish(EVENTS, &bytes)?;
         let stats = json!({"at":now(),"tcp":self.stats[0],"udp":self.stats[1],"http":self.http,
-            "blocked":self.blocks,"countries":self.country_events,"names":p.names,"responses":self.responses,"unassigned":self.unassigned});
+            "blocked":self.blocks,"countries":self.country_events,"names":p.names,"responses":self.responses,"unassigned":self.unassigned,"services":self.services});
         publish(METRICS, &serde_json::to_vec(&stats)?)?;
         self.dirty = false;
         Ok(())
@@ -759,6 +772,8 @@ impl State {
             .retain(|name, _| p.scopes.contains_key(name) || name == "admin" || name == "default");
 
         self.responses.retain(|name, _| p.scopes.contains_key(name));
+        self.services
+            .retain(|name, _| name == "default" || p.scopes.contains_key(name));
         self.hellos.clear();
         self.denials.clear();
         if !p.enabled {
@@ -769,6 +784,7 @@ impl State {
             self.country_events.clear();
             self.http = [0; 7];
             self.responses.clear();
+            self.services.clear();
             self.unassigned = [0; 7];
             self.stats = [[0; 5]; 2];
         }

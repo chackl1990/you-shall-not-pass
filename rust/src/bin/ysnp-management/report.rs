@@ -121,6 +121,36 @@ fn settings(e: &Editor<'_>, view: &Value) -> Result<String> {
 fn number(v: &Value) -> u64 {
     v.as_u64().unwrap_or(0)
 }
+fn traffic_row(out: &mut String, scope: &str, name: &str) -> Result<()> {
+    let path = if scope == "default" {
+        "/logs?log=default".to_string()
+    } else {
+        format!("/logs?log=saved_access&amp;scope={}", escape(scope))
+    };
+    write!(
+        out,
+        r#"<tr data-traffic-host="{}"><td><a href="{path}">{}</a></td>"#,
+        escape(scope),
+        escape(name)
+    )?;
+    for (field, term) in [
+        ("requests", ""),
+        ("info", "1xx"),
+        ("success", "2xx"),
+        ("redirect", "3xx"),
+        ("client_errors", "4xx"),
+        ("server_errors", "5xx"),
+        ("received", ""),
+        ("bytes", ""),
+    ] {
+        write!(
+            out,
+            r#"<td><a href="{path}&amp;search={term}" data-host-field="{field}">—</a></td>"#
+        )?;
+    }
+    out.push_str("</tr>");
+    Ok(())
+}
 fn history(view: &Value) -> Result<String> {
     if view["enabled"] != true {
         return Ok(r#"<p class="alert alert-warning">Monitoring is off. New access events are paused.</p>"#.into());
@@ -268,7 +298,39 @@ impl Console {
                 )?;
             }
             html.push_str("</div>");
+            if view["enabled"] == true {
+                html.push_str(r#"<section id="live-traffic" class="card mt-4" aria-labelledby="traffic-heading">
+<div class="card-header gap-2"><h2 id="traffic-heading" class="card-title me-auto">Service traffic</h2><span class="text-secondary" id="traffic-window" role="status">Connecting…</span></div>
+<div class="card-body row g-3">"#);
+                for (field, label) in [
+                    ("requests_per_second", "Requests/s"),
+                    ("received_per_second", "Received/s"),
+                    ("bytes_per_second", "Sent/s"),
+                    ("average_ms", "Mean response time"),
+                    ("client_errors", "4xx"),
+                    ("server_errors", "5xx"),
+                ] {
+                    write!(
+                        html,
+                        r#"<div class="col-6 col-md-4 col-xl-2"><div class="subheader">{label}</div><div class="h2 mt-1 mb-0" data-traffic="{field}">—</div></div>"#
+                    )?;
+                }
+                html.push_str(r#"</div><div class="table-responsive"><table class="table table-vcenter mb-0"><thead><tr><th>Host</th><th>Requests</th><th>1xx</th><th>2xx</th><th>3xx</th><th>4xx</th><th>5xx</th><th>Received</th><th>Sent</th></tr></thead><tbody>"#);
+                for (scope, name) in view["names"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .filter(|(k, _)| k.starts_with("hosts:"))
+                {
+                    traffic_row(&mut html, scope, name.as_str().unwrap_or_default())?;
+                }
+                if actor.admin {
+                    traffic_row(&mut html, "default", "Unassigned HTTP")?;
+                }
+                html.push_str("</tbody></table></div></section>");
+            }
             if actor.admin && view["enabled"] == true {
+                html.push_str(r#"<details class="card mt-3"><summary class="card-header"><span class="card-title me-auto">Countries</span>Rejected TLS handshakes <span class="ms-2" id="rejected-tls">—</span></summary><div class="table-responsive"><table class="table table-vcenter"><thead><tr><th>Country</th><th>Rejected TLS</th><th>Unassigned HTTP</th><th>Host 4xx</th><th>Host 5xx</th></tr></thead><tbody id="traffic-countries"></tbody></table></div></details>"#);
                 ui::live_monitoring(&mut html);
                 html.push_str(r#"<div class="row row-cards mt-1">"#);
                 for (key, name, labels) in [

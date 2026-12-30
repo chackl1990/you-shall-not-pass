@@ -1122,6 +1122,7 @@ pub fn monitoring(dir: &Path) -> Result<MonitorView> {
             &[
                 "monitoring_enabled",
                 "native_metrics",
+                "log_interval",
                 "metrics_allow_ids",
                 "global_ids",
                 "trusted_proxies",

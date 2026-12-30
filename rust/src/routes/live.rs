@@ -271,6 +271,40 @@ location / {
 }
 "#;
 
+// Angie records only server-selected numeric IDs. Never derive a metric
+// name from an SNI field, a request header or a path.
+fn metrics(scope: &str) -> String {
+    format!(
+        r#"status_zone {scope};
+metric ysnp_protocol $ysnp_service_protocol=1 on=end;
+metric ysnp_totals {scope}_$ysnp_class=1 on=end;
+metric ysnp_totals {scope}_bytes=$body_bytes_sent on=end;
+metric ysnp_totals {scope}_received=$request_length on=end;
+metric ysnp_totals {scope}_timed_count=$ysnp_timed_count on=end;
+metric ysnp_totals {scope}_timed_seconds=$ysnp_timed_seconds on=end;
+metric ysnp_totals $ysnp_open=1 on=response;
+metric ysnp_totals $ysnp_close=1 on=end;
+metric ysnp_totals $ysnp_failure=1 on=end;
+metric ysnp_latency_v2 $ysnp_request=$request_time on=end;
+metric ysnp_latency_v2 $ysnp_timed_origin=$ysnp_last_time on=end;
+"#
+    )
+}
+fn native_metrics(count: usize) -> String {
+    let base = include_str!("../bin/ysnp-management/monitoring/native.conf")
+        .split_once("metric ysnp_protocol ")
+        .expect("native metric declarations")
+        .0;
+    let size = count.saturating_mul(4).max(512).next_power_of_two();
+    let mut setup = base.replace("ysnp_totals:256k", &format!("ysnp_totals:{size}k"));
+    setup.push_str(r#"
+map $status $ysnp_class { ~^1 info; ~^2 success; ~^3 redirect; ~^4 client_errors; default server_errors; }
+map $ysnp_long_lived $ysnp_timed_count { "" 1; default 0; }
+map $ysnp_long_lived $ysnp_timed_seconds { "" $request_time; default 0; }
+"#);
+    setup
+}
+
 fn defaults(
     settings: &Value,
     status: &str,
@@ -305,9 +339,9 @@ fn defaults(
     content += &guarded("ysnp_default", 0, "/");
     writeln!(content, "location @ysnp_default {{ {body} }}")?;
     let zone = if native {
-        "status_zone default_http;\n"
+        metrics("default_http")
     } else {
-        ""
+        String::new()
     };
     let udp = if quic {
         listen(443, "quic reuseport default_server", ipv6)
@@ -628,7 +662,7 @@ impl Renderer<'_> {
                 if console { "admin" } else { &scope }
             );
             if self.native && !console {
-                writeln!(common, "status_zone {};", scope.replace(':', "_"))?;
+                common += &metrics(&scope.replace(':', "_"));
             }
             let mut upgrade = String::new();
             if force {
@@ -917,6 +951,10 @@ pub fn render(data: &GatewayData, ipv6: bool) -> Result<Routes> {
         certificates: HashMap::new(),
     };
     result.checks.insert("/global".into(), Value::Null);
+    if native {
+        result.config +=
+            &native_metrics(data.hosts.iter().filter(active).count() + portals.len() + 1);
+    }
     result.config += &crate::logbook::directives(data)?;
     let custom = Snippet::parse(field(s, "advanced_http", "")?)?;
     if flag(s, "tls_session_cache", false)? && !custom.names.contains("ssl_session_cache") {

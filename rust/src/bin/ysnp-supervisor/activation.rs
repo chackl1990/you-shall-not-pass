@@ -22,6 +22,9 @@ pub(super) struct Runtime<'a> {
     pub scrape: bool,
     pub telemetry: telemetry::Link,
     pub restart_at: std::cell::Cell<Option<Instant>>,
+    pub app_restart: std::cell::Cell<bool>,
+    pub reserved: std::cell::RefCell<Option<(UnixStream, File)>>,
+    pub engine: std::cell::RefCell<crate::apk::Engine>,
     pub socket: Option<UnixListener>,
 }
 
@@ -36,6 +39,14 @@ fn inherit<'a>(command: &'a mut Command, file: &File) -> &'a mut Command {
 
 impl Runtime<'_> {
     pub fn render(&self, mask: &libc::sigset_t, proposal: Option<&UnixStream>) -> Result<File> {
+        self.render_for(self.dir, mask, proposal)
+    }
+    fn render_for(
+        &self,
+        dir: &Path,
+        mask: &libc::sigset_t,
+        proposal: Option<&UnixStream>,
+    ) -> Result<File> {
         let raw = unsafe {
             libc::memfd_create(
                 c"ysnp-routes".as_ptr(),
@@ -53,7 +64,7 @@ impl Runtime<'_> {
         } else {
             "prepare-routes"
         };
-        let mut command = root_command(self.dir, "ysnp-management", mode);
+        let mut command = root_command(dir, "ysnp-management", mode);
         if let Some(client) = proposal {
             command.stdin(Stdio::from(OwnedFd::from(client.try_clone()?)));
         }
@@ -72,24 +83,41 @@ impl Runtime<'_> {
                 libc::F_SEAL_WRITE | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL,
             )
         })?;
-        preflight(
-            &mut root_command(self.dir, "ysnp-supervisor", "check"),
-            mask,
-            "Angie configuration rejected",
-        )?;
+        self.check_for(dir, &self.engine.borrow(), mask)?;
         Ok(file)
     }
 
+    fn guard(&self, dir: &Path, engine: &crate::apk::Engine, mode: &str) -> Command {
+        let mut command = root_command(dir, "ysnp-supervisor", mode);
+        if self.routing == "live" {
+            command.env("YSNP_LIVE", "1");
+        }
+        engine.configure(&mut command);
+        command
+    }
+    pub fn check_for(
+        &self,
+        dir: &Path,
+        engine: &crate::apk::Engine,
+        mask: &libc::sigset_t,
+    ) -> Result<()> {
+        preflight(
+            &mut self.guard(dir, engine, "check"),
+            mask,
+            "Angie configuration rejected",
+        )
+    }
     pub fn start(&self, children: &mut Children, file: File) -> Result<()> {
         let mut gateway = root_command(self.dir, "ysnp-management", "gateway");
         inherit(gateway.arg(self.routing).arg(self.dir), &file);
         children.gateway = gateway.spawn()?.id() as i32;
         drop(file);
-        let mut guard = root_command(self.dir, "ysnp-supervisor", "run");
-        if self.routing == "live" {
-            guard.env("YSNP_LIVE", "1");
+        if children.guard == 0 {
+            children.guard = self
+                .guard(self.dir, &self.engine.borrow(), "run")
+                .spawn()?
+                .id() as i32;
         }
-        children.guard = guard.spawn()?.id() as i32;
         let mut monitor = root_command(self.dir, "ysnp-management", "monitoring");
         if self.routing == "live" {
             self.telemetry.connect(&mut monitor)?;
@@ -124,7 +152,11 @@ impl Runtime<'_> {
         loop {
             let wait = if let Some(at) = self.restart_at.get() {
                 if Instant::now() >= at {
-                    return Ok(libc::SIGTERM);
+                    return Ok(if self.app_restart.get() {
+                        RESTART_APP
+                    } else {
+                        libc::SIGTERM
+                    });
                 }
                 at.saturating_duration_since(Instant::now())
                     .as_millis()
@@ -134,7 +166,11 @@ impl Runtime<'_> {
             };
             let rc = unsafe { libc::poll(items.as_mut_ptr(), items.len() as _, wait) };
             if rc == 0 {
-                return Ok(libc::SIGTERM);
+                return Ok(if self.app_restart.get() {
+                    RESTART_APP
+                } else {
+                    libc::SIGTERM
+                });
             }
             if rc < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
                 continue;
@@ -187,15 +223,56 @@ impl Runtime<'_> {
             let _ = client.write_all(b"X");
             return Ok(());
         }
-        if first == [b'R'] {
+        if matches!(first[0], b'R' | b'D' | b'U' | b'N') {
             client.read_exact(&mut first)?;
-            if ysnp::backups::pending(Path::new("/data"))? {
-                self.restart_at
-                    .set(Some(Instant::now() + Duration::from_secs(2)));
-                let _ = client.write_all(b"K");
-            } else {
+            // Reject a service restart if any certificate operation has an
+            // active reservation. Keep both locks until shutdown or handoff.
+            let request = (|| -> Result<(UnixStream, File)> {
+                let lock = maintenance::exclusive()?;
+                if ysnp::backups::pending(Path::new("/data"))? != (first[0] == b'R') {
+                    return Err("conflicting restart".into());
+                }
+                let reservation = ysnp::certificates::reserve_restart()?;
+                if first == [b'U'] {
+                    let dir = maintenance::application()?;
+                    console_profile(&dir, mask)?;
+                    self.render_for(&dir, mask, None)?;
+                    maintenance::trial_application()?;
+                } else if first == [b'D'] {
+                    maintenance::application()?;
+                }
+                Ok((reservation, lock))
+            })();
+            let Ok(reserved) = request else {
                 let _ = client.write_all(b"X");
+                return Ok(());
+            };
+            if first == [b'N'] {
+                let candidate = maintenance::engine(self.engine.borrow().unused());
+                let candidate = candidate.and_then(|candidate| {
+                    if let Err(e) = self.check_for(self.dir, &candidate, mask) {
+                        candidate.remove();
+                        return Err(e);
+                    }
+                    Ok(candidate)
+                });
+                let Ok(next) = candidate else {
+                    maintenance::engine_rejected()?;
+                    let _ = client.write_all(b"X");
+                    return Ok(());
+                };
+                retire(&mut children.guard)?;
+                children.guard = self.guard(self.dir, &next, "run").spawn()?.id() as i32;
+                maintenance::engine_accepted(&next.version)?;
+                self.engine.replace(next).remove();
+                let _ = client.write_all(b"K");
+                return Ok(());
             }
+            self.app_restart.set(first == [b'U']);
+            self.reserved.replace(Some(reserved));
+            self.restart_at
+                .set(Some(Instant::now() + Duration::from_secs(2)));
+            let _ = client.write_all(b"K");
             return Ok(());
         }
         if first != [b'{'] {

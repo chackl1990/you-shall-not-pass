@@ -8,6 +8,7 @@ use std::fmt::Write;
 enum Channel {
     Release,
     Prerelease,
+    Main,
     Custom(String),
 }
 
@@ -440,6 +441,7 @@ fn controls(hidden: &str, state: Status) -> String {
     let (active, tag, label) = match state.channel {
         Channel::Release => ("release", String::new(), "Release".to_owned()),
         Channel::Prerelease => ("prerelease", String::new(), "Prerelease".to_owned()),
+        Channel::Main => ("main", String::new(), "Signed main build".to_owned()),
         Channel::Custom(raw) => {
             let tag = escape(&raw);
             let name = format!("Custom Release · {tag}");
@@ -452,6 +454,7 @@ fn controls(hidden: &str, state: Status) -> String {
     for (value, name) in [
         ("release", "Release"),
         ("prerelease", "Prerelease"),
+        ("main", "Signed main build"),
         ("custom", "Custom Release"),
     ] {
         let selected = if active == value { " selected" } else { "" };

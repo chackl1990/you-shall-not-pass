@@ -1,5 +1,6 @@
 //! Single-threaded container init. The Angie guard runs in its own process
 //! group. Only the unprivileged management service gets the broker socket.
+use crate::releases::maintenance;
 use std::{
     ffi::{CString, OsStr},
     fs::{self, File},
@@ -18,6 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 use ysnp::Result;
+const RESTART_APP: i32 = -100;
 #[path = "activation.rs"]
 mod activation;
 #[path = "telemetry.rs"]
@@ -363,6 +365,7 @@ struct Children {
     sources: i32,
     events: i32,
     snapshots: i32,
+    updates: i32,
 }
 
 fn send(pid: i32, sig: i32) {
@@ -381,7 +384,7 @@ fn stop_group(pid: i32) {
 }
 
 impl Children {
-    fn ids(&self) -> [i32; 11] {
+    fn ids(&self) -> [i32; 12] {
         [
             self.guard,
             self.management,
@@ -394,6 +397,7 @@ impl Children {
             self.sources,
             self.events,
             self.snapshots,
+            self.updates,
         ]
     }
     fn stop(&self, sig: i32) {
@@ -417,6 +421,7 @@ impl Children {
             &mut self.sources,
             &mut self.events,
             &mut self.snapshots,
+            &mut self.updates,
         ] {
             if *entry == pid {
                 *entry = 0;
@@ -429,7 +434,8 @@ impl Children {
         &mut self,
         mask: &libc::sigset_t,
         runtime: &activation::Runtime<'_>,
-    ) -> Result<()> {
+    ) -> Result<i32> {
+        let mut preserved = 0;
         let mut deadline = None;
         let mut failed = false;
         loop {
@@ -437,6 +443,9 @@ impl Children {
             loop {
                 let pid = unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) };
                 if pid == 0 {
+                    if preserved > 0 && self.ids().iter().all(|id| *id == 0) {
+                        return Ok(preserved);
+                    }
                     break;
                 }
                 if pid < 0 {
@@ -447,11 +456,14 @@ impl Children {
                     if err.raw_os_error() != Some(libc::ECHILD) {
                         return Err(err.into());
                     }
-                    return if failed {
+                    return if failed || preserved > 0 {
                         Err("runtime child exited unexpectedly".into())
                     } else {
-                        Ok(())
+                        Ok(0)
                     };
+                }
+                if pid == preserved {
+                    return Err("Angie stopped during the restart".into());
                 }
                 if self.remove(pid) {
                     stop_group(pid);
@@ -464,13 +476,15 @@ impl Children {
             }
             let sig = runtime.event(mask, deadline, self)?;
             match sig {
+                RESTART_APP if deadline.is_none() => {
+                    preserved = std::mem::take(&mut self.guard);
+                    deadline = Some(Instant::now() + GRACE);
+                    self.stop(libc::SIGTERM);
+                }
                 libc::SIGHUP if deadline.is_none() => {
-                    if preflight(
-                        &mut root_command(runtime.dir, "ysnp-supervisor", "check"),
-                        mask,
-                        "configuration rejected",
-                    )
-                    .is_ok()
+                    if runtime
+                        .check_for(runtime.dir, &runtime.engine.borrow(), mask)
+                        .is_ok()
                     {
                         send(self.guard, libc::SIGHUP);
                     }
@@ -612,107 +626,143 @@ pub(super) fn launch(dir: &Path, mode: &str) -> Result<()> {
         return Err("live routing requires a private writable installation".into());
     }
     let mask = block_signals()?;
-    if let Some(lock) = &lease
-        && mode == "run"
-    {
-        preflight(
-            &mut certificate_job(dir, "setup", lock),
-            &mask,
-            "certificate setup failed",
+    let mut directory = dir.to_path_buf();
+    let mut guard = 0;
+    let mut engine = maintenance::engine(ysnp::engine::Slot::A)?;
+    loop {
+        let dir = &directory;
+        if let Some(lock) = &lease
+            && mode == "run"
+        {
+            preflight(
+                &mut certificate_job(dir, "setup", lock),
+                &mask,
+                "certificate setup failed",
+            )?;
+        }
+        let profile = console_profile(dir, &mask)?;
+        let socket = if lease.is_some() && mode == "run" {
+            Some(std::os::unix::net::UnixListener::bind(
+                ysnp::activation::APPLY,
+            )?)
+        } else {
+            None
+        };
+        let runtime = activation::Runtime {
+            dir,
+            routing,
+            scrape,
+            telemetry: telemetry::Link::default(),
+            restart_at: std::cell::Cell::new(None),
+            app_restart: std::cell::Cell::new(false),
+            reserved: std::cell::RefCell::new(None),
+            engine: std::cell::RefCell::new(engine),
+            socket,
+        };
+        let view = runtime.render(&mask, None)?;
+        if mode == "check" {
+            return Ok(());
+        }
+        private_runtime()?;
+        let mut children = Children {
+            guard,
+            ..Children::default()
+        };
+        children.certificates = worker(dir, Worker::Certificates)?;
+        if let Some(lock) = &lease
+            && routing == "live"
+        {
+            let fd = lock.fd();
+            let mut job = root_command(dir, "ysnp-management", "members");
+            job.arg(fd.to_string());
+            unsafe {
+                job.pre_exec(move || check(libc::fcntl(fd, libc::F_SETFD, 0)));
+            }
+            children.members = job.spawn()?.id() as i32;
+            let mut source = root_command(dir, "ysnp-management", "sources");
+            source.arg(fd.to_string());
+            unsafe {
+                source.pre_exec(move || check(libc::fcntl(fd, libc::F_SETFD, 0)));
+            }
+            children.sources = source.spawn()?.id() as i32;
+            let mut events = root_command(dir, "ysnp-management", "events");
+            events.arg(fd.to_string());
+            unsafe {
+                events.pre_exec(move || check(libc::fcntl(fd, libc::F_SETFD, 0)));
+            }
+            children.events = events.spawn()?.id() as i32;
+        }
+        runtime.start(&mut children, view)?;
+        if let Some(lock) = &lease {
+            children.renewal = certificate_job(dir, "renew", lock).spawn()?.id() as i32;
+        }
+        let (client, parent) = UnixStream::pair()?;
+        let (stream, background) = UnixStream::pair()?;
+        // The client is installed at FD 5 after replacing FDs 3 and 4.
+        let fd = unsafe { libc::fcntl(stream.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 10) };
+        check(fd)?;
+        let batch = unsafe { UnixStream::from_raw_fd(fd) };
+        drop(stream);
+        children.broker = broker(
+            dir,
+            &profile,
+            parent,
+            &client,
+            background,
+            &batch,
+            lease.as_ref(),
         )?;
-    }
-    let profile = console_profile(dir, &mask)?;
-    let socket = if lease.is_some() && mode == "run" {
-        Some(std::os::unix::net::UnixListener::bind(
-            ysnp::activation::APPLY,
-        )?)
-    } else {
-        None
-    };
-    let runtime = activation::Runtime {
-        dir,
-        routing,
-        scrape,
-        telemetry: telemetry::Link::default(),
-        restart_at: std::cell::Cell::new(None),
-        socket,
-    };
-    let view = runtime.render(&mask, None)?;
-    if mode == "check" {
-        return Ok(());
-    }
-    private_runtime()?;
-    let mut children = Children::default();
-    children.certificates = worker(dir, Worker::Certificates)?;
-    if let Some(lock) = &lease
-        && routing == "live"
-    {
-        let fd = lock.fd();
-        let mut job = root_command(dir, "ysnp-management", "members");
-        job.arg(fd.to_string());
-        unsafe {
-            job.pre_exec(move || check(libc::fcntl(fd, libc::F_SETFD, 0)));
+        let (mut startup, writer) = UnixStream::pair()?;
+        children.management = worker(dir, Worker::Management(&client, &profile, &writer, &batch))?;
+        drop(batch);
+        drop(writer);
+        startup.set_read_timeout(Some(Duration::from_secs(30)))?;
+        let mut ack = [0u8];
+        std::io::Read::read_exact(&mut startup, &mut ack)?;
+        if ack != [b'M'] {
+            return Err("management did not start".into());
         }
-        children.members = job.spawn()?.id() as i32;
-        let mut source = root_command(dir, "ysnp-management", "sources");
-        source.arg(fd.to_string());
-        unsafe {
-            source.pre_exec(move || check(libc::fcntl(fd, libc::F_SETFD, 0)));
+        drop(startup);
+        maintenance::ready(
+            dir,
+            &runtime.engine.borrow().version,
+            lease.as_ref(),
+            trial.is_some(),
+        )?;
+        if let Some(lock) = &lease {
+            if let Some(trial) = trial.take() {
+                ysnp::backups::confirm(data, lock, trial)?;
+            }
+            let fd = lock.fd();
+            let mut job = root_command(dir, "ysnp-management", "snapshots");
+            job.arg(fd.to_string());
+            unsafe {
+                job.pre_exec(move || check(libc::fcntl(fd, libc::F_SETFD, 0)));
+            }
+            children.snapshots = job.spawn()?.id() as i32;
         }
-        children.sources = source.spawn()?.id() as i32;
-        let mut events = root_command(dir, "ysnp-management", "events");
-        events.arg(fd.to_string());
-        unsafe {
-            events.pre_exec(move || check(libc::fcntl(fd, libc::F_SETFD, 0)));
+        drop(profile);
+        drop(client);
+        if routing == "live" {
+            let mut updates =
+                root_command(Path::new("/usr/local/bin"), "ysnp-supervisor", "update");
+            children.updates = updates.arg("watch").spawn()?.id() as i32;
         }
-        children.events = events.spawn()?.id() as i32;
-    }
-    runtime.start(&mut children, view)?;
-    if let Some(lock) = &lease {
-        children.renewal = certificate_job(dir, "renew", lock).spawn()?.id() as i32;
-    }
-    let (client, parent) = UnixStream::pair()?;
-    let (stream, background) = UnixStream::pair()?;
-    // The client is installed at FD 5 after replacing FDs 3 and 4.
-    let fd = unsafe { libc::fcntl(stream.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 10) };
-    check(fd)?;
-    let batch = unsafe { UnixStream::from_raw_fd(fd) };
-    drop(stream);
-    children.broker = broker(
-        dir,
-        &profile,
-        parent,
-        &client,
-        background,
-        &batch,
-        lease.as_ref(),
-    )?;
-    let (mut startup, writer) = UnixStream::pair()?;
-    children.management = worker(dir, Worker::Management(&client, &profile, &writer, &batch))?;
-    drop(batch);
-    drop(writer);
-    startup.set_read_timeout(Some(Duration::from_secs(30)))?;
-    let mut ack = [0u8];
-    std::io::Read::read_exact(&mut startup, &mut ack)?;
-    if ack != [b'M'] {
-        return Err("management did not start".into());
-    }
-    drop(startup);
-    if let Some(lock) = &lease {
-        if let Some(trial) = trial {
-            ysnp::backups::confirm(data, lock, trial)?;
+        guard = children.supervise(&mask, &runtime)?;
+        if guard == 0 {
+            return Ok(());
         }
-        let fd = lock.fd();
-        let mut job = root_command(dir, "ysnp-management", "snapshots");
-        job.arg(fd.to_string());
-        unsafe {
-            job.pre_exec(move || check(libc::fcntl(fd, libc::F_SETFD, 0)));
-        }
-        children.snapshots = job.spawn()?.id() as i32;
+        engine = runtime.engine.into_inner();
+        drop(runtime.socket);
+        clear_sockets()?;
+        let next = maintenance::application()?;
+        lease
+            .as_ref()
+            .ok_or("installation unavailable")?
+            .initialize(data)?;
+        drop(runtime.reserved);
+        directory = next;
     }
-    drop(profile);
-    drop(client);
-    children.supervise(&mask, &runtime)
 }
 
 #[test]
@@ -730,9 +780,13 @@ fn tracks_only_owned_service_processes() {
         sources: 19,
         events: 20,
         snapshots: 21,
+        updates: 22,
     });
     assert!(!children.remove(15));
-    assert_eq!(children.ids(), [10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21]);
+    assert_eq!(
+        children.ids(),
+        [10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21, 22]
+    );
     assert!(children.remove(16));
     assert!(children.remove(13));
     assert!(!children.remove(0));
@@ -762,4 +816,77 @@ fn routing_is_disabled_by_default_and_rejects_ambiguous_values() {
     ] {
         assert!(routing(Some(OsStr::from_bytes(invalid))).is_err());
     }
+}
+
+// UID 0 in the container deliberately has no DAC override. After a private
+// application restart, remove only sockets known to belong to stopped workers,
+// with the same privileges as their owner. Keep Angie's own sockets in place.
+fn clear_sockets() -> Result<()> {
+    use std::os::unix::fs::FileTypeExt;
+    for (uid, paths) in [
+        (
+            0u32,
+            &[
+                "/run/ysnp-jobs/apply",
+                "/run/ysnp-jobs/flush",
+                "/run/ysnp-jobs/renew",
+                "/run/ysnp-jobs/sources",
+                "/run/ysnp-jobs/updates",
+                "/run/ysnp-members/member.sock",
+                "/run/ysnp-members/streams.sock",
+                "/opt/angie/run/config/events.sock",
+                "/opt/angie/run/config/public.sock",
+            ][..],
+        ),
+        (
+            SERVICE,
+            &[
+                "/run/ysnp-management/token.sock",
+                "/opt/angie/run/console/http.sock",
+            ][..],
+        ),
+        (
+            CERTIFICATES,
+            &[
+                "/run/ysnp/certificates.sock",
+                "/opt/angie/run/certificates/http01.sock",
+            ][..],
+        ),
+    ] {
+        let pid = unsafe { libc::fork() };
+        check(pid)?;
+        if pid == 0 {
+            // PID 1 remains single threaded.
+            let cleaned = (|| -> Result<()> {
+                if uid > 0 {
+                    unsafe {
+                        check(libc::setgroups(0, std::ptr::null()))?;
+                        check(libc::setresgid(uid, uid, uid))?;
+                        check(libc::setresuid(uid, uid, uid))?;
+                    }
+                }
+                for p in paths {
+                    match fs::symlink_metadata(p) {
+                        Ok(info)
+                            if info.uid() == uid
+                                && info.nlink() == 1
+                                && info.file_type().is_socket() =>
+                        {
+                            fs::remove_file(p)?
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                        _ => return Err("unexpected IPC file".into()),
+                    }
+                }
+                Ok(())
+            })();
+            unsafe { libc::_exit(if cleaned.is_ok() { 0 } else { 1 }) }
+        }
+        let mut status = 0;
+        check(unsafe { libc::waitpid(pid, &mut status, 0) })?;
+        if status != 0 {
+            return Err("could not retire application sockets".into());
+        }
+    }
+    Ok(())
 }

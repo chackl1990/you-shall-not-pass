@@ -374,3 +374,13 @@ pub(super) fn revoke(dir: &Path, key: &Secrets, row: &Value) -> Result<()> {
     }
     accepted(&reply)
 }
+
+pub fn activity() -> Result<u8> {
+    let mut socket = UnixStream::connect(CONTROL)?;
+    socket.set_read_timeout(Some(Wait::from_secs(2)))?;
+    socket.set_write_timeout(Some(Wait::from_secs(2)))?;
+    socket.write_all(b"{\"op\":\"status\"}\n")?;
+    let mut code = [0];
+    socket.read_exact(&mut code)?;
+    Ok(code[0])
+}

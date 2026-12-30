@@ -13,6 +13,16 @@ use std::{
     path::Path,
     time::Duration,
 };
+pub fn version() -> serde_json::Value {
+    use std::{fs::OpenOptions, os::unix::fs::OpenOptionsExt};
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open("/run/ysnp-jobs/update.json")
+        .ok()
+        .and_then(|f| serde_json::from_reader(f.take(4096)).ok())
+        .unwrap_or(serde_json::Value::Null)
+}
 pub const APPLY: &str = "/run/ysnp-jobs/apply";
 pub const MAX_SNAPSHOT: u64 = 96 * 1024 * 1024;
 pub struct Prepared(Option<UnixStream>);
@@ -63,7 +73,7 @@ impl Prepared {
 /// or a path. The supervisor independently checks the pending operation.
 pub fn restart(operation: u8) -> Result<()> {
     let mut channel = UnixStream::connect(APPLY)?;
-    channel.set_read_timeout(Some(Duration::from_secs(8)))?;
+    channel.set_read_timeout(Some(Duration::from_secs(90)))?;
     channel.set_write_timeout(Some(Duration::from_secs(2)))?;
     channel.write_all(&[operation])?;
     channel.shutdown(Shutdown::Write)?;

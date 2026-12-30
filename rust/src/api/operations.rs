@@ -81,8 +81,15 @@ fn version() -> Value {
                     .all(|c| c.is_ascii_alphanumeric() || b"._+-".contains(&c))
         })
     };
-    let current = revision("GATE_REVISION");
-    let latest = revision("GATE_LATEST_REVISION");
+    let stored = crate::activation::version();
+    let current = stored["current"]
+        .as_str()
+        .map(str::to_owned)
+        .or_else(|| revision("GATE_REVISION"));
+    let latest = stored["latest"]
+        .as_str()
+        .map(str::to_owned)
+        .or_else(|| revision("GATE_LATEST_REVISION"));
     json!({"current":current,"latest":latest,"update_available":current.as_ref().zip(latest.as_ref()).map(|(a,b)|a!=b)})
 }
 impl Api<'_> {

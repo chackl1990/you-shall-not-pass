@@ -84,7 +84,7 @@ pub(super) fn stage(
     File::open(data)?.sync_all()?;
     Ok(safety)
 }
-fn discard(data: &Path) -> Result<()> {
+pub(super) fn discard(data: &Path) -> Result<()> {
     let work = Temporary::new(&root(data)?, "finished")?;
     publish(&data.join(STAGE), &work.0.join("restore"))?;
     File::open(data)?.sync_all()?;

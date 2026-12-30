@@ -20,7 +20,7 @@ extern "C" fn forward(sig: libc::c_int) {
     }
 }
 const ROOT: &str = "/opt/angie";
-use ysnp::engine::{ANGIE, Baseline};
+use ysnp::engine::{Baseline, Slot};
 
 fn check(rc: i32) -> io::Result<()> {
     if rc < 0 {
@@ -29,8 +29,18 @@ fn check(rc: i32) -> io::Result<()> {
         Ok(())
     }
 }
-pub(crate) fn jail() -> Result<()> {
-    let baseline = Baseline::from_image()?;
+fn jail() -> Result<Slot> {
+    let (slot, baseline) = match std::env::var("YSNP_ENGINE_SLOT") {
+        Err(std::env::VarError::NotPresent) => (Slot::Image, Baseline::from_image()?),
+        Ok(id) if matches!(id.as_str(), "a" | "b") && unsafe { libc::getppid() } == 1 => {
+            let slot = if id == "a" { Slot::A } else { Slot::B };
+            (
+                slot,
+                Baseline::parse(&std::env::var("YSNP_ENGINE_DIGEST")?)?,
+            )
+        }
+        _ => return Err("invalid engine selection".into()),
+    };
     let bind = std::env::var_os("YSNP_LIVE").is_some() && isolation::before_bind_as(80)?;
     let null = std::fs::File::open("/dev/null")?;
     use std::os::fd::AsRawFd;
@@ -66,15 +76,15 @@ pub(crate) fn jail() -> Result<()> {
             return Err("unexpected file in Angie root".into());
         }
     }
-    isolation::angie()?;
-    baseline.verify()
+    isolation::angie(slot)?;
+    baseline.verify_slot(slot)?;
+    Ok(slot)
 }
 
 pub(super) fn run(test: bool) -> Result<()> {
-    jail()?;
-    let mut cmd = Command::new(ANGIE);
-    cmd.env_clear()
-        .args(["-e", "stderr", "-c", "/etc/angie/ysnp.conf"]);
+    let slot = jail()?;
+    let mut cmd = Command::new(slot.paths()[0]);
+    cmd.env_clear().args(["-e", "stderr", "-c", slot.config()]);
     if test {
         cmd.arg("-t");
     }

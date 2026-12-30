@@ -338,7 +338,10 @@ pub fn perform(data: &Path, lease: &Lease, actor: &str, command: Command) -> Res
         Command::Restore { name, ack: true } => {
             let safety = restore::stage(data, lease, &dir, &name, actor)?;
             if data == Path::new("/data") {
-                crate::activation::restart(b'R')?;
+                if let Err(e) = crate::activation::restart(b'R') {
+                    restore::discard(data)?;
+                    return Err(e);
+                }
             }
             return Ok(json!({"ok":true,"restart":true,"safety":safety}));
         }

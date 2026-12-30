@@ -1,0 +1,321 @@
+//! Admin-only update controls. The supervisor independently validates every
+//! argument and resolves and verifies a selected release again before staging.
+use super::{editor::Editor, ui::escape, *};
+use std::fmt::Write as _;
+
+fn text(v: &Value) -> String {
+    v.as_str().map(escape).unwrap_or_else(|| "—".into())
+}
+fn number(v: &Value) -> String {
+    v.as_u64()
+        .map(|n| n.to_string())
+        .unwrap_or_else(|| "—".into())
+}
+fn stamp(value: &Value) -> String {
+    value
+        .as_u64()
+        .map(|t| format!(r#"<time data-time="{t}">{t}</time>"#))
+        .unwrap_or_else(|| "—".into())
+}
+fn confirm(
+    e: &Editor<'_>,
+    action: &str,
+    title: &str,
+    detail: &str,
+    fields: &str,
+    required: bool,
+    disabled: bool,
+) -> String {
+    let class = if required {
+        "btn-danger"
+    } else {
+        "btn-outline-primary"
+    };
+    let disabled = if disabled { "disabled" } else { "" };
+    format!(
+        r#"<details class="border rounded p-3 mb-2"><summary class="fw-semibold">{title}</summary>
+<p class="text-secondary mt-2">{detail}</p>
+<form action="/updates" method="post" data-sealed>{}<input type="hidden" name="action" value="{action}">{fields}{}
+<button class="btn {class}" type="submit" {disabled}>{title}</button></form></details>"#,
+        e.signed(),
+        e.confirm()
+    )
+}
+fn content(e: &Editor<'_>, v: &Value, message: &str) -> Result<String> {
+    let mut html = String::new();
+    if !message.is_empty() {
+        write!(
+            html,
+            r#"<div class="alert alert-info" role="status">{}</div>"#,
+            escape(message)
+        )?;
+    }
+    if !v.is_object() {
+        html.push_str(
+            r#"<div class="alert alert-warning">Update status unavailable. Try again later.</div>"#,
+        );
+        return Ok(html);
+    }
+    let blocked = v["busy"] == true || v["restarting"] == true;
+    let busy = blocked || v["certificate_busy"] == true;
+    let app = v["staged"] == true;
+    let engine = v["angie_staged"] == true;
+    let active = &v["active"];
+    if v["reverted"] == true {
+        html.push_str(r#"<div class="alert alert-warning">An update failed to start. The last working selection was restored. Review the container log.</div>"#)
+    }
+    let status = if v["restarting"] == true {
+        "Restart scheduled. Sign in again after the service returns."
+    } else if blocked {
+        "Update in progress."
+    } else if busy {
+        "Certificate work is active. Restart controls are paused."
+    } else if app || engine {
+        "Restart required."
+    } else {
+        "No restart required."
+    };
+    write!(
+        html,
+        r#"<section class="card card-body mb-3"><h2 class="card-title">Service controls</h2>
+<p id="update-status" data-busy="{busy}" data-app="{app}" data-engine="{engine}">{status}</p>
+<div class="row"><div class="col-lg-4">{}</div><div class="col-lg-4">{}</div><div class="col-lg-4">{}</div></div></section>"#,
+        confirm(
+            e,
+            "restart_app",
+            "Restart application",
+            "End application sessions and close relayed streams. Angie keeps listening. Use a container restart if the generated configuration also changes.",
+            "",
+            app,
+            busy
+        ),
+        confirm(
+            e,
+            "restart_nginx",
+            "Restart Angie",
+            "Test the configuration before replacing the master and workers. HTTP connections and TLS streams can close.",
+            "",
+            engine,
+            busy
+        ),
+        confirm(
+            e,
+            "restart",
+            "Restart Docker",
+            "Stop all services. Docker must have an automatic restart policy. Keep access to the host.",
+            "",
+            app || engine,
+            busy
+        )
+    )?;
+    let source = match v["channel"].as_str() {
+        Some("main") => "main",
+        Some("prerelease") => "preview",
+        Some("release") => "latest",
+        _ if v["channel"]["custom"].is_string() => "custom",
+        _ => return Err("unknown channel".into()),
+    };
+    let mut options = String::new();
+    for (value, label) in [
+        ("latest", "Latest release"),
+        ("preview", "Latest pre-release"),
+        ("custom", "Custom release"),
+        ("main", "Signed build for the current main commit"),
+    ] {
+        write!(
+            options,
+            r#"<option value="{value}"{}>{label}</option>"#,
+            if value == source { " selected" } else { "" }
+        )?;
+    }
+    let disabled = if blocked || app { "disabled" } else { "" };
+    let current = active["current"]
+        .as_str()
+        .map(escape)
+        .unwrap_or_else(|| format!("Bundled build · {}", env!("CARGO_PKG_VERSION")));
+    write!(
+        html,
+        r#"<section class="card card-body mb-3"><h2 class="card-title">Application updates</h2>
+<dl class="row"><dt class="col-sm-3">Running</dt><dd class="col-sm-9 text-break">{current}</dd>
+<dt class="col-sm-3">Last check</dt><dd class="col-sm-9">{}</dd>
+<dt class="col-sm-3">Verified target</dt><dd class="col-sm-9 text-break">{} · {}</dd>
+<dt class="col-sm-3">Next startup</dt><dd class="col-sm-9 text-break">{}</dd></dl>
+<form action="/updates" method="post" class="row g-2 align-items-end">{}<input type="hidden" name="action" value="check">
+<div class="col-md-4"><label class="form-label">Source<select class="form-select" name="source">{options}</select></label></div>
+<div class="col-md-3"><label class="form-label">Custom tag<input type="text" class="form-control" name="tag" placeholder="v1.2.3" maxlength="128" value="{}"></label></div>
+<div class="col-md-3"><label class="form-label">Check interval (hours)<input type="number" class="form-control" min="1" max="168" name="interval_hours" required value="{}"></label></div>
+<div class="col-md-2 mb-2"><button class="btn btn-primary" type="submit" {disabled}>Check now</button></div></form>
+<p class="text-secondary">Automatic checks report availability only. A matching signed build for this architecture and an existing successful check for the exact commit are required.</p>"#,
+        stamp(&v["checked"]),
+        text(&v["target"]["tag"]),
+        text(&v["target"]["commit"]),
+        if v["selected"].is_null() {
+            "Bundled build".into()
+        } else {
+            text(&v["selected"])
+        },
+        e.plain(),
+        escape(v["channel"]["custom"].as_str().unwrap_or("")),
+        number(&v["interval_hours"])
+    )?;
+    if v["failed"] == true {
+        let error = match v["github"]["code"].as_u64() {
+            Some(401) => "GitHub authentication failed. Verify the token and its expiry.",
+            Some(403 | 429) if !v["github"]["retry"].is_null() => {
+                "Request limit reached. Wait until the retry time."
+            }
+            Some(403) => "GitHub denied access. Check repository permissions.",
+            _ => {
+                "Unable to verify an eligible build. Check the source, signature, published assets and network access."
+            }
+        };
+        write!(html, r#"<div class="alert alert-warning">{error}</div>"#)?;
+    }
+    let quota = &v["github"];
+    write!(
+        html,
+        r#"<p>GitHub API · {} · {} of {} requests remaining · Reset {} · Retry {}</p>"#,
+        if v["token"] == true {
+            "Token file configured"
+        } else {
+            "Anonymous"
+        },
+        number(&quota["remaining"]),
+        number(&quota["limit"]),
+        stamp(&quota["reset"]),
+        stamp(&quota["retry"])
+    )?;
+    if !app
+        && active["update_available"] == true
+        && let Some(commit) = v["target"]["commit"].as_str()
+    {
+        html.push_str(&confirm(e,"stage","Prepare application update","Back up the installation first. The signed target will be checked again before downloading.",
+            &format!(r#"<input type="hidden" name="sha" value="{}">"#,escape(commit)),false,blocked));
+    }
+    html.push_str("</section>");
+    write!(
+        html,
+        r#"<section class="card card-body"><h2 class="card-title">Angie OSS</h2>
+<p>Running {} · Available {} · Prepared {}</p>
+<p class="text-secondary">The server and the headers-more module must have the same version and vendor signature. A new release series requires a container image update.</p>"#,
+        text(&active["angie"]),
+        text(&active["angie_latest"]),
+        if engine {
+            text(&v["angie_selected"])
+        } else {
+            "—".into()
+        }
+    )?;
+    if v["angie_failed"] == true {
+        html.push_str(r#"<div class="alert alert-warning">The signed Angie repository could not be checked.</div>"#)
+    }
+    if !engine && v["angie_available"] == true {
+        html.push_str(&confirm(
+            e,
+            "patch",
+            "Prepare Angie patch",
+            "Prepare the verified pair for a service restart.",
+            &format!(
+                r#"<input type="hidden" name="version" value="{}">"#,
+                text(&active["angie_latest"])
+            ),
+            false,
+            blocked,
+        ));
+    }
+    html.push_str("</section>");
+    Ok(html)
+}
+
+impl Console {
+    fn details(&self) -> Result<Value> {
+        Ok(serde_json::from_str(&self.call(&["details"])?)?)
+    }
+    pub(super) fn update_status(&self) -> Result<String> {
+        let v = self.details()?;
+        let mut required = Vec::new();
+        if v["staged"] == true {
+            required.push("app")
+        }
+        if v["angie_staged"] == true {
+            required.push("nginx")
+        }
+        let out = json!({"required":required,"busy":v["busy"],"certificate_busy":v["certificate_busy"],"restarting":v["restarting"]});
+        Ok(response("200 OK", "", &out.to_string()).replacen("text/html;", "application/json;", 1))
+    }
+    pub(super) fn updates(&self, e: &Editor<'_>, post: bool) -> Result<String> {
+        let mut view = self.details().unwrap_or(Value::Null);
+        let mut message = String::new();
+        if post {
+            if !e.admin || view["busy"] != false || view["restarting"] != false {
+                return Ok(response("409 Conflict", "", "Update already in progress."));
+            }
+            let task = e.get("action");
+            let tag = e.get("tag").trim();
+            let source = e.get("source");
+            let hours = e.get("interval_hours");
+            let args = match task {
+                "check" if view["staged"] == false => {
+                    if !hours.parse::<u16>().is_ok_and(|n| (1..=168).contains(&n)) {
+                        return Err("select one to 168 hours".into());
+                    }
+                    match source {
+                        "latest" => vec!["configure", hours, "release"],
+                        "preview" => vec!["configure", hours, "prerelease"],
+                        "custom" if ysnp::valid_tag(tag) => vec!["configure", hours, "custom", tag],
+                        "main" => vec!["configure", hours, "main"],
+                        _ => return Err("invalid source".into()),
+                    }
+                }
+                "stage"
+                    if view["target"]["commit"] == e.get("sha")
+                        && view["active"]["update_available"] == true
+                        && view["staged"] == false =>
+                {
+                    vec!["stage", e.get("sha")]
+                }
+                "patch"
+                    if view["active"]["angie_latest"] == e.get("version")
+                        && view["angie_available"] == true
+                        && view["angie_staged"] == false =>
+                {
+                    vec!["angie", e.get("version")]
+                }
+                "restart_app" if view["certificate_busy"] == false => vec!["restart", "app"],
+                "restart_nginx" if view["certificate_busy"] == false => vec!["restart", "angie"],
+                "restart" if view["certificate_busy"] == false => vec!["restart", "docker"],
+                _ => {
+                    return Ok(response(
+                        "409 Conflict",
+                        "",
+                        "Refresh and review the current selection.",
+                    ));
+                }
+            };
+            let audit = self.perform(
+                e.name,
+                Operation::Update {
+                    task: task.into(),
+                    source: source.into(),
+                    tag: if source == "custom" {
+                        tag.into()
+                    } else {
+                        String::new()
+                    },
+                    hours: hours.parse().unwrap_or(0),
+                },
+            )?;
+            if audit["ok"] != true {
+                return Err("service request unavailable".into());
+            }
+            message = self.call(&args)?;
+            view = self.details().unwrap_or(Value::Null);
+        }
+        let body = content(e, &view, message.trim())?;
+        Ok(response(
+            "200 OK",
+            "",
+            &ui::administration("Updates", &e.plain(), "/updates", &body),
+        ))
+    }
+}

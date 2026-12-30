@@ -211,6 +211,7 @@ impl Link {
                     sample = json!({});
                 }
                 sample["system"] = self.usage.borrow_mut().resources(c);
+                sample["update"] = ysnp::activation::version()["update_available"].clone();
                 sample["abi"] = json!(
                     unsafe {
                         libc::syscall(

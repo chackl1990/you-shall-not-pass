@@ -11,6 +11,29 @@ use std::path::Path;
 pub const ANGIE: &str = "/usr/sbin/angie-debug";
 pub const MODULE: &str = "/usr/lib/angie/modules/ngx_http_headers_more_filter_module-debug.so";
 const ASSETS: [&str; 2] = [ANGIE, MODULE];
+
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub enum Slot {
+    Image,
+    A,
+    B,
+}
+impl Slot {
+    pub fn paths(self) -> [&'static str; 2] {
+        match self {
+            Self::Image => ASSETS,
+            Self::A => ["/run/engine/a/angie-debug", "/run/engine/a/headers.so"],
+            Self::B => ["/run/engine/b/angie-debug", "/run/engine/b/headers.so"],
+        }
+    }
+    pub fn config(self) -> &'static str {
+        match self {
+            Self::Image => "/etc/angie/ysnp.conf",
+            Self::A => "/etc/angie/ysnp-a.conf",
+            Self::B => "/etc/angie/ysnp-b.conf",
+        }
+    }
+}
 pub struct Baseline([String; 2]);
 
 impl Baseline {
@@ -37,7 +60,7 @@ impl Baseline {
         Self::parse(&text)
     }
 
-    fn parse(text: &str) -> Result<Self> {
+    pub fn parse(text: &str) -> Result<Self> {
         let mut hashes = [String::new(), String::new()];
         let mut lines = text.lines();
         for (hash, path) in hashes.iter_mut().zip(ASSETS) {
@@ -58,10 +81,17 @@ impl Baseline {
     }
 
     pub fn verify(&self) -> Result<()> {
-        self.verify_in(Path::new("/"))
+        self.verify_slot(Slot::Image)
     }
+    pub fn verify_slot(&self, slot: Slot) -> Result<()> {
+        self.verify_files(Path::new("/"), slot.paths())
+    }
+    #[cfg(test)]
     fn verify_in(&self, root: &Path) -> Result<()> {
-        for (expected, path) in self.0.iter().zip(ASSETS) {
+        self.verify_files(root, ASSETS)
+    }
+    fn verify_files(&self, root: &Path, files: [&str; 2]) -> Result<()> {
+        for (expected, path) in self.0.iter().zip(files) {
             let mut sha = Sha256::new();
             let mut input = File::options()
                 .read(true)

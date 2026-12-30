@@ -121,3 +121,30 @@
     if (active()) setTimeout(refresh, 5000);
   }
 })();
+
+// Refresh the update controls when a job or certificate reservation changes.
+// Preserve a work-in-progress form and never resubmit a previous POST.
+(() => {
+  const box = document.getElementById('update-status');
+  if (!box || box.dataset.busy !== 'true') return;
+  let edited = false;
+  document.addEventListener('input', () => { edited = true; }, {once:true});
+  async function check() {
+    if (edited) return;
+    if (!document.hidden) {
+      try {
+        const response = await fetch('/updates/status', {cache:'no-store',redirect:'error'});
+        if (response.status === 403) return;
+        if (response.ok) {
+          const state = await response.json();
+          if (!state.busy && !state.certificate_busy && !state.restarting && !edited) {
+            location.replace('/updates');
+            return;
+          }
+        }
+      } catch { /* The selected service may still be restarting. */ }
+    }
+    setTimeout(check, 5000);
+  }
+  setTimeout(check, 5000);
+})();

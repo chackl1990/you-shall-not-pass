@@ -1,5 +1,5 @@
-// Stage an explicit, newer release from Angie's signed Alpine repository.
-// No package installation, activation, maintainer scripts or shell.
+// Keep only the signed packages. Verify and extract them in a private tmpfs
+// on every activation. Never install packages or run scripts from an APK.
 use sha2::{Digest, Sha256};
 use std::{
     fs, io,
@@ -20,7 +20,7 @@ const FILES: [(&str, &str); 2] = [
     ),
 ];
 
-fn number(v: &str) -> Result<[u32; 4]> {
+pub(super) fn number(v: &str) -> Result<[u32; 4]> {
     let (main, r) = v.split_once("-r").ok_or("missing release")?;
     let fields = main.split('.').chain([r]).collect::<Vec<_>>();
     if fields.len() != 4 {
@@ -115,7 +115,7 @@ fn elf(bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn stage_pair(tmp: &Path, version: &str) -> Result<()> {
+fn stage_pair(tmp: &Path, version: &str, source: Option<&Path>) -> Result<()> {
     use std::io::{Read, Write};
     let out = tmp.join("ready");
     fs::DirBuilder::new().mode(0o700).create(&out)?;
@@ -123,19 +123,37 @@ fn stage_pair(tmp: &Path, version: &str) -> Result<()> {
         fs::create_dir(out.join(folder))?;
         fs::set_permissions(out.join(folder), fs::Permissions::from_mode(0o755))?;
     }
-    apk(
-        tmp,
-        true,
-        &[
-            "fetch",
-            "--from",
-            "none",
-            "--output",
-            ".",
-            "angie",
-            "angie-module-headers-more",
-        ],
-    )?;
+    if let Some(archives) = source {
+        private(archives)?;
+        for (name, _) in FILES {
+            let file = format!("{name}-{version}.apk");
+            let path = archives.join(&file);
+            let meta = path.symlink_metadata()?;
+            if !meta.is_file()
+                || meta.nlink() != 1
+                || meta.uid() != 0
+                || meta.len() > 32 * 1024 * 1024
+                || meta.mode() & 0o077 != 0
+            {
+                return Err("untrusted Angie archive".into());
+            }
+            fs::copy(path, tmp.join(file))?;
+        }
+    } else {
+        apk(
+            tmp,
+            true,
+            &[
+                "fetch",
+                "--from",
+                "none",
+                "--output",
+                ".",
+                "angie",
+                "angie-module-headers-more",
+            ],
+        )?;
+    }
     let mut baseline = String::new();
     for (name, file) in FILES {
         let pkg = format!("{name}-{version}.apk");
@@ -204,10 +222,83 @@ fn stage_pair(tmp: &Path, version: &str) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn newer(candidate: &str, current: &str) -> bool {
+    matches!((number(candidate),number(current)),(Ok(next),Ok(installed)) if next>installed&&next[..2]==installed[..2])
+}
+pub(super) fn latest() -> Result<String> {
+    check_key(Path::new(KEYS))?;
+    let installed = fs::read_to_string("/etc/ysnp/angie.version")?;
+    let floor = number(installed.trim())?;
+    let index = apk(
+        Path::new("/run/ysnp-patch"),
+        true,
+        &["list", "--available", "angie", "angie-module-headers-more"],
+    )?;
+    let table = std::str::from_utf8(&index)?
+        .lines()
+        .filter_map(|line| line.split_ascii_whitespace().next())
+        .collect::<Vec<_>>();
+    table
+        .iter()
+        .filter_map(|row| row.strip_prefix("angie-"))
+        .filter_map(|v| Some((number(v).ok()?, v)))
+        .filter(|(n, v)| {
+            n[..2] == floor[..2]
+                && table
+                    .iter()
+                    .any(|r| r.strip_prefix("angie-module-headers-more-") == Some(v))
+        })
+        .max_by_key(|(n, _)| *n)
+        .map(|(_, version)| version.to_owned())
+        .ok_or_else(|| "no matching Angie pair".into())
+}
+struct Temporary(std::path::PathBuf);
+impl Temporary {
+    fn new() -> Result<Self> {
+        let dir = Path::new("/run/ysnp-patch");
+        private(dir)?;
+        let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statfs(c"/run/ysnp-patch".as_ptr(), &mut stat) } != 0
+            || i128::from(stat.f_type) != i128::from(libc::TMPFS_MAGIC)
+        {
+            return Err("private Angie verification tmpfs required".into());
+        }
+        let path = dir.join(ysnp::store::managed::random_hex::<12>()?);
+        fs::DirBuilder::new().mode(0o700).create(&path)?;
+        Ok(Self(path))
+    }
+}
+impl Drop for Temporary {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn verified(version: &str) -> Result<Temporary> {
+    check_key(Path::new(KEYS))?;
+    if !newer(
+        version,
+        fs::read_to_string("/etc/ysnp/angie.version")?.trim(),
+    ) {
+        return Err("select a newer patch".into());
+    }
+    private(Path::new(ROOT))?;
+    let root = Path::new(ROOT).join("angie");
+    private(&root)?;
+    let temp = Temporary::new()?;
+    stage_pair(&temp.0, version, Some(&root.join(version)))?;
+    Ok(temp)
+}
+pub(super) fn verify_pair(version: &str) -> Result<()> {
+    let _temp = verified(version)?;
+    Ok(())
+}
 pub(super) fn stage(version: &str) -> Result<()> {
     let candidate = number(version)?;
     let current = fs::read_to_string("/etc/ysnp/angie.version")?;
-    if candidate <= number(current.trim())?.max(number("1.12.8-r0")?) {
+    if !newer(version, current.trim())
+        || candidate <= number(current.trim())?.max(number("1.12.8-r0")?)
+    {
         return Err("newer Angie release required".into());
     }
     if unsafe { libc::geteuid() } != 0 {
@@ -225,6 +316,9 @@ pub(super) fn stage(version: &str) -> Result<()> {
     if unsafe { libc::flock(dir.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return Err("another Angie update is running".into());
     }
+    if base.join(version).try_exists()? {
+        return verify_pair(version);
+    }
     for item in fs::read_dir(&base)? {
         let name = item?.file_name();
         if let Some(value) = name.to_str()
@@ -234,14 +328,29 @@ pub(super) fn stage(version: &str) -> Result<()> {
             return Err("already staged or older Angie release".into());
         }
     }
-    let work = base.join(format!(".stage-{}", std::process::id()));
+    let temp = Temporary::new()?;
+    stage_pair(&temp.0, version, None)?;
+    let work = base.join(format!(
+        ".stage-{}",
+        ysnp::store::managed::random_hex::<10>()?
+    ));
     fs::DirBuilder::new().mode(0o700).create(&work)?;
-    let result = stage_pair(&work, version).and_then(|_| {
-        fs::rename(work.join("ready"), base.join(version))?;
+    let result = (|| -> Result<()> {
+        for (name, _) in FILES {
+            let file = format!("{name}-{version}.apk");
+            let dest = work.join(&file);
+            fs::copy(temp.0.join(&file), &dest)?;
+            fs::set_permissions(&dest, fs::Permissions::from_mode(0o600))?;
+            fs::File::open(dest)?.sync_all()?;
+        }
+        fs::File::open(&work)?.sync_all()?;
+        fs::rename(&work, base.join(version))?;
         dir.sync_all()?;
         Ok(())
-    });
-    fs::remove_dir_all(&work)?;
+    })();
+    if result.is_err() {
+        let _ = fs::remove_dir_all(work);
+    }
     result
 }
 
@@ -296,4 +405,90 @@ mod tests {
         assert!(elf(&b).is_err());
         assert!(elf(&b[..8]).is_err());
     }
+}
+
+use ysnp::engine::Slot;
+#[derive(Clone)]
+pub(crate) struct Engine {
+    pub version: String,
+    slot: Slot,
+    baseline: Option<String>,
+}
+impl Engine {
+    pub(crate) fn configure(&self, command: &mut Command) {
+        let Some(expected) = &self.baseline else {
+            return;
+        };
+        command
+            .env(
+                "YSNP_ENGINE_SLOT",
+                if self.slot == Slot::A { "a" } else { "b" },
+            )
+            .env("YSNP_ENGINE_DIGEST", expected);
+    }
+    pub(crate) fn unused(&self) -> Slot {
+        if self.slot == Slot::A {
+            Slot::B
+        } else {
+            Slot::A
+        }
+    }
+    pub(crate) fn remove(&self) {
+        if self.slot != Slot::Image {
+            let _ = fs::remove_dir_all(slot_dir(self.slot));
+        }
+    }
+}
+fn slot_dir(slot: Slot) -> &'static Path {
+    if slot == Slot::A {
+        Path::new("/opt/angie/run/engine/a")
+    } else {
+        Path::new("/opt/angie/run/engine/b")
+    }
+}
+pub(crate) fn activate(version: Option<&str>, slot: Slot) -> Result<Engine> {
+    let bundled = fs::read_to_string("/etc/ysnp/angie.version")?
+        .trim()
+        .to_owned();
+    let floor = number(&bundled)?;
+    if floor < number("1.12.8-r0")? {
+        return Err("unsupported image baseline".into());
+    }
+    let Some(version) = version.filter(|s| newer(s, &bundled)) else {
+        return Ok(Engine {
+            version: bundled,
+            slot: Slot::Image,
+            baseline: None,
+        });
+    };
+    let temp = verified(version)?;
+    let dir = slot_dir(slot);
+    let meta = dir.parent().unwrap().symlink_metadata()?;
+    if !meta.is_dir() || meta.uid() != 0 || meta.mode() & 0o022 != 0 || slot == Slot::Image {
+        return Err("invalid engine slot".into());
+    }
+    if dir.try_exists()? {
+        fs::remove_dir_all(dir)?
+    }
+    fs::DirBuilder::new().mode(0o700).create(dir)?;
+    let ready = temp.0.join("ready");
+    for (source, target) in [
+        ("sbin/angie-debug", "angie-debug"),
+        (
+            "modules/ngx_http_headers_more_filter_module-debug.so",
+            "headers.so",
+        ),
+    ] {
+        let dest = dir.join(target);
+        fs::copy(ready.join(source), &dest)?;
+        fs::set_permissions(dest, fs::Permissions::from_mode(0o555))?;
+    }
+    let baseline = fs::read_to_string(ready.join("meta/angie.sha256"))?;
+    ysnp::engine::Baseline::parse(&baseline)?;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o555))?;
+    Ok(Engine {
+        version: version.into(),
+        slot,
+        baseline: Some(baseline),
+    })
 }

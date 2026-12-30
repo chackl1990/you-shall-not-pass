@@ -48,7 +48,7 @@ RUN set -eu; \
       else test "$version" = "$core"; fi; \
       apk --keys-dir /vendor-keys extract --no-chown --destination /package "$1"; \
     done; \
-    mkdir -p /jail/run/config /jail/run/gateway /jail/run/certificates /jail/etc/angie /jail/etc/ssl/certs /jail/lib /jail/usr/lib/angie/modules /jail/usr/sbin /jail/var/cache/angie /jail/var/log/angie; \
+    mkdir -p /jail/run/engine /jail/run/console /jail/run/ysnp /jail/run/config /jail/run/gateway /jail/run/certificates /jail/etc/angie /jail/etc/ssl/certs /jail/lib /jail/usr/lib/angie/modules /jail/usr/sbin /jail/var/cache/angie /jail/var/log/angie; \
     cp -L /lib/ld-musl-*.so.1 /jail/lib/; \
     cp -L /usr/lib/libz.so.1 /usr/lib/libpcre2-8.so.0 /usr/lib/libssl.so.3 /usr/lib/libcrypto.so.3 /jail/usr/lib/; \
     cp -L /etc/ssl/certs/ca-certificates.crt /jail/etc/ssl/certs/; \
@@ -56,7 +56,7 @@ RUN set -eu; \
     cp /package/usr/sbin/angie-debug /jail/usr/sbin/; \
     cp /package/usr/lib/angie/modules/ngx_http_headers_more_filter_module-debug.so /jail/usr/lib/angie/modules/; \
     mkdir -p /tools/etc/apk /tools/lib/apk/db /tools/var/lib/ysnp-updates /tools/usr/lib /tools/sbin /tools/lib /tools/etc/ssl/certs; \
-    mkdir -p /tools/run/ysnp /tools/run/ysnp-jobs /tools/run/ysnp-management /tools/var/lib/ysnp-gateway /tools/var/lib/ysnp-console; \
+    mkdir -p /tools/run/ysnp-members /tools/run/ysnp-sources /tools/run/ysnp-patch /tools/run/ysnp /tools/run/ysnp-jobs /tools/run/ysnp-management /tools/var/lib/ysnp-gateway /tools/var/lib/ysnp-console; \
     chown 111:111 /tools/var/lib/ysnp-gateway; \
     chmod 0700 /tools/var/lib/ysnp-gateway; \
     chown 110:110 /tools/var/lib/ysnp-console; \
@@ -74,6 +74,9 @@ RUN set -eu; \
     sed 's|  /jail/|  /|' /tmp/digests > /angie.sha256; \
     chmod -R a-w /jail
 COPY --chmod=0444 dockerbuild/rust/ysnp.conf /jail/etc/angie/ysnp.conf
+RUN set -eu; for slot in a b; do \
+    sed "1c load_module /run/engine/$slot/headers.so;" /jail/etc/angie/ysnp.conf >"/jail/etc/angie/ysnp-$slot.conf"; \
+    chmod 0444 "/jail/etc/angie/ysnp-$slot.conf"; done
 
 FROM scratch AS runtime
 COPY --from=engine /tools/ /

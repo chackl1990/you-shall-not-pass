@@ -26,6 +26,8 @@ use super::{
 use serde_json::{Value, json};
 #[path = "setup.rs"]
 mod setup;
+#[path = "updates.rs"]
+mod updates;
 use argon2::password_hash::rand_core::{OsRng, RngCore};
 use sha2::{Digest, Sha256};
 use std::{
@@ -327,7 +329,7 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
             false
         }
         (Some(m @ ("GET" | "POST")), route) if managed && diagnostics::path(route) => m == "POST",
-        (Some("GET"), "/backups") if managed => false,
+        (Some("GET"), "/backups" | "/updates/status") if managed => false,
         (Some("POST"), "/monitoring" | "/backups") if managed => true,
         (Some("GET"), "/account") => false,
         (Some("POST"), "/account") => true,
@@ -502,6 +504,17 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
                             | "certificate"
                     ),
                     "/locks" => matches!(k, "lock_id" | "confirm"),
+                    "/updates" if managed => matches!(
+                        k,
+                        "action"
+                            | "source"
+                            | "tag"
+                            | "sha"
+                            | "version"
+                            | "interval_hours"
+                            | "_sealed"
+                            | "_form"
+                    ),
                     "/updates" => matches!(k, "action" | "channel" | "tag" | "confirm"),
                     _ => false,
                 };
@@ -516,6 +529,7 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
                                 | "/monitoring"
                                 | "/backups"
                                 | "/migration"
+                                | "/updates"
                         ) {
                             textarea(v)?
                         } else {
@@ -620,6 +634,8 @@ impl Console {
         }
         let limit = if args == ["compatibility"] {
             192 * 1024
+        } else if args == ["details"] {
+            16384
         } else if args == ["inventory"] {
             96 * 1024
         } else {
@@ -630,7 +646,16 @@ impl Console {
             limit,
             matches!(
                 args,
-                ["stage" | "check" | "inventory" | "compatibility" | "activate"]
+                [
+                    "stage"
+                        | "check"
+                        | "inventory"
+                        | "compatibility"
+                        | "configure"
+                        | "angie"
+                        | "restart",
+                    ..
+                ]
             ),
         )
     }
@@ -750,6 +775,21 @@ impl Console {
                 return Ok(response("403 Forbidden", "", ""));
             }
             if actor.managed {
+                if r.path == "/updates/status" {
+                    drop(state);
+                    return self.update_status();
+                }
+                if r.path == "/updates" {
+                    let e = self.editor(
+                        &mut state,
+                        &r,
+                        actor,
+                        peer,
+                        r.post && get("action") != "check",
+                    )?;
+                    drop(state);
+                    return self.updates(&e, r.post);
+                }
                 if r.path == "/config" {
                     let e = self.editor(&mut state, &r, actor, peer, r.post)?;
                     drop(state);
@@ -1155,7 +1195,7 @@ impl Console {
                     let channel = get("channel");
                     args.extend(["channel", channel]);
                     match channel {
-                        "release" | "prerelease" => (),
+                        "release" | "prerelease" | "main" => (),
                         "custom" if ysnp::valid_tag(get("tag")) => args.push(get("tag")),
                         _ => {
                             drop(state);

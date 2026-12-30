@@ -1,6 +1,7 @@
 //! Certificate records and filesystem transactions shared by management and
 //! the renewal worker. All responses are projections, never raw store rows.
 mod acme;
+pub use acme::{activity, reserve_restart};
 mod files;
 pub mod renewal;
 use crate::{

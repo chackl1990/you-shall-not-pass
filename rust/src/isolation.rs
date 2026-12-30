@@ -60,7 +60,7 @@ pub fn landlock(paths: &[(&str, u64)]) -> Result<()> {
 
 // Grant individual inodes only. A neighbouring backup, key or plugin must
 // never become readable simply because it lives in the same directory.
-pub fn angie() -> Result<()> {
+pub fn angie(slot: crate::engine::Slot) -> Result<()> {
     use std::{ffi::CString, fs, os::unix::fs::MetadataExt};
     const READ: u64 = 4;
     const EXEC: u64 = 1;
@@ -71,14 +71,14 @@ pub fn angie() -> Result<()> {
         "/lib/ld-musl-x86_64.so.1"
     };
     let mut paths = vec![
-        (crate::engine::ANGIE, READ | EXEC),
+        (slot.paths()[0], READ | EXEC),
         (loader, READ | EXEC),
         ("/usr/lib/libz.so.1", READ),
         ("/usr/lib/libcrypto.so.3", READ),
         ("/usr/lib/libssl.so.3", READ),
         ("/usr/lib/libpcre2-8.so.0", READ),
-        (crate::engine::MODULE, READ),
-        ("/etc/angie/ysnp.conf", READ),
+        (slot.paths()[1], READ),
+        (slot.config(), READ),
         ("/etc/ssl/certs/ca-certificates.crt", READ),
         ("/etc/resolv.conf", READ),
     ];
@@ -96,11 +96,34 @@ pub fn angie() -> Result<()> {
     }
     for &(path, _) in &paths {
         let meta = fs::symlink_metadata(path)?;
-        if !meta.is_file()
-            || meta.uid() != 0
-            || meta.mode() & 0o022 != 0
-            || flags(path)?.f_flag & libc::ST_RDONLY == 0
-        {
+        let mount = flags(path)?;
+        if path.starts_with("/run/engine/") {
+            // Verified patches occupy one sealed-by-permission slot. UID 100
+            // gets no directory rights and no write access to either file.
+            let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
+            checked(unsafe { libc::statfs(c"/run/engine".as_ptr(), &mut stat) } as _)?;
+            let dir = fs::symlink_metadata("/run/engine")?;
+            let sub = fs::symlink_metadata(
+                std::path::Path::new(path)
+                    .parent()
+                    .ok_or("missing engine directory")?,
+            )?;
+            let bits = libc::ST_NOSUID | libc::ST_NODEV;
+            if i128::from(stat.f_type) != i128::from(libc::TMPFS_MAGIC)
+                || mount.f_flag & (bits | libc::ST_NOEXEC) != bits
+                || mount.f_blocks.saturating_mul(mount.f_frsize) > (72 << 20)
+                || meta.nlink() != 1
+                || meta.mode() & 0o7777 != 0o555
+                || [dir, sub].iter().any(|d| {
+                    !d.is_dir() || d.dev() != meta.dev() || d.uid() != 0 || d.mode() & 0o022 != 0
+                })
+            {
+                return Err("untrusted Angie patch slot".into());
+            }
+        } else if mount.f_flag & libc::ST_RDONLY == 0 {
+            return Err("writable Angie input".into());
+        }
+        if !meta.is_file() || meta.uid() != 0 || meta.mode() & 0o022 != 0 {
             return Err("unsafe Angie input".into());
         }
     }

@@ -32,6 +32,12 @@ pub(super) enum Operation {
     Diagnostic {
         command: ysnp::diagnostics::Command,
     },
+    Update {
+        task: String,
+        source: String,
+        tag: String,
+        hours: u16,
+    },
     Profile,
     Logs {
         query: ysnp::logbook::Query,
@@ -175,6 +181,45 @@ impl Request {
         }
         match self.operation {
             Diagnostic { command } => ysnp::diagnostics::run(data, writer()?, name, command),
+            Update {
+                task,
+                source,
+                tag,
+                hours,
+            } => writer()?.write(data, |db, _| {
+                managed::admin(db, name)?;
+                let action = match task.as_str() {
+                    "check" => {
+                        if !(1..=168).contains(&hours)
+                            || !matches!(source.as_str(), "latest" | "preview" | "main" | "custom")
+                            || (if source == "custom" {
+                                !ysnp::valid_tag(&tag)
+                            } else {
+                                !tag.is_empty()
+                            })
+                        {
+                            return Err("invalid update preferences".into());
+                        }
+                        let mut settings = managed::all(db, "updates")?
+                            .into_iter()
+                            .next()
+                            .unwrap_or(json!({}));
+                        settings["source"] = json!(source);
+                        settings["tag"] = json!(tag);
+                        settings["interval_hours"] = json!(hours);
+                        managed::save(db, "updates", &mut settings)?;
+                        "Requested update check"
+                    }
+                    "stage" => "Requested signed application update",
+                    "patch" => "Requested Angie patch",
+                    "restart_app" => "Requested application restart",
+                    "restart_nginx" => "Requested Angie restart",
+                    "restart" => "Requested container restart",
+                    _ => return Err("invalid service operation".into()),
+                };
+                managed::audit(db, name, action, "admin")?;
+                Ok(json!({"ok":true}))
+            }),
             Account { stamp, command } => {
                 ysnp::management::account::action(data, writer()?, name, &stamp, command)
             }
@@ -320,6 +365,7 @@ pub(super) fn command() -> Result<()> {
     let writes = matches!(
         request.operation,
         Operation::Api { .. }
+            | Operation::Update { .. }
             | Operation::Diagnostic { .. }
             | Operation::Attempt { .. }
             | Operation::Backup { .. }

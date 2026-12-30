@@ -65,6 +65,7 @@ enum Request {
         domain: String,
     },
     Work {},
+    Status {},
     ReserveRestart {},
 }
 
@@ -178,6 +179,19 @@ async fn control(stream: UnixStream, state: Shared, port: u16) -> io::Result<()>
         Ok(req) if frame.ends_with(b"\n") => req,
         _ => return socket.get_mut().write_all(INVALID).await,
     };
+    if matches!(request, Request::Status {}) {
+        let code = {
+            let registry = state.lock().unwrap();
+            if registry.restart {
+                b'R'
+            } else if registry.workers != 0 {
+                b'B'
+            } else {
+                b'I'
+            }
+        };
+        return socket.get_mut().write_all(&[code]).await;
+    }
     let probe = if let Request::Probe { domain } = &request {
         Some(domain.clone())
     } else {

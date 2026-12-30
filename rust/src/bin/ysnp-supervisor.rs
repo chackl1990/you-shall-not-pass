@@ -99,14 +99,27 @@ fn signed_metadata(path: &Path, key: &VerifyingKey) -> Result<Manifest> {
     open(&path.join("manifest.sig"), 64)?
         .take(65)
         .read_to_end(&mut sig)?;
-    key.verify_strict(&bytes, &Signature::from_slice(&sig)?)?;
-    let signed: Manifest = serde_json::from_slice(&bytes)?;
+    signed_bytes(&bytes, &sig, key)
+}
+fn signed_bytes(bytes: &[u8], sig: &[u8], key: &VerifyingKey) -> Result<Manifest> {
+    if bytes.is_empty() || bytes.len() > 65536 {
+        return Err("invalid signed metadata length".into());
+    }
+    key.verify_strict(bytes, &Signature::from_slice(sig)?)?;
+    let signed: Manifest = serde_json::from_slice(bytes)?;
     if signed.repository != REPO
         || signed.architecture != std::env::consts::ARCH
         || !github::valid_tag(&signed.tag)
         || !releases::commit_id(&signed.commit)
         || signed.files.len() != FILES.len()
-        || !FILES.iter().all(|n| signed.files.contains_key(*n))
+        || !FILES.iter().all(|n| {
+            signed.files.get(*n).is_some_and(|hash| {
+                hash.len() == 64
+                    && hash
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+            })
+        })
     {
         return Err("untrusted release metadata".into());
     }
@@ -152,7 +165,6 @@ fn update(args: &[String]) -> Result<()> {
             rev,
             &VerifyingKey::from_public_key_pem(KEY)?,
         ),
-        [op, version] if op == "angie" => apk::stage(version),
         _ => releases::command(args, &VerifyingKey::from_public_key_pem(KEY)?),
     }
 }

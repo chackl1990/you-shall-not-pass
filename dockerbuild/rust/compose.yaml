@@ -36,6 +36,10 @@ services:
       - /run/ysnp:rw,noexec,nosuid,nodev,size=1m,uid=112,gid=0,mode=2710
       - /run/ysnp-members:rw,noexec,nosuid,nodev,size=1m,uid=0,gid=111,mode=2710
       - /run/ysnp-sources:rw,noexec,nosuid,nodev,size=160m,uid=0,gid=0,mode=0711
+      - /run/ysnp-patch:rw,noexec,nosuid,nodev,size=160m,uid=0,gid=0,mode=0700
+      # PID 1 alone can publish a verified signed pair. Angie receives only
+      # the active executable and module in its per-inode Landlock policy.
+      - /opt/angie/run/engine:rw,exec,nosuid,nodev,size=72m,uid=0,gid=0,mode=0755
       - /run/ysnp-jobs:rw,noexec,nosuid,nodev,size=16m,uid=0,gid=0,mode=0700
       - /opt/angie/run/ysnp:rw,noexec,nosuid,nodev,size=1m,uid=100,gid=111,mode=2750
       - /opt/angie/run/console:rw,noexec,nosuid,nodev,size=1m,uid=110,gid=101,mode=2750

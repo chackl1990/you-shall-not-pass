@@ -1,4 +1,6 @@
 use super::*;
+#[path = "maintenance.rs"]
+pub(super) mod maintenance;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 
 use std::path::PathBuf;
@@ -18,28 +20,33 @@ struct State {
     channel: Channel,
     selected: Option<String>,
     previous: Option<String>,
+    #[serde(default)]
+    info: maintenance::Details,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Default, Serialize, Deserialize, PartialEq, Clone)]
 #[serde(rename_all = "lowercase")]
 enum Channel {
     #[default]
     Release,
     Prerelease,
+    Main,
     Custom(String),
 }
 
 impl Channel {
     fn parse(args: &[String]) -> Result<Self> {
         match args {
+            [s] if s == "main" => Ok(Self::Main),
             [s] if s == "release" => Ok(Self::Release),
             [s] if s == "prerelease" => Ok(Self::Prerelease),
             [s, t] if s == "custom" && github::valid_tag(t) => Ok(Self::Custom(t.clone())),
-            _ => Err("Choose release, prerelease or custom TAG".into()),
+            _ => Err("Choose release, prerelease, main or custom TAG".into()),
         }
     }
     fn args(&self) -> Result<(&str, Option<&str>)> {
         match self {
+            Self::Main => Ok(("main", None)),
             Self::Release => Ok(("release", None)),
             Self::Prerelease => Ok(("prerelease", None)),
             Self::Custom(tag) if github::valid_tag(tag) => Ok(("custom", Some(tag))),
@@ -52,13 +59,14 @@ fn read(root: &Path) -> Result<State> {
     if !file.try_exists()? {
         return Ok(State::default());
     }
-    let st: State = serde_json::from_reader(open(&file, 512)?)?;
+    let st: State = serde_json::from_reader(open(&file, 16384)?)?;
     for id in [&st.selected, &st.previous].into_iter().flatten() {
         if !commit_id(id) {
             return Err("invalid update selection".into());
         }
     }
     st.channel.args()?;
+    st.info.validate()?;
     Ok(st)
 }
 fn save(root: &Path, st: &State) -> Result<()> {
@@ -92,11 +100,22 @@ fn selected(root: &Path, id: Option<&str>, key: &VerifyingKey) -> Result<PathBuf
     Ok(path)
 }
 
+#[cfg(test)]
 fn prepare(
     root: &Path,
     key: &VerifyingKey,
     tag: &str,
     pre: bool,
+    fetch: impl FnMut(&str, &mut dyn Write, u64) -> Result<()>,
+) -> Result<()> {
+    prepare_verified(root, key, tag, pre, None, fetch)
+}
+fn prepare_verified(
+    root: &Path,
+    key: &VerifyingKey,
+    tag: &str,
+    pre: bool,
+    expected: Option<&Manifest>,
     mut fetch: impl FnMut(&str, &mut dyn Write, u64) -> Result<()>,
 ) -> Result<()> {
     if !github::valid_tag(tag) {
@@ -121,7 +140,10 @@ fn prepare(
         download("manifest.json", 65536)?;
         download("manifest.sig", 64)?;
         let signed = signed_metadata(&stage, key)?;
-        if signed.tag != tag || signed.prerelease != pre {
+        if signed.tag != tag
+            || signed.prerelease != pre
+            || expected.is_some_and(|value| value != &signed)
+        {
             return Err("release channel or tag mismatch".into());
         }
         let mut st = read(root)?;
@@ -145,6 +167,7 @@ fn prepare(
         }
         if st.selected.as_deref() != Some(&id) {
             st.previous = st.selected.replace(id.clone());
+            st.info.application_pending = true;
             save(root, &st)?;
         }
         println!("Verified {tag} ({id}). Activation requires a restart.");
@@ -157,6 +180,7 @@ fn rollback(root: &Path, key: &VerifyingKey) -> Result<()> {
     let mut st = read(root)?;
     selected(root, st.previous.as_deref(), key)?;
     std::mem::swap(&mut st.selected, &mut st.previous);
+    st.info.application_pending = true;
     save(root, &st)
 }
 pub(super) fn command(args: &[String], key: &VerifyingKey) -> Result<()> {
@@ -169,39 +193,47 @@ pub(super) fn command(args: &[String], key: &VerifyingKey) -> Result<()> {
     {
         return Err("private root-owned update directory required".into());
     }
+    if matches!(args,[op] if op=="status"||op=="details") {
+        let state = read(root)?;
+        if args[0] == "status" {
+            println!(
+                r#"{{"channel":{},"selected":{},"previous":{}}}"#,
+                serde_json::to_string(&state.channel)?,
+                serde_json::to_string(&state.selected)?,
+                serde_json::to_string(&state.previous)?
+            );
+        } else {
+            println!("{}", maintenance::view(root, &state)?);
+        }
+        return Ok(());
+    }
+    if args == ["watch"] {
+        return maintenance::watch(root, key);
+    }
+    if let [op, service] = args
+        && op == "restart"
+    {
+        return maintenance::restart(service, key);
+    }
     let lock = fs::File::open(root)?;
     lock.try_lock()?;
     match args {
-        [op] if op == "status" => println!("{}", serde_json::to_string(&read(root)?)?),
         [op] if op == "rollback" => rollback(root, key)?,
         [op, mode] if op == "launch" && matches!(mode.as_str(), "run" | "check") => {
-            let st = read(root)?;
-            let dir = selected(root, st.selected.as_deref(), key)?;
+            let dir = maintenance::startup(root, key, mode)?;
             drop(lock);
             return super::runtime::launch(&dir, mode);
         }
         [op, rest @ ..] if op == "channel" => {
             let mut state = read(root)?;
             state.channel = Channel::parse(rest)?;
+            state.info.clear();
             save(root, &state)?;
+            maintenance::publish(&state)?;
             println!("Channel saved. Run check or stage separately.");
         }
-        [op, rest @ ..] if matches!(op.as_str(), "check" | "stage") => {
-            let source = if rest.is_empty() {
-                read(root)?.channel
-            } else {
-                Channel::parse(rest)?
-            };
-            let (channel, custom) = source.args()?;
-            let repo = github::Github::new()?;
-            let (tag, pre) = repo.resolve(channel, custom)?;
-            if op == "check" {
-                println!("Published tag: {tag}. Staging requires signed assets.");
-            } else {
-                prepare(root, key, &tag, pre, |name, out, max| {
-                    repo.asset(&tag, name, out, max)
-                })?;
-            }
+        [op, rest @ ..] if matches!(op.as_str(), "check" | "stage" | "configure" | "angie") => {
+            maintenance::change(root, key, op, rest)?
         }
         _ => return Err("Use channel, check, stage, status, rollback or angie VERSION".into()),
     }
@@ -279,7 +311,7 @@ fn channels_persist_without_selecting_code() -> Result<()> {
         assert!(read(&dir)?.selected.is_none());
     }
     for parts in [
-        vec!["main".into()],
+        vec!["main".into(), "bad".into()],
         vec!["custom".into()],
         vec!["custom".into(), "../branch".into()],
     ] {

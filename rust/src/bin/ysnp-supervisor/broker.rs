@@ -14,9 +14,23 @@ fn allowed(args: &[String]) -> bool {
     match args {
         [op] => matches!(
             op.as_str(),
-            "status" | "check" | "stage" | "inventory" | "compatibility"
+            "status" | "details" | "check" | "stage" | "inventory" | "compatibility"
         ),
-        [op, src] => op == "channel" && matches!(src.as_str(), "release" | "prerelease"),
+        [op, src] => match op.as_str() {
+            "channel" => matches!(src.as_str(), "release" | "prerelease" | "main"),
+            "restart" => matches!(src.as_str(), "app" | "angie" | "docker"),
+            "stage" => super::releases::commit_id(src),
+            "angie" => super::apk::number(src).is_ok(),
+            _ => false,
+        },
+        [op, hours, source, tail @ ..] if op == "configure" => {
+            hours.parse::<u16>().is_ok_and(|n| (1..=168).contains(&n))
+                && match source.as_str() {
+                    "release" | "prerelease" | "main" => tail.is_empty(),
+                    "custom" => matches!(tail,[tag] if github::valid_tag(tag)),
+                    _ => false,
+                }
+        }
         [op, src, tag] => op == "channel" && src == "custom" && github::valid_tag(tag),
         _ => false,
     }
@@ -129,7 +143,10 @@ pub(super) fn serve(
                 if report { 192 * 1024 } else { 96 * 1024 },
             )
         } else {
-            ("/usr/local/bin/ysnp-supervisor", 2048)
+            (
+                "/usr/local/bin/ysnp-supervisor",
+                if args[0] == "details" { 16384 } else { 2048 },
+            )
         };
         let mut command = Command::new(program);
         if !inventory {
@@ -146,10 +163,7 @@ pub(super) fn serve(
             // Never forward database diagnostics or secrets to logs or the UI.
             "Unavailable".to_owned()
         } else {
-            eprintln!(
-                "Update command failed: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
+            eprintln!("Update command failed. No unverified package was activated.");
             "Update failed. Check the container log. No unverified package was activated.".into()
         };
         channel.write_all(&(text.len() as u32).to_be_bytes())?;

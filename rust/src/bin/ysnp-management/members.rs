@@ -48,6 +48,12 @@ fn peer(channel: &UnixStream, uid: u32) -> Result<()> {
 pub fn request(job: Job) -> Result<Value> {
     let mut channel = UnixStream::connect(ENDPOINT)?;
     peer(&channel, 0)?;
+    // A password change verifies the old password and hashes the new one.
+    // Leave room for both operations and SQLite's busy timeout, within the
+    // renderer's 30 s deadline. Other calls retain the short IPC timeout.
+    if matches!(job, Job::Credential { .. }) {
+        channel.set_read_timeout(Some(Duration::from_secs(20)))?;
+    }
     let mut input = serde_json::to_vec(&job)?;
     if input.len() > 8192 {
         return Err("oversized member request".into());

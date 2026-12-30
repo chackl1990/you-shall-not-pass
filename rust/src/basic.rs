@@ -1115,6 +1115,13 @@ impl Accounts {
         matches.sort_by_key(|m| !m.enrolled);
         Ok(matches.into_iter().next())
     }
+    // Never fall back to a second, less restrictive list with the same
+    // username when one of the credentials has an unknown state.
+    pub fn suspend(&mut self, uid: i64, name: &str) {
+        if self.candidate(uid, name).is_some() {
+            self.by_name.remove(name);
+        }
+    }
     pub fn refresh(&mut self, uid: i64, name: &str, update: &Value) -> Result<()> {
         if let Some(member) = self
             .by_name

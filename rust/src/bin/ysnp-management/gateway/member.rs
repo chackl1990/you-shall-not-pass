@@ -182,23 +182,39 @@ fn update(
     m: &Candidate,
     op: Credential,
 ) -> Result<Value> {
-    let reply = request(Job::Credential {
+    let change = !matches!(op, Credential::Verify { .. });
+    let outcome = request(Job::Credential {
         scope: scope.into(),
         uid: m.id,
         stamp: m.stamp.clone(),
         op,
-    })?;
-    if reply["ok"] == true && reply.get("hash").is_some() {
+    })
+    .and_then(|reply| {
+        if reply["ok"] == true && change {
+            checks.browser.invalidate(m.id)?;
+            for account in checks
+                .hosts
+                .values_mut()
+                .filter_map(|h| h.accounts.as_mut())
+            {
+                account.refresh(m.id, name, &reply)?;
+            }
+        }
+        Ok(reply)
+    });
+    if change && outcome.is_err() {
+        // The worker may have committed before its reply was lost. Drop the
+        // old verifier and tickets until the next authoritative snapshot.
         for account in checks
             .hosts
             .values_mut()
             .filter_map(|h| h.accounts.as_mut())
         {
-            account.refresh(m.id, name, &reply)?;
+            account.suspend(m.id, name);
         }
         checks.browser.invalidate(m.id)?;
     }
-    Ok(reply)
+    outcome
 }
 
 #[allow(clippy::too_many_arguments)]

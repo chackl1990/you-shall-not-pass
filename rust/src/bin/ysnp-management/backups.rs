@@ -1,0 +1,159 @@
+use super::{editor::Editor, ui::escape, *};
+use std::fmt::Write as _;
+use ysnp::backups::Command;
+
+fn time(v: &Value) -> String {
+    v.as_i64()
+        .map(|n| format!(r#"<time data-time="{n}">{n}</time>"#))
+        .unwrap_or_else(|| "—".into())
+}
+pub(super) fn allowed(key: &str) -> bool {
+    matches!(
+        key,
+        "_form" | "_sealed" | "action" | "interval" | "keep" | "backup_id" | "ack"
+    )
+}
+fn page(e: &Editor<'_>, view: &Value) -> Result<String> {
+    let entries = view["entries"]
+        .as_array()
+        .ok_or("snapshot list unavailable")?;
+    let schedule = &view["policy"];
+    let csrf = e.plain();
+    if view["pending"] == true {
+        return Ok(r#"<div class="alert alert-warning">A restore is pending. Changes are locked until the container restarts.</div>"#.into());
+    }
+    let selected = e.get("restore");
+    if !selected.is_empty() {
+        if !entries.iter().any(|entry| entry["name"] == selected) {
+            return Err("unknown snapshot".into());
+        }
+        let name = escape(selected);
+        return Ok(format!(
+            r#"<section class="card"><div class="card-header"><h2 class="card-title">Restore snapshot</h2></div>
+        <form class="card-body" method="post" action="/backups" data-sealed>{}
+        <input type="hidden" name="action" value="restore"><input type="hidden" name="backup_id" value="{name}" data-secret disabled>
+        <p>Restore <code>{name}</code> and restart the container. A new manual safety snapshot is created first.</p>
+        <div class="alert alert-warning">This replaces the database, master key, certificates, provider files and country data. Existing sessions and API tokens expire. Local logs and other backups stay in place.</div>
+        <label class="form-check"><input class="form-check-input" type="checkbox" name="ack" value="1" required><span class="form-check-label">I can sign in as an administrator from this backup and understand that newer changes will be replaced.</span></label>
+        {}<div class="d-flex gap-2"><button class="btn btn-danger">Restore and restart</button><a class="btn" href="/backups">Cancel</a></div>
+        </form></section>"#,
+            e.signed(),
+            e.confirm()
+        ));
+    }
+    let mut html = format!(
+        r#"<div class="alert alert-warning d-block"><strong>Backups contain unencrypted credentials and keys.</strong> Protect <code>/data/backups</code> and keep an encrypted copy off this host. Save logs separately. The backup includes the database, keys, certificates and provider files.</div>
+    <div class="row row-cards mb-3"><section class="col-lg-7"><form method="post" action="/backups" class="card card-body">{csrf}
+        <input type="hidden" name="action" value="schedule"><h2 class="card-title">Scheduled backups</h2>
+        <div class="row g-2 align-items-end"><div class="col-sm-5"><label class="form-label" for="interval">Frequency</label><select class="form-select" name="interval" id="interval">"#
+    );
+    for (key, label) in [
+        ("off", "Off"),
+        ("hourly", "Hourly"),
+        ("daily", "Daily"),
+        ("weekly", "Weekly"),
+    ] {
+        write!(
+            html,
+            r#"<option value="{key}"{}>{label}</option>"#,
+            if schedule["interval"] == key {
+                " selected"
+            } else {
+                ""
+            }
+        )?;
+    }
+    write!(
+        html,
+        r#"</select></div><div class="col-sm-3"><label class="form-label" for="keep">Keep</label><input id="keep" class="form-control" name="keep" type="number" min="1" max="100" required value="{}"></div>
+        <div class="col-sm-4"><button class="btn btn-primary">Save schedule</button></div></div>
+        <p class="form-hint">Only scheduled snapshots are removed automatically. The schedule is checked hourly and at startup.</p>
+        <div>Next due · {}</div></form></section>
+        <section class="col-lg-5"><div class="card card-body h-100"><h2 class="card-title">Manual backup</h2>
+        <p>Verify a copy before upgrading. Verification reads the stored checksums without replacing the running installation.</p>
+        <form method="post" action="/backups">{csrf}<button class="btn btn-primary" name="action" value="create">Create backup</button></form></div></section></div>"#,
+        schedule["keep"].as_u64().unwrap_or(7),
+        time(&schedule["next"])
+    )?;
+    if schedule["failure"].is_number() {
+        write!(
+            html,
+            r#"<p class="alert alert-danger">Scheduled backup failed at {}. Check permissions and disk space.</p>"#,
+            time(&schedule["failure"])
+        )?;
+    }
+    write!(
+        html,
+        r#"<section class="card"><div class="card-header"><h2 class="card-title">Local snapshots ({})</h2></div><div class="table-responsive"><table class="table table-vcenter"><thead><tr><th>Created</th><th>Snapshot</th><th>Size</th><th>Verification</th><th>Actions</th></tr></thead><tbody>"#,
+        entries.len()
+    )?;
+    if entries.is_empty() {
+        html.push_str(r#"<tr><td class="text-secondary" colspan="5">No snapshots yet.</td></tr>"#)
+    }
+    for entry in entries {
+        let id = escape(entry["name"].as_str().ok_or("missing snapshot name")?);
+        let size = entry["bytes"]
+            .as_u64()
+            .map(|v| format!("{} KiB", v.div_ceil(1024)))
+            .unwrap_or_else(|| "Folder".into());
+        let verified = if schedule["verified"] == entry["name"] {
+            time(&schedule["verified_at"])
+        } else {
+            "—".into()
+        };
+        write!(
+            html,
+            r#"<tr><td>{}</td><td><code>{id}</code></td><td>{size}</td><td>{verified}</td>
+        <td><form method="post" action="/backups" class="d-flex flex-wrap gap-2 align-items-center">{csrf}<input type="hidden" name="backup_id" value="{id}">
+        <button class="btn btn-sm" name="action" value="verify">Verify</button><a class="btn btn-sm" href="/backups?restore={id}">Restore</a>
+        <details><summary class="text-danger">Delete</summary><button class="btn btn-sm btn-danger" name="action" value="delete">Delete permanently</button></details></form></td></tr>"#,
+            time(&entry["created"])
+        )?;
+    }
+    html.push_str("</tbody></table></div></section>");
+    Ok(html)
+}
+impl Console {
+    pub(super) fn backups(&self, e: &Editor<'_>, post: bool) -> Result<String> {
+        if !e.admin {
+            return Err("administrator required".into());
+        }
+        let name = e.get("backup_id").to_owned();
+        let command = match (post, e.get("action")) {
+            (false, _) => Command::List,
+            (true, "create") => Command::Create,
+            (true, "schedule") => Command::Schedule {
+                interval: e.get("interval").into(),
+                keep: e.get("keep").parse()?,
+            },
+            (true, "delete") => Command::Delete { name },
+            (true, "verify") => Command::Verify { name },
+            (true, "restore") if name.is_empty() => Command::Restore {
+                name: e.secret("backup_id").into(),
+                ack: e.checkbox("ack")?,
+            },
+            _ => return Err("invalid snapshot action".into()),
+        };
+        let view = self.perform(e.name, Operation::Backup { command })?;
+        let (status, html) = if view.get("error").is_some() {
+            ("422 Unprocessable Content",r#"<div class="alert alert-danger">The backup operation failed. Check active jobs, snapshot integrity, administrator access, available space and storage permissions.</div><a class="btn" href="/backups">Back to backups</a>"#.into())
+        } else if view["restart"] == true {
+            (
+                "200 OK",
+                format!(
+                    r#"<div class="alert alert-info d-block">Restore staged. Safety snapshot <code>{}</code> is available in the backups directory. Sign in again after the container restarts.</div><a class="btn btn-primary" href="/">Return to sign-in</a>"#,
+                    escape(view["safety"].as_str().unwrap_or_default())
+                ),
+            )
+        } else if post {
+            return Ok(response("303 See Other", "Location: /backups\r\n", ""));
+        } else {
+            ("200 OK", page(e, &view)?)
+        };
+        Ok(response(
+            status,
+            "",
+            &ui::administration("Backups", &e.plain(), "/backups", &html),
+        ))
+    }
+}

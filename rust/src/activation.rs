@@ -58,3 +58,19 @@ impl Prepared {
         }
     }
 }
+
+/// A one-byte request on the private root socket never contains an executable
+/// or a path. The supervisor independently checks the pending operation.
+pub fn restart(operation: u8) -> Result<()> {
+    let mut channel = UnixStream::connect(APPLY)?;
+    channel.set_read_timeout(Some(Duration::from_secs(8)))?;
+    channel.set_write_timeout(Some(Duration::from_secs(2)))?;
+    channel.write_all(&[operation])?;
+    channel.shutdown(Shutdown::Write)?;
+    let mut answer = [0];
+    channel.read_exact(&mut answer)?;
+    if answer != [b'K'] {
+        return Err("restart refused".into());
+    }
+    Ok(())
+}

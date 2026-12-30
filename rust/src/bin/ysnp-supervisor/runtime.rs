@@ -184,13 +184,19 @@ fn console_profile(dir: &Path, mask: &libc::sigset_t) -> Result<File> {
 }
 
 enum Worker<'a> {
-    Management(&'a UnixStream, &'a File),
+    Management(&'a UnixStream, &'a File, &'a UnixStream),
     Certificates,
 }
 
 fn worker(dir: &Path, role: Worker<'_>) -> Result<i32> {
+    let startup = match &role {
+        Worker::Management(_, _, writer) => {
+            Stdio::from(std::os::fd::OwnedFd::from(writer.try_clone()?))
+        }
+        _ => Stdio::null(),
+    };
     let (binary, uid, channel) = match role {
-        Worker::Management(socket, profile) => (
+        Worker::Management(socket, profile, _) => (
             dir.join("ysnp-management"),
             SERVICE,
             Some((socket.as_raw_fd(), profile.as_raw_fd())),
@@ -219,7 +225,7 @@ fn worker(dir: &Path, role: Worker<'_>) -> Result<i32> {
     command
         .env_clear()
         .arg("serve")
-        .stdin(Stdio::null())
+        .stdin(startup)
         .process_group(0);
     // Only async-signal-safe operations between fork and exec. The certificate
     // service inherits no private descriptors. Its ELF may itself be FD 3 and
@@ -341,6 +347,7 @@ struct Children {
     members: i32,
     sources: i32,
     events: i32,
+    snapshots: i32,
 }
 
 fn send(pid: i32, sig: i32) {
@@ -359,7 +366,7 @@ fn stop_group(pid: i32) {
 }
 
 impl Children {
-    fn ids(&self) -> [i32; 10] {
+    fn ids(&self) -> [i32; 11] {
         [
             self.guard,
             self.management,
@@ -371,6 +378,7 @@ impl Children {
             self.members,
             self.sources,
             self.events,
+            self.snapshots,
         ]
     }
     fn stop(&self, sig: i32) {
@@ -393,6 +401,7 @@ impl Children {
             &mut self.members,
             &mut self.sources,
             &mut self.events,
+            &mut self.snapshots,
         ] {
             if *entry == pid {
                 *entry = 0;
@@ -573,9 +582,11 @@ pub(super) fn launch(dir: &Path, mode: &str) -> Result<()> {
         _ => return Err("YSNP_RUST_METRICS must be 0 or 1".into()),
     };
     let data = Path::new("/data");
+    let mut trial = None;
     let lease = if data.try_exists()? && ysnp::store::managed::writable(data)? {
         let lock = ysnp::store::managed::Lease::acquire(data)?;
         if mode == "run" {
+            trial = ysnp::backups::activate(data, &lock)?;
             lock.initialize(data)?;
         }
         Some(lock)
@@ -608,6 +619,7 @@ pub(super) fn launch(dir: &Path, mode: &str) -> Result<()> {
         routing,
         scrape,
         telemetry: telemetry::Link::default(),
+        restart_at: std::cell::Cell::new(None),
         socket,
     };
     let view = runtime.render(&mask, None)?;
@@ -646,7 +658,28 @@ pub(super) fn launch(dir: &Path, mode: &str) -> Result<()> {
     }
     let (client, parent) = UnixStream::pair()?;
     children.broker = broker(dir, &profile, parent, &client, lease.as_ref())?;
-    children.management = worker(dir, Worker::Management(&client, &profile))?;
+    let (mut startup, writer) = UnixStream::pair()?;
+    children.management = worker(dir, Worker::Management(&client, &profile, &writer))?;
+    drop(writer);
+    startup.set_read_timeout(Some(Duration::from_secs(30)))?;
+    let mut ack = [0u8];
+    std::io::Read::read_exact(&mut startup, &mut ack)?;
+    if ack != [b'M'] {
+        return Err("management did not start".into());
+    }
+    drop(startup);
+    if let Some(lock) = &lease {
+        if let Some(trial) = trial {
+            ysnp::backups::confirm(data, lock, trial)?;
+        }
+        let fd = lock.fd();
+        let mut job = root_command(dir, "ysnp-management", "snapshots");
+        job.arg(fd.to_string());
+        unsafe {
+            job.pre_exec(move || check(libc::fcntl(fd, libc::F_SETFD, 0)));
+        }
+        children.snapshots = job.spawn()?.id() as i32;
+    }
     drop(profile);
     drop(client);
     children.supervise(&mask, &runtime)
@@ -666,9 +699,10 @@ fn tracks_only_owned_service_processes() {
         members: 18,
         sources: 19,
         events: 20,
+        snapshots: 21,
     });
     assert!(!children.remove(15));
-    assert_eq!(children.ids(), [10, 11, 12, 13, 14, 16, 17, 18, 19, 20]);
+    assert_eq!(children.ids(), [10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21]);
     assert!(children.remove(16));
     assert!(children.remove(13));
     assert!(!children.remove(0));

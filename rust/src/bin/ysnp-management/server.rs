@@ -4,6 +4,8 @@
 pub(crate) mod admin;
 #[path = "api.rs"]
 mod api;
+#[path = "backups.rs"]
+mod backups;
 #[path = "certificate.rs"]
 mod certificate;
 #[path = "editor.rs"]
@@ -231,6 +233,18 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
     let mut parent = None;
     let (path, before) = if is_api {
         (raw_path.to_owned(), i64::MAX)
+    } else if managed && req.method == Some("GET") && raw_path.starts_with("/backups?restore=") {
+        let key = raw_path.trim_start_matches("/backups?restore=");
+        if key.is_empty()
+            || key.len() > 80
+            || !key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))
+        {
+            return Err("invalid snapshot".into());
+        }
+        filters.insert("restore".into(), key.into());
+        ("/backups".into(), i64::MAX)
     } else if managed
         && req.method == Some("GET")
         && raw_path.starts_with("/logs?")
@@ -266,7 +280,8 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
         {
             false
         }
-        (Some("POST"), "/monitoring") if managed => true,
+        (Some("GET"), "/backups") if managed => false,
+        (Some("POST"), "/monitoring" | "/backups") if managed => true,
         (Some("GET"), "/account") => false,
         (Some("POST"), "/account") => true,
         (
@@ -419,6 +434,7 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
                     }
                     "/certificates" => certificate::allowed(k),
                     "/monitoring" => report::allowed(k),
+                    "/backups" => backups::allowed(k),
                     "/migration" => matches!(k, "action" | "snapshot" | "confirm"),
                     "/locks" => matches!(k, "lock_id" | "confirm"),
                     "/updates" => matches!(k, "action" | "channel" | "tag" | "confirm"),
@@ -430,7 +446,7 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
                         k.into(),
                         if matches!(
                             path.as_str(),
-                            "/certificates" | "/dns-providers" | "/monitoring"
+                            "/certificates" | "/dns-providers" | "/monitoring" | "/backups"
                         ) {
                             textarea(v)?
                         } else {
@@ -649,6 +665,17 @@ impl Console {
                 {
                     drop(state);
                     return self.overview(actor, csrf, &r.path);
+                }
+                if r.path == "/backups" {
+                    let e = self.editor(
+                        &mut state,
+                        &r,
+                        actor,
+                        peer,
+                        r.post && get("action") == "restore",
+                    )?;
+                    drop(state);
+                    return self.backups(&e, r.post);
                 }
                 if r.path == "/monitoring" {
                     let e = self.editor(
@@ -1256,6 +1283,11 @@ pub(super) fn serve() -> Result<()> {
         let listener = tcp.try_clone()?;
         std::thread::Builder::new().spawn(move || w(listener))?;
     }
+    // The supervisor releases a restore trial only after TLS, storage and
+    // the management request workers are ready.
+    let mut startup = unsafe { UnixStream::from_raw_fd(0) };
+    startup.write_all(b"M")?;
+    drop(startup);
     work(tcp);
     Err("console stopped".into())
 }

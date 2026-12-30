@@ -1,0 +1,178 @@
+//! Same snapshot, scheduler and interrupted-restore cases as the Ruby suite.
+use super::*;
+struct Site(PathBuf, Lease);
+impl Drop for Site {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+impl Site {
+    fn new() -> Result<Self> {
+        let path = std::env::temp_dir().join(format!("ysnp-backup-{}", random()?));
+        mkdir(&path)?;
+        let lease = Lease::acquire(&path)?;
+        let site = Self(path, lease);
+        site.1.initialize(&site.0)?;
+        site.1.write(&site.0,|db,_|{
+            for (name,admin) in [("admin",true),("manager",false)]{
+                save(db,"users",&mut json!({"username":name,"admin":admin,"enabled":true,
+                "password_hash":crate::identity::hash_password("snapshot-test-password")?}))?;
+            }
+            db.execute("INSERT INTO identities(verifier,scope,fingerprint,step) VALUES('session','admin','test','full')",[])?;
+            save(db,"hosts",&mut json!({"name":"before"}))?;
+            Ok(())
+        })?;
+        Ok(site)
+    }
+    fn run(&self, command: Command) -> Result<Value> {
+        perform(&self.0, &self.1, "admin", command)
+    }
+    fn make(&self) -> Result<String> {
+        self.run(Command::Create)?;
+        Ok(self.run(Command::List)?["entries"][0]["name"]
+            .as_str()
+            .ok_or("missing snapshot")?
+            .into())
+    }
+    fn update(&self) -> Result<()> {
+        self.1.write(&self.0, |db, _| {
+            let mut service = managed::all(db, "hosts")?.remove(0);
+            service["name"] = json!("after");
+            save(db, "hosts", &mut service)?;
+            Ok(())
+        })
+    }
+    fn state(&self, expected: &str, sessions: i64) -> Result<()> {
+        self.1.read(&self.0, |db, _| {
+            assert_eq!(managed::all(db, "hosts")?[0]["name"], expected);
+            assert_eq!(
+                db.query_row("SELECT COUNT(*) FROM identities", [], |row| row
+                    .get::<_, i64>(0))?,
+                sessions
+            );
+            Ok(())
+        })
+    }
+}
+#[test]
+fn restores_checked_data_only_and_rolls_back_an_incomplete_start() -> Result<()> {
+    let s = Site::new()?;
+    let name = s.make()?;
+    s.update()?;
+    s.run(Command::Verify { name: name.clone() })?;
+    s.state("after", 1)?;
+    assert!(
+        s.run(Command::Restore {
+            name: name.clone(),
+            ack: false
+        })
+        .is_err()
+    );
+    assert!(
+        perform(
+            &s.0,
+            &s.1,
+            "manager",
+            Command::Restore {
+                name: name.clone(),
+                ack: true
+            }
+        )
+        .is_err()
+    );
+    s.run(Command::Restore {
+        name: name.clone(),
+        ack: true,
+    })?;
+    assert_eq!(
+        s.run(Command::List)?["entries"].as_array().unwrap().len(),
+        2
+    );
+    assert!(s.run(Command::Delete { name }).is_err());
+    s.state("after", 1)?;
+    let _trial = activate(&s.0, &s.1)?.ok_or("missing trial")?;
+    s.state("before", 0)?;
+    let failed = activate(&s.0, &s.1)?.ok_or("missing rollback")?;
+    confirm(&s.0, &s.1, failed)?;
+    s.state("after", 1)?;
+    assert!(!pending(&s.0)?);
+    Ok(())
+}
+#[test]
+fn modified_archives_and_expired_confirmation_are_not_activated() -> Result<()> {
+    let s = Site::new()?;
+    let name = s.make()?;
+    s.update()?;
+    s.run(Command::Restore {
+        name: name.clone(),
+        ack: true,
+    })?;
+    fs::write(s.0.join(STAGE).join("files/master.key"), b"damaged")?;
+    let trial = activate(&s.0, &s.1)?.ok_or("missing trial")?;
+    confirm(&s.0, &s.1, trial)?;
+    s.state("after", 1)?;
+    fs::write(root(&s.0)?.join(&name), b"broken")?;
+    assert!(s.run(Command::Verify { name }).is_err());
+    assert!(
+        s.run(Command::Delete {
+            name: "../gate.sqlite".into()
+        })
+        .is_err()
+    );
+    assert!(
+        s.run(Command::Schedule {
+            interval: "daily".into(),
+            keep: 0
+        })
+        .is_err()
+    );
+    Ok(())
+}
+#[test]
+fn scheduled_retention_spares_manual_snapshots_and_skips_busy_jobs() -> Result<()> {
+    let s = Site::new()?;
+    let manual = s.make()?;
+    s.run(Command::Schedule {
+        interval: "hourly".into(),
+        keep: 1,
+    })?;
+    let due = s.run(Command::List)?["policy"]["next"].as_i64().unwrap();
+    mkdir(&s.0.join("certificates"))?;
+    let busy = lock(&s.0.join("certificates/.renewal.lock"))?;
+    tick(&s.0, &s.1, due)?;
+    assert_eq!(
+        s.run(Command::List)?["entries"].as_array().unwrap().len(),
+        1
+    );
+    drop(busy);
+    tick(&s.0, &s.1, due + 15)?;
+    tick(&s.0, &s.1, due + 2 * INTERVAL)?;
+    let list = s.run(Command::List)?;
+    assert_eq!(list["policy"]["next"], due + 3 * INTERVAL);
+    assert_eq!(list["entries"].as_array().unwrap().len(), 2);
+    assert_eq!(list["entries"][1]["name"], manual);
+    Ok(())
+}
+#[test]
+fn offline_folder_roundtrip_preserves_only_permitted_certificate_links() -> Result<()> {
+    let s = Site::new()?;
+    let work = Temporary::new(&std::env::temp_dir(), "ysnp-offline")?;
+    let archive = work.0.join("folder");
+    let dest = work.0.join("new");
+    mkdir(&dest)?;
+    assert!(offline(&s.0, "create", &archive).is_err());
+    let certs = s.0.join("certificates");
+    mkdir(&certs)?;
+    let link = format!(".versions/11/{}", "a".repeat(32));
+    std::os::unix::fs::symlink(&link, certs.join("11"))?;
+    snapshot::make(&s.0, &s.1, &archive)?;
+    offline(&dest, "restore", &archive)?;
+    assert_eq!(
+        fs::read_link(dest.join("certificates/11"))?,
+        Path::new(&link)
+    );
+    assert!(offline(&dest, "restore", &archive).is_err());
+    std::os::unix::fs::symlink("/etc", certs.join("outside"))?;
+    assert!(s.run(Command::Create).is_err());
+    Ok(())
+}

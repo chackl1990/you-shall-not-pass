@@ -21,6 +21,7 @@ pub(super) struct Runtime<'a> {
     pub routing: &'a str,
     pub scrape: bool,
     pub telemetry: telemetry::Link,
+    pub restart_at: std::cell::Cell<Option<Instant>>,
     pub socket: Option<UnixListener>,
 }
 
@@ -121,7 +122,20 @@ impl Runtime<'_> {
                 revents: 0,
             });
         loop {
-            let rc = unsafe { libc::poll(items.as_mut_ptr(), items.len() as _, -1) };
+            let wait = if let Some(at) = self.restart_at.get() {
+                if Instant::now() >= at {
+                    return Ok(libc::SIGTERM);
+                }
+                at.saturating_duration_since(Instant::now())
+                    .as_millis()
+                    .max(1) as i32
+            } else {
+                -1
+            };
+            let rc = unsafe { libc::poll(items.as_mut_ptr(), items.len() as _, wait) };
+            if rc == 0 {
+                return Ok(libc::SIGTERM);
+            }
             if rc < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
                 continue;
             }
@@ -157,6 +171,36 @@ impl Runtime<'_> {
     ) -> Result<()> {
         client.set_read_timeout(Some(Duration::from_secs(8)))?;
         client.set_write_timeout(Some(Duration::from_secs(2)))?;
+        let mut first = [0u8];
+        if unsafe {
+            libc::recv(
+                client.as_raw_fd(),
+                first.as_mut_ptr().cast(),
+                1,
+                libc::MSG_PEEK,
+            )
+        } != 1
+        {
+            return Ok(());
+        }
+        if self.restart_at.get().is_some() {
+            let _ = client.write_all(b"X");
+            return Ok(());
+        }
+        if first == [b'R'] {
+            client.read_exact(&mut first)?;
+            if ysnp::backups::pending(Path::new("/data"))? {
+                self.restart_at
+                    .set(Some(Instant::now() + Duration::from_secs(2)));
+                let _ = client.write_all(b"K");
+            } else {
+                let _ = client.write_all(b"X");
+            }
+            return Ok(());
+        }
+        if first != [b'{'] {
+            return Ok(());
+        }
         let mut saved = Saved::stash()?;
         let routes = match self.render(mask, Some(&client)) {
             Ok(routes) => routes,

@@ -735,6 +735,11 @@ fn prune(lease: &Lease, p: &Policy, at: i64) -> Result<()> {
     })?;
     archive::maintain(at, p.retention)
 }
+pub(crate) fn retention(lease: &Lease) -> Result<()> {
+    archive::directory(Path::new(archive::ROOT), true)?;
+    let p = Policy::load(lease)?;
+    prune(lease, &p, now())
+}
 pub fn serve(fd: i32) -> Result<()> {
     if fd < 3 || unsafe { libc::geteuid() != 0 || libc::fcntl(fd, libc::F_GETFD) < 0 } {
         return Err("isolated log worker required".into());
@@ -774,7 +779,6 @@ pub fn serve(fd: i32) -> Result<()> {
     let mut buf = [0; 8192];
     let mut last_flush = Instant::now();
     let mut last_snapshot = last_flush;
-    let mut last_prune = now() / 86400 - 1;
     while !STOP.load(Ordering::Relaxed) {
         let wait = if state.dirty {
             1000i32.saturating_sub(last_snapshot.elapsed().as_millis().min(1000) as i32)
@@ -831,12 +835,6 @@ pub fn serve(fd: i32) -> Result<()> {
                 eprintln!("Hourly traffic aggregation delayed.")
             }
             last_flush = Instant::now()
-        }
-        if at / 86400 > last_prune {
-            if prune(&lease, &policy, at).is_err() {
-                eprintln!("Log retention could not finish. Check storage.")
-            }
-            last_prune = at / 86400;
         }
     }
     state.flush(&lease, &policy)

@@ -56,6 +56,7 @@ mod config;
 mod receiver;
 mod view;
 pub use config::directives;
+pub(crate) use receiver::retention;
 pub use receiver::serve;
 pub use view::{Query, activity, history};
 pub fn reason(decision: crate::access::Decision) -> &'static str {

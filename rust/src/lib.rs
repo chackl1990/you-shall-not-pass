@@ -1,6 +1,7 @@
 pub mod access;
 pub mod activation;
 pub mod api;
+pub mod backups;
 pub mod basic;
 pub mod certificates;
 pub mod dns;

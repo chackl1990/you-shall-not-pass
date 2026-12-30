@@ -431,6 +431,7 @@ impl Fields {
                             | "headers"
                             | "webhook_secret"
                             | "key"
+                            | "backup_id"
                             | "backup_password"
                     ) && (matches!(name.as_str(), "private_key" | "dns_credentials" | "headers")
                         || (v.len() <= 1024 && !v.contains(['\n', '\r'])))

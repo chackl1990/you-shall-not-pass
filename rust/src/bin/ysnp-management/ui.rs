@@ -207,6 +207,12 @@ pub(super) fn workspace(
         "Migration check",
         "M12 3 3 6v5q1 7 9 10 8-3 9-10V6z M8 12l3 3 5-6",
     );
+    let backups = nav_link(
+        current,
+        "/backups",
+        "Backups",
+        "M3 5h18v6H3z M3 13h18v6H3z M6 8h1 M6 16h1",
+    );
     let monitoring = nav_link(
         current,
         "/monitoring",
@@ -225,7 +231,7 @@ pub(super) fn workspace(
         String::new()
     };
     let maintenance = if admin {
-        format!("{monitoring}{npm}{migration}{updates}{settings}{inventory}")
+        format!("{monitoring}{backups}{npm}{migration}{updates}{settings}{inventory}")
     } else {
         String::new()
     };

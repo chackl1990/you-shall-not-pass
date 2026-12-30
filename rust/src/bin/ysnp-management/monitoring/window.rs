@@ -166,6 +166,11 @@ pub(crate) fn project(access: &Value, sample: &Value, now: i64) -> Value {
     let admin = access["admin"] == true;
     let window = &sample["window"];
     let mut out = json!({"at":at,"hosts":{},"traffic":null});
+    for key in ["counts", "revision", "history_revision"] {
+        if let Some(value) = access.get(key) {
+            out[key] = value.clone();
+        }
+    }
     if fresh
         && let Some(seconds) = window["seconds"].as_u64().filter(|v| (10..=60).contains(v))
         && let Some(rows) = window["services"].as_object()

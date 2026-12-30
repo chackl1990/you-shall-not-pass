@@ -978,11 +978,14 @@ impl Console {
                     if !sample["at"].is_number() {
                         return Ok(response("503 Service Unavailable", "", ""));
                     }
-                    let body = super::monitoring::window::project(
+                    let mut body = super::monitoring::window::project(
                         &access,
                         &sample,
                         ysnp::store::managed::now(),
                     );
+                    if actor.admin {
+                        body["http_notice_id"] = json!(self.current_notice_id());
+                    }
                     return Ok(response("200 OK", "", &body.to_string()).replacen(
                         "text/html;",
                         "application/json;",

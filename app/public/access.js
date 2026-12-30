@@ -240,6 +240,7 @@
     })
   }
   formatHistory()
+  card.addEventListener('history-updated', formatHistory)
   let pending
   card.addEventListener('click', async event => {
     const link = event.target.closest('a[data-period]')

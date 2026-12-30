@@ -439,16 +439,92 @@ pub fn activity(db: &Connection, actor: &str, q: &Query) -> Result<Value> {
         json!({"lines":lines,"logins":logins,"cursor":cursor,"day":date,"scopes":scope_labels,"enabled":enabled,"interval":interval}),
     )
 }
+// Read only the fields needed for counters and change detection on each
+// three-second poll. Keep credentials and unassigned activity out of the
+// projection. Fetch the tables and charts only when their inputs change.
+pub fn overview_state(db: &Connection, actor: &Value) -> Result<Value> {
+    let admin = administrator(actor);
+    let at = now();
+    let mut services = db.prepare(
+        "SELECT kind,id,updated,json_type(payload,'$.enabled') IS NOT 'false'
+         FROM records WHERE kind IN ('hosts','streams') AND
+           (?1 OR (COALESCE(json_extract(payload,'$.type'),'')<>'management' AND
+            json_type(payload,'$.manager_ids')='array' AND
+            EXISTS(SELECT 1 FROM json_each(records.payload,'$.manager_ids')
+                   WHERE type='integer' AND value=?2))) ORDER BY id",
+    )?;
+    let mut scopes = BTreeSet::new();
+    let mut versions = Vec::new();
+    let (mut hosts, mut streams, mut active) = (0, 0, 0);
+    let mut rows = services.query((admin, id(actor)?))?;
+    while let Some(row) = rows.next()? {
+        let kind = row.get_ref(0)?.as_str()?;
+        let key = format!("{kind}:{}", row.get::<_, i64>(1)?);
+        if kind == "hosts" {
+            hosts += 1;
+        } else {
+            streams += 1;
+        }
+        let enabled = row.get::<_, bool>(3)?;
+        active += i64::from(enabled);
+        versions.push((key.clone(), row.get::<_, i64>(2)?, enabled));
+        scopes.insert(key);
+    }
+    let mut locks = db.prepare(
+        "SELECT json_extract(payload,'$.scope') FROM records WHERE kind='locks'
+        AND json_extract(payload,'$.type') IS NOT 'white' AND
+        (json_type(payload,'$.expires_at') IS NOT 'integer' OR json_extract(payload,'$.expires_at')>?1)"
+    )?;
+    let mut blocks = locks.query([at])?;
+    let mut count = 0;
+    while let Some(row) = blocks.next()? {
+        if admin
+            || row
+                .get_ref(0)?
+                .as_str()
+                .is_ok_and(|scope| scopes.contains(scope))
+        {
+            count += 1;
+        }
+    }
+
+    let latest: Option<i64> = if admin {
+        db.query_row(
+            "SELECT max(id) FROM records WHERE kind='login_logs'",
+            [],
+            |r| r.get(0),
+        )?
+    } else {
+        db.query_row(
+            "SELECT max(id) FROM records WHERE kind='login_logs'
+             AND json_extract(payload,'$.scope') IN (SELECT value FROM json_each(?1))",
+            [serde_json::to_string(&scopes)?],
+            |r| r.get(0),
+        )?
+    };
+    let hour = at / 3600 * 3600;
+    let mut history =
+        db.prepare("SELECT scope,requests FROM http_hours WHERE at>=?1 AND at<=?2")?;
+    let mut saved = 0i64;
+    let mut rows = history.query((hour - 3600, hour))?;
+    while let Some(row) = rows.next()? {
+        if scopes.contains(row.get_ref(0)?.as_str()?) {
+            saved = saved.saturating_add(row.get(1)?);
+        }
+    }
+    let services = crate::management::digest(&json!(versions));
+    Ok(json!({"admin":admin,"scopes":scopes,
+        "counts":{"hosts":hosts,"streams":streams,"active":active,"locks":count},
+        "revision":crate::management::digest(&json!([services,latest])),
+        "history_revision":crate::management::digest(&json!([services,hour,saved]))}))
+}
+
 pub fn history(db: &Connection, actor: &str, days: i64) -> Result<Value> {
     let user = managed::actor(db, actor)?;
     let mut series = BTreeMap::new();
-    let mut counts = json!({"hosts":0,"streams":0,"active":0,"locks":0});
+    let state = overview_state(db, &user)?;
     let mut recent = std::collections::VecDeque::with_capacity(10);
     let labels = assigned_services(db, &user, |kind, row| {
-        counts[kind] = json!(counts[kind].as_u64().unwrap_or_default() + 1);
-        if row["enabled"] != false {
-            counts["active"] = json!(counts["active"].as_u64().unwrap_or_default() + 1)
-        }
         if recent.len() == 10 {
             recent.pop_back();
         }
@@ -495,21 +571,13 @@ pub fn history(db: &Connection, actor: &str, days: i64) -> Result<Value> {
             table[i][j] = table[i][j].saturating_add(value);
         }
     }
-    counts["locks"] = json!(
-        all(db, "locks")?
-            .iter()
-            .filter(|l| l["type"] != "white"
-                && (administrator(&user)
-                    || l["scope"].as_str().is_some_and(|s| labels.contains_key(s)))
-                && l["expires_at"].as_i64().is_none_or(|t| t > now()))
-            .count()
-    );
     let settings = get(db, "settings", 1)?;
     let enabled = settings["monitoring_enabled"] != false;
 
     Ok(
         json!({"enabled":enabled,"native":administrator(&user) && settings["native_metrics"]!=false,
-            "window":settings["log_interval"],"counts":counts,"start":start,"step":size,"totals":totals,"services":series,"names":labels,"recent":recent,"attempts":attempts}),
+            "window":settings["log_interval"],"counts":state["counts"],"revision":state["revision"],
+            "history_revision":state["history_revision"],"start":start,"step":size,"totals":totals,"services":series,"names":labels,"recent":recent,"attempts":attempts}),
     )
 }
 
@@ -519,6 +587,73 @@ mod tests {
     use std::fs::{File, OpenOptions};
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
+
+    #[test]
+    fn overview_refresh_uses_current_assignments_and_visible_activity_only() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE records (id INTEGER PRIMARY KEY,kind TEXT,payload TEXT,updated INTEGER);
+            CREATE TABLE http_hours (at INTEGER,scope TEXT,requests INTEGER);",
+        )?;
+        let add = |id: i64, kind: &str, row: Value| -> Result<()> {
+            db.execute(
+                "INSERT INTO records VALUES (?,?,?,1)",
+                (id, kind, row.to_string()),
+            )?;
+            Ok(())
+        };
+        let manager = json!({"id":8,"enabled":true});
+        let admin = json!({"id":9,"admin":true,"enabled":true});
+        add(
+            1,
+            "hosts",
+            json!({"manager_ids":[8],"enabled":true,"token":"sensitive"}),
+        )?;
+        add(2, "hosts", json!({"manager_ids":[8],"type":"management"}))?;
+        add(3, "streams", json!({"manager_ids":[8],"enabled":false}))?;
+        add(4, "hosts", json!({"manager_ids":{"bad":8}}))?;
+        add(5, "locks", json!({"scope":"hosts:1"}))?;
+        add(6, "locks", json!({"scope":"hosts:1","type":"white"}))?;
+        add(7, "locks", json!({"scope":"streams:3","expires_at":1}))?;
+        add(8, "locks", json!({"scope":"hosts:2"}))?;
+        let visible = overview_state(&db, &manager)?;
+        assert_eq!(
+            visible["counts"],
+            json!({"hosts":1,"streams":1,"active":1,"locks":1})
+        );
+        assert_eq!(visible["scopes"], json!(["hosts:1", "streams:3"]));
+        assert!(!visible.to_string().contains("sensitive"));
+        assert_eq!(
+            overview_state(&db, &admin)?["counts"],
+            json!({"hosts":3,"streams":1,"active":3,"locks":2})
+        );
+        add(10, "login_logs", json!({"scope":"hosts:2"}))?;
+        db.execute(
+            "INSERT INTO http_hours VALUES(?,'hosts:2',1)",
+            [now() / 3600 * 3600],
+        )?;
+        assert_eq!(visible, overview_state(&db, &manager)?);
+        add(11, "login_logs", json!({"scope":"hosts:1"}))?;
+        let signed = overview_state(&db, &manager)?;
+        assert_ne!(visible["revision"], signed["revision"]);
+        assert_eq!(visible["history_revision"], signed["history_revision"]);
+        db.execute(
+            "INSERT INTO http_hours VALUES(?,'hosts:1',1)",
+            [now() / 3600 * 3600],
+        )?;
+        assert_ne!(
+            signed["history_revision"],
+            overview_state(&db, &manager)?["history_revision"]
+        );
+        db.execute("DELETE FROM records WHERE id=1", [])?;
+        let reduced = overview_state(&db, &manager)?;
+        assert_eq!(
+            reduced["counts"],
+            json!({"hosts":0,"streams":1,"active":0,"locks":0})
+        );
+        assert_ne!(reduced["revision"], signed["revision"]);
+        Ok(())
+    }
 
     // Port of the shared live-window and filtering cases in logbook_test.
     #[test]

@@ -277,11 +277,11 @@ fn dashboard(view: &Value, admin: bool) -> Result<String> {
 <td class="text-start text-break"><a href="/hosts/{id}">{name}</a><br><a class="small" href="/logs?log=access&amp;scope=hosts:{id}">View logs</a></td>{cells}</tr>"#
         )?;
     }
-    let hosts = if rows.is_empty() {
-        String::new()
-    } else {
-        format!(include_str!("traffic.html"), rows = rows)
-    };
+    let hosts = format!(
+        include_str!("traffic.html"),
+        rows = rows,
+        hidden = if rows.is_empty() { " hidden" } else { "" }
+    );
     Ok(format!(
         include_str!("dashboard.html"),
         scope = if admin {
@@ -313,7 +313,7 @@ fn dashboard(view: &Value, admin: bool) -> Result<String> {
 mod history;
 fn services(view: &Value, admin: bool) -> Result<String> {
     let mut html = String::from(
-        r#"<div class="row row-cards">
+        r#"<div class="row row-cards" id="overview-services">
 <div class="col-xl-8"><div class="card"><div class="card-header"><h2 class="card-title">Services</h2>"#,
     );
     if admin {
@@ -482,7 +482,12 @@ impl Console {
                 html.push_str(&self.latest_diagnostic());
                 html.push_str("</div>");
             }
-            html.push_str(r#"<div class="row row-cards mb-4">"#);
+            write!(
+                html,
+                r#"<div class="row row-cards mb-4" id="overview-counts" data-revision="{}" data-history="{}">"#,
+                escape(view["revision"].as_str().unwrap_or_default()),
+                escape(view["history_revision"].as_str().unwrap_or_default())
+            )?;
             for (name, k, url) in [
                 ("Hosts", "hosts", "/hosts"),
                 ("Streams", "streams", "/streams"),
@@ -491,7 +496,7 @@ impl Console {
             ] {
                 write!(
                     html,
-                    r#"<div class="col-6 col-xl-3"><a class="card card-link" href="{url}"><div class="card-body"><div class="subheader">{name}</div><div class="h1 mt-2 mb-0">{}</div></div></a></div>"#,
+                    r#"<div class="col-6 col-xl-3"><a class="card card-link" href="{url}"><div class="card-body"><div class="subheader">{name}</div><div class="h1 mt-2 mb-0" data-count="{k}">{}</div></div></a></div>"#,
                     number(&view["counts"][k])
                 )?;
             }

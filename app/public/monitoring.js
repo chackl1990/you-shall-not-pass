@@ -162,10 +162,11 @@
 
   // The host table is fixed until navigation. Keep cell references when
   // rows move during a sort and skip formatting unchanged counters.
-  const hostRows = [...panel.querySelectorAll('[data-host-scope]')].map(row => ({
+  const readHostRows = () => [...panel.querySelectorAll('[data-host-scope]')].map(row => ({
     scope: row.dataset.hostScope, cells: row.querySelectorAll('[data-field]')
   }));
-  const hostTable = panel.querySelector('[data-host-scope]')?.closest('table');
+  let hostRows = readHostRows();
+  const hostTable = panel.querySelector('#dashboard-hosts table');
   const hostWindow = panel.querySelector('#host-window');
   function updateHosts(hosts, seconds) {
     if (hostWindow) hostWindow.textContent = seconds ? 'Last ' + seconds + 's of sampled access events' : 'No current sample';
@@ -183,6 +184,67 @@
       }
     }
     if (changed) hostTable?.dispatchEvent(new CustomEvent('rows-updated', {detail:{firstChanged:2}}));
+  }
+
+  const counters = document.getElementById('overview-counts');
+  const services = document.getElementById('overview-services');
+  const alerts = document.getElementById('overview-alerts');
+  const chart = document.getElementById('http-history');
+
+  // Keep the live graphs, current sort and selected history period in place.
+  // The three-second response contains counts and opaque revision IDs. Only
+  // request server-rendered rows or charts after their source data changes.
+  async function refreshOverview(data, signal) {
+    if (!counters) return;
+    for (const cell of counters.querySelectorAll('[data-count]')) {
+      const value = data.counts?.[cell.dataset.count];
+      if (valid(value) && cell.textContent !== String(value)) cell.textContent = String(value);
+    }
+    const changeRows = services && data.revision && counters.dataset.revision !== data.revision;
+    const changeHistory = chart && data.history_revision && counters.dataset.history !== data.history_revision;
+    const noticeId = alerts?.querySelector('[data-http-notice]')?.dataset.httpNotice || null;
+    const changeNotice = alerts && 'http_notice_id' in data && data.http_notice_id !== noticeId;
+    if (!changeRows && !changeHistory && !changeNotice) return;
+    const period = () => new URLSearchParams(location.search).get('period') === 'week' ? 'week' : 'day';
+    const selected = period();
+    const historyOnly = !changeRows && !changeNotice;
+    const path = historyOnly ? '/monitoring/history' : '/';
+    const response = await fetch(path + '?period=' + selected, {
+      mode:'same-origin', credentials:'same-origin', cache:'no-store', redirect:'error', signal
+    });
+    if (!response.ok || !response.headers.get('content-type')?.includes('text/html')) return;
+    const page = document.createElement('template');
+    page.innerHTML = await response.text();
+    if (paused || signal.aborted || stopped) return;
+    const next = id => page.content.getElementById(id);
+    if (changeNotice && next('overview-alerts')) {
+      alerts.replaceChildren(...next('overview-alerts').childNodes);
+    }
+    if (changeRows && next('overview-services') && next('dashboard-hosts') && hostTable) {
+      services.replaceChildren(...next('overview-services').childNodes);
+      for (const time of services.querySelectorAll('time[data-time]')) {
+        const date = new Date(Number(time.dataset.time) * 1000);
+        if (!isNaN(date)) {
+          time.dateTime = date.toISOString();
+          time.textContent = date.toLocaleString();
+          time.title = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        }
+      }
+      hostTable.tBodies[0].replaceChildren(...next('dashboard-hosts').querySelector('tbody').rows);
+      hostTable.closest('#overview-host-traffic').hidden = !hostTable.tBodies[0].rows.length;
+      hostRows = readHostRows();
+      updateHosts(data.hosts, data.traffic?.window_seconds);
+      hostTable.dispatchEvent(new CustomEvent('rows-updated'));
+      counters.dataset.revision = data.revision;
+    }
+    if (changeHistory && !chart.hasAttribute('aria-busy') && period() === selected) {
+      const source = historyOnly ? page.content : next('http-history');
+      if (source?.querySelector('#usage-heading')) {
+        chart.replaceChildren(...source.childNodes);
+        chart.dispatchEvent(new Event('history-updated'));
+        counters.dataset.history = data.history_revision;
+      }
+    }
   }
 
   function clearTraffic(mode, message) {
@@ -329,7 +391,11 @@
       if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) throw new Error();
       const data = await response.json();
       if (history.state?.monitoringReloaded) history.replaceState({...history.state, monitoringReloaded:false}, '');
-      if (!paused && !controller.signal.aborted) show(data, Date.parse(response.headers.get('date')));
+      if (!paused && !controller.signal.aborted) {
+        show(data, Date.parse(response.headers.get('date')));
+        try { await refreshOverview(data, controller.signal); }
+        catch { /* Retry changed sections on the next sample. */ }
+      }
     } catch {
       if (!paused) {
         updateEngine(null);

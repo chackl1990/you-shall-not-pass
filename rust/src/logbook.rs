@@ -93,7 +93,7 @@ mod view;
 pub use config::directives;
 pub(crate) use receiver::retention;
 pub use receiver::serve;
-pub use view::{Position, Query, activity, history};
+pub use view::{Position, Query, activity, history, overview_state};
 pub fn reason(decision: crate::access::Decision) -> &'static str {
     use crate::access::{Decision::Deny, Reason::*};
     match decision {

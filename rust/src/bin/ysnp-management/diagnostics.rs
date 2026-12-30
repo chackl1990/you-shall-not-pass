@@ -105,6 +105,12 @@ impl Console {
             ),
         ))
     }
+    pub(super) fn current_notice_id(&self) -> Option<String> {
+        let mut slot = self.last_probe.lock().ok()?;
+        let (info, _) = current_notice(&mut slot, ysnp::store::managed::now())?;
+        info["notice_id"].as_str().map(String::from)
+    }
+
     pub(super) fn latest_diagnostic(&self) -> String {
         let Ok(mut value) = self.last_probe.lock() else {
             return String::new();

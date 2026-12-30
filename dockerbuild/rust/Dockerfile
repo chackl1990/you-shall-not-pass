@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # Build with sh dockerbuild/rust/build.sh to enforce the shared CPU quota.
 FROM rust:1.101.0-alpine3.24@sha256:35e1d77c3d3b5ba76e45a220f399bb331f6fdec5542b902bbbf76f4cd5c925ac AS build
-RUN apk add --no-cache build-base
+RUN nice -n 19 apk add --no-cache build-base util-linux-misc
 WORKDIR /src/rust
 COPY rust/Cargo.toml rust/Cargo.lock rust/build.rs ./
 COPY rust/src/ src/
@@ -18,7 +18,9 @@ RUN --mount=type=cache,id=ysnp-registry,target=/usr/local/cargo/registry,sharing
     --mount=type=tmpfs,target=/src/rust/target,size=1073741824 \
     set -eu; test -n "$CARGO_BUILD_JOBS"; target=$(rustc -vV | sed -n 's/^host: //p'); test -n "$target"; \
     mkdir target/tmp; export TMPDIR=/src/rust/target/tmp; \
-    RUSTFLAGS="-C target-feature=+crt-static" cargo build --locked --release --bins --target "$target"; mkdir /out; \
+    export RUSTFLAGS="-C target-feature=+crt-static"; \
+    nice -n 19 ionice -c 3 chrt --idle 0 cargo build --locked --release --bins --target "$target"; \
+    mkdir /out; \
     for task in supervisor management certificates public relay; do \
       if readelf -l "target/$target/release/ysnp-$task" | grep -q INTERP; then exit 1; fi; \
       install -m 0555 "target/$target/release/ysnp-$task" /out/; \

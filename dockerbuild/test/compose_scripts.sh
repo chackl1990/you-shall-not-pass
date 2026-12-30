@@ -61,9 +61,11 @@ if [ "$1" != compose ] && [ "$1" != inspect ]; then
     case "$*" in
         'info --format {{.NCPU}}') echo "${CPUS-8}" ;;
         'buildx inspect ysnp-rust-dev-half'|'container inspect buildx_buildkit_ysnp-rust-dev-half0') exit "${EXISTS:-1}" ;;
-        'buildx create --name ysnp-rust-dev-half --driver docker-container --driver-opt cpu-period=100000 --driver-opt cpu-quota='*' --driver-opt restart-policy=no') exit "${CREATE:-0}" ;;
+        'buildx create --name ysnp-rust-dev-half --driver docker-container --driver-opt cpu-period=100000 --driver-opt cpu-quota='*' --driver-opt cpu-shares=2 --driver-opt restart-policy=no') exit "${CREATE:-0}" ;;
         'buildx inspect --bootstrap ysnp-rust-dev-half') exit "${BOOT:-0}" ;;
-        'container inspect --format {{.HostConfig.CpuQuota}} {{.HostConfig.CpuPeriod}} buildx_buildkit_ysnp-rust-dev-half0') echo "${QUOTA:-400000} 100000" ;;
+        'container inspect --format {{.HostConfig.CpuQuota}} {{.HostConfig.CpuPeriod}} {{.HostConfig.CpuShares}} buildx_buildkit_ysnp-rust-dev-half0') echo "${QUOTA:-400000} 100000 ${DRIVER_SHARES:-2}" ;;
+        'exec buildx_buildkit_ysnp-rust-dev-half0 cat /sys/fs/cgroup/cpu.weight') echo "${WEIGHT:-1}" ;;
+        'exec buildx_buildkit_ysnp-rust-dev-half0 cat /sys/fs/cgroup/cpu/cpu.shares') echo "${SHARES:-2}" ;;
         'exec buildx_buildkit_ysnp-rust-dev-half0 cat /sys/fs/cgroup/cpu.max') [ "${V1:-0}" = 0 ] || exit 1; echo "${EFFECTIVE:-${QUOTA:-400000}} 100000" ;;
         'exec buildx_buildkit_ysnp-rust-dev-half0 cat /sys/fs/cgroup/cpu/cpu.cfs_quota_us') echo "${EFFECTIVE:-${QUOTA:-400000}}" ;;
         'exec buildx_buildkit_ysnp-rust-dev-half0 cat /sys/fs/cgroup/cpu/cpu.cfs_period_us') echo 100000 ;;
@@ -166,6 +168,10 @@ for bad in 0 max 500000; do
     if grep -q '^buildx build' calls; then exit 1; fi
     grep -qx 'buildx rm --keep-state ysnp-rust-dev-half' calls
 done
+DRIVER_SHARES=1024 reject ./install.sh
+WEIGHT=100 reject ./install.sh
+V1=1 SHARES=1024 reject ./install.sh
+if grep -q '^buildx build' calls; then exit 1; fi
 for n in 1 2 3 8 15; do
     q=$((n * 50000))
     CPUS=$n QUOTA=$q run_test ./install.sh

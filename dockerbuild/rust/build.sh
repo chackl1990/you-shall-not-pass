@@ -25,12 +25,12 @@ worker=buildx_buildkit_$node
 if docker buildx inspect "$builder" >/dev/null 2>&1 || docker container inspect "$worker" >/dev/null 2>&1; then
     fail "Builder $builder already exists. Check for an active or interrupted build."
 fi
-printf 'Build CPU limit: 50%% of %s logical CPUs, quota %s/%s us, %s Cargo jobs.\n' "$cpus" "$quota" "$period" "$jobs"
+printf 'Build CPU limit: 50%% of %s logical CPUs, quota %s/%s us, %s Cargo jobs, CPU shares 2 (minimum), idle compiler and I/O.\n' "$cpus" "$quota" "$period" "$jobs"
 # Do not use --use or change the global Buildx selection. A fixed name prevents
 # a second installation on the same host from launching a competing worker.
 docker buildx create --name "$builder" --driver docker-container \
     --driver-opt "cpu-period=$period" --driver-opt "cpu-quota=$quota" \
-    --driver-opt restart-policy=no >/dev/null
+    --driver-opt cpu-shares=2 --driver-opt restart-policy=no >/dev/null
 cleanup() {
     case "$builder" in
         ysnp-rust-dev-half) docker buildx rm --keep-state "$builder" >/dev/null ;;
@@ -40,14 +40,17 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 docker buildx inspect --bootstrap "$builder" >/dev/null
-config=$(docker container inspect --format '{{.HostConfig.CpuQuota}} {{.HostConfig.CpuPeriod}}' "$worker")
-[ "$config" = "$quota $period" ] || fail 'BuildKit has an unexpected Docker CPU quota.'
+config=$(docker container inspect --format '{{.HostConfig.CpuQuota}} {{.HostConfig.CpuPeriod}} {{.HostConfig.CpuShares}}' "$worker")
+[ "$config" = "$quota $period 2" ] || fail 'BuildKit has an unexpected Docker CPU quota or priority.'
 # Read back what the kernel enforces. Rootless or unsupported daemons can
 # ignore resource settings. Refuse an unlimited build in that case.
 if effective=$(docker exec "$worker" cat /sys/fs/cgroup/cpu.max 2>/dev/null); then
-    :
+    weight=$(docker exec "$worker" cat /sys/fs/cgroup/cpu.weight) || fail 'Cannot verify the build CPU weight.'
+    [ "$weight" = 1 ] || fail 'Minimum cgroup CPU weight is not active.'
 else
     base=/sys/fs/cgroup/cpu
+    shares=$(docker exec "$worker" cat "$base/cpu.shares") || fail 'Cannot verify the build CPU shares.'
+    [ "$shares" = 2 ] || fail 'Minimum cgroup CPU shares are not active.'
     q=$(docker exec "$worker" cat "$base/cpu.cfs_quota_us") || fail 'Cannot verify the build CPU quota.'
     p=$(docker exec "$worker" cat "$base/cpu.cfs_period_us") || fail 'Cannot verify the build CPU period.'
     effective="$q $p"

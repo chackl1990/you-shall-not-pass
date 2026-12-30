@@ -12,9 +12,12 @@ COPY dockerbuild/update-signing.pub /src/dockerbuild/update-signing.pub
 # Initial build only. No compiler, source or scripts go into the runtime.
 ARG CARGO_BUILD_JOBS
 ARG GATE_REVISION=unknown
-# Keep intermediate object files out of image layers. Size is a ceiling.
-RUN --mount=type=tmpfs,target=/src/rust/target,size=1073741824 \
+# Cache downloaded crates across builds. Intermediate objects and compiler
+# temporary files live on tmpfs with a shared size limit.
+RUN --mount=type=cache,id=ysnp-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=tmpfs,target=/src/rust/target,size=1073741824 \
     set -eu; test -n "$CARGO_BUILD_JOBS"; target=$(rustc -vV | sed -n 's/^host: //p'); test -n "$target"; \
+    mkdir target/tmp; export TMPDIR=/src/rust/target/tmp; \
     RUSTFLAGS="-C target-feature=+crt-static" cargo build --locked --release --bins --target "$target"; mkdir /out; \
     for task in supervisor management certificates public relay; do \
       if readelf -l "target/$target/release/ysnp-$task" | grep -q INTERP; then exit 1; fi; \
@@ -28,6 +31,7 @@ ARG ANGIE_MIN_VERSION=1.12.8-r0
 RUN set -eu; \
     mkdir /vendor-keys /apks /package; \
     cp /etc/apk/keys/angie-signing.rsa /vendor-keys/; \
+    echo '180802f4ce816e61d9f9e325566b10f4e6c175215dddcb1aaf2185c4ab01e376  /vendor-keys/angie-signing.rsa' | sha256sum -c -; \
     apk --no-cache --keys-dir /vendor-keys --repositories-file /dev/null \
       --repository https://download.angie.software/angie/alpine/v3.24/main \
       fetch --from none --output /apks angie angie-module-headers-more; \
@@ -87,5 +91,6 @@ COPY --from=engine /jail/ /opt/angie/
 COPY --from=build /out/ /usr/local/bin/
 COPY --from=build --chmod=0444 /revision /etc/ysnp/revision
 COPY LICENSE /LICENSE
+COPY app/Tabler-LICENSE /usr/share/doc/ysnp/Tabler-LICENSE
 ENTRYPOINT ["/usr/local/bin/ysnp-supervisor", "launch"]
 CMD ["run"]

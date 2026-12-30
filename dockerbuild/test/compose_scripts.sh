@@ -170,7 +170,8 @@ for n in 1 2 3 8 15; do
     q=$((n * 50000))
     CPUS=$n QUOTA=$q run_test ./install.sh
     grep -q "^buildx create .*cpu-quota=$q " calls
-    grep -q "^buildx build .*CARGO_BUILD_JOBS=$(((n+1)/2)) " calls
+    case "$n" in 1|2) jobs=1 ;; *) jobs=2 ;; esac
+    grep -q "^buildx build .*CARGO_BUILD_JOBS=$jobs " calls
     grep -qx 'buildx rm --keep-state ysnp-rust-dev-half' calls
 done
 V1=1 run_test ./install.sh
@@ -265,7 +266,7 @@ if grep -Eq '^build |^up |--build' calls; then exit 1; fi
 printf 'yes\n' | run_test ./upgrade.sh --rebuild-image
 grep -Fx "$work/existing data" binds >/dev/null
 grep -q '^buildx create .*cpu-quota=400000 ' calls
-grep -q '^buildx build .*CARGO_BUILD_JOBS=4 ' calls
+grep -q '^buildx build .*CARGO_BUILD_JOBS=2 ' calls
 grep -Fx 'up -d --no-build --pull never --no-deps --force-recreate angie' calls
 if grep -q "$(printf '\033')" log; then exit 1; fi
 

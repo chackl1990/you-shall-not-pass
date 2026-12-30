@@ -18,6 +18,8 @@ case "$cpus" in ''|0*|*[!0-9]*) fail 'Invalid Docker CPU count.' ;; esac
 period=100000
 quota=$((cpus * 50000))
 jobs=$(((cpus + 1) / 2))
+# Avoid running many memory-intensive LLVM and linker jobs at once.
+if [ "$jobs" -gt 2 ]; then jobs=2; fi
 node=${builder}0
 worker=buildx_buildkit_$node
 if docker buildx inspect "$builder" >/dev/null 2>&1 || docker container inspect "$worker" >/dev/null 2>&1; then

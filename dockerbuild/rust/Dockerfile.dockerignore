@@ -1,5 +1,6 @@
 **
 !LICENSE
+!app/Tabler-LICENSE
 !rust/Cargo.toml
 !rust/Cargo.lock
 !rust/build.rs

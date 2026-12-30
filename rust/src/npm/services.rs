@@ -111,13 +111,11 @@ impl Plan<'_> {
                         .push(format!("{origin}: unresolved location ACL #{key} blocked"));
                 }
             }
-            if row["advanced_config"]
+            if let Some(raw) = row["advanced_config"]
                 .as_str()
-                .is_some_and(|s| !s.trim().is_empty())
+                .filter(|s| !s.trim().is_empty())
             {
-                review(rec, "Custom proxy directives excluded");
-                self.warnings
-                    .push(format!("{origin}: custom location directives excluded"));
+                route["advanced"] = json!(directives(raw, rec, false, &mut self.warnings));
             }
             routes.push(route);
         }
@@ -144,6 +142,7 @@ pub(super) fn attach_plan(
 ) -> Result<()> {
     let cert = reference(&rec["npm_certificate_id"])?;
     if cert == 0 {
+        rec["npm_certificate_id"] = V::Null;
         return Ok(());
     }
     rec["npm_certificate_id"] = json!(cert);
@@ -151,11 +150,15 @@ pub(super) fn attach_plan(
         rec["stream_tls"] = json!(true);
     }
     let origin = rec["npm_origin"].as_str().unwrap_or_default().to_owned();
-    warnings.push(format!(
-        "{origin}: assign a certificate for NPM certificate #{cert}"
-    ));
     if let Some(&(plan, index)) = plans.get(&cert) {
-        rec["certificate_plan_id"] = json!(plan);
+        if plan > 0 {
+            rec["certificate_plan_id"] = json!(plan);
+        }
+        if inventory[index]["available"] != true {
+            warnings.push(format!(
+                "{origin}: assign a certificate for NPM certificate #{cert}"
+            ));
+        }
         let info = &mut inventory[index];
         info["references"] = json!(info["references"].as_u64().unwrap_or_default() + 1);
         let patterns = info["domains"].as_array().unwrap();
@@ -292,5 +295,76 @@ mod tests {
         assert!(!covers("*.example.test", "example.test"));
         assert!(!covers("*.example.test", "one.two.example.test"));
         assert!(!covers("*.example.test", "one.example.test.invalid"));
+    }
+}
+
+/// Carry legacy logging and Cloudflare decisions into explicit flags. Retain
+/// reviewable HTTP settings only. Scripting, file and routing directives from
+/// the source are always excluded, including inside nested blocks.
+pub(super) fn directives(raw: &str, rec: &mut V, host: bool, warnings: &mut Vec<String>) -> String {
+    let mut result = String::new();
+    let mut disabled = false;
+    for line in raw.lines() {
+        let text = line.split('#').next().unwrap_or("");
+        for directive in text.split_inclusive(';') {
+            if directive.ends_with(';')
+                && directive
+                    .trim_end_matches(';')
+                    .split_whitespace()
+                    .map(str::to_ascii_lowercase)
+                    .eq(["access_log", "off"].map(String::from))
+            {
+                disabled = true;
+            } else {
+                result.push_str(directive)
+            }
+        }
+        result.push('\n')
+    }
+    let origin = rec["npm_origin"].as_str().unwrap_or_default().to_owned();
+    if disabled {
+        rec["access_log"] = json!(false);
+        review(rec, "HTTP logging disabled by source");
+    }
+    let compact = result
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if compact.is_empty() {
+        return String::new();
+    }
+    review(rec, "Custom proxy directives");
+    if [
+        "set_real_ip_from",
+        "real_ip_header",
+        "real_ip_recursive",
+        "http_cf_connecting_ip",
+    ]
+    .iter()
+    .any(|key| compact.contains(key))
+    {
+        review(rec, "Client IP trust settings");
+        if host
+            && ["\"\"", "''"].iter().any(|quote| {
+                ["403", "444"].iter().any(|code| {
+                    compact.contains(&format!(
+                        "if($http_cf_connecting_ip={quote}){{return{code};"
+                    ))
+                })
+            })
+        {
+            rec["cloudflare_only"] = json!(true);
+            review(rec, "Cloudflare peer check added");
+        }
+    }
+    if crate::routes::importable(&result) {
+        warnings.push(format!(
+            "{origin}: review imported HTTP directives before activation"
+        ));
+        result
+    } else {
+        warnings.push(format!("{origin}: unsupported custom directives excluded"));
+        String::new()
     }
 }

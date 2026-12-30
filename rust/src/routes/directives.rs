@@ -166,3 +166,39 @@ impl Snippet {
 pub fn validate(raw: &str) -> Result<()> {
     Snippet::parse(raw).map(|_| ())
 }
+
+pub(crate) fn importable(raw: &str) -> bool {
+    Snippet::parse(raw).is_ok_and(|s| {
+        s.names.iter().all(|n| {
+            matches!(
+                n.as_str(),
+                "add_header"
+                    | "proxy_hide_header"
+                    | "proxy_pass_header"
+                    | "proxy_set_header"
+                    | "proxy_redirect"
+                    | "proxy_connect_timeout"
+                    | "proxy_read_timeout"
+                    | "proxy_send_timeout"
+                    | "proxy_buffering"
+                    | "proxy_request_buffering"
+                    | "proxy_buffers"
+                    | "proxy_buffer_size"
+                    | "proxy_busy_buffers_size"
+                    | "send_timeout"
+                    | "client_max_body_size"
+                    | "client_body_buffer_size"
+                    | "expires"
+                    | "gzip"
+                    | "gzip_types"
+                    | "gzip_min_length"
+                    | "if"
+                    | "return"
+                    | "rewrite"
+                    | "set"
+                    | "proxy_cookie_path"
+                    | "proxy_cookie_domain"
+            )
+        })
+    })
+}

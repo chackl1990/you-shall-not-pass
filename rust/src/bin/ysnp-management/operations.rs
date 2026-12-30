@@ -83,10 +83,16 @@ pub(super) enum Operation {
         revision: String,
     },
     Certificates,
+    Plan {
+        id: i64,
+    },
     Certificate {
         command: ysnp::certificates::Command,
     },
     Migrations,
+    Review {
+        command: ysnp::npm::review::Change,
+    },
     Preview,
     Import {
         snapshot: String,
@@ -203,6 +209,13 @@ impl Request {
                 ysnp::feeds::wake();
                 Ok(json!({"ok":true}))
             }
+            Plan { id } => store::verified_read(data, |db| {
+                managed::admin(db, name)?;
+                let row = managed::get(db, "certificate_plans", id)?;
+                let mut view = ysnp::certificates::listing(db, lease.is_some())?;
+                view["plan"] = json!({"name":row["name"],"domains":row["domains"],"dns_provider":row["dns_provider"]});
+                Ok(view)
+            }),
             Certificates => store::verified_read(data, |db| {
                 managed::admin(db, name)?;
                 ysnp::certificates::listing(db, lease.is_some())
@@ -222,11 +235,18 @@ impl Request {
             DeleteProvider { slug, revision } => writer()?.write(data, |db, _| {
                 ysnp::dns::catalog::delete(db, name, &slug, &revision)
             }),
+            Review { command } => ysnp::npm::review::change(data, writer()?, name, command),
             Migrations | Report { .. } => store::verified_read(data, |db| {
                 managed::admin(db, name)?;
                 match self.operation {
                     Report { id } => {
-                        super::migration::summary(managed::get(db, "imports", id)?, true)
+                        let report = managed::get(db, "imports", id)?;
+                        let mut view = super::migration::summary(report.clone(), true)?;
+                        if lease.is_some() {
+                            view["options"] = ysnp::npm::review::options(db, name, &report)?;
+                            view["writable"] = json!(true);
+                        }
+                        Ok(view)
                     }
                     _ => super::migration::history(db, lease.is_some()),
                 }
@@ -234,7 +254,7 @@ impl Request {
             Preview | Import { .. } => {
                 let snapshot = if let Import { snapshot } = self.operation {
                     writer()?;
-                    if !super::migration::digest(&snapshot) {
+                    if !ysnp::npm::token(&snapshot) {
                         return Err("invalid snapshot".into());
                     }
                     Some(snapshot)
@@ -305,6 +325,7 @@ pub(super) fn command() -> Result<()> {
             | Operation::Change { .. }
             | Operation::Certificate { .. }
             | Operation::Import { .. }
+            | Operation::Review { .. }
             | Operation::SaveProvider { .. }
             | Operation::DeleteProvider { .. }
     );
@@ -336,7 +357,10 @@ pub(super) fn command() -> Result<()> {
     }
     if matches!(
         request.operation,
-        Operation::Api { .. } | Operation::Certificate { .. } | Operation::Change { .. }
+        Operation::Api { .. }
+            | Operation::Certificate { .. }
+            | Operation::Change { .. }
+            | Operation::Import { .. }
     ) {
         files.push(("/data/certificates", ysnp::certificates::renewal::FILES));
     }

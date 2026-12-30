@@ -7,7 +7,7 @@
     <div class="row g-3">
       <div class="col-md-6">
         <label class="form-label" for="certificate-name">Display name</label>
-        <input class="form-control" id="certificate-name" name="name" maxlength="160" value="" placeholder="Uses the first domain by default">
+        <input class="form-control" id="certificate-name" name="name" maxlength="160" value="{plan_name}" placeholder="Uses the first domain by default">
       </div>
       <div class="col-md-6">
         <label class="form-label" for="certificate-type">Source</label>
@@ -20,7 +20,7 @@
       </div>
       <div class="col-12">
         <label class="form-label required" for="certificate-domains">Domain names</label>
-        <textarea required class="form-control" rows="2" name="domains" id="certificate-domains" placeholder="example.org, *.example.org" spellcheck="false"></textarea>
+        <textarea required class="form-control" rows="2" name="domains" id="certificate-domains" placeholder="example.org, *.example.org" spellcheck="false">{plan_domains}</textarea>
         <div class="form-hint">Separate names with commas or spaces. For Let's Encrypt, wildcards require DNS verification.</div>
       </div>
     </div>

@@ -6,6 +6,7 @@ use serde_json::Value;
 use std::{collections::BTreeSet, fmt::Write, net::IpAddr};
 
 mod directives;
+pub(crate) use directives::importable;
 pub mod live;
 mod responses;
 pub use directives::validate as validate_directives;

@@ -1,6 +1,9 @@
 // Offline NPM snapshot import. Only selected columns cross the trust boundary.
 mod accounts;
 mod history;
+mod material;
+pub use material::token;
+pub mod review;
 mod services;
 use crate::{Result, identity, store};
 use rusqlite::{Connection, OpenFlags, types::ValueRef};
@@ -357,7 +360,7 @@ pub fn process(
 ) -> Result<V> {
     let path = snapshot(root)?;
     let sha = digest(&path)?;
-    if reviewed.is_some_and(|s| s != sha) {
+    if reviewed.is_some_and(|s| !token(s) || s.split_once('.').is_none_or(|(a, _)| a != sha)) {
         return Err("source changed, preview again".into());
     }
     let src = Connection::open_with_flags(
@@ -370,12 +373,25 @@ pub fn process(
     {
         return Err("invalid NPM database".into());
     }
+    let certs = rows(
+        &src,
+        "certificate",
+        "provider nice_name domain_names expires_on meta",
+    )?;
+    let base = root.canonicalize()?;
+    let bundle = material::bundle(&base, &certs)?;
+    let snapshot_id = format!("{sha}.{bundle}");
+    if reviewed.is_some_and(|s| s != snapshot_id) {
+        return Err("certificate files changed, preview again".into());
+    }
+    let mut changes = crate::certificates::ImportBatch::default();
+    let mut observed = Sha256::new();
+    let mut issued = HashMap::new();
     let mut target;
     let mut transaction = None;
     let mut plan = Plan {
         warnings: vec![
-            "Review disabled services, lists and users. Reassign certificates before activation."
-                .into(),
+            "Review disabled services, lists and users. Check HTTPS before activation.".into(),
         ],
         ..Plan::default()
     };
@@ -402,11 +418,7 @@ pub fn process(
     let mut plans = HashMap::new();
     let mut services = vec![];
     let mut conflicts = services::Sources::new(plan.target)?;
-    for c in rows(
-        &src,
-        "certificate",
-        "provider nice_name domain_names expires_on meta",
-    )? {
+    for c in &certs {
         let provider = c["meta"].as_str().filter(|s| {
             (1..=60).contains(&s.len())
                 && s.bytes()
@@ -427,16 +439,44 @@ pub fn process(
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
             .unwrap_or_else(|| format!("NPM certificate {n}"));
-        let item = json!({
+        let mut item = json!({
             "number":n,"domains":array(&c["domain_names"])?,"name":name,
             "provider":if c["provider"]=="letsencrypt"{"acme"}else{"import"},
             "dns_provider":provider,"available":false,"source":sha,"expiry":expiry
         });
-        let key = plan.save("certificate_plans", item.clone())?;
+        let le = c["provider"] == "letsencrypt";
+        match material::pair(&base, c, &mut observed)? {
+            Some(pair) => {
+                if let Some(current) =
+                    changes.stage(data, plan.target, &name, &item["domains"], pair)?
+                {
+                    item["available"] = json!(true);
+                    *plan.counts.entry("certificates".into()).or_default() += 1;
+                    issued.insert(n, current);
+                    if le {
+                        plan.warnings.push(format!(
+                            "Certificate #{n} requires a new ACME renewal configuration."
+                        ))
+                    }
+                } else {
+                    plan.warnings.push(format!(
+                        "Certificate #{n} rejected. Check expiry, names and key pair."
+                    ))
+                }
+            }
+            None => plan.warnings.push(format!(
+                "Certificate #{n} missing. Review certificate assignments."
+            )),
+        }
+        let key = if item["available"] == true && !le {
+            0
+        } else {
+            plan.save("certificate_plans", item.clone())?
+        };
         plans.insert(n, (key, inventory.len()));
         let mut info = item;
         info["references"] = json!(0);
-        if reviewed.is_some() {
+        if reviewed.is_some() && key != 0 {
             info["plan_id"] = json!(key);
         }
         inventory.push(info);
@@ -516,12 +556,13 @@ pub fn process(
             if rec["target"].is_null() && !h["forward_ip"].is_null() {
                 rec["target"] = h["forward_ip"].clone()
             }
-            if h["advanced_config"]
-                .as_str()
-                .is_some_and(|s| !s.trim().is_empty())
+            if kind != "stream"
+                && let Some(raw) = h["advanced_config"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
             {
-                plan.warnings
-                    .push(format!("{table} #{n}: custom directives excluded"))
+                let directives = services::directives(raw, &mut rec, true, &mut plan.warnings);
+                rec["advanced"] = json!(directives);
             }
             if flag(&h["trust_forwarded_proto"]) {
                 plan.warnings
@@ -538,13 +579,19 @@ pub fn process(
             }
             conflicts.track(&rec, &mut plan.warnings);
             services::attach_plan(&mut rec, &mut inventory, &plans, &mut plan.warnings)?;
+            if let Some(key) = rec["npm_certificate_id"]
+                .as_i64()
+                .and_then(|n| issued.get(&n))
+            {
+                rec["certificate_id"] = json!(key);
+            }
             let category = if kind == "stream" { "streams" } else { "hosts" };
             let mut summary = json!({
                 "kind":category,"origin":rec["npm_origin"],"source_id":n,"name":rec["name"],
                 "active":rec["npm_enabled"],"login":rec["login"],
                 "locations":rec["locations"].as_array().map_or(0,Vec::len),
                 "review":rec["npm_review_reasons"],"certificate":rec["npm_certificate_id"],
-                "missing":services::reference(&rec["npm_certificate_id"])? > 0,
+                "missing":services::reference(&rec["npm_certificate_id"])? > 0 && rec["certificate_id"].is_null(),
                 "mismatch":rec["npm_tls_mismatch"]==true
             });
             let saved = plan.save(category, rec)?;
@@ -556,13 +603,19 @@ pub fn process(
     }
     plan.audit(&src)?;
     let default_site = history::default_site(&src, &mut plan.warnings)?;
-    if snapshot(root)? != path || digest(&path)? != sha {
+    if format!("{:x}", observed.finalize()) != bundle
+        || material::bundle(&base, &certs)? != bundle
+        || snapshot(root)? != path
+        || digest(&path)? != sha
+    {
         return Err("source changed during import".into());
     }
-    let report = json!({"default_site":default_site,"snapshot":sha,"counts":plan.counts,"warnings":plan.warnings,"inventory":inventory,"services":services});
+    let mut report = json!({"default_site":default_site,"snapshot":snapshot_id,"counts":plan.counts,"warnings":plan.warnings,"inventory":inventory,"services":services});
     if reviewed.is_some() {
-        plan.save("imports", report.clone())?;
-        transaction.unwrap().commit()?
+        let report_id = plan.save("imports", report.clone())?;
+        report["id"] = json!(report_id);
+        transaction.unwrap().commit()?;
+        changes.commit()
     }
     Ok(report)
 }
@@ -673,7 +726,11 @@ mod tests {
         assert_eq!(store::inspect(&dir)?, 2);
         npm.execute_batch("UPDATE proxy_host SET access_list_id=2 WHERE id=2")?;
         let sha = digest(&src)?;
-        let report = run(&dir, &dir, Some(&sha))?;
+        let reviewed = run(&dir, &dir, None)?["snapshot"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let report = run(&dir, &dir, Some(&reviewed))?;
         assert_eq!(digest(&src)?, sha);
         assert_eq!(report["counts"]["members"], 2);
         assert_eq!(preview["counts"], report["counts"]);
@@ -724,7 +781,7 @@ mod tests {
                 0
             );
         }
-        assert!(run(&dir, &dir, Some(&sha)).is_err());
+        assert!(run(&dir, &dir, Some(&reviewed)).is_err());
         let hashes=db.prepare("SELECT json_extract(payload,'$.password_hash') FROM records WHERE kind='members' ORDER BY id")?.query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         let v = identity::Verifier::new()?;
         assert!(v.matches(Some(&hashes[0]), "legacyA"));

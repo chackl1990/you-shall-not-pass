@@ -4,7 +4,7 @@ pub(super) fn command() -> ysnp::Result<()> {
     let reviewed = match args.as_slice() {
         [op] if op == "preview" => None,
         [op, token] if op == "import" => Some(token.as_str()),
-        _ => return Err("Usage: ysnp-management migrate preview | import SNAPSHOT_SHA256".into()),
+        _ => return Err("Usage: ysnp-management migrate preview | import SNAPSHOT_TOKEN".into()),
     };
     let summary = ysnp::npm::run(Path::new("/migration"), Path::new("/data"), reviewed)?;
     println!("{}", serde_json::to_string_pretty(&summary)?);
@@ -31,7 +31,8 @@ pub(super) fn history(db: &Connection, writable: bool) -> Result<Value> {
 
 // Historical Ruby reports may have extra fields. Project only display data.
 pub(super) fn summary(report: Value, imported: bool) -> Result<Value> {
-    let mut view = json!({"snapshot":report["snapshot"].as_str().unwrap_or("").chars().take(64).collect::<String>(),
+    let mut view = json!({"id":report["id"].as_i64(),"default_site":report["default_site"].as_str().filter(|s|matches!(*s,"404"|"444"|"welcome")),
+        "snapshot":report["snapshot"].as_str().unwrap_or("").chars().take(129).collect::<String>(),
         "imported":imported,"counts":{},"services":[],"inventory":[],"warnings":[]});
     if let Some(counts) = report["counts"].as_object() {
         for (k, v) in counts.iter().take(32) {
@@ -65,7 +66,14 @@ pub(super) fn summary(report: Value, imported: bool) -> Result<Value> {
         ),
         (
             "inventory",
-            &["number", "name", "provider", "references", "expiry"][..],
+            &[
+                "number",
+                "name",
+                "provider",
+                "references",
+                "expiry",
+                "available",
+            ][..],
         ),
     ] {
         if let Some(rows) = report[field].as_array() {
@@ -92,13 +100,27 @@ pub(super) fn summary(report: Value, imported: bool) -> Result<Value> {
 }
 
 pub(super) fn page(csrf: &str, view: &Value) -> String {
+    build(csrf, view, None)
+}
+pub(super) fn build(csrf: &str, view: &Value, protection: Option<(&str, bool)>) -> String {
     let hidden = hidden(csrf);
+    let secure = protection.map(|(form, factor)| {
+        format!(
+            "{}{}",
+            super::ui::secure(csrf, form),
+            super::ui::confirmation(factor)
+        )
+    });
+    let (attributes, credentials) = match &secure {
+        Some(fields) => ("data-sealed", fields.as_str()),
+        None => ("", hidden.as_str()),
+    };
     let mut out = format!(
         r#"<section class="card card-body mb-4">
 <h2 class="card-title">Review a SQLite snapshot</h2>
 <p>Mount a consistent copy at <code>/migration/database.sqlite</code> or <code>/migration/data/database.sqlite</code>, read-only.</p>
 <p class="text-secondary">Preview makes no changes. Imported services and management accounts start disabled. DNS credentials, signing keys and active sessions are excluded.</p>
-<form action="/migration" method="post">{hidden}<button class="btn btn-primary" name="action" value="preview">Check source and preview</button></form></section>"#
+<form action="/migration" method="post" {attributes}>{credentials}<input type="hidden" name="action" value="preview"><button class="btn btn-primary">Check source and preview</button></form></section>"#
     );
     if view.get("error").is_some() {
         out.push_str(r#"<div role="alert" class="alert alert-danger">Could not complete the request. Check the source mount, snapshot, administrator and installation. An imported snapshot cannot be imported again.</div>"#);
@@ -156,7 +178,14 @@ pub(super) fn page(csrf: &str, view: &Value) -> String {
             (
                 "inventory",
                 "Certificates",
-                &["number", "name", "provider", "references", "expiry"][..],
+                &[
+                    "number",
+                    "name",
+                    "provider",
+                    "references",
+                    "expiry",
+                    "available",
+                ][..],
             ),
         ] {
             let Some(rows) = view[field].as_array().filter(|a| !a.is_empty()) else {
@@ -214,15 +243,77 @@ pub(super) fn page(csrf: &str, view: &Value) -> String {
             }
             out.push_str("</ul></details>");
         }
-        if !saved && digest(sha) && view["writable"] == true {
+        if !saved && ysnp::npm::token(sha) && view["writable"] == true && secure.is_some() {
             let _ = write!(
                 out,
-                r#"<form method="post" action="/migration" class="card card-body">{hidden}
-<input type="hidden" name="snapshot" value="{sha}"><p>Keep a verified backup. Review all records and replace missing certificates before enabling services.</p>
-<label class="form-label" for="confirm">Fresh confirmation code</label>
-<input id="confirm" type="password" class="form-control mb-2" name="confirm" autocomplete="off" required maxlength="64">
-<button class="btn btn-primary" name="action" value="import">Import disabled records</button></form>"#
+                r#"<form method="post" action="/migration" class="card card-body" data-sealed>
+                <input type="hidden" name="snapshot" value="{sha}"><input type="hidden" name="action" value="import">
+                <p>Keep a verified backup. Review all records and replace missing certificates before enabling services.</p>
+                {credentials}<button class="btn btn-primary">Import disabled records</button></form>"#
             );
+        }
+        if saved
+            && secure.is_some()
+            && let Some(report) = view["id"].as_i64()
+        {
+            if view.get("options").is_none() {
+                let _ = write!(
+                    out,
+                    r#"<a class="btn btn-primary" href="/migration?report={report}">Review certificate assignments and default site</a>"#
+                );
+            } else {
+                if let Some(site) = view["default_site"].as_str() {
+                    let _ = write!(
+                        out,
+                        r#"<details class="card card-body mb-3"><summary>Use imported default site · {}</summary><form action="/migration" method="post" data-sealed>
+                        <input type="hidden" name="report" value="{report}"><input type="hidden" name="action" value="default">{credentials}
+                        <button class="btn btn-primary">Apply default site</button></form></details>"#,
+                        escape(site)
+                    );
+                }
+                let mut options = String::new();
+                for c in view["options"]["certificates"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Some(id) = c["id"].as_i64() {
+                        let _ = write!(
+                            options,
+                            r#"<option value="{id}">{} · #{id}</option>"#,
+                            escape(c["name"].as_str().unwrap_or(""))
+                        );
+                    }
+                }
+                for p in view["options"]["plans"].as_array().into_iter().flatten() {
+                    let Some(id) = p["id"].as_i64() else { continue };
+                    let domains = p["domains"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let _ = write!(
+                        out,
+                        r#"<details class="card card-body mb-3"><summary>Certificate plan · {} · #{id}</summary><p class="mt-2 text-break">{}</p>
+                    <p>Only disabled services from this import without an assigned certificate are eligible. The production certificate must cover their names.</p>
+                    <a class="btn btn-sm" href="/certificates?plan={id}">Request a certificate for this plan</a>"#,
+                        escape(p["name"].as_str().unwrap_or("")),
+                        escape(&domains)
+                    );
+                    if !options.is_empty() {
+                        let _ = write!(
+                            out,
+                            r#"<form action="/migration" method="post" data-sealed><input type="hidden" name="report" value="{report}">
+                        <input type="hidden" name="plan" value="{id}"><input type="hidden" name="action" value="assign">
+                        <label class="form-label mt-2">Issued certificate<select class="form-select" name="certificate" required><option value="">Select a certificate</option>{options}</select></label>
+                        {credentials}<button class="btn btn-primary">Assign to eligible services</button></form>"#
+                        );
+                    }
+                    out.push_str("</details>");
+                }
+            }
         }
     }
     administration("NPM import", &hidden, "/migration", &out)

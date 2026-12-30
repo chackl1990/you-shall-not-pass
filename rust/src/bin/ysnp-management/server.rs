@@ -233,6 +233,15 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
     let mut parent = None;
     let (path, before) = if is_api {
         (raw_path.to_owned(), i64::MAX)
+    } else if managed && req.method == Some("GET") && raw_path.starts_with("/certificates?plan=") {
+        let key = record_id(
+            raw_path
+                .strip_prefix("/certificates?plan=")
+                .ok_or("missing plan")?,
+        )?;
+        filters.insert("plan".into(), key.to_string());
+        filters.insert("action".into(), "new".into());
+        ("/certificates".into(), i64::MAX)
     } else if managed && req.method == Some("GET") && raw_path.starts_with("/backups?restore=") {
         let key = raw_path.trim_start_matches("/backups?restore=");
         if key.is_empty()
@@ -435,7 +444,17 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
                     "/certificates" => certificate::allowed(k),
                     "/monitoring" => report::allowed(k),
                     "/backups" => backups::allowed(k),
-                    "/migration" => matches!(k, "action" | "snapshot" | "confirm"),
+                    "/migration" => matches!(
+                        k,
+                        "action"
+                            | "snapshot"
+                            | "confirm"
+                            | "_form"
+                            | "_sealed"
+                            | "report"
+                            | "plan"
+                            | "certificate"
+                    ),
                     "/locks" => matches!(k, "lock_id" | "confirm"),
                     "/updates" => matches!(k, "action" | "channel" | "tag" | "confirm"),
                     _ => false,
@@ -446,7 +465,11 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
                         k.into(),
                         if matches!(
                             path.as_str(),
-                            "/certificates" | "/dns-providers" | "/monitoring" | "/backups"
+                            "/certificates"
+                                | "/dns-providers"
+                                | "/monitoring"
+                                | "/backups"
+                                | "/migration"
                         ) {
                             textarea(v)?
                         } else {
@@ -737,7 +760,7 @@ impl Console {
         } else {
             None
         };
-        let importing = r.post && r.path == "/migration" && get("action") == "import";
+        let importing = preview && r.post && r.path == "/migration" && get("action") == "import";
         let confirmation = unlocking
             || importing
             || (r.post && r.path == "/updates" && matches!(get("action"), "stage" | "channel"));
@@ -959,25 +982,59 @@ impl Console {
                     &migration::page(csrf, &json!({"error":"administrator"})),
                 ));
             };
+            use ysnp::npm::review::Change;
+            let protection = if actor.managed {
+                let editor = self.editor(&mut state, &r, &actor, peer, r.post)?;
+                Some((editor.form, editor.factor))
+            } else {
+                None
+            };
             let op = match (r.post, get("action")) {
                 (false, _) if r.before != i64::MAX => Operation::Report { id: r.before },
                 (false, _) => Operation::Migrations,
-                (true, "preview") if r.form.len() == 2 => Operation::Preview,
-                (true, "import") if r.form.len() == 4 && migration::digest(get("snapshot")) => {
+                (true, "preview") => Operation::Preview,
+                (true, "import") if actor.managed && ysnp::npm::token(get("snapshot")) => {
                     Operation::Import {
                         snapshot: get("snapshot").into(),
                     }
                 }
+                (true, "default") if actor.managed => Operation::Review {
+                    command: Change::Default {
+                        report: record_id(get("report"))?,
+                    },
+                },
+                (true, "assign") if actor.managed => Operation::Review {
+                    command: Change::Assign {
+                        report: record_id(get("report"))?,
+                        plan: record_id(get("plan"))?,
+                        certificate: record_id(get("certificate"))?,
+                    },
+                },
                 _ => return Err("invalid import action".into()),
             };
             drop(state);
             let result = self.perform(&actor.name, op)?;
+            if let Some(id) = result["report"].as_i64() {
+                return Ok(response(
+                    "303 See Other",
+                    &format!("Location: /migration?report={id}\r\n"),
+                    "",
+                ));
+            }
             let status = if result.get("error").is_some() {
                 "409 Conflict"
             } else {
                 "200 OK"
             };
-            return Ok(response(status, "", &migration::page(csrf, &result)));
+            return Ok(response(
+                status,
+                "",
+                &migration::build(
+                    csrf,
+                    &result,
+                    protection.as_ref().map(|(f, b)| (f.as_str(), *b)),
+                ),
+            ));
         }
         if r.path == "/compatibility" {
             drop(state);

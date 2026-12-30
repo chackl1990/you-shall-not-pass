@@ -912,3 +912,51 @@ pub fn fallback_pair(dir: &Path) -> Result<(Vec<u8>, Vec<u8>)> {
     inspect(&pair.fullchain, Some(&pair.private_key), false)?;
     Ok((pair.fullchain.into_bytes(), pair.private_key.into_bytes()))
 }
+
+/// A migration publishes PEM files and its SQL records as one transaction.
+/// Dropping this guard before commit removes every partially installed pair.
+#[derive(Default)]
+pub(crate) struct ImportBatch(Changes);
+impl ImportBatch {
+    pub(crate) fn stage(
+        &mut self,
+        dir: &Path,
+        db: Option<&Connection>,
+        name: &str,
+        names: &Value,
+        pem: (String, String),
+    ) -> Result<Option<i64>> {
+        let (chain, secret) = pem;
+        let check = || -> Result<Vec<String>> {
+            validate_display(name)?;
+            let info = inspect(&chain, Some(&secret), false)?;
+            let names = if names.as_array().is_some_and(Vec::is_empty) {
+                domains(&info)?
+            } else {
+                normalize(&serde_json::from_value::<Vec<String>>(names.clone())?)?
+            };
+            live_certs::verify(chain.as_bytes(), secret.as_bytes(), &Value::Null, &names)?;
+            Ok(names)
+        };
+        let Ok(domains) = check() else {
+            return Ok(None);
+        };
+        let Some(db) = db else { return Ok(Some(-1)) };
+        files::init(dir)?;
+        let mut row = json!({"name":name,"domains":domains,"type":"import","status":"pending","generation":random_hex::<16>()?});
+        install(
+            dir,
+            db,
+            &mut self.0,
+            &mut row,
+            Material {
+                fullchain: chain,
+                private_key: secret,
+            },
+        )?;
+        Ok(row["id"].as_i64())
+    }
+    pub(crate) fn commit(self) {
+        self.0.commit()
+    }
+}

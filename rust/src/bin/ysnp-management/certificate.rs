@@ -49,7 +49,12 @@ fn create(e: &Editor<'_>, view: &Value) -> String {
         let slug = escape(row["slug"].as_str().unwrap_or(""));
         let _ = write!(
             options,
-            r#"<option value="{slug}">DNS-01 · {}</option>"#,
+            r#"<option value="{slug}"{}>DNS-01 · {}</option>"#,
+            if view["plan"]["dns_provider"] == row["slug"] {
+                " selected"
+            } else {
+                ""
+            },
             escape(row["name"].as_str().unwrap_or(""))
         );
         let _ = write!(
@@ -111,6 +116,16 @@ fn create(e: &Editor<'_>, view: &Value) -> String {
         confirmation = confirmation,
         options = options,
         fields = fields,
+        plan_name = escape(view["plan"]["name"].as_str().unwrap_or_default()),
+        plan_domains = escape(
+            &view["plan"]["domains"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
         message = message
     )
 }
@@ -396,7 +411,16 @@ impl Console {
                 _ => return Ok(response("303 See Other", "Location: /certificates\r\n", "")),
             }
         }
-        let view = self.perform(e.name, Operation::Certificates)?;
+        let view = self.perform(
+            e.name,
+            if !post && !e.get("plan").is_empty() {
+                Operation::Plan {
+                    id: record_id(e.get("plan"))?,
+                }
+            } else {
+                Operation::Certificates
+            },
+        )?;
         Ok(response("200 OK", "", &page(e, &view, notice)))
     }
 }

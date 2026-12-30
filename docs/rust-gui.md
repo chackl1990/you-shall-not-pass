@@ -22,7 +22,7 @@ Open the management hostname or IP over HTTPS on port 81. Compare the certificat
 ## Administrator operations
 
 - **NPM import** reads the separate `/migration` snapshot. Review the proposed changes before importing. New services stay disabled. [Import instructions](migration.md)
-- **Updates** can check and stage signed releases and matching Angie packages. Use the source rebuild for a new `rust-dev` commit. [Update instructions](updates.md)
+- **Updates** can check and stage signed releases and matching Angie packages. Use the source rebuild for a new `main` commit. [Update instructions](updates.md)
 - **Security** shows locks and allowed exceptions. Use [offline recovery](recovery.md#unblock-from-the-shell) when console access is unavailable.
 
 The optional [read-only preview](rust-migration.md#loopback-preview) deliberately restricts operations. Use a disposable writable installation for changes, backups or enrollment.

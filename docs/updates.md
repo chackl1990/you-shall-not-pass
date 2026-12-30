@@ -9,9 +9,23 @@ tags:
 
 [Handbook](README.md) · [Installation](rust-migration.md) · [Backup and restore](backup.md) · [Angie](angie.md)
 
-Use **a local rebuild** to deploy changes from `rust-dev`. The **Updates** page manages signed application assets, vendor-signed Angie packages and restarts. A push to this branch does not publish an application bundle or a container image. The gateway runs in one container without a source mount or a Docker socket.
+Use **a local rebuild** to deploy changes from `main`. The **Updates** page manages signed application assets, vendor-signed Angie packages and restarts. A push to this branch does not publish an application bundle or a container image. The gateway runs in one container without a source mount or a Docker socket.
 
 ## Replace the container image
+
+### Switch to main
+
+Existing installations can keep their checkout, Compose project and build cache. Before switching, [back up the installation](backup.md), check `git status --short` and preserve local changes. If you already use `main`, continue with [Build locally](#build-locally).
+
+If you cloned only `rust-dev`, add `main` to the branches that Git fetches from the same repository.
+
+```sh
+git remote set-branches --add origin main
+git fetch origin
+git switch main
+```
+
+With a full clone, use `git fetch origin` and `git switch main`. Keep local development commits on their own branch. Switching branches leaves the running container in place.
 
 ### Build locally
 
@@ -22,10 +36,10 @@ Use the original checkout and Compose project. Check `git status --short` before
 If Docker cannot start the replacement, the old container stays stopped. Check `docker compose ps --all` and the error before continuing. Keep only one writer on the data directory. When both service names exist the script refuses to choose between them.
 
 1. Record the current image, Compose files, environment and mount paths. Save a [verified backup](backup.md). Keep a private offline snapshot including `master.key` and hidden files before switching runtimes.
-2. On the existing `rust-dev` branch run the following in the project directory.
+2. Run these commands on `main` in the project directory.
 
    ```sh
-   git pull --ff-only origin rust-dev
+   git pull --ff-only origin main
    ./upgrade.sh
    ```
 
@@ -52,7 +66,7 @@ If your operator supplies a reviewed, compatible image digest, follow [the image
 
 Open **Updates** as an administrator. Review the running revision, the verified target and the selection for the next startup. The source can be **Latest release**, **Latest pre-release**, **Custom release** with a tag, or **Signed build for the current main commit**. The check interval is 1–168 hours and defaults to 6. **Check now** refreshes eligibility. Automatic checks report availability only.
 
-A remote build must be an explicitly published release for the correct repository, commit and CPU architecture. The supervisor checks the signed manifest, the files and the required successful verification run for the exact commit on `main`. The main option also requires a published and signed build for that commit. The updater does not start workflows. A source-only revision on `rust-dev` is installed with the local rebuild above.
+A remote build must be an explicitly published release for the correct repository, commit and CPU architecture. The supervisor checks the signed manifest, the files and the required successful verification run for the exact commit on `main`. The main option also requires a published and signed build for that commit. The updater does not start workflows. A source-only revision on `main` is installed with the local rebuild above.
 
 To stage the verified selection, choose **Prepare application update** and confirm the action. The service rechecks the selection before preparing it. The CLI accepts one of the following alternatives from the running Compose project.
 

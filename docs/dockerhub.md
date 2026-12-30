@@ -9,7 +9,7 @@ tags:
 
 [Handbook](README.md) · [Local installation](rust-migration.md) · [Updates](updates.md)
 
-The normal `rust-dev` deployment builds locally with `./install.sh`. No image is published when this branch is pushed. Use the procedure below only if your release operator has supplied a verified Rust image with the required architecture and runtime layout.
+The normal `main` deployment builds locally with `./install.sh`. No image is published when this branch is pushed. Use the procedure below only if your release operator has supplied a verified Rust image with the required architecture and runtime layout.
 
 ## Run an image without Git
 

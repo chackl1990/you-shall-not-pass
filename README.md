@@ -11,10 +11,10 @@ The Docker service **`ysnp` runs Angie OSS and five Rust executables in one cont
 
 Use a native Linux AMD64 or ARM64 host, Git, Docker Engine, Compose v2.24.4 or newer and Buildx with the `docker-container` driver. The kernel must provide Landlock ABI 3 or later, seccomp user notification and enforceable cgroup CPU quotas. Linux 6.2 or newer with Landlock enabled is a useful starting point. The installer refuses a build without a verified CPU limit. Some rootless daemons cannot enforce that limit.
 
-The build contacts Docker Hub, the Alpine package mirrors, the Rust package registry, `docker.angie.software` and `download.angie.software`. Use a trusted checkout. The development image is built locally.
+The build contacts Docker Hub, the Alpine package mirrors, the Rust package registry, `docker.angie.software` and `download.angie.software`. Use a trusted checkout. The image is built locally from `main`.
 
 ```sh
-git clone --branch rust-dev --single-branch https://github.com/chackl1990/you-shall-not-pass.git
+git clone --branch main --single-branch https://github.com/chackl1990/you-shall-not-pass.git
 cd you-shall-not-pass
 ```
 
@@ -60,7 +60,7 @@ The host controls its mount ownership, mode and ACLs. The gateway does not requi
 
 The argument is the absolute directory on the Docker host. It must already exist. For subsequent manual Compose invocations set `YSNP_DATA_DIR=/data` in the project's private `.env` or export it in the shell. Keep the same Compose project name. The `--data` option belongs to the read-only preview.
 
-**Within an existing Compose project**, keep the original project name and the existing container. Stop it, take the offline backup, and switch the trusted checkout to `rust-dev`. Preserve any custom Compose files and review their mounts. Remove any obsolete `/app` bind from private overrides. Then run
+**Within an existing Compose project**, keep the original project name and the existing container. Stop it, take the offline backup, and switch the trusted checkout to `main`. Preserve any custom Compose files and review their mounts. Remove any obsolete `/app` bind from private overrides. Then run
 
 ```sh
 ./upgrade.sh
@@ -403,16 +403,16 @@ Remove the snapshot after review by recreating the service with the original pro
 
 **Backups** supports manual snapshots, interval and retention settings, verification and staged restoration. Keep a verified encrypted copy off the server. The ZIP itself contains secrets and key material. Configuration, credentials and certificates need the matching database and master key. Archive logs separately. See [backup and restore](docs/backup.md).
 
-To move to a newer reviewed commit of this branch, save an offline backup, keep the same project and update the checkout.
+Save an offline backup and keep the same Compose project. If your checkout still tracks `rust-dev`, [switch to `main`](docs/updates.md#switch-to-main) first. Then update the checkout and rebuild.
 
 ```sh
-git pull --ff-only origin rust-dev
+git pull --ff-only origin main
 ./upgrade.sh
 ```
 
 Use `./upgrade.sh --restart` to restart the existing container without building. Use `--compose-ports` on a rebuild only when you intend to replace existing port bindings with the current Compose configuration. `update.sh` remains a compatibility entry point.
 
-The **Updates** page controls signed application updates, signed Angie patches, restart operations and the update schedule. The signature and exact-commit verification requirements still apply. A development branch push does not publish an image or a signed application bundle. Use the checkout and image rebuild for this test release. Read [update policy and activation](docs/updates.md) before staging a release.
+The **Updates** page controls signed application updates, signed Angie patches, restart operations and the update schedule. The signature and exact-commit verification requirements still apply. Publishing an image or signed application bundle is a separate release step. Use the checkout and image rebuild for this test release. Read [update policy and activation](docs/updates.md) before staging a release.
 
 ## Recover console access
 

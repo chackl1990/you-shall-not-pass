@@ -7,7 +7,7 @@ tags:
 
 # YouShallNotPass handbook
 
-This handbook covers the `rust-dev` checkout. Start with [installation and data reuse](rust-migration.md) and [the console checklist](rust-gui.md). Open **docs** as a vault in Obsidian or follow the relative links in the checkout.
+This handbook covers the `main` checkout. Start with [installation and data reuse](rust-migration.md) and [the console checklist](rust-gui.md). Open **docs** as a vault in Obsidian or follow the relative links in the checkout.
 
 ## Find a procedure
 

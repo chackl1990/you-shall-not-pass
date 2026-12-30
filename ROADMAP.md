@@ -1,6 +1,6 @@
 # YouShallNotPass release roadmap
 
-The `rust-dev` branch contains the Rust gateway. See [installation](docs/rust-migration.md) for a test deployment and [local validation](docs/development.md) for the checks to run before release.
+The `main` branch contains the Rust gateway. See [installation](docs/rust-migration.md) for a test deployment and [local validation](docs/development.md) for the checks to run before release.
 
 ## Available for evaluation
 
@@ -13,7 +13,7 @@ The `rust-dev` branch contains the Rust gateway. See [installation](docs/rust-mi
 
 ## Local verification
 
-See [local checks](docs/development.md#local-checks) and the [validation scope](docs/rust-migration.md#validation). Development checks run locally. Neither installing nor upgrading runs a test suite. An unpublished `rust-dev` commit uses a source rebuild. Remote signed updates keep their exact-commit eligibility requirement.
+See [local checks](docs/development.md#local-checks) and the [validation scope](docs/rust-migration.md#validation). Development checks run locally. Neither installing nor upgrading runs a test suite. Use a local rebuild for unpublished commits on `main`. Remote signed updates keep their exact-commit eligibility requirement.
 
 ## Planned filtering tools
 

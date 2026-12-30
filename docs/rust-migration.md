@@ -9,7 +9,7 @@ Use a separate Linux test host first. The default installation is a writable gat
 Use a native AMD64 or ARM64 Docker Engine host with Compose v2.24.4 or newer, Buildx, enforceable CPU quotas, Landlock ABI 3 or later and seccomp user notification. Use a Docker-aware firewall. The standard bridge publishes HTTP on 80/TCP, HTTPS on 443/TCP and UDP, management HTTPS on 81/TCP and metrics HTTP on 82/TCP. Keep 81 and 82 private. Each stream needs its TCP and/or UDP publication.
 
 ```sh
-git clone --branch rust-dev --single-branch https://github.com/chackl1990/you-shall-not-pass.git
+git clone --branch main --single-branch https://github.com/chackl1990/you-shall-not-pass.git
 cd you-shall-not-pass
 ```
 
@@ -62,7 +62,7 @@ The explicit bind refuses to create a missing source. Do not mount individual da
 
 ### Existing Compose service
 
-After taking the backup, switch the original clean, trusted checkout to the reviewed `rust-dev` commit. Resolve any local Compose changes before switching. Remove obsolete `/app` mounts from private overrides. Keep the same Compose project and working directory.
+After taking the backup, [switch the original clean checkout to `main`](updates.md#switch-to-main) and verify the revision. Resolve any local Compose changes before switching. Remove obsolete `/app` mounts from private overrides. Keep the same Compose project and working directory.
 
 ```sh
 ./upgrade.sh

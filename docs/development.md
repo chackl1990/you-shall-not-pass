@@ -9,7 +9,7 @@ tags:
 
 [Handbook](README.md) · [Installation](rust-migration.md) · [Component boundaries](rust-components.md)
 
-Use the `rust-dev` checkout. Do all testing locally. The gateway needs Angie OSS and the five Rust programs in [the runtime image](../dockerbuild/rust/Dockerfile). Running individual executables from the host bypasses the intended container layout and supervision.
+Use the `main` checkout. Do all testing locally. The gateway needs Angie OSS and the five Rust programs in [the runtime image](../dockerbuild/rust/Dockerfile). Running individual executables from the host bypasses the intended container layout and supervision.
 
 ## Build a local image
 

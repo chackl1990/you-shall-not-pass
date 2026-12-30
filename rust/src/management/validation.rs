@@ -75,6 +75,31 @@ fn choice(row: &Value, k: &str, values: &[&str]) -> Result<()> {
     }
     Ok(())
 }
+pub fn stream_interval(settings: &Value) -> Result<f64> {
+    let Some(value) = settings.get("stream_check_interval") else {
+        return Ok(3.0);
+    };
+    let seconds = if let Some(raw) = value.as_str() {
+        let raw = raw.trim().replace(',', ".");
+        let (whole, fract) = raw.split_once('.').unwrap_or((&raw, "0"));
+        if !(1..=2).contains(&whole.len())
+            || fract.is_empty()
+            || !whole
+                .bytes()
+                .chain(fract.bytes())
+                .all(|b| b.is_ascii_digit())
+        {
+            return Err("invalid stream interval".into());
+        }
+        raw.parse()?
+    } else {
+        value.as_f64().ok_or("invalid stream interval")?
+    };
+    if !(0.1..=60.0).contains(&seconds) {
+        return Err("invalid stream interval".into());
+    }
+    Ok(seconds)
+}
 fn range(row: &Value, key: &str, min: i64, max: i64) -> Result<()> {
     if row
         .get(key)
@@ -742,15 +767,7 @@ impl Context<'_> {
         {
             return Err("isolation is enforced by this container".into());
         }
-        let interval = match row.get("stream_check_interval") {
-            None => 3.0,
-            Some(Value::String(s)) => s.trim().replace(',', ".").parse::<f64>()?,
-            Some(v) => v.as_f64().ok_or("invalid permission check interval")?,
-        };
-        if !(0.1..=60.0).contains(&interval) {
-            return Err("invalid permission check interval".into());
-        }
-        row["stream_check_interval"] = json!(interval);
+        row["stream_check_interval"] = json!(stream_interval(row)?);
         for rule in row["trusted_proxies"].as_array().into_iter().flatten() {
             if !rule.as_str().is_some_and(address_entry) {
                 return Err("invalid trusted proxy".into());

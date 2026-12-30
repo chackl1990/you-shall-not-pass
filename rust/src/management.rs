@@ -21,7 +21,7 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 pub use validation::{
     address_entry, allowed_path, feed_url, https_enabled, name as valid_host, normalize_list,
-    requires_https, validate_network,
+    requires_https, stream_interval, validate_network,
 };
 pub use view::{defaults, public, view};
 pub const KINDS: &[&str] = &[

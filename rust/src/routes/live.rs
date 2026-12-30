@@ -316,7 +316,7 @@ fn defaults(
     files: &mut HashMap<String, String>,
 ) -> Result<String> {
     let host = json!({});
-    let r = Responses::new(&host, settings)?;
+    let r = Responses::new(&host, settings, true)?;
     let body=match field(settings,"default_site","block")?{
         "block"=>header(status)?,
         value@("403"|"444")=>header(value)?,
@@ -588,7 +588,7 @@ impl Renderer<'_> {
         {
             return Err("duplicate service id".into());
         }
-        let responses = Responses::new(row, self.settings)?;
+        let responses = Responses::new(row, self.settings, true)?;
         for (name, body) in pages(row, self.settings)? {
             self.result
                 .files
@@ -845,6 +845,7 @@ return 401 'Request failed';
                                     n,
                                     *i,
                                     Some(&uri),
+                                    true,
                                 )?;
                                 if !pools.is_empty() {
                                     self.pools.insert(pools);

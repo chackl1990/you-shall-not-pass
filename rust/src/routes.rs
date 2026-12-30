@@ -71,6 +71,14 @@ pub const HTTP01: &str = concat!(
     "    proxy_set_header X-Gate-Passthrough 0;\n}\n"
 );
 
+/// Protect the public, management, metrics and Angie status listeners.
+/// A live gateway has no preview listeners on 8181, 8182, 19080 or 19443.
+pub fn live_port(port: u16) -> bool {
+    matches!(port, 80 | 81 | 82 | 443 | 19081)
+}
+fn local_listener(port: u16, live: bool) -> bool {
+    live_port(port) || !live && matches!(port, 8181 | 8182 | 19080 | 19443)
+}
 fn challenge(host: &Value, live: bool) -> Result<String> {
     if !flag(host, "acme_passthrough", false)? {
         return Ok("include /run/config/http01.conf;\n".into());
@@ -82,9 +90,7 @@ fn challenge(host: &Value, live: bool) -> Result<String> {
     let port = host.get("acme_port").map(number).transpose()?.unwrap_or(80);
     if ip.is_unspecified()
         || ip.is_multicast()
-        || ip.is_loopback()
-            && (live && port == 80
-                || matches!(port, 81 | 82 | 443 | 8181 | 8182 | 19080 | 19081 | 19443))
+        || ip.is_loopback() && (live || port != 80) && local_listener(port, live)
     {
         return Err("invalid or recursive HTTP-01 destination".into());
     }
@@ -291,7 +297,7 @@ fn upstream_tls(host: &Value, out: &mut String) -> Result<()> {
 }
 
 fn proxy(host: &Value, out: &mut String, pool: &mut String, id: i64) -> Result<()> {
-    proxy_location(host, out, pool, id, 0, None)
+    proxy_location(host, out, pool, id, 0, None, false)
 }
 
 fn proxy_location(
@@ -301,20 +307,14 @@ fn proxy_location(
     id: i64,
     index: usize,
     uri: Option<&str>,
+    live: bool,
 ) -> Result<()> {
     let scheme = field(host, "scheme", "http")?;
     let raw = field(host, "target", "")?;
     let (ip, folder) = raw.split_once('/').unwrap_or((raw, ""));
     let ip = ip.parse::<IpAddr>()?.to_canonical();
     let port = number(&host["port"])?;
-    if ip.is_unspecified()
-        || ip.is_multicast()
-        || ip.is_loopback()
-            && matches!(
-                port,
-                80 | 81 | 82 | 443 | 8181 | 8182 | 19080 | 19081 | 19443
-            )
-    {
+    if ip.is_unspecified() || ip.is_multicast() || ip.is_loopback() && local_listener(port, live) {
         return Err("invalid or recursive destination".into());
     }
     let mut target = std::net::SocketAddr::new(ip, port).to_string();
@@ -541,7 +541,7 @@ pub fn render(host: &Value, settings: &Value, lists: &[Value], locks: &[Value]) 
         "403" => "return 403 'Request failed';",
         _ => return Err("invalid denial policy".into()),
     };
-    let responses = responses::Responses::new(host, settings)?;
+    let responses = responses::Responses::new(host, settings, false)?;
     let close = forbidden == "return 444;";
     let errors = responses.errors(gui, close, false);
     let mut pool = String::new();

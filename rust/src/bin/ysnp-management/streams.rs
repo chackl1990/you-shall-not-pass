@@ -56,31 +56,7 @@ fn limit(row: &Value, name: &str, default: u64) -> Result<u64> {
             .ok_or_else(|| "invalid stream limit".into()),
     }
 }
-fn interval(settings: &Value) -> Result<f64> {
-    let Some(value) = settings.get("stream_check_interval") else {
-        return Ok(3.0);
-    };
-    let seconds = if let Some(raw) = value.as_str() {
-        let raw = raw.trim().replace(',', ".");
-        let (whole, fract) = raw.split_once('.').unwrap_or((&raw, "0"));
-        if !(1..=2).contains(&whole.len())
-            || fract.is_empty()
-            || !whole
-                .bytes()
-                .chain(fract.bytes())
-                .all(|b| b.is_ascii_digit())
-        {
-            return Err("invalid stream interval".into());
-        }
-        raw.parse()?
-    } else {
-        value.as_f64().ok_or("invalid stream interval")?
-    };
-    if !(0.1..=60.0).contains(&seconds) {
-        return Err("invalid stream interval".into());
-    }
-    Ok(seconds)
-}
+use ysnp::management::stream_interval as interval;
 
 impl Snapshot {
     fn build(settings: &Value, rows: &[Value], lists: &[Value], locks: &[Value]) -> Result<Self> {
@@ -136,10 +112,7 @@ impl Snapshot {
                     .iter()
                     .any(|&k| row.get(k).is_some_and(|v| !v.is_boolean()))
                 || if live {
-                    matches!(
-                        incoming,
-                        80 | 81 | 82 | 443 | 8181 | 8182 | 19081 | 19082 | 19083
-                    )
+                    ysnp::routes::live_port(incoming)
                 } else {
                     reserved(incoming)
                 }
@@ -157,10 +130,7 @@ impl Snapshot {
                 || matches!(target, IpAddr::V6(v) if v.is_unicast_link_local())
                 || target.is_loopback()
                     && if live {
-                        matches!(
-                            destination,
-                            80 | 81 | 82 | 443 | 8181 | 8182 | 19081 | 19082 | 19083
-                        )
+                        ysnp::routes::live_port(destination)
                     } else {
                         reserved(destination)
                     }
@@ -681,7 +651,15 @@ mod tests {
         shadow["id"] = json!(2);
         shadow["login"] = json!("gui");
         assert!(Snapshot::build(&json!({}), &[row(), shadow], &lists(), &[]).is_err());
-        assert!(interval(&json!({"stream_check_interval":"0"})).is_err());
+        assert_eq!(interval(&json!({}))?, 3.);
+        for (raw, seconds) in [("0,1", 0.1), ("0.75", 0.75), ("3", 3.0), ("60,0", 60.0)] {
+            assert_eq!(interval(&json!({"stream_check_interval":raw}))?, seconds);
+        }
+        for raw in [
+            "", "0", "-1", "0.01", "60,1", "0,5.1", "1e1", "NaN", "Infinity",
+        ] {
+            assert!(interval(&json!({"stream_check_interval":raw})).is_err());
+        }
         assert!(interval(&json!({"stream_check_interval":60.1})).is_err());
         Ok(())
     }

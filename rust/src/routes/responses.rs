@@ -82,7 +82,7 @@ pub fn pages<'a>(host: &'a Value, settings: &'a Value) -> Result<Vec<(String, &'
     Ok(files)
 }
 
-fn alternate(host: &Value, mode: &str) -> Result<String> {
+fn alternate(host: &Value, mode: &str, live: bool) -> Result<String> {
     let scheme = field(host, &format!("{mode}_scheme"), "http")?;
     let ip = field(host, &format!("{mode}_target"), "")?
         .parse::<IpAddr>()?
@@ -91,11 +91,7 @@ fn alternate(host: &Value, mode: &str) -> Result<String> {
     if !matches!(scheme, "http" | "https")
         || ip.is_unspecified()
         || ip.is_multicast()
-        || ip.is_loopback()
-            && matches!(
-                port,
-                80 | 81 | 82 | 443 | 8181 | 8182 | 19080 | 19081 | 19443
-            )
+        || ip.is_loopback() && super::local_listener(port, live)
         || (field(host, "target", "")?
             .split('/')
             .next()
@@ -134,7 +130,7 @@ fn alternate(host: &Value, mode: &str) -> Result<String> {
 }
 
 impl<'a> Responses<'a> {
-    pub(super) fn new(host: &'a Value, settings: &'a Value) -> Result<Self> {
+    pub(super) fn new(host: &'a Value, settings: &'a Value, live: bool) -> Result<Self> {
         let maintenance = flag(host, "maintenance_enabled", false)?;
         let mut result = Self {
             error: error(host, settings)?,
@@ -151,7 +147,7 @@ impl<'a> Responses<'a> {
         for mode in ["offline", "maintenance"] {
             let (action, body) = selection(host, mode)?;
             let target = if action == "target" {
-                Some(alternate(host, mode).map_err(|_| "invalid alternative destination")?)
+                Some(alternate(host, mode, live).map_err(|_| "invalid alternative destination")?)
             } else {
                 None
             };

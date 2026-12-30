@@ -18,6 +18,13 @@ fn no_new_privs() -> Result<()> {
     Ok(())
 }
 
+// Report enforcement from the process that actually installed a ruleset.
+// A kernel version or the presence of the syscall alone is insufficient.
+static ENFORCED: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+pub fn enforced_abi() -> Option<u32> {
+    ENFORCED.get().copied()
+}
+
 pub fn landlock(paths: &[(&str, u64)]) -> Result<()> {
     let abi =
         checked(unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, 0usize, 0usize, 1u32) })?;
@@ -57,6 +64,7 @@ pub fn landlock(paths: &[(&str, u64)]) -> Result<()> {
     }
     no_new_privs()?;
     checked(unsafe { libc::syscall(libc::SYS_landlock_restrict_self, rules.as_raw_fd(), 0u32) })?;
+    let _ = ENFORCED.set(abi as u32);
     Ok(())
 }
 

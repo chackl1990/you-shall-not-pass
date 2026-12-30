@@ -453,7 +453,22 @@ fn render_field(
         ("hosts", "error_page_mode") => "Gateway error page".to_string(),
         _ => fields::label(k),
     };
-    if k == "landlock_mode" || k == "type" && kind == "user_lists" {
+    if k == "landlock_mode" && admin && kind == "settings" {
+        let status = ysnp::isolation::enforced_abi()
+            .map(|n| format!("Enforced · ABI {n}"))
+            .unwrap_or_else(|| "Unavailable".into());
+        write!(
+            out,
+            r#"<section class="col-12" id="isolation">
+<h3 class="mb-1">Filesystem isolation</h3>
+<p>Active mode <strong>Strict</strong> · Landlock <strong>{status}</strong></p>
+<p>The management console uses a private session store. Authorized operations run in separate processes with access to the files they need. Angie can read active TLS keys. The installation database and master key remain outside its filesystem.</p>
+<p class="text-secondary">The Rust services require Linux Landlock ABI 3 or later. The supervisor holds the installation lock and starts workers only after their isolation checks.</p>
+</section>"#
+        )?;
+        return Ok(());
+    }
+    if k == "type" && kind == "user_lists" {
         return Ok(());
     }
     let area = matches!(
@@ -627,19 +642,20 @@ fn render_field(
                 escape(&value)
             )?;
         } else {
-            let input = if fields::NUM.contains(&k) || k == "stream_check_interval" {
+            let input = if fields::NUM.contains(&k) {
                 "number"
             } else if k == "email" {
                 "email"
             } else {
                 "text"
             };
-            let extra = if k == "username" && !row["id"].is_null() {
-                "readonly"
-            } else if k == "stream_check_interval" {
-                r#"min="0.1" max="60" step="0.1""#
-            } else {
-                ""
+            let extra = match k {
+                "username" if !row["id"].is_null() => "readonly",
+                "stream_check_interval" => r#"inputmode="decimal" required"#,
+                "log_interval" => r#"min="1" max="60" required"#,
+                "login_delay" => r#"min="2" max="60" required"#,
+                "worker_count" => r#"min="1" max="8" required"#,
+                _ => "",
             };
             write!(
                 out,

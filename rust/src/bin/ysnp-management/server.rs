@@ -765,18 +765,26 @@ impl Console {
         } else {
             self.control.lock().map_err(|_| "busy")?
         };
-        s.write_all(&(msg.len() as u32).to_be_bytes())?;
-        s.write_all(&msg)?;
+        let frame = (|| -> Result<String> {
+            s.write_all(&(msg.len() as u32).to_be_bytes())?;
+            s.write_all(&msg)?;
+            let mut size = [0; 4];
+            s.read_exact(&mut size)?;
+            let n = u32::from_be_bytes(size) as usize;
+            if !(1..=limit).contains(&n) {
+                return Err("control reply too large".into());
+            }
+            let mut out = vec![0; n];
+            s.read_exact(&mut out)?;
+            Ok(String::from_utf8(out)?)
+        })();
         msg.fill(0);
-        let mut size = [0; 4];
-        s.read_exact(&mut size)?;
-        let n = u32::from_be_bytes(size) as usize;
-        if !(1..=limit).contains(&n) {
-            return Err("control reply too large".into());
+        // Never allow a partial or late reply to become the next user's
+        // reply. Closing this private link lets PID 1 retire the broker.
+        if frame.is_err() {
+            let _ = s.shutdown(std::net::Shutdown::Both);
         }
-        let mut out = vec![0; n];
-        s.read_exact(&mut out)?;
-        Ok(String::from_utf8(out)?)
+        frame
     }
     #[cfg(test)]
     fn handle(&self, r: Request, peer: std::net::IpAddr) -> Result<String> {
@@ -1374,7 +1382,8 @@ fn tls_config(profile: &mut Value) -> Result<Arc<rustls::ServerConfig>> {
         )
     };
     let cert = chain.first().ok_or("empty management certificate")?.clone();
-    let config = rustls::ServerConfig::builder()
+    let config = rustls::ServerConfig::builder_with_provider(ysnp::tls_provider())
+        .with_safe_default_protocol_versions()?
         .with_no_client_auth()
         .with_single_cert(chain, key)?;
     std::fs::write("/run/ysnp-management/local.der", &cert)?;

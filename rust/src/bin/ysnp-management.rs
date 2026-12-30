@@ -159,7 +159,8 @@ fn ready() -> ysnp::Result<()> {
     roots.add(CertificateDer::from(std::fs::read(
         "/run/ysnp-management/local.der",
     )?))?;
-    let config = ClientConfig::builder()
+    let config = ClientConfig::builder_with_provider(ysnp::tls_provider())
+        .with_safe_default_protocol_versions()?
         .with_root_certificates(roots)
         .with_no_client_auth();
     let client = ClientConnection::new(Arc::new(config), ServerName::try_from("127.0.0.1")?)?;

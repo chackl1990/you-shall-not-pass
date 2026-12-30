@@ -209,11 +209,18 @@ impl Portal {
         let (channel, worker) = UnixStream::pair()?;
         channel.set_write_timeout(Some(TIMEOUT))?;
         let child = spawn(dir, &socket.listener, &worker)?;
-        Ok(Self {
+        drop(worker);
+        let mut renderer = Self {
             child,
             socket,
             channel,
-        })
+        };
+        let mut ready = [0];
+        read_until(&mut renderer.channel, &mut ready, Instant::now() + TIMEOUT)?;
+        if ready != [b'P'] {
+            return Err("public renderer did not confirm isolation".into());
+        }
+        Ok(renderer)
     }
 
     pub(super) fn fd(&self) -> i32 {

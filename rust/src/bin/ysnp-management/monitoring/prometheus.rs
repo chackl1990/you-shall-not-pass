@@ -61,14 +61,27 @@ pub(super) fn append(out: &mut String, v: &Value) {
     series(out, "landlock_available", u8::from(n(&v["abi"]) > 0));
     if n(&v["abi"]) > 0 {
         out.push_str("# TYPE youshallnotpass_landlock_enabled gauge\n");
-        for name in ["management", "angie", "public", "relay"] {
-            let _ = writeln!(
-                out,
-                "youshallnotpass_landlock_enabled{{process=\"{name}\"}} 1"
-            );
+        // Each role must acknowledge its mandatory sandbox before startup
+        // completes. The supervisor only samples running, owned processes.
+        for (name, field) in [
+            ("management", "ruby_management_rss_bytes"),
+            ("angie", "angie_rss_bytes"),
+            ("public", "ruby_public_rss_bytes"),
+            ("relay", "ruby_relay_rss_bytes"),
+        ] {
+            if v["system"][field].is_number() {
+                let _ = writeln!(
+                    out,
+                    "youshallnotpass_landlock_enabled{{process=\"{name}\"}} 1"
+                );
+            }
         }
-        series(out, "public_seccomp_enabled", 1);
     }
+    series(
+        out,
+        "public_seccomp_enabled",
+        u8::from(n(&v["abi"]) > 0 && v["system"]["ruby_public_rss_bytes"].is_number()),
+    );
     if let Some(available) = v["update"].as_bool() {
         series(out, "update_available", u8::from(available))
     }

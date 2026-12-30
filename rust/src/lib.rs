@@ -35,3 +35,20 @@ pub fn valid_tag(tag: &str) -> bool {
 // Both ends of the private, length-prefixed management channel use the same caps.
 pub const OPERATION_LIMIT: usize = 2 * 1024 * 1024;
 pub const REPLY_LIMIT: usize = 8 * 1024 * 1024;
+
+/// Use the same rustls provider for the console, HTTPS adapters and upstream
+/// diagnostics on both musl targets. Keep the provider used by the existing
+/// images until all supported builds include the alternative backend.
+#[allow(
+    deprecated,
+    reason = "ring is the common TLS backend for the supported static builds"
+)]
+pub fn tls_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    use rustls::crypto::CryptoProvider;
+    if CryptoProvider::get_default().is_none() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    }
+    CryptoProvider::get_default()
+        .expect("installed TLS provider")
+        .clone()
+}

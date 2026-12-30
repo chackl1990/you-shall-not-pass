@@ -103,12 +103,17 @@ impl Usage {
             pids.extend(descendants(pid).into_iter().map(|p| (p, "angie")));
         }
         for pid in descendants(c.gateway) {
-            if let Some((n, ..)) = process(pid) {
-                if n.contains("public") {
-                    pids.push((pid, "ruby_public"))
-                }
-                if n.contains("relay") {
-                    pids.push((pid, "ruby_relay"))
+            // execveat with AT_EMPTY_PATH can use a descriptor number as the
+            // kernel's comm field. Use the fixed argv[0] from the launcher.
+            let Ok(mut cmd) = fs::File::open(format!("/proc/{pid}/cmdline")) else {
+                continue;
+            };
+            let mut name = [0; 16];
+            if let Ok(n) = cmd.read(&mut name) {
+                match &name[..n] {
+                    b"ysnp-public\0" => pids.push((pid, "ruby_public")),
+                    b"ysnp-relay\0" => pids.push((pid, "ruby_relay")),
+                    _ => {}
                 }
             }
         }

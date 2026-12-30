@@ -13,7 +13,24 @@ use ureq::{
 };
 
 #[derive(Debug)]
-struct Public;
+struct Public {
+    panel: Option<String>,
+}
+impl Public {
+    fn allows(&self, host: &str, ip: IpAddr) -> bool {
+        if global(ip) {
+            return true;
+        }
+        // Only a named server from operator configuration can resolve to
+        // RFC1918 or unique local addresses. Never extend this grant to a
+        // custom provider, an HTTP redirect or a downloaded feed.
+        self.panel.as_deref() == Some(host)
+            && match ip.to_canonical() {
+                IpAddr::V4(v) => v.is_private(),
+                IpAddr::V6(v) => v.is_unique_local(),
+            }
+    }
+}
 fn global(address: IpAddr) -> bool {
     match address.to_canonical() {
         IpAddr::V4(ip) => {
@@ -52,7 +69,12 @@ impl Resolver for Public {
         timeout: NextTimeout,
     ) -> std::result::Result<ResolvedSocketAddrs, ureq::Error> {
         let addresses = DefaultResolver::default().resolve(uri, config, timeout)?;
-        if addresses.is_empty() || addresses.iter().any(|a| a.port() != 443 || !global(a.ip())) {
+        let host = uri.host().ok_or(ureq::Error::HostNotFound)?;
+        if addresses.is_empty()
+            || addresses
+                .iter()
+                .any(|a| a.port() != 443 || !self.allows(host, a.ip()))
+        {
             return Err(ureq::Error::HostNotFound);
         }
         Ok(addresses)
@@ -62,9 +84,12 @@ impl Resolver for Public {
 pub struct Https(pub(crate) ureq::Agent);
 impl Default for Https {
     fn default() -> Self {
-        if rustls::crypto::CryptoProvider::get_default().is_none() {
-            let _ = rustls::crypto::ring::default_provider().install_default();
-        }
+        Self::pinned(None)
+    }
+}
+impl Https {
+    pub(super) fn pinned(panel: Option<String>) -> Self {
+        crate::tls_provider();
         let config = ureq::Agent::config_builder()
             .https_only(true)
             .max_redirects(0)
@@ -78,7 +103,7 @@ impl Default for Https {
         Self(ureq::Agent::with_parts(
             config,
             DefaultConnector::new(),
-            Public,
+            Public { panel },
         ))
     }
 }
@@ -120,5 +145,29 @@ impl Transport for Https {
             headers: reply.into_parts().0.headers,
             body: bytes,
         })
+    }
+}
+
+#[test]
+fn configured_panels_do_not_grant_private_access_to_other_endpoints() {
+    let host = "ns.example.test";
+    let pinned = Public {
+        panel: Some(host.into()),
+    };
+    let general = Public { panel: None };
+    for value in ["192.168.10.3", "10.9.0.2", "fd00:ab::5"] {
+        let ip = value.parse().unwrap();
+        assert!(pinned.allows(host, ip));
+        assert!(!pinned.allows("different.test", ip));
+        assert!(!general.allows(host, ip));
+    }
+    for value in [
+        "127.0.0.1",
+        "::1",
+        "169.254.169.254",
+        "fe80::a",
+        "::ffff:127.0.0.1",
+    ] {
+        assert!(!pinned.allows(host, value.parse().unwrap()));
     }
 }

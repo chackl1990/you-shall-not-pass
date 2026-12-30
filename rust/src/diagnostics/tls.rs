@@ -83,10 +83,7 @@ impl Trust {
         Ok(config)
     }
 }
-#[allow(deprecated)]
-fn provider() -> Arc<rustls::crypto::CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
-}
+use crate::tls_provider as provider;
 impl ServerCertVerifier for Capture {
     fn verify_server_cert(
         &self,

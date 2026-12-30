@@ -284,15 +284,11 @@ impl<'a, T: Transport> Client<'a, T> {
         let proof = format!("{token}.{thumbprint}");
         if let Some(account) = dns {
             let txt = URL.encode(Sha256::digest(proof.as_bytes()));
-            account.with_txt(
-                &mut Https::default(),
-                &format!("_acme-challenge.{name}"),
-                &txt,
-                || {
-                    wait()?;
-                    self.validate(url)
-                },
-            )
+            let record = format!("_acme-challenge.{name}");
+            account.with_txt(&mut account.transport(&record)?, &record, &txt, || {
+                wait()?;
+                self.validate(url)
+            })
         } else {
             let _reservation = reserve(
                 json!({"op":"register","domain":name,"token":token,"proof":proof}),

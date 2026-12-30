@@ -150,6 +150,27 @@ impl Account {
         }
         Ok(set)
     }
+    fn route(&self, name: &str) -> Result<&Route> {
+        self.0
+            .iter()
+            .find(|r| r.zone.is_empty() || name.ends_with(&format!(".{}", r.zone)))
+            .ok_or_else(|| "no matching DNS zone".into())
+    }
+    pub(crate) fn transport(&self, name: &str) -> Result<http::Https> {
+        let p = &self.route(name)?.provider;
+        let panel = if p.host.is_empty()
+            && matches!(
+                p.protocol.as_str(),
+                "powerdns" | "acmedns" | "cpanel" | "directadmin" | "ispconfig" | "plesk"
+            )
+            && catalog::built_in(&p.slug)?
+        {
+            Some(p.endpoint()?)
+        } else {
+            None
+        };
+        Ok(http::Https::pinned(panel))
+    }
     pub fn with_txt<T>(
         &self,
         transport: &mut impl Transport,
@@ -157,11 +178,7 @@ impl Account {
         value: &str,
         challenge: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
-        let route = self
-            .0
-            .iter()
-            .find(|r| r.zone.is_empty() || name.ends_with(&format!(".{}", r.zone)))
-            .ok_or("no matching DNS zone")?;
+        let route = self.route(name)?;
         let zone = if route.zone.is_empty() {
             name.strip_prefix("_acme-challenge.")
                 .ok_or("invalid challenge")?

@@ -266,6 +266,7 @@ fn main() -> Result<()> {
     channel.set_read_timeout(Some(Duration::from_secs(30)))?;
     channel.set_write_timeout(Some(Duration::from_secs(5)))?;
     sandbox()?;
+    channel.write_all(b"P")?;
     loop {
         let (mut client, _) = listener.accept()?;
         let mut peer: libc::ucred = unsafe { std::mem::zeroed() };

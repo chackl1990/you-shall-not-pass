@@ -246,7 +246,7 @@ pub(crate) fn ready(
     publish(&st)
 }
 
-fn check(root: &Path, st: &mut State, key: &VerifyingKey) -> Result<()> {
+fn probe(st: &mut State, key: &VerifyingKey) -> Result<()> {
     let at = now();
     if st.info.quota.retry.is_some_and(|until| until > at) {
         return Err("GitHub request limit reached. Wait until the retry time.".into());
@@ -268,6 +268,10 @@ fn check(root: &Path, st: &mut State, key: &VerifyingKey) -> Result<()> {
     let engine = apk::latest();
     st.info.engine_failed = engine.is_err();
     st.info.engine_latest = engine.ok();
+    Ok(())
+}
+fn check(root: &Path, st: &mut State, key: &VerifyingKey) -> Result<()> {
+    probe(st, key)?;
     save(root, st)?;
     publish(st)?;
     if let Some(c) = &st.info.candidate {
@@ -412,16 +416,20 @@ pub(super) fn watch(root: &Path, key: &VerifyingKey) -> Result<()> {
         }
         if wait <= 0 {
             wait = 60;
-            if let Ok(_lock) = lock(root) {
-                let mut current = read(root)?;
-                if !current.info.application_pending && current.info.checked == state.info.checked {
-                    if check(root, &mut current, key).is_ok() {
-                        wait = i64::from(current.info.hours()) * 3600;
-                    } else {
-                        eprintln!("Automatic update check unavailable.");
-                        wait = 3600;
-                    }
-                }
+            // A slow remote registry must not prevent a restart, restore or
+            // operator-initiated channel change. Compare the entire original
+            // selection again under lock before publishing the fresh result.
+            let previous = serde_json::to_vec(&state)?;
+            let mut polled = state;
+            if probe(&mut polled, key).is_err() {
+                eprintln!("Automatic update check unavailable.");
+                wait = 3600;
+            } else if let Ok(_lock) = lock(root)
+                && serde_json::to_vec(&read(root)?)? == previous
+            {
+                save(root, &polled)?;
+                publish(&polled)?;
+                wait = i64::from(polled.info.hours()) * 3600;
             }
         }
         first = false;

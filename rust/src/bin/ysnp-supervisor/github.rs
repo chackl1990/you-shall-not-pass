@@ -264,9 +264,7 @@ fn copy_body(
 
 impl Github {
     pub(super) fn new() -> Result<Self> {
-        if rustls::crypto::CryptoProvider::get_default().is_none() {
-            let _ = rustls::crypto::ring::default_provider().install_default();
-        }
+        ysnp::tls_provider();
         let config = ureq::Agent::config_builder()
             .proxy(None)
             .https_only(true)

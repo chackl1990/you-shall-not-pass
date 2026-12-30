@@ -419,6 +419,25 @@ impl Children {
             self.updates,
         ]
     }
+    fn check_started(&self) -> Result<()> {
+        // Do not accept a trial release or restore if another owned process
+        // has already exited while the management service was starting.
+        for pid in self.ids().into_iter().filter(|pid| *pid > 0) {
+            let mut status: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            check(unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    pid as _,
+                    &mut status,
+                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                )
+            })?;
+            if unsafe { status.si_pid() } != 0 {
+                return Err("runtime worker exited during startup".into());
+            }
+        }
+        Ok(())
+    }
     fn stop(&self, sig: i32) {
         for pid in self.ids() {
             send(pid, sig);
@@ -765,6 +784,7 @@ pub(super) fn launch(dir: &Path, mode: &str) -> Result<()> {
             return Err("management did not start".into());
         }
         drop(startup);
+        children.check_started()?;
         maintenance::ready(
             dir,
             &runtime.engine.borrow().version,

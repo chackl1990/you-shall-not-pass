@@ -23,10 +23,18 @@ pub struct FailureReplies(std::sync::mpsc::SyncSender<Reply>);
 impl FailureReplies {
     pub fn start() -> std::io::Result<Self> {
         let (sender, queue) = std::sync::mpsc::sync_channel::<Reply>(64);
+        // Thread creation can return before the Rust runtime has protected
+        // the new stack. Public installs a process-wide seccomp filter that
+        // denies mprotect. Do not let it race that initialization.
+        let (ready, started) = std::sync::mpsc::sync_channel(0);
         std::thread::Builder::new()
             .name("login-reply".into())
             .stack_size(512 * 1024)
             .spawn(move || {
+                if ready.send(()).is_err() {
+                    return;
+                }
+                drop(ready);
                 while let Ok((deadline, reply)) = queue.recv() {
                     // A wakeup can be spurious. Recheck before writing even
                     // the status line. Parking uses the existing futex policy.
@@ -36,6 +44,7 @@ impl FailureReplies {
                     reply();
                 }
             })?;
+        started.recv().map_err(std::io::Error::other)?;
         Ok(Self(sender))
     }
 

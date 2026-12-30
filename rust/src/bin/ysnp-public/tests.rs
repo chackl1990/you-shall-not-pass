@@ -162,3 +162,40 @@ fn failed_channel_stops_worker() -> Result<()> {
     assert!(text.starts_with("Status: 503\r\n") && text.ends_with("\r\n\r\n"));
     Ok(())
 }
+
+#[test]
+fn delayed_login_reply_with_public_filter() -> Result<()> {
+    // The filter applies to every thread. Install it only in a disposable
+    // test process, with no delay between starting the queue and filtering.
+    const CHILD: &str = "YSNP_TEST_PUBLIC_REPLY";
+    const RECEIVED: i32 = 42;
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .env(CHILD, "1")
+            .args(["--exact", "tests::delayed_login_reply_with_public_filter"])
+            .status()?;
+        assert_eq!(status.code(), Some(RECEIVED));
+        return Ok(());
+    }
+
+    let (mut client, mut worker) = UnixStream::pair()?;
+    client.set_read_timeout(Some(Duration::from_secs(12)))?;
+    // SAFETY: this only drops privileges in the test child.
+    assert_eq!(
+        unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) },
+        0
+    );
+    let replies = FailureReplies::start()?;
+    sandbox()?;
+    let start = std::time::Instant::now();
+    replies.defer(move || {
+        let _ = worker.write_all(b"X");
+    });
+    let mut byte = [0];
+    let delivered = client.read_exact(&mut byte).is_ok()
+        && byte == *b"X"
+        && start.elapsed() >= Duration::from_secs(5);
+    // SAFETY: terminate only this filtered child. Its test harness cannot
+    // perform normal teardown under the public worker's syscall policy.
+    unsafe { libc::_exit(if delivered { RECEIVED } else { 1 }) }
+}

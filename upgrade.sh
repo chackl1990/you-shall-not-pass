@@ -5,9 +5,10 @@ base=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd -P)
 case ${1:-} in
     --preview) shift; exec "$base/dockerbuild/rust/preview-upgrade.sh" "$@" ;;
     --help|-h)
-        echo 'Usage: ./upgrade.sh [--rebuild-image | --restart] [--migration DIR] [--host] [--yes]'
+        echo 'Usage: ./upgrade.sh [--rebuild-image | --restart] [--migration DIR] [--host] [--compose-ports] [--yes]'
         echo '       ./upgrade.sh release | prerelease | main | custom TAG'
-        echo 'Default: rebuild the local image at 50% CPU and preserve the existing /data mount.'
+        echo 'Default: rebuild the local image at 50% CPU and preserve /data and port bindings.'
+        echo 'Use --compose-ports to replace port bindings with the current Compose configuration.'
         echo 'Explicit release channels only stage signed binaries. Restart to activate.'
         echo 'Use --preview for an existing isolated preview.'
         exit 0 ;;

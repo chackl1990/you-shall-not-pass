@@ -37,7 +37,8 @@ else
             case "$*" in
                 'ps --all --quiet gate') echo "${CONTAINER:-}" ;;
                 'up -d --no-deps --no-build --pull never --no-recreate gate'|'up -d --no-deps --no-build --pull never --force-recreate gate'|'restart --no-deps gate')
-                    printf '%s\n' "$COMPOSE_FILE" "${YSNP_DATA_DIR:-}" "${YSNP_DATA_VOLUME:-}" "${YSNP_NPM_DIR:-}" >>"$TEST_ROOT/binds" ;;
+                    printf '%s\n' "$COMPOSE_FILE" "${YSNP_DATA_DIR:-}" "${YSNP_DATA_VOLUME:-}" "${YSNP_NPM_DIR:-}" "${YSNP_METRICS_TOKEN_PATH:-}" "${YSNP_GITHUB_TOKEN_PATH:-}" >>"$TEST_ROOT/binds"
+                    case "$COMPOSE_FILE" in *:-) cat >"$TEST_ROOT/ports" ;; esac ;;
                 'ps gate') ;;
                 *) exit 88 ;;
             esac
@@ -47,6 +48,9 @@ else
                 *'/migration'*) echo "${MIGRATION_SOURCE:-}" ;;
                 *'/data'*) echo "${DATA_SOURCE:-}" ;;
                 *'.HostConfig.NetworkMode'*) echo "${NETWORK:-bridge}" ;;
+                *'.HostConfig.PortBindings'*) printf '%s\n' "${PUBLISHED-81/tcp 18081 127.0.0.1}" ;;
+                *'/run/secrets/metrics_token'*) echo "${METRICS_SOURCE:-}" ;;
+                *'/run/secrets/ysnp_github_token'*) echo "${GITHUB_SOURCE:-}" ;;
                 *) exit 89 ;;
             esac
             exit 0 ;;
@@ -117,6 +121,7 @@ run_test() {
     : >calls
     : >binds
     : >routing
+    : >ports
     "$@" >log 2>&1
 }
 reject() {
@@ -331,7 +336,31 @@ export DATA_SOURCE='volume true production_data'
 reject ./upgrade.sh --manage-data fresh --yes
 printf 'yes\n' | run_test ./upgrade.sh
 grep -Fxq 'production_data' binds
-grep -Fxq 'compose.yaml:compose.volume.yaml' binds
+grep -Fxq 'compose.yaml:compose.volume.yaml:-' binds
+grep -Fq '"127.0.0.1:18081:81/tcp"' ports
+: >scraper
+: >github
+METRICS_SOURCE="bind true $work/scraper" reject ./upgrade.sh --yes
+GITHUB_SOURCE="bind false $work/missing" reject ./upgrade.sh --yes
+METRICS_SOURCE="bind false $work/scraper" GITHUB_SOURCE="bind false $work/github" PUBLISHED='443/udp 28443
+443/tcp 28443
+81/tcp 28081 ::1
+82/tcp 28082 127.0.0.1
+14001/tcp 14001 192.0.2.1' run_test ./upgrade.sh --yes
+grep -Fxq "$work/scraper" binds
+grep -Fxq "$work/github" binds
+grep -Fxq 'compose.yaml:compose.monitoring.yaml:compose.github.yaml:compose.volume.yaml:-' binds
+grep -Fq '"[::1]:28081:81/tcp"' ports
+grep -Fq '"28443:443/udp"' ports
+grep -Fq '"192.0.2.1:14001:14001/tcp"' ports
+grep -Fq '${YSNP_HTTPS_PUBLIC_PORT:-28443}' ports
+grep -Fq '${YSNP_METRICS_PUBLIC_PORT:-28082}' ports
+PUBLISHED='' run_test ./upgrade.sh --yes
+grep -Fq 'ports: !override []' ports
+PUBLISHED='81/tcp 12345 bad' reject ./upgrade.sh --yes
+no_build
+run_test ./upgrade.sh --compose-ports --yes
+test ! -s ports
 run_test ./upgrade.sh --restart --yes
 grep -Fxq 'restart --no-deps gate' calls
 if grep -Eq '^(buildx|info|up) ' calls; then exit 1; fi

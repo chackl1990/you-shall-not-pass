@@ -10,10 +10,67 @@ ysnp_bind_directory() {
 '*) fail 'Invalid bind directory.' ;; esac
     printf '%s\n' "$location"
 }
-ysnp_add_overlay() {
-    case ":${COMPOSE_FILE:-}:" in *:"$1":*) return ;; esac
-    COMPOSE_FILE=${COMPOSE_FILE:-compose.yaml}:$1
+ysnp_project_files() {
+    # Preserve Compose's selected files when appending one of our overlays.
+    [ -z "${COMPOSE_FILE:-}" ] || return 0
+    if [ -f .env ] || [ -n "${COMPOSE_ENV_FILES:-}" ]; then
+        COMPOSE_FILE=$(docker compose config --environment | sed -n 's/^COMPOSE_FILE=//p')
+    fi
+    if [ -z "${COMPOSE_FILE:-}" ]; then
+        COMPOSE_FILE=compose.yaml
+        for override in compose.override.yaml compose.override.yml docker-compose.override.yml docker-compose.override.yaml; do
+            if [ -f "$override" ]; then COMPOSE_FILE=$COMPOSE_FILE:$override; break; fi
+        done
+    fi
     export COMPOSE_FILE
+}
+ysnp_add_overlay() {
+    ysnp_project_files
+    case ":$COMPOSE_FILE:" in *:"$1":*) return ;; esac
+    COMPOSE_FILE=$COMPOSE_FILE:$1
+}
+ysnp_preserve_ports() {
+    # Pass a generated, in-memory Compose override on stdin. A bind to
+    # loopback must never silently become a bind to every host interface.
+    ports=$(docker inspect --type container --format '{{range $p,$bindings := .HostConfig.PortBindings}}{{range $bindings}}{{printf "%s %s %s\n" $p .HostPort .HostIp}}{{end}}{{end}}' "$existing") || return 1
+    printf '%s\n' "$ports" | awk '
+        function port(p) {return p ~ /^[0-9]+$/ && p > 0 && p <= 65535}
+        NF == 0 {next}
+        {
+            if (NF < 2 || NF > 3 || split($1, parts, "/") != 2 || !port(parts[1]) ||
+                parts[2] !~ /^(tcp|udp)$/ || !port($2) || $3 ~ /[^0-9a-fA-F.:]/ ||
+                ($3 && !index($3, ":") && $3 !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/)) exit 1
+            addr = $3 == "" ? "" : (index($3, ":") ? "[" $3 "]:" : $3 ":")
+            entries = entries "\n      - \"" addr $2 ":" $1 "\""
+            if (parts[2] == "tcp" && !(parts[1] in public)) public[parts[1]] = $2
+        }
+        END {
+            print "services:\n  gate:\n    ports: !override" (entries ? entries : " []")
+            if (public[80] || public[443] || public[82]) {
+                print "    environment:"
+                if (public[80]) print "      YSNP_HTTP_PUBLIC_PORT: \"${YSNP_HTTP_PUBLIC_PORT:-" public[80] "}\""
+                if (public[443]) print "      YSNP_HTTPS_PUBLIC_PORT: \"${YSNP_HTTPS_PUBLIC_PORT:-" public[443] "}\""
+                if (public[82]) print "      YSNP_METRICS_PUBLIC_PORT: \"${YSNP_METRICS_PUBLIC_PORT:-" public[82] "}\""
+            }
+        }'
+}
+ysnp_keep_secret() {
+    # Inspect only the mount description. No token contents enter the shell.
+    mounted=$(docker inspect --type container --format '{{range .Mounts}}{{if eq .Destination "/run/secrets/'"$1"'"}}{{.Type}} {{.RW}} {{.Source}}{{end}}{{end}}' "$existing") || return 1
+    case "$mounted" in
+        '') return 0 ;;
+        'bind false /'*) source=${mounted#bind false } ;;
+        *) fail 'Unexpected mounted secret. Retain the original read-only file.' ;;
+    esac
+    [ -f "$source" ] && [ ! -L "$source" ] || fail 'A mounted secret is unavailable.'
+    case "$1" in
+        metrics_token)
+            export YSNP_METRICS_TOKEN_PATH="$source"
+            ysnp_add_overlay compose.monitoring.yaml ;;
+        ysnp_github_token)
+            export YSNP_GITHUB_TOKEN_PATH="$source"
+            ysnp_add_overlay compose.github.yaml ;;
+    esac
 }
 action=$1
 shift
@@ -21,12 +78,15 @@ case "$action" in install|restart|rebuild) ;; *) exit 2 ;; esac
 yes=0
 host=0
 volume=0
+compose_ports=0
+bindings=''
 selected=''
 migration=''
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --yes) yes=1 ;;
         --host) host=1 ;;
+        --compose-ports) [ "$action" = rebuild ] || fail 'New port mappings require an image rebuild.'; compose_ports=1 ;;
         --volume) [ -z "$selected" ] || fail 'Choose a single data mount.'; volume=1 ;;
         --manage-data)
             [ "$#" -ge 2 ] && [ -z "$selected" ] && [ "$volume" = 0 ] || fail 'Specify one private data directory.'
@@ -73,7 +133,13 @@ case "$action" in
             *) fail 'Unexpected migration mount.' ;;
         esac
         network=$(docker inspect --type container --format '{{.HostConfig.NetworkMode}}' "$existing")
-        if [ "$network" = host ]; then host=1; fi ;;
+        if [ "$network" = host ]; then host=1; fi
+        ysnp_keep_secret metrics_token
+        ysnp_keep_secret ysnp_github_token
+        if [ "$host$compose_ports" = 00 ]; then
+            bindings=$(ysnp_preserve_ports) || fail 'Unable to preserve port bindings. Check the current container.'
+            ysnp_project_files
+        fi ;;
 esac
 if [ "$volume" = 1 ]; then ysnp_add_overlay compose.volume.yaml; fi
 if [ "$host" = 1 ]; then ysnp_add_overlay compose.host.yaml; fi
@@ -103,11 +169,17 @@ current=$(docker compose ps --all --quiet gate)
 case "$action" in
     install) docker compose up -d --no-deps --no-build --pull never --no-recreate gate ;;
     restart) docker compose restart --no-deps gate ;;
-    rebuild) docker compose up -d --no-deps --no-build --pull never --force-recreate gate ;;
+    rebuild)
+        if [ -n "$bindings" ]; then
+            printf '%s\n' "$bindings" | COMPOSE_FILE="${COMPOSE_FILE}:-" docker compose up -d --no-deps --no-build --pull never --force-recreate gate
+        else
+            docker compose up -d --no-deps --no-build --pull never --force-recreate gate
+        fi ;;
 esac
 docker compose ps gate
 echo 'Use docker compose logs --tail 30 gate in a private terminal to verify the management TLS fingerprint.'
-echo 'Open https://SERVER-IP:81 from a trusted network. Sign in with an existing management account.'
+echo 'Use the published management port shown above (default https://SERVER-IP:81) from a trusted network.'
+echo 'Sign in with an existing management account.'
 echo 'Only for a new installation, issue a single-use token in a private terminal. It expires in 10 minutes.'
 echo 'docker compose exec gate /usr/local/bin/ysnp-management setup-token'
 echo 'Reuse the same Compose overlays and data directory when recreating the service.'

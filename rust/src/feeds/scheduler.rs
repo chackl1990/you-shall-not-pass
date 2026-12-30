@@ -31,11 +31,18 @@ pub fn status(db: &Connection, key: &str) -> Result<Value> {
         .unwrap_or_else(||json!({"status":"Pending","count":0})))
 }
 
+fn ipdeny_interval(settings: &Value) -> i64 {
+    settings["geoip_interval_hours"]
+        .as_i64()
+        .filter(|n| (1..=24).contains(n))
+        .unwrap_or(6)
+        * 3600
+}
 enum Job {
     Name(String, i64),
     Cloudflare,
     List(Value),
-    IpDeny,
+    IpDeny(i64),
     Mmdb(String),
 }
 impl Job {
@@ -63,17 +70,19 @@ impl Job {
                 }
                 result.entries = parse(&download(agent, url, MAX)?, list)?;
             }
-            Self::IpDeny => {
+            Self::IpDeny(ttl) => {
                 let (bytes, version) = countries::fetch(agent)?;
                 result.geo = Some(("country.ipdeny", bytes, version));
-                result.ttl = 21600;
+                result.ttl = *ttl;
             }
             Self::Mmdb(template) => {
                 let time = time::OffsetDateTime::now_utc();
                 let date = format!("{}-{:02}", time.year(), u8::from(time.month()));
                 let url = template.replace("{YYYY-MM}", &date);
-                let bytes = download(agent, &url, 64 * 1024 * 1024)?;
-                countries::check_mmdb(&bytes)?;
+                let bytes = countries::get(agent, &url, 64 * 1024 * 1024, "MMDB")?;
+                countries::check_mmdb(&bytes).map_err(|_| {
+                    countries::invalid("MMDB", "expected a valid country or city database")
+                })?;
                 let version = if url.starts_with("https://download.db-ip.com/") {
                     "db-ip".into()
                 } else {
@@ -98,7 +107,7 @@ impl Job {
     }
     fn retry(&self) -> i64 {
         match self {
-            Self::IpDeny => 21600,
+            Self::IpDeny(ttl) => *ttl,
             Self::Mmdb(t) if t.contains("{YYYY-MM}") => 21600,
             Self::Mmdb(_) => 3600,
             _ => 60,
@@ -107,10 +116,12 @@ impl Job {
     fn current(&self, db: &Connection, data: &Path) -> Result<bool> {
         Ok(match self {
             Self::List(list) => get(db, "lists", id(list)?).is_ok_and(|r| &r == list),
-            Self::IpDeny | Self::Mmdb(_) => {
+            Self::IpDeny(_) | Self::Mmdb(_) => {
                 let settings = get(db, "settings", 1)?;
                 match self {
-                    Self::IpDeny => source(data, &settings) == "ipdeny",
+                    Self::IpDeny(ttl) => {
+                        source(data, &settings) == "ipdeny" && ipdeny_interval(&settings) == *ttl
+                    }
                     Self::Mmdb(url) => {
                         source(data, &settings) == "mmdb" && settings["geoip_url"] == **url
                     }
@@ -119,6 +130,39 @@ impl Job {
             }
             _ => true,
         })
+    }
+}
+fn country_failure(error: &(dyn std::error::Error + 'static)) -> String {
+    error
+        .downcast_ref::<countries::CountryFailure>()
+        .map(ToString::to_string)
+        .unwrap_or_else(|| "could not validate or publish the country database".to_string())
+}
+
+// Reuse the scheduled reader including TLS, size caps and parser checks.
+// This operation never publishes a file, changes the timer or saves a URL.
+pub(crate) fn test_country(source: &str, url: &str) -> Value {
+    let (job, success) = match source {
+        "ipdeny" => (
+            Job::IpDeny(21600),
+            "IPdeny IPv4 and IPv6 archives downloaded and validated.",
+        ),
+        "mmdb" => (Job::Mmdb(url.into()), "MMDB downloaded and validated."),
+        "paused" => {
+            return match table::active_country() {
+                Ok(name) => {
+                    json!({"ok":true,"message":format!("Local {name} database validated. Downloads are paused.")})
+                }
+                Err(_) => {
+                    json!({"ok":false,"message":"No readable country database is active. Downloads are paused."})
+                }
+            };
+        }
+        _ => return json!({"ok":false,"message":"Choose a country source."}),
+    };
+    match job.fetch(&Https::default()) {
+        Ok(_) => json!({"ok":true,"message":success}),
+        Err(error) => json!({"ok":false,"message":country_failure(error.as_ref())}),
     }
 }
 // Refreshed country files live in a dedicated writable directory. Continue
@@ -284,7 +328,7 @@ fn plan(db: &Connection, data: &Path) -> Result<BTreeMap<String, Job>> {
     }
     match source(data, &settings) {
         "ipdeny" => {
-            plan.insert("geoip".into(), Job::IpDeny);
+            plan.insert("geoip".into(), Job::IpDeny(ipdeny_interval(&settings)));
         }
         "mmdb" => {
             plan.insert(
@@ -337,7 +381,9 @@ fn jobs(
                 }
                 loaded.insert(k.clone());
             }
-            if matches!(job, Job::IpDeny) && due > now() + 21600 {
+            if let Job::IpDeny(ttl) = &job
+                && due > now() + ttl
+            {
                 due = 0
             }
             jobs.insert(k, (due, job));
@@ -407,12 +453,17 @@ pub fn run(data: &Path, lease: &Lease, socket: UnixDatagram) -> Result<()> {
             };
             *next = match update(data, lease, &agent, &key, job) {
                 Ok(t) => t,
-                Err(_) => {
+                Err(error) => {
                     let retry = now() + job.retry();
-                    let _=lease.write(data,|db,_|{
-                        if job.current(db,data)?{
-                            db.execute("INSERT INTO access_sources(key,status,refresh_at) VALUES(?,'Failed (unavailable)',?)
-                              ON CONFLICT(key) DO UPDATE SET status=excluded.status,refresh_at=excluded.refresh_at",(&key,retry))?;
+                    let status = if key == "geoip" {
+                        format!("Failed ({})", country_failure(error.as_ref()))
+                    } else {
+                        "Failed (unavailable)".to_string()
+                    };
+                    let _ = lease.write(data, |db, _| {
+                        if job.current(db, data)? {
+                            db.execute("INSERT INTO access_sources(key,status,refresh_at) VALUES(?,?,?)
+                              ON CONFLICT(key) DO UPDATE SET status=excluded.status,refresh_at=excluded.refresh_at", (&key,&status,retry))?;
                         }
                         Ok(())
                     });
@@ -481,4 +532,29 @@ pub fn serve(fd: i32) -> Result<()> {
     crate::isolation::landlock(&paths)?;
     drop(crate::isolation::exec_gate()?);
     run(data, &lease, socket)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn ipdeny_intervals_and_safe_diagnostics() {
+        for (hours, seconds) in [
+            (Value::Null, 21600),
+            (json!(1), 3600),
+            (json!(6), 21600),
+            (json!(24), 86400),
+        ] {
+            let ttl = ipdeny_interval(&json!({"geoip_interval_hours":hours}));
+            assert_eq!(ttl, seconds);
+            assert_eq!(Job::IpDeny(ttl).retry(), seconds);
+        }
+        let failure = test_country("mmdb", "http://127.0.0.1/secret");
+        assert_eq!(failure["ok"], false);
+        assert!(!failure.to_string().contains("secret"));
+        assert_eq!(
+            country_failure(&std::io::Error::other("secret")),
+            "could not validate or publish the country database"
+        );
+    }
 }

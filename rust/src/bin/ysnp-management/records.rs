@@ -318,7 +318,7 @@ fn options(kind: &str, k: &str) -> Vec<(&'static str, &'static str)> {
             ("html", "Custom HTML"),
         ],
         "geoip_source" => vec![
-            ("ipdeny", "IPdeny · OpenWrt banIP · every 6 hours"),
+            ("ipdeny", "IPdeny · OpenWrt banIP"),
             ("mmdb", "Custom MMDB URL"),
             ("paused", "Keep local data · no downloads"),
         ],
@@ -362,7 +362,12 @@ fn section(kind: &str, k: &str) -> &'static str {
         "login" | "user_list_ids" | "bypass_ids" | "otp_bypass_ids" | "forward_auth" => "Login",
         "manager_ids" => "Managers",
         "advanced" | "locations" | "tuning" | "upstream_keepalive" => "Advanced",
-        "global_ids" | "trusted_proxies" | "dns_grace" | "geoip_source" | "geoip_url" => "Network",
+        "global_ids"
+        | "trusted_proxies"
+        | "dns_grace"
+        | "geoip_source"
+        | "geoip_interval_hours"
+        | "geoip_url" => "Network",
         "worker_mode"
         | "worker_count"
         | "native_metrics"
@@ -577,6 +582,9 @@ fn render_field(
         "bypass_ids" if kind == "hosts" => "col-md-6 rule-allow",
         "deny_ids" | "global_ids" => "col-md-6 rule-deny",
         "cloudflare_only" => "col-12",
+        "geoip_source" => "col-md-8",
+        "geoip_interval_hours" => "col-md-4",
+        "geoip_url" => "col-12",
         _ => size,
     };
     let marker = if k == "upstream_insecure" {
@@ -608,6 +616,9 @@ fn render_field(
             r#"<label class="form-label" for="f-{k}">{icon}{label}</label>"#
         )?;
         if collection.is_some() || !options.is_empty() {
+            if k == "geoip_source" {
+                out.push_str(r#"<div class="country-choice">"#);
+            }
             let mult = if multiple {
                 write!(out, r#"<input type="hidden" name="{k}" value="">"#)?;
                 "multiple size=\"5\""
@@ -692,6 +703,9 @@ fn render_field(
                 }
             }
             out.push_str("</select>");
+            if k == "geoip_source" {
+                out.push_str(r#"<button type="button" class="btn btn-outline-primary" id="test-country">Test source</button></div><div class="form-hint text-break" id="country-test-result" role="status"></div>"#);
+            }
         } else if area {
             let value = if matches!(k, "locations" | "tuning") && !v.is_null() {
                 serde_json::to_string_pretty(v)?
@@ -725,6 +739,7 @@ fn render_field(
                 "log_interval" => r#"min="1" max="60" required"#,
                 "login_delay" => r#"min="2" max="60" required"#,
                 "worker_count" => r#"min="1" max="8" required"#,
+                "geoip_interval_hours" => r#"min="1" max="24" step="1" required"#,
                 _ => "",
             };
             write!(
@@ -1396,7 +1411,21 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
                 text_value(&state["status"])
             )?;
             if let Some(time) = state["updated_at"].as_i64() {
-                write!(html, r#" · <time data-time="{time}">{time}</time>"#)?;
+                let label = if field == "country" {
+                    "Last successful update "
+                } else {
+                    ""
+                };
+                write!(html, r#" · {label}<time data-time="{time}">{time}</time>"#)?;
+            }
+            if field == "country"
+                && row["geoip_source"] != "paused"
+                && let Some(time) = state["refresh_at"].as_i64().filter(|n| *n > 0)
+            {
+                write!(
+                    html,
+                    r#" · Next check <time data-time="{time}">{time}</time>"#
+                )?;
             }
             if field != "country" {
                 write!(

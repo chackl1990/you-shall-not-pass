@@ -151,6 +151,14 @@ pub fn lookup(key: &str, ip: IpAddr, now: i64) -> Result<bool> {
         answer
     }
 }
+pub(super) fn active_country() -> Result<&'static str> {
+    with("geoip", |db| match db {
+        Projection::Mmdb(_) => Ok("MMDB"),
+        Projection::IpDeny { .. } => Ok("IPdeny"),
+        _ => Err("country database required".into()),
+    })
+}
+
 pub fn country(ip: IpAddr) -> Result<Option<String>> {
     with("geoip", |db| match db {
         Projection::Mmdb(reader) => {

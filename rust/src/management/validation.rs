@@ -756,6 +756,7 @@ impl Context<'_> {
             ("retention", 1, 365),
             ("log_interval", 1, 60),
             ("dns_grace", 0, 86400),
+            ("geoip_interval_hours", 1, 24),
             ("worker_count", 1, 8),
         ] {
             range(row, k, min, max)?;

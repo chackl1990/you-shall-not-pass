@@ -30,6 +30,7 @@ pub(super) fn path(path: &str) -> bool {
         path,
         "/config"
             | "/hosts/test-upstream"
+            | "/settings/test-country"
             | "/hosts/certificate"
             | "/lists/check-entries"
             | "/certificates/http-test"
@@ -43,6 +44,7 @@ pub(super) fn allowed(path: &str, k: &str) -> bool {
         "/config" => matches!(k, "_form" | "_sealed"),
         "/lists/check-entries" => k == "entries",
         "/hosts/certificate" => k == "domains",
+        "/settings/test-country" => matches!(k, "source" | "url"),
         "/hosts/test-upstream" => matches!(
             k,
             "target"
@@ -186,6 +188,10 @@ impl Console {
                     .filter(|s| !s.is_empty())
                     .map(str::to_string)
                     .collect(),
+            },
+            "/settings/test-country" => Command::Country {
+                source: get("source").into(),
+                url: get("url").into(),
             },
             "/hosts/test-upstream" => Command::Upstream {
                 input: Input {

@@ -207,6 +207,9 @@
     }
     if (kind === 'settings') {
       visible('geoip_url', entry('geoip_source') === 'mmdb');
+      const ipdeny = entry('geoip_source') === 'ipdeny';
+      visible('geoip_interval_hours', ipdeny);
+      if (field('geoip_interval_hours')) field('geoip_interval_hours').disabled = !ipdeny;
       visible('default_redirect_url', entry('default_site') === 'redirect');
       visible('default_html', entry('default_site') === 'html');
       visible('worker_count', entry('worker_mode') === 'custom');

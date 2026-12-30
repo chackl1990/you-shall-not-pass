@@ -24,6 +24,10 @@ pub enum Command {
     Upstream {
         input: Input,
     },
+    Country {
+        source: String,
+        url: String,
+    },
     Http01 {
         domain: String,
         external: bool,
@@ -128,6 +132,7 @@ pub fn run(data: &Path, lease: &Lease, actor: &str, command: Command) -> Result<
         .map(Ok)
         .unwrap_or_else(|| match command {
             Upstream { input } => Ok(upstream::check(input)),
+            Country { source, url } => Ok(crate::feeds::test_country(&source, &url)),
             List { entries } => Ok(check_entries(&entries)),
             Config { .. } => config(),
             _ => Err("invalid operation".into()),

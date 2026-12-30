@@ -76,6 +76,9 @@ details>summary{cursor:pointer}
 .switch-field .form-check-input{float:none;margin:0;flex-shrink:0}
 .resource-editor>.card-body:has(>[data-confirmation][hidden]:only-child){display:none}
 .resource-editor .form-hint{margin-top:.25rem}
+.country-choice{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.5rem;align-items:center}
+.country-choice .btn{min-height:2.25rem;white-space:nowrap}
+#country-test-result:empty{display:none}
 #panel-protection{padding:.75rem 1rem;border-top:1px solid var(--tblr-border-color)}
 #panel-protection :is(.table,p){margin-bottom:0}
 #panel-protection.rule-deny{background:var(--rule-bg);border-inline-start:3px solid var(--rule-accent)}

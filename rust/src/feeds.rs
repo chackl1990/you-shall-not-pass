@@ -11,6 +11,7 @@ use crate::{
     dns::http::Https,
     management::feed_url,
 };
+pub(crate) use scheduler::test_country;
 pub use scheduler::{serve, source, status, wake};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -88,32 +89,37 @@ pub fn key(list: &Value) -> Result<String> {
 }
 
 pub fn download(agent: &Https, raw: &str, limit: usize) -> Result<Vec<u8>> {
-    let url = feed_url(raw)?;
+    use crate::dns::http::{Failure, connection_error};
+    let url = feed_url(raw).map_err(|_| {
+        Failure::Connection("use a public HTTPS URL on port 443 without credentials")
+    })?;
     let mut response = agent
         .0
         .get(url)
         .header("Accept-Encoding", "identity")
         .call()
-        .map_err(|_| "source unavailable")?;
+        .map_err(connection_error)?;
     if response.status() != 200 {
-        return Err("source refused download".into());
+        return Err(Failure::Status(response.status().as_u16()).into());
     }
     let mut bytes = Vec::new();
     response
         .body_mut()
         .as_reader()
         .take(limit as u64 + 1)
-        .read_to_end(&mut bytes)?;
+        .read_to_end(&mut bytes)
+        .map_err(|_| Failure::Connection("download interrupted"))?;
     if bytes.len() > limit {
-        return Err("download limit exceeded".into());
+        return Err(Failure::Connection("download limit exceeded").into());
     }
     if bytes.starts_with(&[31, 139]) {
         let mut output = Vec::new();
         flate2::read::GzDecoder::new(&bytes[..])
             .take(limit as u64 + 1)
-            .read_to_end(&mut output)?;
+            .read_to_end(&mut output)
+            .map_err(|_| Failure::Connection("invalid gzip file"))?;
         if output.len() > limit {
-            return Err("expanded download limit exceeded".into());
+            return Err(Failure::Connection("expanded download limit exceeded").into());
         }
         bytes = output;
     }

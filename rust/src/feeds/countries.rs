@@ -105,24 +105,64 @@ fn compile<const N: usize>(input: &[u8], out: &mut Vec<u8>) -> Result<()> {
     }
     Ok(())
 }
+// Only return fixed stage labels and classified failures to the console.
+// Neither a URL (possibly containing a key) nor a remote message is safe.
+#[derive(Debug)]
+pub(super) struct CountryFailure(&'static str, crate::dns::http::Failure);
+impl std::fmt::Display for CountryFailure {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(out, "{} · {}", self.0, self.1)
+    }
+}
+impl std::error::Error for CountryFailure {}
+
+pub(super) fn get(agent: &Https, url: &str, limit: usize, stage: &'static str) -> Result<Vec<u8>> {
+    download(agent, url, limit).map_err(|error| {
+        let detail = error
+            .downcast::<crate::dns::http::Failure>()
+            .map(|f| *f)
+            .unwrap_or(crate::dns::http::Failure::Connection("download failed"));
+        Box::new(CountryFailure(stage, detail)) as _
+    })
+}
+pub(super) fn invalid(stage: &'static str, reason: &'static str) -> CountryFailure {
+    CountryFailure(stage, crate::dns::http::Failure::Connection(reason))
+}
+fn archive_error(stage: &'static str, error: Box<dyn std::error::Error>) -> CountryFailure {
+    let reason = match error.to_string().as_str() {
+        "incomplete country archive" => "missing country zones",
+        "overlapping country ranges" => "overlapping address ranges",
+        "too many country entries" => "too many address ranges",
+        "invalid zone" => "duplicate or oversized zone",
+        "wrong zone family" | "invalid prefix" | "invalid zone entry" | "misaligned zone" => {
+            "invalid address range"
+        }
+        _ => "invalid country archive",
+    };
+    invalid(stage, reason)
+}
 pub fn fetch(agent: &Https) -> Result<(Vec<u8>, String)> {
+    build(|url, stage| get(agent, url, LIMIT, stage))
+}
+fn build(mut load: impl FnMut(&str, &'static str) -> Result<Vec<u8>>) -> Result<(Vec<u8>, String)> {
     let mut out = vec![0; 40];
     let mut version = String::from("ipdeny:");
     for (i, url) in URLS.iter().enumerate() {
-        let bytes = download(agent, url, LIMIT)?;
+        let stage = if i == 0 { "IPdeny IPv4" } else { "IPdeny IPv6" };
+        let bytes = load(url, stage)?;
         version.push_str(&format!("{:x}", Sha256::digest(&bytes)));
         if i == 0 {
-            compile::<10>(&bytes, &mut out)?;
+            compile::<10>(&bytes, &mut out).map_err(|e| archive_error(stage, e))?;
             let n = (out.len() - 40) as u32;
             out[36..40].copy_from_slice(&n.to_be_bytes());
         } else {
-            compile::<34>(&bytes, &mut out)?;
+            compile::<34>(&bytes, &mut out).map_err(|e| archive_error(stage, e))?;
         }
     }
     let hash = Sha256::digest(&out[36..]);
     out[..4].copy_from_slice(b"IPD1");
     out[4..36].copy_from_slice(&hash);
-    split(&out)?;
+    split(&out).map_err(|_| invalid("IPdeny", "invalid combined country index"))?;
     Ok((out, version))
 }
 pub fn check_mmdb(bytes: &[u8]) -> Result<()> {
@@ -132,4 +172,61 @@ pub fn check_mmdb(bytes: &[u8]) -> Result<()> {
         return Err("not a country database".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn zones(v6: bool) -> Result<Vec<u8>> {
+        let mut archive = tar::Builder::new(Vec::new());
+        let mut codes = CORE.map(str::to_string).to_vec();
+        for n in 0..26 * 26 {
+            let code = format!(
+                "{}{}",
+                (b'A' + (n / 26) as u8) as char,
+                (b'A' + (n % 26) as u8) as char
+            );
+            if !codes.contains(&code) {
+                codes.push(code);
+            }
+            if codes.len() == 200 {
+                break;
+            }
+        }
+        for (i, code) in codes.iter().enumerate() {
+            let range = if v6 {
+                format!("2001:{:x}::/32\n", 4096 + i)
+            } else {
+                format!("8.42.{i}.0/24\n")
+            };
+            let mut h = tar::Header::new_ustar();
+            h.set_mode(0o600);
+            h.set_size(range.len() as u64);
+            archive.append_data(
+                &mut h,
+                format!("{}.zone", code.to_ascii_lowercase()),
+                range.as_bytes(),
+            )?;
+        }
+        Ok(archive.into_inner()?)
+    }
+
+    #[test]
+    fn both_country_archives_are_required_and_failures_are_safe() -> Result<()> {
+        let (bytes, _) = build(|url, _| zones(url == URLS[1]))?;
+        let split = split(&bytes)?;
+        assert_eq!(split, 40 + 200 * 10);
+        assert_eq!(&bytes[48..50], b"AT");
+        assert_eq!(&bytes[split + 32..split + 34], b"AT");
+        let err = build(|url, _| {
+            if url == URLS[0] {
+                zones(false)
+            } else {
+                Ok(b"secret response".to_vec())
+            }
+        })
+        .unwrap_err();
+        assert_eq!(err.to_string(), "IPdeny IPv6 · invalid country archive");
+        Ok(())
+    }
 }

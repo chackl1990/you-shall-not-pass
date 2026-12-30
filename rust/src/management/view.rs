@@ -27,7 +27,7 @@ pub fn defaults(kind: &str) -> Value {
             json!({"timezone":"Europe/Vienna","worker_mode":"balanced","worker_count":2,"quic_gso":false,"tls_session_cache":false,
             "monitoring_enabled":true,"native_metrics":true,"log_interval":30,"stream_check_interval":3,"default_site":"block","error_page_mode":"neutral",
             "blocked_response":"444","login_delay":5,"admin_remember":false,"session_hours":12,"remember_days":30,"api_token_days":7,
-            "retention":30,"dns_grace":300,"geoip_source":"ipdeny"})
+            "retention":30,"dns_grace":300,"geoip_source":"ipdeny","geoip_interval_hours":6})
         }
         _ => json!({}),
     }

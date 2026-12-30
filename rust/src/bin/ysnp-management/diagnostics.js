@@ -32,6 +32,23 @@
       }
     });
   }
+  const countrySource = byId('f-geoip_source');
+  if (countrySource) {
+    const output = byId('country-test-result');
+    const countryUrl = byId('f-geoip_url');
+    let revision = 0, checking;
+    const reset = () => { revision++; output.replaceChildren(); };
+    countrySource.addEventListener('change', reset);
+    countryUrl.addEventListener('input', reset);
+    bind('test-country', 'country-test-result', '/settings/test-country', () => {
+      checking = revision;
+      return {source: countrySource.value, url: countrySource.value === 'mmdb' ? countryUrl.value.trim() : ''};
+    }, (data, out) => {
+      if (checking !== revision) return;
+      const result = line(out, data.message);
+      result.className = data.ok ? 'text-success' : 'text-danger';
+    });
+  }
   bind('suggest-certificate', 'match-result', '/hosts/certificate',
     () => ({domains:byId('domains-source')?.value || field('domains')}), (info, out) => {
       const select = byId('f-certificate_id');

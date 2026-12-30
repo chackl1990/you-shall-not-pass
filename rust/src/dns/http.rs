@@ -68,7 +68,21 @@ impl Resolver for Public {
         config: &ureq::config::Config,
         timeout: NextTimeout,
     ) -> std::result::Result<ResolvedSocketAddrs, ureq::Error> {
-        let addresses = DefaultResolver::default().resolve(uri, config, timeout)?;
+        let addresses = DefaultResolver::default()
+            .resolve(uri, config, timeout)
+            .map_err(|error| match error {
+                // getaddrinfo failures can arrive as I/O errors, before any
+                // TCP connection. Do not copy their OS text into diagnostics.
+                ureq::Error::Io(ref io)
+                    if !matches!(
+                        io.kind(),
+                        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    ureq::Error::HostNotFound
+                }
+                other => other,
+            })?;
         let host = uri.host().ok_or(ureq::Error::HostNotFound)?;
         if addresses.is_empty()
             || addresses
@@ -97,7 +111,7 @@ impl std::fmt::Display for Failure {
     }
 }
 impl std::error::Error for Failure {}
-fn connection_error(error: ureq::Error) -> Failure {
+pub(crate) fn connection_error(error: ureq::Error) -> Failure {
     use ureq::Error;
     Failure::Connection(match error {
         Error::HostNotFound => "DNS lookup failed or address blocked",
@@ -106,6 +120,10 @@ fn connection_error(error: ureq::Error) -> Failure {
         Error::Io(ref io) if io.kind() == std::io::ErrorKind::PermissionDenied => {
             "network access denied"
         }
+        Error::Io(ref io) if io.kind() == std::io::ErrorKind::ConnectionRefused => {
+            "connection refused"
+        }
+        Error::Io(ref io) if io.kind() == std::io::ErrorKind::TimedOut => "connection timed out",
         Error::Protocol(_) => "invalid HTTP response",
         _ => "HTTPS connection failed",
     })

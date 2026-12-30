@@ -781,6 +781,7 @@ impl Console {
             &operation,
             Operation::Diagnostic {
                 command: ysnp::diagnostics::Command::Upstream { .. }
+                    | ysnp::diagnostics::Command::Country { .. }
                     | ysnp::diagnostics::Command::Http01 { .. }
             } | Operation::Preview
                 | Operation::Import { .. }

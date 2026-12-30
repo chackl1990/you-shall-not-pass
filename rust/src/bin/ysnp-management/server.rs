@@ -2,6 +2,10 @@
 // sessions or filesystem access outside the private console lock database.
 #[path = "admin.rs"]
 pub(crate) mod admin;
+#[path = "certificate.rs"]
+mod certificate;
+#[path = "editor.rs"]
+mod editor;
 use super::{
     migration,
     operations::{self, Operation},
@@ -224,7 +228,7 @@ fn request(input: &mut impl Read) -> Result<Request> {
         (
             Some("POST"),
             "/login" | "/login/challenge" | "/_gate/verify" | "/_gate/setup" | "/migration"
-            | "/logout" | "/locks" | "/updates" | "/dns-providers",
+            | "/logout" | "/locks" | "/updates" | "/dns-providers" | "/certificates",
         ) => true,
         _ => return Err("unknown request".into()),
     };
@@ -255,7 +259,9 @@ fn request(input: &mut impl Read) -> Result<Request> {
         || content_type.eq_ignore_ascii_case("application/x-www-form-urlencoded; charset=UTF-8");
     if length
         > (if path == "/dns-providers" {
-            3 * ysnp::dns::MAX_DEFINITION + 1024
+            3 * ysnp::dns::MAX_DEFINITION + 8192
+        } else if path == "/certificates" {
+            ysnp::OPERATION_LIMIT
         } else if credentials {
             32768
         } else {
@@ -295,8 +301,12 @@ fn request(input: &mut impl Read) -> Result<Request> {
                     "/_gate/verify" => matches!(k, "_sealed" | "_form"),
                     "/_gate/setup" => matches!(k, "username" | "timezone" | "_sealed" | "_form"),
                     "/dns-providers" => {
-                        matches!(k, "action" | "slug" | "revision" | "definition" | "confirm")
+                        matches!(
+                            k,
+                            "action" | "slug" | "revision" | "definition" | "_form" | "_sealed"
+                        )
                     }
+                    "/certificates" => certificate::allowed(k),
                     "/migration" => matches!(k, "action" | "snapshot" | "confirm"),
                     "/locks" => matches!(k, "lock_id" | "confirm"),
                     "/updates" => matches!(k, "action" | "channel" | "tag" | "confirm"),
@@ -306,7 +316,7 @@ fn request(input: &mut impl Read) -> Result<Request> {
                 || form
                     .insert(
                         k.into(),
-                        if k == "definition" {
+                        if matches!(path.as_str(), "/certificates" | "/dns-providers") {
                             textarea(v)?
                         } else {
                             decode(v, credentials)?
@@ -350,6 +360,7 @@ fn static_content(path: &str) -> Option<(&'static str, &'static str)> {
     }
     match path {
         "/login/form.css" => Some(("text/css", public!("form.css"))),
+        "/_gate/certificates.js" => Some(("text/javascript", public!("certificates.js"))),
         "/login/auth.js" => Some(("text/javascript", public!("auth.js"))),
         "/_gate/tabler.min.css" => Some(("text/css", public!("tabler.min.css"))),
         "/_gate/gate.css" => Some(("text/css", public!("gate.css"))),
@@ -419,7 +430,19 @@ impl Console {
         s.read_exact(&mut out)?;
         Ok(String::from_utf8(out)?)
     }
+    #[cfg(test)]
     fn handle(&self, r: Request, peer: std::net::IpAddr) -> Result<String> {
+        self.respond(r, peer, &mut Vec::new())
+    }
+    fn respond(
+        &self,
+        r: Request,
+        peer: std::net::IpAddr,
+        attachment: &mut Vec<u8>,
+    ) -> Result<String> {
+        if PROFILE_DIRTY.load(Ordering::Acquire) {
+            return Err("profile changed".into());
+        }
         let peer = peer.to_canonical();
         let get = |name: &str| r.form.get(name).map(String::as_str).unwrap_or("");
         let id = r.cookies.get(COOKIE).map(String::as_str).unwrap_or("");
@@ -469,7 +492,6 @@ impl Console {
         let importing = r.post && r.path == "/migration" && get("action") == "import";
         let confirmation = unlocking
             || importing
-            || (r.post && r.path == "/dns-providers" && matches!(get("action"), "save" | "delete"))
             || (r.post && r.path == "/updates" && matches!(get("action"), "stage" | "channel"));
         if login || (confirmation && signed) {
             let stage = if login {
@@ -514,8 +536,6 @@ impl Console {
                     let nonce = random();
                     headers.push_str(&cookie(CSRF, &nonce));
                     ui::login(&nonce, &message)
-                } else if r.path == "/dns-providers" {
-                    super::providers::page(csrf, &json!({"error":"confirmation"}), false)
                 } else if importing {
                     migration::page(csrf, &json!({"error":"confirmation"}))
                 } else if unlocking {
@@ -599,11 +619,34 @@ impl Console {
                 &ui::activity(csrf, locks, peer, &rows, ""),
             ));
         }
+        if r.path == "/certificates" {
+            if let Some(actor) = administrator.as_ref() {
+                let editor = self.editor(
+                    &mut state,
+                    &r,
+                    actor,
+                    peer,
+                    r.post && certificate::confirm(get("action")),
+                )?;
+                drop(state);
+                return self.certificates(&editor, r.post, attachment);
+            }
+            if r.post {
+                return Ok(response("403 Forbidden", "", ""));
+            }
+        }
         if r.path == "/dns-providers" {
-            drop(state);
             let Some(actor) = administrator else {
                 return Ok(response("403 Forbidden", "", ""));
             };
+            let editor = self.editor(
+                &mut state,
+                &r,
+                &actor,
+                peer,
+                r.post && matches!(get("action"), "save" | "delete"),
+            )?;
+            drop(state);
             let slug = get("slug").to_string();
             let revision = get("revision").to_string();
             let operation = match (r.post, get("action")) {
@@ -617,7 +660,7 @@ impl Console {
                     Operation::Providers { slug }
                 }
                 (true, "save")
-                    if r.form.len() == 6
+                    if r.form.len() == 7
                         && get("definition").len() <= ysnp::dns::MAX_DEFINITION =>
                 {
                     Operation::SaveProvider {
@@ -651,7 +694,13 @@ impl Console {
             return Ok(response(
                 status,
                 "",
-                &super::providers::page(csrf, &view, get("action") == "new"),
+                &super::providers::page(
+                    csrf,
+                    &view,
+                    get("action") == "new",
+                    &editor.form,
+                    editor.factor,
+                ),
             ));
         }
         if r.path == "/migration" {
@@ -754,31 +803,100 @@ impl Console {
     }
 }
 
+use std::sync::atomic::{AtomicBool, Ordering};
+static PROFILE_DIRTY: AtomicBool = AtomicBool::new(false);
+extern "C" fn refresh_signal(_: i32) {
+    PROFILE_DIRTY.store(true, Ordering::Release);
+}
+
+fn tls_config(profile: &mut Value) -> Result<Arc<rustls::ServerConfig>> {
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, pem::PemObject};
+    let (chain, key) = if profile["managed"] == true {
+        let mut info = profile["tls"].take();
+        let chain = CertificateDer::pem_slice_iter(
+            info["certificate"]
+                .as_str()
+                .ok_or("missing management certificate")?
+                .as_bytes(),
+        )
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+        let Value::String(pem) = info["key"].take() else {
+            return Err("missing management key".into());
+        };
+        let mut raw = pem.into_bytes();
+        let key = PrivateKeyDer::from_pem_slice(&raw);
+        raw.fill(0);
+        (chain, key?)
+    } else {
+        let identity = rcgen::generate_simple_self_signed(vec![
+            "localhost".to_string(),
+            "127.0.0.1".to_string(),
+        ])?;
+        (
+            vec![identity.cert.der().clone()],
+            PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der()).into(),
+        )
+    };
+    let cert = chain.first().ok_or("empty management certificate")?.clone();
+    let config = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(chain, key)?;
+    std::fs::write("/run/ysnp-management/local.der", &cert)?;
+    eprintln!("Local TLS certificate SHA-256 {:x}", Sha256::digest(&cert));
+    Ok(Arc::new(config))
+}
+
+// Update all connections under one lock, before accepting another login.
+// A failed refresh never falls back to the previous access policy.
+impl Console {
+    fn tls(&self, cache: &Mutex<Arc<rustls::ServerConfig>>) -> Result<Arc<rustls::ServerConfig>> {
+        let mut tls = cache.lock().map_err(|_| "TLS unavailable")?;
+        if PROFILE_DIRTY.swap(false, Ordering::AcqRel) {
+            let result = (|| -> Result<()> {
+                let mut state = self.access.lock().map_err(|_| "sessions unavailable")?;
+                let mut value = self.perform("", Operation::Profile)?;
+                if value["managed"] != true {
+                    return Err("profile unavailable".into());
+                }
+                let fresh = tls_config(&mut value)?;
+                let mut locks = self.locks.lock().map_err(|_| "lock database unavailable")?;
+                if let Some(admin) = &mut state.admin {
+                    admin.reload(value, &mut locks)?;
+                } else {
+                    state.admin = admin::Profile::load(value, &mut locks)?;
+                }
+                *tls = fresh;
+                Ok(())
+            })();
+            if let Err(e) = result {
+                PROFILE_DIRTY.store(true, Ordering::Release);
+                return Err(e);
+            }
+        }
+        Ok(tls.clone())
+    }
+}
+
 pub(super) fn serve() -> Result<()> {
     if unsafe { libc::geteuid() } != 110 || unsafe { libc::fcntl(3, libc::F_GETFD) } < 0 {
         return Err("unprivileged service and private channel required".into());
     }
-    let snapshot = admin::inherited()?;
+    let mut snapshot = admin::inherited()?;
+    if snapshot["managed"] == true
+        && unsafe {
+            libc::signal(
+                libc::SIGUSR1,
+                refresh_signal as *const () as libc::sighandler_t,
+            )
+        } == libc::SIG_ERR
+    {
+        return Err("cannot monitor management profile".into());
+    }
     let control = unsafe { UnixStream::from_raw_fd(3) };
     control.peer_addr()?;
     control.set_read_timeout(Some(Duration::from_secs(1250)))?;
     let tcp = TcpListener::bind("0.0.0.0:8181")?;
-    let identity =
-        rcgen::generate_simple_self_signed(vec!["localhost".to_string(), "127.0.0.1".to_string()])?;
-    std::fs::write("/run/ysnp-management/local.der", identity.cert.der())?;
-    eprintln!(
-        "Local TLS certificate SHA-256 {:x}",
-        Sha256::digest(identity.cert.der())
-    );
-    let tls = Arc::new(
-        rustls::ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(
-                vec![identity.cert.der().clone()],
-                rustls::pki_types::PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der())
-                    .into(),
-            )?,
-    );
+    let tls = Arc::new(Mutex::new(tls_config(&mut snapshot)?));
     let listener = UnixListener::bind(SOCKET)?;
     let mut store = super::console_store()?;
     let setup = (snapshot["setup"] == true)
@@ -806,17 +924,28 @@ pub(super) fn serve() -> Result<()> {
             {
                 continue;
             }
-            let Ok(tls) = rustls::ServerConnection::new(tls.clone()) else {
+            let Ok(config) = console.tls(&tls) else {
+                continue;
+            };
+            let Ok(tls) = rustls::ServerConnection::new(config) else {
                 continue;
             };
             let Ok(peer) = socket.peer_addr() else {
                 continue;
             };
             let mut stream = rustls::StreamOwned::new(tls, socket);
+            let mut attachment = Vec::new();
             let output = request(&mut stream)
-                .and_then(|r| console.handle(r, peer.ip()))
-                .unwrap_or_else(|_| response("403 Forbidden", "", ""));
-            let _ = stream.write_all(output.as_bytes());
+                .and_then(|r| console.respond(r, peer.ip(), &mut attachment))
+                .unwrap_or_else(|_| {
+                    attachment.fill(0);
+                    attachment.clear();
+                    response("403 Forbidden", "", "")
+                });
+            if stream.write_all(output.as_bytes()).is_ok() {
+                let _ = stream.write_all(&attachment);
+            }
+            attachment.fill(0);
             stream.conn.send_close_notify();
             let _ = stream.flush();
         }

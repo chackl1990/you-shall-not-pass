@@ -1,6 +1,8 @@
-pub mod dns;
 pub mod access;
+pub mod activation;
 pub mod basic;
+pub mod certificates;
+pub mod dns;
 pub mod engine;
 pub mod envelopes;
 pub mod identity;
@@ -25,5 +27,5 @@ pub fn valid_tag(tag: &str) -> bool {
 }
 
 // Both ends of the private, length-prefixed management channel use the same caps.
-pub const OPERATION_LIMIT: usize = 96 * 1024;
-pub const REPLY_LIMIT: usize = 1024 * 1024;
+pub const OPERATION_LIMIT: usize = 2 * 1024 * 1024;
+pub const REPLY_LIMIT: usize = 8 * 1024 * 1024;

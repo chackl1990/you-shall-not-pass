@@ -26,6 +26,23 @@ pub(super) fn escape(s: &str) -> String {
         .replace('\'', "&#39;")
 }
 
+pub(super) fn confirmation(factor: bool) -> String {
+    let code = if factor {
+        r#"<label class="form-label">Authenticator code<input class="form-control" type="password" inputmode="numeric" name="admin_code" autocomplete="one-time-code" maxlength="6" required disabled data-secret></label>"#
+    } else {
+        ""
+    };
+    format!(
+        r#"<div class="my-3"><label class="form-label">Confirm your password<input class="form-control" type="password" name="admin_password" autocomplete="current-password" required disabled data-secret></label>{code}</div>"#
+    )
+}
+pub(super) fn secure(csrf: &str, form: &str) -> String {
+    format!(
+        r#"{}<input type="hidden" name="_form" value="{}">"#,
+        hidden(csrf),
+        escape(form)
+    )
+}
 pub(super) fn hidden(csrf: &str) -> String {
     format!(
         r#"<input type="hidden" name="_csrf" value="{}">"#,
@@ -169,6 +186,7 @@ pub(super) fn administration(title: &str, hidden: &str, current: &str, content: 
   <link rel="stylesheet" href="/_gate/gate.css">
   <script src="/_gate/tabler.min.js" defer></script>
   <script src="/_gate/gate.js" defer></script>
+  <script src="/login/auth.js" defer></script>
 </head>
 <body>
 <div class="page">
@@ -978,6 +996,7 @@ mod tests {
             r#"<img src="/_gate/mark.svg" width="44" height="44" alt="">"#,
             r#"<script src="/_gate/tabler.min.js" defer></script>"#,
             r#"<script src="/_gate/gate.js" defer></script>"#,
+            r#"<script src="/login/auth.js" defer></script>"#,
         ] {
             assert_eq!(rest.matches(element).count(), 1);
             rest = rest.replace(element, "");

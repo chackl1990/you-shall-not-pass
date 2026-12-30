@@ -21,3 +21,6 @@
 
 !rust/src/bin/ysnp-management/zones.txt
 !rust/src/dns/providers.json
+!rust/src/store/schema.sql
+!app/public/certificates.js
+!rust/src/bin/ysnp-management/certificate.html

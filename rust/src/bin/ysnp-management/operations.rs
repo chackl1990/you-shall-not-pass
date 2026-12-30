@@ -26,6 +26,7 @@ pub(super) struct Request {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields, tag = "action", rename_all = "snake_case")]
 pub(super) enum Operation {
+    Profile,
     Setup {
         username: String,
         password_hash: String,
@@ -42,6 +43,10 @@ pub(super) enum Operation {
     DeleteProvider {
         slug: String,
         revision: String,
+    },
+    Certificates,
+    Certificate {
+        command: ysnp::certificates::Command,
     },
     Migrations,
     Preview,
@@ -85,11 +90,20 @@ impl Request {
                 Ok(json!({"id":id}))
             });
         }
+        if matches!(self.operation, Profile) && self.actor.is_empty() {
+            writer()?;
+            return store::console_access(data, true);
+        }
         let name = &self.actor;
         if name.is_empty() {
             return Err("authentication required".into());
         }
         match self.operation {
+            Certificates => store::verified_read(data, |db| {
+                managed::admin(db, name)?;
+                ysnp::certificates::listing(db, lease.is_some())
+            }),
+            Certificate { command } => ysnp::certificates::execute(data, writer()?, name, command),
             Providers { slug } => store::verified_read(data, |db| {
                 managed::admin(db, name)?;
                 super::providers::view(db, &slug, lease.is_some())
@@ -130,7 +144,7 @@ impl Request {
                 summary["writable"] = json!(lease.is_some());
                 Ok(summary)
             }
-            Setup { .. } => unreachable!(),
+            Setup { .. } | Profile => unreachable!(),
         }
     }
 }
@@ -178,6 +192,7 @@ pub(super) fn command() -> Result<()> {
     let writes = matches!(
         request.operation,
         Operation::Setup { .. }
+            | Operation::Certificate { .. }
             | Operation::Import { .. }
             | Operation::SaveProvider { .. }
             | Operation::DeleteProvider { .. }
@@ -200,6 +215,12 @@ pub(super) fn command() -> Result<()> {
             return Err("read-only NPM snapshot required".into());
         }
         files.push(("/migration", 4));
+    }
+    if matches!(request.operation, Operation::Certificate { .. }) {
+        files.push(("/data/certificates", ysnp::certificates::renewal::FILES));
+    }
+    if matches!(request.operation, Operation::Profile) {
+        files.push(("/data/certificates/live", 4));
     }
     ysnp::isolation::landlock(&files)?;
     drop(ysnp::isolation::exec_gate()?);

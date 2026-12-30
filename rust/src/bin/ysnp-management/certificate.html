@@ -1,0 +1,84 @@
+<form class="card" method="post" action="/certificates" data-sealed id="new-cert">
+  {sealed}<input name="action" value="issue" type="hidden">
+  <div class="card-header">
+    <h2 class="card-title">Add a TLS certificate</h2>
+  </div>
+  <div class="card-body">
+    <div class="row g-3">
+      <div class="col-md-6">
+        <label class="form-label" for="certificate-name">Display name</label>
+        <input class="form-control" id="certificate-name" name="name" maxlength="160" value="" placeholder="Uses the first domain by default">
+      </div>
+      <div class="col-md-6">
+        <label class="form-label" for="certificate-type">Source</label>
+        <select class="form-select" name="type" id="certificate-type">
+          <option value="self_signed">Self-signed</option>
+          <option value="internal">Internal certificate authority</option>
+          <option value="import" >Import PEM files</option>
+          <option value="acme" selected>Let's Encrypt</option>
+        </select>
+      </div>
+      <div class="col-12">
+        <label class="form-label required" for="certificate-domains">Domain names</label>
+        <textarea required class="form-control" rows="2" name="domains" id="certificate-domains" placeholder="example.org, *.example.org" spellcheck="false"></textarea>
+        <div class="form-hint">Separate names with commas or spaces. For Let's Encrypt, wildcards require DNS verification.</div>
+      </div>
+    </div>
+    <div class="mt-4 alert alert-info" data-for-type="self_signed">
+      Only clients that explicitly trust this certificate will accept it.
+    </div>
+    <div class="mt-4 alert alert-info" data-for-type="internal" hidden>
+      <div>Install the local CA certificate only on devices you manage.
+        Devices trusting it will trust certificates this installation signs for any domain.</div>
+    </div>
+    <section class="mt-4" data-for-type="import" hidden>
+      <label class="form-label required" for="fullchain">Certificate chain (PEM)</label>
+      <textarea class="form-control font-monospace mb-3" rows="5" spellcheck="false" name="fullchain" id="fullchain" placeholder="Server certificate first, then intermediates"></textarea>
+      <label class="form-label required" for="private-key">Private key (unencrypted PEM)</label>
+      <textarea class="form-control font-monospace" rows="5" id="private-key" name="private_key" data-secret disabled autocomplete="off" spellcheck="false"></textarea>
+      <div class="form-hint">The key is sealed by this browser before submission. Replace imported certificates manually before expiry.</div>
+    </section>
+    <section class="mt-4" data-for-type="acme" hidden>
+      <div class="row g-3">
+        <div class="col-md-6">
+          <label for="acme-email" class="form-label required">ACME account email</label>
+          <input type="email" name="email" id="acme-email" class="form-control">
+        </div>
+        <div class="col-md-6">
+          <label for="dns-provider" class="form-label">Validation</label>
+          <select class="form-select" name="dns_provider" id="dns-provider">
+            <option value="">HTTP-01 · public port 80</option>
+            {options}
+          </select>
+        </div>
+        <div class="col-12" id="http-description">
+          Ensure each domain points to this installation. Allow public TCP port 80. During validation, all source IPs can request the matching token, even if blocked. The certificate service serves HTTP-01 proofs from memory through Angie.
+          </div>
+        <div class="col-12" id="dns-settings" hidden>
+          {fields}
+          <input type="hidden" name="dns_credentials" id="dns-credentials" data-secret disabled>
+          <label class="form-label mt-3" for="propagation">DNS timeout (seconds)</label>
+          <input type="number" class="form-control" name="propagation" id="propagation" value="60" min="0" max="900">
+          <div class="form-hint">Use a token scoped to DNS changes in the requested zone. Cloudflare detects the zone automatically with Zone Read and DNS Edit permissions.</div>
+        </div>
+        <div class="col-12">
+          <label class="form-check">
+            <input class="form-check-input" type="checkbox" name="staging" value="1">
+            <span class="form-check-label">Use staging for testing only (untrusted certificates). Leave off for production.</span>
+          </label>
+          <label class="form-check">
+            <input class="form-check-input" type="checkbox" name="terms" value="1" id="acme-terms">
+            <span class="form-check-label">I accept the <a href="https://letsencrypt.org/repository/" rel="noopener noreferrer" target="_blank">Let's Encrypt Subscriber Agreement</a>.</span>
+          </label>
+          <div class="form-hint">{message}</div>
+        </div>
+      </div>
+    </section>
+  </div>
+  <div class="card-body">{confirmation}</div>
+  <div class="card-footer d-flex justify-content-end gap-2">
+    <a class="btn" href="/certificates">Cancel</a>
+    <button class="btn btn-primary" type="submit">Add certificate</button>
+  </div>
+</form>
+<script defer src="/_gate/certificates.js"></script>

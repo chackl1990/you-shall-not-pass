@@ -86,8 +86,14 @@ impl Transport for Https {
     fn send(&mut self, call: Call) -> Result<Reply> {
         let mut req = Request::builder()
             .method(call.method.as_str())
-            .uri(call.url)
-            .header("Accept", "application/json");
+            .uri(call.url);
+        if !call
+            .headers
+            .keys()
+            .any(|key| key.eq_ignore_ascii_case("accept"))
+        {
+            req = req.header("Accept", "application/json");
+        }
         for (key, value) in call.headers {
             req = req.header(key, value);
         }

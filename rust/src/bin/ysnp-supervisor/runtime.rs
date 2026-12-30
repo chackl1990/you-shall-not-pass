@@ -18,6 +18,8 @@ use std::{
     time::{Duration, Instant},
 };
 use ysnp::Result;
+#[path = "activation.rs"]
+mod activation;
 
 const SERVICE: u32 = 110;
 const CERTIFICATES: u32 = 112;
@@ -136,6 +138,15 @@ fn root_command(dir: &Path, binary: &str, mode: &str) -> Command {
     command
 }
 
+fn certificate_job(dir: &Path, mode: &str, lease: &ysnp::store::managed::Lease) -> Command {
+    let fd = lease.fd();
+    let mut command = root_command(dir, "ysnp-certificates", mode);
+    command.arg(fd.to_string()).envs(ysnp::dns::endpoints());
+    unsafe {
+        command.pre_exec(move || check(libc::fcntl(fd, libc::F_SETFD, 0)));
+    }
+    command
+}
 fn console_profile(dir: &Path, mask: &libc::sigset_t) -> Result<File> {
     let fd = unsafe {
         libc::memfd_create(
@@ -219,6 +230,7 @@ fn worker(dir: &Path, role: Worker<'_>) -> Result<i32> {
         command.pre_exec(move || {
             reset_child()?;
             let first = if let Some((fd, profile)) = channel {
+                libc::signal(libc::SIGUSR1, libc::SIG_IGN);
                 check(libc::dup2(fd, 3))?;
                 check(libc::fcntl(3, libc::F_SETFD, 0))?;
                 check(libc::dup2(profile, 4))?;
@@ -270,6 +282,7 @@ fn broker(
     client: &UnixStream,
     lease: Option<&ysnp::store::managed::Lease>,
 ) -> Result<i32> {
+    let endpoints = ysnp::dns::endpoints();
     let pid = unsafe { libc::fork() };
     check(pid)?;
     if pid == 0 {
@@ -286,7 +299,7 @@ fn broker(
                 libc::_exit(125);
             }
         }
-        let result = super::broker::serve(parent, dir, lease);
+        let result = super::broker::serve(parent, dir, lease, &endpoints);
         unsafe { libc::_exit(if result.is_ok() { 0 } else { 1 }) }
     }
     Ok(pid)
@@ -300,6 +313,7 @@ struct Children {
     gateway: i32,
     certificates: i32,
     monitoring: i32,
+    renewal: i32,
 }
 
 fn send(pid: i32, sig: i32) {
@@ -318,7 +332,7 @@ fn stop_group(pid: i32) {
 }
 
 impl Children {
-    fn ids(&self) -> [i32; 6] {
+    fn ids(&self) -> [i32; 7] {
         [
             self.guard,
             self.management,
@@ -326,6 +340,7 @@ impl Children {
             self.gateway,
             self.certificates,
             self.monitoring,
+            self.renewal,
         ]
     }
     fn stop(&self, sig: i32) {
@@ -344,6 +359,7 @@ impl Children {
             &mut self.gateway,
             &mut self.certificates,
             &mut self.monitoring,
+            &mut self.renewal,
         ] {
             if *entry == pid {
                 *entry = 0;
@@ -352,7 +368,11 @@ impl Children {
         }
         false
     }
-    fn supervise(&mut self, mask: &libc::sigset_t) -> Result<()> {
+    fn supervise(
+        &mut self,
+        mask: &libc::sigset_t,
+        runtime: &activation::Runtime<'_>,
+    ) -> Result<()> {
         let mut deadline = None;
         let mut failed = false;
         loop {
@@ -385,9 +405,19 @@ impl Children {
                     }
                 }
             }
-            let sig = wait_signal(mask, deadline)?;
+            let sig = runtime.event(mask, deadline, self)?;
             match sig {
-                libc::SIGHUP if deadline.is_none() => send(self.guard, libc::SIGHUP),
+                libc::SIGHUP if deadline.is_none() => {
+                    if preflight(
+                        &mut root_command(runtime.dir, "ysnp-supervisor", "check"),
+                        mask,
+                        "configuration rejected",
+                    )
+                    .is_ok()
+                    {
+                        send(self.guard, libc::SIGHUP);
+                    }
+                }
                 libc::SIGTERM | libc::SIGINT | libc::SIGQUIT if deadline.is_none() => {
                     deadline = Some(Instant::now() + GRACE);
                     self.stop(if sig == libc::SIGQUIT {
@@ -444,12 +474,14 @@ fn terminate(pids: &[i32]) {
         send(pid, libc::SIGKILL);
     }
     let deadline = Instant::now() + Duration::from_secs(2);
-    while Instant::now() < deadline {
-        let pid = unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) };
-        if pid == 0 {
-            std::thread::sleep(Duration::from_millis(10));
-        } else if pid < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
-            break;
+    for &group in pids.iter().filter(|&&id| id > 0) {
+        while Instant::now() < deadline {
+            let rc = unsafe { libc::waitpid(-group, std::ptr::null_mut(), libc::WNOHANG) };
+            if rc == 0 {
+                std::thread::sleep(Duration::from_millis(10));
+            } else if rc < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                break;
+            }
         }
     }
 }
@@ -482,6 +514,7 @@ fn preflight(command: &mut Command, mask: &libc::sigset_t, reason: &'static str)
         match wait_signal(mask, deadline) {
             Ok(libc::SIGINT | libc::SIGTERM | libc::SIGQUIT) => {
                 terminate(&[pid]);
+                send(unsafe { libc::getpid() }, libc::SIGTERM);
                 return Err("startup interrupted".into());
             }
             Ok(_) => (),
@@ -517,43 +550,46 @@ pub(super) fn launch(dir: &Path, mode: &str) -> Result<()> {
         None
     };
     let mask = block_signals()?;
+    if let Some(lock) = &lease
+        && mode == "run"
+    {
+        preflight(
+            &mut certificate_job(dir, "setup", lock),
+            &mask,
+            "certificate setup failed",
+        )?;
+    }
     let profile = console_profile(dir, &mask)?;
-    preflight(
-        root_command(dir, "ysnp-management", "prepare-routes").arg(routing),
-        &mask,
-        "route preparation failed",
-    )?;
-    preflight(
-        &mut root_command(dir, "ysnp-supervisor", "check"),
-        &mask,
-        "startup configuration rejected",
-    )?;
+    let socket = if lease.is_some() && mode == "run" {
+        Some(std::os::unix::net::UnixListener::bind(
+            ysnp::activation::APPLY,
+        )?)
+    } else {
+        None
+    };
+    let runtime = activation::Runtime {
+        dir,
+        routing,
+        scrape,
+        socket,
+    };
+    let view = runtime.render(&mask, None)?;
     if mode == "check" {
         return Ok(());
     }
     private_runtime()?;
     let mut children = Children::default();
     children.certificates = worker(dir, Worker::Certificates)?;
-    children.gateway = root_command(dir, "ysnp-management", "gateway")
-        .arg(routing)
-        .arg(dir)
-        .spawn()?
-        .id() as i32;
-    children.guard = root_command(dir, "ysnp-supervisor", "run").spawn()?.id() as i32;
-    let mut monitor = root_command(dir, "ysnp-management", "monitoring");
-    if std::env::var_os("YSNP_METRICS_TOKEN_FILE").is_some() {
-        monitor.env("YSNP_METRICS_TOKEN_FILE", "configured");
+    runtime.start(&mut children, view)?;
+    if let Some(lock) = &lease {
+        children.renewal = certificate_job(dir, "renew", lock).spawn()?.id() as i32;
     }
-    if scrape {
-        monitor.arg("--scrape");
-    }
-    children.monitoring = monitor.spawn()?.id() as i32;
     let (client, parent) = UnixStream::pair()?;
     children.broker = broker(dir, &profile, parent, &client, lease.as_ref())?;
     children.management = worker(dir, Worker::Management(&client, &profile))?;
     drop(profile);
     drop(client);
-    children.supervise(&mask)
+    children.supervise(&mask, &runtime)
 }
 
 #[test]
@@ -566,9 +602,10 @@ fn tracks_only_owned_service_processes() {
         gateway: 13,
         certificates: 14,
         monitoring: 16,
+        renewal: 17,
     });
     assert!(!children.remove(15));
-    assert_eq!(children.ids(), [10, 11, 12, 13, 14, 16]);
+    assert_eq!(children.ids(), [10, 11, 12, 13, 14, 16, 17]);
     assert!(children.remove(16));
     assert!(children.remove(13));
     assert!(!children.remove(0));

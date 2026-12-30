@@ -222,13 +222,10 @@ fn bind(path: &str, uid: u32, angie: bool) -> Result<UnixListener> {
         return Err("untrusted socket directory".into());
     }
     let listener = UnixListener::bind(path)?;
-    if angie && fs::symlink_metadata(path)?.gid() != ANGIE_GID {
+    if fs::symlink_metadata(path)?.gid() != if angie { ANGIE_GID } else { 0 } {
         return Err("invalid socket group".into());
     }
-    fs::set_permissions(
-        path,
-        fs::Permissions::from_mode(if angie { 0o660 } else { 0o600 }),
-    )?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o660))?;
     Ok(listener)
 }
 
@@ -246,7 +243,7 @@ async fn serve(
     let slots = Arc::new(Semaphore::new(if angie { 64 } else { 32 }));
     loop {
         let (socket, _) = listener.accept().await?;
-        if !trusted_peer(&socket, peer_uid) {
+        if !(trusted_peer(&socket, peer_uid) || (!angie && trusted_peer(&socket, 0))) {
             continue;
         }
         let Ok(permit) = slots.clone().try_acquire_owned() else {
@@ -264,9 +261,51 @@ async fn serve(
     }
 }
 
+fn jobs(mode: &str, fd: &str) -> Result<()> {
+    use std::{fs::File, os::fd::FromRawFd};
+    use ysnp::{
+        certificates::{self, renewal},
+        store::managed::Lease,
+    };
+    let dir = Path::new("/data");
+    let fd = fd.parse::<i32>()?;
+    if fd < 3 || unsafe { libc::geteuid() != 0 || libc::fcntl(fd, libc::F_GETFD) < 0 } {
+        return Err("supervised certificate job required".into());
+    }
+    unsafe {
+        libc::umask(0o077);
+    }
+    let lock = Lease::from_file(dir, unsafe { File::from_raw_fd(fd) })?;
+    lock.check(dir)?;
+    certificates::prepare(dir)?;
+    let mut files = vec![
+        ("/data", renewal::SQLITE),
+        ("/data/certificates", renewal::FILES),
+    ];
+    if mode == "renew" {
+        files.push(("/run/ysnp-jobs", 8 | 512));
+        for file in ["/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf"] {
+            if Path::new(file).try_exists()? {
+                files.push((file, 4));
+            }
+        }
+    }
+    ysnp::isolation::landlock(&files)?;
+    drop(ysnp::isolation::exec_gate()?);
+    if mode == "setup" {
+        certificates::initialize(dir, &lock)
+    } else {
+        renewal::serve(dir, &lock)
+    }
+}
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if let [op, fd] = args.as_slice()
+        && matches!(op.as_str(), "setup" | "renew")
+    {
+        return jobs(op, fd);
+    }
     let port = match args.as_slice() {
         [op] if op == "serve" => 80,
         [op, port] if op == "serve" => port.parse::<std::num::NonZeroU16>()?.get(),

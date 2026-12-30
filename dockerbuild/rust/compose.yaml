@@ -7,6 +7,15 @@ services:
     environment:
       YSNP_RUST_METRICS: "${YSNP_RUST_METRICS:-0}"
       YSNP_RUST_ROUTING: "${YSNP_RUST_ROUTING:-0}"
+      NRG_POWERDNS_HOST: "${NRG_POWERDNS_HOST:-}"
+      YSNP_DNS_RFC2136_SERVER: "${YSNP_DNS_RFC2136_SERVER:-}"
+      YSNP_DNS_ACMEDNS_HOST: "${YSNP_DNS_ACMEDNS_HOST:-}"
+      YSNP_DNS_CLOUDXNS_HOST: "${YSNP_DNS_CLOUDXNS_HOST:-}"
+      YSNP_DNS_CPANEL_HOST: "${YSNP_DNS_CPANEL_HOST:-}"
+      YSNP_DNS_DIRECTADMIN_HOST: "${YSNP_DNS_DIRECTADMIN_HOST:-}"
+      YSNP_DNS_EDGEDNS_HOST: "${YSNP_DNS_EDGEDNS_HOST:-}"
+      YSNP_DNS_ISPCONFIG_HOST: "${YSNP_DNS_ISPCONFIG_HOST:-}"
+      YSNP_DNS_PLESK_HOST: "${YSNP_DNS_PLESK_HOST:-}"
     ports:
       - "127.0.0.1:8181:8181"
     volumes:
@@ -19,8 +28,9 @@ services:
     security_opt: [no-new-privileges:true]
     pids_limit: 64
     tmpfs:
-      - /run/ysnp:rw,noexec,nosuid,nodev,size=1m,uid=112,gid=112,mode=0700
-      - /opt/angie/run/config:rw,noexec,nosuid,nodev,size=8m,uid=0,gid=101,mode=2750
+      - /run/ysnp:rw,noexec,nosuid,nodev,size=1m,uid=112,gid=0,mode=2710
+      - /run/ysnp-jobs:rw,noexec,nosuid,nodev,size=1m,uid=0,gid=0,mode=0700
+      - /opt/angie/run/config:rw,noexec,nosuid,nodev,size=16m,uid=0,gid=101,mode=2750
       - /opt/angie/run/gateway:rw,noexec,nosuid,nodev,size=1m,uid=111,gid=101,mode=2750
       - /opt/angie/run/certificates:rw,noexec,nosuid,nodev,size=1m,uid=112,gid=101,mode=2750
       - /run/ysnp-management:rw,noexec,nosuid,nodev,size=1m,uid=110,gid=110,mode=0700

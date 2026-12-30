@@ -750,3 +750,27 @@ impl Provider {
 
 #[cfg(test)]
 mod tests;
+
+/// Operator-controlled endpoints. The service launcher clears all other
+/// environment variables before entering the administrative worker.
+pub fn endpoints() -> Fields {
+    let mut vars = Fields::new();
+    for key in [
+        "NRG_POWERDNS_HOST",
+        "YSNP_DNS_RFC2136_SERVER",
+        "YSNP_DNS_ACMEDNS_HOST",
+        "YSNP_DNS_CLOUDXNS_HOST",
+        "YSNP_DNS_CPANEL_HOST",
+        "YSNP_DNS_DIRECTADMIN_HOST",
+        "YSNP_DNS_EDGEDNS_HOST",
+        "YSNP_DNS_ISPCONFIG_HOST",
+        "YSNP_DNS_PLESK_HOST",
+    ] {
+        if let Ok(value) = std::env::var(key)
+            && !value.is_empty()
+        {
+            vars.insert(key.to_owned(), value);
+        }
+    }
+    vars
+}

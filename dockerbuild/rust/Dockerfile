@@ -5,7 +5,7 @@ RUN apk add --no-cache build-base
 WORKDIR /src/rust
 COPY rust/Cargo.toml rust/Cargo.lock ./
 COPY rust/src/ src/
-COPY app/public/auth.js app/public/form.css app/public/form.js app/public/stream.js /src/app/public/
+COPY app/public/auth.js app/public/certificates.js app/public/form.css app/public/form.js app/public/stream.js /src/app/public/
 COPY app/public/mark.svg app/public/icon.svg app/public/tabler.min.css app/public/tabler.min.js app/public/gate.css /src/app/public/
 COPY dockerbuild/update-signing.pub /src/dockerbuild/update-signing.pub
 # Initial build only. No compiler, source or scripts go into the runtime.
@@ -55,7 +55,7 @@ RUN set -eu; \
     cp /package/usr/sbin/angie-debug /jail/usr/sbin/; \
     cp /package/usr/lib/angie/modules/ngx_http_headers_more_filter_module-debug.so /jail/usr/lib/angie/modules/; \
     mkdir -p /tools/etc/apk /tools/lib/apk/db /tools/var/lib/ysnp-updates /tools/usr/lib /tools/sbin /tools/lib /tools/etc/ssl/certs; \
-    mkdir -p /tools/run/ysnp /tools/run/ysnp-management /tools/var/lib/ysnp-gateway /tools/var/lib/ysnp-console; \
+    mkdir -p /tools/run/ysnp /tools/run/ysnp-jobs /tools/run/ysnp-management /tools/var/lib/ysnp-gateway /tools/var/lib/ysnp-console; \
     chown 111:111 /tools/var/lib/ysnp-gateway; \
     chmod 0700 /tools/var/lib/ysnp-gateway; \
     chown 110:110 /tools/var/lib/ysnp-console; \

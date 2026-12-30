@@ -376,7 +376,12 @@ pub fn gateway_dir(name: &str, uid: u32) -> Result<u64> {
         || i128::from(info.f_type) != i128::from(libc::TMPFS_MAGIC)
         || st.f_flag & (required | libc::ST_RDONLY) != required
         || st.f_blocks == 0
-        || st.f_blocks.saturating_mul(st.f_frsize) > (8 << 20)
+        || st.f_blocks.saturating_mul(st.f_frsize)
+            > (if matches!(name, "/run/config" | "/opt/angie/run/config") {
+                16
+            } else {
+                8
+            } << 20)
     {
         return Err("invalid gateway tmpfs".into());
     }

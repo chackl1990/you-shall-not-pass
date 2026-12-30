@@ -104,7 +104,7 @@ impl Lease {
         if dir.join("gate.sqlite").try_exists()? {
             self.check(dir)?;
             inspect(dir)?;
-            return Ok(());
+            return self.schema(dir);
         }
         // Never generate a replacement key for a partial restore.
         for item in dir.read_dir()? {
@@ -151,13 +151,57 @@ impl Lease {
         tx.commit()?;
         File::open(dir)?.sync_all()?;
         inspect(dir)?;
-        Ok(())
+        self.schema(dir)
+    }
+
+    fn schema(&self, dir: &Path) -> Result<()> {
+        self.write(dir,|db,_|{
+            db.execute_batch(include_str!("schema.sql"))?;
+            // Columns added by the Ruby release on first use of these features.
+            for (table,column,decl) in [
+                ("identities","confirmed_until","INTEGER"),("api_tokens","absolute_expires","INTEGER"),
+                ("api_tokens","confirmed_until","INTEGER"),("leases","generation","TEXT"),
+                ("leases","tcp_until","REAL"),("leases","udp_until","REAL"),("http_hours","received","INTEGER NOT NULL DEFAULT 0")
+            ]{
+                if !db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name=?)",(table,column),|r|r.get::<_,bool>(0))?{
+                    db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl}"))?;
+                }
+            }
+            db.execute_batch("DELETE FROM leases; DELETE FROM form_keys; DELETE FROM identities WHERE boot IS NOT NULL OR expires<=unixepoch(); DELETE FROM api_tokens WHERE expires<=unixepoch();")?;
+            Ok(())
+        })
+    }
+
+    pub fn read<T>(
+        &self,
+        dir: &Path,
+        operation: impl FnOnce(&Connection, &Secrets) -> Result<T>,
+    ) -> Result<T> {
+        self.access(dir, false, |db, key| Ok((operation(db, key)?, false)))
     }
 
     pub fn write<T>(
         &self,
         dir: &Path,
         operation: impl FnOnce(&Connection, &Secrets) -> Result<T>,
+    ) -> Result<T> {
+        self.access(dir, true, |db, key| Ok((operation(db, key)?, false)))
+    }
+
+    /// Commit only after the running supervisor validates the new routes.
+    pub fn publish<T>(
+        &self,
+        dir: &Path,
+        operation: impl FnOnce(&Connection, &Secrets) -> Result<(T, bool)>,
+    ) -> Result<T> {
+        self.access(dir, true, operation)
+    }
+
+    fn access<T>(
+        &self,
+        dir: &Path,
+        write: bool,
+        operation: impl FnOnce(&Connection, &Secrets) -> Result<(T, bool)>,
     ) -> Result<T> {
         self.check(dir)?;
         let mut key = private().read(true).open(dir.join("master.key"))?;
@@ -169,11 +213,21 @@ impl Lease {
         let secrets = Secrets::new(&bytes)?;
         bytes.fill(0);
         let mut db = connect(&dir.join("gate.sqlite"))?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !write {
+            db.execute_batch("PRAGMA query_only=ON")?;
+        }
+        let tx = db.transaction_with_behavior(if write {
+            TransactionBehavior::Immediate
+        } else {
+            TransactionBehavior::Deferred
+        })?;
         // Validate the key on the same connection and snapshot as the write.
         super::verify_key(&tx, &secrets)?;
-        let result = operation(&tx, &secrets)?;
-        tx.commit()?;
+        let (result, changed) = operation(&tx, &secrets)?;
+        let prepared = crate::activation::Prepared::begin(dir, &tx, &secrets, changed)?;
+        let commit = tx.commit();
+        prepared.finish(commit.is_ok());
+        commit?;
         Ok(result)
     }
 }
@@ -254,4 +308,47 @@ pub fn audit(db: &Connection, actor: &str, action: &str, scope: &str) -> Result<
         &mut json!({"at":now,"actor":actor,"action":action,"scope":scope}),
     )?;
     Ok(())
+}
+
+pub fn all(db: &Connection, kind: &str) -> Result<Vec<Value>> {
+    let mut q = db.prepare_cached("SELECT id,payload FROM records WHERE kind=? ORDER BY id")?;
+    let mut rows = q.query([kind])?;
+    let mut result = Vec::new();
+    let mut budget = 32 * 1024 * 1024usize;
+    while let Some(row) = rows.next()? {
+        budget = budget
+            .checked_sub(row.get_ref(1)?.as_bytes()?.len())
+            .ok_or("record limit")?;
+        if result.len() >= 65536 {
+            return Err("record limit".into());
+        }
+        let (id, mut value) = record(row)?;
+        if kind == "user_lists" && value["type"] != "local" {
+            value = json!({"id":id,"name":value["name"],"type":"retired","enabled":false});
+        }
+        result.push(value);
+    }
+    Ok(result)
+}
+pub fn delete(db: &Connection, kind: &str, id: i64) -> Result<()> {
+    if id <= 0 || db.execute("DELETE FROM records WHERE kind=? AND id=?", (kind, id))? != 1 {
+        return Err("missing record".into());
+    }
+    Ok(())
+}
+pub fn random_hex<const N: usize>() -> Result<String> {
+    use std::fmt::Write;
+    let mut bytes = [0; N];
+    OsRng
+        .try_fill_bytes(&mut bytes)
+        .map_err(|_| "random source unavailable")?;
+    let mut result = String::with_capacity(N * 2);
+    for b in &bytes {
+        write!(result, "{b:02x}")?;
+    }
+    bytes.fill(0);
+    Ok(result)
+}
+pub fn now() -> i64 {
+    time::OffsetDateTime::now_utc().unix_timestamp()
 }

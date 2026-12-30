@@ -1,0 +1,60 @@
+//! Two phase handoff for a live route change. The sender holds an IMMEDIATE
+//! transaction while the supervisor renders and validates its projection.
+//! A dropped connection before acknowledgement cancels publication.
+use crate::{
+    Result,
+    store::{self, Secrets},
+};
+use rusqlite::Connection;
+use std::{
+    io::{Read, Write},
+    net::Shutdown,
+    os::unix::net::UnixStream,
+    path::Path,
+    time::Duration,
+};
+pub const APPLY: &str = "/run/ysnp-jobs/apply";
+pub const MAX_SNAPSHOT: u64 = 96 * 1024 * 1024;
+pub struct Prepared(Option<UnixStream>);
+
+impl Prepared {
+    pub fn begin(dir: &Path, db: &Connection, key: &Secrets, change: bool) -> Result<Self> {
+        // Standalone, offline tools never contact a different installation.
+        if !change || dir != Path::new("/data") {
+            return Ok(Self(None));
+        }
+        let view = store::gateway_from(db, key)?;
+        let mut channel = UnixStream::connect(APPLY)?;
+        let timeout = Some(Duration::from_secs(50));
+        channel.set_read_timeout(timeout)?;
+        channel.set_write_timeout(timeout)?;
+        let mut writer = std::io::BufWriter::with_capacity(32 * 1024, &channel);
+        serde_json::to_writer(&mut writer, &view)?;
+        writer.write_all(b"\n")?;
+        writer.flush()?;
+        drop(writer);
+        let mut code = [0];
+        channel.read_exact(&mut code)?;
+        if code != [b'V'] {
+            return Err("Angie rejected the proposed configuration".into());
+        }
+        Ok(Self(Some(channel)))
+    }
+
+    pub fn finish(self, committed: bool) {
+        if let Some(mut channel) = self.0 {
+            // The caller must not reverse the already committed database or
+            // keypair if PID 1 fails after acknowledging the validation.
+            let mut answer = [0];
+            if channel
+                .write_all(if committed { b"A" } else { b"X" })
+                .is_err()
+                || channel.shutdown(Shutdown::Write).is_err()
+                || channel.read_exact(&mut answer).is_err()
+                || answer != [b'K']
+            {
+                eprintln!("Activation interrupted. Supervisor recovery required.");
+            }
+        }
+    }
+}

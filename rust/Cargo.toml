@@ -34,9 +34,10 @@ md-5 = "0.10"
 roxmltree = "0.21"
 scraper = { version = "0.25", default-features = false }
 pem = "3"
+zip = { version = "9.10", default-features = false }
 form_urlencoded = "1"
 
-rcgen = { version = "0.14", default-features = false, features = ["ring", "crypto"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring", "crypto", "pem", "x509-parser"] }
 
 [profile.release]
 strip = true

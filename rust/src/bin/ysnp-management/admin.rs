@@ -59,6 +59,7 @@ fn read_profile(file: File) -> Result<Value> {
     parsed.map_err(|_| "invalid management profile".into())
 }
 
+#[derive(PartialEq)]
 struct User {
     hash: String,
     factor: Option<String>,
@@ -193,6 +194,20 @@ fn report(value: Value) -> Result<(String, bool)> {
 }
 
 impl Profile {
+    pub(super) fn reload(&mut self, value: Value, locks: &mut Locks) -> Result<()> {
+        let mut replacement = Self::load(value, locks)?.ok_or("installation unavailable")?;
+        let now = Instant::now();
+        self.tickets.retain(|_, ticket| {
+            ticket.expires > now
+                && self.users.contains_key(&ticket.name)
+                && self.users.get(&ticket.name) == replacement.users.get(&ticket.name)
+        });
+        replacement.tickets = std::mem::take(&mut self.tickets);
+        std::mem::swap(&mut self.forms, &mut replacement.forms);
+        *self = replacement;
+        Ok(())
+    }
+
     pub(super) fn load(value: Value, locks: &mut Locks) -> Result<Option<Self>> {
         if value.is_null() {
             return Ok(None);
@@ -337,6 +352,70 @@ impl Profile {
             remember,
         };
         Ok((profile, floors))
+    }
+
+    pub(super) fn form(&self, r: &Request, ip: IpAddr) -> Result<String> {
+        let session =
+            URL_SAFE_NO_PAD.encode(Sha256::digest(r.cookies.get(COOKIE).ok_or("session")?));
+        let binding = Binding {
+            scope: SCOPE,
+            ip,
+            session: Some(&session),
+            operation: &r.path,
+            csrf: r.cookies.get(CSRF).ok_or("nonce")?,
+            login: None,
+        };
+        self.forms.issue(&binding, ysnp::store::managed::now())
+    }
+    pub(super) fn unseal(
+        &mut self,
+        r: &Request,
+        ip: IpAddr,
+    ) -> Result<std::collections::BTreeMap<String, String>> {
+        let session =
+            URL_SAFE_NO_PAD.encode(Sha256::digest(r.cookies.get(COOKIE).ok_or("session")?));
+        let binding = Binding {
+            scope: SCOPE,
+            ip,
+            session: Some(&session),
+            operation: &r.path,
+            csrf: r.cookies.get(CSRF).ok_or("nonce")?,
+            login: None,
+        };
+        self.forms.open(
+            &binding,
+            r.form.get("_form").ok_or("missing form")?,
+            r.form.get("_sealed").ok_or("missing credentials")?,
+            Stage::Administration,
+            ysnp::store::managed::now(),
+        )
+    }
+    pub(super) fn confirm(
+        &mut self,
+        name: &str,
+        password: &str,
+        code: &str,
+        storage: &mut Locks,
+    ) -> Result<bool> {
+        let user = self.users.get(name).ok_or("unknown session")?;
+        if self.verifier.is_none() {
+            self.verifier = Some(Verifier::new()?);
+        }
+        if !self
+            .verifier
+            .as_ref()
+            .unwrap()
+            .matches(Some(&user.hash), password)
+        {
+            return Ok(false);
+        }
+        if let Some(secret) = &user.factor {
+            return accept_code(&storage.0, secret, code, ysnp::store::managed::now());
+        }
+        Ok(code.is_empty())
+    }
+    pub(super) fn factor(&self, name: &str) -> bool {
+        self.users.get(name).is_some_and(|u| u.factor.is_some())
     }
 
     pub(super) fn may_setup(&self, ip: IpAddr, now: i64) -> bool {
@@ -526,6 +605,41 @@ impl Profile {
             && !t.pending
             && allowed
         {
+            if path == CHALLENGE && r.post && r.form.len() == 3 {
+                let Some(op) = r
+                    .form
+                    .get("operation")
+                    .filter(|op| ysnp::envelopes::editor(op))
+                else {
+                    return Ok(denied());
+                };
+                if !limits.challenge_allowed(ip) {
+                    return Ok(Outcome::Reply(response(
+                        "429 Too Many Requests",
+                        "Retry-After: 5\r\n",
+                        "",
+                    )));
+                }
+                let session = URL_SAFE_NO_PAD.encode(key);
+                let binding = Binding {
+                    scope: SCOPE,
+                    ip,
+                    csrf: &nonce,
+                    session: Some(&session),
+                    operation: op,
+                    login: None,
+                };
+                let challenge =
+                    self.forms
+                        .challenge(&binding, r.form.get("_form").ok_or("form")?, now)?;
+                return Ok(Outcome::Reply(
+                    response("200 OK", "", &serde_json::to_string(&challenge)?).replacen(
+                        "Content-Type: text/html;",
+                        "Content-Type: application/json;",
+                        1,
+                    ),
+                ));
+            }
             if matches!(path, LOGIN | VERIFY | CHALLENGE) {
                 return Ok(if r.post { denied() } else { redirect("/", "") });
             }

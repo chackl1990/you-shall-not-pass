@@ -19,6 +19,7 @@ use std::{
 };
 
 // The Ruby store uses strict Base64 of IV || tag || ciphertext, with NRG1 as AAD.
+#[derive(Clone)]
 pub struct Secrets(Aes256Gcm);
 impl Secrets {
     pub fn new(key: &[u8]) -> Result<Self> {
@@ -128,6 +129,7 @@ fn verified_secrets<T>(
     let mut bytes = [0; 32];
     key.read_exact(&mut bytes)?;
     let secrets = Secrets::new(&bytes)?;
+    bytes.fill(0);
     let path = dir.join("gate.sqlite");
     let fingerprint = || -> Result<_> {
         let st = path.symlink_metadata()?;
@@ -146,13 +148,21 @@ fn verified_secrets<T>(
     };
     let before = fingerprint()?;
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-    let snapshot = offline(dir)?;
+    let snapshot = offline(dir)? && !(dir == Path::new("/data") && managed::writable(dir)?);
     let db = if snapshot {
         Connection::open_with_flags(immutable_uri(dir)?, flags | OpenFlags::SQLITE_OPEN_URI)?
     } else {
         Connection::open_with_flags(&path, flags)?
     };
-    verify_store(&db, &secrets)?;
+    if !snapshot && dir == Path::new("/data") && managed::writable(dir)? {
+        db.busy_timeout(std::time::Duration::from_secs(3))?;
+        db.execute_batch(
+            "PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA query_only=ON; BEGIN;",
+        )?;
+        verify_key(&db, &secrets)?;
+    } else {
+        verify_store(&db, &secrets)?;
+    }
     let result = read(&db, &secrets)?;
     // Reject a race with writer startup or a database replacement. Live
     // readers already have a consistent transaction maintained by SQLite.
@@ -741,6 +751,8 @@ fn saved_policy_reads_the_correct_service_and_pending_locks() -> Result<()> {
 
 /// Only service records. No console accounts or certificate keys are copied
 /// into the long-lived gateway. All rows come from one checked transaction.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GatewayData {
     pub settings: Value,
     pub hosts: Vec<Value>,
@@ -753,41 +765,43 @@ pub struct GatewayData {
 }
 
 pub fn gateway(dir: &Path) -> Result<GatewayData> {
-    verified_secrets(dir, |db, secrets| {
-        let mut budget = 32 * 1024 * 1024usize;
-        let mut query = db.prepare("SELECT id,payload FROM records WHERE kind=? ORDER BY id")?;
-        let mut collect = |kind: &str, limit: usize| -> Result<Vec<Value>> {
-            let mut rows = query.query([kind])?;
-            let mut values = Vec::new();
-            while let Some(row) = rows.next()? {
-                if values.len() == limit {
-                    return Err("gateway record limit".into());
-                }
-                budget = budget
-                    .checked_sub(row.get_ref(1)?.as_bytes()?.len())
-                    .ok_or("gateway snapshot limit")?;
-                values.push(record(row)?.1);
+    verified_secrets(dir, gateway_from)
+}
+
+pub fn gateway_from(db: &Connection, secrets: &Secrets) -> Result<GatewayData> {
+    let mut budget = 32 * 1024 * 1024usize;
+    let mut query = db.prepare("SELECT id,payload FROM records WHERE kind=? ORDER BY id")?;
+    let mut collect = |kind: &str, limit: usize| -> Result<Vec<Value>> {
+        let mut rows = query.query([kind])?;
+        let mut values = Vec::new();
+        while let Some(row) = rows.next()? {
+            if values.len() == limit {
+                return Err("gateway record limit".into());
             }
-            Ok(values)
-        };
-        let settings = collect("settings", 1)?
-            .pop()
-            .filter(|v| v["id"] == 1)
-            .ok_or("missing gateway settings")?;
-        let mut hosts = collect("hosts", 512)?;
-        host_enrollments(&mut hosts, db, secrets)?;
-        let mut members = collect("members", 65536)?;
-        application_enrollments(&hosts, &mut members, db, secrets)?;
-        Ok(GatewayData {
-            settings,
-            hosts,
-            streams: collect("streams", 512)?,
-            lists: collect("lists", 4096)?,
-            locks: collect("locks", 65536)?,
-            members,
-            user_lists: collect("user_lists", 4096)?,
-            certificates: collect("certificates", 4096)?,
-        })
+            budget = budget
+                .checked_sub(row.get_ref(1)?.as_bytes()?.len())
+                .ok_or("gateway snapshot limit")?;
+            values.push(record(row)?.1);
+        }
+        Ok(values)
+    };
+    let settings = collect("settings", 1)?
+        .pop()
+        .filter(|v| v["id"] == 1)
+        .ok_or("missing gateway settings")?;
+    let mut hosts = collect("hosts", 512)?;
+    host_enrollments(&mut hosts, db, secrets)?;
+    let mut members = collect("members", 65536)?;
+    application_enrollments(&hosts, &mut members, db, secrets)?;
+    Ok(GatewayData {
+        settings,
+        hosts,
+        streams: collect("streams", 512)?,
+        lists: collect("lists", 4096)?,
+        locks: collect("locks", 65536)?,
+        members,
+        user_lists: collect("user_lists", 4096)?,
+        certificates: collect("certificates", 4096)?,
     })
 }
 
@@ -1053,7 +1067,13 @@ pub fn console_access(dir: &Path, managed: bool) -> Result<Value> {
         .pop()
         .ok_or("missing settings")?;
         let (lists, locks) = network_view(db, &mut budget)?;
-        let mut view = json!({"users":users,"lists":lists,"locks":locks,"settings":settings});
+        let mut view = json!({"users":users,"lists":lists,"locks":locks,"settings":settings,"managed":managed});
+        if managed {
+            let (cert, mut key) = crate::certificates::management_pair(dir, db)?;
+            view["tls"] =
+                json!({"certificate":std::str::from_utf8(&cert)?,"key":std::str::from_utf8(&key)?});
+            key.fill(0);
+        }
         if managed && users.is_empty() {
             view["setup"] = json!(true);
         }

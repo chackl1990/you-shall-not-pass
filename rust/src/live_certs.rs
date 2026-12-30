@@ -30,7 +30,7 @@ const KEY_LIMIT: u64 = 64 * 1024;
 
 // Mirror Certificates.pair_directory exactly. Neither user input nor the
 // database supplies a path. Zero and nil identify other services in Ruby.
-fn folder(row: &Value) -> Result<String> {
+pub(crate) fn folder(row: &Value) -> Result<String> {
     let id = row["id"].as_i64().filter(|n| *n > 0).ok_or(INVALID)?;
     let display = match &row["name"] {
         Value::Null => "",
@@ -143,7 +143,7 @@ fn read_file(parent: &File, dev: u64, name: &str, limit: u64, mask: u32) -> Resu
 
 // PEM iterators deliberately skip unrelated blocks. Reject those before
 // returning the original PEM bytes, especially secrets mixed into a chain.
-fn blocks(data: &[u8], key: bool) -> Result<usize> {
+pub(crate) fn blocks(data: &[u8], key: bool) -> Result<usize> {
     let mut end = None;
     let mut count = 0;
     for line in std::str::from_utf8(data)?
@@ -180,7 +180,7 @@ fn blocks(data: &[u8], key: bool) -> Result<usize> {
     Ok(count)
 }
 
-fn verify(chain: &[u8], key: &[u8], row: &Value, names: &[String]) -> Result<()> {
+pub(crate) fn verify(chain: &[u8], key: &[u8], row: &Value, names: &[String]) -> Result<()> {
     let expected = blocks(chain, false)?;
     blocks(key, true)?;
     let ders = CertificateDer::pem_slice_iter(chain).collect::<std::result::Result<Vec<_>, _>>()?;
@@ -188,10 +188,7 @@ fn verify(chain: &[u8], key: &[u8], row: &Value, names: &[String]) -> Result<()>
         return Err(INVALID.into());
     }
     let secret = PrivateKeyDer::from_pem_slice(key)?;
-    let signing_key = rustls::ServerConfig::builder()
-        .crypto_provider()
-        .key_provider
-        .load_private_key(secret)?;
+    let signing_key = rustls::crypto::ring::sign::any_supported_type(&secret)?;
     let pair = CertifiedKey::new(ders, signing_key);
     pair.keys_match()?;
     let leaf = pair.end_entity_cert()?;

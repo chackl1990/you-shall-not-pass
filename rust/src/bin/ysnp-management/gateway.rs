@@ -599,6 +599,18 @@ fn run(dir: &Path, data: Option<GatewayData>, plan: Plan) -> Result<()> {
         None
     };
     drop_privileges()?;
+    if let Ok(meta) = fs::symlink_metadata(CHECKS) {
+        use std::os::unix::fs::FileTypeExt;
+        if !meta.file_type().is_socket()
+            || meta.uid() != 111
+            || meta.gid() != 101
+            || meta.nlink() != 1
+            || UnixStream::connect(CHECKS).is_ok()
+        {
+            return Err("authorization socket still in use".into());
+        }
+        fs::remove_file(CHECKS)?;
+    }
     let socket = UnixListener::bind(CHECKS)?;
     if fs::symlink_metadata(CHECKS)?.gid() != 101 {
         return Err("invalid socket group".into());
@@ -709,6 +721,83 @@ fn probe(domain: &str) -> Result<()> {
     Ok(())
 }
 
+// Pass one immutable resolved view to the gateway. DNS cannot change
+// between Angie validation and installation of the matching policies.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Snapshot {
+    data: Option<GatewayData>,
+    ca: HashMap<String, String>,
+}
+
+fn snapshot_fd(arg: &str, sealed: bool) -> Result<File> {
+    use std::os::fd::FromRawFd;
+    let fd = arg.parse::<i32>()?;
+    let required = if sealed {
+        libc::F_SEAL_WRITE | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL
+    } else {
+        0
+    };
+    if fd < 10 || unsafe { libc::fcntl(fd, libc::F_GET_SEALS) } != required {
+        return Err("invalid snapshot descriptor".into());
+    }
+    let file = unsafe { File::from_raw_fd(fd) };
+    let meta = file.metadata()?;
+    if !meta.is_file()
+        || meta.uid() != 0
+        || meta.nlink() != 0
+        || meta.len() > ysnp::activation::MAX_SNAPSHOT
+        || sealed != (meta.len() > 0)
+    {
+        return Err("invalid snapshot".into());
+    }
+    Ok(file)
+}
+
+fn snapshot(args: &[String]) -> Result<Snapshot> {
+    use std::io::{BufRead, BufReader, BufWriter, Seek};
+    let cmd = &args[0];
+    if cmd == "gateway" && args.len() == 4 {
+        let mut file = snapshot_fd(&args[3], true)?;
+        file.rewind()?;
+        return Ok(serde_json::from_reader(BufReader::new(file))?);
+    }
+    let mut data = if cmd == "stage-routes" {
+        let mut bytes = Vec::new();
+        BufReader::new(io::stdin().lock().take(ysnp::activation::MAX_SNAPSHOT))
+            .read_until(b'\n', &mut bytes)?;
+        if bytes.last() != Some(&b'\n') {
+            return Err("incomplete proposal".into());
+        }
+        let input: GatewayData = serde_json::from_slice(&bytes)?;
+        bytes.fill(0);
+        if args[1] == "0" { None } else { Some(input) }
+    } else {
+        match args[1].as_str() {
+            "0" => None,
+            "1" | "test" | "live" => {
+                let dir = Path::new("/data");
+                super::snapshot_files(dir)?;
+                Some(ysnp::store::gateway(dir)?)
+            }
+            _ => return Err("invalid routing flag".into()),
+        }
+    };
+    let ca = data
+        .as_mut()
+        .map(destinations::prepare)
+        .transpose()?
+        .unwrap_or_default();
+    let snapshot = Snapshot { data, ca };
+    if cmd != "gateway"
+        && let Some(arg) = args.get(2)
+    {
+        let mut output = BufWriter::new(snapshot_fd(arg, false)?);
+        serde_json::to_writer(&mut output, &snapshot)?;
+        output.flush()?;
+    }
+    Ok(snapshot)
+}
+
 pub(super) fn command(args: &[String]) -> Result<()> {
     match args {
         [cmd] if cmd == "compatibility" => {
@@ -736,26 +825,17 @@ pub(super) fn command(args: &[String]) -> Result<()> {
             return Ok(());
         }
         [cmd, _] if cmd == "prepare-routes" => (),
-        [cmd, _, _] if cmd == "gateway" => (),
+        [cmd, _, _] if matches!(cmd.as_str(), "prepare-routes" | "stage-routes") => (),
+        [cmd, _, _] | [cmd, _, _, _] if cmd == "gateway" => (),
         _ => return Err("invalid gateway command".into()),
     }
     if unsafe { libc::geteuid() } != 0 {
         return Err("root startup helper required".into());
     }
-    let mut data = match args[1].as_str() {
-        "0" => None,
-        "1" | "test" => {
-            let dir = Path::new("/data");
-            super::snapshot_files(dir)?;
-            Some(ysnp::store::gateway(dir)?)
-        }
-        _ => return Err("invalid routing flag".into()),
-    };
-    let ca = data
-        .as_mut()
-        .map(destinations::prepare)
-        .transpose()?
-        .unwrap_or_default();
+    if !matches!(args[1].as_str(), "0" | "1" | "test" | "live") {
+        return Err("invalid routing mode".into());
+    }
+    let Snapshot { data, ca } = snapshot(args)?;
     let mut plan = plan(data.as_ref())?;
     for (name, pem) in ca {
         if plan.config.contains(&format!("/run/config/{name};")) {
@@ -765,7 +845,7 @@ pub(super) fn command(args: &[String]) -> Result<()> {
     if args[1] == "test" {
         host_test(&mut plan, data.as_ref().ok_or("missing snapshot")?)?;
     }
-    let create = args[0] == "prepare-routes";
+    let create = args[0] != "gateway";
     if create && let Some(data) = &data {
         streams::supported(data)?;
     }

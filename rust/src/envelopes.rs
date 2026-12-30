@@ -47,6 +47,29 @@ pub enum Stage {
     Verify,
     Change,
     ChangeWithCode,
+    Administration,
+}
+
+pub fn editor(path: &str) -> bool {
+    matches!(
+        path,
+        "/certificates"
+            | "/dns-providers"
+            | "/users"
+            | "/user-lists"
+            | "/members"
+            | "/access-lists"
+            | "/hosts"
+            | "/streams"
+            | "/account"
+            | "/settings"
+            | "/security"
+            | "/backups"
+            | "/angie"
+            | "/migration"
+            | "/updates"
+            | "/locks"
+    )
 }
 
 fn hex(text: &str, n: usize) -> bool {
@@ -74,6 +97,9 @@ impl Binding<'_> {
             return false;
         }
         if self.scope == "admin" {
+            if editor(self.operation) {
+                return self.session.is_some() && self.login.is_none();
+            }
             return self.login.is_none_or(|s| s.len() <= 32)
                 && matches!(
                     self.operation,
@@ -108,6 +134,9 @@ impl Binding<'_> {
 
     fn accepts(&self, stage: Stage) -> bool {
         match (self.operation, stage) {
+            (op, Stage::Administration) => {
+                self.scope == "admin" && editor(op) && self.session.is_some()
+            }
             ("/_gate/setup", Stage::Setup)
             | ("/login" | "/_gate/account", Stage::Password)
             | ("/_gate/change", Stage::Change | Stage::ChangeWithCode)
@@ -247,7 +276,12 @@ impl Forms {
     ) -> Result<BTreeMap<String, String>> {
         let context = self.checked(binding, form, now)?;
         self.expire(now);
-        let envelope = Envelope::parse(payload).ok_or(REJECTED)?;
+        let envelope = if matches!(stage, Stage::Administration) {
+            Envelope::parse_bounded(payload, 256 * 1024)
+        } else {
+            Envelope::parse(payload)
+        }
+        .ok_or(REJECTED)?;
         if !binding.accepts(stage)
             || !self.pending.get(&context).is_some_and(|entry| {
                 entry.id == envelope.id && entry.expires - CHALLENGE_TTL <= now
@@ -275,6 +309,9 @@ struct Envelope<'a> {
 }
 impl<'a> Envelope<'a> {
     fn parse(raw: &'a str) -> Option<Self> {
+        Self::parse_bounded(raw, MAX_BODY)
+    }
+    fn parse_bounded(raw: &'a str, limit: usize) -> Option<Self> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Wire<'a> {
@@ -283,7 +320,7 @@ impl<'a> Envelope<'a> {
             iv: &'a str,
             data: &'a str,
         }
-        if raw.len() > MAX_BODY || !raw.trim_start().starts_with('{') {
+        if raw.len() > limit || !raw.trim_start().starts_with('{') {
             return None;
         }
         let wire: Wire = serde_json::from_str(raw).ok()?;
@@ -343,11 +380,11 @@ impl<'de> Deserialize<'de> for Fields {
             ) -> std::result::Result<Fields, A::Error> {
                 let mut fields = BTreeMap::new();
                 while let Some((name, value)) = map.next_entry::<String, String>()? {
-                    if fields.len() >= 4
+                    if fields.len() >= 16
                         || !(1..=32).contains(&name.len())
                         || !name.bytes().all(|c| c == b'_' || c.is_ascii_lowercase())
-                        || !(1..=512).contains(&value.len())
-                        || value.contains(['\0', '\r', '\n'])
+                        || value.len() > 65536
+                        || value.contains('\0')
                         || fields.insert(name, value).is_some()
                     {
                         return Err(de::Error::custom(REJECTED));
@@ -362,7 +399,38 @@ impl<'de> Deserialize<'de> for Fields {
 
 impl Fields {
     fn valid(&self, stage: Stage) -> bool {
+        if !matches!(stage, Stage::Administration)
+            && self
+                .0
+                .values()
+                .any(|v| !(1..=512).contains(&v.len()) || v.contains(['\n', '\r']))
+        {
+            return false;
+        }
         let expected: &[&str] = match stage {
+            Stage::Administration => {
+                return self.0.iter().all(|(name, v)| {
+                    matches!(
+                        name.as_str(),
+                        "private_key"
+                            | "dns_credentials"
+                            | "admin_password"
+                            | "admin_code"
+                            | "password"
+                            | "new_password"
+                            | "confirm"
+                            | "code"
+                            | "secret"
+                            | "token"
+                            | "url"
+                            | "headers"
+                            | "webhook_secret"
+                            | "key"
+                            | "backup_password"
+                    ) && (matches!(name.as_str(), "private_key" | "dns_credentials" | "headers")
+                        || (v.len() <= 1024 && !v.contains(['\n', '\r'])))
+                });
+            }
             Stage::Setup => &["token", "password", "confirm"],
             Stage::Password => &["password"],
             Stage::Otp | Stage::Verify => &["code"],

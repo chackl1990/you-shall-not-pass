@@ -50,6 +50,7 @@ fn main() -> ysnp::Result<()> {
             println!("Removed automatic console lock. Temporary rate limits still apply.");
         }
         Some("prepare-routes")
+        | Some("stage-routes")
         | Some("compatibility")
         | Some("gateway")
         | Some("http01")
@@ -189,7 +190,11 @@ fn console_store() -> ysnp::Result<locks::Locks> {
         libc::umask(0o077);
     }
     const SQLITE: u64 = 2 | 4 | 8 | 32 | 256 | 16384;
-    ysnp::isolation::landlock(&[("/var/lib/ysnp-console", SQLITE)])?;
+    let mut paths = vec![("/var/lib/ysnp-console", SQLITE)];
+    if std::env::args().nth(1).as_deref() == Some("serve") {
+        paths.push(("/run/ysnp-management/local.der", 2 | 4 | 16384));
+    }
+    ysnp::isolation::landlock(&paths)?;
     drop(ysnp::isolation::exec_gate()?);
     locks::Locks::open()
 }
@@ -234,10 +239,14 @@ fn console_profile(fd: i32) -> ysnp::Result<()> {
     }
     let dir = Path::new("/data");
     let profile = if dir.try_exists()? {
-        let files = snapshot_files(dir)?;
+        let managed = ysnp::store::managed::writable(dir)?;
+        let mut files = snapshot_files(dir)?;
+        if managed {
+            files.push(("/data/certificates/live", 4));
+        }
         ysnp::isolation::landlock(&files)?;
         drop(ysnp::isolation::exec_gate()?);
-        ysnp::store::console_access(dir, ysnp::store::managed::writable(dir)?)?
+        ysnp::store::console_access(dir, managed)?
     } else {
         serde_json::Value::Null
     };

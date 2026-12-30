@@ -1,0 +1,402 @@
+use super::{
+    editor::{self, Editor},
+    ui::{administration, escape},
+    *,
+};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use std::fmt::Write as _;
+use ysnp::certificates::{Command, DIVISORS, Issue};
+
+pub(super) fn allowed(key: &str) -> bool {
+    matches!(
+        key,
+        "_form"
+            | "_sealed"
+            | "action"
+            | "id"
+            | "type"
+            | "name"
+            | "domains"
+            | "fullchain"
+            | "email"
+            | "terms"
+            | "staging"
+            | "dns_provider"
+            | "propagation"
+            | "reason"
+            | "fraction"
+            | "enabled"
+            | "domain"
+    )
+}
+pub(super) fn confirm(action: &str) -> bool {
+    matches!(
+        action,
+        "issue"
+            | "replace"
+            | "export"
+            | "delete"
+            | "revoke"
+            | "requests"
+            | "divisor"
+            | "propagation"
+    )
+}
+fn create(e: &Editor<'_>, view: &Value) -> String {
+    let mut options = String::new();
+    let mut fields = String::new();
+    for row in view["providers"].as_array().into_iter().flatten() {
+        let slug = escape(row["slug"].as_str().unwrap_or(""));
+        let _ = write!(
+            options,
+            r#"<option value="{slug}">DNS-01 · {}</option>"#,
+            escape(row["name"].as_str().unwrap_or(""))
+        );
+        let _ = write!(
+            fields,
+            r#"<div class="row g-3" data-provider="{slug}" hidden>"#
+        );
+        let keys = row["fields"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>();
+        if keys.iter().any(|k| k.ends_with("password")) || slug == "dnsmulti" {
+            fields.push_str(r#"<div class="col-12 alert alert-warning" role="alert" data-password-warning>This provider may require your full account password. Prefer a dedicated account or restricted API token where supported.</div>"#);
+        }
+        if keys.contains(&"exclusive") {
+            fields.push_str(r#"<div class="col-12 text-warning">Use an isolated ACME zone with no other writers. This adapter may replace records. Enter yes in Exclusive to confirm.</div>"#);
+        }
+        let setting=match slug.as_str(){
+            "acmedns"|"cloudxns"|"cpanel"|"directadmin"|"edgedns"|"ispconfig"|"plesk"=>format!("Set YSNP_DNS_{}_HOST to the trusted HTTPS host first.",slug.to_ascii_uppercase()),
+            "rfc2136"=>"Set YSNP_DNS_RFC2136_SERVER on the server and use a Base64 HMAC-SHA256 TSIG secret.".into(),
+            "powerdns"=>"Set NRG_POWERDNS_HOST to the trusted HTTPS host first.".into(),
+            "dnsmulti"=>"Enter a JSON object mapping zones to provider and credentials. The longest matching zone wins.".into(),
+            _=>String::new()
+        };
+        if !setting.is_empty() {
+            let _ = write!(fields, r#"<p class="col-12">{}</p>"#, escape(&setting));
+        }
+        for key in keys {
+            let optional = slug == "cloudflare" && key == "zone_id";
+            let attr = if optional {
+                r#"data-optional placeholder="Detect automatically""#
+            } else {
+                ""
+            };
+            let mut label = key.replace('_', " ");
+            if let Some(first) = label.get_mut(..1) {
+                first.make_ascii_uppercase();
+            }
+            let _ = write!(
+                fields,
+                r#"<label class="col-md-6"><span class="form-label">{}{}</span><input type="password" class="form-control" data-credential="{}" autocomplete="off" spellcheck="false" disabled {attr}></label>"#,
+                escape(&label),
+                if optional { " (optional)" } else { "" },
+                escape(key)
+            );
+        }
+        fields.push_str("</div>");
+    }
+    let message = if view["requests"] == true {
+        "The background worker will process your request and renew the certificate."
+    } else {
+        "Let’s Encrypt requests are paused. This order will be queued until you switch them on under Certificates."
+    };
+    let (sealed, confirmation) = (e.signed(), e.confirm());
+    format!(
+        include_str!("certificate.html"),
+        sealed = sealed,
+        confirmation = confirmation,
+        options = options,
+        fields = fields,
+        message = message
+    )
+}
+
+fn action(e: &Editor<'_>, id: i64, op: &str, title: &str, fields: &str) -> String {
+    let (wrapper, hidden, confirmation) = if confirm(op) {
+        ("data-sealed", e.signed(), e.confirm())
+    } else {
+        ("", e.plain(), String::new())
+    };
+    let record = if id > 0 {
+        format!(r#"<input type="hidden" name="id" value="{id}">"#)
+    } else {
+        String::new()
+    };
+    let class = if matches!(op, "delete" | "revoke") {
+        "btn-outline-danger"
+    } else {
+        "btn-outline-primary"
+    };
+    let form = format!(
+        r#"<form class="my-2" method="post" action="/certificates" {wrapper}>{hidden}{record}<input type="hidden" name="action" value="{op}">{fields}{confirmation}<button class="btn btn-sm {class}">{title}</button></form>"#
+    );
+    if confirm(op) {
+        format!(r#"<details class="my-2"><summary>{title}</summary>{form}</details>"#)
+    } else {
+        form
+    }
+}
+
+fn page(e: &Editor<'_>, view: &Value, notice: &str) -> String {
+    let writable = view["writable"] == true;
+    let mut html = String::new();
+    if !notice.is_empty() {
+        let _ = write!(
+            html,
+            r#"<div class="alert alert-info" role="status">{}</div>"#,
+            escape(notice)
+        );
+    }
+    if view.get("error").is_some() {
+        html.push_str(r#"<div class="alert alert-danger" role="alert">Certificate operation unavailable. Check the request, certificate material, current assignments and account permissions.</div><a href="/certificates">Return to certificates</a>"#);
+    } else if e.get("action") == "new" && writable {
+        html.push_str(&create(e, view));
+    } else {
+        let enabled = view["requests"] == true;
+        if writable {
+            html.push_str(
+                r#"<section class="card card-body mb-3"><div class="d-flex flex-wrap gap-2">"#,
+            );
+            html.push_str(&action(e, 0, "new", "Add certificate", ""));
+            html.push_str(&action(e, 0, "ca", "Download local CA", ""));
+            html.push_str(&action(e, 0, "check", "Check certificates now", ""));
+            html.push_str("</div>");
+            let status = if enabled {
+                "Enabled"
+            } else {
+                "Paused. Queued orders wait until requests are enabled."
+            };
+            let _ = write!(html, r#"<p>Let’s Encrypt · {status}</p>"#);
+            html.push_str(&action(
+                e,
+                0,
+                "requests",
+                if enabled {
+                    "Pause requests"
+                } else {
+                    "Enable requests"
+                },
+                if enabled {
+                    ""
+                } else {
+                    r#"<input type="hidden" name="enabled" value="1">"#
+                },
+            ));
+            let mut options = String::new();
+            for d in DIVISORS {
+                let selected = if view["divisor"] == d {
+                    " selected"
+                } else {
+                    ""
+                };
+                let _ = write!(options, r#"<option value="{d}"{selected}>1/{d}</option>"#);
+            }
+            let _ = write!(
+                html,
+                "<p>Hourly check · renew at 1/{} of the original lifetime remaining.</p>",
+                view["divisor"].as_i64().unwrap_or(4)
+            );
+            html.push_str(&action(e,0,"divisor","Change renewal threshold",&format!(r#"<label class="form-label">Remaining lifetime<select class="form-select" name="fraction">{options}</select></label>"#)));
+            html.push_str(&action(e,0,"probe","Test HTTP-01 routing",r#"<label class="form-label">Domain to test<input name="domain" required class="form-control" placeholder="www.example.org"></label>"#));
+            html.push_str("</section>");
+        }
+        html.push_str(r#"<section class="card mb-3"><div class="card-header"><h2 class="card-title me-auto">Certificates</h2><input class="form-control w-auto" data-filter placeholder="Filter certificates" aria-label="Filter certificates"></div>
+<div class="table-responsive"><table class="table table-vcenter card-table" data-list="/certificates" data-sort-by="1"><thead><tr><th>ID</th><th>Name</th><th>Source</th><th>Status</th><th>Expires</th><th>Renewal</th><th data-no-sort>Actions</th></tr></thead><tbody>"#);
+        for row in view["records"].as_array().into_iter().flatten() {
+            let Some(id) = row["id"].as_i64() else {
+                continue;
+            };
+            let kind = row["type"].as_str().unwrap_or("");
+            let status = if row["deferred"] == true {
+                "Queued"
+            } else {
+                row["status"].as_str().unwrap_or("")
+            };
+            let names = row["domains"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(escape)
+                .collect::<Vec<_>>()
+                .join(", ");
+            let stamp = |v: &Value| {
+                v.as_i64()
+                    .map(|ts| format!(r#"<time data-time="{ts}">{ts}</time>"#))
+                    .unwrap_or_else(|| "—".into())
+            };
+            let _ = write!(
+                html,
+                r#"<tr data-row><td>{id}</td><td class="text-wrap"><strong>{}</strong><div>{names}</div></td><td>{}{}</td><td>{}</td><td>{}</td><td>{}</td><td>"#,
+                escape(row["name"].as_str().unwrap_or("")),
+                escape(kind),
+                if row["staging"] == true {
+                    " · Staging"
+                } else {
+                    ""
+                },
+                escape(status),
+                stamp(&row["expires_at"]),
+                if kind == "import" {
+                    "Manual".into()
+                } else {
+                    stamp(&row["renew_at"])
+                }
+            );
+            if writable {
+                if ysnp::certificates::active(row) {
+                    if row["expires_at"].is_number() {
+                        html.push_str(&action(e, id, "download", "Download certificate", ""));
+                        html.push_str(&action(e, id, "export", "Download with private key", ""));
+                    }
+                    if kind != "import" {
+                        html.push_str(&action(e, id, "renew", "Renew", ""));
+                    }
+                }
+                if kind == "import" {
+                    html.push_str(&action(e,id,"replace","Replace certificate",r#"<label class="form-label">Full chain<textarea name="fullchain" required class="form-control" spellcheck="false"></textarea></label>
+<label class="form-label">Private key (leave empty to keep it)<textarea name="private_key" data-secret disabled class="form-control" spellcheck="false"></textarea></label>"#));
+                }
+                if kind == "acme" {
+                    if row["dns_provider"].as_str().is_some_and(|s| !s.is_empty()) {
+                        html.push_str(&action(e,id,"propagation","Change DNS timeout",&format!(r#"<label class="form-label">Seconds<input class="form-control" type="number" min="0" max="900" required name="propagation" value="{}"></label>"#,row["propagation"].as_u64().unwrap_or(60))));
+                    }
+                    if enabled
+                        && row["expires_at"].is_number()
+                        && !matches!(status, "revoked" | "revoking")
+                    {
+                        html.push_str(&action(e,id,"revoke","Revoke certificate",r#"<p class="text-danger">Revocation is permanent. Detach this certificate first.</p><select class="form-select" aria-label="Reason" name="reason"><option value="0">Unspecified</option><option value="1">Key compromise</option><option value="4">Superseded</option><option value="5">Cessation of operation</option></select>"#));
+                    }
+                }
+                html.push_str(&action(e, id, "delete", "Delete unused certificate", ""));
+            }
+            html.push_str("</td></tr>");
+        }
+        html.push_str(r#"</tbody></table></div></section><section class="card card-body"><h2 class="card-title">ACME and DNS request log</h2>"#);
+        for event in view["events"].as_array().into_iter().flatten() {
+            let _ = write!(
+                html,
+                r#"<div><time data-time="{}"></time> · {} · {}</div>"#,
+                event["at"].as_i64().unwrap_or(0),
+                event["certificate_id"]
+                    .as_i64()
+                    .map(|id| format!("#{id}"))
+                    .unwrap_or_default(),
+                escape(event["message"].as_str().unwrap_or(""))
+            );
+        }
+        html.push_str("</section>");
+    }
+    administration("Certificates", &e.plain(), "/certificates", &html)
+}
+
+impl Console {
+    pub(super) fn certificates(
+        &self,
+        e: &Editor<'_>,
+        post: bool,
+        attachment: &mut Vec<u8>,
+    ) -> Result<String> {
+        let action = e.get("action");
+        let mut notice = "";
+        if post && action != "new" {
+            let command = match action {
+                "issue" => {
+                    let kind = e.get("type");
+                    let acme = kind == "acme";
+                    let input = Issue {
+                        name: e.get("name").into(),
+                        kind: kind.into(),
+                        domains: e
+                            .get("domains")
+                            .split(|c: char| c == ',' || c.is_whitespace())
+                            .filter(|s| !s.is_empty())
+                            .map(String::from)
+                            .collect(),
+                        fullchain: e.get("fullchain").into(),
+                        private_key: e.secret("private_key").into(),
+                        email: e.get("email").into(),
+                        terms: e.checkbox("terms")?,
+                        staging: Some(e.checkbox("staging")?),
+                        dns_provider: if acme {
+                            e.get("dns_provider").into()
+                        } else {
+                            String::new()
+                        },
+                        dns_credentials: json!(e.secret("dns_credentials")),
+                        propagation: e.input.get("propagation").map(|s| s.parse()).transpose()?,
+                    };
+                    Command::Issue { input }
+                }
+                "replace" => Command::Replace {
+                    id: e.id()?,
+                    fullchain: e.get("fullchain").into(),
+                    private_key: e.secret("private_key").into(),
+                },
+                "download" | "export" => Command::Download {
+                    id: e.id()?,
+                    private_key: action == "export",
+                },
+                "ca" => Command::Authority,
+                "renew" => Command::Renew { id: e.id()? },
+                "revoke" => Command::Revoke {
+                    id: e.id()?,
+                    reason: e.get("reason").parse()?,
+                },
+                "delete" => Command::Delete { id: e.id()? },
+                "requests" => Command::Requests {
+                    enabled: e.checkbox("enabled")?,
+                },
+                "divisor" => Command::Divisor {
+                    fraction: e.get("fraction").parse()?,
+                },
+                "propagation" => Command::Propagation {
+                    id: e.id()?,
+                    seconds: e.get("propagation").parse()?,
+                },
+                "check" => Command::Check,
+                "probe" => Command::Probe {
+                    domain: e.get("domain").trim().to_ascii_lowercase(),
+                },
+                _ => return Err("unknown certificate action".into()),
+            };
+            let view = self.perform(e.name, Operation::Certificate { command })?;
+            if view.get("error").is_some() {
+                return Ok(response("409 Conflict", "", &page(e, &view, "")));
+            }
+            let result = &view["result"];
+            match action {
+                "download" | "export" => {
+                    return editor::download(
+                        attachment,
+                        &format!("certificate-{}.zip", e.id()?),
+                        "application/zip",
+                        result["zip"].as_str().ok_or("archive unavailable")?,
+                    );
+                }
+                "ca" => {
+                    return editor::download(
+                        attachment,
+                        "ca.pem",
+                        "application/x-pem-file",
+                        &STANDARD.encode(result["pem"].as_str().ok_or("authority unavailable")?),
+                    );
+                }
+                "probe" => {
+                    notice = if result["probe"] == true {
+                        "Local HTTP-01 check passed."
+                    } else {
+                        "Local HTTP-01 check failed or busy."
+                    }
+                }
+                _ => return Ok(response("303 See Other", "Location: /certificates\r\n", "")),
+            }
+        }
+        let view = self.perform(e.name, Operation::Certificates)?;
+        Ok(response("200 OK", "", &page(e, &view, notice)))
+    }
+}

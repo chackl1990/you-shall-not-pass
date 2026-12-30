@@ -41,7 +41,9 @@ const EXAMPLE: &str = r#"{
   }]
 }"#;
 
-pub(super) fn page(csrf: &str, view: &Value, new: bool) -> String {
+pub(super) fn page(csrf: &str, view: &Value, new: bool, token: &str, factor: bool) -> String {
+    let sealed = super::ui::secure(csrf, token);
+    let confirm = super::ui::confirmation(factor);
     let hidden = hidden(csrf);
     let mut out = String::new();
     if view.get("error").is_some() {
@@ -118,7 +120,7 @@ pub(super) fn page(csrf: &str, view: &Value, new: bool) -> String {
 <p>Keep credentials in the certificate settings. Use placeholders such as <code>{{credential.api_token}}</code> here. Each request uses HTTPS on port 443. Redirects are blocked.</p>
 <details class="mb-3"><summary>Fields and steps</summary><p>Use a unique lowercase slug. Each step needs a method and a path. A step may include headers, query fields and a JSON or form body. Capture identifiers using JSON pointers. A verification failure still runs cleanup.</p>
 <p>Available values include <code>{{zone}}</code>, <code>{{name}}</code>, <code>{{relative}}</code>, <code>{{value}}</code>, <code>{{quoted}}</code> and <code>{{result.id}}</code>. Use <code>exclusive</code> as a required field only for dedicated ACME records. Protocol-specific built-ins use fixed Rust implementations.</p></details>
-<form method="post" action="/dns-providers" autocomplete="off">{hidden}
+<form method="post" action="/dns-providers" autocomplete="off" data-sealed>{sealed}<input type="hidden" name="action" value="save">
 <input type="hidden" name="slug" value="{}"><input type="hidden" name="revision" value="{}">
 <label class="form-label" for="definition">JSON definition</label>
 <textarea spellcheck="false" class="form-control font-monospace mb-3" id="definition" rows="24" name="definition" maxlength="24576" {attrs} required>{}</textarea>"#,
@@ -135,13 +137,17 @@ pub(super) fn page(csrf: &str, view: &Value, new: bool) -> String {
             if builtin {
                 out.push_str(r#"<p>Choose a new slug to save your copy. The built-in definition remains available.</p>"#);
             }
-            out.push_str(r#"<label class="form-label">Confirmation code<input type="password" name="confirm" autocomplete="one-time-code" class="form-control" required></label>"#);
-            let _ = write!(
-                out,
-                r#"<button class="btn btn-primary" name="action" value="save">{label}</button>"#
-            );
+            out.push_str(&confirm);
+            let _ = write!(out, r#"<button class="btn btn-primary">{label}</button>"#);
             if !slug.is_empty() {
-                out.push_str(r#"<button class="btn btn-outline-danger ms-2" name="action" value="delete">Delete unused provider</button>"#);
+                let _ = write!(
+                    out,
+                    r#"</form><details class="mt-4"><summary>Delete unused provider</summary><form method="post" action="/dns-providers" data-sealed>{sealed}
+<input type="hidden" name="slug" value="{}"><input type="hidden" name="revision" value="{}"><input type="hidden" name="action" value="delete">{confirm}
+<button class="btn btn-outline-danger">Delete unused provider</button></form></details><form method="get" action="/dns-providers">"#,
+                    escape(slug),
+                    escape(rev)
+                );
             }
         }
         out.push_str(r#"<a class="btn btn-link" href="/dns-providers">Back to providers</a></form></section>"#);

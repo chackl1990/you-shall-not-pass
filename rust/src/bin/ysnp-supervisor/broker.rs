@@ -27,12 +27,14 @@ fn operation(
     dir: &Path,
     lease: Option<&ysnp::store::managed::Lease>,
     msg: &[u8],
+    endpoints: &ysnp::dns::Fields,
 ) -> Result<Vec<u8>> {
     use std::os::unix::process::CommandExt;
     let fd = lease.map_or(-1, |l| l.fd());
     let mut helper = Command::new(dir.join("ysnp-management"));
     helper
         .env_clear()
+        .envs(endpoints)
         .arg("operation")
         .arg(fd.to_string())
         .stdin(Stdio::piped())
@@ -73,6 +75,7 @@ pub(super) fn serve(
     mut channel: UnixStream,
     dir: &Path,
     lease: Option<&ysnp::store::managed::Lease>,
+    endpoints: &ysnp::dns::Fields,
 ) -> Result<()> {
     // A snapshot is tied to one preview run. Do not re-scan a large archive
     // on every page view or keep a privileged SQLite connection alive.
@@ -88,7 +91,7 @@ pub(super) fn serve(
         let mut msg = vec![0; n];
         channel.read_exact(&mut msg)?;
         if msg.first() == Some(&b'{') {
-            let body = operation(dir, lease, &msg)
+            let body = operation(dir, lease, &msg, endpoints)
                 .unwrap_or_else(|_| br#"{"error":"unavailable"}"#.to_vec());
             msg.fill(0);
             inventory_cache = None;

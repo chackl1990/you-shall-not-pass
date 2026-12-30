@@ -61,7 +61,13 @@ if [ "$1" != compose ] && [ "$1" != inspect ]; then
     printf '%s\n' "$*" >>"$TEST_ROOT/calls"
     case "$*" in
         'info --format {{.NCPU}}') echo "${CPUS-8}" ;;
-        'info --format {{json .SecurityOptions}}') echo '["name=seccomp,profile=builtin"]' ;;
+        'info --format {{json .SecurityOptions}}') echo "${DRIVER_SECURITY:-seccomp}" ;;
+        'run --rm --pull never --network none --read-only '*)
+            case "$*" in
+                *'src='*'/rust/build,dst=/rust/build,readonly --entrypoint /bin/sh sha256:localtest -c stat -c "%u:%g" /rust/build')
+                    echo "${MAPPED_OWNER:-0:0}" ;;
+                *) exit 98 ;;
+            esac ;;
         'image inspect ysnp-rust-compiler:'*) exit "${NO_COMPILER:-0}" ;;
         'image inspect --format {{.Architecture}} ysnp-rust-compiler:'*) echo "${ARCH:-amd64}" ;;
         'image inspect --format {{.Id}} ysnp-rust-compiler:'*) echo sha256:localtest ;;
@@ -205,7 +211,12 @@ for n in 1 2 3 8 15; do
     grep -q "^run .*CARGO_BUILD_JOBS=$jobs " calls
     grep -qx 'buildx rm --keep-state ysnp-rust-dev-half' calls
 done
-NO_COMPILER=1 ARCH=arm64 run_test ./install.sh
+DRIVER_SECURITY=rootless NO_COMPILER=1 ARCH=arm64 run_test ./install.sh
+grep -q '^run .*--user 0:0 .*--env YSNP_TARGET=aarch64' calls
+DRIVER_SECURITY=rootless MAPPED_OWNER=65534:65534 reject ./install.sh
+if grep -q '^run .*--name ysnp-rust-dev-half-compiler ' calls; then exit 1; fi
+DRIVER_SECURITY=rootless MAPPED_OWNER="$(id -u):$(id -g)" ARCH=arm64 run_test ./install.sh
+grep -q "^run .*--user $(id -u):$(id -g) " calls
 grep -q '^run .*YSNP_TARGET=aarch64-unknown-linux-musl ' calls
 test -d rust/build/compile/aarch64-unknown-linux-musl
 test "$(grep -c '^buildx inspect --bootstrap' calls)" -eq 2

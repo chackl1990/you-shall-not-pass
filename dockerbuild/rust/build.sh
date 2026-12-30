@@ -114,17 +114,28 @@ for tree in "$cache" "$cache/$target"; do
     ysnp_build_dir "$tree/release/build"
     ysnp_build_dir "$tree/release/build/ysnp"
 done
-uid=$(id -u)
-gid=$(id -g)
-# In rootless Docker, container UID 0 maps to the invoking host user.
-security=$(docker info --format '{{json .SecurityOptions}}')
-case "$security" in *rootless*) uid=0; gid=0 ;; esac
-
 # BuildKit is stopped while the compiler owns the CPU budget. The compiler
 # never receives /data, .git, the Docker socket or a writable source tree.
 docker buildx stop "$builder" >/dev/null
+# Rootless engines do not always map the checkout's owner to UID 0.
+# Ask the local daemon for the mapping without changing mount permissions.
+owner="$(id -u):$(id -g)"
+security=$(docker info --format '{{json .SecurityOptions}}')
+case "$security" in
+    *rootless*|*userns*)
+        mapped=$(docker run --rm --pull never --network none --read-only \
+            --cap-drop ALL --security-opt no-new-privileges:true \
+            --cpu-period "$period" --cpu-quota "$quota" --cpu-shares 2 \
+            --mount "type=bind,src=$PWD/rust/build,dst=/rust/build,readonly" \
+            --entrypoint /bin/sh "$image_id" -c 'stat -c "%u:%g" /rust/build')
+        case "$mapped" in
+            0:0|"$owner") owner=$mapped ;;
+            *) fail 'The local Docker user namespace cannot map the build directory to this user.' ;;
+        esac ;;
+esac
+
 docker run --rm --pull never --name "$builder-compiler" --read-only \
-    --cap-drop ALL --security-opt no-new-privileges:true --user "$uid:$gid" \
+    --cap-drop ALL --security-opt no-new-privileges:true --user "$owner" \
     --cpu-period "$period" --cpu-quota "$quota" --cpu-shares 2 \
     --env "YSNP_CPU_QUOTA=$quota" --env "CARGO_BUILD_JOBS=$jobs" \
     --env "YSNP_TARGET=$target" --env "YSNP_COMPILER=$image_id" \

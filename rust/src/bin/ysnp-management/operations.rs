@@ -29,6 +29,9 @@ pub(super) enum Operation {
     Api {
         request: ysnp::api::Request,
     },
+    Diagnostic {
+        command: ysnp::diagnostics::Command,
+    },
     Profile,
     Logs {
         query: ysnp::logbook::Query,
@@ -171,6 +174,7 @@ impl Request {
             return Err("authentication required".into());
         }
         match self.operation {
+            Diagnostic { command } => ysnp::diagnostics::run(data, writer()?, name, command),
             Account { stamp, command } => {
                 ysnp::management::account::action(data, writer()?, name, &stamp, command)
             }
@@ -316,6 +320,7 @@ pub(super) fn command() -> Result<()> {
     let writes = matches!(
         request.operation,
         Operation::Api { .. }
+            | Operation::Diagnostic { .. }
             | Operation::Attempt { .. }
             | Operation::Backup { .. }
             | Operation::Monitoring { .. }
@@ -375,6 +380,23 @@ pub(super) fn command() -> Result<()> {
         Operation::Api { .. } | Operation::Logs { .. } | Operation::History { .. }
     ) {
         files.push(("/run/ysnp-jobs", 4));
+    }
+    if let Operation::Diagnostic { command } = &request.operation {
+        use ysnp::diagnostics::Command;
+        if matches!(command, Command::Upstream { .. } | Command::Http01 { .. }) {
+            for file in [
+                "/etc/hosts",
+                "/etc/resolv.conf",
+                "/etc/ssl/certs/ca-certificates.crt",
+            ] {
+                if Path::new(file).is_file() {
+                    files.push((file, 4))
+                }
+            }
+        }
+        if matches!(command, Command::Config { reload: false }) {
+            files.push(("/opt/angie/run/config", 4));
+        }
     }
     if matches!(request.operation, Operation::Profile) {
         files.push(("/data/certificates/live", 4));

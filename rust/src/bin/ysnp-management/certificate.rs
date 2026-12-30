@@ -156,7 +156,7 @@ fn action(e: &Editor<'_>, id: i64, op: &str, title: &str, fields: &str) -> Strin
     }
 }
 
-fn page(e: &Editor<'_>, view: &Value, notice: &str) -> String {
+fn page(e: &Editor<'_>, view: &Value, notice: &str, latest: &str) -> String {
     let writable = view["writable"] == true;
     let mut html = String::new();
     if !notice.is_empty() {
@@ -216,7 +216,13 @@ fn page(e: &Editor<'_>, view: &Value, notice: &str) -> String {
                 view["divisor"].as_i64().unwrap_or(4)
             );
             html.push_str(&action(e,0,"divisor","Change renewal threshold",&format!(r#"<label class="form-label">Remaining lifetime<select class="form-select" name="fraction">{options}</select></label>"#)));
-            html.push_str(&action(e,0,"probe","Test HTTP-01 routing",r#"<label class="form-label">Domain to test<input name="domain" required class="form-control" placeholder="www.example.org"></label>"#));
+            html.push_str(&format!(r#"<section id="http-test" class="pt-3"><h3>Test HTTP-01 routing</h3>{latest}
+<form method="post" action="/certificates/http-test">{}<label class="form-label">Domain to test<input name="domain" required class="form-control" placeholder="www.example.org"></label>
+<p class="text-secondary">A local test checks the exact challenge path through Angie. It does not check public DNS or a remote firewall.</p>
+<button type="submit" class="btn" name="mode" value="local">Run local test</button>
+<details class="mt-3"><summary>External test · Privacy notice</summary><p>Let’s Debug receives the domain and a temporary HTTP-01 proof. The result and the domain are public. This test does not request a certificate.</p>
+<label class="form-check"><input class="form-check-input" type="checkbox" name="consent" value="1">I agree to submit this domain and publish the result.</label>
+<button type="submit" class="btn" name="mode" value="external">Run external test</button></details></form></section>"#,e.plain()));
             html.push_str("</section>");
         }
         html.push_str(r#"<section class="card mb-3"><div class="card-header"><h2 class="card-title me-auto">Certificates</h2><input class="form-control w-auto" data-filter placeholder="Filter certificates" aria-label="Filter certificates"></div>
@@ -246,7 +252,7 @@ fn page(e: &Editor<'_>, view: &Value, notice: &str) -> String {
             };
             let _ = write!(
                 html,
-                r#"<tr data-row><td>{id}</td><td class="text-wrap"><strong>{}</strong><div>{names}</div></td><td>{}{}</td><td>{}</td><td>{}</td><td>{}</td><td>"#,
+                r#"<tr data-row><td>{id}</td><td class="text-wrap"><strong>{}</strong><div>{names}</div></td><td>{}{}</td><td data-status-id="{id}">{}</td><td>{}</td><td>{}</td><td>"#,
                 escape(row["name"].as_str().unwrap_or("")),
                 escape(kind),
                 if row["staging"] == true {
@@ -381,7 +387,11 @@ impl Console {
             };
             let view = self.perform(e.name, Operation::Certificate { command })?;
             if view.get("error").is_some() {
-                return Ok(response("409 Conflict", "", &page(e, &view, "")));
+                return Ok(response(
+                    "409 Conflict",
+                    "",
+                    &page(e, &view, "", &self.latest_diagnostic()),
+                ));
             }
             let result = &view["result"];
             match action {
@@ -421,6 +431,10 @@ impl Console {
                 Operation::Certificates
             },
         )?;
-        Ok(response("200 OK", "", &page(e, &view, notice)))
+        Ok(response(
+            "200 OK",
+            "",
+            &page(e, &view, notice, &self.latest_diagnostic()),
+        ))
     }
 }

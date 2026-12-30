@@ -8,6 +8,8 @@ mod api;
 mod backups;
 #[path = "certificate.rs"]
 mod certificate;
+#[path = "diagnostics.rs"]
+mod diagnostics;
 #[path = "editor.rs"]
 mod editor;
 #[path = "logs.rs"]
@@ -231,8 +233,10 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
     let is_api = managed && api::path(raw_path);
     let mut filters = BTreeMap::new();
     let mut parent = None;
-    let (path, before) = if is_api {
+    let (path, before) = if is_api || managed && diagnostics::path(raw_path) {
         (raw_path.to_owned(), i64::MAX)
+    } else if managed && req.method == Some("GET") && raw_path == "/certificates?diagnostics=1" {
+        ("/certificates".into(), i64::MAX)
     } else if managed && req.method == Some("GET") && raw_path.starts_with("/certificates?plan=") {
         let key = record_id(
             raw_path
@@ -289,6 +293,7 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
         {
             false
         }
+        (Some(m @ ("GET" | "POST")), route) if managed && diagnostics::path(route) => m == "POST",
         (Some("GET"), "/backups") if managed => false,
         (Some("POST"), "/monitoring" | "/backups") if managed => true,
         (Some("GET"), "/account") => false,
@@ -353,6 +358,7 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
         } else if path == "/dns-providers" {
             3 * ysnp::dns::MAX_DEFINITION + 8192
         } else if ysnp::envelopes::editor(&path) && managed
+            || managed && diagnostics::path(&path)
             || path == "/certificates"
             || records::kind(&path).is_some()
         {
@@ -413,6 +419,13 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
     if post {
         for field in std::str::from_utf8(&body)?.split('&') {
             let (k, v) = field.split_once('=').ok_or("malformed form")?;
+            if managed && diagnostics::path(&path) && k != "_csrf" {
+                if !diagnostics::allowed(&path, k) || form.insert(k.into(), textarea(v)?).is_some()
+                {
+                    return Err("unexpected diagnostic field".into());
+                }
+                continue;
+            }
             if path == "/monitoring" && k == "metrics_allow_ids" {
                 records::insert(&mut form, k, decode(v, false)?)?;
                 continue;
@@ -507,6 +520,7 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
 }
 
 struct Console {
+    last_probe: Mutex<Option<Value>>,
     locks: Mutex<super::locks::Locks>,
     access: Arc<Mutex<Access>>,
     control: Mutex<UnixStream>,
@@ -525,6 +539,7 @@ fn static_content(path: &str) -> Option<(&'static str, &'static str)> {
         "/_gate/tabler.min.css" => Some(("text/css", public!("tabler.min.css"))),
         "/_gate/gate.css" => Some(("text/css", public!("gate.css"))),
         "/_gate/tabler.min.js" => Some(("text/javascript", public!("tabler.min.js"))),
+        "/_gate/diagnostics.js" => Some(("text/javascript", include_str!("diagnostics.js"))),
         "/_gate/gate.js" => Some(("text/javascript", include_str!("workspace.js"))),
         "/_gate/mark.svg" => Some(("image/svg+xml", public!("mark.svg"))),
         "/_gate/icon.svg" => Some(("image/svg+xml", public!("icon.svg"))),
@@ -681,6 +696,15 @@ impl Console {
                 return Ok(response("403 Forbidden", "", ""));
             }
             if actor.managed {
+                if r.path == "/config" {
+                    let e = self.editor(&mut state, &r, actor, peer, r.post)?;
+                    drop(state);
+                    return self.config(&e, r.post);
+                }
+                if diagnostics::path(&r.path) {
+                    drop(state);
+                    return self.diagnose(&actor.name, &r);
+                }
                 if matches!(
                     r.path.as_str(),
                     "/" | "/monitoring/history" | "/monitoring/history?days=7"
@@ -1285,6 +1309,7 @@ pub(super) fn serve() -> Result<()> {
         ..Access::default()
     }));
     let console = Arc::new(Console {
+        last_probe: Mutex::new(None),
         access: state.clone(),
         locks: Mutex::new(store),
         control: Mutex::new(control),
@@ -1412,6 +1437,7 @@ mod tests {
         let code = state.issue();
         let (control, _peer) = UnixStream::pair()?;
         let console = Console {
+            last_probe: Mutex::new(None),
             locks: Mutex::new(locks),
             access: Arc::new(Mutex::new(state)),
             control: Mutex::new(control),

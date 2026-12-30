@@ -27,6 +27,14 @@ tokio = {version = "1", features = ["rt","time","net","macros","io-util","sync",
 ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 rustls = {version = "0.23", default-features=false, features=["ring","std","tls12"]}
 httparse = "1"
+http = "1"
+bytes = "1"
+h2 = "0.4"
+h3 = "0.0.8"
+h3-quinn = { version = "0.0.10", default-features = false }
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio","rustls-ring"] }
+tokio-rustls = { version = "0.26", default-features=false, features=["ring","tls12"] }
+webpki-roots = "1"
 time = { version = "0.3", features = ["formatting", "macros"] }
 httpdate = "1"
 domain = { version = "0.13", default-features = false, features = ["std", "tsig"] }

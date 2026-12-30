@@ -960,3 +960,14 @@ impl ImportBatch {
         self.0.commit()
     }
 }
+
+pub(crate) fn proof(
+    name: &str,
+    token: &str,
+    value: &str,
+) -> Result<std::os::unix::net::UnixStream> {
+    acme::reserve(
+        json!({"op":"register","domain":name,"token":token,"proof":value}),
+        b"ok\n",
+    )
+}

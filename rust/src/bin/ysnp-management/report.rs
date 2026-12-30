@@ -251,6 +251,9 @@ impl Console {
         }
         let mut html = String::new();
         if path == "/" {
+            if actor.admin {
+                html.push_str(&self.latest_diagnostic());
+            }
             html.push_str(r#"<div class="row row-cards">"#);
             for (name, k, url) in [
                 ("Hosts", "hosts", "/hosts"),

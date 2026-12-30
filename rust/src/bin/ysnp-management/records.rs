@@ -566,6 +566,20 @@ fn render_field(
             )?;
         }
     }
+    if admin && kind == "hosts" && k == "target" {
+        out.push_str(r#"<details class="mt-2"><summary>Connection and TLS diagnostics</summary>
+<label class="form-label mt-2">WebSocket path (optional)<input class="form-control" id="probe-path" placeholder="/socket" maxlength="1024"></label>
+<label class="form-check"><input class="form-check-input" id="probe-insecure" type="checkbox">Allow invalid certificates for this check only</label>
+<p class="text-secondary">The check connects to the configured destination directly. It does not forward credentials or follow redirects.</p>
+<button type="button" class="btn btn-primary" id="test-upstream">Test upstream connection</button>
+<div class="mt-2 text-break" role="status" id="probe-result"></div></details>"#);
+    }
+    if admin && kind == "lists" && k == "entries" {
+        out.push_str(r#"<button type="button" class="btn btn-sm mt-2" id="check-entries">Check addresses</button><div class="mt-1" role="status" id="entry-result"></div>"#);
+    }
+    if admin && kind == "hosts" && k == "certificate_id" {
+        out.push_str(r#"<button type="button" class="btn btn-sm mt-2" id="suggest-certificate">Find a matching certificate</button><div class="mt-1" role="status" id="match-result"></div>"#);
+    }
     match k{
         "otp_bypass_ids"=>out.push_str(r#"<span class="form-hint">Only static IP and network lists can skip the second factor. Management sign-in always requires its own factors.</span>"#),
         "domains"=>out.push_str(r#"<span class="form-hint">Enter one domain or domain/folder per line. Use *.example.org for a wildcard.</span>"#),

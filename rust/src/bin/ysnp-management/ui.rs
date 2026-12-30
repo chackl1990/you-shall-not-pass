@@ -230,8 +230,14 @@ pub(super) fn workspace(
     } else {
         String::new()
     };
+    let angie = nav_link(
+        current,
+        "/config",
+        "Angie",
+        "M8 6l-6 6 6 6 M16 6l6 6-6 6 M14 3l-4 18",
+    );
     let maintenance = if admin {
-        format!("{monitoring}{backups}{npm}{migration}{updates}{settings}{inventory}")
+        format!("{monitoring}{backups}{angie}{npm}{migration}{updates}{settings}{inventory}")
     } else {
         String::new()
     };
@@ -249,6 +255,7 @@ pub(super) fn workspace(
   <link rel="stylesheet" href="/_gate/gate.css">
   <script src="/_gate/tabler.min.js" defer></script>
   <script src="/_gate/gate.js" defer></script>
+  <script src="/_gate/diagnostics.js" defer></script>
   <script src="/login/auth.js" defer></script>
 </head>
 <body>

@@ -26,7 +26,7 @@ fn field<'a>(row: &'a Value, key: &str) -> Result<&'a str> {
         .ok_or_else(|| "missing ACME field".into())
 }
 
-fn reserve(request: Value, answer: &[u8]) -> Result<UnixStream> {
+pub(super) fn reserve(request: Value, answer: &[u8]) -> Result<UnixStream> {
     let mut socket = UnixStream::connect(CONTROL)?;
     socket.set_read_timeout(Some(Wait::from_secs(5)))?;
     socket.set_write_timeout(Some(Wait::from_secs(2)))?;

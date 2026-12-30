@@ -23,9 +23,11 @@ Stop the service and take a private backup before recovery or import.
   unblock LIST_ID --confirm
   reset-management --confirm
   reset-password ADMIN [--reset-totp] --confirm
-  backup create|verify|restore /backup/ARCHIVE.zip
   migration preview
   migration import [SNAPSHOT_TOKEN]
+
+Offline snapshots run in ysnp-supervisor
+  backup create|verify|restore /backup/ARCHIVE.zip
 
 One unlock removes one management or global lock. Unblock detaches a
 global list. Reset-management clears the hostname and certificate selection.
@@ -227,7 +229,7 @@ pub(super) fn recover(args: &[String]) -> Result<()> {
     {
         return Err("Expected an existing data volume.".into());
     }
-    let lease = Lease::acquire(data)?;
+    let lease = Lease::operator(data)?;
     lease.check(data)?;
     if let Some(action) = action {
         lease.initialize(data)?;

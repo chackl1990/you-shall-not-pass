@@ -874,12 +874,13 @@ pub fn serve(fd: i32) -> Result<()> {
         (socket(super::METRICS_DENIALS, 0)?, 114),
     ];
     let rules = 2 | 4 | 8 | 32 | 256 | 16384;
-    crate::isolation::landlock(&[
-        (DATA, rules),
+    let mut files = crate::isolation::database()?;
+    files.extend([
         (archive::ROOT, rules | 16 | 128),
         ("/run/ysnp-jobs", rules),
         (crate::feeds::DIRECTORY, 4),
-    ])?;
+    ]);
+    crate::isolation::landlock(&files)?;
     drop(crate::isolation::exec_gate()?);
     if lease
         .write(data, |db, _| archive::export(db, Path::new(archive::ROOT)))

@@ -11,7 +11,6 @@ use std::{
 
 const SIGNAL: &str = "/run/ysnp-jobs/renew";
 pub const FILES: u64 = 2 | 4 | 8 | 16 | 32 | 128 | 256 | 8192 | 16384;
-pub const SQLITE: u64 = 2 | 4 | 8 | 32 | 256 | 16384;
 const HOUR: Wait = Wait::from_secs(3600);
 
 pub fn wake(manual: bool) -> Result<()> {

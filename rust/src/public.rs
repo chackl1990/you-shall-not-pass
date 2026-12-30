@@ -110,6 +110,8 @@ pub fn spawn(
     if &magic != b"\x7fELF" {
         return Err("portal ELF required".into());
     }
+    let policy =
+        crate::isolation::ruleset(&[(path.to_str().ok_or("invalid public binary")?, 1 | 4)])?;
     let bin = high_fd(&file)?;
     let socket = high_fd(listener)?;
     let controls = channels
@@ -132,6 +134,7 @@ pub fn spawn(
     // No pathname fallback, private snapshot handles or capabilities.
     unsafe {
         command.pre_exec(move || {
+            policy.enforce()?;
             let mut mask = std::mem::zeroed();
             checked(libc::sigemptyset(&mut mask))?;
             checked(libc::sigprocmask(

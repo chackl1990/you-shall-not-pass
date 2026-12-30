@@ -796,8 +796,7 @@ impl Console {
             Operation::Diagnostic {
                 command: ysnp::diagnostics::Command::Upstream { .. }
                     | ysnp::diagnostics::Command::Http01 { .. }
-            } | Operation::Backup { .. }
-                | Operation::Preview
+            } | Operation::Preview
                 | Operation::Import { .. }
         );
         let msg = serde_json::to_vec(&operations::Request {

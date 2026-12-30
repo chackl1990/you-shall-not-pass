@@ -20,7 +20,7 @@ pub(super) fn command() -> ysnp::Result<()> {
             {
                 return Err("Run setup in the management GUI before migrating.".into());
             }
-            let lease = managed::Lease::acquire(data)?;
+            let lease = managed::Lease::operator(data)?;
             lease.check(data)?;
             lease.read(data, |db, _| {
                 if !managed::all(db, "users")?

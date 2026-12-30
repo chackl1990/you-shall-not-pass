@@ -32,7 +32,7 @@ fn page(e: &Editor<'_>, view: &Value) -> Result<String> {
             r#"<section class="card"><div class="card-header"><h2 class="card-title">Restore snapshot</h2></div>
         <form class="card-body" method="post" action="/backups" data-sealed>{}
         <input type="hidden" name="action" value="restore"><input type="hidden" name="backup_id" value="{name}" data-secret disabled>
-        <p>Restore <code>{name}</code> and restart the container. A new manual safety snapshot is created first.</p>
+        <p>Restore <code>{name}</code> and restart the container. The supervisor creates and verifies a safety snapshot first.</p>
         <div class="alert alert-warning">This replaces the database, master key, certificates, provider files and country data. Existing sessions and API tokens expire. Local logs and other backups stay in place.</div>
         <label class="form-check"><input class="form-check-input" type="checkbox" name="ack" value="1" required><span class="form-check-label">I can sign in as an administrator from this backup and understand that newer changes will be replaced.</span></label>
         {}<div class="d-flex gap-2"><button class="btn btn-danger">Restore and restart</button><a class="btn" href="/backups">Cancel</a></div>
@@ -67,10 +67,10 @@ fn page(e: &Editor<'_>, view: &Value) -> Result<String> {
         html,
         r#"</select></div><div class="col-sm-3"><label class="form-label" for="keep">Keep</label><input id="keep" class="form-control" name="keep" type="number" min="1" max="100" required value="{}"></div>
         <div class="col-sm-4"><button class="btn btn-primary">Save schedule</button></div></div>
-        <p class="form-hint">Only scheduled snapshots are removed automatically. The schedule is checked hourly and at startup.</p>
+        <p class="form-hint">The supervisor checks the schedule hourly and at startup. It verifies each new backup before removing old scheduled snapshots.</p>
         <div>Next due · {}</div></form></section>
         <section class="col-lg-5"><div class="card card-body h-100"><h2 class="card-title">Manual backup</h2>
-        <p>Verify a copy before upgrading. Verification reads the stored checksums without replacing the running installation.</p>
+        <p>Every new backup is verified immediately. Use Verify to recheck a stored copy at any time.</p>
         <form method="post" action="/backups">{csrf}<button class="btn btn-primary" name="action" value="create">Create backup</button></form></div></section></div>"#,
         schedule["keep"].as_u64().unwrap_or(7),
         time(&schedule["next"])
@@ -84,7 +84,7 @@ fn page(e: &Editor<'_>, view: &Value) -> Result<String> {
     }
     write!(
         html,
-        r#"<section class="card"><div class="card-header"><h2 class="card-title">Local snapshots ({})</h2></div><div class="table-responsive"><table class="table table-vcenter"><thead><tr><th>Created</th><th>Snapshot</th><th>Size</th><th>Verification</th><th>Actions</th></tr></thead><tbody>"#,
+        r#"<section class="card"><div class="card-header"><h2 class="card-title">Local snapshots ({})</h2></div><div class="table-responsive"><table class="table table-vcenter"><thead><tr><th>Created</th><th>Snapshot</th><th>Size</th><th>Last verified</th><th>Actions</th></tr></thead><tbody>"#,
         entries.len()
     )?;
     if entries.is_empty() {
@@ -96,11 +96,7 @@ fn page(e: &Editor<'_>, view: &Value) -> Result<String> {
             .as_u64()
             .map(|v| format!("{} KiB", v.div_ceil(1024)))
             .unwrap_or_else(|| "Folder".into());
-        let verified = if schedule["verified"] == entry["name"] {
-            time(&schedule["verified_at"])
-        } else {
-            "—".into()
-        };
+        let verified = time(&entry["verified_at"]);
         write!(
             html,
             r#"<tr><td>{}</td><td><code>{id}</code></td><td>{size}</td><td>{verified}</td>
@@ -120,8 +116,8 @@ impl Console {
         }
         let name = e.get("backup_id").to_owned();
         let command = match (post, e.get("action")) {
-            (false, _) => Command::List,
-            (true, "create") => Command::Create,
+            (false, _) => Command::List {},
+            (true, "create") => Command::Create {},
             (true, "schedule") => Command::Schedule {
                 interval: e.get("interval").into(),
                 keep: e.get("keep").parse()?,
@@ -134,7 +130,19 @@ impl Console {
             },
             _ => return Err("invalid snapshot action".into()),
         };
-        let view = self.perform(e.name, Operation::Backup { command })?;
+        // A distinct supervisor request cannot be decoded by a store worker.
+        let mut frame = vec![b'B'];
+        serde_json::to_writer(
+            &mut frame,
+            &ysnp::backups::Request {
+                actor: e.name.to_owned(),
+                command,
+            },
+        )?;
+        if frame.len() > ysnp::backups::REQUEST_LIMIT + 1 {
+            return Err("invalid backup request".into());
+        }
+        let view: Value = serde_json::from_str(&self.exchange(frame, ysnp::REPLY_LIMIT, true)?)?;
         let (status, html) = if view.get("error").is_some() {
             ("422 Unprocessable Content",r#"<div class="alert alert-danger">The backup operation failed. Check active jobs, snapshot integrity, administrator access, available space and storage permissions.</div><a class="btn" href="/backups">Back to backups</a>"#.into())
         } else if view["restart"] == true {

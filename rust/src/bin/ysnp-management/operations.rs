@@ -42,9 +42,6 @@ pub(super) enum Operation {
     Logs {
         query: ysnp::logbook::Query,
     },
-    Backup {
-        command: ysnp::backups::Command,
-    },
     Monitoring {
         command: ysnp::management::metrics::Change,
     },
@@ -297,7 +294,6 @@ impl Request {
             Logs { query } => {
                 store::verified_read(data, |db| ysnp::logbook::activity(db, name, &query))
             }
-            Backup { command } => ysnp::backups::perform(data, writer()?, name, command),
             Monitoring { command } => {
                 ysnp::management::metrics::apply(data, writer()?, name, command)
             }
@@ -476,7 +472,6 @@ pub(super) fn command() -> Result<()> {
             | Operation::Update { .. }
             | Operation::Diagnostic { .. }
             | Operation::Attempt { .. }
-            | Operation::Backup { .. }
             | Operation::Monitoring { .. }
             | Operation::RefreshFeed { .. }
             | Operation::Setup { .. }
@@ -493,15 +488,7 @@ pub(super) fn command() -> Result<()> {
             .as_ref()
             .ok_or("read-only installation")?
             .check(data)?;
-        const SQLITE: u64 = 2 | 4 | 8 | 32 | 256 | 16384;
-        vec![(
-            "/data",
-            if matches!(request.operation, Operation::Backup { .. }) {
-                ysnp::backups::RIGHTS
-            } else {
-                SQLITE
-            },
-        )]
+        ysnp::isolation::database()?
     } else {
         super::snapshot_files(data)?
     };

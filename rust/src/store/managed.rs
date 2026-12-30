@@ -37,6 +37,19 @@ fn private() -> fs::OpenOptions {
 }
 
 impl Lease {
+    /// An offline operator can inherit PID 1's lock, without receiving
+    /// permission to create files or enumerate the installation directory.
+    pub fn operator(dir: &Path) -> Result<Self> {
+        use std::os::fd::FromRawFd;
+        if let Ok(raw) = std::env::var("YSNP_OPERATOR_FD") {
+            let fd = raw.parse::<i32>()?;
+            if fd < 3 || unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0 {
+                return Err("invalid installation descriptor".into());
+            }
+            return Self::from_file(dir, unsafe { File::from_raw_fd(fd) });
+        }
+        Self::acquire(dir)
+    }
     pub fn acquire(dir: &Path) -> Result<Self> {
         if !writable(dir)? {
             return Err("read-only installation".into());

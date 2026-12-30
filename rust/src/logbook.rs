@@ -85,6 +85,9 @@ pub fn close_blocked(decision: crate::access::Decision, forbidden: bool) -> bool
 }
 pub const METRICS: &str = "/run/ysnp-jobs/counters.json";
 mod archive;
+pub fn prepare_storage() -> Result<()> {
+    archive::directory(std::path::Path::new(archive::ROOT), true)
+}
 mod config;
 mod diagnostic;
 mod receiver;

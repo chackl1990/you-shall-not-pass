@@ -17,6 +17,19 @@ use sha2::{Digest, Sha256};
 use std::io::Read;
 pub use table::{Projection, country, lookup};
 pub const DIRECTORY: &str = "/run/ysnp-sources";
+pub const GEOIP: &str = "/data/geoip";
+pub fn prepare_storage() -> Result<()> {
+    use std::{fs, os::unix::fs::DirBuilderExt};
+    match fs::DirBuilder::new().mode(0o700).create(GEOIP) {
+        Ok(()) => (),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+        Err(e) => return Err(e.into()),
+    }
+    if !fs::symlink_metadata(GEOIP)?.is_dir() {
+        return Err("invalid country directory".into());
+    }
+    Ok(())
+}
 pub const MAX: usize = 8 * 1024 * 1024;
 pub const COUNTRY_URL: &str = "https://download.db-ip.com/free/dbip-country-lite-{YYYY-MM}.mmdb.gz";
 pub const CLOUDFLARE: [&str; 2] = [

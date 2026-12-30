@@ -88,10 +88,9 @@ pub fn serve() -> Result<()> {
     }
     let socket = UnixListener::bind(ENDPOINT)?;
     fs::set_permissions(ENDPOINT, Permissions::from_mode(0o660))?;
-    ysnp::isolation::landlock(&[
-        ("/data", 2 | 4 | 8 | 32 | 256 | 16384),
-        (ysnp::feeds::DIRECTORY, 4),
-    ])?;
+    let mut files = ysnp::isolation::database()?;
+    files.push((ysnp::feeds::DIRECTORY, 4));
+    ysnp::isolation::landlock(&files)?;
     drop(ysnp::isolation::exec_gate()?);
     let mut service = Service::default();
     for stream in socket.incoming() {

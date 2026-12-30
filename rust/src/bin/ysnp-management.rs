@@ -49,25 +49,6 @@ fn main() -> ysnp::Result<()> {
         Some("events") if std::env::args().len() == 3 => {
             ysnp::logbook::serve(std::env::args().nth(2).unwrap().parse()?)?
         }
-        Some("snapshots") if std::env::args().len() == 3 => {
-            ysnp::backups::serve(std::env::args().nth(2).unwrap().parse()?)?
-        }
-        Some("backup") if std::env::args().len() == 4 => {
-            unsafe {
-                libc::umask(0o077);
-            }
-            let args = std::env::args().collect::<Vec<_>>();
-            if !matches!(args[2].as_str(), "create" | "restore" | "verify")
-                || !args[3].starts_with('/')
-            {
-                operator::usage();
-            }
-            let data = std::env::var("DATA").unwrap_or_else(|_| "/data".into());
-            ysnp::backups::offline(Path::new(&data), &args[2], Path::new(&args[3]))?;
-            println!(
-                "Backup operation complete. Store snapshots privately. They contain credentials and keys."
-            );
-        }
         Some("migration" | "migrate") => migration::command()?,
         Some("monitoring") if std::env::args().len() == 2 => monitoring::serve(false)?,
         Some("monitoring")

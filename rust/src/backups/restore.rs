@@ -6,6 +6,7 @@ const CONTENT: &[&str] = &[
     "certificates",
     "country.mmdb",
     "country.ipdeny",
+    "geoip",
     "providers",
     "gate.sqlite",
 ];
@@ -14,6 +15,7 @@ const MANAGED: &[&str] = &[
     "certificates",
     "country.mmdb",
     "country.ipdeny",
+    "geoip",
     "providers",
     "gate.sqlite-wal",
     "gate.sqlite-shm",
@@ -33,6 +35,10 @@ pub struct Trial {
     snapshot: String,
     safety: String,
     actor: String,
+    #[serde(default)]
+    safety_check: Option<Value>,
+    #[serde(default)]
+    source_check: Option<Value>,
     #[serde(default, skip_serializing)]
     failed: bool,
 }
@@ -58,7 +64,12 @@ pub(super) fn stage(
     mkdir(&staging)?;
     let files = staging.join("files");
     mkdir(&files)?;
+    let before = receipt(dir, name)?;
     snapshot::materialize(&dir.join(name), Some(&files))?;
+    let source_check = receipt(dir, name)?;
+    if before["file"] != source_check["file"] {
+        return Err("snapshot changed during restore".into());
+    }
     snapshot::prepare(&files, true)?;
     snapshot::write_manifest(&staging)?;
     // Snapshot the running installation only after verifying the candidate.
@@ -67,11 +78,14 @@ pub(super) fn stage(
         snapshot: name.into(),
         safety: safety.clone(),
         actor: actor.into(),
+        safety_check: Some(receipt(dir, &safety)?),
+        source_check: Some(source_check),
         failed: false,
     };
     write_file(&staging.join("request.json"), &serde_json::to_vec(&trial)?)?;
     lease.write(data, |db, _| {
         managed::admin(db, actor)?;
+        record_checks(db, &trial)?;
         audit(
             db,
             actor,
@@ -176,6 +190,19 @@ pub fn activate(data: &Path, _lease: &Lease) -> Result<Option<Trial>> {
     }
     Ok(Some(trial))
 }
+fn record_checks(db: &rusqlite::Connection, trial: &Trial) -> Result<()> {
+    let mut row = policy(db)?;
+    for (name, check) in [
+        (&trial.snapshot, &trial.source_check),
+        (&trial.safety, &trial.safety_check),
+    ] {
+        if let Some(check) = check {
+            remember(&mut row, name, check);
+        }
+    }
+    save(db, "backup_policy", &mut row)?;
+    Ok(())
+}
 pub fn confirm(data: &Path, lease: &Lease, trial: Trial) -> Result<()> {
     let status = if trial.failed {
         "Rolled back failed restore of"
@@ -183,6 +210,7 @@ pub fn confirm(data: &Path, lease: &Lease, trial: Trial) -> Result<()> {
         "Restored"
     };
     lease.write(data, |db, _| {
+        record_checks(db, &trial)?;
         audit(
             db,
             &trial.actor,

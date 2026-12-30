@@ -13,7 +13,7 @@ fn checked(value: libc::c_long) -> io::Result<libc::c_long> {
         Ok(value)
     }
 }
-fn no_new_privs() -> Result<()> {
+fn no_new_privs() -> io::Result<()> {
     checked(unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } as _)?;
     Ok(())
 }
@@ -25,7 +25,28 @@ pub fn enforced_abi() -> Option<u32> {
     ENFORCED.get().copied()
 }
 
+pub struct Ruleset {
+    fd: OwnedFd,
+    abi: u32,
+}
+impl Ruleset {
+    // All allocations and path lookups finish in the parent. The child can
+    // safely install the prebuilt filter after fork and before exec.
+    pub fn enforce(&self) -> io::Result<()> {
+        no_new_privs()?;
+        checked(unsafe {
+            libc::syscall(libc::SYS_landlock_restrict_self, self.fd.as_raw_fd(), 0u32)
+        })?;
+        Ok(())
+    }
+}
 pub fn landlock(paths: &[(&str, u64)]) -> Result<()> {
+    let rules = ruleset(paths)?;
+    rules.enforce()?;
+    let _ = ENFORCED.set(rules.abi);
+    Ok(())
+}
+pub fn ruleset(paths: &[(&str, u64)]) -> Result<Ruleset> {
     let abi =
         checked(unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, 0usize, 0usize, 1u32) })?;
     if abi < 3 {
@@ -45,9 +66,19 @@ pub fn landlock(paths: &[(&str, u64)]) -> Result<()> {
         // directory contents. OpenOptions may strip O_PATH when constructing
         // a readable File. Keep the handle opaque and close it on exec.
         let name = CString::new(path)?;
-        let fd =
-            checked(unsafe { libc::open(name.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) as _ })?;
-        let file = unsafe { OwnedFd::from_raw_fd(fd as i32) };
+        let storage = path == "/data" || path.starts_with("/data/");
+        let flags = libc::O_PATH | libc::O_CLOEXEC | if storage { libc::O_NOFOLLOW } else { 0 };
+        let fd = checked(unsafe { libc::open(name.as_ptr(), flags) as _ })?;
+        let file = unsafe { std::fs::File::from_raw_fd(fd as i32) };
+        if storage {
+            // Validate the actual object pinned by the rule. A link in place
+            // of a live directory must never grant the archive tree instead.
+            use std::os::unix::fs::MetadataExt;
+            let meta = file.metadata()?;
+            if !meta.is_dir() && !(meta.is_file() && meta.nlink() == 1) {
+                return Err("untrusted storage object".into());
+            }
+        }
         let rule = PathRule {
             rights,
             parent: file.as_raw_fd(),
@@ -62,16 +93,99 @@ pub fn landlock(paths: &[(&str, u64)]) -> Result<()> {
             )
         })?;
     }
-    no_new_privs()?;
-    checked(unsafe { libc::syscall(libc::SYS_landlock_restrict_self, rules.as_raw_fd(), 0u32) })?;
-    let _ = ENFORCED.set(abi as u32);
-    Ok(())
+    Ok(Ruleset {
+        fd: rules,
+        abi: abi as u32,
+    })
 }
 
 /// First layer on PID 1, inherited across fork, exec and reconfiguration.
 /// Only packaged programs, verified releases and the Angie slots may run.
 /// Each service further narrows these rights after changing its identity.
 pub fn supervisor() -> Result<()> {
+    let mut paths = runtime_paths()?;
+    if std::path::Path::new("/data").try_exists()? {
+        if !std::fs::symlink_metadata("/data")?.is_dir() {
+            return Err("invalid installation directory".into());
+        }
+        paths.push(("/data", crate::backups::RIGHTS));
+    }
+    landlock(&paths)
+}
+
+const LIVE_DB: &[&str] = &[
+    "/data/gate.sqlite",
+    "/data/gate.sqlite-wal",
+    "/data/gate.sqlite-shm",
+    "/data/master.key",
+];
+const READ_WRITE: u64 = 2 | 4 | 16384;
+
+// Never grant directory rights on /data. The supervisor holds a passive WAL
+// connection for the entire service lifetime, including during app updates.
+// SQLite can write and checkpoint the existing files without directory access.
+fn data_files(writable: bool) -> Result<Vec<(&'static str, u64)>> {
+    use std::{fs, os::unix::fs::MetadataExt};
+    let mut paths = Vec::new();
+    for &file in LIVE_DB {
+        match fs::symlink_metadata(file) {
+            Ok(meta) if meta.is_file() && meta.nlink() == 1 => paths.push((
+                file,
+                if writable && file != "/data/master.key" {
+                    READ_WRITE
+                } else {
+                    4
+                },
+            )),
+            Err(e) if !writable && e.kind() == io::ErrorKind::NotFound => (),
+            _ => return Err("invalid installation file".into()),
+        }
+    }
+    Ok(paths)
+}
+pub fn database() -> Result<Vec<(&'static str, u64)>> {
+    data_files(true)
+}
+
+// Inherited before exec even by store helpers and updated binaries. The
+// non-privileged HTTPS and HTTP-01 listeners need no access to live storage.
+// Each helper will narrow this again to its own subset before accepting work.
+pub fn service(storage: bool, writable: bool) -> Result<Ruleset> {
+    let mut paths = runtime_paths()?;
+    if storage {
+        paths.extend(data_files(writable)?);
+        for (path, rights, dir) in [
+            (
+                "/data/certificates",
+                crate::certificates::renewal::FILES,
+                true,
+            ),
+            ("/data/logs", crate::certificates::renewal::FILES, true),
+            (crate::feeds::GEOIP, 2 | 4 | 8 | 32 | 256 | 16384, true),
+            ("/data/country.mmdb", 4, false),
+            ("/data/country.ipdeny", 4, false),
+        ] {
+            use std::{fs, os::unix::fs::MetadataExt};
+            let meta = match fs::symlink_metadata(path) {
+                Ok(m) => m,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
+            let valid = if dir {
+                meta.is_dir()
+            } else {
+                meta.is_file() && meta.nlink() == 1
+            };
+            if !valid {
+                return Err("invalid storage path".into());
+            }
+            let read = if dir { 4 | 8 } else { 4 };
+            paths.push((path, if writable { rights } else { read }));
+        }
+    }
+    ruleset(&paths)
+}
+fn runtime_paths() -> Result<Vec<(&'static str, u64)>> {
     use std::{fs, path::Path};
     const READ: u64 = 4;
     const LIST: u64 = READ | 8;
@@ -86,7 +200,6 @@ pub fn supervisor() -> Result<()> {
         ("/var/lib/ysnp-updates", REGULAR | EXEC),
         ("/var/lib/ysnp-console", REGULAR),
         ("/var/lib/ysnp-gateway", REGULAR),
-        ("/data", crate::backups::RIGHTS),
         ("/migration", LIST),
         ("/opt/angie", LIST),
         ("/opt/angie/lib", LIST | EXEC),
@@ -124,7 +237,7 @@ pub fn supervisor() -> Result<()> {
             Err(e) => return Err(e.into()),
         }
     }
-    landlock(&paths)
+    Ok(paths)
 }
 
 // Grant individual inodes only. A neighbouring backup, key or plugin must

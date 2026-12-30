@@ -344,7 +344,7 @@ fn snapshot(root: &Path) -> Result<std::path::PathBuf> {
 }
 pub fn run(root: &Path, data: &Path, reviewed: Option<&str>) -> Result<V> {
     let lease = reviewed
-        .map(|_| store::managed::Lease::acquire(data))
+        .map(|_| store::managed::Lease::operator(data))
         .transpose()?;
     process(root, data, reviewed, lease.as_ref(), None)
 }

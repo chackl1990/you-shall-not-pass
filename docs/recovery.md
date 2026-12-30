@@ -19,7 +19,7 @@ names and lock IDs.
 docker compose stop ysnp
 umask 077
 mkdir -p "$PWD/backups"
-docker compose run --rm --no-deps -v "$PWD/backups:/backups" --pull never ysnp ysnp-management backup create "/backups/pre-recovery-$(date -u +%Y%m%dT%H%M%SZ).zip"
+docker compose run --rm --no-deps -v "$PWD/backups:/backups" --pull never ysnp backup create "/backups/pre-recovery-$(date -u +%Y%m%dT%H%M%SZ).zip"
 docker compose run --rm --no-deps --pull never ysnp ysnp-management status
 ```
 

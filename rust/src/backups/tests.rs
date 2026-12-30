@@ -28,8 +28,8 @@ impl Site {
         perform(&self.0, &self.1, "admin", command)
     }
     fn make(&self) -> Result<String> {
-        self.run(Command::Create)?;
-        Ok(self.run(Command::List)?["entries"][0]["name"]
+        self.run(Command::Create {})?;
+        Ok(self.run(Command::List {})?["entries"][0]["name"]
             .as_str()
             .ok_or("missing snapshot")?
             .into())
@@ -58,6 +58,10 @@ impl Site {
 fn restores_checked_data_only_and_rolls_back_an_incomplete_start() -> Result<()> {
     let s = Site::new()?;
     let name = s.make()?;
+    let list = s.run(Command::List {})?;
+    assert_eq!(list["policy"]["verified"], name);
+    assert!(list["entries"][0]["verified_at"].is_i64());
+    assert!(list["policy"].get("checks").is_none());
     s.update()?;
     s.run(Command::Verify { name: name.clone() })?;
     s.state("after", 1)?;
@@ -85,8 +89,18 @@ fn restores_checked_data_only_and_rolls_back_an_incomplete_start() -> Result<()>
         ack: true,
     })?;
     assert_eq!(
-        s.run(Command::List)?["entries"].as_array().unwrap().len(),
+        s.run(Command::List {})?["entries"]
+            .as_array()
+            .unwrap()
+            .len(),
         2
+    );
+    assert!(
+        s.run(Command::List {})?["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["verified_at"].is_number())
     );
     assert!(s.run(Command::Delete { name }).is_err());
     s.state("after", 1)?;
@@ -112,7 +126,15 @@ fn modified_archives_and_expired_confirmation_are_not_activated() -> Result<()> 
     confirm(&s.0, &s.1, trial)?;
     s.state("after", 1)?;
     fs::write(root(&s.0)?.join(&name), b"broken")?;
-    assert!(s.run(Command::Verify { name }).is_err());
+    assert!(s.run(Command::Verify { name: name.clone() }).is_err());
+    let list = s.run(Command::List {})?;
+    assert!(
+        list["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["name"] == name && e["verified_at"].is_null())
+    );
     assert!(
         s.run(Command::Delete {
             name: "../gate.sqlite".into()
@@ -136,21 +158,32 @@ fn scheduled_retention_spares_manual_snapshots_and_skips_busy_jobs() -> Result<(
         interval: "hourly".into(),
         keep: 1,
     })?;
-    let due = s.run(Command::List)?["policy"]["next"].as_i64().unwrap();
+    let due = s.run(Command::List {})?["policy"]["next"].as_i64().unwrap();
     mkdir(&s.0.join("certificates"))?;
     let busy = lock(&s.0.join("certificates/.renewal.lock"))?;
     tick(&s.0, &s.1, due)?;
     assert_eq!(
-        s.run(Command::List)?["entries"].as_array().unwrap().len(),
+        s.run(Command::List {})?["entries"]
+            .as_array()
+            .unwrap()
+            .len(),
         1
     );
     drop(busy);
     tick(&s.0, &s.1, due + 15)?;
     tick(&s.0, &s.1, due + 2 * INTERVAL)?;
-    let list = s.run(Command::List)?;
+    let list = s.run(Command::List {})?;
     assert_eq!(list["policy"]["next"], due + 3 * INTERVAL);
     assert_eq!(list["entries"].as_array().unwrap().len(), 2);
     assert_eq!(list["entries"][1]["name"], manual);
+    assert!(
+        list["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["verified_at"].is_number())
+    );
+    assert_eq!(list["entries"][0]["name"], list["policy"]["verified"]);
     Ok(())
 }
 #[test]
@@ -173,6 +206,29 @@ fn offline_folder_roundtrip_preserves_only_permitted_certificate_links() -> Resu
     );
     assert!(offline(&dest, "restore", &archive).is_err());
     std::os::unix::fs::symlink("/etc", certs.join("outside"))?;
-    assert!(s.run(Command::Create).is_err());
+    assert!(s.run(Command::Create {}).is_err());
+    Ok(())
+}
+
+#[test]
+fn failed_verification_never_publishes_or_replaces_a_snapshot() -> Result<()> {
+    let dir = Temporary::new(&std::env::temp_dir(), "ysnp-verify")?;
+    let first = dir.0.join("first.zip");
+    let staged = dir.0.join("staged.zip");
+    let next = dir.0.join("next.zip");
+    write_file(&first, b"old snapshot")?;
+    write_file(&staged, b"broken zip")?;
+    assert!(snapshot::verified_publish(&staged, &next).is_err());
+    assert!(!next.try_exists()?);
+    assert_eq!(fs::read(first)?, b"old snapshot");
+    let site = Site::new()?;
+    assert!(perform(&site.0, &site.1, "manager", Command::List {}).is_err());
+    assert!(perform(&site.0, &site.1, "manager", Command::Create {}).is_err());
+    assert!(
+        serde_json::from_str::<Request>(
+            r#"{"actor":"admin","command":{"op":"create","path":"/tmp"}}"#
+        )
+        .is_err()
+    );
     Ok(())
 }

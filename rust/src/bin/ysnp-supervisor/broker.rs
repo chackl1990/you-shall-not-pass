@@ -45,11 +45,21 @@ fn operation(
 ) -> Result<Vec<u8>> {
     use std::os::unix::process::CommandExt;
     let fd = lease.map_or(-1, |l| l.fd());
-    let mut helper = Command::new(dir.join("ysnp-management"));
+    let mut helper;
+    let payload = if let Some(body) = msg.strip_prefix(b"B") {
+        if lease.is_none() || body.len() > ysnp::backups::REQUEST_LIMIT {
+            return Err("invalid backup request".into());
+        }
+        helper = Command::new("/usr/local/bin/ysnp-supervisor");
+        helper.env_clear().arg("backup-operation");
+        body
+    } else {
+        helper = Command::new(dir.join("ysnp-management"));
+        super::runtime::restrict_service(&mut helper);
+        helper.env_clear().envs(endpoints).arg("operation");
+        msg
+    };
     helper
-        .env_clear()
-        .envs(endpoints)
-        .arg("operation")
         .arg(fd.to_string())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -69,7 +79,7 @@ fn operation(
         .stdin
         .take()
         .ok_or("management pipe unavailable")?
-        .write_all(msg);
+        .write_all(payload);
     let mut body = Vec::new();
     let received = child
         .stdout
@@ -104,7 +114,7 @@ pub(super) fn serve(
         }
         let mut msg = vec![0; n];
         channel.read_exact(&mut msg)?;
-        if msg.first() == Some(&b'{') {
+        if matches!(msg.first(), Some(b'{' | b'B')) {
             let body = operation(dir, lease, &msg, endpoints)
                 .unwrap_or_else(|_| br#"{"error":"unavailable"}"#.to_vec());
             msg.fill(0);
@@ -165,7 +175,9 @@ pub(super) fn serve(
             )
         };
         let mut command = Command::new(program);
-        if !inventory {
+        if inventory {
+            super::runtime::restrict_service(&mut command);
+        } else {
             command.arg("update");
         }
         let out = command

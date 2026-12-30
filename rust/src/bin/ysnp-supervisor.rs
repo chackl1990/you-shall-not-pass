@@ -136,10 +136,13 @@ fn verify(path: &Path, commit: &str, key: &VerifyingKey) -> Result<()> {
 // An offline Compose invocation starts a new PID namespace and does not
 // inherit the live supervisor's rules. Confine it before the signed CLI runs.
 // File descriptors for the terminal are already open.
-fn operator_policy(binary: &Path, args: &[String]) -> Result<()> {
+fn operator_policy(binary: Option<&Path>, args: &[String]) -> Result<()> {
     const READ: u64 = 4;
     const TREE: u64 = READ | 8;
-    let mut paths = vec![(binary.to_str().ok_or("invalid application path")?, READ | 1)];
+    let mut paths = vec![];
+    if let Some(binary) = binary {
+        paths.push((binary.to_str().ok_or("invalid application path")?, READ | 1));
+    }
     let data = std::env::var("DATA").unwrap_or_else(|_| "/data".into());
     let directory = |name: &str| -> Result<()> {
         let path = Path::new(name);
@@ -196,9 +199,130 @@ fn operator_policy(binary: &Path, args: &[String]) -> Result<()> {
     ysnp::isolation::landlock(&paths)
 }
 
+fn offline_backup(args: &[String]) -> Result<()> {
+    let [_, action, name] = args else {
+        return Err("Usage: backup create|verify|restore /backup/ARCHIVE.zip".into());
+    };
+    if !matches!(action.as_str(), "create" | "verify" | "restore") {
+        return Err("unknown backup action".into());
+    }
+    unsafe {
+        libc::umask(0o077);
+    }
+    operator_policy(None, args)?;
+    drop(ysnp::isolation::exec_gate()?);
+    let data = std::env::var("DATA").unwrap_or_else(|_| "/data".into());
+    ysnp::backups::offline(Path::new(&data), action, Path::new(name))?;
+    println!("Backup verified. Store snapshots privately. They contain credentials and keys.");
+    Ok(())
+}
+
+fn operator(binary: &Path, args: &[String]) -> Result<()> {
+    use std::{
+        os::unix::{fs::MetadataExt, process::CommandExt},
+        process::Command,
+    };
+    use ysnp::store::managed::Lease;
+    let op = args.first().map_or("", String::as_str);
+    // Keep old Compose invocations working, without executing Management.
+    if op == "backup" {
+        return offline_backup(args);
+    }
+    unsafe {
+        libc::umask(0o077);
+    }
+    operator_policy(Some(binary), args)?;
+    let mut child = Command::new(binary);
+    child.args(args).env_remove("YSNP_OPERATOR_FD");
+    let migration = matches!(op, "migration" | "migrate");
+    let preview = op == "migrate" && args.get(1).is_some_and(|s| s == "preview");
+    if preview
+        || matches!(
+            op,
+            "" | "help" | "--help" | "-h" | "isolation" | "healthcheck"
+        )
+    {
+        return Err(child.exec().into());
+    }
+    let check = op == "check-store";
+    let data = if check {
+        "/data".to_owned()
+    } else {
+        std::env::var("DATA").unwrap_or_else(|_| "/data".into())
+    };
+    let dir = Path::new(&data);
+    // Keep a passive WAL connection alive until the offline operator exits.
+    // The operator gets individual files, never a recursive grant on /data.
+    let lease = (!check).then(|| Lease::acquire(dir)).transpose()?;
+    let mut paths = vec![(binary.to_str().ok_or("invalid application path")?, 1 | 4)];
+    let _journal = if let Some(lock) = lease.as_ref() {
+        lock.check(dir)?;
+        if migration {
+            paths.push(("/migration", 4 | 8));
+            if args.get(1).is_some_and(|s| s == "import") {
+                ysnp::certificates::prepare(dir)?;
+            }
+        }
+        let fd = lock.fd();
+        child.env("YSNP_OPERATOR_FD", fd.to_string());
+        unsafe {
+            child.pre_exec(move || {
+                if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        Some(lock.journal(dir)?)
+    } else {
+        None
+    };
+    let files = [
+        "gate.sqlite",
+        "gate.sqlite-wal",
+        "gate.sqlite-shm",
+        "master.key",
+        "certificates",
+    ]
+    .map(|s| dir.join(s));
+    for path in &files {
+        let certs = path.ends_with("certificates");
+        if certs && !migration {
+            continue;
+        }
+        let rights = match path.symlink_metadata() {
+            Ok(m) if certs && m.is_dir() => ysnp::certificates::renewal::FILES,
+            Ok(m) if !certs && m.is_file() && m.nlink() == 1 => {
+                if check || path.ends_with("master.key") {
+                    4
+                } else {
+                    2 | 4 | 16384
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            _ => return Err("invalid installation file".into()),
+        };
+        paths.push((path.to_str().ok_or("invalid data file")?, rights));
+    }
+    let policy = ysnp::isolation::ruleset(&paths)?;
+    unsafe {
+        child.pre_exec(move || policy.enforce());
+    }
+    if !child.status()?.success() {
+        return Err("offline operation failed".into());
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     match args.as_slice() {
+        [op, fd] if op == "snapshots" => ysnp::backups::serve(fd.parse()?),
+        [op, fd] if op == "backup-operation" => ysnp::backups::operation(fd.parse()?),
+        [op, rest @ ..] if op == "launch" && rest.first().is_some_and(|s| s == "backup") => {
+            offline_backup(rest)
+        }
+        [op, ..] if op == "backup" => offline_backup(&args),
         [op] if op == "check" => guard::run(true),
         [op] if op == "run" => guard::run(false),
         [op, mode] if op == "launch" && matches!(mode.as_str(), "run" | "check") => {
@@ -212,7 +336,6 @@ fn main() -> Result<()> {
                     "ysnp-management" | "/usr/local/bin/ysnp-management"
                 ) =>
         {
-            use std::os::unix::process::CommandExt;
             if rest.first().is_some_and(|s| {
                 !matches!(
                     s.as_str(),
@@ -235,8 +358,7 @@ fn main() -> Result<()> {
                 return Err("unknown operator command".into());
             }
             let binary = releases::maintenance::application()?.join("ysnp-management");
-            operator_policy(&binary, rest)?;
-            Err(std::process::Command::new(binary).args(rest).exec().into())
+            operator(&binary, rest)
         }
         [op, ops @ ..] if op == "update" => update(ops),
         _ => Err("Usage: ysnp-supervisor launch run|check, run, check or update COMMAND".into()),

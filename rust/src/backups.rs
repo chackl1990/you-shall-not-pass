@@ -183,7 +183,41 @@ fn info(name: &str) -> Option<(i64, &str)> {
         kind,
     ))
 }
-fn entries(dir: &Path) -> Result<Vec<Value>> {
+// A timestamp describes a specific file. Hide it on replacement or change.
+// Restore never relies on this display metadata. It always reads the archive.
+fn version(m: &fs::Metadata) -> Value {
+    json!([
+        m.ino(),
+        m.len(),
+        m.mtime(),
+        m.mtime_nsec(),
+        m.ctime(),
+        m.ctime_nsec()
+    ])
+}
+fn receipt(dir: &Path, name: &str) -> Result<Value> {
+    let m = dir.join(name).symlink_metadata()?;
+    Ok(json!({"at": now(), "file":version(&m)}))
+}
+fn remember(row: &mut Value, name: &str, check: &Value) {
+    if !row["checks"].is_object() {
+        row["checks"] = json!({});
+    }
+    row["checks"][name] = check.clone();
+    row["verified"] = json!(name);
+    row["verified_at"] = check["at"].clone();
+}
+fn forget(row: &mut Value, name: &str) {
+    if let Some(checks) = row["checks"].as_object_mut() {
+        checks.remove(name);
+    }
+    if row["verified"] == name {
+        row["verified"] = Value::Null;
+        row["verified_at"] = Value::Null;
+    }
+}
+
+fn entries(dir: &Path, schedule: &Value) -> Result<Vec<Value>> {
     let mut list = vec![];
     for item in dir.read_dir()? {
         let item = item?;
@@ -199,7 +233,18 @@ fn entries(dir: &Path) -> Result<Vec<Value>> {
         } else {
             meta.is_dir()
         } {
-            list.push(json!({"name":name,"created":created,"type":kind,"bytes":if meta.is_file(){Some(meta.len())}else{None}}));
+            let check = &schedule["checks"][&name];
+            let checked = if check["file"] == version(&meta) {
+                check["at"].as_i64()
+            } else if check.is_null() && schedule["verified"] == name {
+                schedule["verified_at"]
+                    .as_i64()
+                    .filter(|t| *t >= meta.ctime())
+            } else {
+                None
+            };
+            list.push(json!({"name":name,"created":created,"type":kind,
+                "bytes":meta.is_file().then_some(meta.len()),"verified_at":checked}));
         }
     }
     list.sort_unstable_by(|a, b| b["name"].as_str().cmp(&a["name"].as_str()));
@@ -252,21 +297,83 @@ fn remove(dir: &Path, name: &str) -> Result<()> {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
-    List,
+    List {},
     Schedule { interval: String, keep: u16 },
-    Create,
+    Create {},
     Verify { name: String },
     Delete { name: String },
     Restore { name: String, ack: bool },
 }
-pub fn perform(data: &Path, lease: &Lease, actor: &str, command: Command) -> Result<Value> {
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Request {
+    pub actor: String,
+    pub command: Command,
+}
+pub const REQUEST_LIMIT: usize = 2048;
+
+fn worker(fd: i32) -> Result<Lease> {
+    use std::os::fd::FromRawFd;
+    if fd < 3 || unsafe { libc::geteuid() != 0 || libc::fcntl(fd, libc::F_GETFD) < 0 } {
+        return Err("private supervisor role required".into());
+    }
+    let data = Path::new("/data");
+    let lease = Lease::from_file(data, unsafe { File::from_raw_fd(fd) })?;
+    unsafe {
+        libc::umask(0o077);
+    }
+    crate::isolation::landlock(&[("/data", RIGHTS)])?;
+    drop(crate::isolation::exec_gate()?);
+    Ok(lease)
+}
+
+/// Process one bounded request over anonymous pipes. Only the immutable
+/// supervisor runs this code. A client cannot supply paths or raw archives.
+pub fn operation(fd: i32) -> Result<()> {
+    let lease = worker(fd)?;
+    let mut raw = Vec::new();
+    io::stdin()
+        .take(REQUEST_LIMIT as u64 + 1)
+        .read_to_end(&mut raw)?;
+    if raw.len() > REQUEST_LIMIT {
+        return Err("invalid snapshot request".into());
+    }
+    let request: Request = serde_json::from_slice(&raw).map_err(|_| "invalid snapshot request")?;
+    if request.actor.is_empty()
+        || request.actor.len() > 256
+        || request.actor.chars().any(char::is_control)
+    {
+        return Err("invalid administrator".into());
+    }
+    let answer = perform(Path::new("/data"), &lease, &request.actor, request.command)?;
+    let body = serde_json::to_vec(&answer)?;
+    if body.len() > crate::REPLY_LIMIT {
+        return Err("oversized snapshot list".into());
+    }
+    Ok(io::stdout().write_all(&body)?)
+}
+fn perform(data: &Path, lease: &Lease, actor: &str, command: Command) -> Result<Value> {
     lease.read(data, |db, _| managed::admin(db, actor))?;
     let _guard = lock(&data.join(".backups.lock"))?;
     let dir = root(data)?;
     let blocked = pending(data)?;
-    if matches!(command, Command::List) {
+    if matches!(command, Command::List {}) {
         let settings = lease.read(data, |db, _| policy(db))?;
-        return Ok(json!({"policy":settings,"entries":entries(&dir)?,"pending":blocked}));
+        let items = entries(&dir, &settings)?;
+        // Project only UI metadata. Do not send internal receipt fields or
+        // arbitrary values from restored settings down the management pipe.
+        let mut visible = json!({});
+        for k in [
+            "interval",
+            "keep",
+            "next",
+            "failure",
+            "verified",
+            "verified_at",
+        ] {
+            visible[k] = settings[k].clone();
+        }
+        return Ok(json!({"policy":visible,"entries":items,"pending":blocked}));
     }
     if blocked {
         return Err("restore pending".into());
@@ -274,13 +381,17 @@ pub fn perform(data: &Path, lease: &Lease, actor: &str, command: Command) -> Res
     if let Command::Verify { name } | Command::Delete { name } | Command::Restore { name, .. } =
         &command
     {
-        if info(name).is_none() || !entries(&dir)?.iter().any(|e| e["name"] == *name) {
+        if info(name).is_none()
+            || !entries(&dir, &Value::Null)?
+                .iter()
+                .any(|e| e["name"] == *name)
+        {
             return Err("select an existing backup".into());
         }
     }
     let at = now();
-    let message = match command {
-        Command::List => unreachable!(),
+    let (name, checked, message) = match command {
+        Command::List {} => unreachable!(),
         Command::Schedule {
             interval: frequency,
             keep,
@@ -306,22 +417,38 @@ pub fn perform(data: &Path, lease: &Lease, actor: &str, command: Command) -> Res
                 Ok(json!({"ok":true}))
             });
         }
-        Command::Create => format!("Created backup {}", make(data, lease, &dir, "manual", at)?),
+        Command::Create {} => {
+            let name = make(data, lease, &dir, "manual", at)?;
+            let checked = receipt(&dir, &name)?;
+            let message = format!("Created and verified backup {name}");
+            (name, Some(checked), message)
+        }
         Command::Verify { name } => {
-            snapshot::materialize(&dir.join(&name), None)?;
-            return lease.write(data, |db, _| {
-                managed::admin(db, actor)?;
-                let mut row = policy(db)?;
-                row["verified"] = json!(name);
-                row["verified_at"] = json!(at);
-                save(db, "backup_policy", &mut row)?;
-                audit(db, actor, &format!("Verified backup {name}"), "admin")?;
-                Ok(json!({"ok":true}))
-            });
+            let before = receipt(&dir, &name)?;
+            let result = snapshot::materialize(&dir.join(&name), None);
+            let current = receipt(&dir, &name)?;
+            if result.is_err() || before["file"] != current["file"] {
+                lease.write(data, |db, _| {
+                    managed::admin(db, actor)?;
+                    let mut row = policy(db)?;
+                    forget(&mut row, &name);
+                    save(db, "backup_policy", &mut row)?;
+                    audit(
+                        db,
+                        actor,
+                        &format!("Backup verification failed for {name}"),
+                        "admin",
+                    )
+                })?;
+                return Err("backup verification failed".into());
+            }
+            let message = format!("Verified backup {name}");
+            (name, Some(current), message)
         }
         Command::Delete { name } => {
             remove(&dir, &name)?;
-            format!("Deleted backup {name}")
+            let message = format!("Deleted backup {name}");
+            (name, None, message)
         }
         Command::Restore { name, ack: true } => {
             let safety = restore::stage(data, lease, &dir, &name, actor)?;
@@ -335,7 +462,17 @@ pub fn perform(data: &Path, lease: &Lease, actor: &str, command: Command) -> Res
         }
         Command::Restore { .. } => return Err("confirm the restore warning".into()),
     };
-    lease.write(data, |db, _| audit(db, actor, &message, "admin"))?;
+    lease.write(data, |db, _| {
+        managed::admin(db, actor)?;
+        let mut row = policy(db)?;
+        if let Some(check) = checked {
+            remember(&mut row, &name, &check);
+        } else {
+            forget(&mut row, &name);
+        }
+        save(db, "backup_policy", &mut row)?;
+        audit(db, actor, &message, "admin")
+    })?;
     Ok(json!({"ok":true}))
 }
 fn due(schedule: &Value, at: i64) -> bool {
@@ -354,7 +491,7 @@ pub fn tick(data: &Path, lease: &Lease, at: i64) -> Result<()> {
     if pending(data)? || !due(&row, at) {
         return Ok(());
     }
-    let run = || -> Result<(String, i64)> {
+    let mut run = || -> Result<(String, i64)> {
         let dir = root(data)?;
         let previous = row["next"]
             .as_i64()
@@ -367,15 +504,17 @@ pub fn tick(data: &Path, lease: &Lease, at: i64) -> Result<()> {
         let period = interval(row["interval"].as_str().ok_or("missing backup schedule")?)?;
         let next = previous + ((at - previous) / period + 1) * period;
         let name = make(data, lease, &dir, "scheduled", at)?;
-        for item in entries(&dir)?
+        let checked = receipt(&dir, &name)?;
+        remember(&mut row, &name, &checked);
+        // Keep the new verified archive even when the host clock moved back.
+        for item in entries(&dir, &row)?
             .iter()
-            .filter(|item| item["type"] == "scheduled")
-            .skip(keep)
+            .filter(|item| item["type"] == "scheduled" && item["name"] != name)
+            .skip(keep - 1)
         {
-            if let Some(old) = item["name"].as_str()
-                && old != name
-            {
-                remove(&dir, old)?
+            if let Some(old) = item["name"].as_str() {
+                remove(&dir, old)?;
+                forget(&mut row, old);
             }
         }
         Ok((name, next))
@@ -384,7 +523,7 @@ pub fn tick(data: &Path, lease: &Lease, at: i64) -> Result<()> {
         Ok((name, next)) => {
             row["next"] = json!(next);
             row["failure"] = Value::Null;
-            format!("Created backup {name}")
+            format!("Created and verified backup {name}")
         }
         Err(e) if e.is::<Busy>() => return Ok(()),
         Err(_) => {
@@ -421,20 +560,11 @@ pub fn offline(data: &Path, command: &str, path: &Path) -> Result<()> {
     }
 }
 
-/// A dedicated management role shares only the supervisor's lifetime lock.
+/// The supervisor's scheduling process shares its lifetime installation lock.
 /// Its only clock is the existing hourly retention and backup interval.
 pub fn serve(fd: i32) -> Result<()> {
-    use std::os::fd::FromRawFd;
-    if fd < 3 || unsafe { libc::geteuid() != 0 || libc::fcntl(fd, libc::F_GETFD) < 0 } {
-        return Err("private backup role required".into());
-    }
     let data = Path::new("/data");
-    let lease = Lease::from_file(data, unsafe { File::from_raw_fd(fd) })?;
-    unsafe {
-        libc::umask(0o077);
-    }
-    crate::isolation::landlock(&[("/data", RIGHTS)])?;
-    drop(crate::isolation::exec_gate()?);
+    let lease = worker(fd)?;
     loop {
         let at = std::time::Instant::now();
         if crate::logbook::retention(&lease).is_err() {

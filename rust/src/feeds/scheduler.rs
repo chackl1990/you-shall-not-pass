@@ -121,10 +121,24 @@ impl Job {
         })
     }
 }
+// Refreshed country files live in a dedicated writable directory. Continue
+// reading old installations in place until the first successful refresh.
+fn current_geo(data: &Path) -> std::path::PathBuf {
+    let dir = data.join("geoip");
+    if ["country.mmdb", "country.ipdeny"]
+        .iter()
+        .any(|name| dir.join(name).exists())
+    {
+        dir
+    } else {
+        data.to_owned()
+    }
+}
 pub fn source<'a>(data: &Path, s: &'a Value) -> &'a str {
     if let Some(value) = s["geoip_source"].as_str() {
         return value;
     }
+    let data = current_geo(data);
     match s["geoip_url"].as_str().unwrap_or("") {
         COUNTRY_URL => "ipdeny",
         "" if s["geoip_disabled"] == true
@@ -159,6 +173,8 @@ impl Update {
         let mut publish = true;
         if let Some((name, bytes, source)) = &self.geo {
             version = source.clone();
+            let store = data.join("geoip");
+            let data = store.as_path();
             let identical = old.as_ref().is_some_and(|(_, v, _)| v == source)
                 && read_geo(data, name).is_ok_and(|current| current == *bytes);
             if !identical {
@@ -362,9 +378,10 @@ pub fn run(data: &Path, lease: &Lease, socket: UnixDatagram) -> Result<()> {
     if !meta.is_dir() || meta.uid() != 0 || meta.mode() & 0o022 != 0 {
         return Err("untrusted range directory".into());
     }
+    let geo = current_geo(data);
     for file in ["country.ipdeny", "country.mmdb"] {
-        if data.join(file).try_exists()? {
-            if let Ok(bytes) = read_geo(data, file) {
+        if geo.join(file).try_exists()? {
+            if let Ok(bytes) = read_geo(&geo, file) {
                 table::write(directory, "geoip", &bytes, false)?
             }
             break;
@@ -449,7 +466,13 @@ pub fn serve(fd: i32) -> Result<()> {
     let data = Path::new("/data");
     let lease = Lease::from_file(data, unsafe { File::from_raw_fd(fd) })?;
     let write = 2 | 4 | 8 | 32 | 256 | 16384;
-    let mut paths = vec![("/data", write), (DIRECTORY, write)];
+    let mut paths = crate::isolation::database()?;
+    paths.extend([(GEOIP, write), (DIRECTORY, write)]);
+    for old in ["/data/country.mmdb", "/data/country.ipdeny"] {
+        if Path::new(old).try_exists()? {
+            paths.push((old, 4));
+        }
+    }
     for p in ["/etc/hosts", "/etc/resolv.conf"] {
         if Path::new(p).exists() {
             paths.push((p, 4))

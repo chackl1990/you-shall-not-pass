@@ -24,6 +24,10 @@ Older snapshots can contain individual access events and peer IP addresses.
 
 ## Management console
 
+The supervisor creates, verifies, restores and removes local backups. Management sends fixed requests through a private channel and displays the authorized snapshot list and results. Its helpers receive access to individual live database files and specific working folders. Management, Public, Relay, Angie and Certificates cannot list the backup directory or open, create, replace or delete its archives. Landlock does not hide all file metadata for a known path. These rules apply inside the service. They do not restrict the Docker host or another mount of the same files.
+
+Every new manual, scheduled, safety and offline snapshot goes through the same full checksum verification as **Verify**. The supervisor reads the completed ZIP or folder before publishing it. A failure during creation or verification leaves previous copies in place. **Last verified** shows the last successful check of each local snapshot. Run **Verify** again after storage changes or before relying on an old copy. The timestamp does not guarantee that the contents are still intact.
+
 An administrator can open **Operations → Backups** and choose **Create backup** while the service is running. Manual backups, scheduled backups and safety copies made before a restore are individual ZIP files in `/data/backups` (mode 0600). Existing backup directories remain usable. Use the complete filename including `.zip` to restore directly. Keep each archive intact. The manifest records empty directories and supported legacy certificate links. ZIP compression provides no encryption. Allow space for temporary uncompressed files during creation, verification and restore. The ZIP format supports up to 16 GiB of file contents and a 16 MiB manifest. The console can verify checksums or delete a named
 snapshot. Keys, file contents and downloads are never served through this
 page. Keep separate encrypted backups outside the data volume. A local
@@ -34,7 +38,7 @@ The service keeps the owner, mode and ACL of an existing `/data` or `/data/backu
 The scheduler starts disabled. Select **Hourly**, **Daily** or **Weekly** and
 keep between 1 and 100 scheduled snapshots. Saving starts a fresh interval
 of 1, 24 or 168 hours. The console displays the due time in browser time.
-At startup and then hourly a dedicated worker tries to remove expired
+At startup and then hourly the supervisor tries to remove expired
 database history and checks the schedule. A retention error is logged
 independently of the backup check.
 A backup can therefore start about an hour after its due time. Only one missed
@@ -45,7 +49,7 @@ A successful scheduled backup prunes
 older scheduled copies beyond the configured count. It leaves manual
 snapshots untouched. Review the audit log for backup operations.
 
-The online worker pins a SQLite read snapshot, including committed WAL
+The supervisor pins a SQLite read snapshot, including committed WAL
 changes. It holds a write reservation while capturing local files and
 coordinates with the certificate worker. Reading the proxy configuration
 remains possible, but writes may wait. It then copies SQLite pages through
@@ -67,14 +71,14 @@ Restoring replaces the database, master key, certificates, local providers and c
 
 ### Recover from a console snapshot offline
 
-Use the identifier shown under **Backup file or directory**. With the default bind mount, a new project name still points to the same directory. Stop the service and keep the original directory intact. The example assumes a separate, empty destination next to the original. Replace BACKUP_NAME before running the restore.
+Use the identifier shown under **Snapshot**. With the default bind mount, a new project name still points to the same directory. Stop the service and keep the original directory intact. The example assumes a separate, empty destination next to the original. Replace BACKUP_NAME before running the restore.
 
 ```sh
 docker compose stop ysnp
 umask 077
 mkdir ./data-recovered
 docker compose run --rm --no-deps --pull never -v "$PWD/data:/previous:ro" -v "$PWD/data-recovered:/data" ysnp \
-  ysnp-management backup restore /previous/backups/BACKUP_NAME
+  backup restore /previous/backups/BACKUP_NAME
 ```
 
 After successful verification, change the Compose mount to `./data-recovered:/data`, review the providers and access policy and start the service with `docker compose up -d`.
@@ -90,16 +94,16 @@ refuses to proceed while it is running. Use a private, trusted filesystem on
 which only the operator can alter the snapshot or data.
 
 Run in the project directory with the local image already built. Choose a
-fresh filename ending in `.zip` for each backup. A destination without this suffix uses the legacy directory format. Use the same [Compose files, project and data path](rust-migration.md#manual-compose-commands) as the service. Bind the backup directory separately. The offline worker takes its own Landlock rules from these paths.
+fresh filename ending in `.zip` for each backup. A destination without this suffix uses the legacy directory format. Use the same [Compose files, project and data path](rust-migration.md#manual-compose-commands) as the service. Bind the backup directory separately. The supervisor derives a separate Landlock policy for this command. Creation already verifies the finished copy. The second command illustrates how to check it again later.
 
 ```sh
 umask 077
 mkdir -p "$PWD/backups"
 docker compose stop ysnp
 docker compose run --rm --no-deps --pull never -v "$PWD/backups:/backups" ysnp \
-  ysnp-management backup create /backups/before-change.zip
+  backup create /backups/before-change.zip
 docker compose run --rm --no-deps --pull never -v "$PWD/backups:/backups:ro" ysnp \
-  ysnp-management backup verify /backups/before-change.zip
+  backup verify /backups/before-change.zip
 docker compose start ysnp
 ```
 
@@ -120,7 +124,7 @@ umask 077
 mkdir ./data-recovered
 docker compose run --rm --no-deps --pull never -v "$PWD/data-recovered:/data" \
   -v "$PWD/backups:/backups:ro" ysnp \
-  ysnp-management backup restore /backups/before-change.zip
+  backup restore /backups/before-change.zip
 ```
 
 After successful verification, update the Compose mount to `./data-recovered:/data` and start the service. When migrating from a named volume, an empty `./data` can instead be used for both the restore and deployment. Check HTTPS, sign in again and verify access policies, stream port mappings and certificates before switching production traffic. To roll back, stop the recovered service before restoring the original mount.

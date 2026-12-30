@@ -292,10 +292,8 @@ fn jobs(mode: &str, fd: &str) -> Result<()> {
     let lock = Lease::from_file(dir, unsafe { File::from_raw_fd(fd) })?;
     lock.check(dir)?;
     certificates::prepare(dir)?;
-    let mut files = vec![
-        ("/data", renewal::SQLITE),
-        ("/data/certificates", renewal::FILES),
-    ];
+    let mut files = ysnp::isolation::database()?;
+    files.push(("/data/certificates", renewal::FILES));
     if mode == "renew" {
         files.push(("/run/ysnp-jobs", 8 | 512));
         for file in ["/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf"] {

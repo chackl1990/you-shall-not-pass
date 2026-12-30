@@ -421,14 +421,21 @@ pub(super) fn make(data: &Path, lease: &Lease, location: &Path) -> Result<()> {
     if location.extension().is_some_and(|s| s == "zip") {
         let path = work.0.join("snapshot.zip");
         pack(&files, &path, &index)?;
-        publish(&path, location)?;
+        // Read the finished archive through the same verifier as the manual
+        // Verify action. Publish only that verified inode, never a partial ZIP.
+        verified_publish(&path, location)?;
     } else {
         write_file(&folder.join("manifest.json"), &encoded(&index)?)?;
-        publish(&folder, location)?;
+        verified_publish(&folder, location)?;
     }
     File::open(parent)?.sync_all()?;
     Ok(())
 }
+pub(super) fn verified_publish(source: &Path, location: &Path) -> Result<()> {
+    materialize(source, None)?;
+    publish(source, location)
+}
+
 pub(super) fn restore_empty(data: &Path, src: &Path) -> Result<()> {
     for item in data.read_dir()? {
         if item?.file_name() != ".offline.lock" {

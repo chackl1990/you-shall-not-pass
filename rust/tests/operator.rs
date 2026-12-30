@@ -69,11 +69,17 @@ fn operator_rejects_bad_arguments_and_active_sites() -> Result<()> {
     assert_eq!(data.join("master.key").metadata()?.mode() & 0o077, 0);
     let archive = site.0.join("private copy.zip");
     let file = archive.to_str().ok_or("invalid test path")?;
-    for args in [
-        &["status"][..],
-        &["backup", "create", file],
-        &["migration", "preview"],
-    ] {
+    // The Management binary no longer accepts any backup command. Exercise
+    // the supervisor's offline operation here, independent of host Landlock.
+    assert_eq!(run(&["backup", "create", file])?.status.code(), Some(2));
+    let backup = |dir: &Path, action| ysnp::backups::offline(dir, action, &archive);
+    assert!(
+        backup(&data, "create")
+            .unwrap_err()
+            .to_string()
+            .contains("Stop YouShallNotPass")
+    );
+    for args in [&["status"][..], &["migration", "preview"]] {
         let result = run(args)?;
         assert!(!result.status.success());
         assert!(String::from_utf8_lossy(&result.stderr).contains("Stop YouShallNotPass"));
@@ -97,16 +103,12 @@ fn operator_rejects_bad_arguments_and_active_sites() -> Result<()> {
             .status
             .success()
     );
-    assert!(run(&["backup", "create", file])?.status.success());
-    assert!(run(&["backup", "verify", file])?.status.success());
-    assert!(!run(&["backup", "restore", file])?.status.success());
+    backup(&data, "create")?;
+    backup(&data, "verify")?;
+    assert!(backup(&data, "restore").is_err());
     let restored = site.0.join("restored");
     fs::DirBuilder::new().mode(0o700).create(&restored)?;
-    assert!(
-        site.invoke(&restored, &["backup", "restore", file])?
-            .status
-            .success()
-    );
+    backup(&restored, "restore")?;
     assert_eq!(site.invoke(&restored, &["status"])?.stdout, before.stdout);
     Ok(())
 }

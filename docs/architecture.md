@@ -33,6 +33,8 @@ The [Compose policy](../compose.yaml) drops all capabilities before adding the s
 
 ### Storage
 
+Only the supervisor can open [local backups](backup.md). It verifies new archives before publishing them or pruning older scheduled copies. The other processes inherit a Landlock policy before execution with no grant on the data directory as a whole. Database writers share individual files pinned by the supervisor’s WAL connection.
+
 The writable installation lives at `/data`. Preserve `gate.sqlite`, `master.key`, certificates, backups and hidden files together. The key must match the database. Keep one writer for the entire installation. The existing `.offline.lock` coordinates the running service with recovery, backup and import commands. Never delete that lock to force concurrent access.
 
 The optional `/migration` mount is a **read-only NPM snapshot**. Existing installations are opened directly at `/data`. No copy to `/migration` is needed for them. The [migration guide](rust-migration.md#use-existing-data) explains how to preserve a bind or named volume.

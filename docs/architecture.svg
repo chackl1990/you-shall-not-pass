@@ -231,7 +231,7 @@
     <text x="644" y="1230" class="name" style="fill:#fff" text-anchor="start">ysnp-supervisor</text>
     <text x="1116" y="1229" class="tag" style="fill:#b9dfdc" text-anchor="end">PID 1</text>
     <text x="644" y="1264" class="body" style="fill:#e0f6f3" text-anchor="start">Locks the installation and enforces Landlock.</text>
-    <text x="644" y="1293" class="body" style="fill:#e0f6f3" text-anchor="start">Starts workers and supervises Angie.</text>
+    <text x="644" y="1293" class="body" style="fill:#e0f6f3" text-anchor="start">Starts workers and verifies backups.</text>
     <text x="644" y="1322" class="body" style="fill:#e0f6f3" text-anchor="start">Verifies signed updates and handles rollback.</text>
     <text x="644" y="1351" class="body" style="fill:#e0f6f3" text-anchor="start">Checks each route change with angie -t.</text>
     <rect x="1240" y="1193" width="478" height="174" rx="16" fill="#fff" stroke="#c2d5dd" stroke-width="2"/>

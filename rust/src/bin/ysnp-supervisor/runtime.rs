@@ -121,8 +121,26 @@ fn routing(value: Option<&OsStr>) -> Result<&'static str> {
 
 // Both the guard and the gateway drop privileges after their own setup.
 // No environment data or file descriptors are inherited from the launcher.
+// Populated once after opening the live WAL and before launching any worker.
+// The broker inherits the same sealed rules on fork. No pre-exec hook allocates.
+static HELPERS: std::sync::OnceLock<ysnp::isolation::Ruleset> = std::sync::OnceLock::new();
+static LISTENERS: std::sync::OnceLock<ysnp::isolation::Ruleset> = std::sync::OnceLock::new();
+pub(super) fn restrict_service(command: &mut Command) {
+    unsafe {
+        command.pre_exec(|| {
+            HELPERS
+                .get()
+                .ok_or_else(|| io::Error::from_raw_os_error(libc::EPERM))?
+                .enforce()
+        });
+    }
+}
+
 fn root_command(dir: &Path, binary: &str, mode: &str) -> Command {
     let mut command = Command::new(dir.join(binary));
+    if binary != "ysnp-supervisor" {
+        restrict_service(&mut command);
+    }
     command
         .env_clear()
         .arg(mode)
@@ -280,6 +298,10 @@ fn worker(dir: &Path, role: Worker<'_>) -> Result<i32> {
     unsafe {
         command.pre_exec(move || {
             reset_child()?;
+            LISTENERS
+                .get()
+                .ok_or_else(|| io::Error::from_raw_os_error(libc::EPERM))?
+                .enforce()?;
             let first = if let Some((fd, profile, batch)) = channel {
                 libc::signal(libc::SIGUSR1, libc::SIG_IGN);
                 check(libc::dup2(fd, 3))?;
@@ -704,6 +726,21 @@ pub(super) fn launch(dir: &Path, mode: &str) -> Result<()> {
     // Open before starting the first read-only helper and retain for the
     // service lifetime. Never pass this SQLite connection to any worker.
     let _journal = lease.as_ref().map(|lock| lock.journal(data)).transpose()?;
+    if mode == "run" && lease.is_some() {
+        // Only PID 1 creates installation subdirectories. Never change host
+        // directory permissions or give a worker a grant on /data itself.
+        ysnp::certificates::prepare(data)?;
+        if routing == "live" {
+            ysnp::logbook::prepare_storage()?;
+            ysnp::feeds::prepare_storage()?;
+        }
+    }
+    HELPERS
+        .set(ysnp::isolation::service(true, lease.is_some())?)
+        .map_err(|_| "duplicate worker policy")?;
+    LISTENERS
+        .set(ysnp::isolation::service(false, false)?)
+        .map_err(|_| "duplicate listener policy")?;
     let mask = block_signals()?;
     let mut directory = dir.to_path_buf();
     let mut guard = 0;
@@ -831,7 +868,7 @@ pub(super) fn launch(dir: &Path, mode: &str) -> Result<()> {
                 ysnp::backups::confirm(data, lock, trial)?;
             }
             let fd = lock.fd();
-            let mut job = root_command(dir, "ysnp-management", "snapshots");
+            let mut job = root_command(Path::new("/usr/local/bin"), "ysnp-supervisor", "snapshots");
             job.arg(fd.to_string());
             unsafe {
                 job.pre_exec(move || check(libc::fcntl(fd, libc::F_SETFD, 0)));

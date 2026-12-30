@@ -106,6 +106,9 @@ fn main() -> ysnp::Result<()> {
             let args = std::env::args().collect::<Vec<_>>();
             inspect_data(Some((&args[2], &args[3])))?;
         }
+        Some("ready") if std::env::var("YSNP_RUST_ROUTING").as_deref() == Ok("live") => {
+            operator::healthcheck()?
+        }
         Some("ready") => ready()?,
         Some("serve") => server::serve()?,
         Some("token") if std::env::args().len() == 2 => server::token(false)?,

@@ -91,7 +91,11 @@ fn alternate(host: &Value, mode: &str) -> Result<String> {
     if !matches!(scheme, "http" | "https")
         || ip.is_unspecified()
         || ip.is_multicast()
-        || ip.is_loopback() && matches!(port, 80 | 443 | 8181 | 8182 | 19080 | 19081 | 19443)
+        || ip.is_loopback()
+            && matches!(
+                port,
+                80 | 81 | 82 | 443 | 8181 | 8182 | 19080 | 19081 | 19443
+            )
         || (field(host, "target", "")?
             .split('/')
             .next()

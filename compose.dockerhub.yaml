@@ -1,45 +1,74 @@
-# Standalone, no checkout required. Pin YSNP_IMAGE in .env for reproducible deployments.
+# Use an explicitly selected Rust image. Existing Ruby tags cannot start this runtime.
 services:
   gate:
-    image: ${YSNP_IMAGE:-chackl/you-shall-not-pass:prerelease}
+    image: ${YSNP_IMAGE:?Set YSNP_IMAGE to the published Rust image or digest}
+    pull_policy: missing
     restart: unless-stopped
-    healthcheck:
-      disable: true
-    init: true
     user: "0:0"
-    security_opt: [no-new-privileges:true]
-    cap_drop: [ALL]
-    cap_add: [NET_BIND_SERVICE, SETGID, DAC_OVERRIDE, CHOWN]
-    ports:
-      - "80:80"
-      - "443:443"
-      - "443:443/udp"
-      - "81:81"
-      # HTTP only. Restrict this port to the monitoring network.
-      - "82:82"
-      # Publish each additional stream port explicitly, for example
-      # - "25565:25565/tcp"
-      # - "25565:25565/udp"
     ulimits:
       nofile:
         soft: 8192
         hard: 8192
     mem_limit: ${YSNP_MEMORY_LIMIT:-512m}
     memswap_limit: ${YSNP_MEMORY_LIMIT:-512m}
-    tmpfs:
-      - /tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777
-    volumes:
-      - ./data:/data
-      - gems:/app/gems
-      # Optional read-only GitHub REST API token for application updates
-      # - /etc/ysnp/github_token:/run/secrets/ysnp_github_token:ro
-      # Mount the trusted update public key here (never the private key):
-      # - ./ysnp-signing-public.pem:/etc/ysnp-update-signing.pub:ro
     environment:
-      YSNP_PORTAL_WORKERS: ${YSNP_PORTAL_WORKERS:-8}
-      YSNP_LANDLOCK_MODE: ${YSNP_LANDLOCK_MODE:-}
-      TZ: ${TZ:-Europe/Vienna}
+      NRG_IPV6: "${NRG_IPV6:-1}"
+      NPM_API: "${NPM_API:-1}"
+      GATE_MANAGER_PREVIEW: "${GATE_MANAGER_PREVIEW:-0}"
+      GATE_REVISION: "${GATE_REVISION:-unknown}"
+      GATE_LATEST_REVISION: "${GATE_LATEST_REVISION:-unknown}"
+      YSNP_RUST_METRICS: "${YSNP_RUST_METRICS:-1}"
+      YSNP_RUST_ROUTING: "live"
+      NRG_POWERDNS_HOST: "${NRG_POWERDNS_HOST:-}"
+      YSNP_DNS_RFC2136_SERVER: "${YSNP_DNS_RFC2136_SERVER:-}"
+      YSNP_DNS_ACMEDNS_HOST: "${YSNP_DNS_ACMEDNS_HOST:-}"
+      YSNP_DNS_CLOUDXNS_HOST: "${YSNP_DNS_CLOUDXNS_HOST:-}"
+      YSNP_DNS_CPANEL_HOST: "${YSNP_DNS_CPANEL_HOST:-}"
+      YSNP_DNS_DIRECTADMIN_HOST: "${YSNP_DNS_DIRECTADMIN_HOST:-}"
+      YSNP_DNS_EDGEDNS_HOST: "${YSNP_DNS_EDGEDNS_HOST:-}"
+      YSNP_DNS_ISPCONFIG_HOST: "${YSNP_DNS_ISPCONFIG_HOST:-}"
+      YSNP_DNS_PLESK_HOST: "${YSNP_DNS_PLESK_HOST:-}"
+    ports:
+      - "80:80/tcp"
+      - "443:443/tcp"
+      - "443:443/udp"
+      # Limit management and metrics to trusted networks in the host firewall.
+      - "${YSNP_MANAGEMENT_PORT:-81}:81/tcp"
+      - "${YSNP_METRICS_PORT:-82}:82/tcp"
+      # Publish each additional stream port explicitly, for example
+      # - "25565:25565/tcp"
+      # - "25565:25565/udp"
+    volumes:
+      - "${YSNP_DATA_DIR:-./data}:/data"
+      # Optional read-only GitHub REST API token for signed releases
+      # - /etc/ysnp/github_token:/run/secrets/ysnp_github_token:ro
+      - updates:/var/lib/ysnp-updates
+      - gateway:/var/lib/ysnp-gateway
+      - console:/var/lib/ysnp-console
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [SYS_CHROOT, SETUID, SETGID, KILL, NET_BIND_SERVICE]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 128
+    tmpfs:
+      - /run/ysnp:rw,noexec,nosuid,nodev,size=1m,uid=112,gid=0,mode=2710
+      - /run/ysnp-members:rw,noexec,nosuid,nodev,size=1m,uid=0,gid=111,mode=2710
+      - /run/ysnp-sources:rw,noexec,nosuid,nodev,size=160m,uid=0,gid=0,mode=0711
+      - /run/ysnp-patch:rw,noexec,nosuid,nodev,size=160m,uid=0,gid=0,mode=0700
+      # PID 1 alone can publish a verified signed pair. Angie receives only
+      # the active executable and module in its per-inode Landlock policy.
+      - /opt/angie/run/engine:rw,exec,nosuid,nodev,size=72m,uid=0,gid=0,mode=0755
+      - /run/ysnp-jobs:rw,noexec,nosuid,nodev,size=16m,uid=0,gid=0,mode=0700
+      - /opt/angie/run/ysnp:rw,noexec,nosuid,nodev,size=1m,uid=100,gid=111,mode=2750
+      - /opt/angie/run/console:rw,noexec,nosuid,nodev,size=1m,uid=110,gid=101,mode=2750
+      - /opt/angie/run/config:rw,noexec,nosuid,nodev,size=16m,uid=0,gid=101,mode=2750
+      - /opt/angie/run/gateway:rw,noexec,nosuid,nodev,size=1m,uid=111,gid=101,mode=2750
+      - /opt/angie/run/certificates:rw,noexec,nosuid,nodev,size=1m,uid=112,gid=101,mode=2750
+      - /run/ysnp-management:rw,noexec,nosuid,nodev,size=1m,uid=110,gid=110,mode=0700
+      - /opt/angie/var/log/angie:rw,noexec,nosuid,nodev,size=32m,uid=100,gid=101,mode=0700
+      - /opt/angie/var/cache/angie:rw,noexec,nosuid,nodev,size=96m,uid=100,gid=101,mode=0700
     stop_grace_period: 30s
-
 volumes:
-  gems:
+  console:
+  gateway:
+  updates:

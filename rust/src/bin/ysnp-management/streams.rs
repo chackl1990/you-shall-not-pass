@@ -136,7 +136,10 @@ impl Snapshot {
                     .iter()
                     .any(|&k| row.get(k).is_some_and(|v| !v.is_boolean()))
                 || if live {
-                    matches!(incoming, 80 | 443 | 8181 | 8182 | 19081 | 19082 | 19083)
+                    matches!(
+                        incoming,
+                        80 | 81 | 82 | 443 | 8181 | 8182 | 19081 | 19082 | 19083
+                    )
                 } else {
                     reserved(incoming)
                 }
@@ -154,7 +157,10 @@ impl Snapshot {
                 || matches!(target, IpAddr::V6(v) if v.is_unicast_link_local())
                 || target.is_loopback()
                     && if live {
-                        matches!(destination, 80 | 443 | 8181 | 8182 | 19081 | 19082 | 19083)
+                        matches!(
+                            destination,
+                            80 | 81 | 82 | 443 | 8181 | 8182 | 19081 | 19082 | 19083
+                        )
                     } else {
                         reserved(destination)
                     }

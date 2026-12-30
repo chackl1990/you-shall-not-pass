@@ -216,7 +216,7 @@ fn worker(dir: &Path, role: Worker<'_>) -> Result<i32> {
         return Err("unsafe worker executable".into());
     }
     let program = CString::new(binary.as_os_str().as_bytes())?;
-    let descriptor = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 6) };
+    let descriptor = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 7) };
     check(descriptor)?;
     let executable = unsafe { File::from_raw_fd(descriptor) };
     let exe = executable.as_raw_fd();
@@ -232,6 +232,19 @@ fn worker(dir: &Path, role: Worker<'_>) -> Result<i32> {
     // Only async-signal-safe operations between fork and exec. The certificate
     // service inherits no private descriptors. Its ELF may itself be FD 3 and
     // must remain open until execveat succeeds, hence CLOSE_RANGE_CLOEXEC.
+    // Bind privileged ports before changing UID. The HTTPS worker inherits
+    // this socket and no network capability.
+    let live = std::env::var("YSNP_RUST_ROUTING").as_deref() == Ok("live");
+    let listener = if channel.is_some() && live {
+        let dual = std::env::var("NRG_IPV6").as_deref() != Ok("0");
+        let socket = std::net::TcpListener::bind(if dual { "[::]:81" } else { "0.0.0.0:81" })?;
+        let fd = unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 10) };
+        check(fd)?;
+        Some(unsafe { File::from_raw_fd(fd) })
+    } else {
+        None
+    };
+    let console = listener.as_ref().map(AsRawFd::as_raw_fd);
     let port = if channel.is_none() {
         Some(
             if std::env::var("YSNP_RUST_ROUTING").as_deref() == Ok("live") {
@@ -241,7 +254,7 @@ fn worker(dir: &Path, role: Worker<'_>) -> Result<i32> {
             },
         )
     } else {
-        None
+        console.map(|_| c"81")
     };
     unsafe {
         command.pre_exec(move || {
@@ -254,7 +267,13 @@ fn worker(dir: &Path, role: Worker<'_>) -> Result<i32> {
                 check(libc::fcntl(4, libc::F_SETFD, 0))?;
                 check(libc::dup2(batch, 5))?;
                 check(libc::fcntl(5, libc::F_SETFD, 0))?;
-                6u32
+                if let Some(fd) = console {
+                    check(libc::dup2(fd, 6))?;
+                    check(libc::fcntl(6, libc::F_SETFD, 0))?;
+                    7u32
+                } else {
+                    6u32
+                }
             } else {
                 3u32
             };
@@ -611,6 +630,19 @@ pub(super) fn launch(dir: &Path, mode: &str) -> Result<()> {
         _ => return Err("YSNP_RUST_METRICS must be 0 or 1".into()),
     };
     let data = Path::new("/data");
+    // A brand new Docker bind or named volume is usually created as 0755.
+    // Never change existing data permissions or follow a directory link.
+    if mode == "run" && routing == "live" && data.try_exists()? {
+        let meta = data.symlink_metadata()?;
+        if meta.is_dir()
+            && meta.uid() == 0
+            && meta.mode() & 0o077 != 0
+            && data.read_dir()?.next().is_none()
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(data, fs::Permissions::from_mode(0o700))?;
+        }
+    }
     let mut trial = None;
     let lease = if data.try_exists()? && ysnp::store::managed::writable(data)? {
         let lock = ysnp::store::managed::Lease::acquire(data)?;

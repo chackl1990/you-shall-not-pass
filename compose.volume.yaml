@@ -1,8 +1,8 @@
-# Optional Docker-managed storage. Use consistently for this installation.
+# Docker-managed storage. An explicit name can retain a previous Ruby volume.
 services:
   gate:
     volumes:
       - data:/data
-
 volumes:
   data:
+    name: ${YSNP_DATA_VOLUME:-${COMPOSE_PROJECT_NAME}_data}

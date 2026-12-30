@@ -153,7 +153,10 @@ fn tokens(listener: UnixListener, state: Arc<Mutex<Access>>) {
                 continue;
             }
             let Ok(mut auth) = state.lock() else { continue };
-            if mode == *b"S" && auth.setup.is_none() || !matches!(mode[0], b'S' | b'T') {
+            if auth.setup.is_none()
+                && (mode == *b"S" || auth.admin.as_ref().is_some_and(|p| p.managed))
+                || !matches!(mode[0], b'S' | b'T')
+            {
                 continue;
             }
             let code = auth.issue();
@@ -1394,7 +1397,17 @@ pub(super) fn serve() -> Result<()> {
     let batch = unsafe { UnixStream::from_raw_fd(5) };
     batch.peer_addr()?;
     batch.set_read_timeout(Some(Duration::from_secs(1250)))?;
-    let tcp = TcpListener::bind("0.0.0.0:8181")?;
+    let tcp = match std::env::args().nth(2).as_deref() {
+        Some("81") if managed && unsafe { libc::fcntl(6, libc::F_GETFD) } >= 0 => {
+            let listener = unsafe { TcpListener::from_raw_fd(6) };
+            if listener.local_addr()?.port() != 81 {
+                return Err("invalid management listener".into());
+            }
+            listener
+        }
+        None => TcpListener::bind("0.0.0.0:8181")?,
+        _ => return Err("unexpected management listener".into()),
+    };
     let proxy = managed.then(console_socket).transpose()?;
     let tls = Arc::new(Mutex::new(tls_config(&mut snapshot)?));
     let listener = UnixListener::bind(SOCKET)?;

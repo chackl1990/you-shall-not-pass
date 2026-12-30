@@ -7,7 +7,8 @@ work=$(cd -P -- "$work" && pwd -P)
 trap 'rm -rf "$work"' EXIT
 cp install.sh upgrade.sh update.sh "$work/"
 mkdir -p "$work/dockerbuild/rust"
-cp dockerbuild/rust/build.sh "$work/dockerbuild/rust/"
+cp dockerbuild/rust/build.sh dockerbuild/rust/preview-install.sh dockerbuild/rust/preview-upgrade.sh "$work/dockerbuild/rust/"
+export YSNP_PREVIEW=1
 unset YSNP_RUST_ROUTING INSTALLED_ROUTING YSNP_RUST_METRICS INSTALLED_METRICS
 export TEST_ROOT="$work" PATH="$work:$PATH"
 # Never inherit the production checkout's Compose settings.
@@ -30,7 +31,7 @@ if [ "$1" != compose ] && [ "$1" != inspect ]; then
         'exec buildx_buildkit_ysnp-rust-dev-half0 cat /sys/fs/cgroup/cpu.max') [ "${V1:-0}" = 0 ] || exit 1; echo "${EFFECTIVE:-${QUOTA:-400000}} 100000" ;;
         'exec buildx_buildkit_ysnp-rust-dev-half0 cat /sys/fs/cgroup/cpu/cpu.cfs_quota_us') echo "${EFFECTIVE:-${QUOTA:-400000}}" ;;
         'exec buildx_buildkit_ysnp-rust-dev-half0 cat /sys/fs/cgroup/cpu/cpu.cfs_period_us') echo 100000 ;;
-        'buildx build --builder ysnp-rust-dev-half --pull --load --tag ysnp-rust-dev-angie:local --build-arg CARGO_BUILD_JOBS='*' --file dockerbuild/rust/Dockerfile .') exit "${BUILD:-0}" ;;
+        'buildx build --builder ysnp-rust-dev-half --pull --load --tag ysnp-rust-dev-angie:local --build-arg GATE_REVISION='*' --build-arg CARGO_BUILD_JOBS='*' --file dockerbuild/rust/Dockerfile .') exit "${BUILD:-0}" ;;
         'buildx rm --keep-state ysnp-rust-dev-half') ;;
         *) exit 98 ;;
     esac

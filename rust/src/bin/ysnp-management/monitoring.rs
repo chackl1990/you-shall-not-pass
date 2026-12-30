@@ -348,12 +348,21 @@ pub(super) fn serve(scrape: bool) -> Result<()> {
             None
         }
     };
+    let listener = if (live && scrape) || monitor.as_ref().is_some_and(|m| m.auth.is_some()) {
+        let dual = live && std::env::var("NRG_IPV6").as_deref() != Ok("0");
+        let address = match (live, dual) {
+            (true, true) => "[::]:82",
+            (true, false) => "0.0.0.0:82",
+            _ => "0.0.0.0:8182",
+        };
+        Some(TcpListener::bind(address)?)
+    } else {
+        None
+    };
     isolate()?;
     let local = UnixListener::bind_addr(&address()?)?;
-    if (live && scrape) || monitor.as_ref().is_some_and(|m| m.auth.is_some()) {
+    if let Some(tcp) = listener {
         let m = monitor.clone();
-        let dual = live && std::env::var("NRG_IPV6").as_deref() != Ok("0");
-        let tcp = TcpListener::bind(if dual { "[::]:8182" } else { "0.0.0.0:8182" })?;
         // A slow scrape must never delay the admin console. One blocking
         // listener bounds memory use without spawning a thread per client.
         std::thread::Builder::new()

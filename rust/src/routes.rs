@@ -82,7 +82,11 @@ fn challenge(host: &Value) -> Result<String> {
     let port = host.get("acme_port").map(number).transpose()?.unwrap_or(80);
     if ip.is_unspecified()
         || ip.is_multicast()
-        || ip.is_loopback() && matches!(port, 80 | 443 | 8181 | 8182 | 19080 | 19081 | 19443)
+        || ip.is_loopback()
+            && matches!(
+                port,
+                80 | 81 | 82 | 443 | 8181 | 8182 | 19080 | 19081 | 19443
+            )
     {
         return Err("invalid or recursive HTTP-01 destination".into());
     }
@@ -304,7 +308,11 @@ fn proxy_location(
     let port = number(&host["port"])?;
     if ip.is_unspecified()
         || ip.is_multicast()
-        || ip.is_loopback() && matches!(port, 80 | 443 | 8181 | 8182 | 19080 | 19081 | 19443)
+        || ip.is_loopback()
+            && matches!(
+                port,
+                80 | 81 | 82 | 443 | 8181 | 8182 | 19080 | 19081 | 19443
+            )
     {
         return Err("invalid or recursive destination".into());
     }

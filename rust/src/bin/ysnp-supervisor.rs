@@ -141,6 +141,41 @@ fn main() -> Result<()> {
         [op, mode] if op == "launch" && matches!(mode.as_str(), "run" | "check") => {
             releases::command(&args, &VerifyingKey::from_public_key_pem(KEY)?)
         }
+        [op, bin, rest @ ..]
+            if op == "launch"
+                && matches!(
+                    bin.as_str(),
+                    "ysnp-management" | "/usr/local/bin/ysnp-management"
+                ) =>
+        {
+            use std::os::unix::process::CommandExt;
+            if rest.first().is_some_and(|s| {
+                !matches!(
+                    s.as_str(),
+                    "help"
+                        | "-h"
+                        | "--help"
+                        | "isolation"
+                        | "healthcheck"
+                        | "backup"
+                        | "status"
+                        | "migration"
+                        | "migrate"
+                        | "unlock"
+                        | "unblock"
+                        | "reset-password"
+                        | "reset-management"
+                        | "check-store"
+                )
+            }) {
+                return Err("unknown operator command".into());
+            }
+            let dir = releases::maintenance::application()?;
+            Err(std::process::Command::new(dir.join("ysnp-management"))
+                .args(rest)
+                .exec()
+                .into())
+        }
         [op, ops @ ..] if op == "update" => update(ops),
         _ => Err("Usage: ysnp-supervisor launch run|check, run, check or update COMMAND".into()),
     }

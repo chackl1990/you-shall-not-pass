@@ -11,6 +11,7 @@ COPY app/public/mark.svg app/public/icon.svg app/public/tabler.min.css app/publi
 COPY dockerbuild/update-signing.pub /src/dockerbuild/update-signing.pub
 # Initial build only. No compiler, source or scripts go into the runtime.
 ARG CARGO_BUILD_JOBS
+ARG GATE_REVISION=unknown
 # Keep intermediate object files out of image layers. Size is a ceiling.
 RUN --mount=type=tmpfs,target=/src/rust/target,size=1073741824 \
     set -eu; test -n "$CARGO_BUILD_JOBS"; target=$(rustc -vV | sed -n 's/^host: //p'); test -n "$target"; \
@@ -18,7 +19,7 @@ RUN --mount=type=tmpfs,target=/src/rust/target,size=1073741824 \
     for task in supervisor management certificates public relay; do \
       if readelf -l "target/$target/release/ysnp-$task" | grep -q INTERP; then exit 1; fi; \
       install -m 0555 "target/$target/release/ysnp-$task" /out/; \
-    done
+    done; printf '%s\n' "$GATE_REVISION" > /revision
 
 # The minimal image strips the debug executable. Restore only the matching
 # executable and module from verified APKs, without running package scripts.
@@ -84,6 +85,7 @@ COPY --from=engine --chmod=0444 /angie.version /etc/ysnp/angie.version
 COPY --from=engine --chmod=0444 /angie.sha256 /etc/ysnp/angie.sha256
 COPY --from=engine /jail/ /opt/angie/
 COPY --from=build /out/ /usr/local/bin/
+COPY --from=build --chmod=0444 /revision /etc/ysnp/revision
 COPY LICENSE /LICENSE
 ENTRYPOINT ["/usr/local/bin/ysnp-supervisor", "launch"]
 CMD ["run"]

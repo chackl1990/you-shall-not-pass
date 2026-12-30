@@ -1,17 +1,13 @@
-# Use with compose.yaml and a trusted checkout. See docs/development.md.
+# Use with compose.yaml for an independent development installation.
 services:
   gate:
-    image: ${YSNP_IMAGE:-ghcr.io/chackl1990/you-shall-not-pass:latest}
-    pull_policy: missing
-    restart: unless-stopped
     ports: !override
-      - "28080:80"
-      - "28443:443"
-      - "28443:443/udp"
-      - "28081:81"
-      - "28082:82"
+      - "127.0.0.1:28080:80"
+      - "127.0.0.1:28443:443"
+      - "127.0.0.1:28443:443/udp"
+      - "127.0.0.1:28081:81"
+      - "127.0.0.1:28082:82"
+    volumes:
+      - "${YSNP_DATA_DIR:-./data-dev}:/data"
     environment:
-      YSNP_METRICS_PUBLIC_PORT: "28082"
-    volumes: !override
-      - ./data-dev:/data
-      - ./app:/app
+      YSNP_METRICS_PORT: "28082"

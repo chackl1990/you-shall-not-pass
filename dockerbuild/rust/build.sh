@@ -7,7 +7,7 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 image=${YSNP_RUST_IMAGE:-ysnp-rust-dev-angie:local}
 builder=ysnp-rust-dev-half
 case "$image" in
-    ysnp-rust-dev-angie:local) ;;
+    ysnp-rust-dev-angie:local|ysnp-rust-gate:local) ;;
     ysnp-rust-test-*:local) builder=${image%:local} ;;
     *) fail 'Unexpected local Rust image name.' ;;
 esac
@@ -51,5 +51,11 @@ else
     effective="$q $p"
 fi
 [ "$effective" = "$quota $period" ] || fail 'Kernel CPU quota unavailable or different. Build cancelled.'
+revision=$(git rev-parse --verify HEAD 2>/dev/null || echo unknown)
+case "$revision" in
+    *[!0-9a-f]*|'') revision=unknown ;;
+    *) [ "${#revision}" -eq 40 ] || revision=unknown ;;
+esac
 docker buildx build --builder "$builder" --pull --load --tag "$image" \
+    --build-arg "GATE_REVISION=$revision" \
     --build-arg "CARGO_BUILD_JOBS=$jobs" --file dockerbuild/rust/Dockerfile .

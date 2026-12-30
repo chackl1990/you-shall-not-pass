@@ -1,0 +1,134 @@
+use crate::Result;
+use argon2::{
+    Algorithm, Argon2, Params, PasswordHash, PasswordHasher, PasswordVerifier, Version,
+    password_hash::{SaltString, rand_core::OsRng},
+};
+use hmac::{Hmac, Mac};
+use rusqlite::Connection;
+use sha1::Sha1;
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
+
+pub fn hash_password(password: &str) -> Result<String> {
+    if password.len() > 512 || password.chars().count() < 10 {
+        return Err("invalid password length".into());
+    }
+    hash_imported(password)
+}
+pub(crate) fn hash_imported(password: &str) -> Result<String> {
+    if !(1..=512).contains(&password.len()) {
+        return Err("invalid imported password".into());
+    }
+    let a = Argon2::new(
+        Algorithm::Argon2id,
+        Version::V0x13,
+        Params::new(32768, 3, 1, None).unwrap(),
+    );
+    Ok(
+        a.hash_password(password.as_bytes(), &SaltString::generate(&mut OsRng))
+            .map_err(|_| "password hash failed")?
+            .to_string(),
+    )
+}
+
+pub struct Verifier(String);
+impl Verifier {
+    pub fn new() -> Result<Self> {
+        Ok(Self(hash_password(
+            SaltString::generate(&mut OsRng).as_str(),
+        )?))
+    }
+    // Caller must pass None for disabled, unknown or out-of-scope accounts.
+    pub fn matches(&self, hash: Option<&str>, password: &str) -> bool {
+        let actual = hash.filter(|_| (1..=512).contains(&password.len()));
+        if let Some(h) = actual {
+            if h.starts_with("$argon2id$")
+                && let Ok(parsed) = PasswordHash::new(h)
+            {
+                return Argon2::default()
+                    .verify_password(password.as_bytes(), &parsed)
+                    .is_ok();
+            }
+            if ["$2a$", "$2b$", "$2y$"]
+                .iter()
+                .any(|prefix| h.starts_with(prefix))
+                && let Ok(result) = bcrypt::verify(password, h)
+            {
+                return result;
+            }
+        }
+        let _ = Argon2::default().verify_password(b"invalid", &PasswordHash::new(&self.0).unwrap());
+        false
+    }
+}
+
+// Preserve existing Base32 enrollments and their database replay keys.
+pub fn accept_code(db: &Connection, secret: &str, code: &str, now: i64) -> Result<bool> {
+    let raw = secret.trim_end_matches('=');
+    if !(8..=128).contains(&raw.len())
+        || code.len() != 6
+        || !code.bytes().all(|b| b.is_ascii_digit())
+        || now < 30
+    {
+        return Ok(false);
+    }
+    let mut key = Vec::new();
+    let (mut bits, mut buf) = (0, 0u16);
+    for b in raw.bytes() {
+        let val = match b.to_ascii_uppercase() {
+            v @ b'A'..=b'Z' => v - b'A',
+            v @ b'2'..=b'7' => v - b'2' + 26,
+            _ => return Ok(false),
+        };
+        buf = (buf << 5) | u16::from(val);
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            key.push((buf >> bits) as u8)
+        }
+    }
+    let mut valid = None;
+    for step in (now / 30 - 1)..=(now / 30 + 1) {
+        let mut mac = Hmac::<Sha1>::new_from_slice(&key)?;
+        mac.update(&step.to_be_bytes());
+        let digest = mac.finalize().into_bytes();
+        let i = usize::from(digest[19] & 15);
+        let num = u32::from_be_bytes(digest[i..i + 4].try_into()?) & 0x7fffffff;
+        if bool::from(
+            code.as_bytes()
+                .ct_eq(format!("{:06}", num % 1000000).as_bytes()),
+        ) {
+            valid = Some(step * 30)
+        }
+    }
+    let Some(stamp) = valid else { return Ok(false) };
+    let id = format!("{:x}", Sha256::digest(secret.as_bytes()));
+    Ok(db.execute("INSERT INTO used_codes(key,at) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET at=excluded.at WHERE used_codes.at<excluded.at",rusqlite::params![id,stamp])?==1)
+}
+#[test]
+fn totp_replay() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    db.execute_batch("CREATE TABLE used_codes(key TEXT PRIMARY KEY,at INTEGER NOT NULL)")?;
+    let key = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+    for (t, c) in [
+        (59, "287082"),
+        (1111111109, "081804"),
+        (1111111111, "050471"),
+        (1234567890, "005924"),
+        (2000000000, "279037"),
+        (20000000000, "353130"),
+    ] {
+        assert!(accept_code(&db, key, c, t)?);
+        assert!(!accept_code(&db, key, c, t)?);
+    }
+    Ok(())
+}
+#[test]
+fn passwords() -> Result<()> {
+    let v = Verifier::new()?;
+    let pass = "migration test";
+    assert!(v.matches(Some(&hash_password(pass)?), pass));
+    assert!(v.matches(Some(&bcrypt::hash(pass, 4)?), pass));
+    assert!(!v.matches(None, pass));
+    Ok(())
+}

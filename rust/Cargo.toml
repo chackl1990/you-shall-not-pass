@@ -1,0 +1,24 @@
+[package]
+name = "ysnp"
+version = "0.1.0-dev.1"
+edition = "2024"
+publish = false
+
+[dependencies]
+libc = "0.2"
+ed25519-dalek = { version = "2", features = ["pem"] }
+sha2 = "0.10"
+serde = {version = "1", features = ["derive"]}
+serde_json = "1"
+
+aes-gcm = "0.10"
+argon2 = "0.5"
+bcrypt = "0.17"
+base64 = "0.22"
+hmac = "0.12"
+sha1 = "0.10"
+subtle = "2"
+rusqlite = {version = "0.37", features = ["bundled","backup"]}
+
+[profile.release]
+strip = true

@@ -6,7 +6,8 @@ work=$(mktemp -d)
 work=$(cd -P -- "$work" && pwd -P)
 trap 'rm -rf "$work"' EXIT
 cp install.sh upgrade.sh update.sh "$work/"
-mkdir -p "$work/dockerbuild/rust"
+mkdir -p "$work/dockerbuild/rust" "$work/rust"
+cp dockerbuild/rust/Compiler.Dockerfile dockerbuild/rust/compile.sh "$work/dockerbuild/rust/"
 cp dockerbuild/rust/build.sh dockerbuild/rust/deploy.sh dockerbuild/rust/preview-install.sh dockerbuild/rust/preview-upgrade.sh "$work/dockerbuild/rust/"
 export YSNP_PREVIEW=1
 unset YSNP_RUST_ROUTING INSTALLED_ROUTING YSNP_RUST_METRICS INSTALLED_METRICS
@@ -60,6 +61,25 @@ if [ "$1" != compose ] && [ "$1" != inspect ]; then
     printf '%s\n' "$*" >>"$TEST_ROOT/calls"
     case "$*" in
         'info --format {{.NCPU}}') echo "${CPUS-8}" ;;
+        'info --format {{json .SecurityOptions}}') echo '["name=seccomp,profile=builtin"]' ;;
+        'image inspect ysnp-rust-compiler:'*) exit "${NO_COMPILER:-0}" ;;
+        'image inspect --format {{.Architecture}} ysnp-rust-compiler:'*) echo "${ARCH:-amd64}" ;;
+        'image inspect --format {{.Id}} ysnp-rust-compiler:'*) echo sha256:localtest ;;
+        'buildx build --builder ysnp-rust-dev-half --pull --output type=cacheonly --tag ysnp-rust-compiler:'*' -')
+            grep -q '^FROM rust:' ;;
+        'buildx build --builder ysnp-rust-dev-half --output type=docker,dest=- --tag ysnp-rust-compiler:'*' -')
+            grep -q '^FROM rust:'
+            printf 'compiler-image'
+            exit "${TOOLCHAIN_EXPORT:-0}" ;;
+        'image load') test "$(cat)" = compiler-image ;;
+        'buildx stop ysnp-rust-dev-half') ;;
+        'run --rm --pull never --name ysnp-rust-dev-half-compiler --read-only '*)
+            case "$*" in *'/data'*|*'docker.sock'*|*'/.git'*|*'--privileged'*) exit 85 ;; esac
+            case "$*" in
+                *'--cpu-period 100000 --cpu-quota '"${QUOTA:-400000}"' --cpu-shares 2 '*"src=$PWD/rust/build,dst=/rust/build "*'src='*'/rust/src,dst=/rust/src,readonly '*' sha256:localtest') ;;
+                *) exit 98 ;;
+            esac
+            exit "${COMPILE:-0}" ;;
         'buildx inspect ysnp-rust-dev-half'|'container inspect buildx_buildkit_ysnp-rust-dev-half0') exit "${EXISTS:-1}" ;;
         'buildx create --name ysnp-rust-dev-half --driver docker-container --driver-opt cpu-period=100000 --driver-opt cpu-quota='*' --driver-opt cpu-shares=2 --driver-opt restart-policy=no') exit "${CREATE:-0}" ;;
         'buildx inspect --bootstrap ysnp-rust-dev-half') exit "${BOOT:-0}" ;;
@@ -69,8 +89,8 @@ if [ "$1" != compose ] && [ "$1" != inspect ]; then
         'exec buildx_buildkit_ysnp-rust-dev-half0 cat /sys/fs/cgroup/cpu.max') [ "${V1:-0}" = 0 ] || exit 1; echo "${EFFECTIVE:-${QUOTA:-400000}} 100000" ;;
         'exec buildx_buildkit_ysnp-rust-dev-half0 cat /sys/fs/cgroup/cpu/cpu.cfs_quota_us') echo "${EFFECTIVE:-${QUOTA:-400000}}" ;;
         'exec buildx_buildkit_ysnp-rust-dev-half0 cat /sys/fs/cgroup/cpu/cpu.cfs_period_us') echo 100000 ;;
-        'buildx build --builder ysnp-rust-dev-half --pull --output type=cacheonly --tag ysnp-rust-'*':local --build-arg GATE_REVISION='*' --build-arg CARGO_BUILD_JOBS='*' --file dockerbuild/rust/Dockerfile .') exit "${BUILD:-0}" ;;
-        'buildx build --builder ysnp-rust-dev-half --output type=docker,dest=- --tag ysnp-rust-'*':local --build-arg GATE_REVISION='*' --build-arg CARGO_BUILD_JOBS='*' --file dockerbuild/rust/Dockerfile .')
+        'buildx build --builder ysnp-rust-dev-half --pull --output type=cacheonly --tag ysnp-rust-'*':local --build-arg GATE_REVISION='*' --file dockerbuild/rust/Dockerfile .') exit "${BUILD:-0}" ;;
+        'buildx build --builder ysnp-rust-dev-half --output type=docker,dest=- --tag ysnp-rust-'*':local --build-arg GATE_REVISION='*' --file dockerbuild/rust/Dockerfile .')
             printf 'standalone-archive'
             exit "${EXPORT:-0}" ;;
         'image load --input '*'/ysnp-image.'*'/image.tar')
@@ -182,9 +202,17 @@ for n in 1 2 3 8 15; do
     CPUS=$n QUOTA=$q run_test ./install.sh
     grep -q "^buildx create .*cpu-quota=$q " calls
     case "$n" in 1|2) jobs=1 ;; *) jobs=2 ;; esac
-    grep -q "^buildx build .*CARGO_BUILD_JOBS=$jobs " calls
+    grep -q "^run .*CARGO_BUILD_JOBS=$jobs " calls
     grep -qx 'buildx rm --keep-state ysnp-rust-dev-half' calls
 done
+NO_COMPILER=1 ARCH=arm64 run_test ./install.sh
+grep -q '^run .*YSNP_TARGET=aarch64-unknown-linux-musl ' calls
+test -d rust/build/compile/aarch64-unknown-linux-musl
+test "$(grep -c '^buildx inspect --bootstrap' calls)" -eq 2
+NO_COMPILER=1 TOOLCHAIN_EXPORT=1 reject ./install.sh
+if grep -q '^run ' calls; then exit 1; fi
+COMPILE=1 reject ./install.sh
+if grep -Eq '^(buildx build|image load)' calls; then exit 1; fi
 V1=1 run_test ./install.sh
 grep -q 'cpu.cfs_quota_us' calls
 V1=1 EFFECTIVE=-1 reject ./install.sh
@@ -283,7 +311,7 @@ if grep -Eq '^build |^up |--build' calls; then exit 1; fi
 printf 'yes\n' | run_test ./upgrade.sh --rebuild-image
 grep -Fx "$work/existing data" binds >/dev/null
 grep -q '^buildx create .*cpu-quota=400000 ' calls
-grep -q '^buildx build .*CARGO_BUILD_JOBS=2 ' calls
+grep -q '^run .*CARGO_BUILD_JOBS=2 ' calls
 grep -Fx 'up -d --no-build --pull never --no-deps --force-recreate angie' calls
 if grep -q "$(printf '\033')" log; then exit 1; fi
 

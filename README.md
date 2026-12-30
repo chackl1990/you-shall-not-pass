@@ -26,7 +26,7 @@ Choose **one** installation path.
 - For a Linux host network add `--host`. Protect all listener ports with the host firewall first. Docker port mappings do not apply in host mode.
 - For a separate, limited preview on the Docker host's loopback interface use [the preview commands](docs/rust-migration.md#loopback-preview). The full gateway uses `./install.sh` without `--preview`.
 
-The whole BuildKit worker has a ceiling of **50% of Docker CPU capacity**. The builder uses minimum CPU weight. Cargo runs up to two jobs with Linux idle CPU and I/O scheduling and nice level 19. Compiler output and temporary files share a 1 GiB tmpfs limit. Allow additional memory for the compiler itself. BuildKit retains downloaded crates for reuse. The running gateway has a separate default memory limit of 512 MiB. Both installation and upgrade leave the test suite to a separate local invocation.
+The temporary compiler and BuildKit take turns under a **50% Docker CPU limit** at minimum CPU weight. Cargo runs up to two jobs with Linux idle CPU and I/O scheduling and nice level 19. The [local build cache](docs/rust-migration.md#build-cpu-limit) lives in `./rust/build/compile`. The five finished programs are in `./rust/build`. Both paths are ignored by Git. The running gateway has a separate default memory limit of 512 MiB. Installation and upgrade do not run the test suite.
 
 ### Ports
 

@@ -87,13 +87,20 @@ For alternative host ports set `YSNP_MANAGEMENT_PORT` and `YSNP_METRICS_PORT`, o
 
 `dockerbuild/rust/build.sh` creates a dedicated Buildx worker. Its CFS quota is 50,000 microseconds per logical Docker CPU for each 100,000 microsecond period. Docker CPU shares are set to the minimum of 2, which corresponds to a weight of 1 on cgroup v2. The script checks the effective kernel limits and refuses an unlimited build. It never switches the global builder.
 
-Cargo uses a maximum of two jobs. The compiler runs with nice 19, `SCHED_IDLE` and idle I/O priority. These settings allow other tasks to run first. Actual disk scheduling depends on the device scheduler. The limit covers BuildKit stages together. Docker daemon work such as loading the image happens outside the worker.
+The first run also prepares a pinned local compiler image. During compilation the BuildKit worker stops and a disposable compiler runs under the same quota and priority. The compiler checks the kernel limits before invoking Cargo with up to two jobs, nice 19, `SCHED_IDLE` and idle I/O priority. Actual disk scheduling depends on the device scheduler. The Docker daemon loads images outside the worker.
 
-BuildKit uses a 1 GiB tmpfs ceiling for target files and compiler scratch space. This is separate from the running container's memory cap. The temporary builder is removed after the build, retaining cached crates and BuildKit state. An existing builder named `ysnp-rust-dev-half` blocks a second build. Check whether another build is running before removing an interrupted worker.
+Use a local Docker Engine with access to the project path. Source files are mounted read-only. Only `./rust/build` is writable in the checkout. The compiler has no access to the installation's `/data`. Build files stay out of Git.
+
+- `./rust/build/compile` holds the Cargo registry, host and target dependencies and the build manifest. Allow roughly 400 MiB per architecture for compiled dependencies, plus downloads. The first run with this layout fills a new cache.
+- `./rust/build` contains `ysnp-supervisor`, `ysnp-management`, `ysnp-certificates`, `ysnp-public` and `ysnp-relay`. The runtime image copies these five programs. It has no build mount or compiler.
+- If the sources, embedded assets, compiler and output hashes match the manifest, the script skips Cargo. An application edit rebuilds the project on tmpfs while reusing compatible dependencies. Dependency, feature or toolchain changes can require a larger rebuild.
+- Compiler scratch and application artifacts have a combined tmpfs ceiling of 1 GiB. Allow additional memory for the compiler. These limits are separate from the gateway's memory cap.
+
+Keep the checkout and executable cache under trusted control. Do not copy caches from untrusted sources. If a builder named `ysnp-rust-dev-half` already exists, check for a concurrent or interrupted build before removing it.
 
 ### Image export and recovery
 
-The first Buildx call fills the local builder cache. A new session exports a Docker archive. Only a completed export reaches `docker image load`. A failed build never starts or recreates the gateway. The script prefers `/dev/shm` with at least 128 MiB free and otherwise uses a private temporary directory under `TMPDIR` or `/tmp`. The archive is removed on exit.
+For the gateway image, the first Buildx call fills the local builder cache. A new session exports a Docker archive. Only a completed export reaches `docker image load`. A failed build never starts or recreates the gateway. The script prefers `/dev/shm` with at least 128 MiB free and otherwise uses a private temporary directory under `TMPDIR` or `/tmp`. The archive is removed on exit.
 
 If an older Buildx invocation stopped with `DeadlineExceeded: no active session` during OCI export, keep the builder cache. Check for an existing service with `docker compose ps --all gate`. Update the checkout and repeat the original install command, including the correct data path. If an earlier gateway already exists, use the upgrade command. Review the build output for `exporting to docker image format` followed by `Loaded image`.
 

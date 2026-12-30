@@ -1,33 +1,5 @@
 # syntax=docker/dockerfile:1
 # Build with sh dockerbuild/rust/build.sh to enforce the shared CPU quota.
-FROM rust:1.101.0-alpine3.24@sha256:35e1d77c3d3b5ba76e45a220f399bb331f6fdec5542b902bbbf76f4cd5c925ac AS build
-RUN nice -n 19 apk add --no-cache build-base util-linux-misc
-WORKDIR /src/rust
-COPY rust/Cargo.toml rust/Cargo.lock rust/build.rs ./
-COPY rust/src/ src/
-COPY app/catalog/feeds.json /src/app/catalog/
-COPY app/public/access.js app/public/locations.js app/public/locations.css app/public/auth.js app/public/certificates.js app/public/form.css app/public/form.js app/public/stream.js /src/app/public/
-COPY app/public/mark.svg app/public/icon.svg app/public/tabler.min.css app/public/tabler.min.js app/public/gate.css app/public/monitoring.css app/public/monitoring.js /src/app/public/
-COPY dockerbuild/update-signing.pub /src/dockerbuild/update-signing.pub
-# Initial build only. No compiler, source or scripts go into the runtime.
-ARG CARGO_BUILD_JOBS
-# Cache downloaded crates across builds. Intermediate objects and compiler
-# temporary files live on tmpfs with a shared size limit.
-RUN --mount=type=cache,id=ysnp-registry,target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=tmpfs,target=/src/rust/target,size=1073741824 \
-    set -eu; test -n "$CARGO_BUILD_JOBS"; target=$(rustc -vV | sed -n 's/^host: //p'); test -n "$target"; \
-    mkdir target/tmp; export TMPDIR=/src/rust/target/tmp; \
-    export RUSTFLAGS="-C target-feature=+crt-static"; \
-    nice -n 19 ionice -c 3 chrt --idle 0 cargo build --locked --release --bins --target "$target"; \
-    mkdir /out; \
-    for task in supervisor management certificates public relay; do \
-      if readelf -l "target/$target/release/ysnp-$task" | grep -q INTERP; then exit 1; fi; \
-      install -m 0555 "target/$target/release/ysnp-$task" /out/; \
-    done
-# Updating only the revision or deployment scripts can reuse the binaries.
-ARG GATE_REVISION=unknown
-RUN printf '%s\n' "$GATE_REVISION" > /revision
-
 # The minimal image strips the debug executable. Restore only the matching
 # executable and module from verified APKs, without running package scripts.
 FROM docker.angie.software/angie:1.12.8-minimal@sha256:747f02e8ff4193f028db65a5309a14904d407fff1aebdb77c250a7fad16ef905 AS engine
@@ -87,13 +59,16 @@ RUN set -eu; for slot in a b; do \
     sed "1c load_module /run/engine/$slot/headers.so;" /jail/etc/angie/ysnp.conf >"/jail/etc/angie/ysnp-$slot.conf"; \
     chmod 0444 "/jail/etc/angie/ysnp-$slot.conf"; done
 
+ARG GATE_REVISION=unknown
+RUN printf '%s\n' "$GATE_REVISION" > /revision
+
 FROM scratch AS runtime
 COPY --from=engine /tools/ /
 COPY --from=engine --chmod=0444 /angie.version /etc/ysnp/angie.version
 COPY --from=engine --chmod=0444 /angie.sha256 /etc/ysnp/angie.sha256
 COPY --from=engine /jail/ /opt/angie/
-COPY --from=build /out/ /usr/local/bin/
-COPY --from=build --chmod=0444 /revision /etc/ysnp/revision
+COPY --chmod=0555 rust/build/ysnp-supervisor rust/build/ysnp-management rust/build/ysnp-certificates rust/build/ysnp-public rust/build/ysnp-relay /usr/local/bin/
+COPY --from=engine --chmod=0444 /revision /etc/ysnp/revision
 COPY LICENSE /LICENSE
 COPY app/Tabler-LICENSE /usr/share/doc/ysnp/Tabler-LICENSE
 ENTRYPOINT ["/usr/local/bin/ysnp-supervisor", "launch"]

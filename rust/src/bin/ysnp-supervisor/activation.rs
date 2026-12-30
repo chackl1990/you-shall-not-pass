@@ -6,13 +6,12 @@ use std::{
     io::{Read, Write},
     os::{
         fd::OwnedFd,
-        unix::{
-            fs::{DirBuilderExt, FileTypeExt},
-            net::UnixListener,
-        },
+        unix::{fs::DirBuilderExt, net::UnixListener},
     },
     path::PathBuf,
 };
+#[path = "renderer.rs"]
+mod renderer;
 const CONFIG: &str = "/opt/angie/run/config";
 const PREVIOUS: &str = "/opt/angie/run/config/.previous";
 
@@ -22,6 +21,7 @@ pub(super) struct Runtime<'a> {
     pub scrape: bool,
     pub telemetry: telemetry::Link,
     pub grants: std::cell::RefCell<Option<UnixStream>>,
+    pub(super) public: renderer::Renderer,
     pub restart_at: std::cell::Cell<Option<Instant>>,
     pub app_restart: std::cell::Cell<bool>,
     pub reserved: std::cell::RefCell<Option<(UnixStream, File)>>,
@@ -156,7 +156,7 @@ impl Runtime<'_> {
             }
             control.set_read_timeout(Some(Duration::from_secs(8)))?;
             if ack[1] == 1 {
-                ysnp::logbook::notice(ysnp::logbook::Notice::Public);
+                self.start_public(children, &mut control)?;
             }
             if ack[2] == 1 {
                 ysnp::logbook::notice(ysnp::logbook::Notice::Relay);
@@ -224,27 +224,30 @@ impl Runtime<'_> {
                 revents: 0,
             });
         loop {
-            let wait = if let Some(at) = self.restart_at.get() {
-                if Instant::now() >= at {
-                    return Ok(if self.app_restart.get() {
-                        RESTART_APP
-                    } else {
-                        libc::SIGTERM
-                    });
-                }
-                at.saturating_duration_since(Instant::now())
-                    .as_millis()
-                    .max(1) as i32
-            } else {
-                -1
-            };
-            let rc = unsafe { libc::poll(items.as_mut_ptr(), items.len() as _, wait) };
-            if rc == 0 {
+            if let Some(at) = self.restart_at.get()
+                && Instant::now() >= at
+            {
                 return Ok(if self.app_restart.get() {
                     RESTART_APP
                 } else {
                     libc::SIGTERM
                 });
+            }
+            if self.restart_at.get().is_none() {
+                self.recover_public(children)?;
+            }
+            let wait = self
+                .restart_at
+                .get()
+                .or_else(|| self.public.deadline())
+                .map_or(-1, |at| {
+                    at.saturating_duration_since(Instant::now())
+                        .as_millis()
+                        .clamp(1, i32::MAX as u128) as i32
+                });
+            let rc = unsafe { libc::poll(items.as_mut_ptr(), items.len() as _, wait) };
+            if rc == 0 {
+                continue;
             }
             if rc < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
                 continue;
@@ -305,7 +308,10 @@ impl Runtime<'_> {
         }
         if first == [b'G'] {
             let mut request = [0; 9];
-            if client.read_exact(&mut request).is_err() || request[1..] == [0u8; 8] {
+            if client.read_exact(&mut request).is_err()
+                || request[1..] == [0u8; 8]
+                || request[1] & 0x80 != 0
+            {
                 return Ok(());
             }
             if let Some(control) = self.grants.borrow_mut().as_mut() {
@@ -416,16 +422,7 @@ impl Runtime<'_> {
                 if !self.refresh_gateway(&routes).unwrap_or(false) {
                     retire(&mut children.gateway)?;
                     self.grants.replace(None);
-                    let portal = Path::new(CONFIG).join("public.sock");
-                    match portal.symlink_metadata() {
-                        Ok(st)
-                            if st.file_type().is_socket() && st.uid() == 0 && st.nlink() == 1 =>
-                        {
-                            fs::remove_file(portal)?
-                        }
-                        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-                        _ => return Err("invalid public socket".into()),
-                    }
+                    self.public.retire(children)?;
                 }
                 self.start(children, routes)?;
                 send(children.management, libc::SIGUSR1);

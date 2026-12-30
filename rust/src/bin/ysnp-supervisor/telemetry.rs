@@ -98,6 +98,9 @@ impl Usage {
             .filter(|v| *v > 0.0);
         let mut totals = BTreeMap::new();
         let mut pids = vec![(c.management, "ruby_management"), (c.guard, "angie")];
+        if c.public > 0 {
+            pids.push((c.public, "ruby_public"));
+        }
         for pid in descendants(c.guard) {
             pids.push((pid, "angie"));
             pids.extend(descendants(pid).into_iter().map(|p| (p, "angie")));

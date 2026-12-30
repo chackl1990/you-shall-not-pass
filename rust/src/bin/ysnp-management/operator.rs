@@ -308,7 +308,7 @@ fn running(all: &[Process], public: bool) -> bool {
                 p.name == "ysnp-management"
                     && p.role == "gateway"
                     && p.parent == init
-                    && (!public || child(p.id, "ysnp-public", ""))
+                    && (!public || child(init, "ysnp-public", "") || child(p.id, "ysnp-public", ""))
             });
             guard && gateway && child(init, "ysnp-certificates", "serve")
         })
@@ -322,7 +322,8 @@ pub(super) fn healthcheck() -> Result<()> {
     // The renderer is started only if at least one route needs a public UI.
     if !running(
         &all,
-        Path::new("/opt/angie/run/config/public.sock").try_exists()?,
+        Path::new(ysnp::public::PRIVATE).try_exists()?
+            || Path::new(ysnp::public::SOCKET).try_exists()?,
     ) {
         return Err("Service processes are not ready.".into());
     }

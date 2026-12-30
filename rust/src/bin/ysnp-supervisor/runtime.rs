@@ -385,6 +385,7 @@ struct Children {
     management: i32,
     broker: i32,
     gateway: i32,
+    public: i32,
     certificates: i32,
     monitoring: i32,
     renewal: i32,
@@ -411,12 +412,13 @@ fn stop_group(pid: i32) {
 }
 
 impl Children {
-    fn ids(&self) -> [i32; 12] {
+    fn ids(&self) -> [i32; 13] {
         [
             self.guard,
             self.management,
             self.broker,
             self.gateway,
+            self.public,
             self.certificates,
             self.monitoring,
             self.renewal,
@@ -460,6 +462,7 @@ impl Children {
             &mut self.management,
             &mut self.broker,
             &mut self.gateway,
+            &mut self.public,
             &mut self.certificates,
             &mut self.monitoring,
             &mut self.renewal,
@@ -511,8 +514,13 @@ impl Children {
                 if pid == preserved {
                     return Err("Angie stopped during the restart".into());
                 }
+                let public = pid == self.public;
                 if self.remove(pid) {
                     stop_group(pid);
+                    if public && deadline.is_none() {
+                        runtime.public.lost();
+                        continue;
+                    }
                     if deadline.is_none() {
                         failed = true;
                         deadline = Some(Instant::now() + GRACE);
@@ -716,6 +724,7 @@ pub(super) fn launch(dir: &Path, mode: &str) -> Result<()> {
             scrape,
             telemetry: telemetry::Link::default(),
             grants: std::cell::RefCell::new(None),
+            public: Default::default(),
             restart_at: std::cell::Cell::new(None),
             app_restart: std::cell::Cell::new(false),
             reserved: std::cell::RefCell::new(None),
@@ -852,6 +861,7 @@ fn tracks_only_owned_service_processes() {
         management: 11,
         broker: 12,
         gateway: 13,
+        public: 23,
         certificates: 14,
         monitoring: 16,
         renewal: 17,
@@ -864,8 +874,9 @@ fn tracks_only_owned_service_processes() {
     assert!(!children.remove(15));
     assert_eq!(
         children.ids(),
-        [10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21, 22]
+        [10, 11, 12, 13, 23, 14, 16, 17, 18, 19, 20, 21, 22]
     );
+    assert!(children.remove(23));
     assert!(children.remove(16));
     assert!(children.remove(13));
     assert!(!children.remove(0));
@@ -907,6 +918,7 @@ fn clear_sockets() -> Result<()> {
             0u32,
             &[
                 "/run/ysnp-jobs/apply",
+                ysnp::public::PRIVATE,
                 "/run/ysnp-jobs/flush",
                 "/run/ysnp-jobs/renew",
                 "/run/ysnp-jobs/sources",

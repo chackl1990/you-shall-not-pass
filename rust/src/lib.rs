@@ -13,6 +13,7 @@ pub mod identity;
 pub mod live_certs;
 pub mod logbook;
 pub mod management;
+pub mod public;
 pub mod routes;
 pub mod store;
 pub mod throttle;

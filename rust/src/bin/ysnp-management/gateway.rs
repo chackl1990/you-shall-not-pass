@@ -813,7 +813,7 @@ fn run(dir: &Path, data: Option<GatewayData>, plan: Plan) -> Result<()> {
         .map_err(|e| format!("relay executable: {e}"))?;
     drop(reserve);
     let mut portal = if requires_renderer(&plan) {
-        Some(portal::Portal::launch(dir)?)
+        Some(portal::Portal::launch(dir, plan.live)?)
     } else {
         None
     };
@@ -939,17 +939,18 @@ fn run(dir: &Path, data: Option<GatewayData>, plan: Plan) -> Result<()> {
         None
     };
     eprintln!("Active authorization policies: {}", checks.hosts.len());
+    let readable = |fd| libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
     let mut fds = [
         socket.as_raw_fd(),
         control.as_ref().map_or(-1, AsRawFd::as_raw_fd),
     ]
     .into_iter()
     .chain(portal.iter().flat_map(portal::Portal::fds))
-    .map(|fd| libc::pollfd {
-        fd,
-        events: libc::POLLIN,
-        revents: 0,
-    })
+    .map(readable)
     .collect::<Vec<_>>();
     loop {
         if handler.as_ref().is_some_and(|h| !h.alive()) {
@@ -963,7 +964,7 @@ fn run(dir: &Path, data: Option<GatewayData>, plan: Plan) -> Result<()> {
             }
             return Err(error.into());
         }
-        if fds.iter().any(|p| p.revents & !libc::POLLIN != 0) {
+        if fds[..2].iter().any(|p| p.revents & !libc::POLLIN != 0) {
             return Err("gateway channel disconnected".into());
         }
         if fds[1].revents != 0
@@ -972,6 +973,18 @@ fn run(dir: &Path, data: Option<GatewayData>, plan: Plan) -> Result<()> {
             let mut raw = [0; 8];
             control.read_exact(&mut raw)?;
             let id = u64::from_be_bytes(raw);
+            if id == ysnp::public::ATTACH {
+                let worker = portal.as_mut().ok_or("no public listener")?;
+                fds.truncate(2);
+                if worker.attach().is_ok() {
+                    fds.extend(worker.fds().map(readable));
+                    control.write_all(b"P")?;
+                } else {
+                    worker.detach()?;
+                    control.write_all(b"X")?;
+                }
+                continue;
+            }
             if id == 0 {
                 let kept = refresh(&mut checks, signature, portal.is_some(), control)?;
                 control.write_all(if kept { b"K" } else { b"R" })?;
@@ -985,13 +998,23 @@ fn run(dir: &Path, data: Option<GatewayData>, plan: Plan) -> Result<()> {
                 if fd.revents == 0 {
                     continue;
                 }
-                worker.request(index, |fields| {
-                    let now = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)?
-                        .as_secs()
-                        .try_into()?;
-                    browser::decide(&mut checks, fields, now)
-                })?;
+                if fd.revents != libc::POLLIN
+                    || worker
+                        .request(index, |fields| {
+                            let now = SystemTime::now()
+                                .duration_since(UNIX_EPOCH)?
+                                .as_secs()
+                                .try_into()?;
+                            browser::decide(&mut checks, fields, now)
+                        })
+                        .is_err()
+                {
+                    // PID 1 replaces only the renderer. Keep authorization
+                    // and stream rechecks active, with no replay on retry.
+                    worker.detach()?;
+                    fds.truncate(2);
+                    break;
+                }
             }
         }
         if fds[0].revents == 0 {

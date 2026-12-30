@@ -122,7 +122,7 @@
       for (const key of ['target','port','scheme','upstream_host','upstream_tls_name','upstream_ca_pem']) {
         fields[key].addEventListener('input', () => {
           if (!manual) {
-            version.value = '1.1';
+            version.value = version.disabled ? '1.1' : '3';
             version.dispatchEvent(new Event('selection-updated'));
           }
         });

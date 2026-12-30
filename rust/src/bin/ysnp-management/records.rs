@@ -261,7 +261,7 @@ fn options(kind: &str, k: &str) -> Vec<(&'static str, &'static str)> {
             ("308", "308"),
         ],
         "upstream_http_version" => vec![
-            ("1.1", "HTTP/1.1 (default)"),
+            ("1.1", "HTTP/1.1"),
             ("2", "Up to HTTP/2"),
             ("3", "Up to HTTP/3 (QUIC)"),
         ],
@@ -823,7 +823,7 @@ fn public_url(kind: &str, row: &Value) -> Option<String> {
         Some(format!("{scheme}://{host}{port}{path}"))
     }
 }
-fn host_actions(html: &mut String, row: &Value, admin: bool) -> Result<()> {
+fn host_actions(html: &mut String, row: &Value, allow_delete: bool) -> Result<()> {
     let mut button = |action: &str, title: &str, path: &str, attributes: &str| {
         write!(
             html,
@@ -860,10 +860,51 @@ fn host_actions(html: &mut String, row: &Value, admin: bool) -> Result<()> {
             )?;
         }
     }
-    if admin {
+    if allow_delete {
         button("delete", "Delete", ui::TRASH_ICON, "")?;
     }
     Ok(())
+}
+
+fn host_editor_header(
+    row: &Value,
+    id: i64,
+    revision: &str,
+    writable: bool,
+    back: &str,
+) -> Result<String> {
+    let name = row["name"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .or_else(|| row["domains"][0].as_str())
+        .unwrap_or_default();
+    let label = escape(name);
+    let mut html = format!(
+        r#"<div class="host-actions" role="group" aria-label="Host actions" data-host-tools data-id="{id}" data-version="{revision}" data-label="{label}">"#
+    );
+    if writable {
+        host_actions(&mut html, row, false)?;
+    }
+    let mut link = |title: &str, target: &str, path: &str, close: &str| {
+        write!(
+            html,
+            r#"<a class="btn btn-icon btn-sm host-action" href="{target}" title="{title}" aria-label="{title}" {close}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{path}"/></svg></a>"#
+        )
+    };
+    if row["type"] != "management" {
+        link(
+            "View logs",
+            &format!("/logs?log=access&amp;scope=hosts:{id}"),
+            ui::LOG_ICON,
+            "",
+        )?;
+    }
+    link("Close", back, "M6 6l12 12M6 18 18 6", "data-editor-close")?;
+    write!(
+        html,
+        r#"</div><h2 class="card-title text-truncate">Edit {label}</h2>"#
+    )?;
+    Ok(html)
 }
 
 fn row_actions(html: &mut String, kind: &str, view: &Value, row: &Value) -> Result<()> {
@@ -1317,10 +1358,19 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
     } else {
         "Add"
     };
+    let header = if kind == "hosts"
+        && let Some(n) = id
+    {
+        host_editor_header(row, n, &revision, writable, &back)?
+    } else {
+        format!(
+            r#"<h2 class="card-title me-auto">{heading_text}</h2><a href="{back}" class="btn-close" aria-label="Close" data-editor-close></a>"#
+        )
+    };
     write!(
         html,
         r#"<form class="card resource-editor" {form_id} autocomplete="off" data-kind="{kind}" data-type="{service_type}" data-location-tls="{locations_tls}" data-location-basic="{locations_basic}" data-custom-http="{custom_http}" data-certificate="{has_certificate}" method="post" action="{base}" data-sealed>{versioned}
-<input type="hidden" name="action" value="save"><div class="card-header"><h2 class="card-title me-auto">{heading_text}</h2><a href="{back}" class="btn-close" aria-label="Close"></a></div>"#
+<input type="hidden" name="action" value="save"><div class="card-header">{header}</div>"#
     )?;
     for (field, title) in [
         ("source", "Feed"),
@@ -1454,7 +1504,7 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
     }
     let confirm = e.confirm();
     if writable {
-        let logs = id.filter(|_| resource(kind) && row["type"]!="management").map(|n|format!(r#"<a class="btn me-auto" href="/logs?log=access&amp;scope={kind}:{n}">View logs</a>"#)).unwrap_or_default();
+        let logs = id.filter(|_| kind == "streams").map(|n|format!(r#"<a class="btn me-auto" href="/logs?log=access&amp;scope={kind}:{n}">View logs</a>"#)).unwrap_or_default();
         let routine = if resource(kind) && id.is_some() {
             "data-routine"
         } else {
@@ -1497,7 +1547,7 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
         if writable && kind == "lists" && row["type"] == "feed" && row["enabled"] != false {
             extra("refresh", "Refresh feed", "btn-outline-primary", "")?;
         }
-        if writable && kind != "locks" {
+        if writable && !matches!(kind, "locks" | "hosts") {
             if row["enabled"] == true {
                 extra("disable", "Disable", "btn-outline-warning", "")?;
             } else {
@@ -1571,6 +1621,9 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
             r#"<dialog id="record-editor" aria-label="{} · {heading_text}">{html}</dialog>"#,
             title(kind)
         );
+    }
+    if kind == "hosts" && id.is_some() && writable {
+        html.push_str(&action_dialog(e, kind, view));
     }
     Ok(heading(e, kind, view, &html))
 }

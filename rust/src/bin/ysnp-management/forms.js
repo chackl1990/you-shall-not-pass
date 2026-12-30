@@ -68,6 +68,8 @@
   const entry = key => field(key)?.tagName === 'FIELDSET'
     ? field(key).querySelector('input:checked')?.value : field(key)?.value;
   const checked = key => field(key)?.checked;
+  const newHost = kind === 'hosts' && !form.querySelector('input[name=id]');
+  let httpsLimit = '3';
   let priorForce;
   const hasDirectives = text => String(text ?? '').split(/\r?\n/).some(line => !/^\s*(#|$)/.test(line));
   // These conditions mirror the worker's keepalive validation. Never change
@@ -158,8 +160,11 @@
     }
     if (secure && checked('http3')) field('http2').checked = true;
     const version = field('upstream_http_version');
+    const wasDisabled = version.disabled;
     version.disabled = !proxy || !secure || entry('scheme') !== 'https' || !locationsTLS;
     if (proxy && version.disabled) version.value = '1.1';
+    else if (newHost && wasDisabled && !version.disabled) version.value = httpsLimit;
+    if (wasDisabled !== version.disabled) version.dispatchEvent(new Event('selection-updated'));
     reuseConnections(proxy, routes);
     const acme = field('acme_port');
     if (acme) {
@@ -236,7 +241,7 @@
     if (kind === 'hosts') {
       if (event.target === field('http2') && !checked('http2')) field('http3').checked = false;
       if (event.target === field('http3') && checked('http3')) field('http2').checked = true;
-      if (event.target === field('scheme') && entry('scheme') === 'http') field('upstream_http_version').value = '1.1';
+      if (newHost && event.target === field('upstream_http_version')) httpsLimit = event.target.value;
       if (event.target === field('upstream_verify') && checked('upstream_verify')) field('upstream_insecure').checked = false;
     }
     update();

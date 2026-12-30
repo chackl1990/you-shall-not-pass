@@ -7,7 +7,7 @@ const recordOrder = new Intl.Collator('en', {numeric:true, sensitivity:'base'});
 // consume it on return, keeping the outer list when editing a member.
 const listViews = (() => {
   const key = 'gate-list-views';
-  const parent = document.querySelector('#record-editor .btn-close')?.pathname;
+  const parent = document.querySelector('#record-editor [data-editor-close]')?.pathname;
   let views;
   try {
     views = JSON.parse(sessionStorage.getItem(key));
@@ -156,7 +156,7 @@ document.querySelectorAll('select[multiple]').forEach(choiceList);
     editor.showModal();
     editor.addEventListener('cancel', event => {
       event.preventDefault();
-      editor.querySelector('.btn-close').click();
+      editor.querySelector('[data-editor-close]').click();
     });
   }
 
@@ -385,7 +385,7 @@ document.querySelectorAll('select[multiple]').forEach(choiceList);
   }
 }
 
-// One signed form per table. Bind the row version and action when opening
+// One signed form per table or host toolbar. Bind the row version and action when opening
 // the dialog, then encrypt them with the confirmation on submission.
 (() => {
   const dialog = document.querySelector('#credential-dialog');
@@ -395,16 +395,17 @@ document.querySelectorAll('select[multiple]').forEach(choiceList);
   const title = dialog.querySelector('#confirm-title');
   const auth = dialog.querySelector('[data-credentials]');
   const submit = dialog.querySelector('button[type=submit]');
-  const table = document.querySelector('table[data-list]');
+  const toolbar = document.querySelector('[data-host-tools]');
+  const actions = toolbar || document.querySelector('table[data-list]');
   const clear = () => {
     for (const input of auth.querySelectorAll('input')) input.value = '';
   };
   dialog.addEventListener('close', clear);
   dialog.querySelector('[data-cancel]').addEventListener('click', () => dialog.close());
-  table?.addEventListener('click', event => {
+  actions?.addEventListener('click', event => {
     const button = event.target.closest('button[data-operation]');
     if (!button || form.dataset.busy) return;
-    const row = button.closest('[data-row]');
+    const row = toolbar || button.closest('[data-row]');
     const action = button.dataset.operation;
     form.elements.namedItem('id').value = row.dataset.id;
     form.elements.namedItem('revision').value = row.dataset.version;
@@ -427,7 +428,7 @@ document.querySelectorAll('select[multiple]').forEach(choiceList);
     auth.hidden = !credentials;
     for (const input of auth.querySelectorAll('input')) input.required = credentials;
     title.textContent = caption;
-    label.textContent = messages[action];
+    label.textContent = messages[action] + (toolbar ? ' Any unsaved changes in this editor will be discarded.' : '');
     submit.textContent = caption;
     const style = ['delete', 'revoke'].includes(action) ? 'danger'
       : ['maintenance_on', 'disable'].includes(action) ? 'warning'

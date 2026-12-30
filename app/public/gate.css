@@ -187,7 +187,7 @@ th[aria-sort=descending] .column-sort::after{content:"↓";opacity:1}
 .certificate-table time span{display:block}
 .certificate-table tr[hidden]{display:none!important}
 .host-actions{display:flex;align-items:center;justify-content:flex-end;gap:.3rem}
-.host-actions .host-action{--action-color:light-dark(#516476,#bfcdd9);width:2rem;height:2rem;min-width:2rem;padding:0;color:var(--action-color);border-color:var(--tblr-border-color);background:var(--tblr-bg-surface)}
+.host-actions .host-action{--action-hover:#46596c;--action-color:light-dark(#516476,#bfcdd9);width:2rem;height:2rem;min-width:2rem;padding:0;color:var(--action-color);border-color:var(--tblr-border-color);background:var(--tblr-bg-surface)}
 .host-actions [data-operation=enable]{--action-color:light-dark(#14723f,#82e4aa);--action-hover:#14723f}
 .host-actions [data-operation=disable]{--action-color:var(--tblr-primary);--action-hover:var(--tblr-primary)}
 .host-actions :is([data-operation=enable],[data-operation=disable]) path{fill:currentColor;stroke-width:1}

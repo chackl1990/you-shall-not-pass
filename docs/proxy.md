@@ -39,6 +39,10 @@ Use `YSNP_PORTAL_WORKERS=2` in the Compose environment for a smaller Public work
 
 ## Test the primary destination
 
+New proxy hosts start with HTTP on port 80 and **Persist access logs** enabled. When you select HTTPS and all destinations support a secure configuration, the editor selects **Up to HTTP/3 (QUIC)**. Enter the port used by your backend. Saved hosts keep their original settings.
+
+The icons at the top left of **Edit** let you enable or disable a host, switch maintenance mode on or off for proxies, view the host's logs or close the editor. Host actions apply to the saved configuration. Save any edits first.
+
 Under **Hosts → General**, enter the public domain, protocol, destination and port. Select **Test upstream connection** before saving. For a wildcard, supply an exact host for the test. This admin action uses the unsaved fields. Only one manual test runs at a time per management process. Its four independent checks run concurrently with deadlines of four seconds for HTTP/2 and HTTP/3 and seven seconds for HTTP/1.1 and WebSockets. There is no background polling.
 
 1. For HTTPS, compare the issuer, names, validity dates and SHA-256 fingerprint with a trusted source. Set **Expected certificate DNS name** to the backend identity for verification and TLS SNI. Use **Private upstream trust bundle** for a self-signed device certificate or a private CA chain.

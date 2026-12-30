@@ -6,7 +6,7 @@ pub fn defaults(kind: &str) -> Value {
             json!({"type":"proxy","enabled":true,"scheme":"http","port":80,"force_ssl":true,"upstream_verify":true,
             "upstream_http_version":"1.1","http2":true,"http3":true,"websockets":true,"block_exploits":true,"certificate_id":"auto",
             "proxy_redirect":false,"proxy_buffering":false,"proxy_request_buffering":false,"upstream_keepalive":false,
-            "acme_port":80,"redirect_code":301,"login":"none","access_log_url":"sanitized","error_page_mode":"inherit",
+            "acme_port":80,"redirect_code":301,"login":"none","persist_access_log":true,"access_log_url":"sanitized","error_page_mode":"inherit",
             "offline_action":"neutral","offline_scheme":"http","offline_port":80,"maintenance_action":"neutral","maintenance_scheme":"http","maintenance_port":80,
             "default_rule":"allow","conflict":"deny","logic":"and","locations":[],"tuning":{
                 "proxy_connect_timeout":{"enabled":true,"value":"10s"},"proxy_read_timeout":{"enabled":true,"value":"3600s"},

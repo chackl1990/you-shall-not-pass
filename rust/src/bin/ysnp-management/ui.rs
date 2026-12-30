@@ -44,6 +44,7 @@ pub(super) fn confirmation(factor: bool) -> String {
         r#"<span data-confirmation hidden><input type="hidden" name="admin_password" disabled data-secret>{code}</span>"#
     )
 }
+pub(super) const LOG_ICON: &str = "M5 3h14v18H5z M9 8h6 M9 12h6 M9 16h4";
 pub(super) const TRASH_ICON: &str = "M4 6h16M9 6V3h6v3m-9 0 1 15h10l1-15m-8 4v7m4-7v7";
 
 pub(super) fn dialog_fields(factor: bool) -> String {
@@ -293,12 +294,7 @@ pub(super) fn workspace(
         "Security",
         "M5 10h14v11H5z M8 10V7a4 4 0 0 1 8 0v3 M12 14v3",
     );
-    let logs = nav_link(
-        current,
-        "/logs",
-        "Logs",
-        "M5 3h14v18H5z M9 8h6 M9 12h6 M9 16h4",
-    );
+    let logs = nav_link(current, "/logs", "Logs", LOG_ICON);
     let inventory = nav_link(
         current,
         "/inventory",

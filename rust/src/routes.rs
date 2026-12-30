@@ -5,7 +5,10 @@ use crate::{Result, access::Policy};
 use serde_json::Value;
 use std::{collections::BTreeSet, fmt::Write, net::IpAddr};
 
+mod directives;
+pub mod live;
 mod responses;
+pub use directives::validate as validate_directives;
 mod wildcards;
 pub use responses::pages;
 pub use wildcards::check_overlap;
@@ -78,7 +81,7 @@ fn challenge(host: &Value) -> Result<String> {
     let port = host.get("acme_port").map(number).transpose()?.unwrap_or(80);
     if ip.is_unspecified()
         || ip.is_multicast()
-        || ip.is_loopback() && matches!(port, 8181 | 8182 | 19080 | 19081 | 19443)
+        || ip.is_loopback() && matches!(port, 80 | 443 | 8181 | 8182 | 19080 | 19081 | 19443)
     {
         return Err("invalid or recursive HTTP-01 destination".into());
     }
@@ -255,7 +258,14 @@ fn upstream_tls(host: &Value, out: &mut String) -> Result<()> {
         raw
     };
     let expected = field(host, "upstream_tls_name", "")?;
-    if verify || !expected.is_empty() {
+    if verify && expected.is_empty() && host["ysnp_verify_address"] == true {
+        let ip = field(host, "target", "")?
+            .split('/')
+            .next()
+            .ok_or("missing address")?
+            .parse::<IpAddr>()?;
+        writeln!(out, "proxy_ssl_name {ip};")?;
+    } else if verify || !expected.is_empty() {
         let expected = name(expected, false).map_err(|_| "expected DNS name required")?;
         if expected.parse::<IpAddr>().is_ok() {
             return Err("expected DNS name required".into());
@@ -275,6 +285,17 @@ fn upstream_tls(host: &Value, out: &mut String) -> Result<()> {
 }
 
 fn proxy(host: &Value, out: &mut String, pool: &mut String, id: i64) -> Result<()> {
+    proxy_location(host, out, pool, id, 0, None)
+}
+
+fn proxy_location(
+    host: &Value,
+    out: &mut String,
+    pool: &mut String,
+    id: i64,
+    index: usize,
+    uri: Option<&str>,
+) -> Result<()> {
     let scheme = field(host, "scheme", "http")?;
     let raw = field(host, "target", "")?;
     let (ip, folder) = raw.split_once('/').unwrap_or((raw, ""));
@@ -282,7 +303,7 @@ fn proxy(host: &Value, out: &mut String, pool: &mut String, id: i64) -> Result<(
     let port = number(&host["port"])?;
     if ip.is_unspecified()
         || ip.is_multicast()
-        || ip.is_loopback() && matches!(port, 8181 | 8182 | 19080 | 19081 | 19443)
+        || ip.is_loopback() && matches!(port, 80 | 443 | 8181 | 8182 | 19080 | 19081 | 19443)
     {
         return Err("invalid or recursive destination".into());
     }
@@ -290,11 +311,16 @@ fn proxy(host: &Value, out: &mut String, pool: &mut String, id: i64) -> Result<(
     if flag(host, "upstream_keepalive", false)? {
         writeln!(
             pool,
-            "upstream ysnp_pool_{id}_0 {{ server {target}; keepalive 2; keepalive_timeout 15s; keepalive_requests 100; }}"
+            "upstream ysnp_pool_{id}_{index} {{ server {target}; keepalive 2; keepalive_timeout 15s; keepalive_requests 100; }}"
         )?;
-        target = format!("ysnp_pool_{id}_0");
+        target = format!("ysnp_pool_{id}_{index}");
     }
-    if raw.contains('/') {
+    if let Some(uri) = uri {
+        if !uri.is_empty() && !crate::management::allowed_path(uri) {
+            return Err("invalid upstream path".into());
+        }
+        target.push_str(uri);
+    } else if raw.contains('/') {
         let path = folder.strip_suffix('/').unwrap_or(folder);
         if folder.len() > 2048
             || folder.starts_with('/')

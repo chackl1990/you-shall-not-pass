@@ -906,3 +906,9 @@ pub fn local_probe(domain: &str) -> Result<&'static str> {
         "other:Invalid response"
     })
 }
+
+pub fn fallback_pair(dir: &Path) -> Result<(Vec<u8>, Vec<u8>)> {
+    let pair = files::pair(dir, "fallback")?;
+    inspect(&pair.fullchain, Some(&pair.private_key), false)?;
+    Ok((pair.fullchain.into_bytes(), pair.private_key.into_bytes()))
+}

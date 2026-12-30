@@ -6,6 +6,9 @@ use crate::{
 use std::collections::{HashMap, HashSet};
 
 pub(super) fn field(k: &str, v: &Value) -> Result<()> {
+    if matches!(k, "advanced" | "advanced_http") {
+        crate::routes::validate_directives(v.as_str().ok_or("invalid snippet")?)?;
+    }
     let valid = if k == "id" {
         v.as_i64().is_some_and(|n| n > 0)
     } else if fields::BOOL.contains(&k) {

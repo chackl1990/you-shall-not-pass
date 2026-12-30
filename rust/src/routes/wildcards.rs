@@ -78,10 +78,21 @@ pub(super) struct Guard {
 }
 
 pub(super) fn guard(host: &Value, id: i64, names: &BTreeSet<String>) -> Result<Guard> {
+    guard_for(host, id, names, false)
+}
+pub(super) fn guard_for(
+    host: &Value,
+    id: i64,
+    names: &BTreeSet<String>,
+    live: bool,
+) -> Result<Guard> {
     if !names.iter().any(|s| s.starts_with("*.")) {
         return Ok(Guard::default());
     }
-    if super::field(host, "login", "none")? != "none" || super::flag(host, "forward_auth", false)? {
+    if !live
+        && (super::field(host, "login", "none")? != "none"
+            || super::flag(host, "forward_auth", false)?)
+    {
         return Err("wildcard authentication unavailable".into());
     }
     // Angie wildcard server names can match multiple labels. Match the TLS

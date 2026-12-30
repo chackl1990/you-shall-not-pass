@@ -790,13 +790,23 @@ pub fn gateway_from(db: &Connection, secrets: &Secrets) -> Result<GatewayData> {
         .filter(|v| v["id"] == 1)
         .ok_or("missing gateway settings")?;
     let mut hosts = collect("hosts", 512)?;
+    let mut streams = collect("streams", 512)?;
+    for item in hosts.iter_mut().chain(streams.iter_mut()) {
+        if item.get("enabled").is_none() {
+            item["enabled"] = json!(true);
+        }
+    }
     host_enrollments(&mut hosts, db, secrets)?;
+    host_enrollments(&mut streams, db, secrets)?;
     let mut members = collect("members", 65536)?;
+    let count = hosts.len();
+    hosts.append(&mut streams);
     application_enrollments(&hosts, &mut members, db, secrets)?;
+    let streams = hosts.split_off(count);
     Ok(GatewayData {
         settings,
         hosts,
-        streams: collect("streams", 512)?,
+        streams,
         lists: collect("lists", 4096)?,
         locks: collect("locks", 65536)?,
         members,

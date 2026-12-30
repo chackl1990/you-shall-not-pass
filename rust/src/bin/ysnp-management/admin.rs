@@ -463,6 +463,14 @@ impl Profile {
         self.users.get(name).is_some_and(|u| u.factor.is_some())
     }
 
+    pub(super) fn client_ip(
+        &self,
+        peer: IpAddr,
+        xff: Option<&str>,
+        real: Option<&str>,
+    ) -> Result<IpAddr> {
+        self.policy.client_ip(&peer.to_string(), xff, real)
+    }
     pub(super) fn api_access(
         &self,
         host: &str,
@@ -1031,6 +1039,9 @@ mod tests {
     }
     fn req(path: &str, post: bool, id: &str, csrf: &str) -> Request {
         let mut r = Request {
+            visitor: None,
+            forwarded: None,
+            real_ip: None,
             api: None,
             hostname: "localhost".into(),
             parent: None,

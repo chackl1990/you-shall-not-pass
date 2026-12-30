@@ -110,7 +110,8 @@ fn routing(value: Option<&OsStr>) -> Result<&'static str> {
         None | Some(b"0") => Ok("0"),
         Some(b"1") => Ok("1"),
         Some(b"test") => Ok("test"),
-        _ => Err("YSNP_RUST_ROUTING must be 0, 1 or test".into()),
+        Some(b"live") => Ok("live"),
+        _ => Err("YSNP_RUST_ROUTING must be 0, 1, test or live".into()),
     }
 }
 
@@ -222,7 +223,13 @@ fn worker(dir: &Path, role: Worker<'_>) -> Result<i32> {
     // service inherits no private descriptors. Its ELF may itself be FD 3 and
     // must remain open until execveat succeeds, hence CLOSE_RANGE_CLOEXEC.
     let port = if channel.is_none() {
-        Some(c"19080")
+        Some(
+            if std::env::var("YSNP_RUST_ROUTING").as_deref() == Ok("live") {
+                c"80"
+            } else {
+                c"19080"
+            },
+        )
     } else {
         None
     };
@@ -561,6 +568,9 @@ pub(super) fn launch(dir: &Path, mode: &str) -> Result<()> {
     } else {
         None
     };
+    if routing == "live" && lease.is_none() {
+        return Err("live routing requires a private writable installation".into());
+    }
     let mask = block_signals()?;
     if let Some(lock) = &lease
         && mode == "run"

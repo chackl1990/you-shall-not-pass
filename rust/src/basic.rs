@@ -206,6 +206,13 @@ impl Accounts {
         })
     }
 
+    pub fn for_stream(mut self, id: i64) -> Result<Self> {
+        if self.scope != format!("hosts:{id}") {
+            return Err("invalid stream scope".into());
+        }
+        self.scope = format!("streams:{id}");
+        Ok(self)
+    }
     pub fn login(&self) -> &'static str {
         self.login
     }

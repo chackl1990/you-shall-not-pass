@@ -1,5 +1,7 @@
 #[path = "ysnp-management/gateway.rs"]
 mod gateway;
+#[path = "ysnp-management/grants.rs"]
+mod grants;
 #[path = "ysnp-management/locks.rs"]
 mod locks;
 #[path = "ysnp-management/migration.rs"]

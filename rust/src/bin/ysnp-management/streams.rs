@@ -1,6 +1,6 @@
-//! Static, read-only snapshot for private integration tests. No browser grants,
-//! DNS, dynamic feeds or editable policies. Policy and secrets stay here.
-//! Restart the gateway to replace the entire snapshot and all existing flows.
+//! The relay receives validated endpoints and a private authorization channel.
+//! Passwords, membership, browser sessions and network rules stay in management.
+use crate::grants::Shared;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -21,11 +21,14 @@ const MAX: usize = 128;
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 struct Stream {
+    authenticated: bool,
     policy: Policy,
     tcp: bool,
     udp: bool,
 }
 struct Snapshot {
+    grants: Option<Shared>,
+    monitoring: bool,
     routes: Vec<Value>,
     policies: HashMap<u64, Stream>,
     interval: f64,
@@ -81,6 +84,16 @@ fn interval(settings: &Value) -> Result<f64> {
 
 impl Snapshot {
     fn build(settings: &Value, rows: &[Value], lists: &[Value], locks: &[Value]) -> Result<Self> {
+        Self::compile(settings, rows, lists, locks, None)
+    }
+    fn compile(
+        settings: &Value,
+        rows: &[Value],
+        lists: &[Value],
+        locks: &[Value],
+        grants: Option<Shared>,
+    ) -> Result<Self> {
+        let live = grants.is_some();
         let mut routes = Vec::new();
         let mut policies = HashMap::new();
         let mut sockets = HashSet::new();
@@ -108,8 +121,12 @@ impl Snapshot {
             // Policy::compile handles both defaults and allow/deny conflicts.
             // Even a full login exception for an authenticated stream only
             // waives credentials at the portal. It still needs a browser lease.
-            if row["login"] != "none"
-                || ["stream_tls", "migration_blocked", "cloudflare_only"]
+            let authenticated = matches!(row["login"].as_str(), Some("gui" | "gui_totp" | "totp"));
+            let tls = row["stream_tls"] == true;
+            if !matches!(row["login"].as_str(), None | Some("none")) && !(live && authenticated)
+                || tls && (!live || !tcp || row["certificate_id"].as_u64().is_none_or(|id| id == 0))
+                || row.get("stream_tls").is_some_and(|v| !v.is_boolean())
+                || ["migration_blocked", "cloudflare_only"]
                     .iter()
                     .any(|&k| row.get(k).is_some_and(|v| v != false))
                 || row
@@ -118,7 +135,11 @@ impl Snapshot {
                 || ["tcp", "udp"]
                     .iter()
                     .any(|&k| row.get(k).is_some_and(|v| !v.is_boolean()))
-                || reserved(incoming)
+                || if live {
+                    matches!(incoming, 80 | 443 | 8181 | 8182 | 19081 | 19082 | 19083)
+                } else {
+                    reserved(incoming)
+                }
                 || !tcp && !udp
             {
                 continue;
@@ -131,7 +152,12 @@ impl Snapshot {
                 || target.is_multicast()
                 || matches!(target, IpAddr::V4(v) if v.is_broadcast() || v.is_link_local())
                 || matches!(target, IpAddr::V6(v) if v.is_unicast_link_local())
-                || target.is_loopback() && reserved(destination)
+                || target.is_loopback()
+                    && if live {
+                        matches!(destination, 80 | 443 | 8181 | 8182 | 19081 | 19082 | 19083)
+                    } else {
+                        reserved(destination)
+                    }
             {
                 continue;
             }
@@ -144,14 +170,31 @@ impl Snapshot {
                 return Err("too many stream listeners".into());
             }
             routes.push(json!({"id":id,"incoming_port":incoming,"tcp":tcp,"udp":udp,
-                "target":target,"port":destination,"stream_tls":false,
+                "target":target,"port":destination,"stream_tls":tls,
                 "connection_limit":limit(row,"connection_limit",112)?,
                 "client_connection_limit":limit(row,"client_connection_limit",32)?}));
-            policies.insert(id, Stream { policy, tcp, udp });
+            if tls {
+                routes.last_mut().unwrap()["tls_socket"] =
+                    json!(format!("/opt/angie/run/ysnp/{}", tls_name(row)));
+            }
+            policies.insert(
+                id,
+                Stream {
+                    authenticated,
+                    policy,
+                    tcp,
+                    udp,
+                },
+            );
+        }
+        if live && routes.len() != rows.iter().filter(|v| v["enabled"] == true).count() {
+            return Err("invalid active stream".into());
         }
         for r in &routes {
             let dst = port(&r["port"])?;
-            if r["target"] == "127.0.0.1"
+            if r["target"]
+                .as_str()
+                .is_some_and(|s| s.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()))
                 && ["tcp", "udp"]
                     .iter()
                     .any(|&p| r[p] == true && sockets.contains(&(dst, p)))
@@ -160,12 +203,42 @@ impl Snapshot {
             }
         }
         Ok(Self {
+            grants,
+            monitoring: live && settings["monitoring_enabled"] != false,
             routes,
             policies,
             interval: interval(settings)?,
         })
     }
 
+    fn authorize(&self, msg: &Value, now: i64) -> Result<Value> {
+        let Some(shared) = &self.grants else {
+            return Ok(json!([REV, self.permit(msg, now)]));
+        };
+        let mut grants = shared.lock().map_err(|_| "grant store unavailable")?;
+        let revision = grants.revision();
+        let Some([op, rev, id, ip, proto]) = msg.as_array().map(Vec::as_slice) else {
+            return Err("invalid permission request".into());
+        };
+        if op != "allow" || rev != &json!(revision) {
+            return Ok(json!([revision, false]));
+        }
+        let id = id.as_u64().ok_or("invalid service")?;
+        let ip = ysnp::access::address(ip.as_str().ok_or("invalid peer")?)?;
+        let Some(service) = self.policies.get(&id) else {
+            return Ok(json!([revision, false]));
+        };
+        if !(proto.is_null() || proto == "tcp" && service.tcp || proto == "udp" && service.udp) {
+            return Ok(json!([revision, false]));
+        }
+        let decision = service.policy.check(&ip.to_string(), now);
+        let grant = if service.authenticated {
+            grants.permit(id, ip, proto.as_str(), decision, now)
+        } else {
+            json!(decision == Decision::Allow)
+        };
+        Ok(json!([revision, grant]))
+    }
     fn permit(&self, msg: &Value, now: i64) -> bool {
         let Some([op, rev, id, ip, proto]) = msg.as_array().map(Vec::as_slice) else {
             return false;
@@ -209,7 +282,12 @@ impl Channel {
         if self.read()? != json!(["isolation", true]) || self.read()? != json!(["config", null]) {
             return Err("unconfirmed relay isolation".into());
         }
-        self.send(&json!([REV, policy.interval, false, policy.routes]))?;
+        self.send(&json!([
+            REV,
+            policy.interval,
+            policy.monitoring,
+            policy.routes
+        ]))?;
         if self.read()? != json!(["applied", REV]) {
             return Err("unconfirmed relay listeners".into());
         }
@@ -219,6 +297,30 @@ impl Channel {
     fn serve(&mut self, policy: &Snapshot) -> Result<()> {
         loop {
             let msg = self.read()?;
+            if let Some(shared) = &policy.grants {
+                match msg[0].as_str() {
+                    Some("config") => {
+                        let revision = shared
+                            .lock()
+                            .map_err(|_| "grant store unavailable")?
+                            .revision();
+                        self.send(&json!([revision]))?;
+                        continue;
+                    }
+                    Some("open" | "close") => {
+                        shared
+                            .lock()
+                            .map_err(|_| "grant store unavailable")?
+                            .event(&msg)?;
+                        continue;
+                    }
+                    Some("stats" | "access") if policy.monitoring => {
+                        ysnp::logbook::stream(&msg);
+                        continue;
+                    }
+                    _ => (),
+                }
+            }
             if msg[0] != "allow" {
                 return Err("unexpected relay operation".into());
             }
@@ -226,7 +328,7 @@ impl Channel {
                 .duration_since(UNIX_EPOCH)?
                 .as_secs()
                 .try_into()?;
-            self.send(&json!([REV, policy.permit(&msg, now)]))?;
+            self.send(&policy.authorize(&msg, now)?)?;
         }
     }
 }
@@ -252,7 +354,13 @@ impl Drop for Handle {
     }
 }
 
-fn spawn(exe: &File, wake: &UnixStream, control: &UnixStream) -> Result<Child> {
+fn spawn(
+    exe: &File,
+    wake: &UnixStream,
+    control: &UnixStream,
+    live: bool,
+    ipv6: bool,
+) -> Result<Child> {
     let meta = exe.metadata()?;
     if unsafe { libc::geteuid() } == 0
         || !meta.is_file()
@@ -292,7 +400,18 @@ fn spawn(exe: &File, wake: &UnixStream, control: &UnixStream) -> Result<Child> {
                 return Err(io::Error::last_os_error());
             }
             let args = [c"ysnp-relay".as_ptr(), std::ptr::null()];
-            let env = [c"YSNP_LOOPBACK_ONLY=1".as_ptr(), std::ptr::null()];
+            let env = [
+                if live {
+                    if ipv6 {
+                        c"NRG_IPV6=1".as_ptr()
+                    } else {
+                        c"NRG_IPV6=0".as_ptr()
+                    }
+                } else {
+                    c"YSNP_LOOPBACK_ONLY=1".as_ptr()
+                },
+                std::ptr::null(),
+            ];
             libc::syscall(
                 libc::SYS_execveat,
                 bin,
@@ -313,13 +432,14 @@ pub(super) fn launch(
     lists: &[Value],
     locks: &[Value],
     relay: File,
+    grants: Option<Shared>,
 ) -> Result<Option<Handle>> {
     if !streams.iter().any(|r| r["enabled"] == true) {
         return Ok(None);
     }
-    let snapshot = Snapshot::build(settings, streams, lists, locks)?;
+    let snapshot = Snapshot::compile(settings, streams, lists, locks, grants)?;
     let count = snapshot.routes.len();
-    eprintln!("Loopback stream routes: {count}");
+    eprintln!("Stream routes: {count}");
     if count == 0 {
         return Ok(None);
     }
@@ -327,7 +447,20 @@ pub(super) fn launch(
     let (notify, input) = UnixStream::pair()?;
     parent.set_read_timeout(Some(TIMEOUT))?;
     parent.set_write_timeout(Some(TIMEOUT))?;
-    let child = spawn(&relay, &input, &control)?;
+    if let Some(shared) = &snapshot.grants {
+        shared
+            .lock()
+            .map_err(|_| "grant store unavailable")?
+            .register(streams, notify.try_clone()?)?;
+    }
+    let child = spawn(
+        &relay,
+        &input,
+        &control,
+        snapshot.grants.is_some(),
+        settings["ysnp_ipv6"] != false,
+    )?;
+    ysnp::isolation::bind_capability(false)?;
     drop(control);
     drop(input);
     drop(relay);
@@ -589,4 +722,79 @@ pub(super) fn supported(data: &ysnp::store::GatewayData) -> Result<HashSet<u64>>
             .into_keys()
             .collect(),
     )
+}
+
+fn tls_name(row: &Value) -> String {
+    use sha2::{Digest, Sha256};
+    let route = json!([
+        row["id"],
+        row["target"],
+        row["port"],
+        row["incoming_port"],
+        row["certificate_id"],
+        row["tcp"],
+        row["udp"]
+    ]);
+    let hash = format!("{:x}", Sha256::digest(route.to_string()));
+    format!("tls-{}.sock", &hash[..24])
+}
+
+pub(super) fn live(
+    data: &ysnp::store::GatewayData,
+    certs: &mut HashMap<u64, Vec<String>>,
+) -> Result<String> {
+    use std::fmt::Write as _;
+    let snapshot = Snapshot::compile(
+        &data.settings,
+        &data.streams,
+        &data.lists,
+        &data.locks,
+        Some(Default::default()),
+    )?;
+    let mut config = String::new();
+    for row in data
+        .streams
+        .iter()
+        .filter(|r| r["enabled"] == true && r["stream_tls"] == true)
+    {
+        let cid = row["certificate_id"]
+            .as_u64()
+            .ok_or("missing TLS identity")?;
+        if let std::collections::hash_map::Entry::Vacant(slot) = certs.entry(cid) {
+            let record = data
+                .certificates
+                .iter()
+                .find(|r| r["id"] == cid)
+                .ok_or("unknown certificate")?;
+            let names = serde_json::from_value::<Vec<String>>(record["domains"].clone())?;
+            if names.is_empty() {
+                return Err("empty certificate".into());
+            }
+            slot.insert(names);
+        }
+        let name = tls_name(row);
+        let target = std::net::SocketAddr::new(
+            ysnp::access::address(row["target"].as_str().ok_or("missing address")?)?,
+            port(&row["port"])?,
+        );
+        if !snapshot
+            .policies
+            .contains_key(&row["id"].as_u64().ok_or("missing ID")?)
+        {
+            return Err("invalid TLS stream".into());
+        }
+        writeln!(
+            config,
+            "server {{
+listen unix:/run/ysnp/{name} ssl;
+ssl_certificate /run/config/server-{cid}.pem;
+ssl_certificate_key /run/config/server-{cid}.key;
+ssl_protocols TLSv1.2 TLSv1.3;
+proxy_pass {target};
+proxy_connect_timeout 5s;
+proxy_timeout 1h;
+}}"
+        )?;
+    }
+    Ok(config)
 }

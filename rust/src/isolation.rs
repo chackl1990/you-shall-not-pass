@@ -107,6 +107,8 @@ pub fn angie() -> Result<()> {
     let config = gateway_dir("/run/config", 0)?;
     let mut inputs = vec![
         "/run/config/routes.conf".to_owned(),
+        "/run/config/process.conf".to_owned(),
+        "/run/config/streams.conf".to_owned(),
         "/run/config/gateway.pem".to_owned(),
         "/run/config/gateway.key".to_owned(),
         "/run/config/http01.conf".to_owned(),
@@ -145,7 +147,26 @@ pub fn angie() -> Result<()> {
         }
         paths.push((path, READ));
     }
-    let mut devices = vec![config];
+    // Only the stream module creates local TLS endpoints. The relay can
+    // connect to these sockets and cannot replace them or read key files.
+    let sockets = "/run/ysnp";
+    let meta = fs::symlink_metadata(sockets)?;
+    let st = flags(sockets)?;
+    let mut info: libc::statfs = unsafe { std::mem::zeroed() };
+    checked(unsafe { libc::statfs(c"/run/ysnp".as_ptr(), &mut info) } as _)?;
+    let required = libc::ST_NOEXEC | libc::ST_NOSUID | libc::ST_NODEV;
+    if !meta.is_dir()
+        || meta.uid() != 100
+        || meta.gid() != 111
+        || meta.mode() & 0o7777 != 0o2750
+        || i128::from(info.f_type) != i128::from(libc::TMPFS_MAGIC)
+        || st.f_flag & (required | libc::ST_RDONLY) != required
+        || st.f_blocks.saturating_mul(st.f_frsize) > (1 << 20)
+    {
+        return Err("invalid stream socket directory".into());
+    }
+    paths.push((sockets, 8 | 32 | 512));
+    let mut devices = vec![config, meta.dev()];
     for (name, limit) in [("/var/log/angie", 32u64), ("/var/cache/angie", 96)] {
         let st = flags(name)?;
         let mut info: libc::statfs = unsafe { std::mem::zeroed() };
@@ -409,4 +430,37 @@ fn generated_asset_names_have_a_closed_alphabet() {
     for bad in ["../page-", "ca-", "page-/", "page-A", "page-../"] {
         assert!(!asset(&format!("{bad}{digest}.html")));
     }
+}
+
+// The kernel threshold can be zero on a Docker bridge. On a host network
+// only the two actual listeners may retain CAP_NET_BIND_SERVICE. Set this
+// before setresuid while the kernel still permits preserving capabilities.
+pub fn before_bind_as(port: u16) -> Result<bool> {
+    let threshold = std::fs::read_to_string("/proc/sys/net/ipv4/ip_unprivileged_port_start")
+        .map_or(1024, |s| s.trim().parse::<u32>().unwrap_or(1024));
+    let needed = u32::from(port) < threshold;
+    if needed {
+        checked(unsafe { libc::prctl(libc::PR_SET_KEEPCAPS, 1, 0, 0, 0) } as _)?;
+    }
+    Ok(needed)
+}
+
+// This is called after the UID and GID change, before executing the listener.
+// Dropping the permitted set also clears the corresponding ambient bits.
+pub fn bind_capability(enabled: bool) -> Result<()> {
+    let cap = if enabled { 1u32 << 10 } else { 0 };
+    let header = [0x20080522u32, 0];
+    let sets = [cap, cap, cap, 0, 0, 0];
+    unsafe {
+        checked(libc::syscall(
+            libc::SYS_capset,
+            header.as_ptr(),
+            sets.as_ptr(),
+        ))?;
+        if enabled {
+            checked(libc::prctl(libc::PR_SET_KEEPCAPS, 0, 0, 0, 0) as _)?;
+            checked(libc::prctl(libc::PR_CAP_AMBIENT, libc::PR_CAP_AMBIENT_RAISE, 10, 0, 0) as _)?;
+        }
+    }
+    Ok(())
 }

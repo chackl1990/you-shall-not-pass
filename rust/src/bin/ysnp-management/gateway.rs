@@ -67,6 +67,9 @@ struct Host {
 }
 
 struct Plan {
+    live: bool,
+    workers: u64,
+    stream_config: String,
     config: String,
     names: Vec<String>,
     certificates: HashMap<u64, Vec<String>>,
@@ -131,8 +134,74 @@ fn compile(data: &GatewayData, row: &Value) -> Result<(Host, String)> {
     ))
 }
 
+fn live_plan(data: &GatewayData) -> Result<Plan> {
+    let mut rendered = routes::live::render(data, data.settings["ysnp_ipv6"] != false)?;
+    let mut hosts = HashMap::new();
+    for (path, row) in rendered.checks {
+        let is_stream = path.starts_with("/streams/");
+        let scope = if row.is_null() {
+            "global".into()
+        } else if is_stream {
+            format!("streams:{}", row["id"])
+        } else {
+            format!("hosts:{}", row["id"])
+        };
+        let policy = Policy::compile(
+            &data.settings,
+            (!row.is_null()).then_some(&row),
+            &scope,
+            &data.lists,
+            &data.locks,
+        )?;
+        let gui = is_stream || matches!(row["login"].as_str(), Some("gui" | "gui_totp" | "totp"));
+        let mut accounts = match row["login"].as_str() {
+            Some("totp") => Some(Accounts::totp(&row)?),
+            Some("gui" | "gui_totp") => Some(Accounts::gui(&row, &data.user_lists, &data.members)?),
+            Some("basic") if !is_stream => {
+                Some(Accounts::compile(&row, &data.user_lists, &data.members)?)
+            }
+            None | Some("none") => None,
+            _ => return Err("unsupported login".into()),
+        };
+        if is_stream {
+            accounts = Some(
+                accounts
+                    .ok_or("browser login required")?
+                    .for_stream(ysnp::management::id(&row)?)?,
+            );
+        }
+        hosts.insert(
+            path,
+            Host {
+                policy,
+                accounts,
+                scope,
+                gui,
+            },
+        );
+    }
+    let mut config = rendered.config;
+    if data.settings["monitoring_enabled"] != false && data.settings["native_metrics"] != false {
+        config.push_str(super::monitoring::NATIVE);
+        config.push('\n');
+    }
+    Ok(Plan {
+        live: true,
+        stream_config: streams::live(data, &mut rendered.certificates)?,
+        workers: rendered.workers,
+        config,
+        names: Vec::new(),
+        hosts,
+        certificates: rendered.certificates,
+        files: rendered.files,
+    })
+}
+
 fn plan(data: Option<&GatewayData>) -> Result<Plan> {
     let mut result = Plan {
+        live: false,
+        stream_config: String::new(),
+        workers: 1,
         config: DEFAULT.into(),
         names: vec!["localhost".into()],
         certificates: HashMap::new(),
@@ -269,6 +338,16 @@ fn prepare(plan: &Plan, create: bool, data: Option<&GatewayData>) -> Result<()> 
         Ok(())
     };
     account(plan.config.len())?;
+    let workers = format!("worker_processes {};\n", plan.workers);
+    account(workers.len())?;
+    account(plan.stream_config.len())?;
+    if existing || !create {
+        if fs::read_to_string(root.join("streams.conf"))? != plan.stream_config {
+            return Err("stream configuration changed".into());
+        }
+    } else {
+        file("streams.conf", &plan.stream_config)?;
+    }
     account(routes::HTTP01.len())?;
     account(256 * 1024)?;
     for (name, value) in &plan.files {
@@ -302,40 +381,45 @@ fn prepare(plan: &Plan, create: bool, data: Option<&GatewayData>) -> Result<()> 
     }
     // A live validation must not replace the current certificate or routes.
     if existing || !create {
-        if fs::read_to_string(root.join("routes.conf"))? != plan.config
+        if fs::read_to_string(root.join("process.conf"))? != workers
+            || fs::read_to_string(root.join("routes.conf"))? != plan.config
             || fs::read_to_string(root.join("http01.conf"))? != routes::HTTP01
         {
             return Err("snapshot configuration changed, recreate the preview".into());
         }
         return Ok(());
     }
-    let tls = rcgen::generate_simple_self_signed(plan.names.clone())?;
-    file(
-        "gateway.key",
-        &pem("PRIVATE KEY", &tls.signing_key.serialize_der()),
-    )?;
-    file("gateway.pem", &pem("CERTIFICATE", tls.cert.der()))?;
+    if plan.live {
+        let (chain, key) = ysnp::certificates::fallback_pair(Path::new("/data"))?;
+        file("gateway.pem", chain)?;
+        file("gateway.key", key)?;
+    } else {
+        let tls = rcgen::generate_simple_self_signed(plan.names.clone())?;
+        file(
+            "gateway.key",
+            &pem("PRIVATE KEY", &tls.signing_key.serialize_der()),
+        )?;
+        file("gateway.pem", &pem("CERTIFICATE", tls.cert.der()))?;
+    }
+    file("process.conf", workers)?;
     file("http01.conf", routes::HTTP01)?;
     file("routes.conf", &plan.config)?;
     Ok(())
 }
 
-fn drop_privileges() -> Result<()> {
+fn drop_privileges(bind: bool) -> Result<()> {
     unsafe {
         libc::umask(0o077);
-        let caps = [0u32; 6];
-        let header = [0x20080522u32, 0];
         if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
             || libc::setgroups(0, std::ptr::null()) != 0
             || libc::setresgid(111, 111, 111) != 0
             || libc::setresuid(111, 111, 111) != 0
-            || libc::syscall(libc::SYS_capset, header.as_ptr(), caps.as_ptr()) != 0
             || libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) != 0
         {
             return Err(io::Error::last_os_error().into());
         }
     }
-    Ok(())
+    ysnp::isolation::bind_capability(bind)
 }
 
 fn storage() -> Result<Locks> {
@@ -438,7 +522,17 @@ fn application_cookie_filter_is_ordered_and_keeps_only_application_values() {
     assert!(application_cookies(&format!("foo={}", "a".repeat(8000))).is_none());
 }
 
-fn parsed(raw: &[u8]) -> Result<(&str, IpAddr, &str, &str)> {
+struct Check<'a> {
+    path: &'a str,
+    peer: IpAddr,
+    auth: &'a str,
+    cookies: &'a str,
+    xff: Option<&'a str>,
+    real: Option<&'a str>,
+    cf: Option<&'a str>,
+    redirect: bool,
+}
+fn parsed(raw: &[u8]) -> Result<Check<'_>> {
     let mut headers = [httparse::EMPTY_HEADER; 12];
     let mut req = httparse::Request::new(&mut headers);
     if req.parse(raw)? != httparse::Status::Complete(raw.len()) || req.method != Some("GET") {
@@ -448,6 +542,7 @@ fn parsed(raw: &[u8]) -> Result<(&str, IpAddr, &str, &str)> {
     let mut authorization = None;
     let mut cookies = None;
     let mut ip = None;
+    let (mut xff, mut real, mut cf, mut redirect) = (None, None, None, false);
     for h in req.headers.iter() {
         let text = std::str::from_utf8(h.value)?;
         match h.name.to_ascii_lowercase().as_str() {
@@ -455,6 +550,10 @@ fn parsed(raw: &[u8]) -> Result<(&str, IpAddr, &str, &str)> {
             "x-client-ip" if ip.is_none() => ip = Some(ysnp::access::address(text)?),
             "x-gate-cookie" if cookies.is_none() => cookies = Some(text),
             "authorization" if authorization.is_none() => authorization = Some(text),
+            "x-gate-forwarded" if xff.is_none() => xff = Some(text),
+            "x-gate-real" if real.is_none() => real = Some(text),
+            "x-gate-cloudflare" if cf.is_none() => cf = Some(text),
+            "x-gate-redirect" if !redirect && text == "1" => redirect = true,
             "connection" if text.eq_ignore_ascii_case("close") => (),
             _ => return Err("unexpected subrequest header".into()),
         }
@@ -462,12 +561,16 @@ fn parsed(raw: &[u8]) -> Result<(&str, IpAddr, &str, &str)> {
     if !host {
         return Err("missing host".into());
     }
-    Ok((
-        req.path.ok_or("missing path")?,
-        ip.ok_or("missing peer")?,
-        authorization.unwrap_or(""),
-        cookies.unwrap_or(""),
-    ))
+    Ok(Check {
+        path: req.path.ok_or("missing path")?,
+        peer: ip.ok_or("missing peer")?,
+        auth: authorization.unwrap_or(""),
+        cookies: cookies.unwrap_or(""),
+        xff,
+        real,
+        cf,
+        redirect,
+    })
 }
 
 struct Checks {
@@ -479,21 +582,50 @@ struct Checks {
 }
 
 impl Checks {
+    #[cfg(test)]
     fn check(&mut self, path: &str, peer: IpAddr, auth: &str, cookies: &str) -> Result<u16> {
-        let host = self.hosts.get(path).ok_or("unknown host")?;
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)?
-            .as_secs()
-            .try_into()?;
+        Ok(self
+            .authorize(&Check {
+                path,
+                peer,
+                auth,
+                cookies,
+                xff: None,
+                real: None,
+                cf: None,
+                redirect: false,
+            })?
+            .0)
+    }
+    fn authorize(&mut self, r: &Check<'_>) -> Result<(u16, IpAddr)> {
+        let now = ysnp::store::managed::now();
+        let raw = r.peer.to_string();
+        if r.redirect {
+            let global = self.hosts.get("/global").ok_or("missing global policy")?;
+            if global
+                .policy
+                .authorize(&raw, r.xff, r.real, r.cf, now)?
+                .decision
+                != Decision::Allow
+            {
+                return Ok((403, r.peer));
+            }
+        }
+        let host = self.hosts.get(r.path).ok_or("unknown host")?;
+        let visitor = host.policy.authorize(&raw, r.xff, r.real, r.cf, now)?;
+        let peer = visitor.ip;
         let ip = peer.to_string();
-        match host.policy.check(&ip, now) {
-            Decision::Allow => Ok(204),
-            Decision::Login if host.policy.credentials_allowed(&ip, now) => {
-                if blocked(&self.locks.0, &host.scope, &ip)? {
-                    return Ok(403);
+        let auth = r.auth;
+        let cookies = r.cookies;
+        let status = match visitor.decision {
+            Decision::Allow => 204,
+            Decision::Login if r.redirect => 204,
+            Decision::Login if visitor.credentials => {
+                if !visitor.white && blocked(&self.locks.0, &host.scope, &ip)? {
+                    return Ok((403, peer));
                 }
                 if host.gui {
-                    return Ok(
+                    return Ok((
                         if session(&host.scope, cookies)
                             .is_some_and(|token| self.browser.valid(&host.scope, peer, token, now))
                         {
@@ -501,14 +633,15 @@ impl Checks {
                         } else {
                             401
                         },
-                    );
+                        peer,
+                    ));
                 }
                 let accounts = host
                     .accounts
                     .as_ref()
                     .ok_or("missing credentials provider")?;
                 if auth.is_empty() {
-                    return Ok(401);
+                    return Ok((401, peer));
                 }
                 if self.verifier.is_none() {
                     self.verifier = Some(Verifier::new()?)
@@ -522,10 +655,11 @@ impl Checks {
                     peer,
                     now,
                 )?;
-                Ok(if ok { 204 } else { 401 })
+                if ok { 204 } else { 401 }
             }
-            _ => Ok(403),
-        }
+            _ => 403,
+        };
+        Ok((status, peer))
     }
 
     fn serve(&mut self, mut socket: UnixStream) -> Result<()> {
@@ -546,7 +680,7 @@ impl Checks {
         }
         let end = std::time::Instant::now() + Duration::from_secs(2);
         socket.set_write_timeout(Some(Duration::from_secs(2)))?;
-        let mut raw = [0; 8192];
+        let mut raw = [0; 16384];
         let mut used = 0;
         while used < raw.len() {
             socket.set_read_timeout(Some(
@@ -561,9 +695,13 @@ impl Checks {
                 break;
             }
         }
-        let checked = parsed(&raw[..used]).and_then(|(path, peer, auth, cookies)| {
-            self.check(path, peer, auth, cookies)
-                .map(|status| (status, cookies))
+        let mut visitor = String::new();
+        let checked = parsed(&raw[..used]).and_then(|r| {
+            let (status, address) = self.authorize(&r)?;
+            if status == 204 {
+                visitor = format!("X-Gate-Visitor: {address}\r\n");
+            }
+            Ok((status, r.cookies))
         });
         let (status, cookie) = match checked {
             Ok((204, raw)) => ("204 No Content", application_cookies(raw)),
@@ -578,7 +716,7 @@ impl Checks {
             .unwrap_or_default();
         write!(
             socket,
-            "HTTP/1.1 {status}\r\n{cookie}Content-Length: 0\r\nConnection: close\r\n\r\n"
+            "HTTP/1.1 {status}\r\n{visitor}{cookie}Content-Length: 0\r\nConnection: close\r\n\r\n"
         )?;
         Ok(())
     }
@@ -598,7 +736,24 @@ fn run(dir: &Path, data: Option<GatewayData>, plan: Plan) -> Result<()> {
     } else {
         None
     };
-    drop_privileges()?;
+    let low = data
+        .as_ref()
+        .filter(|_| plan.live)
+        .into_iter()
+        .flat_map(|d| d.streams.iter())
+        .filter(|r| r["enabled"] == true)
+        .filter_map(|r| {
+            r["incoming_port"]
+                .as_u64()
+                .and_then(|v| u16::try_from(v).ok())
+                .or_else(|| r["incoming_port"].as_str()?.parse().ok())
+        })
+        .min();
+    drop_privileges(
+        low.map(ysnp::isolation::before_bind_as)
+            .transpose()?
+            .unwrap_or(false),
+    )?;
     if let Ok(meta) = fs::symlink_metadata(CHECKS) {
         use std::os::unix::fs::FileTypeExt;
         if !meta.file_type().is_socket()
@@ -626,6 +781,7 @@ fn run(dir: &Path, data: Option<GatewayData>, plan: Plan) -> Result<()> {
             d.members.iter().chain(
                 d.hosts
                     .iter()
+                    .chain(d.streams.iter())
                     .flat_map(|row| row["totp_keys"].as_array().into_iter().flatten()),
             )
         })
@@ -638,11 +794,13 @@ fn run(dir: &Path, data: Option<GatewayData>, plan: Plan) -> Result<()> {
             &data.lists,
             &data.locks,
             relay,
+            plan.live.then(|| browser.grants.clone()),
         )?
     } else {
         drop(relay);
         None
     };
+    ysnp::isolation::bind_capability(false)?;
     let mut locks = storage()?;
     let tx = locks.0.transaction()?;
     tx.execute_batch(
@@ -661,7 +819,7 @@ fn run(dir: &Path, data: Option<GatewayData>, plan: Plan) -> Result<()> {
         verifier: None,
         browser,
     };
-    eprintln!("Loopback HTTP hosts: {}", checks.hosts.len());
+    eprintln!("Active authorization policies: {}", checks.hosts.len());
     let mut fds = [
         socket.as_raw_fd(),
         portal.as_ref().map_or(-1, portal::Portal::fd),
@@ -782,6 +940,11 @@ fn snapshot(args: &[String]) -> Result<Snapshot> {
             _ => return Err("invalid routing flag".into()),
         }
     };
+    if args[1] == "live"
+        && let Some(d) = &mut data
+    {
+        d.settings["ysnp_ipv6"] = json!(std::env::var("NRG_IPV6").as_deref() != Ok("0"));
+    }
     let ca = data
         .as_mut()
         .map(destinations::prepare)
@@ -836,7 +999,11 @@ pub(super) fn command(args: &[String]) -> Result<()> {
         return Err("invalid routing mode".into());
     }
     let Snapshot { data, ca } = snapshot(args)?;
-    let mut plan = plan(data.as_ref())?;
+    let mut plan = if args[1] == "live" {
+        live_plan(data.as_ref().ok_or("installation required")?)?
+    } else {
+        plan(data.as_ref())?
+    };
     for (name, pem) in ca {
         if plan.config.contains(&format!("/run/config/{name};")) {
             plan.files.insert(name, pem);
@@ -846,7 +1013,10 @@ pub(super) fn command(args: &[String]) -> Result<()> {
         host_test(&mut plan, data.as_ref().ok_or("missing snapshot")?)?;
     }
     let create = args[0] != "gateway";
-    if create && let Some(data) = &data {
+    if create
+        && !plan.live
+        && let Some(data) = &data
+    {
         streams::supported(data)?;
     }
     prepare(&plan, create, data.as_ref())?;

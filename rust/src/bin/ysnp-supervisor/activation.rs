@@ -55,6 +55,9 @@ impl Runtime<'_> {
         if let Some(client) = proposal {
             command.stdin(Stdio::from(OwnedFd::from(client.try_clone()?)));
         }
+        if std::env::var("NRG_IPV6").as_deref() == Ok("0") {
+            command.env("NRG_IPV6", "0");
+        }
         inherit(command.arg(self.routing), &file);
         preflight(&mut command, mask, "route preparation failed")?;
         if !(1..=ysnp::activation::MAX_SNAPSHOT).contains(&file.metadata()?.len()) {
@@ -80,9 +83,11 @@ impl Runtime<'_> {
         inherit(gateway.arg(self.routing).arg(self.dir), &file);
         children.gateway = gateway.spawn()?.id() as i32;
         drop(file);
-        children.guard = root_command(self.dir, "ysnp-supervisor", "run")
-            .spawn()?
-            .id() as i32;
+        let mut guard = root_command(self.dir, "ysnp-supervisor", "run");
+        if self.routing == "live" {
+            guard.env("YSNP_LIVE", "1");
+        }
+        children.guard = guard.spawn()?.id() as i32;
         let mut monitor = root_command(self.dir, "ysnp-management", "monitoring");
         if std::env::var_os("YSNP_METRICS_TOKEN_FILE").is_some() {
             monitor.env("YSNP_METRICS_TOKEN_FILE", "configured");

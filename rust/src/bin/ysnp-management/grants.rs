@@ -1,0 +1,418 @@
+//! Browser grants are deliberately volatile. A tab heartbeat changes only
+//! its own deadline. A service and IP share a generation and one 60-second
+//! admission window per protocol. Existing flows recheck the generation.
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashMap,
+    net::IpAddr,
+    os::{fd::AsRawFd, unix::net::UnixStream},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use ysnp::{Result, access::Decision, store::managed::random_hex};
+
+type Key = [u8; 32];
+type Client = (u64, IpAddr);
+pub(super) type Shared = Arc<Mutex<Grants>>;
+const WINDOW: Duration = Duration::from_secs(60);
+const MAX_TABS: usize = 4096;
+const MAX_CONNECTIONS: usize = 384;
+
+struct Service {
+    restricted: bool,
+    timeout: i64,
+    name: String,
+    port: u16,
+    tcp: bool,
+    udp: bool,
+}
+impl Service {
+    fn enabled(&self, protocol: &str) -> bool {
+        match protocol {
+            "tcp" => self.tcp,
+            "udp" => self.udp,
+            _ => false,
+        }
+    }
+}
+struct Tab {
+    session: Key,
+    uid: i64,
+    expires: i64,
+    network: bool,
+}
+struct Group {
+    generation: String,
+    tcp: Option<Instant>,
+    udp: Option<Instant>,
+    tabs: HashMap<Key, Tab>,
+}
+struct Connection {
+    client: Client,
+    generation: String,
+    protocol: String,
+    port: u16,
+    start: Instant,
+}
+#[derive(Default)]
+pub(super) struct Grants {
+    services: HashMap<u64, Service>,
+    groups: HashMap<Client, Group>,
+    connections: HashMap<i64, Connection>,
+    notify: Option<UnixStream>,
+    changes: u64,
+}
+impl Grants {
+    pub fn register(&mut self, rows: &[Value], notify: UnixStream) -> Result<()> {
+        for row in rows
+            .iter()
+            .filter(|r| r["enabled"] == true && r["login"] != "none")
+        {
+            let id = row["id"].as_u64().ok_or("invalid stream")?;
+            let timeout = row["timeout"].as_i64().unwrap_or(30);
+            if !(1..=86400).contains(&timeout) {
+                return Err("invalid stream timeout".into());
+            }
+            let port = if let Some(raw) = row["incoming_port"].as_str() {
+                raw.parse()?
+            } else {
+                row["incoming_port"]
+                    .as_u64()
+                    .ok_or("invalid stream port")?
+                    .try_into()?
+            };
+            self.services.insert(
+                id,
+                Service {
+                    restricted: row["connection_mode"] == "restricted",
+                    timeout,
+                    name: row["name"].as_str().unwrap_or("Stream").to_owned(),
+                    port,
+                    tcp: row["tcp"] == true,
+                    udp: row["udp"] == true,
+                },
+            );
+        }
+        self.notify = Some(notify);
+        Ok(())
+    }
+    pub fn revision(&self) -> [u64; 2] {
+        [1, self.changes.saturating_add(1)]
+    }
+    fn notify(&mut self) {
+        self.changes = self.changes.saturating_add(1);
+        if let Some(socket) = &self.notify {
+            // A full socket already contains a wakeup. The relay always
+            // requests the latest revision after draining pending bytes.
+            unsafe {
+                libc::send(
+                    socket.as_raw_fd(),
+                    b"1".as_ptr().cast(),
+                    1,
+                    libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL,
+                );
+            }
+        }
+    }
+    fn prune(&mut self, now: i64) {
+        self.groups.retain(|_, group| {
+            group.tabs.retain(|_, tab| tab.expires > now);
+            !group.tabs.is_empty()
+        });
+    }
+    pub fn revoke(&mut self, session: Key, uid: Option<i64>) {
+        let mut changed = false;
+        self.groups.retain(|_, group| {
+            group.tabs.retain(|_, tab| {
+                let remove = tab.session == session || uid.is_some_and(|n| n > 0 && n == tab.uid);
+                changed |= remove;
+                !remove
+            });
+            !group.tabs.is_empty()
+        });
+        if changed {
+            self.notify();
+        }
+    }
+    pub fn page(&self, id: u64, ip: IpAddr) -> Result<Value> {
+        let service = self.services.get(&id).ok_or("missing stream")?;
+        let mut flags = String::new();
+        if service.tcp {
+            flags.push('c');
+        }
+        if service.udp {
+            flags.push('u');
+        }
+        if service.restricted {
+            flags.push('r');
+        }
+        Ok(json!([200,{},{"page":"stream","stage":"-","flags":flags,
+            "values":{"ip":ip,"name":service.name,"port":service.port,"timeout":service.timeout}}]))
+    }
+    pub fn touch(
+        &mut self,
+        browser: Browser<'_>,
+        action: &str,
+        token: &str,
+        now: i64,
+    ) -> Result<Value> {
+        let Browser {
+            client,
+            session,
+            uid,
+            expires,
+            network,
+        } = browser;
+        if token.len() != 64
+            || !token
+                .bytes()
+                .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
+        {
+            return Err("invalid tab".into());
+        }
+        let key: Key = Sha256::digest(token).into();
+        let session: Key = Sha256::digest(session).into();
+        self.prune(now);
+        let service = self.services.get(&client.0).ok_or("missing stream")?;
+        let expires = (now + service.timeout).min(expires);
+        if expires <= now {
+            return Err("session expired".into());
+        }
+        if action == "stop" {
+            if let Some(group) = self.groups.get_mut(&client)
+                && group.tabs.get(&key).is_some_and(|t| t.session == session)
+            {
+                group.tabs.remove(&key);
+                if group.tabs.is_empty() {
+                    self.groups.remove(&client);
+                }
+                self.notify();
+            }
+            return Ok(json!({"active":false}));
+        }
+        if action == "start" {
+            if self.groups.values().any(|g| g.tabs.contains_key(&key))
+                || self.groups.values().map(|g| g.tabs.len()).sum::<usize>() >= MAX_TABS
+            {
+                return Err("duplicate tab or grant limit".into());
+            }
+            if let std::collections::hash_map::Entry::Vacant(slot) = self.groups.entry(client) {
+                slot.insert(Group {
+                    generation: random_hex::<16>()?,
+                    tcp: None,
+                    udp: None,
+                    tabs: HashMap::new(),
+                });
+            }
+            self.groups.get_mut(&client).unwrap().tabs.insert(
+                key,
+                Tab {
+                    session,
+                    uid,
+                    expires,
+                    network,
+                },
+            );
+        } else {
+            let group = self.groups.get_mut(&client).ok_or("missing grant")?;
+            let tab = group
+                .tabs
+                .get_mut(&key)
+                .filter(|t| t.session == session && t.network == network && t.uid == uid)
+                .ok_or("tab expired")?;
+            match action {
+                "pulse" => (),
+                "renew" if service.restricted => {
+                    let end = Instant::now() + WINDOW;
+                    group.tcp = service.tcp.then_some(end);
+                    group.udp = service.udp.then_some(end);
+                }
+                _ => return Err("invalid grant action".into()),
+            }
+            tab.expires = expires;
+        }
+        let group = &self.groups[&client];
+        let stamp = Instant::now();
+        let mut windows = json!({});
+        for (p, end) in [("tcp", group.tcp), ("udp", group.udp)] {
+            if !service.enabled(p) {
+                continue;
+            }
+            windows[p] = if service.restricted {
+                json!(end.map(|until| {
+                    until
+                        .saturating_duration_since(stamp)
+                        .as_millis()
+                        .div_ceil(1000) as u64
+                }))
+            } else {
+                json!("unlimited")
+            };
+        }
+        let connections:Vec<_>=self.connections.values().filter(|c|c.client==client&&c.generation==group.generation)
+            .map(|c|json!({"protocol":c.protocol,"port":c.port,"duration":stamp.saturating_duration_since(c.start).as_secs()})).collect();
+        let mode = if service.restricted {
+            "restricted"
+        } else {
+            "unrestricted"
+        };
+        if action != "pulse" {
+            self.notify();
+        }
+        Ok(json!({"active":true,"mode":mode,"windows":windows,"connections":connections}))
+    }
+    pub fn permit(
+        &mut self,
+        id: u64,
+        ip: IpAddr,
+        proto: Option<&str>,
+        decision: Decision,
+        now: i64,
+    ) -> Value {
+        let Some(service) = self.services.get(&id) else {
+            return json!(false);
+        };
+        let Some(group) = self.groups.get_mut(&(id, ip)) else {
+            return json!(false);
+        };
+        if matches!(decision, Decision::Deny(_))
+            || !group
+                .tabs
+                .values()
+                .any(|t| t.expires > now && t.network == (decision == Decision::Allow))
+        {
+            return json!(false);
+        }
+        if let Some(p) = proto {
+            if !service.enabled(p) {
+                return json!(false);
+            }
+            if service.restricted {
+                let end = if p == "tcp" {
+                    &mut group.tcp
+                } else {
+                    &mut group.udp
+                };
+                let stamp = Instant::now();
+                if stamp >= *end.get_or_insert(stamp + WINDOW) {
+                    return json!(false);
+                }
+            }
+        }
+        json!(group.generation)
+    }
+    pub fn event(&mut self, msg: &Value) -> Result<()> {
+        let fd = msg[1]
+            .as_i64()
+            .filter(|n| *n >= 0)
+            .ok_or("invalid connection")?;
+        if msg[0] == "close" {
+            self.connections.remove(&fd);
+            return Ok(());
+        }
+        if msg[0] != "open" || self.connections.len() >= MAX_CONNECTIONS {
+            return Err("invalid connection event".into());
+        }
+        let id = msg[2].as_u64().ok_or("invalid stream id")?;
+        let ip = ysnp::access::address(msg[3].as_str().ok_or("missing client")?)?;
+        let Some(group) = self.groups.get(&(id, ip)) else {
+            return Ok(());
+        };
+        if msg[4] != group.generation {
+            return Ok(());
+        }
+        let protocol = match msg[5].as_str() {
+            Some(p @ ("tcp" | "udp")) => p,
+            _ => return Err("unknown protocol".into()),
+        };
+        let port = msg[6].as_u64().ok_or("missing port")?.try_into()?;
+        self.connections.insert(
+            fd,
+            Connection {
+                client: (id, ip),
+                generation: group.generation.clone(),
+                protocol: protocol.into(),
+                port,
+                start: Instant::now(),
+            },
+        );
+        Ok(())
+    }
+}
+pub(super) struct Browser<'a> {
+    pub client: Client,
+    pub session: &'a str,
+    pub uid: i64,
+    pub expires: i64,
+    pub network: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_a_manual_renewal_opens_an_expired_window() -> Result<()> {
+        let (notify, _rx) = UnixStream::pair()?;
+        let mut grants = Grants::default();
+        grants.register(
+            &[
+                json!({"id":4,"login":"gui","enabled":true,"tcp":true,"udp":true,
+            "incoming_port":4433,"connection_mode":"restricted"}),
+            ],
+            notify,
+        )?;
+        let ip = "192.0.2.3".parse()?;
+        let tab = || Browser {
+            client: (4, ip),
+            session: "session",
+            uid: 3,
+            expires: 1000,
+            network: false,
+        };
+        let first = "a".repeat(64);
+        let second = "b".repeat(64);
+        assert_eq!(
+            grants.permit(4, ip, Some("tcp"), Decision::Login, 100),
+            false
+        );
+        assert_eq!(
+            grants.touch(tab(), "start", &first, 100)?["windows"]["tcp"],
+            Value::Null
+        );
+        let generation = grants.permit(4, ip, Some("tcp"), Decision::Login, 100);
+        assert!(generation.is_string());
+        grants.groups.get_mut(&(4, ip)).unwrap().tcp = Some(Instant::now());
+        assert_eq!(
+            grants.touch(tab(), "start", &second, 104)?["windows"]["tcp"],
+            0
+        );
+        assert_eq!(
+            grants.touch(tab(), "pulse", &first, 106)?["windows"]["tcp"],
+            0
+        );
+        assert_eq!(
+            grants.permit(4, ip, Some("tcp"), Decision::Login, 106),
+            false
+        );
+        assert_eq!(
+            grants.permit(4, ip, Some("udp"), Decision::Login, 106),
+            generation
+        );
+        assert_eq!(grants.permit(4, ip, None, Decision::Login, 106), generation);
+        grants.touch(tab(), "renew", &first, 107)?;
+        assert_eq!(
+            grants.permit(4, ip, Some("tcp"), Decision::Login, 107),
+            generation
+        );
+        grants.touch(tab(), "stop", &first, 108)?;
+        assert_eq!(grants.permit(4, ip, None, Decision::Login, 108), generation);
+        assert_eq!(grants.permit(4, ip, None, Decision::Allow, 108), false);
+        assert_eq!(grants.permit(4, ip, None, Decision::Login, 135), false);
+        grants.touch(tab(), "start", &first, 136)?;
+        assert_ne!(grants.permit(4, ip, None, Decision::Login, 136), generation);
+        grants.revoke(Sha256::digest("session").into(), None);
+        assert_eq!(grants.permit(4, ip, None, Decision::Login, 137), false);
+        Ok(())
+    }
+}

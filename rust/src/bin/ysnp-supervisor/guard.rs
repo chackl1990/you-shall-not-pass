@@ -31,6 +31,7 @@ fn check(rc: i32) -> io::Result<()> {
 }
 pub(crate) fn jail() -> Result<()> {
     let baseline = Baseline::from_image()?;
+    let bind = std::env::var_os("YSNP_LIVE").is_some() && isolation::before_bind_as(80)?;
     let null = std::fs::File::open("/dev/null")?;
     use std::os::fd::AsRawFd;
     check(unsafe { libc::dup2(null.as_raw_fd(), libc::STDIN_FILENO) })?;
@@ -42,6 +43,7 @@ pub(crate) fn jail() -> Result<()> {
         check(libc::setgroups(0, std::ptr::null()))?;
         check(libc::setresgid(101, 101, 101))?;
         check(libc::setresuid(100, 100, 100))?;
+        isolation::bind_capability(bind)?;
         check(libc::setrlimit(
             libc::RLIMIT_CORE,
             &libc::rlimit {

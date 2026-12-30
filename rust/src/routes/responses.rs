@@ -37,7 +37,7 @@ fn error<'a>(host: &'a Value, settings: &'a Value) -> Result<Option<&'a str>> {
     }
 }
 
-fn filename(data: &str) -> String {
+pub(super) fn filename(data: &str) -> String {
     format!("page-{:x}.html", Sha256::digest(data.as_bytes()))
 }
 
@@ -91,7 +91,7 @@ fn alternate(host: &Value, mode: &str) -> Result<String> {
     if !matches!(scheme, "http" | "https")
         || ip.is_unspecified()
         || ip.is_multicast()
-        || ip.is_loopback() && matches!(port, 8181 | 8182 | 19080 | 19081 | 19443)
+        || ip.is_loopback() && matches!(port, 80 | 443 | 8181 | 8182 | 19080 | 19081 | 19443)
         || (field(host, "target", "")?
             .split('/')
             .next()

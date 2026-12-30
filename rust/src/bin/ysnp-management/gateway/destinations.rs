@@ -69,6 +69,13 @@ pub(super) fn prepare(data: &mut GatewayData) -> Result<HashMap<String, String>>
         }
         if row["type"] == "proxy" {
             destination(row, "target", "upstream_tls_name", &mut cache);
+            if let Some(locations) = row.get_mut("locations").and_then(Value::as_array_mut) {
+                for route in locations {
+                    let fields = route.as_object_mut().ok_or("invalid location")?;
+                    fields.remove("ysnp_name");
+                    destination(route, "target", "ysnp_name", &mut cache);
+                }
+            }
         }
         for mode in ["maintenance", "offline"] {
             let tls = format!("{mode}_tls_name");

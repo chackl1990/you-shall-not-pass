@@ -585,7 +585,17 @@ impl Resource {
     }
 }
 
+pub struct Authorization {
+    pub ip: IpAddr,
+    pub decision: Decision,
+    pub white: bool,
+    pub credentials: bool,
+    pub skip_otp: bool,
+}
+
 pub struct Policy {
+    edge: Ranges,
+    edge_expires: i64,
     trusted: Ranges,
     global: Ranges,
     metrics: Option<Ranges>,
@@ -624,6 +634,12 @@ impl Policy {
             Err(_) => Some(Ranges::default()),
         };
         Ok(Self {
+            edge: Ranges::new(
+                array(settings, "ysnp_cloudflare")?
+                    .iter()
+                    .map(|v| v.as_str().unwrap_or("")),
+            )?,
+            edge_expires: settings["ysnp_cloudflare_expires"].as_i64().unwrap_or(0),
             trusted: trusted.compact(),
             global: lists.select(array(settings, "global_ids")?, false)?,
             metrics,
@@ -658,6 +674,55 @@ impl Policy {
             }
         }
         Ok(current)
+    }
+
+    pub fn authorize(
+        &self,
+        peer: &str,
+        xff: Option<&str>,
+        real: Option<&str>,
+        cf: Option<&str>,
+        now: i64,
+    ) -> Result<Authorization> {
+        let edge = address(peer)?;
+        let verified = self.edge_expires > now && self.edge.contains(edge);
+        let edge_only = self.resource.as_ref().is_some_and(|r| r.cloudflare_only);
+        let candidate = if edge_only || self.resource.is_none() && verified && cf.is_some() {
+            if verified {
+                cf.filter(|s| !s.is_empty())
+                    .map(address)
+                    .transpose()?
+                    .unwrap_or(edge)
+            } else {
+                edge
+            }
+        } else {
+            self.client_ip(peer, xff, real)?
+        };
+        let decision = if verified
+            && (self.global.contains(edge) || self.locks.get(edge, now) == Some(Lock::Hard))
+        {
+            Err(Reason::GlobalBlock)
+        } else {
+            self.evaluate_request(&candidate.to_string(), now, false, verified)
+        };
+        let (decision, state) = match decision {
+            Ok((decision, _, state)) => (decision, state),
+            Err(reason) => (Decision::Deny(reason), None),
+        };
+        let credentials =
+            !matches!(decision, Decision::Deny(_)) && matches!(state, None | Some(Lock::White));
+        Ok(Authorization {
+            ip: candidate,
+            decision,
+            white: state == Some(Lock::White),
+            credentials,
+            skip_otp: credentials
+                && self
+                    .resource
+                    .as_ref()
+                    .is_some_and(|r| r.otp.contains(candidate)),
+        })
     }
 
     pub fn lock(&self, ip: &str, now: i64) -> Result<Option<Lock>> {
@@ -705,6 +770,15 @@ impl Policy {
         now: i64,
         metrics: bool,
     ) -> std::result::Result<(Decision, IpAddr, Option<Lock>), Reason> {
+        self.evaluate_request(ip, now, metrics, false)
+    }
+    fn evaluate_request(
+        &self,
+        ip: &str,
+        now: i64,
+        metrics: bool,
+        verified_edge: bool,
+    ) -> std::result::Result<(Decision, IpAddr, Option<Lock>), Reason> {
         let ip = address(ip).map_err(|_| Reason::InvalidRule)?;
         if now < 0 || (metrics && self.resource.is_some()) {
             return Err(Reason::InvalidRule);
@@ -723,8 +797,7 @@ impl Policy {
         if metrics && self.metrics.as_ref().is_some_and(|m| !m.contains(ip)) {
             return Err(Reason::MetricsNetwork);
         }
-        // No trusted, fresh edge snapshot in this static compiler.
-        if self.resource.as_ref().is_some_and(|r| r.cloudflare_only) {
+        if !verified_edge && self.resource.as_ref().is_some_and(|r| r.cloudflare_only) {
             return Err(Reason::CloudflareRequired);
         }
         let state = self.locks.get(ip, now);

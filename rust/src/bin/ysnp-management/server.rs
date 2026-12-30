@@ -121,6 +121,9 @@ fn tokens(listener: UnixListener, state: Arc<Mutex<Access>>) {
 }
 
 struct Request {
+    visitor: Option<std::net::IpAddr>,
+    forwarded: Option<String>,
+    real_ip: Option<String>,
     api: Option<ysnp::api::Request>,
     hostname: String,
     parent: Option<i64>,
@@ -325,6 +328,11 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
     {
         return Err("invalid request origin or length".into());
     }
+    let visitor = h
+        .get("x-gate-visitor")
+        .and_then(|v| ysnp::access::address(v).ok());
+    let forwarded = h.get("x-forwarded-for").map(|v| v.to_string());
+    let real_ip = h.get("x-real-ip").map(|v| v.to_string());
     let mut cookies = BTreeMap::new();
     if !is_api && let Some(cookie) = h.get("cookie") {
         for pair in cookie.split(';') {
@@ -344,6 +352,9 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
         let api = api::parse(raw_path, req.method.ok_or("missing method")?, &h, &body)?;
         body.fill(0);
         return Ok(Request {
+            visitor,
+            forwarded,
+            real_ip,
             api: Some(api),
             hostname,
             parent,
@@ -413,6 +424,9 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
         }
     }
     Ok(Request {
+        visitor,
+        forwarded,
+        real_ip,
         api: None,
         hostname,
         parent,
@@ -521,7 +535,12 @@ impl Console {
         if PROFILE_DIRTY.load(Ordering::Acquire) {
             return Err("profile changed".into());
         }
-        let peer = peer.to_canonical();
+        let mut peer = peer.to_canonical();
+        if (r.forwarded.is_some() || r.real_ip.is_some())
+            && let Some(profile) = &self.access.lock().map_err(|_| "session unavailable")?.admin
+        {
+            peer = profile.client_ip(peer, r.forwarded.as_deref(), r.real_ip.as_deref())?;
+        }
         if let Some(req) = r.api {
             return self.api(&r.hostname, req, peer, attachment);
         }
@@ -1004,6 +1023,75 @@ impl Console {
     }
 }
 
+// Only the jailed Angie worker can deliver verified console requests. A
+// visitor header from a direct TLS connection never selects its client IP.
+fn console_socket() -> Result<UnixListener> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let root = "/opt/angie/run/console";
+    ysnp::isolation::gateway_dir(root, 110)?;
+    let path = std::path::Path::new(root).join("http.sock");
+    let listener = UnixListener::bind(&path)?;
+    if std::fs::symlink_metadata(&path)?.gid() != 101 {
+        return Err("unexpected console group".into());
+    }
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o660))?;
+    Ok(listener)
+}
+fn forwarded_console(
+    listener: UnixListener,
+    console: Arc<Console>,
+    tls: Arc<Mutex<Arc<rustls::ServerConfig>>>,
+) {
+    for mut socket in listener.incoming().flatten() {
+        let mut peer: libc::ucred = unsafe { std::mem::zeroed() };
+        let mut length = size_of::<libc::ucred>() as libc::socklen_t;
+        if unsafe {
+            libc::getsockopt(
+                socket.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                (&mut peer as *mut libc::ucred).cast(),
+                &mut length,
+            )
+        } != 0
+            || peer.uid != 100
+            || peer.gid != 101
+            || length as usize != size_of::<libc::ucred>()
+        {
+            continue;
+        }
+        let timeout = Some(Duration::from_secs(8));
+        if socket.set_read_timeout(timeout).is_err()
+            || socket.set_write_timeout(timeout).is_err()
+            || console.tls(&tls).is_err()
+        {
+            continue;
+        }
+        let mut attachment = Vec::new();
+        let reply = request_for(&mut socket, true)
+            .and_then(|mut request| {
+                if request.api.is_some()
+                    || request.path.starts_with("/api/")
+                    || request.path == "/_gate/setup"
+                {
+                    return Ok(response("404 Not Found", "", ""));
+                }
+                let ip = request.visitor.ok_or("verified peer required")?;
+                request.forwarded = None;
+                request.real_ip = None;
+                console.respond(request, ip, &mut attachment)
+            })
+            .unwrap_or_else(|_| {
+                attachment.fill(0);
+                attachment.clear();
+                response("403 Forbidden", "", "")
+            });
+        if socket.write_all(reply.as_bytes()).is_ok() {
+            let _ = socket.write_all(&attachment);
+        }
+        attachment.fill(0);
+    }
+}
 pub(super) fn serve() -> Result<()> {
     if unsafe { libc::geteuid() } != 110 || unsafe { libc::fcntl(3, libc::F_GETFD) } < 0 {
         return Err("unprivileged service and private channel required".into());
@@ -1024,6 +1112,7 @@ pub(super) fn serve() -> Result<()> {
     control.peer_addr()?;
     control.set_read_timeout(Some(Duration::from_secs(1250)))?;
     let tcp = TcpListener::bind("0.0.0.0:8181")?;
+    let proxy = managed.then(console_socket).transpose()?;
     let tls = Arc::new(Mutex::new(tls_config(&mut snapshot)?));
     let listener = UnixListener::bind(SOCKET)?;
     let mut store = super::console_store()?;
@@ -1044,6 +1133,15 @@ pub(super) fn serve() -> Result<()> {
     std::thread::Builder::new()
         .name("console-tokens".into())
         .spawn(move || tokens(listener, state))?;
+    if let Some(listener) = proxy {
+        for socket in [listener.try_clone()?, listener] {
+            let proxy = console.clone();
+            let cache = tls.clone();
+            std::thread::Builder::new()
+                .name("console-host".into())
+                .spawn(move || forwarded_console(socket, proxy, cache))?;
+        }
+    }
     let work = move |listener: TcpListener| {
         for socket in listener.incoming().flatten() {
             let timeout = Some(Duration::from_secs(6));

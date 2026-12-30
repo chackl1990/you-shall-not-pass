@@ -1,6 +1,9 @@
 //! Management side of the isolated portal. Account and policy snapshots never
 //! leave this process. A new gateway invalidates all sessions and challenges.
 use super::{Checks, blocked};
+use crate::grants;
+const NETWORK: i64 = -1;
+const STREAM: &str = "/_gate/stream";
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{Value, json};
@@ -46,6 +49,7 @@ struct Pending {
 }
 
 pub(super) struct Browser {
+    pub(super) grants: grants::Shared,
     forms: Forms,
     sessions: HashMap<Key, Session>,
     pending: HashMap<Key, Pending>,
@@ -72,6 +76,7 @@ impl Browser {
             }
         };
         Ok(Self {
+            grants: Default::default(),
             forms: Forms::new()?,
             sessions: HashMap::new(),
             pending: HashMap::new(),
@@ -180,6 +185,10 @@ impl Browser {
             && let Some((_, oldest)) = self.expiry.pop_first()
         {
             self.sessions.remove(&oldest);
+            self.grants
+                .lock()
+                .map_err(|_| "grants unavailable")?
+                .revoke(oldest, None);
         }
         self.sessions.insert(
             key,
@@ -194,6 +203,9 @@ impl Browser {
         );
         self.expiry.insert((expires, key));
         let cookie = cookie(binding.scope, &token, remember.then_some(duration));
+        if binding.scope.starts_with("streams:") {
+            return Ok(json!([303,{"set-cookie":cookie,"location":STREAM},null]));
+        }
         Ok(
             json!([200,{"set-cookie":cookie},{"page":"continue","stage":"-","flags":"","values":{}}]),
         )
@@ -208,7 +220,10 @@ impl Browser {
             .lookup(binding.scope, binding.ip, token, now)
             .map(|s| s.uid)
         {
-            if all && uid != ANONYMOUS {
+            if let Ok(mut grants) = self.grants.lock() {
+                grants.revoke(Sha256::digest(token).into(), all.then_some(uid));
+            }
+            if all && uid > 0 {
                 // IDs in the records snapshot are global. Names can repeat on
                 // different lists, so never use the submitted name for this.
                 self.pending.retain(|key, pending| {
@@ -254,6 +269,9 @@ impl Browser {
         let mut values = json!({"title":title,"form":self.forms.issue(binding, now)?});
         let mut headers = json!({});
         let mut flags = String::from(flag);
+        if stage == "login" && binding.scope.starts_with("streams:") {
+            flags.push('s');
+        }
         if error {
             flags.push('e');
             values["error"] = json!("Access denied. Check your credentials.");
@@ -304,6 +322,8 @@ fn retry(wait: u64) -> Value {
 #[derive(PartialEq, Eq)]
 enum Action {
     Asset,
+    Stream,
+    StreamAsset,
     Login,
     Submit,
     CodeOnly,
@@ -325,6 +345,15 @@ fn action(fields: &Fields) -> Option<Action> {
     let op = get("op")?;
     let (action, names): (Action, &[&str]) = match (op, get("submit")) {
         ("asset", None) => (Action::Asset, &[]),
+        ("stream_asset", None) => (Action::StreamAsset, &[]),
+        ("stream", Some("0")) => (Action::Stream, &[]),
+        ("stream", Some("1")) if get("action") == Some("confirm") => (Action::Stream, &["action"]),
+        ("stream", Some("1"))
+            if matches!(get("action")?, "start" | "stop" | "pulse" | "renew")
+                && get("token")?.len() == 64 =>
+        {
+            (Action::Stream, &["action", "token"])
+        }
         ("login", Some("0")) => (Action::Login, &[]),
         ("login", Some("1"))
             if get("username").is_none()
@@ -360,7 +389,7 @@ fn action(fields: &Fields) -> Option<Action> {
         ("account", Some("1")) if get("action")? == "signout" => (Action::SignOut, &["action"]),
         _ => return None,
     };
-    if action != Action::Asset {
+    if !matches!(action, Action::Asset | Action::StreamAsset) {
         let csrf = get("csrf")?;
         if csrf.len() != 64 || !csrf.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) {
             return None;
@@ -370,7 +399,7 @@ fn action(fields: &Fields) -> Option<Action> {
         .keys()
         .all(|s| match s.as_str() {
             "op" | "scope" | "peer" | "real" | "xff" | "cf" | "session" => true,
-            "submit" | "csrf" => action != Action::Asset,
+            "submit" | "csrf" => !matches!(action, Action::Asset | Action::StreamAsset),
             key => names.contains(&key),
         })
         .then_some(action)
@@ -382,12 +411,15 @@ pub(super) fn decide(checks: &mut Checks, fields: Fields, now: i64) -> Result<Va
     else {
         return Ok(denied(None));
     };
-    let Some(id) = scope.strip_prefix("hosts:") else {
+    let Some((kind, id)) = scope
+        .split_once(':')
+        .filter(|(k, _)| matches!(*k, "hosts" | "streams"))
+    else {
         return Ok(denied(None));
     };
     let Some(host) = checks
         .hosts
-        .get(&format!("/hosts/{id}"))
+        .get(&format!("/{kind}/{id}"))
         .filter(|h| h.gui && h.scope == scope)
     else {
         return Ok(denied(None));
@@ -395,17 +427,28 @@ pub(super) fn decide(checks: &mut Checks, fields: Fields, now: i64) -> Result<Va
     let Some(accounts) = &host.accounts else {
         return Ok(denied(None));
     };
+    let stream = kind == "streams";
+    if !stream && matches!(action, Action::Stream | Action::StreamAsset)
+        || stream && get("remember").is_some()
+    {
+        return Ok(denied(None));
+    }
     let code_only = accounts.login() == "totp";
     if (action == Action::CodeOnly && !code_only) || (action == Action::Submit && code_only) {
         return Ok(denied(None));
     }
-    let Ok(ip) = host.policy.client_ip(peer, get("xff"), get("real")) else {
+    let Ok(visitor) = host
+        .policy
+        .authorize(peer, get("xff"), get("real"), get("cf"), now)
+    else {
         return Ok(denied(None));
     };
+    let ip = visitor.ip;
     let exact = ip.to_string();
-    match host.policy.check(&exact, now) {
+    match visitor.decision {
         Decision::Deny(reason) => return Ok(denied(Some(reason))),
-        Decision::Allow => return Ok(json!([303,{"location":"/"},null])),
+        Decision::Allow if !stream => return Ok(json!([303,{"location":"/"},null])),
+        Decision::Allow => (),
         Decision::Login => (),
     }
     if action == Action::Asset {
@@ -414,7 +457,7 @@ pub(super) fn decide(checks: &mut Checks, fields: Fields, now: i64) -> Result<Va
     let binding = Binding {
         scope,
         ip,
-        csrf: &fields["csrf"],
+        csrf: get("csrf").unwrap_or(""),
         session: get("session"),
         operation: if matches!(action, Action::Code | Action::Verify)
             || get("operation") == Some(VERIFY)
@@ -433,7 +476,65 @@ pub(super) fn decide(checks: &mut Checks, fields: Fields, now: i64) -> Result<Va
     // Soft locks still allow the login screen, but neither an old session
     // nor a correct password can authorize requests through a locked address.
     let allowed =
-        host.policy.credentials_allowed(&exact, now) && !blocked(&checks.locks.0, scope, &exact)?;
+        visitor.credentials && (visitor.white || !blocked(&checks.locks.0, scope, &exact)?);
+    if stream {
+        let network = visitor.decision == Decision::Allow;
+        let number = id.parse::<u64>()?;
+        let current = binding
+            .session
+            .filter(|_| allowed)
+            .and_then(|token| browser.lookup(scope, ip, token, now))
+            .filter(|s| (s.uid == NETWORK) == network)
+            .map(|s| (s.uid, s.expires));
+        if action == Action::StreamAsset {
+            return Ok(if current.is_some() {
+                json!([200, {}, null])
+            } else {
+                denied(None)
+            });
+        }
+        if action == Action::Stream {
+            if network && current.is_none() && allowed {
+                if get("submit") == Some("0") {
+                    return Ok(
+                        json!([200,{},{"page":"confirm_stream","stage":"-","flags":"","values":{}}]),
+                    );
+                }
+                if get("action") == Some("confirm") {
+                    return browser.sign_in(&binding, NETWORK, "", false, now);
+                }
+                return Ok(denied(None));
+            }
+            let Some((uid, expires)) = current else {
+                return Ok(json!([303,{"location":LOGIN},null]));
+            };
+            let mut grants = browser.grants.lock().map_err(|_| "grants unavailable")?;
+            if get("submit") == Some("0") {
+                return grants.page(number, ip);
+            }
+            let ticket = grants::Browser {
+                client: (number, ip),
+                session: binding.session.ok_or("session required")?,
+                uid,
+                expires,
+                network,
+            };
+            return Ok(
+                match grants.touch(
+                    ticket,
+                    get("action").unwrap_or(""),
+                    get("token").unwrap_or(""),
+                    now,
+                ) {
+                    Ok(status) => json!([200,{},{"data":status}]),
+                    Err(_) => json!([422,{},{"data":{"error":"Invalid request"}}]),
+                },
+            );
+        }
+        if network && action == Action::Login && allowed {
+            return Ok(json!([303,{"location":STREAM},null]));
+        }
+    }
     let pending = browser.pending_key(&binding, now).filter(|_| allowed);
     if binding.operation == VERIFY && pending.is_none() {
         return Ok(if action == Action::Verify {
@@ -458,7 +559,7 @@ pub(super) fn decide(checks: &mut Checks, fields: Fields, now: i64) -> Result<Va
             let Some(user) = current else {
                 return Ok(json!([303,{"location":LOGIN},null]));
             };
-            if user.uid == ANONYMOUS {
+            if user.uid <= ANONYMOUS {
                 return Ok(json!([303,{"location":"/"},null]));
             }
             return Ok(
@@ -618,7 +719,7 @@ pub(super) fn decide(checks: &mut Checks, fields: Fields, now: i64) -> Result<Va
         ip,
         now,
         browser.delay,
-        host.policy.skip_otp(&exact, now),
+        visitor.skip_otp,
     )?;
     drop(secrets);
     let remember = fields.contains_key("remember");

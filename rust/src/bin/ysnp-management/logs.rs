@@ -55,7 +55,11 @@ impl Console {
             } else {
                 json!({"lines":data["lines"],"day":data["day"],"cursor":data["cursor"]}).to_string()
             };
-            return Ok(response("200 OK", "", &body).replacen("text/html;", "application/json;", 1));
+            return Ok(response("200 OK", "", &body).replacen(
+                "text/html;",
+                "application/json;",
+                1,
+            ));
         }
         let mut kinds = vec![
             ("access", "Live access"),
@@ -68,10 +72,14 @@ impl Console {
                 ("default", "Unassigned HTTP"),
                 ("tls_rejected", "Rejected TLS"),
                 ("errors", "Angie diagnostics"),
+                ("error_counts", "Hourly error totals"),
                 ("acme", "Certificates"),
                 ("management", "Management"),
                 ("public", "Public login"),
                 ("relay", "Stream relay"),
+                ("ruby_management", "Previous management logs"),
+                ("ruby_public", "Previous public login logs"),
+                ("ruby_relay", "Previous relay logs"),
             ]);
         }
         let mut html = String::from(
@@ -99,7 +107,7 @@ impl Console {
         write!(
             html,
             r#"</select></div><div class="col-md-2"><label class="form-label" for="ip">Client IP</label><input id="ip" name="ip" class="form-control" value="{}"></div>
-            <div class="col-md-3"><label class="form-label" for="search">Search</label><input class="form-control" type="search" maxlength="200" name="search" id="search" value="{}"></div>
+            <div class="col-md-3"><label class="form-label" for="search">Search</label><input class="form-control" type="search" maxlength="256" placeholder="DE 5xx | 403 -url:assets" name="search" id="search" value="{}"></div>
             <div class="d-flex flex-wrap gap-3 align-items-center"><button class="btn btn-primary">Show latest</button><a class="btn" href="/logs">Reset filters</a>"#,
             field("ip"),
             field("search")

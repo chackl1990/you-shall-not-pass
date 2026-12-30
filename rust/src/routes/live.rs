@@ -314,8 +314,23 @@ fn defaults(
     } else {
         String::new()
     };
+    let mut diagnostics = String::new();
+    if settings["monitoring_enabled"] != false {
+        let prefix = "error_log syslog:server=unix:/run/config/events.sock,nohostname,tag=";
+        writeln!(diagnostics, "{prefix}ysnp_error warn;")?;
+        writeln!(
+            diagnostics,
+            "{prefix}ysnp_error info \"filter=message:handshake rejected\";"
+        )?;
+        if settings["persist_tls_rejected"] != false {
+            writeln!(
+                diagnostics,
+                "{prefix}ysnp_sni debug format=json \"filter=message:SSL server name:\";"
+            )?;
+        }
+    }
     Ok(format!(
-        "server {{\n{}{zone}include /run/config/http01.conf;\n{content}}}\nserver {{\n{}{udp}{zone}ssl_reject_handshake on;\n{content}}}\n",
+        "server {{\n{}{zone}include /run/config/http01.conf;\n{content}}}\nserver {{\n{}{udp}{zone}{diagnostics}ssl_reject_handshake on;\n{content}}}\n",
         listen(80, "default_server", ipv6),
         listen(443, "ssl default_server", ipv6)
     ))

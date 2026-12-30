@@ -342,7 +342,7 @@ fn prepare(plan: &Plan, create: bool, data: Option<&GatewayData>) -> Result<()> 
     let mut workers = format!("worker_processes {};\n", plan.workers);
     let logged = plan.live && data.is_some_and(|s| s.settings["monitoring_enabled"] != false);
     workers.push_str(if logged {
-        "error_log syslog:server=unix:/run/config/events.sock,nohostname,tag=ysnp_error info;\n"
+        "error_log syslog:server=unix:/run/config/events.sock,nohostname,tag=ysnp_error warn;\n"
     } else {
         "error_log stderr emerg;\n"
     });
@@ -943,7 +943,11 @@ fn run(dir: &Path, data: Option<GatewayData>, plan: Plan) -> Result<()> {
         let mut channel = unsafe { UnixStream::from_raw_fd(0) };
         channel.set_read_timeout(Some(Duration::from_secs(3)))?;
         channel.set_write_timeout(Some(Duration::from_secs(3)))?;
-        channel.write_all(b"G")?;
+        channel.write_all(&[
+            b'G',
+            u8::from(portal.is_some()),
+            u8::from(handler.is_some()),
+        ])?;
         Some(channel)
     } else {
         None

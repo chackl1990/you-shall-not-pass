@@ -615,7 +615,10 @@ pub fn process(
         let report_id = plan.save("imports", report.clone())?;
         report["id"] = json!(report_id);
         transaction.unwrap().commit()?;
-        changes.commit()
+        changes.commit();
+        if data == std::path::Path::new("/data") {
+            crate::logbook::notice(crate::logbook::Notice::Audit);
+        }
     }
     Ok(report)
 }

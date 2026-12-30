@@ -146,12 +146,18 @@ impl Runtime<'_> {
         if let Some(mut control) = control {
             control.set_read_timeout(Some(Duration::from_secs(30)))?;
             control.set_write_timeout(Some(Duration::from_secs(2)))?;
-            let mut ack = [0];
+            let mut ack = [0; 3];
             control.read_exact(&mut ack)?;
-            if ack != [b'G'] {
+            if !matches!(ack, [b'G', 0..=1, 0..=1]) {
                 return Err("gateway did not start".into());
             }
             control.set_read_timeout(Some(Duration::from_secs(8)))?;
+            if ack[1] == 1 {
+                ysnp::logbook::notice(ysnp::logbook::Notice::Public);
+            }
+            if ack[2] == 1 {
+                ysnp::logbook::notice(ysnp::logbook::Notice::Relay);
+            }
             self.grants.replace(Some(control));
         }
         Ok(())
@@ -361,6 +367,7 @@ impl Runtime<'_> {
                 }
                 maintenance::engine_accepted(&next.version)?;
                 self.engine.replace(next).remove();
+                ysnp::logbook::notice(ysnp::logbook::Notice::Engine);
                 let _ = client.write_all(b"K");
                 return Ok(());
             }

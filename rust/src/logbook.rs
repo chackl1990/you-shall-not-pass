@@ -53,7 +53,9 @@ const SIGNAL: &str = "/run/ysnp-jobs/flush";
 pub const METRICS: &str = "/run/ysnp-jobs/counters.json";
 mod archive;
 mod config;
+mod diagnostic;
 mod receiver;
+mod search;
 mod view;
 pub use config::directives;
 pub(crate) use receiver::retention;
@@ -71,11 +73,27 @@ pub fn reason(decision: crate::access::Decision) -> &'static str {
         _ => "",
     }
 }
+/// Process messages are selected from a closed vocabulary. Never forward a
+/// binary's stderr, the content of an ACME error, or arbitrary request fields.
+#[repr(u8)]
+#[derive(Clone, Copy)]
+pub enum Notice {
+    Ready = b'M',
+    Public = b'P',
+    Relay = b'R',
+    Routes = b'C',
+    Engine = b'E',
+    Update = b'U',
+    Audit = b'A',
+}
 pub fn wake() {
+    notice(Notice::Routes);
+}
+pub fn notice(event: Notice) {
     if let Ok(s) = std::os::unix::net::UnixDatagram::unbound()
         && s.set_nonblocking(true).is_ok()
     {
-        let _ = s.send_to(b"C", SIGNAL);
+        let _ = s.send_to(&[event as u8], SIGNAL);
     }
 }
 pub fn counters() -> Value {

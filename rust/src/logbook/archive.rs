@@ -158,11 +158,23 @@ pub fn append(rows: &[Value], labels: &BTreeMap<String, String>) -> Result<()> {
         let buf = output.entry((scope.into(), date)).or_default();
         let time = stamp(at)?;
         if scope == "errors" {
-            buf.push_str(&format!(
-                "{time} [{}] {}\n",
-                row["severity"].as_str().unwrap_or("error"),
-                row["category"].as_str().unwrap_or("Other Angie diagnostic")
-            ));
+            buf.push_str(&time);
+            for k in [
+                "severity", "service", "category", "detail", "phase", "hint", "message",
+            ] {
+                buf.push_str("  ");
+                buf.push_str(row[k].as_str().filter(|v| !v.is_empty()).unwrap_or("-"));
+            }
+            buf.push('\n');
+            continue;
+        }
+        if matches!(scope, "public" | "management" | "relay" | "acme" | "audit") {
+            if let Some(text) = row["message"]
+                .as_str()
+                .filter(|v| !v.chars().any(char::is_control))
+            {
+                buf.push_str(&format!("{time}  {text}\n"));
+            }
             continue;
         }
         let Some(ip) = row["ip"].as_str() else {
@@ -171,7 +183,11 @@ pub fn append(rows: &[Value], labels: &BTreeMap<String, String>) -> Result<()> {
         let method = row["method"].as_str().unwrap_or("OTHER");
         let country = row["country"].as_str().unwrap_or("ZZ");
         if scope == "tls_rejected" {
-            buf.push_str(&format!("{time} TLS rejected {country} {ip}  No matching HTTPS host (SNI missing or unrecognized) sni=/\n"));
+            let name = row["sni"]
+                .as_str()
+                .filter(|name| super::receiver::visible_name(name))
+                .unwrap_or("/");
+            buf.push_str(&format!("{time} TLS rejected {country} {ip}  No matching HTTPS host (SNI missing or unrecognized) sni={name}\n"));
             continue;
         }
         let Some(label) = labels.get(scope) else {
@@ -235,6 +251,55 @@ fn paths(folder: &Path) -> Result<Vec<PathBuf>> {
     }
     Ok(out)
 }
+fn numeric(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+fn dated(name: &str, legacy: bool) -> Option<&str> {
+    let s = name
+        .strip_suffix(".gz")
+        .unwrap_or(name)
+        .strip_suffix(".log")?;
+    let s = if let Some((head, n)) = s.rsplit_once("-part-") {
+        if !numeric(n) {
+            return None;
+        }
+        head
+    } else {
+        s
+    };
+    let date = s.get(..10)?;
+    if !date.bytes().enumerate().all(|(i, b)| {
+        if i == 4 || i == 7 {
+            b == b'-'
+        } else {
+            b.is_ascii_digit()
+        }
+    }) {
+        return None;
+    }
+    if s.len() == 10 {
+        return Some(date);
+    }
+    if !legacy {
+        return None;
+    }
+    let s = if let Some((head, digest)) = s.rsplit_once("-legacy-") {
+        if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        head
+    } else {
+        s
+    };
+    if s.len() == 10 {
+        return Some(date);
+    }
+    let (kind, n) = s[10..].strip_prefix('-')?.split_once('-')?;
+    if !super::search::service(&format!("{kind}:{n}")) {
+        return None;
+    }
+    Some(date)
+}
 pub fn files(
     kind: &str,
     allowed: &std::collections::BTreeSet<String>,
@@ -250,7 +315,10 @@ pub fn files(
             if p.file_name()
                 .and_then(|s| s.to_str())
                 .and_then(|s| s.strip_prefix(prefix))
-                .is_some_and(|s| s == ".log" || s.starts_with('-'))
+                .is_some_and(|s| {
+                    (s == ".log" && source(scope).is_some())
+                        || s.strip_prefix('-').and_then(|v| dated(v, false)).is_some()
+                })
             {
                 let stamp = p.symlink_metadata()?.mtime();
                 out.push((stamp, scope.to_string(), p));
@@ -287,6 +355,17 @@ pub fn files(
                 if allowed.contains(&scope) && entry.file_type()?.is_dir() {
                     collect(&entry.path(), &name, &scope)?;
                 }
+            }
+        }
+    }
+    if kind == "access" {
+        for p in paths(&root.join("legacy"))? {
+            if p.file_name()
+                .and_then(|v| v.to_str())
+                .and_then(|v| dated(v, true))
+                .is_some()
+            {
+                out.push((p.symlink_metadata()?.mtime(), String::new(), p));
             }
         }
     }
@@ -329,7 +408,7 @@ pub fn tail(path: &Path, end: u64, limit: usize) -> Result<(u64, Vec<(u64, Strin
     let mut raw = Vec::new();
     while r.read_until(b'\n', &mut raw)? > 0 {
         if (start == 0 || start > begin)
-            && raw.len() <= 4096
+            && raw.len() <= 10000
             && raw.ends_with(b"\n")
             && let Ok(text) = std::str::from_utf8(&raw)
         {
@@ -403,6 +482,9 @@ pub fn maintain(at: i64, retention: i64) -> Result<()> {
         "management",
         "public",
         "relay",
+        "ruby_management",
+        "ruby_public",
+        "ruby_relay",
     ] {
         let (folder, stem) = source(kind).unwrap().split_once('/').unwrap();
         let p = root.join(folder);
@@ -415,26 +497,21 @@ pub fn maintain(at: i64, retention: i64) -> Result<()> {
             folders.push((p, stem.into()))
         }
     }
+    folders.push((root.join("legacy"), String::new()));
     for (folder, stem) in folders {
         for file in paths(&folder)? {
-            let Some(name) = file
-                .file_name()
-                .and_then(|v| v.to_str())
-                .and_then(|v| v.strip_prefix(&stem))
-                .and_then(|v| v.strip_prefix('-'))
-            else {
+            let Some(name) = file.file_name().and_then(|v| v.to_str()) else {
                 continue;
             };
-            let Some(date) = name.get(..10) else { continue };
-            if !date.bytes().enumerate().all(|(i, b)| {
-                if matches!(i, 4 | 7) {
-                    b == b'-'
-                } else {
-                    b.is_ascii_digit()
-                }
-            }) {
+            let Some(date) = (if stem.is_empty() {
+                dated(name, true)
+            } else {
+                name.strip_prefix(&stem)
+                    .and_then(|rest| rest.strip_prefix('-'))
+                    .and_then(|f| dated(f, false))
+            }) else {
                 continue;
-            }
+            };
             if date < cutoff.as_str() {
                 drop(open(&file, false)?);
                 fs::remove_file(file)?;
@@ -444,4 +521,165 @@ pub fn maintain(at: i64, retention: i64) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// An older installation kept all service logs in a single directory.
+/// Adopt it only once and keep shared lines subject to a per-row scope check.
+pub(super) fn adopt(root: &Path) -> Result<()> {
+    let source = root
+        .parent()
+        .ok_or("installation required")?
+        .join("access-logs");
+    let target = root.join("legacy");
+    if !source.try_exists()? {
+        return Ok(());
+    }
+    directory(root, true)?;
+    directory(&source, false)?;
+    if target.try_exists()? {
+        directory(&target, false)?;
+        return Ok(());
+    }
+    fs::rename(&source, target)?;
+    File::open(root)?.sync_all()?;
+    Ok(())
+}
+
+struct Export {
+    stem: String,
+    path: PathBuf,
+    writer: std::io::BufWriter<File>,
+    digest: sha2::Sha256,
+}
+impl Export {
+    fn new(base: &Path, stem: String) -> Result<Self> {
+        use sha2::Digest;
+        let path = base.join(format!(".export-{}", random_hex::<16>()?));
+        let out = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&path)?;
+        Ok(Self {
+            stem,
+            path,
+            writer: std::io::BufWriter::new(out),
+            digest: sha2::Sha256::new(),
+        })
+    }
+    fn finish(mut self) -> Result<()> {
+        use sha2::Digest;
+        self.writer.flush()?;
+        self.writer.get_ref().sync_all()?;
+        let hash = format!("{:x}", self.digest.finalize_reset());
+        let target = self
+            .path
+            .with_file_name(format!("{}-legacy-{hash}.log", self.stem));
+        if target.try_exists()? {
+            let mut input = open(&target, false)?;
+            let mut existing = sha2::Sha256::new();
+            std::io::copy(&mut input, &mut existing)?;
+            if hash != format!("{:x}", existing.finalize()) {
+                return Err("duplicate log export".into());
+            }
+        } else {
+            fs::rename(&self.path, target)?;
+        }
+        Ok(())
+    }
+}
+impl Drop for Export {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+/// Stream the obsolete table into deterministic files. A crash or I/O error
+/// leaves the table intact. Only retire it once the directory is durable.
+pub(super) fn export(db: &rusqlite::Connection, root: &Path) -> Result<()> {
+    use sha2::Digest;
+    if !db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='access_events' AND type='table' AND sql LIKE 'CREATE TABLE %')",[],|row|row.get::<_,bool>(0))?{return Ok(())}
+    directory(root, true)?;
+    let legacy = root.join("legacy");
+    directory(&legacy, true)?;
+    {
+        let mut stmt = db.prepare(
+            "SELECT at,scope,ip,method,status,bytes FROM access_events ORDER BY at/86400,scope,id",
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut latest: Option<Export> = None;
+        while let Some(row) = rows.next()? {
+            let at = row.get::<_, i64>(0)?;
+            let scope = row.get_ref(1)?.as_str()?;
+            if !super::search::service(scope) {
+                return Err("invalid legacy access scope".into());
+            }
+            let ip = crate::access::address(row.get_ref(2)?.as_str()?)?;
+            let method = row.get_ref(3)?.as_str()?;
+            if !(2..=12).contains(&method.len()) || !method.bytes().all(|b| b.is_ascii_uppercase())
+            {
+                return Err("invalid legacy method".into());
+            }
+            let status = row.get::<_, u16>(4)?;
+            let bytes = row.get::<_, u64>(5)?;
+            if status > 999 {
+                return Err("invalid legacy status".into());
+            }
+            let line = format!("{} {scope} {ip} {method} {status} {bytes}\n", stamp(at)?);
+            let stem = format!("{}-{}", day(at)?, scope.replace(':', "-"));
+            if latest.as_ref().is_none_or(|f| f.stem != stem) {
+                if let Some(old) = latest.take() {
+                    old.finish()?;
+                }
+                latest = Some(Export::new(&legacy, stem)?);
+            }
+            let file = latest.as_mut().unwrap();
+            file.writer.write_all(line.as_bytes())?;
+            file.digest.update(line.as_bytes());
+        }
+        if let Some(old) = latest {
+            old.finish()?
+        }
+    }
+    File::open(&legacy)?.sync_all()?;
+    db.execute("DROP TABLE access_events", [])?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn legacy_export_is_repeatable_and_failure_keeps_table() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("log-{}", random_hex::<12>()?));
+        directory(&root, true)?;
+        let db = rusqlite::Connection::open_in_memory()?;
+        let seed="CREATE TABLE access_events(id INTEGER PRIMARY KEY,at INTEGER,scope TEXT,ip TEXT,method TEXT,status INTEGER,bytes INTEGER);
+            INSERT INTO access_events VALUES(1,1800000000,'hosts:3','192.0.2.1','GET',200,42)";
+        db.execute_batch(seed)?;
+        let target = root.join("logs");
+        std::os::unix::fs::symlink(&root, &target)?;
+        assert!(export(&db, &target).is_err());
+        assert_eq!(
+            db.query_row("SELECT COUNT(*) FROM access_events", [], |row| row
+                .get::<_, i64>(0))?,
+            1
+        );
+        fs::remove_file(&target)?;
+        for i in 0..2 {
+            if i == 1 {
+                db.execute_batch(seed)?;
+            }
+            export(&db, &target)?;
+            let logs = paths(&target.join("legacy"))?;
+            assert_eq!(logs.len(), 1);
+            let (_, lines) = tail(&logs[0], u64::MAX, 5000)?;
+            assert_eq!(lines.len(), 1);
+            assert!(lines[0].1.ends_with(" hosts:3 192.0.2.1 GET 200 42"));
+            assert!(dated(logs[0].file_name().unwrap().to_str().unwrap(), true).is_some());
+        }
+        assert!(dated("2026-01-02-other.log", false).is_none());
+        fs::remove_dir_all(&root)?;
+        Ok(())
+    }
 }

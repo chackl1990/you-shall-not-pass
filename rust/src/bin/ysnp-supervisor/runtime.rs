@@ -723,7 +723,16 @@ pub(super) fn launch(dir: &Path, mode: &str) -> Result<()> {
             unsafe {
                 events.pre_exec(move || check(libc::fcntl(fd, libc::F_SETFD, 0)));
             }
+            let (mut reader, writer) = UnixStream::pair()?;
+            events.stdin(Stdio::from(std::os::fd::OwnedFd::from(writer)));
             children.events = events.spawn()?.id() as i32;
+            drop(events);
+            reader.set_read_timeout(Some(Duration::from_secs(20)))?;
+            let mut ack = [0];
+            std::io::Read::read_exact(&mut reader, &mut ack)?;
+            if ack != [b'L'] {
+                return Err("log service did not start".into());
+            }
         }
         runtime.start(&mut children, view)?;
         if let Some(lock) = &lease {
@@ -763,6 +772,10 @@ pub(super) fn launch(dir: &Path, mode: &str) -> Result<()> {
             trial.is_some(),
         )?;
         if let Some(lock) = &lease {
+            ysnp::logbook::notice(ysnp::logbook::Notice::Ready);
+            if guard != 0 {
+                ysnp::logbook::notice(ysnp::logbook::Notice::Update);
+            }
             if let Some(trial) = trial.take() {
                 ysnp::backups::confirm(data, lock, trial)?;
             }

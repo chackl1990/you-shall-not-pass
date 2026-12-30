@@ -1,4 +1,4 @@
-use super::{Result, Value, archive, counters, recent_http, stamp};
+use super::{Result, Value, archive, counters, recent_http, search, stamp};
 use crate::{
     management::{administrator, assigned, id},
     store::managed::{self, all, get, now},
@@ -62,8 +62,13 @@ fn format(row: &Value) -> Result<String> {
         "reason",
         "url",
         "requested_host",
+        "sni",
         "severity",
         "category",
+        "detail",
+        "phase",
+        "hint",
+        "message",
         "actor",
         "action",
         "success",
@@ -86,6 +91,8 @@ fn paginate_files(
     q: &Query,
     scopes: &BTreeSet<String>,
     lines: &mut Vec<String>,
+    actor: &str,
+    admin: bool,
 ) -> Result<Option<String>> {
     let kind = if q.log == "saved_access" {
         "access"
@@ -93,6 +100,8 @@ fn paginate_files(
         q.log.as_str()
     };
     let files = archive::files(kind, scopes)?;
+    let access = matches!(kind, "access" | "default");
+    let filter = search::Search::parse(if access { &q.search } else { "" })?;
     let mut end = u64::MAX;
     let mut start = 0;
     let today = super::day(now())?;
@@ -121,21 +130,42 @@ fn paginate_files(
             return Ok(Some(format!("{token}.{end}")));
         }
         let (begin, rows) = archive::tail(&path, end, budget)?;
-        let mut last = end;
+        let label = path
+            .parent()
+            .and_then(|v| v.file_name())
+            .and_then(|s| s.to_str())
+            .and_then(|s| s.rsplit_once("-#"))
+            .map(|(s, _)| s);
+        let mut last = begin;
         for (at, line) in rows {
             if lines.len() >= 500 {
                 return Ok(Some(format!("{token}.{last}")));
             }
             last = at;
             budget = budget.saturating_sub(line.len() + 1);
-            if line.chars().any(|c| c.is_control() && c != '\t') || !q.matches(&line) {
+            if line.chars().any(|c| c.is_control() && c != '\t') {
                 continue;
             }
-            lines.push(if kind == "access" {
-                format!("{scope} {line}")
-            } else {
-                line
-            });
+            if access {
+                let Some(row) = search::Fields::parse(&line) else {
+                    continue;
+                };
+                if kind == "access" && !row.allowed(scopes, &scope, label)
+                    || !q.ip.is_empty() && q.ip != row.ip
+                    || !filter.matches(&row, &line)
+                {
+                    continue;
+                }
+                lines.push(line);
+            } else if kind == "audit" {
+                if let Some(safe) = search::audit(&line, admin, actor, scopes, &q.scope)
+                    && q.matches(&safe)
+                {
+                    lines.push(safe)
+                }
+            } else if q.matches(&line) {
+                lines.push(line)
+            }
         }
         if begin > 0 {
             return Ok(Some(format!("{token}.{last}")));
@@ -151,13 +181,18 @@ pub fn activity(db: &Connection, actor: &str, q: &Query) -> Result<Value> {
     let mut allowed: BTreeSet<_> = scope_labels.keys().cloned().collect();
     if !q.scope.is_empty() {
         if !allowed.contains(&q.scope)
-            && !(admin && matches!(q.scope.as_str(), "admin" | "global" | "default" | "metrics"))
+            && !(admin
+                && (search::service(&q.scope)
+                    || matches!(q.scope.as_str(), "admin" | "global" | "default" | "metrics")))
         {
             return Err("scope denied".into());
         }
         allowed.retain(|s| s == &q.scope);
+        if admin && search::service(&q.scope) {
+            allowed.insert(q.scope.clone());
+        }
     }
-    if q.search.chars().count() > 200
+    if q.search.chars().count() > 256
         || !q.ip.is_empty() && crate::access::address(&q.ip).is_err()
         || !matches!(q.format.as_str(), "" | "lines" | "history")
         || q.cursor.len() > 100
@@ -178,12 +213,11 @@ pub fn activity(db: &Connection, actor: &str, q: &Query) -> Result<Value> {
         })
     };
     match kind {
-        "login" | "logins" | "login_logs" | "audit" => {
-            let records = if kind == "audit" {
-                "audit"
-            } else {
-                "login_logs"
-            };
+        "audit" => {
+            cursor = paginate_files(q, &allowed, &mut lines, actor, admin)?;
+        }
+        "login" | "logins" | "login_logs" => {
+            let records = "login_logs";
             let end = if q.cursor.is_empty() {
                 q.before.parse::<i64>().unwrap_or(i64::MAX)
             } else {
@@ -213,12 +247,15 @@ pub fn activity(db: &Connection, actor: &str, q: &Query) -> Result<Value> {
         "access" | "saved_access"
             if kind == "saved_access" || q.format == "history" || q.window == "1" =>
         {
-            cursor = paginate_files(q, &allowed, &mut lines)?;
+            cursor = paginate_files(q, &allowed, &mut lines, actor, admin)?;
         }
         "" | "access" => {
+            let filter = search::Search::parse(&q.search)?;
             for row in recent_http()?.into_iter().filter(visible) {
                 let line = format(&row)?;
-                if q.matches(&line) {
+                let status = row["status"].to_string();
+                let fields = search::Fields::from_value(&row, &status);
+                if (q.ip.is_empty() || fields.ip == q.ip) && filter.matches(&fields, &line) {
                     lines.push(line);
                 }
                 if lines.len() >= 500 {
@@ -226,7 +263,7 @@ pub fn activity(db: &Connection, actor: &str, q: &Query) -> Result<Value> {
                 }
             }
         }
-        "errors" if admin && q.format != "history" => {
+        "error_counts" if admin => {
             let mut query=db.prepare("SELECT at,severity,category,occurrences FROM nginx_errors ORDER BY at DESC LIMIT 500")?;
             let mut rows = query.query([])?;
             while let Some(row) = rows.next()? {
@@ -243,7 +280,7 @@ pub fn activity(db: &Connection, actor: &str, q: &Query) -> Result<Value> {
             }
         }
         kind if admin && archive::source(kind).is_some() => {
-            cursor = paginate_files(q, &allowed, &mut lines)?;
+            cursor = paginate_files(q, &allowed, &mut lines, actor, admin)?;
         }
         _ => return Err("access denied".into()),
     }

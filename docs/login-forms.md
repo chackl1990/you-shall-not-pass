@@ -22,13 +22,13 @@ Start with the [operator guide](auth.md) for enrollment and account settings. Th
 
 The outer gate maps its routes to the internal gateway handlers and uses separate cookies including `__Host-nrg_access`. Passing it confers no console rights. Derive the service from the validated route and configuration. Never accept a service ID or role from a hidden field as proof of access.
 
-For public forms Angie routes to [Ruby-Public](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/lib/public_portal.rb). It renders the fixed pages and forwards only [permitted operations](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/lib/portal_policy.rb) over the private channel. Ruby-Management checks credentials and issues scoped tickets. Angie can ask management directly for a request decision. Recheck authorization on protected requests even if the browser skipped the login page entirely.
+Angie forwards public sign-in requests to the private gateway. [Public](../rust/src/bin/ysnp-public.rs) renders a fixed set of pages. The [gateway](../rust/src/bin/ysnp-management/gateway.rs) validates application credentials and scoped sessions. Protected requests still require a current authorization decision.
 
 ## Select the mask
 
 | Mode | Browser interaction | Server decision |
 | --- | --- | --- |
-| First setup | Open `/_gate/setup` and submit username, token, password and confirmation | Only while uninitialized. Obtain a one-use, ten-minute token with `docker compose exec gate ruby bin/ysnp setup-token` |
+| First setup | Open `/_gate/setup` and submit username, token, password and confirmation | Only while uninitialized. Obtain a one-use, ten-minute token with `docker compose exec gate /usr/local/bin/ysnp-management setup-token` |
 | GUI password | Username and password, optionally Remember me | Check enabled identity, service membership and password. Apply any required change or second factor |
 | GUI with TOTP | Password followed by verification or enrollment | Keep a pending ticket until the second step succeeds |
 | TOTP Only | Code without username, recovery or Remember me | Check enabled service keys. Apply network and service protection without a named account |
@@ -38,7 +38,7 @@ Use the [IP policy](ip-filtering.md) before deciding whether a login exception a
 
 ## Cross-check the browser and the server
 
-The [template](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/views/auth.erb), [browser script](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/public/auth.js), [form processor](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/lib/auth_form.rb) and [routes](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/lib/auth_routes.rb) implement one protocol. Serve the page and script over trusted HTTPS. The extra envelope relies on the integrity of the delivered script.
+The [browser script](../app/public/auth.js), [management server](../rust/src/bin/ysnp-management/server.rs) and [public sign-in flow](../rust/src/public.rs) share the form protocol. Serve the page and script over trusted HTTPS. The extra envelope relies on the integrity of the delivered script.
 
 1. Render a same-origin form with hidden `_csrf` and `_form`. Secret controls start disabled. JavaScript removes their submission names before enabling them. If the script or required browser crypto fails, keep submission closed. Never accept a plaintext fallback.
 2. Issue a 104-character hexadecimal form value containing an eight-character timestamp, 32 random hex characters and a 64-character HMAC-SHA256. Bind it to the service, client IP, CSRF value, current authentication token, operation and login mode. The signing key lives in management memory. Reload after ten minutes or a management restart.
@@ -73,4 +73,4 @@ Use `/_gate/account` for self-service and POST to `/_gate/logout` to invalidate 
 - Attempt a protected request with a pending ticket. Verify denial, then complete verification and check ticket rotation.
 - Remove membership and retry with the previous cookie. Verify access is denied.
 
-Compare [form tests](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/test/auth_form_test.rb), [login binding tests](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/test/login_form_binding_test.rb) and [OTP binding tests](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/test/totp_form_binding_test.rb).
+See [local checks](development.md#local-checks) for the Rust form and binding tests. Exercise enrollment and sign-in using an isolated installation and synthetic credentials.

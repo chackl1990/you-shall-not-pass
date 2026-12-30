@@ -37,11 +37,11 @@ With authentication enabled, **AND** requires a permitted address and a successf
 
 ## Native IP checks
 
-Angie OSS can decide ordinary proxy requests and eligible path rules in the internal authorization location. It uses the direct peer address and static IP or CIDR lists. Global blocks win. A local denial in OR mode with login enabled still goes to Ruby. For AND, a permitted IP still needs the configured login or exception. Angie retains 403 or silent 444 handling and the block reason in access logs. Local decisions do not generate an internal SCGI diagnostic.
+Angie selects the host and location, then asks the Rust gateway for an authorization decision over a private Unix socket. The gateway checks the effective client IP against global restrictions, locks and the selected service policy. An allowed IP can still require sign-in, depending on the combination mode and configured exceptions.
 
-Ruby handles dynamic or unsupported lists, explicit address ranges, large lists (over 4,096 entries per group), relevant hard locks, trusted proxies, Cloudflare-only hosts, custom directives, private gateway cookies and any required session or credential checks. Console, portal, redirect and stream checks stay with Ruby. TCP and UDP data ports use Ruby-Relay.
+Local IP and CIDR entries, explicit ranges, country data and external feeds share the same access policy. Forwarded addresses apply only behind trusted proxies. Browser sessions and Basic credentials are checked separately from the network decision.
 
-Changing the policy invalidates the active rules before writing to SQLite. A private generation file enables local decisions only after commit. Missing files, rollback or a failed refresh leave the live Ruby checks in place until the next successful configuration activation. No session or authorization decision is cached. Ruby reuses parsed static ranges for up to 64 lists of up to 1,024 entries each and compares their current contents on every lookup.
+When management applies a change, it prepares the new policies and validates the generated configuration with `angie -t`. Check the activation result and investigate any rejected configuration before relying on a new policy. The gateway checks live authorization for subsequent requests.
 
 ## Evaluation order
 
@@ -134,7 +134,7 @@ With monitoring enabled, select **General → Persist access logs** on a host or
 A background worker refreshes sources. Requests use local snapshots.
 
 - DNS records use the shortest returned TTL with a minimum of 60 seconds. Successful A and AAAA results are retained for the configured grace period after expiry, 300 seconds by default. Failed lookups retry after 60 seconds. An expired DNS entry matches nothing, which can also remove a deny match. Use Default Deny for private services. Set a short grace period for frequently reassigned addresses.
-- The optional catalog in [feeds.json](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/catalog/feeds.json) contains URLs only. Review upstream usage and redistribution terms before you enable a source. The [Spamhaus DROP](https://www.spamhaus.org/blocklists/do-not-route-or-peer/) entries use newline-delimited JSON. The [Cloudflare](https://www.cloudflare.com/ips/) entries use plain text.
+- The optional catalog in [feeds.json](../app/catalog/feeds.json) contains URLs only. Review upstream usage and redistribution terms before you enable a source. The [Spamhaus DROP](https://www.spamhaus.org/blocklists/do-not-route-or-peer/) entries use newline-delimited JSON. The [Cloudflare](https://www.cloudflare.com/ips/) entries use plain text.
 - Feed formats are plain text with `#` or `;` comments, headerless CSV using a zero-based column, JSON arrays of strings or objects, and newline-delimited JSON with an address key. JSON object roots may instead specify a key containing an array of addresses. Plain and gzip files are accepted. Input and expanded size are capped at 8 MiB each and 250,000 entries. The default update interval is six hours.
 - Source URLs must use HTTPS on port 443. Redirects, embedded credentials and private destinations are rejected. Keep secrets out of URLs. Enforce egress isolation separately for sensitive networks.
 - A failed feed update retains the most recent valid snapshot for the same URL and parser. A required feed with no valid snapshot denies access. Check its status before assigning it to the global blocklist. The separate Cloudflare-only check refreshes both official lists every six hours and allows one additional day of grace after expiry.

@@ -31,10 +31,10 @@ As an administrator, open **Certificates → Test HTTP-01 routing**. Both button
 
 | Test | What it checks |
 | --- | --- |
-| **Run local test** | Ruby calls the local Angie HTTP listener over loopback with the selected Host header. A matching response verifies the local route. This does not check public DNS, NAT or firewalls. |
-| **Run external test** | After consent, Ruby sends a request to the [Let’s Debug API](https://github.com/letsdebug/letsdebug#web-api-usage). Let’s Debug checks the domain from outside your network and compares the response to a temporary random value. |
+| **Run local test** | The local test calls the local Angie HTTP listener over loopback with the selected Host header. A matching response verifies the local route. This does not check public DNS, NAT or firewalls. |
+| **Run external test** | After consent, the diagnostic worker sends a request to the [Let’s Debug API](https://github.com/letsdebug/letsdebug#web-api-usage). Let’s Debug checks the domain from outside your network and compares the response to a temporary random value. |
 
-Both tests work while certificate orders are paused. They do not enable orders, issue a certificate, change DNS or reload Angie. Each test has its own temporary token in Ruby-Management RAM. The exact proof is available to all source IPs on TCP port 80, including globally blocked IPs. It takes priority over device passthrough. To check a device’s own renewal, inspect [HTTP-01 response sources](monitoring.md#http-01-response-sources) during that renewal.
+Both tests work while certificate orders are paused. They do not enable orders, issue a certificate, change DNS or reload Angie. Each test has its own temporary token in the certificate responder’s memory. The exact proof is available to all source IPs on TCP port 80, including globally blocked IPs. It takes priority over device passthrough. To check a device’s own renewal, inspect [HTTP-01 response sources](monitoring.md#http-01-response-sources) during that renewal.
 
 ### Before sending an external test
 
@@ -69,7 +69,7 @@ The internal CA has a ten-year lifetime. Trusting it permits this server to issu
 
 ### Domain validation
 
-HTTP-01 requires public port 80 to reach YouShallNotPass for every listed domain. Angie proxies `/.well-known/acme-challenge/<token>` to Ruby-Management. [All IPs can fetch the matching proof](access.md#evaluation-order), even when blocked. A local proof takes priority over [device passthrough](proxy.md). Ruby removes the proof after success or failure. Lookups expire after five minutes at most. A management restart clears pending proofs. Issued certificates remain on disk.
+HTTP-01 requires public port 80 to reach YouShallNotPass for every listed domain. Angie proxies `/.well-known/acme-challenge/<token>` to the HTTP-01 responder. [All IPs can fetch the matching proof](access.md#evaluation-order), even when blocked. A local proof takes priority over [device passthrough](proxy.md). The certificate service removes the proof after success or failure. Lookups expire after five minutes at most. Restarting the HTTP-01 responder clears its in-memory proofs. Issued certificates remain on disk.
 
 To diagnose a 404, use the [HTTP-01 source filters](monitoring.md#http-01-response-sources) under **Logs → Access**. A response marked `acme-passthrough` came from the device. A response marked `acme-missing` means the local proof was absent and passthrough was disabled. Enable **Persist access logs** on the host before testing.
 
@@ -131,7 +131,7 @@ The record enters `revoking` before contacting the issuer. A successful response
 
 ### Worker and storage
 
-The certificate worker runs a scheduled check once an hour. It records the last completed check using the modification time of `/data/run/certificate-check`. Restarting Ruby or the container with the same data directory preserves the remaining interval. On first startup, after a restore without the marker or after at least an hour of downtime, the worker checks once immediately. A scheduled check reviews local records. The log shows how many certificates needed work. Startup still prepares the local management and fallback certificates so Angie can start.
+The certificate worker runs a scheduled check once an hour. It records the last completed check using the modification time of `/data/certificates/.certificate-check.lock`. Restarting the worker or the container with the same data directory preserves the remaining interval. On first startup, after a restore without the marker or after at least an hour of downtime, the worker checks once immediately. A scheduled check reviews local records. The log shows how many certificates needed work. Startup still prepares the local management and fallback certificates so Angie can start.
 
 Under **Certificates**, choose **Renew at remaining lifetime** and **Save threshold**. Choose 1/2, 1/4 (default), 1/8, 1/16 or 1/32. A previously saved fraction outside these choices stays in effect until you save a new one. The due date is the leaf expiry minus the selected fraction of its original validity period. For a 90-day certificate, 1/4 means 22 days and 12 hours remaining. The setting recalculates existing managed certificates and applies to new ones, including local and management certificates. Imported PEM certificates require manual replacement. Choose a fraction that leaves enough time for the hourly interval, DNS validation and retries.
 
@@ -139,7 +139,7 @@ Under **Certificates**, choose **Renew at remaining lifetime** and **Save thresh
 
 New orders, resumed requests and retries wake the worker independently of the hourly check. Failed attempts use increasing delays up to twelve hours. Check the certificate status and retry after correcting configuration. A request failure does not replace the live certificate. A forced shutdown during DNS-01 validation can leave a TXT record behind. Verify the exact TXT record before removing it to avoid affecting another pending order.
 
-Ruby remains responsible for creating, renewing, revoking and atomically replacing certificates. Ruby also handles ACME challenges. Angie does not run its native ACME client or write certificate files. Landlock enforces read-only access to the live pairs when enabled. Without enforced isolation, filesystem confinement cannot be guaranteed. Angie reads `/data/certificates/live/<name>--<id>/fullchain.pem` and `privkey.pem`. Names come from the certificate display name, which defaults to the first domain. A wildcard becomes `wildcard`, unsafe characters are replaced and the ID keeps duplicate names separate. For example, `*.example.org` with ID 12 uses `wildcard.example.org--12`. Built-in certificates use `management` and `fallback`.
+The certificate worker manages creation, renewal, revocation and atomic replacement. A separate responder holds temporary HTTP-01 proofs in memory. The supervisor prepares the active TLS pairs for Angie under its isolated runtime root. Angie has no access to the data mount. On disk, pairs use `/data/certificates/live/<name>--<id>/fullchain.pem` and `privkey.pem`. Names come from the certificate display name, which defaults to the first domain. A wildcard becomes `wildcard`, unsafe characters are replaced and the ID keeps duplicate names separate. For example, `*.example.org` with ID 12 uses `wildcard.example.org--12`. Built-in certificates use `management` and `fallback`.
 
 Back up the volume before upgrading. The first startup moves existing named pairs into `live/`. Update external file consumers to include this new directory. CA and ACME account files remain outside it. A conflict at the destination stops migration to avoid overwriting a key. At startup the application converts legacy links to regular directories, keeps previous archives under `.versions` and retires the old links after Angie accepts the new paths. Update any external consumers of the old numeric paths. Renewals use a Linux atomic directory exchange (`renameat2` with `RENAME_EXCHANGE`) on the data filesystem. The old pair remains available for rollback until the transaction commits. Use a volume that supports this operation.
 
@@ -147,16 +147,10 @@ Keep the data volume private. Private keys for live and archived versions are re
 
 ## Adding a DNS adapter
 
-Install a trusted Ruby file in `/data/providers/dns/` and restart the service. Only operators with filesystem access should do this. These scripts run with the full application privileges. The built-in examples live in `providers/dns/`.
-
-1. Define a subclass of `Certificates::DNSProvider`. Use a fixed HTTPS hostname in the `HOST` constant, a display name in `LABEL` and an array of required string field names in `FIELDS`.
-2. Implement `create_txt(fqdn, value)` returning an identifier that identifies only the new record.
-3. Implement `delete_txt(identifier)` to delete just that record. Avoid replacing a complete record set.
-4. Register your class with `Certificates.register('unique-slug', YourProviderClass)`. The new certificate form builds its inputs from the provider metadata.
-5. Exercise creation and cleanup against a test zone and staging account before production use.
+Open **DNS providers → New provider** as an administrator. Enter a [declarative HTTPS definition](dns-providers.md#define-a-provider-in-the-console), then configure the credentials separately under **Certificates**. The Rust service never loads executable extensions from `/data`.
 
 ## Verification and coverage
 
-From `app/`, run `bundle exec ruby test/certificates_test.rb` and `bundle exec ruby test/certificate_lifecycle_test.rb`. The suite covers real local issuance, import, rotation and a simulated ACME transaction using a local signer. DNS adapter and issuer revocation tests use simulated responses. No public ACME issuer or live DNS account was modified during testing. Bundled Ruby adapters cover all 90 entries in the [reference catalog](https://github.com/NginxProxyManager/nginx-proxy-manager/blob/v2.17.1/backend/certbot/dns-plugins.json). Live acceptance, general CNAME following, independent connection tests, ACME account management and ARI remain open.
+The [local checks](development.md#local-checks) include certificate storage, lifecycle and provider fixtures. Confirm real DNS publication, cleanup and HTTP reachability in a test zone with ACME staging before requesting public certificates.
 
-Review the [Let's Encrypt integration guide](https://letsencrypt.org/docs/integration-guide/), [validation methods](https://letsencrypt.org/docs/challenge-types/) and [Ruby ACME client](https://github.com/unixcharles/acme-client).
+Review the [Let's Encrypt integration guide](https://letsencrypt.org/docs/integration-guide/) and [validation methods](https://letsencrypt.org/docs/challenge-types/).

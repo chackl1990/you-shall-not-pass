@@ -13,7 +13,7 @@ Use this decision order when implementing another entry point. Keep the network 
 
 ## Establish the client address
 
-Start with the socket peer. Normalize IPv4-mapped addresses. In [Access.client_ip](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/lib/access.rb), accept forwarded addresses only behind configured trusted proxies. Walk X-Forwarded-For from right to left while the current hop is trusted. Stop at the first untrusted address. X-Real-IP is a fallback. Configure only proxies that control these headers. A direct client must never select its own rate-limit key.
+Start with the socket peer. Normalize IPv4-mapped addresses. In [the access policy](../rust/src/access.rs), accept forwarded addresses only behind configured trusted proxies. Walk X-Forwarded-For from right to left while the current hop is trusted. Stop at the first untrusted address. X-Real-IP is a fallback. Configure only proxies that control these headers. A direct client must never select its own rate-limit key.
 
 On Cloudflare-only hosts verify the actual edge against current Cloudflare ranges before trusting CF-Connecting-IP. Missing or expired edge ranges fail closed. Both the edge and verified visitor must pass applicable global restrictions. A verified edge alone does not identify a particular Cloudflare customer.
 
@@ -58,7 +58,7 @@ A full login exception skips authentication for permitted clients. An OTP-only e
 
 ## Enforce and verify
 
-[Angie configuration generation](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/lib/proxy.rb) can evaluate eligible static IP and CIDR groups directly (up to 4,096 entries per group). Keep Ruby checks for dynamic lists, explicit ranges, unsupported combinations and authentication. Verify identical decisions on both paths using the four match combinations above, an expired lock and a request carrying an existing session.
+[Generated Angie routes](../rust/src/routes/live.rs) match each request to a server-selected policy. The Rust gateway evaluates IP and CIDR groups alongside explicit ranges, dynamic lists and authentication. Verify the policy with a client from each affected network after applying a change.
 
 For [authenticated streams](proxy.md#tcp-and-udp), keep the browser grant open even when a network exception applies. Check the source address and current grant. A one-minute admission window controls new connections independently of login throttling. Established relays periodically recheck permission.
 

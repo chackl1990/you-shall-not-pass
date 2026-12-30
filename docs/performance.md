@@ -7,6 +7,8 @@ tags:
 
 # CPU and memory measurements
 
+> These measurements describe the [Ruby baseline at 34a0d45](https://github.com/chackl1990/you-shall-not-pass/tree/34a0d4532513ea874c7ae46d8f748af41b3e11d4). They cannot be used to predict Rust memory, throughput or latency. Use that checkout to reproduce the measurements.
+
 [Handbook](README.md) · [Angie monitoring](monitoring.md) · [Ruby-Management scheduling](management-timers.md)
 
 The biggest savings came from removing repeated database reads in the management console, reading shorter sections of the log archive and reusing buffers in the stream relay. In a console workload with 100 hosts and 1,000 application members, peak process memory fell by **28.9 MiB** and process memory after garbage collection fell by **4.7 MiB**. A quiet installation will see a different result.
@@ -100,9 +102,9 @@ RUNS=11 bundle exec ruby "$BENCH/logs.rb"
 bundle exec ruby "$BENCH/relay.rb"
 ```
 
-- [Management](benchmarks/management.rb) uses five rounds per warm process and the median of the process medians. Two baseline–candidate–candidate–baseline sequences provided four processes per revision. The index build and process memory samples used one such sequence with two fresh processes per revision.
-- [Monitoring](benchmarks/metrics.rb) and [logs](benchmarks/logs.rb) use the median of 11 rounds. For the figures above, the changed components were timed alternately in one Ruby process with common fixtures. The standalone scripts support independent checkouts. Compare the three monitoring output digests under matching conditions.
-- [Relay](benchmarks/relay.rb) used five rounds per process in one alternating sequence. Each round sent 10,000 large TCP transfers, 3,000 small TCP transfers with 64 open flows or 5,000 UDP round trips.
+- [Management](https://github.com/chackl1990/you-shall-not-pass/blob/34a0d4532513ea874c7ae46d8f748af41b3e11d4/docs/benchmarks/management.rb) uses five rounds per warm process and the median of the process medians. Two baseline–candidate–candidate–baseline sequences provided four processes per revision. The index build and process memory samples used one such sequence with two fresh processes per revision.
+- [Monitoring](https://github.com/chackl1990/you-shall-not-pass/blob/34a0d4532513ea874c7ae46d8f748af41b3e11d4/docs/benchmarks/metrics.rb) and [logs](https://github.com/chackl1990/you-shall-not-pass/blob/34a0d4532513ea874c7ae46d8f748af41b3e11d4/docs/benchmarks/logs.rb) use the median of 11 rounds. For the figures above, the changed components were timed alternately in one Ruby process with common fixtures. The standalone scripts support independent checkouts. Compare the three monitoring output digests under matching conditions.
+- [Relay](https://github.com/chackl1990/you-shall-not-pass/blob/34a0d4532513ea874c7ae46d8f748af41b3e11d4/docs/benchmarks/relay.rb) used five rounds per process in one alternating sequence. Each round sent 10,000 large TCP transfers, 3,000 small TCP transfers with 64 open flows or 5,000 UDP round trips.
 - CPU uses `CLOCK_PROCESS_CPUTIME_ID`. Allocation counts use `GC.stat(:total_allocated_objects)`. Temporary bytes estimate Ruby heap growth over ten calls with GC paused. The relay's optional string measurement spans 100 operations. Retained object sizes use `ObjectSpace`. Linux reports current and peak RSS via `/proc/self/status`.
 
 No [polling interval](management-timers.md), authorization timeout, retention limit, Angie worker count, tmpfs size, database schema or deployment setting changed. Before extrapolating, compare [management, relay, Angie and container metrics](monitoring.md) at similar traffic rates, open stream counts and dashboard activity. ARM64, enforced Landlock, Docker startup and a live production traffic mix still require separate validation.

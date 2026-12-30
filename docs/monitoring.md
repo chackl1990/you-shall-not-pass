@@ -19,7 +19,7 @@ Authentication, security records, stream authorization checks and startup checks
 
 **Angie · Responses by host** lists the response count, all five HTTP classes and body bytes for each visible host in the current sampled window. The aggregate rate includes stream sign-in pages. Both views exclude console traffic on port 81 and on the optional [management console hostname](proxy.md#local-management-console). Angie connection states include all listeners.
 
-Ruby-Management handles the console, background jobs and the direct SCGI access checks from Angie, when a request needs a live policy decision. See [management timers](management-timers.md). Ruby-Public handles host and stream sign-in pages, forms and assets. It can remain idle during ordinary application traffic. Ruby-Relay handles TCP and UDP forwarding for enabled streams.
+The console, access gateway and monitoring worker use `ysnp-management` in separate roles. Angie sends policy checks over a private Unix socket. `ysnp-public` handles browser sign-in and stream pages and `ysnp-relay` forwards TCP and UDP traffic. See [management scheduling](management-timers.md).
 
 ## What the numbers mean
 
@@ -61,7 +61,7 @@ Hover over a segment or tap it to see that host’s values. Focus a bar with the
 
 ## Native Angie metrics
 
-**Settings → Angie → Native Angie monitoring counters** is on by default. Ruby-Management reads the private Angie status API every five seconds with a timeout and response size limit. Dashboard refreshes and protected Prometheus scrapes share the sample. The raw API stays private.
+**Settings → Angie → Native Angie monitoring counters** is on by default. The monitoring service reads the private Angie status API every five seconds with a timeout and response size limit. Dashboard refreshes and protected Prometheus scrapes share the sample. The raw API stays private.
 
 | Angie series | What it measures |
 | --- | --- |
@@ -81,13 +81,13 @@ The administrator overview estimates p50, p95 and p99 by interpolation over cumu
 
 Angie counts final statuses including 444 and 499, request bytes and response body bytes for all monitored HTTP requests. Only ordinary HTTP requests contribute to per-service latency sum and sample count. Native Angie maps recognize successful protocol upgrades (101), successful CONNECT tunnels and successful body responses with `text/event-stream` (SSE) or `multipart/x-mixed-replace` (for example MJPEG). HEAD, 204 and 205 responses are not treated as streams. HTTP errors, failed upgrades and ordinary slow HTTP requests remain in the latency statistics. TCP and UDP relay connections are already measured separately; their lifetimes never enter the HTTP latency histogram. Generic chunked responses, downloads, long polling and arbitrary streaming formats cannot be identified reliably without application-specific information, so they remain in ordinary HTTP latency rather than being silently excluded.
 
-The administrator dashboard has a separate **Standing connections** table for WebSockets and other recognized HTTP streams. It displays **Open now**, **Opened total** and **Closed total**, without latency or duration statistics. Angie counts a successful open during response preparation and counts the close when the request ends. Ruby subtracts the two native counters, bounded below by zero, in the same private API sample; no extra polling, log scans, per-connection storage or new shared memory zone is needed. The open count is an estimate: connections opened before the new configuration was loaded are not counted, and an unclean worker exit can leave an unmatched open until the counters reset. A full Angie restart resets the counters. Ordinary HTTP keep-alive sockets and failed upgrades are not standing HTTP connections in this table. TCP and UDP traffic uses the separate relay statistics.
+The administrator dashboard has a separate **Standing connections** table for WebSockets and other recognized HTTP streams. It displays **Open now**, **Opened total** and **Closed total**, without latency or duration statistics. Angie counts a successful open during response preparation and counts the close when the request ends. The monitoring service subtracts the two native counters, bounded below by zero, in the same private API sample; no extra polling, log scans, per-connection storage or new shared memory zone is needed. The open count is an estimate: connections opened before the new configuration was loaded are not counted, and an unclean worker exit can leave an unmatched open until the counters reset. A full Angie restart resets the counters. Ordinary HTTP keep-alive sockets and failed upgrades are not standing HTTP connections in this table. TCP and UDP traffic uses the separate relay statistics.
 
 The former WebSocket/HTTP stream duration and handshake histograms are no longer collected or exported. Use `sum(angie_standing_connections_active)` for the combined live count or `increase(angie_standing_connections_opened_total[5m])` for successful opens during the last five minutes. The access log retains the actual duration internally and adds a fixed `long_lived` classification for the log-based fallback. No raw headers or new high-cardinality labels are exported. The fallback excludes 101 responses even with older logs; other recognized streams require the new classification. Standing connection counters are available only with native monitoring enabled.
 
-The updated native latency zone and timed-count keys start fresh after the first configuration reload, so old standing connections cannot contaminate the new HTTP latency mean. Existing request and byte counters keep their usual lifetimes. Prometheus ranges spanning the migration can still include old samples until the range advances. Ruby derives live rates from successive samples and skips duplicate live aggregation in the log reader. Restarts and zone recreation can reset counters. The first sample sets a baseline. Turning off native counters restores log-based live totals. Turning off monitoring stops both paths.
+The updated native latency zone and timed-count keys start fresh after the first configuration reload, so old standing connections cannot contaminate the new HTTP latency mean. Existing request and byte counters keep their usual lifetimes. Prometheus ranges spanning the migration can still include old samples until the range advances. The monitoring service derives live rates from successive samples and skips duplicate live aggregation in the log reader. Restarts and zone recreation can reset counters. The first sample sets a baseline. Turning off native counters restores log-based live totals. Turning off monitoring stops both paths.
 
-Ruby still processes buffered events for exact UTC hourly history, policy block reasons, country counts and detailed logs. These can arrive after the native totals. Ruby also tracks rejected SNI, relay traffic, managed certificates, updates, sandbox state and Linux resources. Angie peer, cache and rate-limit statistics require corresponding configured zones and are outside this export.
+The monitoring service processes buffered events for exact UTC hourly history, policy block reasons, country counts and detailed logs. These can arrive after the native totals. Monitoring also tracks rejected SNI, relay traffic, managed certificates, updates, sandbox state and Linux resources. Angie peer, cache and rate-limit statistics require corresponding configured zones and are outside this export.
 
 ## Process and stream graphs
 
@@ -95,7 +95,7 @@ Only administrators see global resources. CPU is measured in units of one logica
 
 The administrator dashboard shows TCP and UDP traffic in each direction with cumulative bytes and 60-second rate graphs. The browser computes average bytes per second from successive relay samples, starting with the reported rate.
 
-The admin dashboard plots CPU and memory separately for the container, Angie, Ruby-Management, Ruby-Public and the optional Ruby-Relay. The relay panel appears when its process is sampled. Each graph scales to its own peak over the last 60 seconds. The browser reuses the ten-second dashboard samples and leaves gaps for missed intervals. Reloading the page clears this history. No extra sampling, requests or disk storage are required.
+The dashboard separates CPU and memory for the container, Angie, Management, Public and the relay when it is running. Existing Prometheus queries can keep the `ruby_management_*`, `ruby_public_*` and `ruby_relay_*` names. They now refer to the corresponding Rust processes.
 
 Process CPU readings use Linux per-process CPU clocks across all threads, with `/proc` ticks as a fallback. The dashboard displays two decimal places. One fully used core equals 100%. Angie runs one master and two workers by default; **Settings → Angie → Worker mode** can select one or 1–8 custom workers. The master manages configuration and workers handle connections. During a reload, older workers can stay alive to finish active requests. The process counters include the master and workers. Summed resident memory (RSS) can count shared pages more than once. Process metrics are sampled independently of access logs and remain available during a failed Angie status probe while kernel samples are fresh.
 
@@ -103,7 +103,7 @@ Additional series use the `youshallnotpass_` prefix.
 
 | Suffix | Reading |
 | --- | --- |
-| `ruby_management_cpu_percent`, `ruby_management_rss_bytes` | Puma, access checks, session validation and background jobs |
+| `ruby_management_cpu_percent`, `ruby_management_rss_bytes` | Management and access services |
 | `ruby_public_cpu_percent`, `ruby_public_rss_bytes` | Portal forms, assets and sign-in page rendering |
 | `ruby_relay_cpu_percent`, `ruby_relay_rss_bytes` | TCP/UDP forwarding process while running |
 | `angie_cpu_percent`, `angie_rss_bytes` | Angie process group |
@@ -128,7 +128,7 @@ For traffic without an assigned host, administrators can enable **Persist Unassi
 
 The default HTTPS listener rejects the connection before HTTP. Check whether the client offered a name matching an enabled HTTPS host. The server address in the rejection diagnostic identifies the listener. Only a separate ClientHello message supplies the requested name.
 
-With monitoring and TLS rejection persistence enabled, Angie sends filtered SNI messages through the existing private pipe. Ruby keeps one candidate per worker (64 workers maximum) and matches both worker and connection IDs. Only explicit rejections are archived. Accepted handshakes can generate temporary candidates. The log stores lowercase DNS names without a trailing dot. Missing, invalid, IP-only or unmatched values become `/`. A full pipe can also cause missing names. Older lines remain unchanged.
+With monitoring and TLS rejection persistence enabled, Angie sends filtered SNI messages through the existing private pipe. The log receiver keeps one candidate per worker (64 workers maximum) and matches both worker and connection IDs. Only explicit rejections are archived. Accepted handshakes can generate temporary candidates. The log stores lowercase DNS names without a trailing dot. Missing, invalid, IP-only or unmatched values become `/`. A full pipe can also cause missing names. Older lines remain unchanged.
 
 After updating a running installation, restart Angie to load the packaged `angie-debug` executable. A configuration reload alone cannot switch binaries. Future emergency patches use the same build variant. An older active patch without debug support continues to return `/` until replaced. Filtering adds work per TLS handshake. No raw ClientHello or certificate contents are saved.
 
@@ -142,10 +142,12 @@ After updating a running installation, restart Angie to load the packaged `angie
 | Unassigned HTTP | `nginx/unassigned-http.log` |
 | TLS rejected | `nginx/tls-rejected.log` |
 | Angie errors | `nginx/error.log` |
-| Ruby-Management | `ruby-management/ruby-management.log` |
-| Ruby-Public | `ruby-public/ruby-public.log` |
-| Ruby-Relay | `ruby-relay/ruby-relay.log` |
+| Management | `management/management.log` |
+| Public | `public/public.log` |
+| Relay | `relay/relay.log` |
 | Changes | `changes/changes.log` |
+
+The reader also accepts existing Ruby archives under `ruby-management`, `ruby-public` and `ruby-relay`.
 
 Files appear when an event is written. Each diagnostic has its own line. Angie errors show the configured name and stable ID when the server matches a known host or stream. Older ID-only lines stay unchanged. New proxy hosts use a 100 MiB request body limit. For existing hosts, open [Advanced → client_max_body_size](proxy.md) to set the limit. With the switch off, Angie inherits the configured limit (1 MiB by default). The `client_body_buffer_size` setting controls buffering only. The GUI reads these text files directly, including the ACME panel on **Certificates**. The process files contain selected application diagnostics. Raw console output can contain setup secrets. Changes are recorded after a successful transaction. Host and stream entries preserve the name at the time of the change, followed by a stable identifier such as `example.org [Host 39]`. Scope filters also match older ID-only entries. Managers only see changes on assigned services, with other operators anonymized. Sign-ins remain in a separate table.
 
@@ -157,16 +159,17 @@ The remaining host and stream access fields are the hostname from the log folder
 
 ### HTTP-01 response sources
 
-Enable **Persist access logs** on the host. Open **Logs → Access → HTTP-01 source** to filter by the final response. Angie writes one label after the byte count, even when URL storage is disabled. The initial Ruby lookup for a device request does not create a second entry.
+Enable **Persist access logs** on the host. Open **Logs → Access → HTTP-01 source** to filter by the final response. The internal lookup before passthrough does not create a second entry.
 
 | Source | Meaning |
 | --- | --- |
-| `acme-ruby` | Ruby-Management found an active proof for the domain and token and returned 200. This includes local tests and HEAD requests. |
+| `acme-local` | The local HTTP-01 responder returned an active proof. This includes local tests and HEAD requests. |
+| `acme-ruby` | The equivalent label in an older Ruby archive. |
 | `acme-passthrough` | Angie sent HTTP/1.1 to the [configured device](proxy.md) and received response headers, including redirects and errors. Check the status to see whether it served the proof. |
-| `acme-missing` | No local proof matched and passthrough was off. Management returned 404 without contacting a device. |
+| `acme-missing` | No local proof matched and passthrough was off. The responder returned 404 without contacting a device. |
 
 ```text
-2026-12-25T10:01:00Z http1.1 nas.example.org ZZ 192.0.2.4 GET 200 87 acme-ruby
+2026-12-25T10:01:00Z http1.1 nas.example.org ZZ 192.0.2.4 GET 200 87 acme-local
 2026-12-25T10:01:02Z http1.1-http1.1 nas.example.org ZZ 192.0.2.4 GET 404 14 acme-passthrough
 2026-12-25T10:01:05Z http1.1 lab.example.org ZZ 192.0.2.4 GET 404 0 acme-missing
 ```
@@ -199,7 +202,7 @@ In **General**, choose the URL setting below **Persist access logs** for each ho
 
 Domain entries include the scheme and any explicit port. Enter up to 64 exact, case-sensitive paths, one per line, each starting with `/` and up to 256 characters long. A path never includes its children automatically. Omit query strings, wildcards, percent encoding, duplicate slashes and relative segments. Sensitive matches keep only the domain even if listed.
 
-Angie filters the original request URI before writing the RAM log. It omits query strings, headers and bodies. Ruby checks the selected policy again before queuing the event. In sanitized mode the first recognized marker masks the rest of the path. For example, `/api/key/abc/details` becomes `/api/key/[redacted]` and `/code/123` becomes `/code/[redacted]`. ACME challenge values are always masked. Percent-encoded and unsupported paths become `/[redacted]`.
+Angie filters the original request URI before writing the RAM log. It omits query strings, headers and bodies. The receiver checks the selected policy again before queuing the event. In sanitized mode the first recognized marker masks the rest of the path. For example, `/api/key/abc/details` becomes `/api/key/[redacted]` and `/code/123` becomes `/code/[redacted]`. ACME challenge values are always masked. Percent-encoded and unsupported paths become `/[redacted]`.
 
 Matching is case-insensitive. Built-in terms cover `token`, `password`, `secret`, `session`, `reset`, `invite`, `oauth`, `auth/`, `otp/`, `totp`, `challenge`, `passcode`, `code`, `key`, `api-key`, `api_key`, `apikey`, `_sealed`, `_csrf`, `verification`, `activate` and `recover`. Administrators can extend these terms for every service under **Settings**. Enter up to 32 literal terms, one per line, each with 1–64 ASCII letters, digits, dots, underscores or hyphens. The filter can match part of a word. Use **Domain only** or **Disabled URL** if unrecognized paths could expose private information.
 
@@ -207,7 +210,7 @@ Matching is case-insensitive. Built-in terms cover `token`, `password`, `secret`
 
 Use **Quick search by client protocol** under **Logs → Access** to select `http`, `https`, `http1.1`, `https1.1`, `http2` or `http3`. These links replace the search text and keep the selected scope and IP filter. **All** clears the search text. A client filter such as `http3` includes historical `http3` lines and all `http3-…` pairs. Enter `http3-http1.1` in **Search** for that exact pair. A request logged as `http2-http3` matches the `http2` client filter.
 
-The [HTTP-01 source](#http-01-response-sources) buttons also keep the scope and IP filter. Search for `acme-passthrough 404` to find device-side misses or `acme-ruby | acme-passthrough` for both response paths. These terms match the source field only. To search for the same text inside a URL, use `url:acme-ruby`.
+The [HTTP-01 source](#http-01-response-sources) buttons also keep the scope and IP filter. Search for `acme-passthrough 404` to find device-side misses or `acme-local | acme-ruby | acme-passthrough` for both response paths. These terms match the source field only. To search for the same text inside a URL, use `url:acme-ruby`.
 
 For a more specific search, combine protocols, country codes, URL fragments and HTTP status codes in **Search**. Separate terms with a space to require all of them. Use `|` between alternatives. The scope and IP filters apply to every alternative, including during live refresh and when loading older entries. Hover over the information icon for examples.
 
@@ -344,9 +347,9 @@ The endpoint returns [Prometheus text format 0.0.4](https://prometheus.io/docs/i
 
 Certificate gauges use `certificate_id` and `certificate_name` for each record in **Certificates**. The exporter omits duration samples when the relevant dates are unknown. Only the current status is emitted. For example, use `youshallnotpass_certificate_remaining_days < 14` for an expiry alert and `youshallnotpass_certificate_status{status="error"} == 1` for failed orders.
 
-**TLS handshakes rejected** on the administrator dashboard is a cumulative count since Ruby-Management started. With monitoring enabled, the default HTTPS server sends filtered rejection events to the existing nonblocking pipe. The reader counts explicit `ssl_reject_handshake` events such as missing or unrecognized SNI. It discards the raw message and unrelated informational events. There are no IP or hostname labels, database writes or extra polling jobs. Other TLS failures and client disconnects are excluded. Under heavy load a full pipe can drop events. Monitoring pauses collection while disabled. To graph rejections over five minutes use `increase(youshallnotpass_tls_handshakes_rejected_total[5m])`.
+**TLS handshakes rejected** on the administrator dashboard is a cumulative count since monitoring started. With monitoring enabled, the default HTTPS server sends filtered rejection events to the existing nonblocking pipe. The reader counts explicit `ssl_reject_handshake` events such as missing or unrecognized SNI. It discards the raw message and unrelated informational events. There are no IP or hostname labels, database writes or extra polling jobs. Other TLS failures and client disconnects are excluded. Under heavy load a full pipe can drop events. Monitoring pauses collection while disabled. To graph rejections over five minutes use `increase(youshallnotpass_tls_handshakes_rejected_total[5m])`.
 
-Expand **Angie · Requests and TLS rejections by country** on the administrator dashboard. Totals start with Ruby-Management. The dashboard shows English country names. Hover over a name to see the two-letter code used in the Prometheus `country` label. **Unassigned HTTP** counts requests handled by the Angie default site across all response codes, for example when no configured hostname matches. **Host 5xx** and the `host_5xx` country metric exclude Angie gateway errors (502 or 504 with no complete response headers from the final upstream attempt). This includes connection failures and timeouts. A backend that returns its own 502 or 504 still counts. Host totals and access logs retain both cases. For host errors the country uses the verified Cloudflare visitor address when available. Other events use the direct peer address. `ZZ` means unknown, private, missing address or unavailable database. The default [country source](access.md) is IPdeny, checked every six hours for IPv4 and IPv6 updates. Previously counted events retain their original code.
+Expand **Angie · Requests and TLS rejections by country** on the administrator dashboard. Totals start with the monitoring process. The dashboard shows English country names. Hover over a name to see the two-letter code used in the Prometheus `country` label. **Unassigned HTTP** counts requests handled by the Angie default site across all response codes, for example when no configured hostname matches. **Host 5xx** and the `host_5xx` country metric exclude Angie gateway errors (502 or 504 with no complete response headers from the final upstream attempt). This includes connection failures and timeouts. A backend that returns its own 502 or 504 still counts. Host totals and access logs retain both cases. For host errors the country uses the verified Cloudflare visitor address when available. Other events use the direct peer address. `ZZ` means unknown, private, missing address or unavailable database. The default [country source](access.md) is IPdeny, checked every six hours for IPv4 and IPv6 updates. Previously counted events retain their original code.
 
 | `event` | Counted once for |
 | --- | --- |
@@ -355,7 +358,7 @@ Expand **Angie · Requests and TLS rejections by country** on the administrator 
 | `host_4xx` | A configured host returning a client error |
 | `host_5xx` | A configured host returning a server error, excluding Angie 502/504 failures before upstream headers |
 
-Management, stream sign-in pages and successful assigned requests are excluded. The service uses the existing log readers and maintenance cycle. The first relevant event opens the database. The Ruby MMDB reader uses 16 KiB file pages and keeps at most 64 pages per reader (1 MiB of payload). The access policy and monitoring own separate readers. The reader decodes only the country field and limits nesting and field count. IPdeny uses its own index. A shared RAM cache holds up to 2,048 address and network entries. An IPv4 /24 or IPv6 /64 is reused only when covered by a single database result. Disabling monitoring clears the lookup cache. The counters never store addresses on disk or export them as labels.
+Management, stream sign-in pages and successful assigned requests are excluded. The [country lookup](../rust/src/feeds/table.rs) reads the local IPdeny or MMDB data. Country totals use aggregated labels. They do not export individual client addresses.
 
 ```promql
 sum by (country, event) (increase(youshallnotpass_country_events_total[5m]))
@@ -398,13 +401,13 @@ When monitoring is enabled, `youshallnotpass_http_blocked_requests_total` counts
 sum by (scope, reason, status) (increase(youshallnotpass_http_blocked_requests_total[5m]))
 ```
 
-With persistence enabled, saved host, stream portal and unassigned HTTP lines include `reason=…` after the source. The console and metrics endpoint do not create access files. Upstream 403 responses, ordinary authentication failures and TLS rejections before HTTP do not increment this counter. The internal access check can still report 403 in Ruby-Management when the final Angie result is 444.
+With persistence enabled, saved host, stream portal and unassigned HTTP lines include `reason=…` after the source. The console and metrics endpoint do not create access files. Upstream 403 responses, ordinary authentication failures and TLS rejections before HTTP do not increment this counter. The internal access check can still report 403 in the access gateway when the final Angie result is 444.
 
 ## Investigating HTTP 403 responses
 
 **Console login only.** If the login page opens through a proxy hostname but `POST /login/challenge` returns 403, try the direct HTTPS console on port 81. A regular proxy to this same gateway removes private cookies before forwarding the challenge. Use the [Management console host type](proxy.md#local-management-console) for this hostname. Keep CSRF protection enabled.
 
-With monitoring enabled, administrators can look for `Access check 403` under **Logs → Ruby-Management**. The private check records a host ID or `global` and a fixed reason such as a matching deny list, a hard lock, a stale Angie configuration or an invalid check. It omits addresses, hostnames, request headers and credentials. This service diagnostic is independent of the host's access log switch. Repeats for the same scope and reason are suppressed for 60 seconds, with a maximum of 256 active combinations.
+With monitoring enabled, correlate the host and time under **Logs → Access** with the [blocked request reason](#blocked-http-requests). Review the affected resource and its matching network, lock and sign-in policy. Management accounts and application list members have separate authentication rules.
 
 An HTTP 403 can also originate in an Angie directive or in the application behind the proxy. The access log's response size alone cannot distinguish the source. When both the HTTP redirect and HTTPS application are denied for several hosts, check the global entries first.
 
@@ -422,24 +425,24 @@ The reader extracts a limited set of request fields. It uses the service's **Per
 
 Query strings, raw request headers, quoted request fragments, local paths and recognized sensitive values are omitted or replaced with `[redacted]`. A configuration warning can retain the file name and line number. Keep the error log private. Safe-looking URL paths, addresses and custom module diagnostics may still contain personal or deployment-specific information. Review entries before sharing them.
 
-**Ruby-Management unavailable** identifies Angie connection errors that explicitly name the internal Puma or access-check socket. Angie can start before Ruby or keep serving while Ruby restarts. A missing socket or refused connection can occur during that interval. Compare timestamps with the management startup log. If errors continue while the service is running, check Puma and its socket. **Upstream socket unavailable** identifies another Unix socket. Repeated errors appear as separate lines. One request may produce multiple diagnostic lines.
+**Management unavailable** identifies Angie connection errors involving the private console or access-check socket. Compare the time with startup and application restarts. For persistent failures, check the [service health](../README.md#operator-commands) and the container log. A different upstream socket may belong to another service. A single request can produce several diagnostics.
 
 A response buffered to a temporary file can complete successfully. Check free space on the shared `/tmp` tmpfs. The configuration warning `worker_connections exceed open file resource limit` compares the configured connection count with the process file limit. Compose sets soft and hard `nofile` to 8192 for 2048 configured connections per worker. Recreate the container for changed limits to apply. An actual shortage of connection slots is shown separately as **Connection capacity**.
 
 ## Isolation status
 
-When Management runs under Landlock, the supervisor reads process counters for the known service tree. It passes numeric counters through the private control socket. The exporter never needs general access to `/proc`. Sampling stops with monitoring. A busy maintenance channel may cause a process sample to be omitted.
+The supervisor reads counters for its service tree and passes numeric samples to the monitoring worker. The exporter needs no general access to `/proc`. Review **Settings → Security** to confirm the inherited supervisor policy and individual process status.
 
-The following gauges use boot results and child status messages. A scrape performs no kernel probe. They are available only when monitoring is on.
+The following gauges use boot results and the current process sample. Each required role must install its sandbox before becoming ready. Scraping does not run a kernel probe.
 
 | Metric | Meaning |
 | --- | --- |
 | `youshallnotpass_landlock_available` | 1 when the enforcement probe at boot passed. |
 | `youshallnotpass_landlock_abi` | Reported kernel ABI, or 0 if unavailable. |
-| `youshallnotpass_landlock_enabled{process="public"}` | 1 when the child confirms enforcement, 0 when running without it. The same gauge reports `angie`, `management`, `relay`, `updater` and `gems`. Idle processes are omitted. |
-| `youshallnotpass_public_seccomp_enabled` | 1 when Ruby-Public reports its seccomp filter active. |
+| `youshallnotpass_landlock_enabled{process="public"}` | 1 for the running, sampled Public process. The same gauge covers `angie`, `management` and `relay`. Inactive processes are omitted. |
+| `youshallnotpass_public_seccomp_enabled` | 1 when the protected Public process is running in the sample. |
 
-For the selected mode and installation restrictions see [Landlock and gem installation](updates.md#landlock-and-gem-installation).
+See the [runtime isolation policy](architecture.md#filesystem-access) and [operating requirements](rust-migration.md#build-and-start).
 
 ## Upstream failure reasons
 

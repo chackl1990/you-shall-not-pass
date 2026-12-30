@@ -7,6 +7,8 @@ tags:
 
 # Nginx Proxy Manager compatibility
 
+> This historical comparison concerns the [Ruby version at 34a0d45](https://github.com/chackl1990/you-shall-not-pass/tree/34a0d4532513ea874c7ae46d8f748af41b3e11d4). For current Rust operation, see the [installation guide](rust-migration.md) and [components](rust-components.md).
+
 [Handbook](README.md) · [Moving to Angie OSS](angie.md) · [Migrating Nginx Proxy Manager to YouShallNotPass](migration.md)
 
 Reference [Nginx Proxy Manager v2.17.1](https://github.com/NginxProxyManager/nginx-proxy-manager/tree/v2.17.1).

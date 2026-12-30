@@ -11,9 +11,9 @@ tags:
 
 > **Credential warning** — Some providers, including Strato, Hover and Hurricane Electric, may require a full account password. Compromise could affect other zones or account settings. Prefer a dedicated account or a restricted token scoped to the required zone where available. The certificate form displays a warning for password fields and DNS multi. Check every nested provider before saving.
 
-Use a **single authoritative zone per order** unless you select DNS multi. Enter the zone as a lower-case ASCII DNS name such as `example.org`. Supply zone or domain identifiers exactly as shown in the provider control panel. For a wildcard certificate the provider receives a TXT owner such as `_acme-challenge.example.org`. The scripts handle the provider’s required relative or fully qualified name.
+Use a **single authoritative zone per order** unless you select DNS multi. Enter the zone as a lower-case ASCII DNS name such as `example.org`. Supply zone or domain identifiers exactly as shown in the provider control panel. For a wildcard certificate the provider receives a TXT owner such as `_acme-challenge.example.org`. The adapters handle the provider’s required relative or fully qualified name.
 
-See [TLS certificates](certificates.md) for the UI, storage and custom provider contract. This guide covers the additional adapters in [providers/dns](https://github.com/chackl1990/you-shall-not-pass/tree/main/app/providers/dns/). The first table links to vendor references. The second links to the Ruby implementations.
+The [built-in catalog](../rust/src/dns/providers.json) contains 90 provider definitions. For certificate issuance see [TLS certificates](certificates.md). Use [custom JSON](#define-a-provider-in-the-console) for an additional HTTPS API.
 
 | Adapter | Required fields | DNS operation |
 | --- | --- | --- |
@@ -38,15 +38,54 @@ See [TLS certificates](certificates.md) for the UI, storage and custom provider 
 | [Spaceship](https://docs.spaceship.dev/) · `spaceship` | `api_key`, `api_secret`, `zone` | Grant `dnsrecords:write`. Conflicts are checked before adding the value. Removal includes the exact TXT data. |
 | [Websupport v2](https://rest.websupport.sk/v2/docs) · `websupport` | `api_key`, `api_secret`, `service_id`, `zone` | Use the DNS service ID and a synchronized clock. Allow record listing and creation and deletion of individual records. Cleanup refuses ambiguous matches. |
 
+## Define a provider in the console
+
+Sign in as an administrator and open **DNS providers → New provider**. Edit the JSON and confirm with your current password. The new provider appears in the DNS-01 certificate form. The definition describes the API. Enter actual credentials only when configuring the certificate. Store backups securely because the matching master key is included.
+
+Use a new lowercase slug for a copy of a built-in HTTP definition. Only shipped providers can use a native `protocol`. Existing definitions in use are protected against replacement or deletion. For an incompatible API change use a new slug, migrate the certificates, and then remove the unused definition.
+
+This is the editor's example for a hypothetical provider. Replace the hostname and paths using the provider's API documentation.
+
+```json
+{
+  "slug": "example",
+  "label": "Example DNS",
+  "host": "api.example.org",
+  "fields": ["api_token"],
+  "headers": {"Authorization": "Bearer {credential.api_token}"},
+  "create": [{
+    "method": "POST",
+    "path": "/zones/{zone}/records",
+    "json": {"name": "{relative}", "type": "TXT", "value": "{value}", "ttl": 300},
+    "capture": {"id": "/record/id"}
+  }],
+  "verify": [{
+    "method": "GET",
+    "path": "/zones/{zone}/records/{result.id}",
+    "expect": {"/record/value": "{value}", "/record/type": "TXT"}
+  }],
+  "delete": [{
+    "method": "DELETE",
+    "path": "/zones/{zone}/records/{result.id}"
+  }]
+}
+```
+
+- Use a fixed HTTPS hostname on port 443. Redirects are blocked. Restrict credentials to the required zone and record types. Review the endpoint before sharing a secret.
+- `fields` lists credential names. Use `{credential.api_token}` in a header or use `"basic": ["username", "password"]` with those two credential fields for HTTP Basic. Never paste a password, key or token directly into the JSON.
+- `create`, optional `verify` and `delete` contain ordered request steps. The combined limit is 16. The definition is limited to 24 KiB. A step can use query parameters, headers, a form or a JSON body. There is no shell or script execution.
+- `{zone}` is the authoritative zone. `{domain}` is the name being validated. `{name}` is the full challenge owner and `{relative}` is relative to that zone. Use `{value}` for the raw TXT value or `{quoted}` when the API expects a quoted value.
+- `capture` uses JSON Pointers into the response. The example stores the provider's record ID for `{result.id}` in later requests. `expect` checks the returned value and type. Verification cannot overwrite the cleanup receipt. Target deletion by the captured record or exact value. Avoid overwriting other TXT values.
+
 ## PowerDNS endpoint
 
-Set the container environment variable `NRG_POWERDNS_HOST` to the operator-controlled hostname serving the PowerDNS HTTP API over HTTPS on port 443, for example `pdns-api.example.org`. Restart after changing it. The API must be reachable on `/api/v1/servers/{server_id}/zones/{zone}.` and use a certificate trusted by the container. Restrict its network access to the proxy service. The endpoint stays out of editable credentials.
+Set the container environment variable `NRG_POWERDNS_HOST` to the operator-controlled hostname serving the PowerDNS HTTP API over HTTPS on port 443, for example `pdns-api.example.org`. Recreate the service after changing it. The API must be reachable on `/api/v1/servers/{server_id}/zones/{zone}.` and use a certificate trusted by the container. Restrict its network access to the proxy service. The endpoint stays out of editable credentials.
 
 Use a server with [EXTEND and PRUNE support](https://doc.powerdns.com/authoritative/changelog/5.1.html). Older servers lacking these operations cannot safely apply the narrow changes required here. Never use a zone-wide replacement for a single ACME token.
 
 ## Additional native integrations
 
-Choose **Certificates → New certificate → Let's Encrypt → Validation**. All credential fields are strings. The 62 entries below complete the [NPM v2.17.1 catalog](npm-feature-matrix.md#dns-integrations-90). These are experimental integrations. No Certbot, Python runtime, downloaded provider scripts or background polling are required. Install the updated bundle before restarting Management. Existing encrypted provider records keep their format. Re-enter credentials when migrating from another product.
+Choose **Certificates → New certificate → Let's Encrypt → Validation**. All credential fields are strings. Existing encrypted provider records keep their format. Re-enter credentials when migrating from another product. The entries below use declarative HTTP requests or fixed Rust implementations. Confirm API support with your provider before relying on automatic renewal.
 
 **Protect existing DNS data.** When the form asks for `exclusive`, enter `yes` only for an isolated ACME zone with no other writers or production records. Some APIs replace a whole TXT set or release a single slot. Namecheap and EuroDNS write a whole zone. Their extra read before saving cannot prevent a concurrent update. Namecheap only accepts plain challenge TXT records here. Beget needs a pre-existing, dedicated challenge subdomain. STRATO requires an otherwise empty TXT/CNAME form. Do not run parallel orders against these zones.
 
@@ -59,71 +98,71 @@ Choose **Certificates → New certificate → Let's Encrypt → Validation**. Al
 
 | Adapter | Required fields | Service or environment variable |
 | --- | --- | --- |
-| [`acmedns`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/acmedns.rb) | `zone`, `username`, `password`, `subdomain`, `owner` | `YSNP_DNS_ACMEDNS_HOST` |
-| [`active24`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/active24.rb) | `zone`, `api_key`, `api_secret`, `service_id` | `rest.active24.cz` |
-| [`aliyun`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/aliyun.rb) | `zone`, `access_key_id`, `secret_key` | `alidns.aliyuncs.com` |
-| [`azure`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/azure.rb) | `zone`, `tenant_id`, `client_id`, `client_secret`, `subscription`, `resource_group`, `exclusive` | `management.azure.com` |
-| [`baidu`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/baidu.rb) | `zone`, `access_key`, `secret_key` | `dns.baidubce.com` |
-| [`beget`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/beget.rb) | `zone`, `username`, `password`, `exclusive` | `api.beget.com` |
-| [`cdmon`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/cdmon.rb) | `zone`, `api_key` | `api-domains.cdmon.services` |
-| [`cloudxns`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/cloudxns.rb) | `zone`, `api_key`, `secret`, `domain_id` | `YSNP_DNS_CLOUDXNS_HOST` |
-| [`constellix`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/constellix.rb) | `zone`, `api_key`, `secret_key`, `domain_id` | `api.dns.constellix.com` |
-| [`corenetworks`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/corenetworks.rb) | `zone`, `username`, `password` | `beta.api.core-networks.de` |
-| [`cpanel`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/cpanel.rb) | `zone`, `username`, `api_token` | `YSNP_DNS_CPANEL_HOST` |
-| [`ddnss`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/ddnss.rb) | `zone`, `api_token`, `exclusive` | `ddnss.de` |
-| [`desec`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/desec.rb) | `zone`, `api_token`, `exclusive` | `desec.io` |
-| [`directadmin`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/directadmin.rb) | `zone`, `username`, `password` | `YSNP_DNS_DIRECTADMIN_HOST` |
-| [`dnsmulti`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/dnsmulti.rb) | `routes_json` | `Zone map` |
-| [`dnspod`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/dnspod.rb) | `zone`, `login_token` | `dnsapi.cn` |
-| [`domainoffensive`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/domainoffensive.rb) | `zone`, `api_token`, `exclusive` | `my.do.de` |
-| [`duckdns`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/duckdns.rb) | `zone`, `api_token`, `exclusive` | `www.duckdns.org` |
-| [`easydns`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/easydns.rb) | `zone`, `api_token`, `api_key` | `rest.easydns.net` |
-| [`edgedns`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/edgedns.rb) | `zone`, `client_token`, `access_token`, `client_secret`, `exclusive` | `YSNP_DNS_EDGEDNS_HOST` |
-| [`edgeone`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/edgeone.rb) | `zone`, `secret_id`, `secret_key`, `zone_id` | `teo.intl.tencentcloudapi.com` |
-| [`eurodns`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/eurodns.rb) | `zone`, `app_id`, `api_key`, `exclusive` | `rest-api.eurodns.com` |
-| [`firstdomains`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/firstdomains.rb) | `zone`, `username`, `password` | `www2.1stdomains.nz` |
-| [`freedns`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/freedns.rb) | `zone`, `username`, `password`, `domain_id`, `exclusive` | `freedns.afraid.org` |
-| [`gcore`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/gcore.rb) | `zone`, `api_key`, `exclusive` | `api.gcore.com` |
-| [`google`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/google.rb) | `zone`, `project`, `managed_zone`, `client_email`, `private_key_base64`, `exclusive` | `dns.googleapis.com` |
-| [`googledomains`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/googledomains.rb) | `zone`, `access_token` | `acmedns.googleapis.com` |
-| [`he-ddns`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/he-ddns.rb) | `zone`, `password`, `exclusive` | `dyn.dns.he.net` |
-| [`he`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/he.rb) | `zone`, `username`, `password`, `zone_id` | `dns.he.net` |
-| [`hetzner`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/hetzner.rb) | `api_token`, `zone` | `api.hetzner.cloud` |
-| [`hosterby`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/hosterby.rb) | `zone`, `access_key`, `secret_key`, `order_id`, `exclusive` | `serviceapi.hoster.by` |
-| [`hostinger`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/hostinger.rb) | `zone`, `api_token`, `exclusive` | `developers.hostinger.com` |
-| [`hostingnl`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/hostingnl.rb) | `zone`, `api_key` | `api.hosting.nl` |
-| [`hover`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/hover.rb) | `zone`, `username`, `password` | `www.hover.com` |
-| [`inwx`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/inwx.rb) | `zone`, `username`, `password` | `api.domrobot.com` |
-| [`ip-projects`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/ip-projects.rb) | `zone`, `api_key` | `api.ip-projects.de` |
-| [`ispconfig`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/ispconfig.rb) | `zone`, `username`, `password`, `server_id`, `client_id`, `zone_id` | `YSNP_DNS_ISPCONFIG_HOST` |
-| [`isset`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/isset.rb) | `zone`, `api_token`, `domain_id` | `customer.isset.net` |
-| [`joker`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/joker.rb) | `zone`, `username`, `password`, `exclusive` | `svc.joker.com` |
-| [`kas`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/kas.rb) | `zone`, `username`, `password` | `kasapi.kasserver.com` |
-| [`leaseweb`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/leaseweb.rb) | `zone`, `api_key`, `exclusive` | `api.leaseweb.com` |
-| [`loopia`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/loopia.rb) | `zone`, `username`, `password` | `api.loopia.se` |
-| [`lws`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/lws.rb) | `zone`, `username`, `api_key` | `api.lws.net` |
-| [`mchost24`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/mchost24.rb) | `zone`, `api_token`, `domain_id` | `mc-host24.de` |
-| [`namecheap`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/namecheap.rb) | `zone`, `api_user`, `api_key`, `username`, `client_ip`, `exclusive` | `api.namecheap.com` |
-| [`nicru`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/nicru.rb) | `zone`, `client_id`, `client_secret`, `username`, `password`, `scope`, `service` | `api.nic.ru` |
-| [`njalla`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/njalla.rb) | `zone`, `api_token` | `njal.la` |
-| [`nsone`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/nsone.rb) | `zone`, `api_key`, `exclusive` | `api.nsone.net` |
-| [`oci`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/oci.rb) | `zone`, `region`, `zone_id`, `tenancy`, `user_id`, `fingerprint`, `private_key_base64` | `dns.<region>.oraclecloud.com` |
-| [`plesk`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/plesk.rb) | `zone`, `username`, `password`, `site_id` | `YSNP_DNS_PLESK_HOST` |
-| [`rcode0`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/rcode0.rb) | `zone`, `api_token`, `exclusive` | `my.rcodezero.at` |
-| [`regru`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/regru.rb) | `zone`, `username`, `password` | `api.reg.ru` |
-| [`rfc2136`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/rfc2136.rb) | `zone`, `key_name`, `secret` | `YSNP_DNS_RFC2136_SERVER` |
-| [`rockenstein`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/rockenstein.rb) | `zone`, `api_token`, `exclusive` | `api.rox.net` |
-| [`route53`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/route53.rb) | `zone`, `access_key_id`, `secret_access_key`, `zone_id`, `exclusive` | `route53.amazonaws.com` |
-| [`selectelv2`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/selectelv2.rb) | `zone`, `username`, `password`, `account_id`, `project_name`, `zone_id`, `exclusive` | `api.selectel.ru` |
-| [`strato`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/strato.rb) | `zone`, `username`, `password`, `package_id`, `exclusive` | `www.strato.de` |
-| [`tencentcloud`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/tencentcloud.rb) | `zone`, `secret_id`, `secret_key` | `dnspod.tencentcloudapi.com` |
-| [`timeweb`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/timeweb.rb) | `zone`, `api_token` | `api.timeweb.cloud` |
-| [`transip`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/transip.rb) | `zone`, `username`, `private_key_base64` | `api.transip.nl` |
-| [`wedos`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/wedos.rb) | `zone`, `username`, `password` | `api.wedos.com` |
-| [`zoneedit`](https://github.com/chackl1990/you-shall-not-pass/blob/main/app/providers/dns/zoneedit.rb) | `zone`, `username`, `api_token` | `dynamic.zoneedit.com` |
+| `acmedns` | `zone`, `username`, `password`, `subdomain`, `owner` | `YSNP_DNS_ACMEDNS_HOST` |
+| `active24` | `zone`, `api_key`, `api_secret`, `service_id` | `rest.active24.cz` |
+| `aliyun` | `zone`, `access_key_id`, `secret_key` | `alidns.aliyuncs.com` |
+| `azure` | `zone`, `tenant_id`, `client_id`, `client_secret`, `subscription`, `resource_group`, `exclusive` | `management.azure.com` |
+| `baidu` | `zone`, `access_key`, `secret_key` | `dns.baidubce.com` |
+| `beget` | `zone`, `username`, `password`, `exclusive` | `api.beget.com` |
+| `cdmon` | `zone`, `api_key` | `api-domains.cdmon.services` |
+| `cloudxns` | `zone`, `api_key`, `secret`, `domain_id` | `YSNP_DNS_CLOUDXNS_HOST` |
+| `constellix` | `zone`, `api_key`, `secret_key`, `domain_id` | `api.dns.constellix.com` |
+| `corenetworks` | `zone`, `username`, `password` | `beta.api.core-networks.de` |
+| `cpanel` | `zone`, `username`, `api_token` | `YSNP_DNS_CPANEL_HOST` |
+| `ddnss` | `zone`, `api_token`, `exclusive` | `ddnss.de` |
+| `desec` | `zone`, `api_token`, `exclusive` | `desec.io` |
+| `directadmin` | `zone`, `username`, `password` | `YSNP_DNS_DIRECTADMIN_HOST` |
+| `dnsmulti` | `routes_json` | `Zone map` |
+| `dnspod` | `zone`, `login_token` | `dnsapi.cn` |
+| `domainoffensive` | `zone`, `api_token`, `exclusive` | `my.do.de` |
+| `duckdns` | `zone`, `api_token`, `exclusive` | `www.duckdns.org` |
+| `easydns` | `zone`, `api_token`, `api_key` | `rest.easydns.net` |
+| `edgedns` | `zone`, `client_token`, `access_token`, `client_secret`, `exclusive` | `YSNP_DNS_EDGEDNS_HOST` |
+| `edgeone` | `zone`, `secret_id`, `secret_key`, `zone_id` | `teo.intl.tencentcloudapi.com` |
+| `eurodns` | `zone`, `app_id`, `api_key`, `exclusive` | `rest-api.eurodns.com` |
+| `firstdomains` | `zone`, `username`, `password` | `www2.1stdomains.nz` |
+| `freedns` | `zone`, `username`, `password`, `domain_id`, `exclusive` | `freedns.afraid.org` |
+| `gcore` | `zone`, `api_key`, `exclusive` | `api.gcore.com` |
+| `google` | `zone`, `project`, `managed_zone`, `client_email`, `private_key_base64`, `exclusive` | `dns.googleapis.com` |
+| `googledomains` | `zone`, `access_token` | `acmedns.googleapis.com` |
+| `he-ddns` | `zone`, `password`, `exclusive` | `dyn.dns.he.net` |
+| `he` | `zone`, `username`, `password`, `zone_id` | `dns.he.net` |
+| `hetzner` | `api_token`, `zone` | `api.hetzner.cloud` |
+| `hosterby` | `zone`, `access_key`, `secret_key`, `order_id`, `exclusive` | `serviceapi.hoster.by` |
+| `hostinger` | `zone`, `api_token`, `exclusive` | `developers.hostinger.com` |
+| `hostingnl` | `zone`, `api_key` | `api.hosting.nl` |
+| `hover` | `zone`, `username`, `password` | `www.hover.com` |
+| `inwx` | `zone`, `username`, `password` | `api.domrobot.com` |
+| `ip-projects` | `zone`, `api_key` | `api.ip-projects.de` |
+| `ispconfig` | `zone`, `username`, `password`, `server_id`, `client_id`, `zone_id` | `YSNP_DNS_ISPCONFIG_HOST` |
+| `isset` | `zone`, `api_token`, `domain_id` | `customer.isset.net` |
+| `joker` | `zone`, `username`, `password`, `exclusive` | `svc.joker.com` |
+| `kas` | `zone`, `username`, `password` | `kasapi.kasserver.com` |
+| `leaseweb` | `zone`, `api_key`, `exclusive` | `api.leaseweb.com` |
+| `loopia` | `zone`, `username`, `password` | `api.loopia.se` |
+| `lws` | `zone`, `username`, `api_key` | `api.lws.net` |
+| `mchost24` | `zone`, `api_token`, `domain_id` | `mc-host24.de` |
+| `namecheap` | `zone`, `api_user`, `api_key`, `username`, `client_ip`, `exclusive` | `api.namecheap.com` |
+| `nicru` | `zone`, `client_id`, `client_secret`, `username`, `password`, `scope`, `service` | `api.nic.ru` |
+| `njalla` | `zone`, `api_token` | `njal.la` |
+| `nsone` | `zone`, `api_key`, `exclusive` | `api.nsone.net` |
+| `oci` | `zone`, `region`, `zone_id`, `tenancy`, `user_id`, `fingerprint`, `private_key_base64` | `dns.<region>.oraclecloud.com` |
+| `plesk` | `zone`, `username`, `password`, `site_id` | `YSNP_DNS_PLESK_HOST` |
+| `rcode0` | `zone`, `api_token`, `exclusive` | `my.rcodezero.at` |
+| `regru` | `zone`, `username`, `password` | `api.reg.ru` |
+| `rfc2136` | `zone`, `key_name`, `secret` | `YSNP_DNS_RFC2136_SERVER` |
+| `rockenstein` | `zone`, `api_token`, `exclusive` | `api.rox.net` |
+| `route53` | `zone`, `access_key_id`, `secret_access_key`, `zone_id`, `exclusive` | `route53.amazonaws.com` |
+| `selectelv2` | `zone`, `username`, `password`, `account_id`, `project_name`, `zone_id`, `exclusive` | `api.selectel.ru` |
+| `strato` | `zone`, `username`, `password`, `package_id`, `exclusive` | `www.strato.de` |
+| `tencentcloud` | `zone`, `secret_id`, `secret_key` | `dnspod.tencentcloudapi.com` |
+| `timeweb` | `zone`, `api_token` | `api.timeweb.cloud` |
+| `transip` | `zone`, `username`, `private_key_base64` | `api.transip.nl` |
+| `wedos` | `zone`, `username`, `password` | `api.wedos.com` |
+| `zoneedit` | `zone`, `username`, `api_token` | `dynamic.zoneedit.com` |
 
 ## Verification and operational limits
 
-Run `bundle exec ruby test/native_dns_test.rb` and `bundle exec ruby test/dns_adapters_test.rb` from `app/`. Tests intercept HTTP locally, check request methods, paths, authentication headers and JSON or form bodies, and exercise targeted cleanup including a rejected OVHcloud refresh. They do not prove successful publication at a live provider.
+The [local Rust checks](development.md#local-checks) exercise request construction, authentication, response checks and cleanup using simulated services. They cannot establish successful publication at a live provider.
 
 Before production, use a test zone and ACME staging. Confirm the new value appears on every authoritative nameserver, the certificate validates, and cleanup retains other TXT values. Increase the propagation wait when required. An ambiguous timeout may leave a TXT record at the provider. Compare the exact value and name to your challenge before manual removal. Keep API credentials scoped to the intended zone and protect backups containing them.

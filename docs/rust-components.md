@@ -1,45 +1,42 @@
 ---
 aliases:
-  - "Rust component preview"
+  - "Rust component guide"
 tags:
   - ysnp/development
   - ysnp/migration
 ---
 
-# Rust component preview
+# Rust components
 
-[Handbook](README.md) · [Rust installation and updates](rust-migration.md) · [NPM migration](migration.md) · [Access policies](access.md)
-
-> [!WARNING]
-> Use a disposable Linux test environment. Keep the existing gateway running. The Rust preview supports a subset of saved routes on **container or Docker host loopback**. Never expose the test listeners publicly, point production DNS at them or mount live data.
+[Handbook](README.md) · [Installation](rust-migration.md) · [Architecture](architecture.md) · [Console](rust-gui.md)
 
 ## What starts
 
-The image contains five Rust programs. The console and application gateway run as separate processes of the same executable.
+In the default deployment, `./install.sh` builds the image and starts one writable service named `gate`. The private preview below is optional. Its loopback addresses, read-only snapshot and test routing apply only when the preview is explicitly selected.
 
-| Program | Role in the preview |
-| --- | --- |
-| `ysnp-supervisor` | Starts and monitors the workers, brokers operations and verifies signed updates. A separate restricted process checks the configuration and guards Angie. |
-| `ysnp-management` | Handles NPM migration, prepares the snapshot, serves the HTTPS console as UID 110 and handles application access decisions in a separate gateway as UID 111. A dedicated metrics process runs as UID 114. |
-| `ysnp-certificates` | Runs the in-memory HTTP-01 proof broker and local probe as UID 112. |
-| `ysnp-public` | Renders browser sign-in pages as UID 113 when a supported GUI host needs them. |
-| `ysnp-relay` | Handles TCP and UDP when the gateway has eligible static stream routes. |
+- [ysnp-supervisor](../rust/src/bin/ysnp-supervisor.rs) runs as PID 1, owns the installation lock, starts Angie and service workers, brokers operations and verifies application updates. Its Angie guard checks the sandbox before executing the engine.
+- [ysnp-management](../rust/src/bin/ysnp-management.rs) serves the console and API. Its other roles enforce access, import NPM data, manage local lists, serve metrics, archive logs, refresh sources and handle snapshots.
+- [ysnp-certificates](../rust/src/bin/ysnp-certificates.rs) manages TLS certificates and isolates the HTTP-01 proof responder from key storage.
+- [ysnp-public](../rust/src/bin/ysnp-public.rs) handles public sign-in and browser authorization pages. The compatibility variable `YSNP_PORTAL_WORKERS` selects between two and eight worker channels.
+- [ysnp-relay](../rust/src/bin/ysnp-relay.rs) forwards TCP and UDP flows under the stream policy and any required live browser grant.
 
-By default Compose publishes only the management console at **https://127.0.0.1:8181**. The private Angie health check uses port 19081. HTTP tests use 19080 and HTTPS tests use 19443 on container loopback. The default `YSNP_RUST_ROUTING=0` leaves saved services inactive. The local HTTP-01 probe works without a mounted database.
+Angie OSS remains the proxy. The supervisor checks generated configuration before activation. The [runtime image](../dockerbuild/rust/Dockerfile) receives the five static programs from `rust/build`. The host's compiler cache is excluded from the build context.
 
-**Hosts**, **Streams**, **Certificates** and **Inventory** show a read-only snapshot. **Overview** adds live Angie samples and the earliest saved certificate deadlines. Counts cover all records. The service tables show up to 100 rows each. Enabled services and saved sign-in locks are database counts, not live traffic or current preview locks. **Migration check** explains which active IDs qualify for loopback testing. A successful report can include exclusions. It does not check connectivity or prove a production migration is safe.
+## Isolated preview
+
+Run `./install.sh --preview` for a separate, loopback-only project on `https://127.0.0.1:8181`. See the [preview procedure](rust-migration.md#loopback-preview) for readiness and read-only rehearsal. The normal service listens on management port 81. Use only a consistent copy or disposable synthetic data here.
 
 ## Start with synthetic data
 
-From the repository root on a dedicated Linux test host with Cargo installed, create a private fixture outside the checkout. The example takes one new directory path and an optional `--admin` switch. It refuses to reuse an existing directory. The host command builds a test helper. The runtime image contains no compiler.
+On a two-CPU test host with CPU 0 available, use Cargo from the repository root to create a private fixture outside the checkout. The example takes one new directory path and an optional `--admin` switch. It refuses to reuse an existing directory. The host command builds a test helper. The runtime image contains no compiler.
 
 ```sh
 test_root=$(mktemp -d) || exit 1
-cargo run --manifest-path rust/Cargo.toml --locked --release --example gateway_fixture -- "$test_root/data" || exit 1
+taskset -c 0 nice -n 19 ionice -c 3 chrt --idle 0 cargo run -j 1 --manifest-path rust/Cargo.toml --locked --release --example gateway_fixture -- "$test_root/data" || exit 1
 YSNP_RUST_ROUTING=1 ./install.sh --data "$test_root/data"
 ```
 
-The fixture contains 21 synthetic records, two local application lists, fresh encrypted test data and a new self-signed identity for `tls.test`. **Its demo password and both TOTP test factors are public.** The default fixture contains no management account. Use the [console code procedure](rust-migration.md#open-updates). Keep the directory while the preview uses it. Never reuse its credentials, keys or certificate.
+The fixture contains 21 synthetic records, two local application lists, fresh encrypted test data and a new self-signed identity for `tls.test`. **Its demo password and both TOTP test factors are public.** The default fixture contains no management account. Use the [first administrator procedure](../README.md#first-administrator). Keep the directory while the preview uses it. Never reuse its credentials, keys or certificate.
 
 | Fixture | Expected behavior with the corresponding local probe running |
 | --- | --- |
@@ -67,92 +64,14 @@ The [protocol test configuration](../dockerbuild/rust-probe/protocols.conf) is o
 
 Mount the source using `--migration DIR` and use **Operations → NPM import** with a saved administrator. **Check source and preview** reads the source without staging changes. Review counts, service names, certificate references and notices. Only a managed installation accepts writes. To import, provide a fresh local confirmation code. The exact snapshot digest is checked again. Import keeps services and users disabled. The last 20 reports are available for review. The page shows the first 100 rows in each section. The offline command returns the entire report.
 
-## Try a read-only NPM preview
-
-Use a **trusted offline SQLite backup** from Nginx Proxy Manager. Put exactly one regular file at `database.sqlite` or `data/database.sqlite` inside a dedicated snapshot directory. Exclude signing keys, certificate files, scripts and unrelated backups. If SQLite sidecars exist, make a consistent backup again. Never remove a live journal or WAL to satisfy the check.
-
-Set `SNAPSHOT` to the absolute path of the dedicated directory and `RUST_PREVIEW_IMAGE` to a locally built preview image. This command runs only the importer, with networking disabled, no destination volume and a read-only snapshot.
-
-```sh
-docker run --rm --pull=never --network none --read-only \
-  --cap-drop ALL --security-opt no-new-privileges:true \
-  --mount "type=bind,src=${SNAPSHOT:?Set the snapshot directory},dst=/migration,readonly" \
-  --entrypoint /usr/local/bin/ysnp-management \
-  "${RUST_PREVIEW_IMAGE:?Set the local preview image}" migrate preview
-```
-
-The report contains a SHA-256 snapshot identifier, counts, service and certificate inventories, warnings and a recognized default-site choice. Keep reports private. They can identify services and domains. Preview does not create a destination database or check conflicts against an existing installation.
-
-### Staging on a disposable copy
-
-1. Stop all writers before copying a test installation. Verify its backup and retain the original separately. Use an **independent, disposable copy** of the entire data directory, including `gate.sqlite` and its matching `master.key`. Keep that directory outside the source snapshot.
-2. Review the report and use the exact 64-character `snapshot` digest. The write command is `ysnp-management migrate import SNAPSHOT_SHA256`. For an isolated trial, keep the same image, entry point and read-only source as above, add only the disposable copy as a writable mount at `/data`, and replace `migrate preview` with `migrate import` and the digest. Never mount the live volume.
-3. Inspect the returned report. Only the write pass compares names, domains and stream ports against the destination. Discard the test copy after evaluation. There is no automatic undo or production cutover.
-
-The importer checks SQLite integrity, the destination key and encrypted metrics credential, and requires an enabled administrator. It takes the offline lock, stages records in one transaction, checks the source again before commit and rejects a repeated snapshot. A matching digest binds the reviewed SQLite bytes. It does not authenticate their origin.
-
-### What crosses the boundary
-
-- Hosts, redirects, dead hosts and streams start disabled and blocked for review. Literal custom paths can inherit a policy or reference a different list. An unresolved location override stays blocked. Unsafe or duplicate paths and unresolved host ACLs abort the import.
-- Ordered IP rules become disjoint ranges. IPv4-mapped addresses do not create an extra IPv4 grant. Basic credentials remain separate across lists. Imported local user lists start disabled. Ambiguous credentials within a list abort the transaction.
-- Management accounts start disabled without administrator or service grants. Source permissions and roles are review metadata. Supported bcrypt hashes are retained. Other passwords require reset. Valid enabled TOTP secrets are encrypted with the destination key. Review re-enrollment warnings.
-- TLS entries become plans linked to affected services. Recorded names are compared with hostnames, including single-label wildcards. **No PEM pair is read, verified or installed.** Assign and verify replacement certificates separately.
-- Free-form proxy directives, scripts, DNS credentials, old sessions and API tokens are excluded. Review client IP trust and any original routing restrictions before recreating them. Audit import keeps selected action fields and omits raw metadata. Timestamps without a zone are interpreted as UTC. Global default-site settings remain unchanged.
 
 ## Private routing and worker interfaces
 
-### HTTP and TLS
-
-At startup the gateway reads the mounted snapshot, prepares private configuration and checks it with Angie before serving requests. Unsupported individual routes can be omitted. Ambiguous hostnames, conflicting listeners or a missing selected certificate can block startup. Inspect **Migration check** with routing disabled first when evaluating an existing backup.
-
-Destinations accept IP addresses or validated DNS names. At startup each DNS name resolves to one address, with the original name retained for certificate verification unless the administrator supplied a different expected name. The resolver ignores loopback, link-local, multicast, unspecified and broadcast answers. DNS failover needs a fresh configuration. If the second rendering no longer matches, the service refuses to start.
-
-Plain HTTP uses HTTP/1.1. HTTPS can select HTTP/1.1, HTTP/2 or HTTP/3. Classic WebSocket upgrades use HTTP/1.1. A verified HTTPS origin can use the system trust store or a saved bundle of up to 16 CA certificates and 64 KiB. Only an explicit saved verification opt-out with the insecure acknowledgement disables verification. This exposes the primary connection to impersonation. Secondary HTTPS destinations always require system trust and a DNS name.
-
-Supported maintenance and offline rules can serve a neutral response, a static HTML page or an alternate target. Access checks still apply before showing maintenance content. The startup helper deduplicates custom pages and CA bundles by digest. Angie reads only the resulting files alongside the generated configuration. Numeric keepalive pools are bounded and apply only to compatible plain HTTP/1.1 destinations. Anonymous single-label wildcards must be unambiguous even against disabled hosts. Custom directives, locations, authenticated wildcards, response caches and dynamic feeds remain unavailable.
-
-A saved certificate is checked against its assigned names and matching private key. The startup helper copies the selected pair into restricted configuration tmpfs. Angie cannot read the original data directory. Hosts without an assigned certificate use the temporary test identity. When enabled, HSTS uses a one-year lifetime and optionally covers subdomains. Do not visit a real hostname with this test setup. A browser can remember HSTS after you stop the test.
-
-Ordinary application cookies pass directly through Angie. If a browser includes a gateway cookie, the private access check removes the gateway session and CSRF cookies before sending application cookies to the backend. Other application cookies such as `__Host-app` retain their names and values. The test rejects unexpected internal headers at the backend. Malformed or oversized mixed headers can be dropped or denied.
-
-### Browser portal
-
-The launcher gives the portal a private Unix SCGI listener on descriptor 3 and a decision channel on descriptor 4. The worker validates HTTPS metadata, form fields, CSRF, origins and sealed envelopes. Landlock and seccomp restrict it after initialization. The gateway checks policy, opens the one-use envelope, verifies local application credentials and manages scoped sessions. The management console uses separate one-time codes.
-
-The preview supports existing enrolled TOTP factors on eligible GUI hosts. Test password-only, mandatory second factor and TOTP-only flows separately. TOTP-only hosts accept up to 64 configured keys, counting disabled keys towards the cap. A missing or invalid active key set cannot authorize a request. The form accepts a single six-digit code and has no username or persistent sign-in option. A failed code starts a five-second wait. Five consecutive failures create a persistent address lock. Pending verification cannot authorize a backend request. A gateway restart ends browser sessions. Full account setup, password changes, factor enrollment, recovery and browser-authorized streams remain migration work.
-
-### HTTP-01 broker
-
-Angie sends matching challenge requests to `/run/certificates/http01.sock` inside its jail. Only the separate control socket at `/run/ysnp/certificates.sock` can register proofs. A proof lives in memory for up to 300 seconds or until its owning connection closes. Exact GET and HEAD requests match a case-insensitive hostname and case-sensitive token. A local proof takes priority. For a miss on a passthrough-enabled route, Angie handles the internal 461 response by contacting the configured HTTP destination without forwarding client cookies or credentials. A miss without passthrough is denied.
-
-Run this check from the checkout with a running preview. It registers a random proof and retrieves it through Angie on loopback.
-
-```sh
-docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml exec -T --user 112:112 angie /usr/local/bin/ysnp-management http01 probe.test
-```
-
-The check cannot verify public DNS, firewall rules or internet reachability. ACME issuance, renewal, DNS provider adapters and full restart coordination remain incomplete. An external container restart can interrupt a probe.
-
-### TCP and UDP relay
-
-The gateway launches the relay with `YSNP_LOOPBACK_ONLY=1`, a wake descriptor on standard input and a private decision channel on descriptor 3. Eligible streams use an IP or a startup-resolved DNS destination and explicit `login=none`. Static allow and deny lists, combined networks, defaults, conflict ordering and global rules apply. Even an IP exemption cannot replace a required live browser grant. Reserved ports, including ports below 1024, are excluded. Do not start a standalone relay to bypass these restrictions.
-
-The relay checks new TCP connections and UDP associations and rechecks permissions periodically. Loss of the control channel stops the relay. The shared capacity is 384 flows with per-service and per-client limits. Browser grants, shared-IP admission windows, stream TLS termination and live policy editing are unavailable in this preview.
+[Live routes](../rust/src/routes/live.rs) bind Angie authorization to the selected host, stream or location. The [access gateway](../rust/src/bin/ysnp-management/gateway.rs) checks the selected policy. The public renderer has no direct database access. Control messages and temporary proofs stay on private channels. See [the request path](architecture.md#request-path) and [filesystem access](architecture.md#filesystem-access) for the service boundaries.
 
 ## Local checks
 
-Run the following from the repository root. Cargo tests compile and run the test harnesses. They do not execute the integration probes' main functions.
-
-```sh
-cargo test --manifest-path rust/Cargo.toml --locked --release --all-targets
-sh dockerbuild/test/compose_scripts.sh
-```
-
-For a separate disposable Docker smoke test, use a host with Docker, Compose, Buildx and Python 3. It builds a fresh image without host ports or data binds and checks startup, readiness, HTTP-01, update status, runtime files and code issuance. Exit 77 means Docker was unavailable.
-
-```sh
-sh dockerbuild/test/rust_preview.sh --run
-```
+Use the [local verification commands](development.md#local-checks). The Cargo suite builds the examples as test harnesses. To exercise a probe's main function, run it manually with its matching isolated fixture.
 
 ### Integration probes
 
@@ -168,4 +87,4 @@ The [Rust examples](../rust/examples) are development tools. Build them on the t
 | `console` | Exercises HTTPS sign-in, cached inventory, console logs and locks, channel changes, replay rejection and logout. Use a disposable console volume because the probe changes the saved channel. |
 | `jail`, `upload` | Require dedicated isolation and upload test setups. The upload probe expects special Angie routes and a free port 19082. |
 
-The probes do not establish production parity. Public routing, the full administrative editor and API, live monitoring, backup and restore, and the remaining authentication and certificate workflows still need end-to-end verification.
+The probes use synthetic data and exercise selected boundaries. The [validation notes](rust-migration.md#validation) describe the separate managed-container checks and remaining production verification.

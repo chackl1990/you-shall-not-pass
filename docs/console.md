@@ -31,7 +31,7 @@ To use a dedicated hostname for this gateway, choose [**Management console**](pr
 
 Click a host name to open the first concrete source address in a new tab. The link keeps the source path and uses HTTPS when the host serves it. Wildcard-only hosts have no single address to open. Click the rest of the row or focus its ID and press Enter to edit the host.
 
-The **Hosts** table shows ID, name and status first, followed by domains or source paths, host type and authentication. Each source has its own line. Administrators can delete the host from the last column. **Host type** identifies a proxy, redirect, 404 response or local management console. **Authentication** shows the host login method. With **No authentication**, Angie still checks network restrictions, locks and global blocks directly with Ruby-Management. A management console host always requires the console's own sign-in.
+The **Hosts** table shows ID, name and status first, followed by domains or source paths, host type and authentication. Each source has its own line. Administrators can delete the host from the last column. **Host type** identifies a proxy, redirect, 404 response or local management console. **Authentication** shows the host login method. With **No authentication**, Angie still checks network restrictions, locks and global blocks through the management service. A management console host always requires the console's own sign-in.
 
 For a proxy host, enter a hostname or a hostname with a path in **Domains / Sources**. Enter the backend hostname or IP and optional folder in **Destination**. Select the scheme and port separately.
 
@@ -73,7 +73,7 @@ Choose **Save changes** or the specific operation. For [sensitive actions](auth.
 
 Open **Settings → Security** as an administrator. **Login delay** is measured in whole seconds from 2 to 60. The default is 5. Basic and password forms use this setting. TOTP Only always waits five seconds after an incorrect code. [Sign-in protection](auth.md) explains the scope per source IP and service.
 
-**Landlock enforcement** shows the active mode and ABI, each process's last reported state and the separate Ruby-Public seccomp status. Review the Angie and Ruby-Management rows in addition to Ruby-Public. An idle relay, gem installer or update worker has no active sandbox to report. The trusted supervisor remains outside the service profiles. Restart the container from **Updates → Restart Docker** to apply a saved mode. A container override takes precedence over the selector. Review [the fallback behavior](updates.md#landlock-and-gem-installation) before selecting Strict or Compatibility.
+**Landlock enforcement** shows the enforced supervisor ABI and the Management, Angie and Public service boundaries. The supervisor installs the first layer before launching services. Each worker inherits those restrictions and narrows access by role. An unavailable kernel policy prevents normal startup. See [filesystem access](architecture.md#filesystem-access).
 
 **Additional URL redaction terms** accepts up to 32 literal terms, one per line. Built-in terms remain active. Choose a [URL policy](monitoring.md#choosing-how-much-of-a-url-to-save) on each host or stream. Only subsequent log writes use the new settings.
 
@@ -87,7 +87,7 @@ Administrators can open **Operations → Monitoring** to copy the generated key 
 
 ## Text logs
 
-**Logs** reads the [files in `/data/logs`](monitoring.md#saving-access-events). Managers can filter access and change events for assigned services. Only administrators see Angie errors, ACME and the three Ruby process logs. Management records configuration tasks and failures. The Ruby-Public log covers portal startup and communication failures. Relay records starts, stops and failures when streams are configured. The text views preserve UTC times and individual lines. The GUI does not combine duplicate events.
+**Logs** reads the [archives in `/data/logs`](monitoring.md#saving-access-events). Managers can inspect events in their assigned scope. Administrators can also review service errors, certificate activity and historical logs carried forward from an older installation. Keep access archives private.
 
 The newest entries appear at the bottom. Turn off **Auto-scroll** to keep your reading position during refreshes. The browser remembers this setting across log tabs. Access events refresh on the interval set under **Settings → Angie**, other text logs every five seconds.
 
@@ -95,13 +95,13 @@ In **Logs → Access**, [search by country, URL or status](monitoring.md#searchi
 
 ## Trusted reverse proxies
 
-Open **Settings → Network**. This list applies to management, HTTP hosts and stream sign-in pages. TCP and UDP traffic uses the direct peer. For example, if a load balancer at `10.0.0.5` forwards requests and sanitizes their IP headers, enter `10.0.0.5`. The built-in Angie passes the actual TCP peer to Ruby automatically. Leave the list empty when clients connect directly. Each row accepts one external proxy IP, CIDR or DNS name. Remove unwanted rows and save the settings. Compare the connected peer and effective client after saving.
+Open **Settings → Network**. This list applies to management, HTTP hosts and stream sign-in pages. TCP and UDP traffic uses the direct peer. For example, if a load balancer at `10.0.0.5` forwards requests and sanitizes their IP headers, enter `10.0.0.5`. The built-in Angie passes the actual TCP peer to the gateway automatically. Leave the list empty when clients connect directly. Each row accepts one external proxy IP, CIDR or DNS name. Remove unwanted rows and save the settings. Compare the connected peer and effective client after saving.
 
-Only trust proxies that sanitize forwarding headers. Ruby walks X-Forwarded-For from right to left while the current hop is trusted, falling back to X-Real-IP when the chain is empty. This affects client network rules, locks and OTP exemptions. Cloudflare-only hosts use a separate check of the peer and CF-Connecting-IP.
+Only trust proxies that sanitize forwarding headers. The gateway walks X-Forwarded-For from right to left while the current hop is trusted, falling back to X-Real-IP when the chain is empty. This affects client network rules, locks and OTP exemptions. Cloudflare-only hosts use a separate check of the peer and CF-Connecting-IP.
 
 ## Reviewing access and configuration changes
 
-The signed-in sidebar shows the application tag or short revision, Ruby version and Angie version. A local checkout without revision information shows **development**. Public sign-in pages omit the version panel.
+The signed-in sidebar shows the application tag or short revision, Rust compiler version and Angie version. A local checkout without revision information shows **development**. Public sign-in pages omit the version panel.
 
 Text log windows have a dedicated vertical scrollbar. **Logs → Sign-ins** shows management and service sign-ins in a table with result filters and lock controls. All other log tabs, including **Changes**, display up to 500 matching entries as text, oldest first. Turn off **Auto-scroll** to read earlier entries while updates continue. The scope filter also applies to configuration changes.
 

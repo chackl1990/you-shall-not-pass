@@ -32,4 +32,4 @@ Editing an API-linked access policy in the visual editor detaches the location f
 
 The editor updates the same JSON array that is submitted with the host. Switch to **JSON** to inspect or edit it directly, then back to **Editor** for a visual review. Use `[]` to remove every custom location. Unknown location metadata is preserved when a supported field changes. Unsupported policy shapes stay in the JSON view for manual review. Invalid JSON prevents submission.
 
-To exercise the editor locally, install the Ruby bundle, Chromium and Python Playwright, then run `python3 test/locations.py` from `app/`. This check renders a synthetic editor and serves the assets in memory without starting any listeners.
+Use a [disposable local gateway](development.md) to check a location. Save a synthetic path, reopen the host, compare the JSON and visual editor, then check an allowed and a denied request to the location and to the parent host.

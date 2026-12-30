@@ -16,7 +16,7 @@ Use an administrator account and a **trusted, offline SQLite snapshot**. The ref
 1. Set up the gateway on a separate test host or isolated ports. Match the container time zone to the source for NPM’s local audit timestamps. Create and verify a [backup](backup.md) of the destination, including its master key. Keep an encrypted copy outside the volume.
 2. Stop NPM before copying the source, or use SQLite’s backup operation and capture matching certificate files. A nonempty WAL is rejected. Never discard a live WAL to bypass this check.
 3. Stage the files below outside the repository and Docker build context. The source can contain plaintext passwords, provider credentials and private keys. Leave `keys.json`, Certbot accounts and hooks on the original installation.
-4. Add `- ../snapshot:/migration:ro` under the application service’s Compose `volumes` alongside its existing writable data volume. Recreate the container with `docker compose up -d`. Restrict read access to the application user (normally UID 0). Set `NPM_DIR` only if changing the snapshot root inside the container.
+4. Supply the snapshot directory using `./install.sh --migration /srv/npm-snapshot` for a new service or `./upgrade.sh --migration /srv/npm-snapshot` for an existing service. The snapshot is mounted read-only at `/migration`. Keep it separate from `/data`. The [manual Compose instructions](rust-migration.md#manual-compose-commands) cover additional overlays.
 
 | Path relative to the snapshot root | Contents |
 | --- | --- |
@@ -83,21 +83,14 @@ After administrator setup run the following from the project directory with the 
 
 ```sh
 docker compose stop gate
-docker compose run --rm --no-deps -v "$PWD/../snapshot:/migration:ro" gate ruby bin/ysnp migration preview
+docker compose run --rm --no-deps -v "$PWD/../snapshot:/migration:ro" --pull never gate ysnp-management migration preview
 ```
 
+After reviewing the report, set `SNAPSHOT_TOKEN` to the complete `snapshot` value in the report. This pins both the database and certificate files. Use the same Compose settings as the stopped service.
+
 ```sh
-docker compose run --rm --no-deps -v "$PWD/../snapshot:/migration:ro" gate ruby bin/ysnp migration import
+docker compose run --rm --no-deps -v "$PWD/../snapshot:/migration:ro" --pull never gate ysnp-management migration import "$SNAPSHOT_TOKEN"
 docker compose start gate
 ```
 
-Use synthetic fixtures to check conversion and the administrator workflow. The browser test requires the local application dependencies, Chromium and Python Playwright.
-
-```sh
-cd app
-bundle exec ruby test/migration_test.rb
-bundle exec ruby test/import_review_test.rb
-python3 test/import_browser.py
-```
-
-A rehearsal against the actual installation remains necessary before cutover.
+Use the [local checks](development.md#local-checks) for conversion fixtures. Rehearse the full workflow on an isolated copy before cutover. Confirm that the staged services are disabled and review each access policy and certificate before enabling a listener.

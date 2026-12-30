@@ -15,7 +15,7 @@ The Rust supervisor starts the services and their maintenance jobs in one contai
 
 | Work | Schedule | What to check |
 | --- | --- | --- |
-| [Monitoring](../rust/src/bin/ysnp-management/monitoring.rs) | First sample after 5 s, then normally every 5 s. A missing sample can retry after 1 s. | The dashboard and authorized scrapes share samples. Pausing monitoring stops live sampling. |
+| [Monitoring](../rust/src/bin/ysnp-management/monitoring.rs) | First sample after 3 s, then normally every 3 s. A missing sample can retry after 1 s. | The dashboard and authorized scrapes share samples. Pausing monitoring stops live sampling. |
 | [Access logs](../rust/src/logbook/receiver.rs) | Configurable read interval and buffered writes | Allow time for the configured interval before expecting a new event. Persistent logs rotate by UTC date. |
 | [Backups](../rust/src/backups.rs) | Hourly check and manual requests | The backup policy determines whether an archive is due. Verify the last result and retention in Backups. |
 | [Feed scheduler](../rust/src/feeds/scheduler.rs) | Wakes for due sources and configuration changes | DNS uses its TTL. Cloudflare and IPdeny normally refresh after 6 h. External list intervals are configurable. Refresh failures use a retry deadline and the configured grace period. |

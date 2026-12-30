@@ -47,7 +47,7 @@
   }));
   const relay = panel.querySelector('[data-relay]');
   function updateResources(at, system, protocols) {
-    if (relay) relay.hidden = !valid(system?.ruby_relay_rss_bytes);
+    if (relay) relay.hidden = !valid(system?.rust_relay_rss_bytes);
     for (const chart of histories) {
       const stats = protocols?.[chart.protocol];
       const total = stats?.[chart.series];

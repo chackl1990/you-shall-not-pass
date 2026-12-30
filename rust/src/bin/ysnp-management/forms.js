@@ -294,10 +294,26 @@
     dialog.querySelector('h2').textContent = label;
     const note = dialog.querySelector('#credential-note');
     const target = container.closest('[data-label]')?.dataset.label;
-    note.textContent = [target, container.closest('form').dataset.confirmNote].filter(Boolean).join(' · ');
+    const form = container.closest('form');
+    const warnings = [];
+    if (form.id === 'monitoring-settings') {
+      const enabled = form.elements.monitoring_enabled;
+      const key = form.elements.require_key;
+      if (enabled.defaultChecked && !enabled.checked) {
+        warnings.push('Turning off monitoring stops all access logs, dashboard metrics and Prometheus. Requests during this time cannot be recovered.');
+      }
+      if (key?.defaultChecked && !key.checked) {
+        warnings.push('Without an API key, every allowed source can read metrics, host names and certificate names.');
+      }
+      const lists = form.elements.metrics_allow_ids;
+      if (!lists.selectedOptions.length && Array.from(lists.options).some(option => option.defaultSelected)) {
+        warnings.push('Removing all source lists allows any source IP that passes global rules.');
+      }
+    }
+    note.textContent = [target, form.dataset.confirmNote, ...warnings].filter(Boolean).join(' ');
     note.hidden = !note.textContent;
     const accept = dialog.querySelector('[value=accept]');
-    if (submitter?.matches('.btn-danger, .btn-outline-danger, .action-danger')) accept.className = 'btn btn-danger';
+    if (warnings.length || submitter?.matches('.btn-danger, .btn-outline-danger, .action-danger')) accept.className = 'btn btn-danger';
     const finished = new Promise(resolve => dialog.addEventListener('close', resolve, {once:true}));
     dialog.querySelector('[value=cancel]').addEventListener('click', () => dialog.close('cancel'));
     document.body.append(dialog);
@@ -378,10 +394,6 @@
       }
       try {
         const label = event.submitter?.getAttribute('aria-label') || event.submitter?.textContent.trim() || 'Confirm changes';
-        const key = form.querySelector('#metrics-key-required');
-        if (key?.defaultChecked && !key.checked && !await askAction(
-          'Allow access without an API key? When monitoring is on, anyone allowed by the network rules can read metrics, host names and certificate names.',
-          label, true)) return;
         if (required && !await askCredentials(credentials, label, event.submitter)) return;
         pending = false;
         send = true;

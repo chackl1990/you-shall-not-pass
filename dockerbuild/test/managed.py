@@ -91,8 +91,6 @@ networks:
 
 def accept(page, selector, password):
     page.locator(selector).click()
-    if selector.startswith("#metrics-key-form") and not page.is_checked("#metrics-key-required"):
-        page.locator("#action-dialog [value=accept]").click()
     dialog = page.locator("#credential-dialog")
     dialog.locator("#credential-password").fill(password)
     with page.expect_navigation(wait_until="domcontentloaded",timeout=90000):
@@ -106,13 +104,15 @@ def metrics_policy(page, base, endpoint, password):
 
     page.goto(base + "/monitoring")
     page.get_by_text("Prometheus access", exact=True).wait_for()
+    assert page.locator("form[action='/monitoring']").count() == 1
+    assert page.locator("#monitoring-settings button[type=submit]").all_inner_texts() == ["Save"]
     assert page.inner_text("[data-metrics-url]") == endpoint
     key = page.input_value("#metrics-key")
     assert len(key) >= 32 and page.is_checked("#metrics-key-required")
     assert scrape() == 403
     assert scrape({"Authorization": "Bearer " + key}) == 200
     page.uncheck("#metrics-key-required")
-    accept(page, "#metrics-key-form button", password)
+    accept(page, "#monitoring-settings button[type=submit]", password)
     assert page.url == base + "/monitoring?saved=1"
     assert key not in page.content() and scrape() == 200
     page.goto(base + "/lists/new")
@@ -123,39 +123,39 @@ def metrics_policy(page, base, endpoint, password):
     accept(page, "#list-editor button[type=submit]", password)
     assert page.url == base + "/lists?saved=1"
     page.goto(base + "/monitoring")
-    allow = page.locator("#metrics-allow-form")
+    allow = page.locator("#metrics-sources")
     allow.get_by_role("searchbox").fill("Monitoring")
     box = allow.get_by_role("checkbox", name="Monitoring clients")
     box.check()
-    accept(page, "#metrics-allow-form button[type=submit]", password)
+    accept(page, "#monitoring-settings button[type=submit]", password)
     assert page.url == base + "/monitoring?saved=1" and box.is_checked()
     spoof = {"X-Forwarded-For": "192.0.2.1", "X-Real-IP": "192.0.2.1", "X-Gate-IP": "192.0.2.1"}
     assert scrape(spoof) == 403
     box.uncheck()
-    accept(page, "#metrics-allow-form button[type=submit]", password)
+    accept(page, "#monitoring-settings button[type=submit]", password)
     assert not box.is_checked() and scrape() == 200
     page.check("#metrics-key-required")
-    accept(page, "#metrics-key-form button", password)
+    accept(page, "#monitoring-settings button[type=submit]", password)
     assert page.input_value("#metrics-key") == key and scrape() == 403
     print("PASS metrics key, client address restrictions and spoofed headers")
 
 
-def monitor_pause(page, base, endpoint):
+def monitor_pause(page, base, endpoint, password):
     page.goto(base + "/monitoring")
     enabled = page.locator("#monitoring-enabled")
     assert enabled.is_checked()
     key = page.input_value("#metrics-key")
-    form = page.locator("#monitoring-collection")
-    dialog = page.locator("#action-dialog")
+    save = "#monitoring-settings button[type=submit]"
+    dialog = page.locator("#credential-dialog")
     enabled.uncheck()
-    form.locator("button").click()
+    page.click(save)
     assert "stops all access logs" in dialog.inner_text()
     dialog.locator("[value=cancel]").click()
-    page.locator("#monitoring-enabled:checked").wait_for(state="attached")
+    dialog.wait_for(state="detached")
+    page.reload()
+    assert enabled.is_checked()
     enabled.uncheck()
-    form.locator("button").click()
-    with page.expect_navigation(wait_until="domcontentloaded", timeout=90000):
-        dialog.locator("[value=accept]").click()
+    accept(page, save, password)
     assert not enabled.is_checked()
     http = page.context.request
     assert http.get(endpoint, headers={"Authorization":"Bearer "+key}).status == 404
@@ -167,8 +167,7 @@ def monitor_pause(page, base, endpoint):
     assert not page.locator("#monitoring").count()
     page.goto(base + "/monitoring")
     enabled.check()
-    with page.expect_navigation(wait_until="domcontentloaded", timeout=90000):
-        form.locator("button").click()
+    accept(page, save, password)
     assert enabled.is_checked()
     assert http.get(endpoint, headers={"Authorization":"Bearer "+key}).status == 200
     print("PASS pause, resume and private exporter")
@@ -208,7 +207,7 @@ def browser_checks(page, base, endpoint, code):
         assert code not in page.content()
     print("PASS first administrator and authenticated navigation")
     metrics_policy(page, base, endpoint, password)
-    monitor_pause(page, base, endpoint)
+    monitor_pause(page, base, endpoint, password)
     assert exposed and not any(exposed) and not errors
     page.remove_listener("pageerror", private)
     page.remove_listener("request", sent)

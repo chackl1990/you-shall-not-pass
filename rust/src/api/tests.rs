@@ -452,3 +452,48 @@ fn maintenance_retains_a_valid_certificate_during_renewal_and_checks_scope() -> 
     }
     Ok(())
 }
+
+#[test]
+fn monitoring_saves_all_sections_with_one_revision_and_rolls_back_together() -> Result<()> {
+    use crate::management::metrics::{Change, apply};
+    let site = Site::new()?;
+    let list_id = site.lease.write(&site.dir, |db, _| {
+        save(db, "lists", &mut json!({"type":"network","name":"Scrapers","enabled":true,"entries":["192.0.2.0/24"]}))
+    })?;
+    let view = || apply(&site.dir, &site.lease, "alice", Change::View);
+    let initial = view()?;
+    let change = |allow| Change::Save {
+        revision: initial["revision"].as_str().unwrap().into(),
+        enabled: false,
+        unassigned: false,
+        rejected: false,
+        allow,
+        required: false,
+    };
+    let run = |cmd| apply(&site.dir, &site.lease, "alice", cmd);
+    assert!(run(change(vec![list_id, i64::MAX])).is_err());
+    assert_eq!(view()?["revision"], initial["revision"]);
+    assert!(run(change(vec![list_id, list_id])).is_err());
+    assert_eq!(view()?["revision"], initial["revision"]);
+    run(change(vec![list_id]))?;
+    let changed = view()?;
+    assert_eq!(changed["allow"], json!([list_id]));
+    for key in ["enabled", "unassigned", "rejected", "required"] {
+        assert_eq!(changed[key], false);
+    }
+    assert!(changed.get("key").is_none());
+    assert!(run(change(vec![])).is_err());
+    assert_eq!(view()?["revision"], changed["revision"]);
+    run(Change::Save {
+        revision: changed["revision"].as_str().unwrap().into(),
+        enabled: true,
+        unassigned: true,
+        rejected: true,
+        allow: vec![],
+        required: true,
+    })?;
+    let restored = view()?;
+    assert_eq!(restored["revision"], initial["revision"]);
+    assert!(initial["key"].is_string() && restored["key"] == initial["key"]);
+    Ok(())
+}

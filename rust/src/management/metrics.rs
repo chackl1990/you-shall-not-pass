@@ -5,6 +5,14 @@ use super::*;
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Change {
     View,
+    Save {
+        revision: String,
+        enabled: bool,
+        unassigned: bool,
+        rejected: bool,
+        allow: Vec<i64>,
+        required: bool,
+    },
     Collection {
         revision: String,
         enabled: bool,
@@ -80,26 +88,44 @@ pub fn apply(data: &Path, lease: &Lease, name: &str, command: Change) -> Result<
         managed::admin(db, name)?;
         let mut settings = get(db, "settings", 1)?;
         let previous = selected(db, &settings)?;
-        let revision = match &command {
-            Change::Access { revision, .. }
-            | Change::Key { revision, .. }
-            | Change::Collection { revision, .. } => revision,
-            _ => unreachable!(),
-        };
-        if *revision != digest(&previous) {
-            return Err("stale preferences".into());
-        }
-        match command {
+        let (revision, collection, access, key) = match command {
             Change::View => unreachable!(),
-            Change::Collection {
+            Change::Save {
+                revision,
                 enabled,
                 unassigned,
                 rejected,
-                ..
-            } => {
-                settings["monitoring_enabled"] = json!(enabled);
-                settings["persist_unassigned_http"] = json!(unassigned);
-                settings["persist_tls_rejected"] = json!(rejected);
+                allow,
+                required,
+            } => (
+                revision,
+                Some((enabled, unassigned, rejected)),
+                Some(allow),
+                // A mounted secret always wins. Preserve the stored policy
+                // for a later deployment without the external mount.
+                (previous["external"] != true).then_some(required),
+            ),
+            // Keep the existing individual POST endpoints for older clients.
+            Change::Collection {
+                revision,
+                enabled,
+                unassigned,
+                rejected,
+            } => (revision, Some((enabled, unassigned, rejected)), None, None),
+            Change::Access { revision, allow } => (revision, None, Some(allow), None),
+            Change::Key { revision, required } => (revision, None, None, Some(required)),
+        };
+        if revision != digest(&previous) {
+            return Err("stale preferences".into());
+        }
+        if let Some((enabled, unassigned, rejected)) = collection {
+            settings["monitoring_enabled"] = json!(enabled);
+            settings["persist_unassigned_http"] = json!(unassigned);
+            settings["persist_tls_rejected"] = json!(rejected);
+            if previous["enabled"] != enabled
+                || previous["unassigned"] != unassigned
+                || previous["rejected"] != rejected
+            {
                 audit(
                     db,
                     name,
@@ -111,11 +137,45 @@ pub fn apply(data: &Path, lease: &Lease, name: &str, command: Change) -> Result<
                     "admin",
                 )?;
             }
-            Change::Key { required: flag, .. } => {
-                if previous["external"] == true
-                    || db.execute("UPDATE metrics_auth SET required=? WHERE id=1", [flag])? != 1
+        }
+        if let Some(allow) = access {
+            if allow.len() > 4096 {
+                return Err("too many networks".into());
+            }
+            let mut ids = std::collections::BTreeSet::new();
+            for id in allow {
+                if id <= 0 || !ids.insert(id) {
+                    return Err("invalid list selection".into());
+                }
+                let row = get(db, "lists", id)?;
+                if !matches!(row["type"].as_str(), Some("network" | "ip"))
+                    || !row["entries"].is_array()
                 {
-                    return Err("external token is mandatory".into());
+                    return Err("select static IP or network lists".into());
+                }
+                validate_network(db, &row)?;
+            }
+            settings["metrics_allow_ids"] = json!(ids);
+            if previous["allow"] != settings["metrics_allow_ids"] {
+                audit(
+                    db,
+                    name,
+                    if ids.is_empty() {
+                        "Removed metrics IP restriction"
+                    } else {
+                        "Updated metrics IP allow lists"
+                    },
+                    "admin",
+                )?;
+            }
+        }
+        if let Some(flag) = key {
+            if previous["external"] == true {
+                return Err("external token is mandatory".into());
+            }
+            if previous["required"] != flag {
+                if db.execute("UPDATE metrics_auth SET required=? WHERE id=1", [flag])? != 1 {
+                    return Err("metrics policy unavailable".into());
                 }
                 audit(
                     db,
@@ -124,36 +184,6 @@ pub fn apply(data: &Path, lease: &Lease, name: &str, command: Change) -> Result<
                         "Required metrics API key"
                     } else {
                         "Allowed metrics without an API key"
-                    },
-                    "admin",
-                )?;
-            }
-
-            Change::Access { allow, .. } => {
-                if allow.len() > 4096 {
-                    return Err("too many networks".into());
-                }
-                let mut ids = std::collections::BTreeSet::new();
-                for id in allow {
-                    if id <= 0 || !ids.insert(id) {
-                        return Err("invalid list selection".into());
-                    }
-                    let row = get(db, "lists", id)?;
-                    if !matches!(row["type"].as_str(), Some("network" | "ip"))
-                        || !row["entries"].is_array()
-                    {
-                        return Err("select static IP or network lists".into());
-                    }
-                    validate_network(db, &row)?;
-                }
-                settings["metrics_allow_ids"] = json!(ids);
-                audit(
-                    db,
-                    name,
-                    if ids.is_empty() {
-                        "Removed metrics IP restriction"
-                    } else {
-                        "Updated metrics IP allow lists"
                     },
                     "admin",
                 )?;

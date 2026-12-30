@@ -42,22 +42,20 @@ fn settings(e: &Editor<'_>, view: &Value) -> Result<String> {
             .to_string()
     };
     let mut html = format!(
-        r#"<div class="row row-cards"><section class="col-lg-5"><div class="card"><div class="card-header"><h2 class="card-title">Traffic collection</h2></div>
-        <form id="monitoring-collection" class="card-body" method="post" action="/monitoring">{}{hidden}<input type="hidden" name="action" value="collection">{}<p class="form-hint mb-3">Turning monitoring off pauses all access logs, dashboard metrics and Prometheus. Sign-ins and configuration changes remain in the audit history.</p>{}{}<p class="form-hint">Persistent logs store peer addresses and country codes on disk. Busy listeners can write large volumes of data.</p>
-        <div class="d-flex align-items-center gap-2"><button class="btn btn-primary">Save collection settings</button><a class="btn" href="/logs">View logs</a></div>
-        </form></div><div class="card mt-3"><div class="card-header"><h2 class="card-title">Prometheus configuration</h2></div>
-        <div class="card-body">{endpoint}<p>Use your server address and published metrics port. HTTP carries the key in clear text. Restrict access to a trusted network.</p><pre><code>scrape_configs:
-  - job_name: youshallnotpass
-    scheme: http
-    metrics_path: /metrics
-    scrape_interval: 15s
-{}    static_configs:
-      - targets: ["proxy.example.test:{port}"]</code></pre></div></div></section>
-        <section class="col-lg-7"><div class="card"><div class="card-header"><h2 class="card-title">Prometheus access</h2></div>
-        <form id="metrics-allow-form" method="post" action="/monitoring" class="card-body rule-allow border-bottom" data-sealed>{}{hidden}<input type="hidden" name="action" value="access">
+        r#"<form id="monitoring-settings" class="card" method="post" action="/monitoring" autocomplete="off" data-sealed>
+        {}{hidden}<input type="hidden" name="action" value="save">
+        <div class="card-body"><div class="row g-4">
+        <section class="col-lg-5" aria-labelledby="collection-title">
+        <h2 class="card-title" id="collection-title">Traffic collection</h2>
+        {}<p class="form-hint mb-3">Turning monitoring off pauses access logs, dashboard metrics and Prometheus. Sign-ins and configuration changes remain in the audit history.</p>
+        {}{}<p class="form-hint mb-0">Persistent logs store peer addresses and country codes on disk. Busy listeners can write large volumes of data.</p>
+        </section>
+        <section class="col-lg-7" aria-labelledby="metrics-access-title">
+        <h2 class="card-title" id="metrics-access-title">Prometheus access</h2>
+        <div class="rule-allow" id="metrics-sources">
         <label class="form-label" for="metrics-allow">Allowed source IP lists</label>
         <select id="metrics-allow" class="form-select" name="metrics_allow_ids" multiple size="5">"#,
-        e.plain(),
+        e.signed(),
         checkbox(
             "monitoring_enabled",
             "Enable monitoring",
@@ -73,12 +71,6 @@ fn settings(e: &Editor<'_>, view: &Value) -> Result<String> {
             "Persist rejected TLS logs",
             view["rejected"] == true
         ),
-        if view["required"] == true || view["external"] == true {
-            "    authorization:\n      type: Bearer\n      credentials_file: /run/secrets/metrics_token\n"
-        } else {
-            ""
-        },
-        e.signed()
     );
     for row in view["lists"].as_array().into_iter().flatten() {
         let id = row["id"].as_i64().ok_or("missing list")?;
@@ -102,29 +94,16 @@ fn settings(e: &Editor<'_>, view: &Value) -> Result<String> {
         )?;
     }
     html.push_str(r#"</select><p class="form-hint mb-3">Only static IP, network and range lists are available. An empty selection allows any source IP. Global blocks and the API key policy still apply. <a href="/lists">Manage lists</a></p>"#);
-    write!(
-        html,
-        r#"{}<button type="submit" class="btn btn-primary btn-sm">Save IP access</button></form>"#,
-        e.confirm()
-    )?;
+    html.push_str("</div>");
     if view["external"] == true {
         html.push_str(r#"<div class="alert alert-info">Token configured. A mounted secret controls access. A missing or invalid secret blocks every scrape.</div>"#)
     } else {
-        write!(
-            html,
-            r#"<form id="metrics-key-form" method="post" action="/monitoring" class="card-body" data-sealed>{}{hidden}<input type="hidden" name="action" value="key">"#,
-            e.signed()
-        )?;
         html.push_str(&checkbox(
             "require_key",
             "Require API key",
             view["required"] == true,
         ));
-        write!(
-            html,
-            r#"{}<button type="submit" class="btn btn-primary btn-sm">Save changes</button></form><div class="card-body pt-0">"#,
-            e.confirm()
-        )?;
+        html.push_str(r#"<div class="mt-2">"#);
         if let Some(key) = view["key"].as_str() {
             write!(
                 html,
@@ -138,7 +117,27 @@ fn settings(e: &Editor<'_>, view: &Value) -> Result<String> {
         }
         html.push_str(r#"<p class="text-warning-emphasis">Without an API key every allowed source can read host and certificate names.</p></div>"#);
     }
-    html.push_str("</div></section></div>");
+    let bearer = if view["required"] == true || view["external"] == true {
+        "    authorization:\n      type: Bearer\n      credentials_file: /run/secrets/metrics_token\n"
+    } else {
+        ""
+    };
+    write!(
+        html,
+        r#"</section></div></div>
+        <div class="card-footer d-flex align-items-center gap-2 justify-content-between">
+        <a class="btn" href="/logs">View logs</a>{}<button type="submit" class="btn btn-primary px-4">Save</button>
+        </div></form>
+        <section class="card mt-3"><div class="card-body"><h2 class="card-title">Prometheus configuration</h2>
+        {endpoint}<p>Use your server address and published metrics port. HTTP carries the key in clear text. Restrict access to a trusted network.</p><pre class="mb-0"><code>scrape_configs:
+  - job_name: youshallnotpass
+    scheme: http
+    metrics_path: /metrics
+    scrape_interval: 15s
+{bearer}    static_configs:
+      - targets: ["proxy.example.test:{port}"]</code></pre></div></section>"#,
+        e.confirm()
+    )?;
     Ok(html)
 }
 fn number(v: &Value) -> u64 {
@@ -181,11 +180,11 @@ fn system_charts(native: bool) -> Result<String> {
     for (key, label) in [
         ("container", "Container"),
         ("nginx", "Angie"),
-        ("ruby_management", "Management"),
-        ("ruby_public", "Public"),
-        ("ruby_relay", "Relay"),
+        ("rust_management", "Management"),
+        ("rust_public", "Public"),
+        ("rust_relay", "Relay"),
     ] {
-        let marker = if key == "ruby_relay" {
+        let marker = if key == "rust_relay" {
             "hidden data-relay"
         } else {
             ""
@@ -393,8 +392,23 @@ impl Console {
             return Err("administrator required".into());
         }
         let revision = e.get("revision").to_owned();
+        let list_ids = || {
+            e.get("metrics_allow_ids")
+                .split(',')
+                .filter(|s| !s.is_empty())
+                .map(record_id)
+                .collect::<Result<Vec<_>>>()
+        };
         let command = match (post, e.get("action")) {
             (false, _) => Change::View,
+            (true, "save") if e.confirmed => Change::Save {
+                revision,
+                enabled: e.checkbox("monitoring_enabled")?,
+                unassigned: e.checkbox("persist_unassigned_http")?,
+                rejected: e.checkbox("persist_tls_rejected")?,
+                allow: list_ids()?,
+                required: e.checkbox("require_key")?,
+            },
             (true, "collection") => Change::Collection {
                 revision,
                 enabled: e.checkbox("monitoring_enabled")?,
@@ -403,12 +417,7 @@ impl Console {
             },
             (true, "access") => Change::Access {
                 revision,
-                allow: e
-                    .get("metrics_allow_ids")
-                    .split(',')
-                    .filter(|s| !s.is_empty())
-                    .map(record_id)
-                    .collect::<Result<Vec<_>>>()?,
+                allow: list_ids()?,
             },
             (true, "key") => Change::Key {
                 revision,

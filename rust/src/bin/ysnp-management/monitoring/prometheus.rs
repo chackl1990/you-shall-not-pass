@@ -19,6 +19,13 @@ fn label(v: &Value) -> String {
         .replace('\\', "\\\\")
         .replace('"', "\\\"")
 }
+pub(super) fn host_labels(id: u64, name: &Value) -> String {
+    let mut name = label(name);
+    if name.trim().is_empty() {
+        name = format!("Host #{id}");
+    }
+    format!(r#"host_id="{id}",host_name="{name}""#)
+}
 fn series(out: &mut String, name: &str, number: impl std::fmt::Display) {
     let kind = if name.ends_with("_total") {
         "counter"
@@ -41,9 +48,13 @@ fn scope(v: &Value, key: &str) -> Option<String> {
         "streams" => "stream",
         _ => return None,
     };
-    let name = label(v["names"].get(key)?);
+    let name = v["names"].get(key)?;
+    if kind == "host" {
+        return Some(format!(r#"scope="host",{}"#, host_labels(id, name)));
+    }
+    let name = label(name);
     Some(format!(
-        r#"scope="{kind}",{kind}_id="{id}",{kind}_name="{name}""#
+        r#"scope="stream",stream_id="{id}",stream_name="{name}""#
     ))
 }
 fn block_reason(raw: &str) -> Option<(u16, &str)> {
@@ -149,11 +160,11 @@ pub(super) fn append(out: &mut String, v: &Value) {
         else {
             continue;
         };
-        let name = label(name);
+        let host = host_labels(id, name);
         for (i, class) in CLASSES.iter().enumerate() {
             let _ = writeln!(
                 out,
-                "youshallnotpass_host_http_responses_total{{host_id=\"{id}\",host_name=\"{name}\",status_class=\"{class}\"}} {}",
+                "youshallnotpass_host_http_responses_total{{{host},status_class=\"{class}\"}} {}",
                 n(&v["responses"][key][i])
             );
         }

@@ -520,22 +520,3 @@ function askAction(message, action = 'Continue', danger = false) {
     button.addEventListener('click', () => add('').focus());
   }
 })();
-
-// Changing collection takes effect immediately, independently of scrape access.
-(() => {
-  const form = document.getElementById('monitoring-collection');
-  const enabled = document.getElementById('monitoring-enabled');
-  if (!form || !enabled?.defaultChecked) return;
-  let accepted = false;
-  form.addEventListener('submit', async event => {
-    if (enabled.checked || accepted) return;
-    event.preventDefault();
-    const message = 'Turning off monitoring stops all access logs, dashboard metrics and Prometheus. Requests during this time cannot be recovered. Saved logs and your logging preferences are kept.';
-    if (!await askAction(message, 'Turn off monitoring', true)) {
-      enabled.checked = true;
-      return;
-    }
-    accepted = true;
-    try { form.requestSubmit(event.submitter || undefined); } finally { accepted = false; }
-  });
-})();

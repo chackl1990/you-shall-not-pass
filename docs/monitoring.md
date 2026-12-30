@@ -9,9 +9,9 @@ tags:
 
 [Handbook](README.md) · [Backup and restore](backup.md) · [CPU and memory measurements](performance.md)
 
-The private status socket now reports Angie counters. The dashboard JSON keys remain stable. See [Prometheus migration](#prometheus-migration) before upgrading. Access history shows the client protocol first and the proxy HTTP version second when a backend responds.
+Open **Operations → Monitoring** to configure traffic collection, allowed source IP lists and API key access. Select **Save** and confirm once. The server applies all three sections together. If another administrator has changed the settings, reload the page and review the current values before saving again. A mounted bearer token always takes precedence.
 
-Administrators can switch off **Operations → Monitoring → Enable monitoring**. It is on by default. Confirming **Turn off monitoring** stops all access logging, even for services with persistence enabled. Angie disables access logging and the samplers, archive writer and Angie error reader stop. The gateway removes the temporary `access.log` and `access.log.old` from its private RAM directory. Existing archives are preserved. Angie can still use tmpfs for temporary request and response buffers. Custom file logging or external Angie includes can override the logging policy. Remove them before turning monitoring off. The dashboard hides measurements and stops polling. Both `/metrics` and `/monitoring/live` return 404, even with a valid key. The key and log preferences are retained. The existing history still follows the log retention policy.
+Administrators can switch off **Operations → Monitoring → Enable monitoring**. It is on by default. Saving with the switch off stops all access logging, even for services with persistence enabled. Angie disables access logging and the samplers, archive writer and Angie error reader stop. The gateway removes the temporary `access.log` and `access.log.old` from its private RAM directory. Existing archives are preserved. Angie can still use tmpfs for temporary request and response buffers. Custom file logging or external Angie includes can override the logging policy. Remove them before turning monitoring off. The dashboard hides measurements and stops polling. Both `/metrics` and `/monitoring/live` return 404, even with a valid key. The key and log preferences are retained. The existing history still follows the log retention policy.
 
 Authentication, security records, stream authorization checks and startup checks keep working. Re-enabling monitoring starts a new measurement window. Requests during the pause are never replayed. Angie's own server-wide counters can still include traffic during the pause.
 
@@ -63,6 +63,14 @@ Hover over a segment or tap it to see that host’s values. Focus a bar with the
 
 **Settings → Angie → Native Angie monitoring counters** is on by default. The monitoring service reads the private Angie status API every three seconds with a timeout and response size limit. Dashboard refreshes and protected Prometheus scrapes share the sample. The raw API stays private.
 
+Every host-specific series includes `host_id` and `host_name`. This includes the six Angie request, response and wire byte series with `scope="hosts_7"` for host 7, as well as host response classes and blocked requests. Every certificate series includes `certificate_id` and `certificate_name`. The names come from the configured records. If a name is missing, the exporter uses `Host #7` or `Certificate #7` with the corresponding ID. Listener totals, country aggregates and unassigned requests have no host label.
+
+To show responses per second by host and HTTP status, use the following query.
+
+```promql
+sum by (host_id, host_name, status) (rate(angie_http_responses_total{host_id!=""}[5m]))
+```
+
 | Angie series | What it measures |
 | --- | --- |
 | `angie_native_metrics_up` | Availability of a fresh sample |
@@ -95,7 +103,7 @@ Only administrators see global resources. CPU is measured in units of one logica
 
 The administrator dashboard shows TCP and UDP traffic in each direction with cumulative bytes and 60-second rate graphs. The browser computes average bytes per second from successive relay samples, starting with the reported rate.
 
-The dashboard separates CPU and memory for the container, Angie, Management, Public and the relay when it is running. Existing Prometheus queries can keep the `ruby_management_*`, `ruby_public_*` and `ruby_relay_*` names. They now refer to the corresponding Rust processes.
+The dashboard separates CPU and memory for the container, Angie and the Rust components. Process series retain their previous aliases for existing queries.
 
 Process CPU readings use Linux per-process CPU clocks across all threads, with `/proc` ticks as a fallback. The dashboard displays two decimal places. One fully used core equals 100%. Angie runs one master and two workers by default; **Settings → Angie → Worker mode** can select one or 1–8 custom workers. The master manages configuration and workers handle connections. During a reload, older workers can stay alive to finish active requests. The process counters include the master and workers. Summed resident memory (RSS) can count shared pages more than once. Process metrics are sampled independently of access logs and remain available during a failed Angie status probe while kernel samples are fresh.
 
@@ -103,9 +111,9 @@ Additional series use the `youshallnotpass_` prefix.
 
 | Suffix | Reading |
 | --- | --- |
-| `ruby_management_cpu_percent`, `ruby_management_rss_bytes` | Management and access services |
-| `ruby_public_cpu_percent`, `ruby_public_rss_bytes` | Portal forms, assets and sign-in page rendering |
-| `ruby_relay_cpu_percent`, `ruby_relay_rss_bytes` | TCP/UDP forwarding process while running |
+| `rust_management_cpu_percent`, `rust_management_rss_bytes` | Management and access services |
+| `rust_public_cpu_percent`, `rust_public_rss_bytes` | Public forms, assets and sign-in page rendering |
+| `rust_relay_cpu_percent`, `rust_relay_rss_bytes` | TCP/UDP forwarding process while running |
 | `angie_cpu_percent`, `angie_rss_bytes` | Angie process group |
 | `container_cpu_percent`, `container_cpu_seconds_total` | CPU consumption and cumulative seconds |
 | `container_memory_bytes`, `container_memory_limit_bytes` | Memory usage and finite limit |
@@ -147,8 +155,6 @@ After updating a running installation, restart Angie to load the packaged `angie
 | Relay | `relay/relay.log` |
 | Changes | `changes/changes.log` |
 
-The reader also accepts existing Ruby archives under `ruby-management`, `ruby-public` and `ruby-relay`.
-
 Files appear when an event is written. Each diagnostic has its own line. Angie errors show the configured name and stable ID when the server matches a known host or stream. Older ID-only lines stay unchanged. New proxy hosts use a 100 MiB request body limit. For existing hosts, open [Advanced → client_max_body_size](proxy.md) to set the limit. With the switch off, Angie inherits the configured limit (1 MiB by default). The `client_body_buffer_size` setting controls buffering only. The GUI reads these text files directly, including the ACME panel on **Certificates**. The process files contain selected application diagnostics. Raw console output can contain setup secrets. Changes are recorded after a successful transaction. Host and stream entries preserve the name at the time of the change, followed by a stable identifier such as `example.org [Host 39]`. Scope filters also match older ID-only entries. Managers only see changes on assigned services, with other operators anonymized. Sign-ins remain in a separate table.
 
 The field immediately after the UTC timestamp shows the protocol received by Angie. HTTP/1.1 uses `http1.1` over plain TCP and `https1.1` over TLS. Earlier versions such as HTTP/1.0 retain `http` and `https`. Historical entries with these two labels can include HTTP/1.1. HTTP/2 and HTTP/3 use `http2` and `http3`. Search for `http1.1 | https1.1` to include both transports. A CDN such as Cloudflare can use a different protocol to reach Angie than the visitor used to reach the CDN. URL logging is independent of the protocol field. Saved URLs keep their original `http://` or `https://` scheme. Raw TCP and UDP traffic and rejected TLS handshakes have no HTTP scheme. Older lines remain readable without this field.
@@ -164,7 +170,6 @@ Enable **Persist access logs** on the host. Open **Logs → Access → HTTP-01 s
 | Source | Meaning |
 | --- | --- |
 | `acme-local` | The local HTTP-01 responder returned an active proof. This includes local tests and HEAD requests. |
-| `acme-ruby` | The equivalent label in an older Ruby archive. |
 | `acme-passthrough` | Angie sent HTTP/1.1 to the [configured device](proxy.md) and received response headers, including redirects and errors. Check the status to see whether it served the proof. |
 | `acme-missing` | No local proof matched and passthrough was off. The responder returned 404 without contacting a device. |
 
@@ -210,7 +215,7 @@ Matching is case-insensitive. Built-in terms cover `token`, `password`, `secret`
 
 Use **Quick search by client protocol** under **Logs → Access** to select `http`, `https`, `http1.1`, `https1.1`, `http2` or `http3`. These links replace the search text and keep the selected scope and IP filter. **All** clears the search text. A client filter such as `http3` includes historical `http3` lines and all `http3-…` pairs. Enter `http3-http1.1` in **Search** for that exact pair. A request logged as `http2-http3` matches the `http2` client filter.
 
-The [HTTP-01 source](#http-01-response-sources) buttons also keep the scope and IP filter. Search for `acme-passthrough 404` to find device-side misses or `acme-local | acme-ruby | acme-passthrough` for both response paths. These terms match the source field only. To search for the same text inside a URL, use `url:acme-ruby`.
+The [HTTP-01 source](#http-01-response-sources) buttons also keep the scope and IP filter. Search for `acme-passthrough 404` to find device-side misses or `acme-local | acme-passthrough` for both response paths. These terms match the source field only. To search for the same text inside a URL, use `url:acme-local`.
 
 For a more specific search, combine protocols, country codes, URL fragments and HTTP status codes in **Search**. Separate terms with a space to require all of them. Use `|` between alternatives. The scope and IP filters apply to every alternative, including during live refresh and when loading older entries. Hover over the information icon for examples.
 
@@ -241,7 +246,7 @@ Use `http://SERVER-IP:82/metrics`. The HTTPS console on port 81 and the optional
 ### Restrict the source IP
 
 1. Open **Access → Access lists** and create a list containing only static IPv4 or IPv6 addresses, CIDR networks or ranges. For example, enter `192.0.2.15` on its own line for a single scraper. Entries with DNS names, feeds and countries are excluded from this selector.
-2. Open **Operations → Monitoring → Prometheus access**. Search for the list under **Allow lists · Metrics source IP**, select it and click **Save IP access**.
+2. Open **Operations → Monitoring → Prometheus access**. Search under **Allowed source IP lists**, select the lists and click **Save**.
 3. Check that the scraper can still reach `/metrics`. If a proxy or source NAT sits in front, use the address Angie actually sees. Forwarded client IP headers are ignored. Other clients sharing that peer address also pass this check.
 
 No selection permits all source IPs. With a selection, the peer must match at least one enabled list. A selected empty or disabled list grants no access. Global blocks, management hard locks and the independent bearer key setting still apply. The filter only affects `/metrics`. It works with a mounted key and with keyless scraping. Changes take effect on the next request without a restart.
@@ -276,7 +281,7 @@ scrape_configs:
 
 The gateway generates the key once and encrypts it in `gate.sqlite` with the installation key. Protect backups because they include both the database and `master.key`. Restarting the gateway preserves the key and your access choice. Turning **Require API key** off and on reuses the same key. The key grants access only to metrics.
 
-To allow keyless scraping, turn off **Require API key**, select **Save changes** and confirm. Omit the `authorization` block in Prometheus. Anyone who can reach the metrics listener and passes its network rules can then read metrics, including host IDs and display names. Restrict access to trusted networks.
+To allow keyless scraping, turn off **Require API key**, select **Save** and confirm. Omit the `authorization` block in Prometheus. Anyone who can reach the metrics listener and passes its network rules can then read metrics, including host and certificate IDs and display names. Restrict access to trusted networks.
 
 ## Use an external bearer token
 
@@ -305,7 +310,7 @@ Rotate both copies together. Recreate any container whose bind mount still point
 
 ## Prometheus migration
 
-Update alert rules, recording rules and dashboards when upgrading. The exporter emits only the new names. Historical samples remain under their original names until Prometheus expires them.
+Update alert rules, recording rules and dashboards when upgrading. Use the current selectors below for Angie. Historical samples remain under their original names until Prometheus expires them.
 
 | Previous selector | Current selector |
 | --- | --- |

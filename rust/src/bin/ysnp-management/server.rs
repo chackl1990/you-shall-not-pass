@@ -1068,7 +1068,7 @@ impl Console {
                         &r,
                         actor,
                         peer,
-                        r.post && matches!(get("action"), "access" | "key"),
+                        r.post && matches!(get("action"), "save" | "access" | "key"),
                     )?;
                     drop(state);
                     return self.monitoring_settings(&e, r.post);

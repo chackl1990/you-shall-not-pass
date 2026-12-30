@@ -140,7 +140,7 @@ struct Traffic {
     summary: std::collections::BTreeMap<String, Value>,
 }
 struct Zone<'a> {
-    name: &'a str,
+    labels: String,
     requests: u64,
     processing: u64,
     discarded: u64,
@@ -212,7 +212,7 @@ fn histogram(
     Some((mean, p95))
 }
 
-fn native(raw: &[u8]) -> Option<(Traffic, String)> {
+fn native(raw: &[u8], names: &Value) -> Option<(Traffic, String)> {
     let root: Value = serde_json::from_slice(raw).ok()?;
     let http = &root["http"];
     let metrics = &http["metric_zones"];
@@ -266,13 +266,20 @@ fn native(raw: &[u8]) -> Option<(Traffic, String)> {
             return None;
         }
         service[8] = (seconds * 1e6).round() as u64;
+        let mut labels = format!(r#"scope="{name}""#);
+        if let Some(id) = name.strip_prefix("hosts_") {
+            // Use the configured display name only. Never copy request hosts,
+            // SNI or arbitrary text from a native status response into labels.
+            let host = super::prometheus::host_labels(id.parse().ok()?, &names[&scope]);
+            write!(labels, ",{host}").ok()?;
+        }
         data.services.insert(scope, service);
         if zones.len() >= 4096 {
             return None;
         }
         let requests = &row["requests"];
         let mut item = Zone {
-            name,
+            labels,
             requests: counter(&requests["total"])?,
             processing: counter(&requests["processing"])?,
             discarded: counter(&requests["discarded"])?,
@@ -318,7 +325,7 @@ fn native(raw: &[u8]) -> Option<(Traffic, String)> {
         writeln!(out, "# TYPE angie_http_{suffix} {kind}").ok()?;
         for z in &zones {
             let v = [z.requests, z.processing, z.discarded, z.received, z.sent][field];
-            writeln!(out, "angie_http_{suffix}{{scope=\"{}\"}} {v}", z.name).ok()?;
+            writeln!(out, "angie_http_{suffix}{{{}}} {v}", z.labels).ok()?;
         }
     }
     out.push_str("# TYPE angie_http_responses_total counter\n");
@@ -326,8 +333,8 @@ fn native(raw: &[u8]) -> Option<(Traffic, String)> {
         for (code, n) in z.responses {
             writeln!(
                 out,
-                "angie_http_responses_total{{scope=\"{}\",status=\"{code}\"}} {n}",
-                z.name
+                "angie_http_responses_total{{{},status=\"{code}\"}} {n}",
+                z.labels
             )
             .ok()?;
         }
@@ -425,10 +432,15 @@ fn certificates(rows: &[Value], now: i64, out: &mut String) {
             let Some(id) = row["id"].as_i64().filter(|id| *id > 0) else {
                 continue;
             };
-            let name = row["name"].as_str().unwrap_or("");
-            if name.len() > 512 || name.chars().any(|c| c.is_control() && c != '\n') {
-                continue;
-            }
+            let name = row["name"]
+                .as_str()
+                .filter(|s| {
+                    !s.trim().is_empty()
+                        && s.len() <= 512
+                        && !s.chars().any(|c| c.is_control() && c != '\n')
+                })
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("Certificate #{id}"));
             let name = name
                 .replace('\\', "\\\\")
                 .replace('"', "\\\"")
@@ -464,6 +476,25 @@ fn certificates(rows: &[Value], now: i64, out: &mut String) {
     }
 }
 
+// The supervisor retains the original wire keys for installed releases and
+// existing scrape queries. Publish the Rust series from the same observation.
+fn process_series(system: &mut Value) {
+    let Some(fields) = system.as_object_mut() else {
+        return;
+    };
+    for role in ["management", "public", "relay"] {
+        for suffix in ["cpu_percent", "rss_bytes"] {
+            if let Some(value) = fields
+                .get(&format!("ruby_{role}_{suffix}"))
+                .filter(|v| v.is_number())
+                .cloned()
+            {
+                fields.insert(format!("rust_{role}_{suffix}"), value);
+            }
+        }
+    }
+}
+
 pub(super) fn collect(
     at: i64,
     enabled: bool,
@@ -474,11 +505,12 @@ pub(super) fn collect(
     let conn = probe("/stub_status", 4096)
         .ok()
         .and_then(|b| connections(&b));
+    let mut extra = super::query(b'S').unwrap_or(Value::Null);
     let mut native = enabled
         .then(|| {
             probe("/native_http_status", 1 << 20)
                 .ok()
-                .and_then(|b| native(&b))
+                .and_then(|b| native(&b, &extra["names"]))
         })
         .flatten();
     let state = if conn.is_none() {
@@ -488,7 +520,9 @@ pub(super) fn collect(
     } else {
         "ready"
     };
-    let mut extra = super::query(b'S').unwrap_or(Value::Null);
+    if let Some(system) = extra.get_mut("system") {
+        process_series(system);
+    }
     let services = if conn.is_none() || !extra["at"].is_number() {
         None
     } else if enabled {
@@ -589,7 +623,11 @@ mod tests {
     #[test]
     fn bounded_numeric_projection_keeps_tunnels_out_of_latency() {
         let data = status();
-        let (sample, text) = native(data.to_string().as_bytes()).unwrap();
+        let (sample, text) = native(
+            data.to_string().as_bytes(),
+            &json!({"hosts:15":"West \"Hall\"\\A"}),
+        )
+        .unwrap();
         assert_eq!(sample.request_ms, Some(0.5));
         assert_eq!(sample.upstream_ms, None);
         assert_eq!((sample.websocket, sample.stream), (2, 1));
@@ -597,7 +635,14 @@ mod tests {
             (sample.client_errors, sample.failed, sample.free),
             (1, 2, 9)
         );
-        assert!(text.contains("angie_http_requests_total{scope=\"hosts_15\"} 3"));
+        let host = r#"scope="hosts_15",host_id="15",host_name="West \"Hall\"\\A""#;
+        let scoped: Vec<_> = text
+            .lines()
+            .filter(|line| line.contains("hosts_15"))
+            .collect();
+        assert_eq!(scoped.len(), 7);
+        assert!(scoped.iter().all(|line| line.contains(host)));
+        assert!(text.contains(&format!("angie_http_requests_total{{{host}}} 3")));
         assert!(text.contains("angie_request_duration_seconds_count 2"));
         assert!(text.contains("angie_http_protocol_requests_total{protocol=\"http3\"} 3"));
         assert!(!text.contains("PRIVATE"));
@@ -612,8 +657,45 @@ mod tests {
         ] {
             let mut bad = data.clone();
             *bad.pointer_mut(path).unwrap() = v;
-            assert!(native(bad.to_string().as_bytes()).is_none());
+            assert!(native(bad.to_string().as_bytes(), &Value::Null).is_none());
         }
+    }
+
+    #[test]
+    fn host_and_certificate_labels_cover_all_scoped_series() {
+        let mut data = status();
+        let zones = &mut data["http"]["server_zones"];
+        zones["default_http"] = zones["hosts_15"].clone();
+        zones["streams_1"] = zones["hosts_15"].clone();
+        let mut extra = json!({
+            "at":3, "names":{"hosts:15":"West","streams:1":"Stream"},
+            "system":{"ruby_management_rss_bytes":456,"ruby_public_cpu_percent":0.4},
+            "blocked":{"hosts:15":{"444:denied":1}}
+        });
+        process_series(&mut extra["system"]);
+        let (_, mut out) = native(data.to_string().as_bytes(), &extra["names"]).unwrap();
+        super::super::prometheus::append(&mut out, &extra);
+        certificates(
+            &[json!({"id":8,"name":"West TLS","status":"ready","valid_from":0,"expires_at":86400})],
+            1,
+            &mut out,
+        );
+        let mut count = 0;
+        for line in out.lines().filter(|l| !l.starts_with('#')) {
+            if line.contains("hosts_15") || line.contains("host_id=") {
+                assert!(line.contains(r#"host_id="15",host_name="West""#));
+                count += 1;
+            } else if line.starts_with("youshallnotpass_certificate_") {
+                assert!(line.contains(r#"certificate_id="8",certificate_name="West TLS""#));
+                count += 1;
+            } else {
+                assert!(!line.contains("host_name=") && !line.contains("certificate_name="));
+            }
+        }
+        assert_eq!(count, 7 + 5 + 1 + 3);
+        assert!(out.contains("youshallnotpass_rust_management_rss_bytes 456"));
+        assert!(out.contains("youshallnotpass_rust_public_cpu_percent 0.4"));
+        assert!(out.contains("youshallnotpass_ruby_management_rss_bytes 456"));
     }
 
     #[test]

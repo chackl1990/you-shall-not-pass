@@ -91,7 +91,8 @@ pub(super) fn allowed(path: &str, field: &str) -> bool {
             | "reset_totp"
             | "review_import"
             | "list_parent"
-    ) || fields::keys(k).contains(&field)
+    ) || k == "locks" && field == "source"
+        || fields::keys(k).contains(&field)
 }
 pub(super) fn insert(form: &mut BTreeMap<String, String>, key: &str, value: String) -> Result<()> {
     if key.ends_with("_ids") || key == "remove_keys" {
@@ -430,6 +431,9 @@ fn render_field(
     let v = &row[k];
     let label = match (kind, k) {
         ("hosts" | "streams", "name") => "Service name".to_string(),
+        ("hosts", "domains") => "Domains / Sources".to_string(),
+        ("hosts", "http3") => "HTTP/3".to_string(),
+        ("hosts", "cloudflare_only") => "Require Cloudflare connection".to_string(),
         ("hosts", "target") => "Destination".to_string(),
         ("hosts", "port") => "Forward port".to_string(),
         ("users" | "members", "name") => "Display name".to_string(),
@@ -486,7 +490,39 @@ fn render_field(
     } else {
         "col-md-6 col-xl-4"
     };
-    write!(out, r#"<div class="{size}" data-field="{k}">"#)?;
+    if matches!(k, "default_rule" | "conflict") {
+        let suffix = if k == "conflict" { " wins" } else { "" };
+        write!(
+            out,
+            r#"<div class="col-md-6" data-field="{k}"><fieldset class="rule-pair" id="f-{k}"><legend class="form-label">{label}</legend>"#
+        )?;
+        for (rule, caption, symbol) in [("deny", "Deny", "×"), ("allow", "Allow", "✓")] {
+            let checked = if v == rule || v.is_null() && (k == "conflict") == (rule == "deny") {
+                "checked"
+            } else {
+                ""
+            };
+            write!(
+                out,
+                r#"<label class="rule-{rule}"><input type="radio" name="{k}" value="{rule}" {checked}>
+<span class="rule-caption rule-{rule}"><span aria-hidden="true">{symbol}</span> {caption}{suffix}</span></label>"#
+            )?;
+        }
+        out.push_str("</fieldset></div>");
+        return Ok(());
+    }
+    let size = match k {
+        "allow_ids" => "col-md-6 rule-allow",
+        "deny_ids" => "col-md-6 rule-deny",
+        "cloudflare_only" => "col-12",
+        _ => size,
+    };
+    let marker = if k == "upstream_insecure" {
+        r#"id="upstream-risk""#
+    } else {
+        ""
+    };
+    write!(out, r#"<div class="{size}" data-field="{k}" {marker}>"#)?;
     if fields::BOOL.contains(&k) {
         let checked = if v == true { "checked" } else { "" };
         write!(
@@ -614,16 +650,21 @@ fn render_field(
     }
     if admin && kind == "hosts" && k == "target" {
         out.push_str(r#"<details class="mt-2"><summary>Connection and TLS diagnostics</summary>
-<label class="form-label mt-2">WebSocket path (optional)<input class="form-control" id="probe-path" placeholder="/socket" maxlength="1024"></label>
-<label class="form-check"><input class="form-check-input" id="probe-insecure" type="checkbox">Allow invalid certificates for this check only</label>
+<label class="form-label mt-2">WebSocket path (optional)<input class="form-control" id="probe-ws-path" placeholder="/socket" maxlength="1024"></label>
 <p class="text-secondary">The check connects to the configured destination directly. It does not forward credentials or follow redirects.</p>
 <button type="button" class="btn btn-primary" id="test-upstream">Test upstream connection</button>
 <div class="mt-2 text-break" role="status" id="probe-result"></div></details>"#);
     }
     if admin && kind == "hosts" && k == "certificate_id" {
-        out.push_str(r#"<button type="button" class="btn btn-sm mt-2" id="suggest-certificate">Find a matching certificate</button><div class="mt-1" role="status" id="match-result"></div>"#);
+        out.push_str(r#"<span class="form-hint" id="certificate-hint">Automatic selection prefers a matching wildcard certificate.</span><button type="button" class="btn btn-sm mt-2" id="suggest-certificate">Find a matching certificate</button><div class="mt-1" role="status" id="match-result"></div>"#);
     }
     match k{
+        "type" if kind=="hosts" => out.push_str(r#"<div id="console-description" hidden class="form-hint">The console uses its own management login over HTTPS. This hostname cannot serve other applications.</div><div id="console-conflict" class="alert alert-warning" role="alert" hidden>Remove assigned managers, custom locations and custom directives before changing the host to a management console.</div>"#),
+        "port" if kind=="hosts" => out.push_str(r#"<div id="console-port-hint" class="form-hint" hidden>To publish this management console on port 81, select Management console for the host type.</div>"#),
+        "acme_port" => out.push_str(r#"<div class="form-hint" id="acme-routing"></div>"#),
+        "upstream_http_version" => out.push_str(r#"<div class="form-hint" id="protocol-hint">HTTP/2 and HTTP/3 require HTTPS for clients, the upstream and all custom locations.</div>"#),
+        "cloudflare_only"=>out.push_str(r#"<div class="form-hint" id="cloudflare-rule-hint">Only accept requests from verified Cloudflare ranges. Use CF-Connecting-IP as the visitor address for access rules.</div>"#),
+        "http3"=>out.push_str(r#"<div class="form-hint" id="http3-hint">Publish UDP port 443 alongside TCP 443. Clients can still use HTTPS over TCP.</div>"#),
         "logic"=>out.push_str(r#"<div class="alert alert-warning mt-2" id="or-warning" hidden>With the default rule set to Allow, OR lets visitors from unmatched addresses in without signing in.</div>"#),
         "otp_bypass_ids"=>out.push_str(r#"<span class="form-hint">Only static IP and network lists can skip the second factor. Management sign-in always requires its own factors.</span>"#),
         "domains"=>out.push_str(r#"<span class="form-hint">Enter one domain or domain/folder per line. Use *.example.org for a wildcard.</span>"#),
@@ -658,6 +699,87 @@ fn warning(kind: &str) -> &'static str {
         ""
     }
 }
+// Imported rows can still contain invalid sources awaiting review. Build
+// links only for a concrete address and a validated optional path.
+fn public_url(kind: &str, row: &Value) -> Option<String> {
+    let (source, scheme) = match kind {
+        "hosts" => (
+            row["domains"]
+                .as_array()?
+                .iter()
+                .filter_map(Value::as_str)
+                .find(|domain| !domain.starts_with("*."))?,
+            if row["https_enabled"] == true {
+                "https"
+            } else {
+                "http"
+            },
+        ),
+        "streams" if row["login"] != "none" => (row["auth_domain"].as_str()?, "https"),
+        _ => return None,
+    };
+    let (host, suffix) = source.split_at(source.find('/').unwrap_or(source.len()));
+    if !management::valid_host(host, false)
+        || !suffix.is_empty() && (kind != "hosts" || !management::allowed_path(suffix))
+    {
+        return None;
+    }
+    let path = if kind == "streams" {
+        "/_gate/stream"
+    } else {
+        suffix
+    };
+    if host.contains(':') {
+        Some(format!("{scheme}://[{host}]{path}"))
+    } else {
+        Some(format!("{scheme}://{host}{path}"))
+    }
+}
+fn row_actions(html: &mut String, kind: &str, view: &Value, row: &Value) -> Result<()> {
+    let admin = view["admin"] == true;
+    if view["writable"] != true || !(admin || kind == "locks" && row["type"] == "soft") {
+        return Ok(());
+    }
+    if kind == "lists" && row["type"] == "feed" && row["enabled"] != false {
+        html.push_str(
+            r#"<button type="button" class="btn btn-sm" data-operation="refresh">Refresh</button>"#,
+        );
+    }
+    if kind == "streams" && row["login"] != "none" {
+        html.push_str(
+            r#"<button type="button" class="btn btn-sm" data-operation="revoke">Revoke</button>"#,
+        );
+    }
+    let label = if kind == "locks" { "Remove" } else { "Delete" };
+    write!(
+        html,
+        r#"<button type="button" class="btn btn-sm btn-outline-danger" data-operation="delete">{label}</button>"#
+    )?;
+    Ok(())
+}
+fn action_dialog(e: &Editor<'_>, kind: &str, view: &Value) -> String {
+    if view["writable"] != true || !(view["admin"] == true || kind == "locks") {
+        return String::new();
+    }
+    let auth = if e.admin { e.confirm() } else { String::new() };
+    let parent = view["parent"]["id"]
+        .as_i64()
+        .map(|n| format!(r#"<input type="hidden" name="list_id" value="{n}">"#))
+        .unwrap_or_default();
+    format!(
+        r#"<dialog id="credential-dialog" aria-labelledby="confirm-title">
+<form action="{}" method="post" data-sealed autocomplete="off">
+{}{parent}<input type="hidden" name="action"><input type="hidden" name="id"><input type="hidden" name="revision">
+<div class="card-body"><h2 class="h3" id="confirm-title">Confirm action</h2>
+<p id="confirm-message" class="text-break"></p><div data-credentials>{auth}</div></div>
+<div class="card-footer d-flex gap-2 justify-content-end">
+<button type="button" class="btn" data-cancel>Cancel</button><button type="submit" class="btn btn-danger">Confirm</button>
+</div></form></dialog>"#,
+        uri(kind),
+        e.signed()
+    )
+}
+
 fn list(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
     let admin = view["admin"] == true;
     let base = uri(kind);
@@ -683,10 +805,10 @@ fn list(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
     let mut columns = match kind {
         "hosts" => vec![
             ("name", "Name"),
+            ("enabled", "Status"),
             ("domains", "Domains / Sources"),
-            ("type", "Type"),
-            ("target", "Destination"),
-            ("login", "Login"),
+            ("type", "Host type"),
+            ("login", "Authentication"),
         ],
         "streams" => vec![
             ("name", "Name"),
@@ -715,37 +837,54 @@ fn list(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
         ],
         _ => return Err("unknown list".into()),
     };
+    columns.insert(0, ("id", "ID"));
     if kind == "users" {
         columns.push(("admin", "Administrator"));
     }
-    if kind != "locks" {
+    if !matches!(kind, "locks" | "hosts") {
         columns.push(("enabled", "Status"));
     }
     write!(
         html,
         r#"<section class="card"><div class="card-header d-flex flex-wrap gap-2"><h2 class="card-title me-auto">{title}</h2>{new}</div>
 <div class="card-body"><input type="search" data-filter="{kind}" class="form-control" placeholder="Filter {title}" aria-label="Filter {title}"></div>
-<div class="table-responsive"><table class="table table-vcenter card-table" data-list="{base}" id="{kind}" data-sort-by="0"><thead><tr>"#
+<div class="table-responsive"><table class="table table-vcenter card-table" data-list="{base}" id="{kind}" data-sort-by="1"><thead><tr>"#
     )?;
     for (_, label) in &columns {
         write!(html, "<th>{label}</th>")?;
     }
-    html.push_str("<th data-no-sort>Actions</th></tr></thead><tbody>");
+    if kind == "hosts" && admin {
+        html.push_str("<th data-no-sort>Delete</th>");
+    } else if kind != "hosts" {
+        html.push_str("<th data-no-sort>Actions</th>");
+    }
+    html.push_str("</tr></thead><tbody>");
     let rows = view["rows"].as_array().ok_or("missing rows")?;
     if rows.is_empty() {
         write!(
             html,
             r#"<tr data-sort-fixed><td class="text-secondary text-center p-4" colspan="{}">No entries yet.</td></tr>"#,
-            columns.len() + 1
+            columns.len() + usize::from(kind != "hosts" || admin)
         )?;
     }
     for row in rows {
         let id = management::id(row)?;
-        write!(html, r#"<tr data-row data-edit="{base}/{id}">"#)?;
+        let label = ["name", "username", "rule"]
+            .iter()
+            .filter_map(|&k| row[k].as_str())
+            .find(|s| !s.is_empty())
+            .unwrap_or_default();
+        let link = public_url(kind, row);
+        write!(
+            html,
+            r#"<tr data-row data-edit="{base}/{id}" data-id="{id}" data-version="{}" data-label="{}">"#,
+            text_value(&row["revision"]),
+            escape(label)
+        )?;
         for &(k, _) in &columns {
             let mut value = match row[k].as_bool() {
                 Some(true) if k == "enabled" => {
-                    r#"<span class="badge bg-green-lt">Enabled</span>"#.to_string()
+                    r#"<span class="badge bg-green-lt">Active</span>"#.to_string()
                 }
                 Some(false) if k == "enabled" => {
                     r#"<span class="badge bg-secondary-lt">Disabled</span>"#.to_string()
@@ -754,6 +893,58 @@ fn list(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
                 Some(false) => "No".into(),
                 None => text_value(&row[k]),
             };
+            match k {
+                "id" => {
+                    write!(
+                        html,
+                        r#"<td class="record-id"><a href="{base}/{id}" class="text-reset" aria-label="Edit ID {id}">{id}</a></td>"#
+                    )?;
+                    continue;
+                }
+                "type" | "login" | "connection_mode" => {
+                    if let Some((_, caption)) =
+                        options(kind, k).iter().find(|(key, _)| row[k] == *key)
+                    {
+                        value = escape(caption);
+                    }
+                }
+                "name" if kind == "hosts" => {
+                    value = if let Some(url) = link.as_deref() {
+                        format!(
+                            r#"<strong><a href="{url}" target="_blank" rel="noopener noreferrer" title="Open {url} in a new tab">{value}</a></strong>"#
+                        )
+                    } else {
+                        format!("<strong>{value}</strong>")
+                    };
+                }
+                "domains" => {
+                    value = row[k]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(text_value)
+                        .collect::<Vec<_>>()
+                        .join("<br>");
+                }
+                "incoming_port" => {
+                    let protocols = [("tcp", "TCP"), ("udp", "UDP")]
+                        .into_iter()
+                        .filter_map(|(k, p)| (row[k] == true).then_some(p))
+                        .collect::<Vec<_>>()
+                        .join(" / ");
+                    write!(value, " {protocols}")?;
+                    if let Some(url) = link.as_deref() {
+                        write!(
+                            value,
+                            r#"<br><a href="{url}" target="_blank" rel="noopener noreferrer">Authorize</a>"#
+                        )?;
+                    }
+                }
+                "enabled" if row["maintenance_enabled"] == true => {
+                    value.push_str(r#" <span class="badge bg-orange-lt">Maintenance</span>"#);
+                }
+                _ => {}
+            }
             if k == "target"
                 && !value.is_empty()
                 && let Some(n) = row["port"].as_i64()
@@ -768,22 +959,97 @@ fn list(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
             {
                 value = format!(r#"<time data-time="{n}">{n}</time>"#);
             }
-            write!(html, r#"<td class="text-wrap">{value}</td>"#)?;
+            write!(html, r#"<td class="text-wrap text-break">{value}</td>"#)?;
         }
-        html.push_str(r#"<td class="text-nowrap">"#);
+        if kind == "hosts" && !admin {
+            html.push_str("</tr>");
+            continue;
+        }
+        html.push_str(r#"<td><div class="d-flex justify-content-end gap-2">"#);
         if kind == "user_lists" && row["type"] == "local" {
             write!(
                 html,
                 r#"<a class="btn btn-sm" href="/members?list_id={id}">Members</a> "#
             )?;
         }
-        write!(
-            html,
-            r#"<a class="btn btn-sm" href="{base}/{id}">Edit</a></td></tr>"#
-        )?;
+        if kind != "hosts" {
+            write!(html, r#"<a class="btn btn-sm" href="{base}/{id}">Edit</a>"#)?;
+        }
+        row_actions(&mut html, kind, view, row)?;
+        html.push_str("</div></td></tr>");
     }
     html.push_str("</tbody></table></div></section>");
+    html.push_str(&action_dialog(e, kind, view));
     Ok(heading(e, kind, view, &html))
+}
+
+// Forms in the sign-in tab have their own operation binding and revision.
+// They never submit partially edited host or stream settings.
+fn protection(
+    html: &mut String,
+    e: &Editor<'_>,
+    kind: &str,
+    view: &Value,
+    id: Option<i64>,
+) -> Result<()> {
+    html.push_str(r#"<div class="tab-content"><section class="card-body tab-pane" id="panel-protection" role="tabpanel" aria-labelledby="tab-protection">"#);
+    if let Some(n) = id {
+        let form = e.security.as_deref().ok_or("missing security binding")?;
+        let signed = format!(
+            r#"{}<input type="hidden" name="scope" value="{kind}:{n}"><input type="hidden" name="source" value="service">"#,
+            ui::secure(e.csrf, form)
+        );
+        let confirm = if e.admin {
+            format!(r#"<div data-confirmation>{}</div>"#, e.confirm())
+        } else {
+            String::new()
+        };
+        let writable = view["writable"] == true;
+        if writable && e.admin {
+            write!(
+                html,
+                r#"<form method="post" action="/security" class="row g-2 align-items-end mb-3" data-sealed>{signed}
+<input type="hidden" name="action" value="save">
+<label class="form-label col-lg-5">Address, network, range or DNS name<input required class="form-control" name="rule" maxlength="255"></label>
+<label class="form-label col-lg-4">Action<select name="type" class="form-select"><option value="hard">Hard lock</option><option value="soft">Soft lock</option><option value="white">Security whitelist</option></select></label>
+{confirm}<div class="col-auto mb-2"><button type="submit" class="btn btn-primary">Add rule</button></div>
+</form>"#
+            )?;
+        }
+        html.push_str(r#"<div class="table-responsive"><table class="table table-vcenter"><thead><tr><th>Rule</th><th>Action</th><th>Expires</th><th></th></tr></thead><tbody>"#);
+        let rules = view["locks"].as_array().ok_or("missing locks")?;
+        if rules.is_empty() {
+            html.push_str(r#"<tr><td class="text-secondary" colspan="4">No rules for this service.</td></tr>"#);
+        }
+        for row in rules {
+            let rule = management::id(row)?;
+            let expiry = row["expires_at"]
+                .as_i64()
+                .map(|t| format!(r#"<time data-time="{t}">{t}</time>"#))
+                .unwrap_or_else(|| "—".into());
+            write!(
+                html,
+                "<tr><td>{}</td><td>{}</td><td>{expiry}</td><td>",
+                text_value(&row["rule"]),
+                text_value(&row["type"])
+            )?;
+            if writable && (e.admin || row["type"] == "soft") {
+                write!(
+                    html,
+                    r#"<form method="post" action="/security" data-sealed>{signed}
+<input type="hidden" name="id" value="{rule}"><input type="hidden" name="revision" value="{}"><input type="hidden" name="action" value="delete">
+{confirm}<button type="submit" class="btn btn-sm btn-outline-danger">Remove rule</button></form>"#,
+                    text_value(&row["revision"])
+                )?;
+            }
+            html.push_str("</td></tr>");
+        }
+        html.push_str("</tbody></table></div>");
+    } else {
+        html.push_str("<p>Save this service first. Then open it to manage sign-in locks and whitelist entries.</p>");
+    }
+    html.push_str("</section></div>");
+    Ok(())
 }
 
 fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
@@ -821,6 +1087,9 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
         html.push_str(r#"<div class="alert alert-warning">Reset the imported password before enabling this account.</div>"#);
     }
     let service_type = text_value(&row["type"]);
+    let locations_tls = view["location_tls"] != false;
+    let locations_basic = view["location_basic"] == true;
+    let has_certificate = row["certificate_id"].as_i64().is_some_and(|id| id > 0);
     let heading_text = if kind == "settings" {
         "Configuration"
     } else if id.is_some() {
@@ -830,7 +1099,7 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
     };
     write!(
         html,
-        r#"<form class="card resource-editor" {form_id} autocomplete="off" data-kind="{kind}" data-type="{service_type}" method="post" action="{base}" data-sealed>{versioned}
+        r#"<form class="card resource-editor" {form_id} autocomplete="off" data-kind="{kind}" data-type="{service_type}" data-location-tls="{locations_tls}" data-location-basic="{locations_basic}" data-certificate="{has_certificate}" method="post" action="{base}" data-sealed>{versioned}
 <input type="hidden" name="action" value="save"><div class="card-header"><h2 class="card-title me-auto">{heading_text}</h2><a href="{back}" class="btn-close" aria-label="Close"></a></div>"#
     )?;
     for (field, title) in [
@@ -912,8 +1181,11 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
             "tcp",
             "udp",
             "login",
+            "cloudflare_only",
             "default_rule",
             "conflict",
+            "deny_ids",
+            "allow_ids",
             "logic",
             "enabled",
         ];
@@ -936,14 +1208,14 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
                     text_value(key)
                 )?;
             }
-            body.push_str(r#"<div class="col-md-6" data-field="new_key"><label class="form-label">Create a named TOTP-only key<input class="form-control" name="new_key" maxlength="128"></label></div>"#);
+            body.push_str(r#"<div class="col-md-6" data-field="new_key"><label class="form-label">Create a named TOTP-only key<input class="form-control" id="f-new_key" name="new_key" maxlength="128"></label></div>"#);
         }
         if name == "Account" && matches!(kind, "users" | "members") {
             let required = if id.is_none() { "required" } else { "" };
             write!(
                 body,
-                r#"<div class="col-md-6"><label class="form-label">Password · minimum 10 characters<input name="password" type="password" minlength="10" class="form-control" autocomplete="new-password" data-secret disabled {required}></label></div>
-<div class="col-md-6"><label class="form-label">Repeat password<input name="confirm" type="password" minlength="10" class="form-control" autocomplete="new-password" data-secret disabled {required}></label></div>"#
+                r#"<div class="col-md-6"><label class="form-label">Password · minimum 10 characters<input id="f-password" name="password" type="password" minlength="10" class="form-control" autocomplete="new-password" data-secret disabled {required}></label></div>
+<div class="col-md-6"><label class="form-label">Repeat password<input id="f-confirm" name="confirm" type="password" minlength="10" class="form-control" autocomplete="new-password" data-secret disabled {required}></label></div>"#
             )?;
             if row["enrolled"] == true {
                 body.push_str(r#"<div class="col-12"><label class="form-check"><input class="form-check-input" type="checkbox" name="reset_totp" value="1">Clear authenticator enrollment</label></div>"#);
@@ -956,11 +1228,12 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
         let open = if general { "open" } else { "" };
         write!(
             html,
-            r#"<details class="card-body" {open}><summary class="h3">{name}</summary><div class="row g-3 mt-1">{body}</div></details>"#
+            r#"<details class="card-body" data-panel {open}><summary class="h3">{name}</summary><div class="row g-3 mt-1">{body}</div></details>"#
         )?;
     }
-    let confirm = e.confirm();
+    let confirm = format!(r#"<div data-confirmation>{}</div>"#, e.confirm());
     if writable {
+        let logs = id.filter(|_| resource(kind) && row["type"]!="management").map(|n|format!(r#"<a class="btn me-auto" href="/logs?log=access&amp;scope={kind}:{n}">View logs</a>"#)).unwrap_or_default();
         let routine = if resource(kind) && id.is_some() {
             "data-routine"
         } else {
@@ -968,10 +1241,13 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
         };
         write!(
             html,
-            r#"<div class="card-body" {routine}>{confirm}</div><div class="card-footer d-flex gap-2 justify-content-end"><a href="{back}" class="btn">Cancel</a><button type="submit" class="btn btn-primary">Save</button></div>"#
+            r#"<div class="card-body" {routine}>{confirm}</div><div class="card-footer d-flex gap-2 justify-content-end">{logs}<a href="{back}" class="btn">Cancel</a><button type="submit" class="btn btn-primary">Save changes</button></div>"#
         )?;
     }
     html.push_str("</form>");
+    if resource(kind) {
+        protection(&mut html, e, kind, view, id)?;
+    }
     if id.is_some() && kind != "settings" && view["writable"] == true {
         let mut extra = |action: &str, label: &str, class: &str, fields: &str| -> Result<()> {
             let auth = if kind == "locks" && !admin || matches!(action, "refresh" | "revoke") {
@@ -1010,31 +1286,6 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
                 "btn-outline-primary",
                 "",
             )?;
-            if let Some(revisions) = view["revisions"].as_array().filter(|a| !a.is_empty()) {
-                let mut options = String::from(
-                    r#"<label class="form-label mt-2">Saved revision<select name="snapshot" class="form-select">"#,
-                );
-                for rev in revisions {
-                    let n = management::id(rev)?;
-                    let time = rev["at"]
-                        .as_i64()
-                        .and_then(|ts| time::OffsetDateTime::from_unix_timestamp(ts).ok())
-                        .map(|v| v.to_string())
-                        .unwrap_or_default();
-                    write!(
-                        options,
-                        r#"<option value="{n}">#{n} · {} UTC</option>"#,
-                        escape(&time)
-                    )?;
-                }
-                options.push_str("</select></label>");
-                extra(
-                    "restore",
-                    "Restore previous revision",
-                    "btn-outline-warning",
-                    &options,
-                )?;
-            }
         }
         if admin || kind == "locks" && row["type"] == "soft" {
             extra(
@@ -1048,12 +1299,47 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
                 "",
             )?;
         }
+        if admin && resource(kind) {
+            for rev in view["revisions"].as_array().into_iter().flatten() {
+                let snapshot = management::id(rev)?;
+                let time = rev["at"].as_i64().ok_or("missing snapshot time")?;
+                write!(
+                    html,
+                    r#"<details class="revision-row card mt-3"><summary class="card-body">Previous version · <time data-time="{time}">{time}</time></summary>
+<div class="table-responsive"><table class="table mb-0"><thead><tr><th>Setting</th><th>Previous</th><th>Current</th></tr></thead><tbody>"#
+                )?;
+                let previous = rev["previous"]
+                    .as_object()
+                    .ok_or("missing revision changes")?;
+                for (field, old) in previous {
+                    write!(
+                        html,
+                        r#"<tr><td>{}</td><td><pre>{}</pre></td><td><pre>{}</pre></td></tr>"#,
+                        escape(&fields::label(field)),
+                        text_value(old),
+                        text_value(&row[field])
+                    )?;
+                }
+                if previous.is_empty() {
+                    html.push_str(r#"<tr><td colspan="3" class="text-secondary">No visible setting changes.</td></tr>"#);
+                }
+                write!(
+                    html,
+                    r#"</tbody></table></div><form class="card-body" method="post" action="{base}" data-sealed>{versioned}
+<input type="hidden" name="action" value="restore"><input type="hidden" name="snapshot" value="{snapshot}">
+{confirm}<button class="btn btn-outline-warning">Restore version</button></form></details>"#
+                )?;
+            }
+        }
     }
     if kind != "settings" {
         html = format!(
             r#"<dialog id="record-editor" aria-label="{} · {heading_text}">{html}</dialog>"#,
             title(kind)
         );
+    }
+    if writable {
+        html.push_str(include_str!("approval.html"));
     }
     Ok(heading(e, kind, view, &html))
 }
@@ -1221,7 +1507,14 @@ impl Console {
                 &ui::workspace("Authenticator", &e.plain(), &base, &html, e.admin, e.name),
             ));
         }
-        let location = if action == "duplicate" {
+        let location = if kind == "locks"
+            && e.get("source") == "service"
+            && let Some((kind, raw)) = e.get("scope").split_once(':')
+            && resource(kind)
+            && let Ok(n) = record_id(raw)
+        {
+            format!("/{kind}/{n}?saved=1#panel-protection")
+        } else if action == "duplicate" {
             format!("{base}/{}", management::id(&result)?)
         } else if kind == "members" && !e.get("list_id").is_empty() {
             format!("/members?list_id={}", record_id(e.get("list_id"))?)

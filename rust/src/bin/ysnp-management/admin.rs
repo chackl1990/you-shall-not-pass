@@ -392,13 +392,16 @@ impl Profile {
     }
 
     pub(super) fn form(&self, r: &Request, ip: IpAddr) -> Result<String> {
+        self.form_for(r, ip, &r.path)
+    }
+    pub(super) fn form_for(&self, r: &Request, ip: IpAddr, operation: &str) -> Result<String> {
         let session =
             URL_SAFE_NO_PAD.encode(Sha256::digest(r.cookies.get(COOKIE).ok_or("session")?));
         let binding = Binding {
             scope: SCOPE,
             ip,
             session: Some(&session),
-            operation: &r.path,
+            operation,
             csrf: r.cookies.get(CSRF).ok_or("nonce")?,
             login: None,
         };
@@ -442,6 +445,7 @@ impl Profile {
             "reason",
             "tag",
             "source",
+            "scope",
         ]
         .map(|k| r.form.get(k).map(String::as_str).unwrap_or(""));
         if fields.remove("intent").as_deref() != Some(&serde_json::to_string(&intent)?) {

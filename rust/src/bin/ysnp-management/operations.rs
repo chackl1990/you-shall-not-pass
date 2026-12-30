@@ -291,9 +291,7 @@ impl Request {
                 kind,
                 selected,
                 parent,
-            } => store::verified_read(data, |db| {
-                ysnp::management::view(db, name, &kind, selected, parent, lease.is_some())
-            }),
+            } => ysnp::management::view(data, name, &kind, selected, parent, lease.is_some()),
             Change { kind, change } => {
                 ysnp::management::execute(data, writer()?, name, &kind, change)
             }

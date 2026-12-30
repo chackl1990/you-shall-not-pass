@@ -90,6 +90,7 @@ fn item(kind: &str, row: &Value) -> Value {
         "tcp",
         "udp",
         "incoming_port",
+        "auth_domain",
         "target",
         "port",
         "login",
@@ -113,6 +114,9 @@ fn item(kind: &str, row: &Value) -> Value {
             out[k] = v.clone();
         }
     }
+    if kind == "hosts" {
+        out["https_enabled"] = json!(https_enabled(row));
+    }
     if kind == "lists" {
         out["count"] = json!(row["entries"].as_array().map_or(0, Vec::len));
     }
@@ -135,8 +139,53 @@ fn choices(db: &Connection, kind: &str) -> Result<Value> {
     Ok(Value::Array(rows))
 }
 
+fn versions(db: &Connection, key: &Secrets, kind: &str, row: &Value) -> Result<Value> {
+    let n = id(row)?;
+    let mut query = db.prepare("SELECT id,json_extract(payload,'$.at'),json_extract(payload,'$.snapshot') FROM records WHERE kind='revisions' AND json_extract(payload,'$.scope')=? ORDER BY id DESC LIMIT 10")?;
+    let mut items = query.query([format!("{kind}:{n}")])?;
+    let mut versions = Vec::new();
+    while let Some(item) = items.next()? {
+        let encrypted: String = item.get(2)?;
+        let prior = key
+            .decrypt(&encrypted)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        let Some(prior) = prior.filter(|old| old["id"] == n) else {
+            // Do not make the current settings inaccessible if a historic
+            // snapshot is damaged. It cannot be offered for rollback.
+            continue;
+        };
+        // Include only fields the current editor is allowed to display.
+        // TOTP secrets, imported credentials and metadata stay in the worker.
+        let mut changes = serde_json::Map::new();
+        for &field in fields::keys(kind) {
+            if prior[field] != row[field] {
+                changes.insert(field.into(), prior[field].clone());
+            }
+        }
+        versions.push(
+            json!({"id":item.get::<_,i64>(0)?,"at":item.get::<_,i64>(1)?,"previous":changes}),
+        );
+    }
+    Ok(Value::Array(versions))
+}
+
 pub fn view(
+    dir: &Path,
+    actor: &str,
+    kind: &str,
+    selected: Option<i64>,
+    parent: Option<i64>,
+    writable: bool,
+) -> Result<Value> {
+    crate::store::verified_secrets(dir, |db, key| {
+        records(db, key, actor, kind, selected, parent, writable)
+    })
+}
+
+fn records(
     db: &Connection,
+    key: &Secrets,
     actor: &str,
     kind: &str,
     selected: Option<i64>,
@@ -175,6 +224,15 @@ pub fn view(
             }
             view["revision"] = json!(digest(&row));
             let mut record = public(kind, &row, admin);
+            if kind == "hosts" {
+                let locations = row["locations"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                view["location_basic"] =
+                    json!(locations.iter().any(|r| r["access"]["login"] == "basic"));
+                view["location_tls"] = json!(locations.iter().all(|r| r["scheme"] == "https"));
+            }
             if kind == "lists" && row["type"] == "feed" {
                 view["source"] = crate::feeds::status(db, &crate::feeds::key(&row)?)?;
             }
@@ -201,14 +259,18 @@ pub fn view(
             {
                 record["type"] = json!("addresses");
             }
-            if resource(kind) && admin {
-                let mut q=db.prepare("SELECT id,json_extract(payload,'$.at') FROM records WHERE kind='revisions' AND json_extract(payload,'$.scope')=? ORDER BY id DESC LIMIT 20")?;
-                view["revisions"] = Value::Array(
-                    q.query_map([format!("{kind}:{n}")], |r| {
-                        Ok(json!({"id":r.get::<_,i64>(0)?,"at":r.get::<_,i64>(1)?}))
-                    })?
-                    .collect::<rusqlite::Result<_>>()?,
+            if resource(kind) {
+                let scope = format!("{kind}:{n}");
+                view["locks"] = Value::Array(
+                    all(db, "locks")?
+                        .iter()
+                        .filter(|rule| rule["scope"] == scope)
+                        .map(|rule| item("locks", rule))
+                        .collect(),
                 );
+            }
+            if resource(kind) && admin {
+                view["revisions"] = versions(db, key, kind, &row)?;
             }
             record
         };

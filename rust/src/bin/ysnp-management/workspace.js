@@ -28,7 +28,8 @@ const listViews = (() => {
     try { sessionStorage.setItem(key, JSON.stringify(next)); } catch {}
   }
   // Only confirmed row actions bubble past the confirmation handler.
-  document.addEventListener('submit', event => remember(event.target.closest('table[data-list]')));
+  document.addEventListener('submit', event => remember(event.target.closest('#credential-dialog')
+    ? document.querySelector('table[data-list]') : event.target.closest('table[data-list]')));
   document.addEventListener('click', event => {
     const row = event.target.closest('tr[data-edit]');
     if (!row || event.target.closest('button,form,input,select,label,summary') ||
@@ -366,3 +367,126 @@ document.querySelectorAll('select[multiple]').forEach(choiceList);
     }, 15000);
   }
 }
+
+// One signed form per table. Bind the row version and action when opening
+// the dialog, then encrypt them with the confirmation on submission.
+(() => {
+  const dialog = document.querySelector('#credential-dialog');
+  if (!dialog) return;
+  const form = dialog.querySelector('form');
+  const label = dialog.querySelector('#confirm-message');
+  const title = dialog.querySelector('#confirm-title');
+  const auth = dialog.querySelector('[data-credentials]');
+  const submit = dialog.querySelector('button[type=submit]');
+  const table = document.querySelector('table[data-list]');
+  const clear = () => {
+    for (const input of auth.querySelectorAll('input')) input.value = '';
+  };
+  dialog.addEventListener('close', clear);
+  dialog.querySelector('[data-cancel]').addEventListener('click', () => dialog.close());
+  table?.addEventListener('click', event => {
+    const button = event.target.closest('button[data-operation]');
+    if (!button || form.dataset.busy) return;
+    const row = button.closest('[data-row]');
+    const action = button.dataset.operation;
+    form.elements.namedItem('id').value = row.dataset.id;
+    form.elements.namedItem('revision').value = row.dataset.version;
+    form.elements.namedItem('action').value = action;
+    const target = row.dataset.label || '#' + row.dataset.id;
+    const remove = action === 'delete';
+    clear();
+    auth.hidden = !remove;
+    for (const input of auth.querySelectorAll('input')) input.required = remove;
+    title.textContent = button.textContent + ' confirmation';
+    label.textContent = remove ? button.textContent + ' “' + target + '”? This cannot be undone.'
+      : action === 'revoke' ? 'Revoke all active browser grants for “' + target + '”?'
+      : 'Refresh the entries in “' + target + '” now?';
+    submit.textContent = button.textContent;
+    submit.className = 'btn ' + (action === 'refresh' ? 'btn-primary' : 'btn-danger');
+    dialog.showModal();
+    const focus = remove && auth.querySelector('input');
+    (focus || submit).focus();
+  });
+})();
+
+function askAction(message, action = 'Continue', danger = false) {
+  const dialog = document.querySelector('#action-dialog');
+  if (!dialog) return Promise.resolve(window.confirm(message));
+  if (dialog.open) return Promise.resolve(false);
+  dialog.querySelector('h2').textContent = action;
+  dialog.querySelector('p').textContent = message;
+  const accept = dialog.querySelector('[value=accept]');
+  accept.textContent = action;
+  accept.className = danger ? 'btn btn-danger' : 'btn btn-primary';
+  dialog.returnValue = '';
+  return new Promise(resolve => {
+    dialog.addEventListener('close', () => resolve(dialog.returnValue === 'accept'), {once:true});
+    dialog.showModal();
+  });
+}
+
+// Progressive domain and trusted proxy inputs. A single named text area
+// keeps the original query format and allows pasting several entries.
+(() => {
+  for (const [field, group, item] of [['domains','domains','domain'],['trusted_proxies','proxies','proxy']]) {
+    const source = document.querySelector('form.resource-editor textarea#f-' + field);
+    if (!source) continue;
+    const list = document.createElement('div');
+    list.dataset[group] = '';
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn btn-sm';
+    button.setAttribute('data-add-' + item, '');
+    button.textContent = '+ Add ' + item;
+    const inputs = () => [...list.querySelectorAll('input')];
+    const sync = () => {
+      const fields = inputs();
+      fields[0].id = 'f-' + field;
+      source.value = fields.map(e => e.value.trim()).filter(Boolean).join('\n');
+      source.dispatchEvent(new Event('input'));
+    };
+    const finish = () => source.dispatchEvent(new Event('change'));
+    function add(value) {
+      const group = document.createElement('div');
+      group.className = 'input-group mb-2';
+      const input = document.createElement('input');
+      input.className = 'form-control';
+      input.autocapitalize = 'none';
+      input.spellcheck = false;
+      input.value = value;
+      input.setAttribute('aria-label', item === 'domain' ? 'Domain or source' : 'Trusted proxy');
+      input.addEventListener('input', sync);
+      input.addEventListener('change', finish);
+      input.addEventListener('paste', event => {
+        const text = event.clipboardData?.getData('text') || '';
+        const entries = text.split(/[\n,]+/).map(x => x.trim()).filter(Boolean);
+        if (entries.length < 2) return;
+        event.preventDefault();
+        input.value = entries.shift();
+        for (const entry of entries) add(entry);
+        sync();
+        finish();
+      });
+      const remove = document.createElement('button');
+      remove.className = 'btn btn-outline-secondary';
+      remove.type = 'button';
+      remove.textContent = 'Remove';
+      remove.setAttribute('data-remove-' + item, '');
+      remove.addEventListener('click', () => {
+        if (list.childElementCount > 1) group.remove();
+        else input.value = '';
+        sync();
+        finish();
+      });
+      group.append(input, remove);
+      list.append(group);
+      return input;
+    }
+    source.id = field + '-source';
+    source.hidden = true;
+    source.after(list, button);
+    for (const value of source.value.split('\n')) add(value.trim());
+    inputs()[0].id = 'f-' + field;
+    button.addEventListener('click', () => add('').focus());
+  }
+})();

@@ -4,6 +4,63 @@
   const form = document.querySelector('form.resource-editor');
   if (!form) return;
   const kind = form.dataset.kind;
+  // Enhance the server's expanded sections only when the tab controls
+  // are available. Keep each field in the same form throughout.
+  const sections = [...form.querySelectorAll(':scope > details[data-panel]')];
+  let activate = () => {};
+  if (sections.length > 1) {
+    const nav = document.createElement('div');
+    nav.className = 'nav nav-tabs px-2 pt-2';
+    nav.setAttribute('role', 'tablist');
+    nav.setAttribute('aria-label', 'Configuration sections');
+    const content = document.createElement('div');
+    content.className = 'tab-content';
+    sections[0].before(nav, content);
+    for (const [index, section] of sections.entries()) {
+      const tab = document.createElement('button');
+      const panel = document.createElement('section');
+      panel.className = 'tab-pane card-body' + (index ? '' : ' active show');
+      panel.id = 'editor-panel-' + index;
+      panel.setAttribute('role', 'tabpanel');
+      tab.type = 'button';
+      tab.textContent = section.querySelector('summary').textContent;
+      tab.className = 'nav-link' + (index ? '' : ' active');
+      tab.id = 'editor-tab-' + index;
+      tab.dataset.bsToggle = 'tab';
+      tab.dataset.bsTarget = '#' + panel.id;
+      tab.setAttribute('role', 'tab');
+      tab.setAttribute('aria-controls', panel.id);
+      tab.setAttribute('aria-selected', String(index === 0));
+      panel.setAttribute('aria-labelledby', tab.id);
+      nav.append(tab);
+      panel.append(section.querySelector(':scope > div'));
+      content.append(panel);
+      section.remove();
+    }
+    const protection = document.getElementById('panel-protection');
+    if (protection) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.id = 'tab-protection';
+      button.className = 'nav-link';
+      button.textContent = 'Sign-in protection';
+      button.dataset.bsToggle = 'tab';
+      button.dataset.bsTarget = '#panel-protection';
+      button.setAttribute('role', 'tab');
+      button.setAttribute('aria-controls', protection.id);
+      nav.append(button);
+      nav.addEventListener('shown.bs.tab', event => {
+        const footer = form.querySelector(':scope > .card-footer');
+        if (footer) footer.hidden = event.target === button;
+      });
+      if (location.hash === '#panel-protection') button.click();
+    }
+    activate = element => {
+      const panel = element.closest('.tab-pane');
+      if (panel && !panel.classList.contains('active'))
+        document.getElementById(panel.getAttribute('aria-labelledby'))?.click();
+    };
+  }
   const field = key => form.querySelector('#f-' + key);
   const visible = (keys, show) => {
     for (const key of keys.split(' ')) {
@@ -11,8 +68,74 @@
       if (row) row.hidden = !show;
     }
   };
-  const entry = key => field(key)?.value;
+  const entry = key => field(key)?.tagName === 'FIELDSET'
+    ? field(key).querySelector('input:checked')?.value : field(key)?.value;
   const checked = key => field(key)?.checked;
+  let priorForce;
+  const protocols = (proxy, consoleHost) => {
+    const force = field('force_ssl');
+    if (consoleHost) {
+      priorForce ??= force?.checked;
+      if (force) force.checked = true;
+    } else if (force && priorForce !== undefined) {
+      force.checked = priorForce;
+      priorForce = undefined;
+    }
+    const addDomain = form.querySelector('[data-add-domain]');
+    if (addDomain) addDomain.hidden = consoleHost;
+    const custom = document.getElementById('custom-locations');
+    if (custom) custom.hidden = !proxy;
+    const hint = id => document.getElementById(id);
+    const locations = entry('locations') || '[]';
+    const conflict = hint('console-conflict');
+    if (conflict) {
+      const blocked = consoleHost && (field('manager_ids')?.selectedOptions.length > 0 ||
+        Boolean(entry('advanced')?.trim()) || !/^\s*\[\s*\]\s*$/.test(locations));
+      conflict.hidden = !blocked;
+      const save = form.querySelector('button[type=submit]');
+      if (save) save.disabled = blocked;
+      hint('console-description').hidden = !consoleHost;
+    }
+    let locationsTLS = form.dataset.locationTls === 'true';
+    let basic = form.dataset.locationBasic === 'true';
+    if (field('locations')) {
+      try {
+        const routes = JSON.parse(locations);
+        locationsTLS = routes.every(route => route.scheme === 'https');
+        basic = routes.some(route => route.access?.login === 'basic');
+      } catch { return; }
+    }
+    const secure = consoleHost || force?.checked || (proxy && basic) ||
+      !['', 'none', undefined].includes(entry('login')) || (field('certificate_id') ? Number(entry('certificate_id')) > 0 : form.dataset.certificate === 'true');
+    for (const toggle of [field('http2'), field('http3')]) {
+      if (!toggle || toggle.disabled === !secure) continue;
+      if (secure) toggle.checked = toggle.dataset.preference !== 'false';
+      else {
+        toggle.dataset.preference = String(toggle.checked);
+        toggle.checked = false;
+      }
+      toggle.disabled = !secure;
+    }
+    if (secure && checked('http3')) field('http2').checked = true;
+    const version = field('upstream_http_version');
+    version.disabled = !proxy || !secure || entry('scheme') !== 'https' || !locationsTLS;
+    if (proxy && version.disabled) version.value = '1.1';
+    const acme = field('acme_port');
+    if (acme) {
+      acme.required = proxy && checked('acme_passthrough');
+      acme.disabled = !acme.required;
+      acme.min = 1;
+      acme.max = 65535;
+      const same = acme.value && acme.value === entry('port');
+      const routing = hint('acme-routing');
+      routing.textContent = 'HTTP-01 only → HTTP port ' + (acme.value || '—') + ' without the destination folder. ' +
+        'Application → ' + entry('scheme').toUpperCase() + ' port ' + (entry('port') || '—') + '.' +
+        (same ? ' Both ports match. Change the application port under General → Forward port if needed.' : '');
+      routing.classList.toggle('text-warning', Boolean(same));
+    }
+    const consoleHint = hint('console-port-hint');
+    if (consoleHint) consoleHint.hidden = !proxy || entry('scheme') !== 'https' || entry('port') !== '81';
+  };
   const update = () => {
     if (kind === 'hosts') {
       const type = entry('type') || form.dataset.type;
@@ -20,17 +143,19 @@
       const consoleHost = type === 'management';
       visible('scheme port target upstream_http_version proxy_redirect proxy_buffering proxy_request_buffering upstream_keepalive cache websockets tuning forward_auth maintenance_enabled offline_action', proxy);
       visible('redirect_code redirect_url preserve_path', type === 'redirect');
-      visible('acme_passthrough force_ssl error_page_mode persist_access_log access_log_url', !consoleHost);
-      visible('acme_port', checked('acme_passthrough') && !consoleHost);
+      visible('acme_passthrough', proxy);
+      visible('force_ssl error_page_mode persist_access_log access_log_url', !consoleHost);
+      protocols(proxy, consoleHost);
+      visible('acme_port', proxy && checked('acme_passthrough'));
       visible('upstream_host', proxy);
       const tls = entry('scheme') === 'https';
       visible('upstream_verify upstream_tls_name upstream_ca_pem', proxy && tls);
       visible('upstream_insecure', proxy && tls && !checked('upstream_verify'));
       for (const prefix of ['maintenance', 'offline']) {
         const mode = entry(prefix + '_action');
-        const active = proxy && (prefix === 'offline' || checked('maintenance_enabled'));
+        const active = proxy;
         visible(prefix + '_action', active);
-        visible(prefix + '_html', active && mode === 'html');
+        visible(prefix + '_html', active && ['html', 'target'].includes(mode));
         for (const key of ['target', 'scheme', 'port']) visible(prefix + '_' + key, active && mode === 'target');
       }
     }
@@ -47,9 +172,9 @@
       visible('user_list_ids', ['basic', 'gui', 'gui_totp'].includes(login));
       visible('otp_bypass_ids', ['gui', 'gui_totp', 'totp'].includes(login));
       visible('new_key', login === 'totp');
-      visible('access_log_paths', entry('access_log_url') === 'allowlist');
+      visible('access_log_paths', entry('access_log_url') === 'allowlist' && entry('type') !== 'management');
       const warning = form.querySelector('#or-warning');
-      if (warning) warning.hidden = entry('logic') !== 'or' || entry('default_rule') !== 'allow' || login === 'none';
+      if (warning) warning.hidden = entry('logic') !== 'or' || entry('default_rule') !== 'allow';
     }
     if (kind === 'lists') {
       const type = entry('type');
@@ -59,6 +184,13 @@
       visible('column', type === 'feed' && entry('format') !== 'plain');
     }
   };
+  if (kind === 'hosts') {
+    for (const key of ['locations', 'certificate_id', 'port', 'acme_port', 'advanced', 'manager_ids']) {
+      const el = field(key);
+      el?.addEventListener('input', update);
+      if (key === 'locations') el?.addEventListener('change', update);
+    }
+  }
   form.addEventListener('change', event => {
     if (kind === 'hosts') {
       if (event.target === field('http2') && !checked('http2')) field('http3').checked = false;
@@ -69,6 +201,7 @@
     update();
   });
   form.addEventListener('invalid', event => {
+    activate(event.target);
     for (let node = event.target.parentElement; node && node !== form; node = node.parentElement) {
       if (node.tagName === 'DETAILS') node.open = true;
       if (node.hasAttribute('data-field')) node.hidden = false;
@@ -125,7 +258,7 @@
     row.append(label, input);
     box.append(row);
     if (key === 'client_body_buffer_size') {
-      for (const [preset, caption] of [['streaming', 'Stream uploads'], ['upload', 'Buffer uploads'], ['default', 'Standard buffer']]) {
+      for (const [preset, caption] of [['streaming', 'Streaming'], ['upload', 'Upload · 256 KiB'], ['default', 'Standard · 128 KiB']]) {
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'btn btn-sm me-1 mt-1';
@@ -149,7 +282,35 @@
 (() => {
   'use strict';
   window.askAction ??= async message => window.confirm(message);
-  const target = ['action', 'id', 'revision', 'snapshot', 'report', 'plan', 'certificate', 'slug', 'sha', 'version', 'reason', 'tag', 'source'];
+  // The dialog has no network action and its password fields have no
+  // names. Only auth.js can submit the requested credentials, sealed.
+  const approval = document.getElementById('editor-approval');
+  const askCredentials = async (container, label) => {
+    const dialog = approval.content.firstElementChild.cloneNode(true);
+    const password = dialog.querySelector('#credential-password');
+    const code = dialog.querySelector('#credential-code');
+    const input = container.querySelector('[data-key=admin_password]');
+    const second = container.querySelector('[data-key=admin_code]');
+    if (!input) return false;
+    code.disabled = !second;
+    code.closest('label').hidden = !second;
+    dialog.querySelector('h2').textContent = label;
+    const finished = new Promise(resolve => dialog.addEventListener('close', resolve, {once:true}));
+    dialog.querySelector('[value=cancel]').addEventListener('click', () => dialog.close('cancel'));
+    document.body.append(dialog);
+    dialog.showModal();
+    password.focus();
+    await finished;
+    const ok = dialog.returnValue === 'accept' && password.value && (!second || code.value);
+    if (ok) {
+      input.value = password.value;
+      if (second) second.value = code.value;
+    }
+    password.value = code.value = '';
+    dialog.remove();
+    return Boolean(ok);
+  };
+  const target = ['action', 'id', 'revision', 'snapshot', 'report', 'plan', 'certificate', 'slug', 'sha', 'version', 'reason', 'tag', 'source', 'scope'];
   for (const form of document.querySelectorAll('form[data-sealed]')) {
     const intent = document.createElement('input');
     intent.type = 'hidden';
@@ -158,11 +319,13 @@
     intent.disabled = true;
     form.append(intent);
     const routine = form.querySelector('[data-routine]');
+    const credentials = approval && form.querySelector('[data-confirmation]');
     let send = false;
     let pending = false;
-    if (routine) {
-      routine.hidden = true;
-      for (const field of routine.querySelectorAll('[data-secret]')) field.required = false;
+    if (routine) routine.hidden = true;
+    if (credentials) {
+      credentials.hidden = true;
+      for (const field of credentials.querySelectorAll('[data-secret]')) field.required = false;
     }
     const original = routine && new FormData(form);
     form.addEventListener('formdata', event => {
@@ -185,30 +348,34 @@
       }
       const data = new FormData(form);
       intent.value = JSON.stringify(target.map(key => data.get(key) || ''));
-      if (!routine || !routine.hidden || send) {
+      if (!credentials || send) {
         send = false;
         return;
       }
       event.preventDefault();
       event.stopImmediatePropagation();
       pending = true;
-      data.delete('_form');
-      data.delete('_sealed');
-      data.set('resource_path', '/' + form.dataset.kind + '/' + data.get('id'));
       let required = true;
+      if (routine) {
+        data.delete('_form');
+        data.delete('_sealed');
+        data.set('resource_path', '/' + form.dataset.kind + '/' + data.get('id'));
+        try {
+          const response = await fetch('/resource-confirmation', {method: 'POST', credentials: 'same-origin',
+            body: new URLSearchParams(data), cache: 'no-store', redirect: 'error'});
+          if (response.ok) required = (await response.json()).required !== false;
+        } catch { /* Leave confirmation enabled. */ }
+      }
       try {
-        const response = await fetch('/resource-confirmation', {method: 'POST', credentials: 'same-origin',
-          body: new URLSearchParams(data), cache: 'no-store', redirect: 'error'});
-        if (response.ok) required = (await response.json()).required !== false;
-      } catch { /* Leave confirmation enabled. */ }
-      pending = false;
-      if (required) {
-        routine.hidden = false;
-        for (const field of routine.querySelectorAll('[data-secret]')) field.required = true;
-        routine.querySelector('input')?.focus();
-      } else {
+        const label = event.submitter?.textContent.trim() || 'Confirm changes';
+        if (required && !await askCredentials(credentials, label)) return;
+        pending = false;
         send = true;
         form.requestSubmit();
+      } finally {
+        send = pending = false;
+        // The encryption handler has already copied the strings by now.
+        for (const input of credentials.querySelectorAll('[data-secret]')) input.value = '';
       }
     });
   }

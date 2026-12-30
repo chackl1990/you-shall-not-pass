@@ -289,7 +289,7 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
                 matches!(
                     *p,
                     "/certificates" | "/monitoring" | "/backups" | "/settings"
-                ) || records::kind(p).is_some() && raw_path.ends_with("?saved=1")
+                ) || raw_path.ends_with("?saved=1") && records::parse(p).is_ok_and(|v| v.is_some())
                     || p.strip_prefix("/certificates/")
                         .is_some_and(|id| record_id(id).is_ok())
             })
@@ -1695,6 +1695,12 @@ mod tests {
         let js = include_str!("workspace.js");
         let shared = include_str!("../../../../app/public/gate.js");
         let tables = shared.split_once("// The select stays").unwrap().0.trim();
+        // The sealed row dialog is shared by the table. Submit events must
+        // remember the table even when its form sits outside that table.
+        let (state, events) = tables.split_once("// Only confirmed row actions").unwrap();
+        let (_, events) = events
+            .split_once("document.addEventListener('click',")
+            .unwrap();
         let theme = &shared[shared
             .find("  const root = document.documentElement;")
             .unwrap()
@@ -1708,7 +1714,13 @@ mod tests {
             .split_once("})();")
             .unwrap()
             .0;
-        assert!(js.contains(tables) && js.contains(theme.trim()) && js.contains(channel));
+        assert!(
+            js.contains(state)
+                && js.contains(events)
+                && js.contains(theme.trim())
+                && js.contains(channel)
+        );
+        assert!(js.contains("event.target.closest('#credential-dialog')"));
         assert!(
             !js.replace("fetch('/api/monitoring', {", "")
                 .contains("fetch(")

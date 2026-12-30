@@ -282,7 +282,7 @@ mod tests {
     use serde_json::json;
     use std::{
         fs,
-        os::unix::fs::{PermissionsExt, symlink},
+        os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink},
         path::PathBuf,
     };
 

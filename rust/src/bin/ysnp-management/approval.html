@@ -1,0 +1,24 @@
+<template id="editor-approval">
+<dialog id="credential-dialog" aria-labelledby="credential-title">
+<form method="dialog" autocomplete="off">
+<div class="card-body"><h2 class="card-title" id="credential-title">Confirm changes</h2>
+<label class="form-label">Confirm your password<input class="form-control" type="password" id="credential-password" autocomplete="current-password" maxlength="512" autofocus required></label>
+<label class="form-label">Authenticator code<input class="form-control" type="password" id="credential-code" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required></label>
+</div><div class="card-footer d-flex gap-2 justify-content-end">
+<button type="button" class="btn" value="cancel">Cancel</button>
+<button type="submit" class="btn btn-primary" value="accept">Confirm</button>
+</div></form></dialog>
+</template>
+
+<dialog id="action-dialog" aria-labelledby="action-title" aria-describedby="action-message">
+  <form method="dialog">
+    <div class="card-body">
+      <h2 class="card-title mb-2" id="action-title"></h2>
+      <p class="mb-0 text-secondary text-break" id="action-message"></p>
+    </div>
+    <div class="card-footer d-flex gap-2 justify-content-end">
+      <button class="btn" value="cancel" autofocus>Cancel</button>
+      <button class="btn btn-primary" value="accept">Continue</button>
+    </div>
+  </form>
+</dialog>

@@ -114,7 +114,7 @@ pub fn verified_read<T>(dir: &Path, read: impl FnOnce(&Connection) -> Result<T>)
     verified_secrets(dir, |db, _| read(db))
 }
 
-fn verified_secrets<T>(
+pub(crate) fn verified_secrets<T>(
     dir: &Path,
     read: impl FnOnce(&Connection, &Secrets) -> Result<T>,
 ) -> Result<T> {

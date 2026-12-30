@@ -1280,6 +1280,7 @@ dependencies = [
  "httparse",
  "libc",
  "rcgen",
+ "ring",
  "rusqlite",
  "rustls",
  "serde",
@@ -1290,6 +1291,7 @@ dependencies = [
  "subtle",
  "tokio",
  "ureq",
+ "x509-parser",
 ]
 
 [[package]]

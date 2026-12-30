@@ -104,7 +104,43 @@ pub fn angie() -> Result<()> {
             return Err("unsafe Angie input".into());
         }
     }
-    let mut devices = Vec::new();
+    let config = gateway_dir("/run/config", 0)?;
+    let mut inputs = vec![
+        "/run/config/routes.conf".to_owned(),
+        "/run/config/gateway.pem".to_owned(),
+        "/run/config/gateway.key".to_owned(),
+        "/run/config/http01.conf".to_owned(),
+    ];
+    // Only the startup renderer can populate this root-owned tmpfs. Never
+    // grant recursive read access to the directory or to the source backup.
+    for entry in fs::read_dir("/run/config")? {
+        let name = entry?.file_name();
+        let name = name.to_str().ok_or("invalid config name")?;
+        if let Some(pair) = name.strip_prefix("server-") {
+            let (id, ext) = pair.split_once('.').ok_or("invalid certificate name")?;
+            if !matches!(ext, "pem" | "key")
+                || id.parse::<std::num::NonZeroU64>()?.to_string() != id
+                || inputs.len() >= 1028
+            {
+                return Err("invalid certificate path".into());
+            }
+            inputs.push(format!("/run/config/{name}"));
+        }
+    }
+    for path in &inputs {
+        let meta = fs::symlink_metadata(path)?;
+        if !meta.is_file()
+            || meta.uid() != 0
+            || meta.gid() != 101
+            || meta.mode() & 0o7777 != 0o440
+            || meta.nlink() != 1
+            || meta.dev() != config
+        {
+            return Err("unsafe generated Angie input".into());
+        }
+        paths.push((path, READ));
+    }
+    let mut devices = vec![config];
     for (name, limit) in [("/var/log/angie", 32u64), ("/var/cache/angie", 96)] {
         let st = flags(name)?;
         let mut info: libc::statfs = unsafe { std::mem::zeroed() };
@@ -314,4 +350,30 @@ pub fn authorize_once(listener: OwnedFd, pid: i32) -> Result<()> {
     checked(unsafe { libc::ioctl(fd, libc::SECCOMP_IOCTL_NOTIF_SEND, &resp) } as _)?;
     drop(listener);
     Ok(())
+}
+
+/// Dedicated setgid tmpfs. The generating UID owns the directory, while
+/// Angie has traversal and selected read grants, never write access.
+pub fn gateway_dir(name: &str, uid: u32) -> Result<u64> {
+    use std::{ffi::CString, fs, os::unix::fs::MetadataExt};
+    let parent = fs::symlink_metadata(name)?;
+    let path = CString::new(name)?;
+    let mut info: libc::statfs = unsafe { std::mem::zeroed() };
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    checked(unsafe { libc::statfs(path.as_ptr(), &mut info) } as _)?;
+    checked(unsafe { libc::statvfs(path.as_ptr(), &mut st) } as _)?;
+    let required = libc::ST_NOEXEC | libc::ST_NOSUID | libc::ST_NODEV;
+    if fs::canonicalize(name)? != std::path::Path::new(name)
+        || !parent.is_dir()
+        || parent.uid() != uid
+        || parent.gid() != 101
+        || parent.mode() & 0o7777 != 0o2750
+        || i128::from(info.f_type) != i128::from(libc::TMPFS_MAGIC)
+        || st.f_flag & (required | libc::ST_RDONLY) != required
+        || st.f_blocks == 0
+        || st.f_blocks.saturating_mul(st.f_frsize) > (8 << 20)
+    {
+        return Err("invalid gateway tmpfs".into());
+    }
+    Ok(parent.dev())
 }

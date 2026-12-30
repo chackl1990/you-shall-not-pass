@@ -18,63 +18,6 @@ struct Status {
     previous: Option<String>,
 }
 
-const STYLE: &str = r#"
-:root{color-scheme:light;--bg:#f4f6fa;--card:#fff;--ink:#17243a;--sub:#52647d;--line:#dbe3ec;--blue:#1759bb;--tint:#edf5ff;--nav:#102239}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif}
-h1,h2,p,dl{margin:0}h1{font-size:clamp(1.7rem,4vw,2.1rem);letter-spacing:-.04em;line-height:1.2}
-h2{font-size:1.15rem;letter-spacing:-.02em}h2+p,h1+p{margin-top:.35rem}
-p,dt,small{color:var(--sub)}small{font-size:.875rem;display:block}
-a{color:var(--blue)}code{font: .85rem/1.5 ui-monospace,monospace;overflow-wrap:anywhere}
-.kicker{font-size:.74rem;letter-spacing:.11em;text-transform:uppercase;font-weight:700;color:var(--blue);margin-bottom:.55rem}
-.layout{display:grid;grid-template-columns:15rem minmax(0,1fr);min-height:100vh}
-aside{background:var(--nav);padding:2rem 1.15rem;color:#fff;display:flex;flex-direction:column;gap:2.5rem}
-.brand{font-size:1.06rem;font-weight:700;letter-spacing:-.025em}
-.brand small{color:#aac4e1;font-weight:400;letter-spacing:0;margin-top:.25rem}
-nav a,.logout{display:block;color:#e5eefa;text-decoration:none;padding:.75rem .9rem;border-radius:.5rem}
-nav a[aria-current],nav a:hover,.logout:hover{background:#234260;color:#fff}
-aside form{margin-top:auto}.logout{background:none;border:1px solid #536c88;width:100%}
-main{width:min(100%,65rem);margin-inline:auto;padding:clamp(1rem,4vw,3rem);display:grid;align-content:start;gap:1.25rem}
-header,.flex{display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap}
-section,.card{background:var(--card);border:1px solid var(--line);border-radius:.9rem;padding:clamp(1rem,3vw,1.55rem);box-shadow:0 2px 6px #0e22300a}
-section{scroll-margin:1rem}
-dl{display:grid;grid-template-columns:1fr 1fr;gap:1rem;margin-top:1.25rem;padding-top:1.15rem;border-top:1px solid var(--line)}
-dt{font-size:.86rem}dd{margin:.4rem 0 0;font-weight:600}
-dd code{word-break:break-all}
-fieldset{border:0;padding:0;margin:0;min-width:0}legend{padding:0;font-size:1.15rem;font-weight:700;letter-spacing:-.02em}
-.choices{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.75rem;margin:1.05rem 0}
-.choice{cursor:pointer;display:flex;gap:.55rem;align-items:flex-start;padding:.95rem;border:1px solid var(--line);border-radius:.6rem}
-.choice:has(:checked){background:var(--tint);border-color:var(--blue)}
-.choice small{margin-top:.25rem}input[type=radio]{flex-shrink:0;margin:.23rem 0 0;accent-color:var(--blue);height:1rem;width:1rem}
-label.field{display:block;font-weight:600;font-size:.9rem}
-input:not([type=hidden],[type=radio]),button{font:inherit;border:1px solid var(--line);border-radius:.5rem;min-height:2.8rem;padding:.65rem .95rem}
-input:not([type=hidden],[type=radio]){width:100%;margin-top:.35rem;background:var(--card);color:var(--ink);font-weight:400}
-input::placeholder{color:var(--sub)}
-button{cursor:pointer;font-weight:600;color:#fff;background:var(--blue);border-color:transparent}
-button:hover{filter:brightness(.91)}:focus-visible{outline:3px solid #e29b23;outline-offset:3px}
-.confirm{display:flex;gap:.85rem;align-items:flex-end;flex-wrap:wrap;margin-top:1rem}
-.confirm label{flex:1 1 14rem}.confirm button{flex:0 1 auto}
-.note,.notice{border-radius:.55rem;background:var(--tint);padding:.9rem 1rem;color:var(--ink);overflow-wrap:anywhere}
-.notice{border-left:4px solid var(--blue);white-space:pre-wrap}
-.note code{display:block;margin-top:.35rem}
-.tag{color:var(--blue);font-weight:600;overflow-wrap:anywhere}
-.totals{grid-template-columns:repeat(auto-fit,minmax(7rem,1fr));margin:0;padding:0;border:0}
-.totals dd{font-size:1.55rem;font-weight:650;font-variant-numeric:tabular-nums;margin:0}
-.records{overflow:auto;min-width:0}.records table{width:100%;margin-top:.7rem;border-collapse:collapse;font-size:.92rem}
-.records td,.records th{padding:.75rem .4rem;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}
-.records thead th{color:var(--sub);font-weight:500;white-space:nowrap}
-.records tbody tr:last-child>*{border-bottom:0}
-.records td.domains{min-width:10rem;overflow-wrap:anywhere}
-.records bdi{display:block}
-.entry{min-height:100vh;display:grid;place-items:center;padding:1rem}
-.entry main{padding:0;max-width:26rem}.entry h1{font-size:1.65rem}
-.entry form,.entry .notice{margin-top:1.35rem}
-.entry button{width:100%;margin-top:1rem}
-@media(max-width:60rem){.choices,dl{grid-template-columns:1fr}.choice{padding:.75rem}}
-@media(max-width:45rem){.layout{grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr}aside{padding:1rem;display:grid;grid-template-columns:1fr auto;align-items:center;gap:1rem}aside form{grid-area:1/2;margin:0}nav{grid-column:1/-1;display:flex;flex-wrap:wrap}nav a{padding:.6rem .8rem}.confirm button{width:100%}}
-@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#0e1929;--card:#16263b;--ink:#ebf3fc;--line:#374d67;--sub:#b1c2d8;--blue:#89bfff;--tint:#1f3855}button:not(.logout){background:#185dbf}}
-"#;
-
 fn escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -83,45 +26,301 @@ fn escape(s: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-fn document(title: &str, body: &str) -> String {
-    format!(
-        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer"><title>{title}</title><style>{STYLE}</style></head><body>{body}</body></html>"#
-    )
-}
 fn hidden(csrf: &str) -> String {
     format!(
         r#"<input type="hidden" name="_csrf" value="{}">"#,
         escape(csrf)
     )
 }
-fn notice(message: &str) -> String {
-    if message.is_empty() {
+// The anonymous page shares the portal's local stylesheet, without a
+// product name, logo, administration assets or credentials in the URL.
+pub(super) fn login(csrf: &str, message: &str) -> String {
+    let hidden = hidden(csrf);
+    let status = if message.is_empty() {
         String::new()
     } else {
         format!(
-            r#"<div class="notice" role="status">{}</div>"#,
+            r#"<div class="alert alert-danger" role="alert">{}</div>"#,
             escape(message)
         )
-    }
+    };
+    format!(
+        r#"<!doctype html>
+<html lang="en" data-bs-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Access</title>
+  <link rel="stylesheet" href="/login/form.css">
+</head>
+<body>
+<div class="page page-center">
+  <main class="container container-tight py-5">
+    <div class="card card-md">
+      <div class="card-body">
+        <h1 class="h2 mb-3">Sign in</h1>
+        {status}
+        <p class="text-secondary">Enter the latest one-time code from the server console. It expires after 10 minutes.</p>
+        <form method="post" action="/login">
+          {hidden}
+          <label class="form-label" for="token">One-time code</label>
+          <input id="token" class="form-control mb-3" type="password" name="token" autocomplete="one-time-code" spellcheck="false" required>
+          <button type="submit" class="btn btn-primary w-100 mt-2">Sign in</button>
+        </form>
+      </div>
+    </div>
+  </main>
+</div>
+</body></html>"#
+    )
 }
 
-// Keep software names and operating instructions behind authentication.
-pub(super) fn login(csrf: &str, message: &str) -> String {
-    let hidden = hidden(csrf);
-    let status = notice(message);
-    document(
-        "Sign in",
-        &format!(
-            r#"<div class="entry"><main><div class="card">
-<h1>Administrator sign-in</h1>
-<p>Enter the one-time code you generated in the server console.</p>
-{status}
-<form method="post" action="/login">{hidden}
-<label class="field">One-time code<input type="password" name="token" autocomplete="one-time-code" spellcheck="false" required></label>
-<button type="submit">Sign in</button>
-</form></div></main></div>"#
-        ),
+fn nav_link(current: &str, path: &str, label: &str, icon: &str) -> String {
+    let active = if current == path {
+        r#" selected" aria-current="page"#
+    } else {
+        ""
+    };
+    format!(
+        r#"<li class="nav-item">
+      <a class="nav-link{active}" href="{path}">
+        <svg class="icon me-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{icon}"/></svg>{label}
+      </a>
+    </li>"#
     )
+}
+
+// Match the shared console layout. Only expose routes implemented by the
+// Rust server. Account operations remain separate from application access.
+fn administration(title: &str, hidden: &str, current: &str, content: &str) -> String {
+    let overview = nav_link(
+        current,
+        "/",
+        "Overview",
+        "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
+    );
+    let hosts = nav_link(
+        current,
+        "/hosts",
+        "Hosts",
+        "M3 4h18v6H3z M3 14h18v6H3z M6 7h1 M6 17h1",
+    );
+    let streams = nav_link(current, "/streams", "Streams", "M3 7h18l-4 -4 M21 17H3l4 4");
+    let security = nav_link(
+        current,
+        "/locks",
+        "Security",
+        "M5 10h14v11H5z M8 10V7a4 4 0 0 1 8 0v3 M12 14v3",
+    );
+    let logs = nav_link(
+        current,
+        "/logs",
+        "Logs",
+        "M5 3h14v18H5z M9 8h6 M9 12h6 M9 16h4",
+    );
+    let inventory = nav_link(
+        current,
+        "/inventory",
+        "Inventory",
+        "M9 5h12 M9 12h12 M9 19h12 M3 5h1 M3 12h1 M3 19h1",
+    );
+    let migration = nav_link(
+        current,
+        "/compatibility",
+        "Migration check",
+        "M12 3 3 6v5q1 7 9 10 8-3 9-10V6z M8 12l3 3 5-6",
+    );
+    let updates = nav_link(
+        current,
+        "/updates",
+        "Updates",
+        "M3 12a9 9 0 1 1 3 6.7 M3 5v7h7 M12 7v9 M8 12l4 4 4-4",
+    );
+    let version = env!("CARGO_PKG_VERSION");
+    format!(
+        r##"<!doctype html>
+<html lang="en" data-bs-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>{title} · YouShallNotPass</title>
+  <link rel="icon" type="image/svg+xml" href="/_gate/icon.svg">
+  <link rel="stylesheet" href="/_gate/tabler.min.css">
+  <link rel="stylesheet" href="/_gate/gate.css">
+  <script src="/_gate/tabler.min.js" defer></script>
+  <script src="/_gate/gate.js" defer></script>
+</head>
+<body>
+<div class="page">
+  <aside class="navbar navbar-vertical navbar-expand-lg" data-bs-theme="dark">
+    <div class="container-fluid">
+      <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navigation" aria-controls="navigation" aria-expanded="false" aria-label="Toggle navigation"><span class="navbar-toggler-icon"></span></button>
+      <a class="navbar-brand" href="/" aria-label="YouShallNotPass">
+        <img src="/_gate/mark.svg" width="44" height="44" alt="">
+        <span>YouShall<span class="brand-accent">NotPass</span></span>
+      </a>
+      <nav class="collapse navbar-collapse" id="navigation" aria-label="Management">
+        <ul class="navbar-nav mx-2">
+          <li class="nav-label">Workspace</li>
+          {overview}
+          {hosts}
+          {streams}
+          {inventory}
+          <li class="nav-label">Operations</li>
+          {security}
+          {logs}
+          {migration}
+          {updates}
+        </ul>
+        <dl class="sidebar-versions" aria-label="Software versions">
+          <dt>YouShallNotPass</dt><dd>{version}</dd>
+        </dl>
+      </nav>
+    </div>
+  </aside>
+  <div class="page-wrapper">
+    <header class="navbar px-2">
+      <div class="container-xl">
+        <span class="text-secondary small"><span class="status-dot bg-green me-2"></span>Management console</span>
+        <div class="ms-auto d-flex align-items-center gap-3">
+          <button type="button" class="btn btn-icon btn-ghost-secondary" id="theme" title="Toggle color theme" aria-label="Toggle color theme">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path fill="currentColor" d="M12 3a9 9 0 0 1 0 18Z"/></svg>
+          </button>
+          <span class="d-flex align-items-center"><span class="avatar avatar-sm bg-teal-lt me-2" aria-hidden="true">A</span>Administrator</span>
+          <form method="post" action="/logout">{hidden}<button type="submit" class="btn btn-sm">Sign out</button></form>
+        </div>
+      </div>
+    </header>
+    <main class="container-xl py-3">
+      <div class="page-header mb-3 mt-0"><div class="row align-items-center">
+        <div class="col"><div class="page-pretitle">Administration</div><h1 class="page-title">{title}</h1></div>
+        <div class="col-auto"><span class="badge bg-orange-lt">Rust preview</span></div>
+      </div></div>
+      {content}
+    </main>
+    <footer class="footer mt-auto"><div class="container-xl d-flex flex-wrap gap-1 justify-content-between"><span>YouShallNotPass</span><span>Private testing only</span></div></footer>
+  </div>
+</div>
+</body></html>"##
+    )
+}
+
+pub(super) struct ConsoleEntry {
+    pub id: i64,
+    pub ip: std::net::IpAddr,
+    pub at: i64,
+    pub success: bool,
+}
+
+pub(super) fn activity(
+    csrf: &str,
+    locks: bool,
+    peer: std::net::IpAddr,
+    rows: &[ConsoleEntry],
+    message: &str,
+) -> String {
+    const LIMIT: usize = 100;
+    let (path, title, heading, empty) = if locks {
+        (
+            "/locks",
+            "Security",
+            "Automatic sign-in locks",
+            "No automatic locks on this page.",
+        )
+    } else {
+        (
+            "/logs",
+            "Logs",
+            "Sign-in history",
+            "No sign-in attempts on this page.",
+        )
+    };
+    let hidden = hidden(csrf);
+    let mut html = String::new();
+    if !message.is_empty() {
+        write!(
+            html,
+            r#"<div class="alert alert-info d-block text-break" role="status">{}</div>"#,
+            escape(message)
+        )
+        .unwrap();
+    }
+    write!(html, r#"<section class="card">
+  <div class="card-header flex-wrap gap-2">
+    <h2 class="card-title">{heading}</h2>
+    <a class="btn btn-sm ms-auto" href="{path}">Show latest</a>
+  </div>
+  <div class="card-body">
+    <p class="mb-1">Management console only. Your current IP address is <code>{peer}</code>.</p>
+    <p class="text-secondary mb-0">Host and stream access is managed separately. Times use your browser’s time zone.</p>"#).unwrap();
+    if locks {
+        html.push_str(r#"<p class="mt-2 mb-0">Five failed attempts lock an address until you unlock it. Each unlock requires a fresh one-time code.</p>
+    <details class="mt-2"><summary>Generate a one-time code</summary>
+      <p class="mt-2">Run this command on the Docker host. The code expires after 10 minutes.</p>
+      <pre class="mb-0"><code>docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml exec -T --user 110:110 angie /usr/local/bin/ysnp-management token</code></pre>
+    </details>"#);
+    }
+    if rows.is_empty() {
+        write!(
+            html,
+            r#"<p class="mt-3 mb-0" role="status">{empty}</p></div></section>"#
+        )
+        .unwrap();
+        return administration(title, &hidden, path, &html);
+    }
+    let last = if locks {
+        r#"<th scope="col" data-no-sort>Action</th>"#
+    } else {
+        ""
+    };
+    write!(html, r#"<label class="form-label mt-3" for="activity-filter">Filter this page</label>
+    <input id="activity-filter" type="search" class="form-control" placeholder="Search by IP address, time or status" data-filter>
+  </div>
+  <div class="table-responsive">
+    <table class="table table-vcenter card-table" aria-label="{heading}" data-list="{path}" data-sort-by="0" data-descending>
+      <thead><tr><th scope="col">Time</th><th scope="col">IP address</th><th scope="col">Status</th>{last}</tr></thead>
+      <tbody>"#).unwrap();
+    for row in rows.iter().take(LIMIT) {
+        let ConsoleEntry {
+            id,
+            ip,
+            at,
+            success,
+        } = row;
+        let (color, label) = if locks {
+            ("orange", "Locked")
+        } else if *success {
+            ("green", "Successful")
+        } else {
+            ("red", "Failed")
+        };
+        write!(
+            html,
+            r#"<tr data-row>
+          <td><time data-time="{at}">{at}</time></td>
+          <td><bdi>{ip}</bdi></td>
+          <td><span class="badge bg-{color}-lt">{label}</span></td>"#
+        )
+        .unwrap();
+        if locks {
+            write!(html, r#"<td><form method="post" action="/locks" class="d-flex align-items-center gap-2">
+            {hidden}<input type="hidden" name="lock_id" value="{id}">
+            <label class="visually-hidden" for="confirm-lock-{id}">One-time code to unlock {ip}</label>
+            <input id="confirm-lock-{id}" class="form-control form-control-sm" type="password" name="confirm" required placeholder="One-time code" autocomplete="off" spellcheck="false">
+            <button type="submit" class="btn btn-sm btn-warning" aria-label="Unlock {ip}">Unlock</button>
+          </form></td>"#).unwrap();
+        }
+        html.push_str("</tr>");
+    }
+    html.push_str("</tbody></table></div>");
+    if rows.len() > LIMIT {
+        let before = rows[LIMIT - 1].id;
+        write!(html, r#"<div class="card-footer"><a class="btn" rel="next" href="{path}?before={before}">Load older entries</a></div>"#).unwrap();
+    }
+    html.push_str("</section>");
+    administration(title, &hidden, path, &html)
 }
 
 fn revision(id: Option<&str>, fallback: &str) -> String {
@@ -143,71 +342,110 @@ fn controls(hidden: &str, state: Status) -> String {
     };
     let next = revision(state.selected.as_deref(), "Bundled application");
     let previous = revision(state.previous.as_deref(), "No previous selection");
-    let choices=[
-        ("release","Release","Latest published stable release."),
-        ("prerelease","Prerelease","Latest available preview build."),
-        ("custom","Custom Release","A specific published version."),
-    ].into_iter().map(|(value,name,info)|{
-        let checked=if active==value{" checked"}else{""};
-        format!(r#"<label class="choice"><input type="radio" name="channel" value="{value}" required{checked}><span><strong>{name}</strong><small>{info}</small></span></label>"#)
-    }).collect::<String>();
+    let mut choices = String::new();
+    for (value, name, info) in [
+        ("release", "Release", "Latest stable release"),
+        ("prerelease", "Prerelease", "Latest preview build"),
+        ("custom", "Custom Release", "A published release tag"),
+    ] {
+        let checked = if active == value { " checked" } else { "" };
+        write!(choices, r#"<div class="col-md-4">
+          <label class="form-check">
+            <input class="form-check-input" type="radio" name="channel" value="{value}" required{checked}>
+            <span class="form-check-label fw-semibold">{name}</span>
+            <span class="form-check-description">{info}</span>
+          </label>
+        </div>"#).unwrap();
+    }
     format!(
-        r#"<section aria-labelledby="selected">
-<div class="flex"><div><h2 id="selected">Saved channel</h2><p class="tag">{label}</p></div>
-<form method="post" action="/updates">{hidden}<button type="submit" name="action" value="check">Check for updates</button></form></div>
-<dl><div><dt>Selected for next restart</dt><dd>{next}</dd></div><div><dt>Previous selection</dt><dd>{previous}</dd></div></dl>
+        r#"<section class="card">
+  <div class="card-header flex-wrap gap-2">
+    <h2 class="card-title">Signed application updates</h2>
+    <form method="post" action="/updates" class="ms-auto">
+      {hidden}<button class="btn btn-sm" type="submit" name="action" value="check">Check for updates</button>
+    </form>
+  </div>
+  <div class="card-body">
+    <dl class="row mb-0">
+      <dt class="col-4">Saved channel</dt><dd class="col-8 text-break">{label}</dd>
+      <dt class="col-4">Selected for next restart</dt><dd class="col-8 text-break">{next}</dd>
+      <dt class="col-4">Previous selection</dt><dd class="col-8 text-break">{previous}</dd>
+    </dl>
+    <details class="mt-2">
+      <summary>Generate a one-time code</summary>
+      <p class="mt-2 mb-1">On the Docker host, generate a fresh code for each channel change or staged update. It expires after 10 minutes.</p>
+      <pre class="mt-2 mb-0"><code>docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml exec -T --user 110:110 angie /usr/local/bin/ysnp-management token</code></pre>
+    </details>
+  </div>
 </section>
-<div class="note">Generate a fresh code on the server for each channel change or update you stage.
-<code>docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml exec -T --user 110:110 angie /usr/local/bin/ysnp-management token</code></div>
-<section id="channel"><form method="post" action="/updates">{hidden}
-<fieldset><legend>Update channel</legend>
-<p>Save your choice before checking for updates or staging a version.</p>
-<div class="choices">{choices}</div>
-<label class="field">Release tag <small>Required only for Custom Release.</small>
-<input type="text" name="tag" value="{tag}" placeholder="v1.2.3" maxlength="128" spellcheck="false" autocomplete="off"></label>
-</fieldset>
-<div class="confirm"><label class="field">One-time code for channel change<input type="password" name="confirm" required autocomplete="off" spellcheck="false"></label>
-<button type="submit" name="action" value="channel">Save channel</button></div>
-</form></section>
-<section id="stage"><h2>Stage a signed update</h2>
-<p>Download and verify the application from the saved channel <strong class="tag">{label}</strong>. The selected version takes effect on the next container restart. Staging never restarts the container automatically.</p>
-<form method="post" action="/updates">{hidden}
-<div class="confirm"><label class="field">One-time code for staging<input type="password" name="confirm" required autocomplete="off" spellcheck="false"></label>
-<button type="submit" name="action" value="stage">Stage update</button></div>
-</form></section>"#
+<section class="card mt-3" id="channel">
+  <div class="card-header"><h2 class="card-title" id="channel-title">Update channel</h2></div>
+  <form method="post" action="/updates" class="card-body">
+    {hidden}
+    <fieldset class="border-0 p-0 m-0" aria-labelledby="channel-title">
+      <div class="row g-2">{choices}</div>
+      <label class="form-label mt-2" for="update-tag">Published release tag</label>
+      <input id="update-tag" class="form-control" type="text" name="tag" value="{tag}" placeholder="v1.2.3" maxlength="128" spellcheck="false" autocomplete="off" aria-describedby="tag-hint">
+      <p class="form-hint mb-2" id="tag-hint">Required only for Custom Release. Save the channel before checking for updates.</p>
+    </fieldset>
+    <div class="row align-items-end g-2">
+      <div class="col-sm">
+        <label class="form-label" for="confirm-channel">One-time code for channel change</label>
+        <input id="confirm-channel" class="form-control" type="password" name="confirm" required autocomplete="off" spellcheck="false">
+      </div>
+      <div class="col-sm-auto"><button type="submit" class="btn btn-primary w-100" name="action" value="channel">Save channel</button></div>
+    </div>
+  </form>
+</section>
+<section class="card mt-3" id="stage">
+  <div class="card-header"><h2 class="card-title">Stage a signed update</h2></div>
+  <form method="post" action="/updates" class="card-body">
+    {hidden}
+    <p>Download and verify the prebuilt application from <strong class="text-break">{label}</strong>. The selected version takes effect on the next container restart. Staging never restarts the container automatically.</p>
+    <div class="row align-items-end g-2">
+      <div class="col-sm">
+        <label class="form-label" for="confirm-stage">One-time code for staging</label>
+        <input id="confirm-stage" class="form-control" type="password" name="confirm" required autocomplete="off" spellcheck="false">
+      </div>
+      <div class="col-sm-auto"><button type="submit" class="btn btn-warning w-100" name="action" value="stage">Stage update</button></div>
+    </div>
+  </form>
+</section>"#
     )
 }
 
 pub(super) fn page(csrf: &str, status: &str, message: &str) -> String {
     let hidden = hidden(csrf);
-    let message = notice(message);
-    let (nav,content)=match serde_json::from_str::<Status>(status) {
-        Ok(state)=>(r##"<a href="#channel">Channel</a><a href="#stage">Stage update</a>"##,controls(&hidden,state)),
-        Err(_)=>("",r#"<section><h2>Update status unavailable</h2><p>Reload the page to try again.</p></section>"#.to_owned()),
+    let mut content = String::new();
+    if !message.is_empty() {
+        write!(
+            content,
+            r#"<div class="alert alert-info d-block text-break" role="status">{}</div>"#,
+            escape(message)
+        )
+        .unwrap();
+    }
+    match serde_json::from_str::<Status>(status) {
+        Ok(state) => content.push_str(&controls(&hidden, state)),
+        Err(_) => content.push_str(r#"<div class="alert alert-warning d-block" role="status"><strong>Update status unavailable</strong><div>Reload the page to try again.</div></div>"#),
     };
-    let links = format!(
-        r#"<a aria-current="page" href="/updates">Updates</a>{nav}<a href="/inventory">Inventory</a>"#
-    );
-    administration(
-        "Application updates",
-        &hidden,
-        &links,
-        &format!("{message}{content}"),
-    )
+    administration("Application updates", &hidden, "/updates", &content)
 }
 
-fn administration(title: &str, hidden: &str, links: &str, content: &str) -> String {
-    document(
-        title,
-        &format!(
-            r#"<div class="layout">
-<aside><div class="brand">YouShallNotPass<small>Administration preview</small></div>
-<nav aria-label="Administration">{links}</nav>
-<form method="post" action="/logout">{hidden}<button class="logout" type="submit">Sign out</button></form></aside>
-<main><header><div><p class="kicker">Management</p><h1>{title}</h1></div></header>
-{content}</main></div>"#
-        ),
-    )
+pub(super) fn compatibility(csrf: &str, data: &str) -> String {
+    let details = if data.trim().is_empty() {
+        r#"<div class="alert alert-warning" role="status">Migration check unavailable.</div>"#
+            .to_owned()
+    } else {
+        format!(
+            r#"<section class="card">
+  <div class="card-header"><h2 class="card-title">Host and stream compatibility</h2></div>
+  <div class="card-body"><pre class="mb-0" tabindex="0" aria-label="Migration report">{}</pre></div>
+</section>"#,
+            escape(data)
+        )
+    };
+    administration("Migration check", &hidden(csrf), "/compatibility", &details)
 }
 
 // Only deserialize and render the selected inventory fields. In particular,
@@ -223,6 +461,8 @@ struct Inventory {
 struct Counts {
     hosts: u64,
     streams: u64,
+    active: Option<u64>,
+    locks: Option<u64>,
     lists: u64,
     users: u64,
     members: u64,
@@ -236,6 +476,9 @@ struct Host {
     enabled: bool,
     kind: String,
     buffering: Option<bool>,
+    login: Option<String>,
+    #[serde(default)]
+    maintenance: bool,
 }
 
 #[derive(Deserialize)]
@@ -245,6 +488,7 @@ struct Stream {
     tcp: bool,
     udp: bool,
     enabled: bool,
+    login: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -252,56 +496,138 @@ struct Stream {
 struct NoMount {}
 
 fn enabled(value: bool) -> &'static str {
-    if value { "Enabled" } else { "Disabled" }
+    if value {
+        r#"<span class="badge bg-green-lt">Enabled</span>"#
+    } else {
+        r#"<span class="badge bg-secondary-lt">Disabled</span>"#
+    }
+}
+
+fn authentication(method: Option<&str>) -> &'static str {
+    match method {
+        Some("none") => "No authentication",
+        Some("basic") => "Basic authentication",
+        Some("gui") => "GUI login",
+        Some("gui_totp") => "GUI login + TOTP",
+        Some("totp") => "TOTP only",
+        _ => "Unknown",
+    }
 }
 
 fn table(html: &mut String, title: &str, columns: &[&str], shown: usize, total: u64) {
     write!(
         html,
-        r#"<section class="records"><h2>{title}</h2><p>Showing {shown} of {total}</p>"#
+        r#"<section class="card mb-3">
+  <div class="card-header">
+    <h2 class="card-title">{title}</h2>
+    <span class="ms-auto text-secondary small">Showing {shown} of {total}</span>
+  </div>"#
     )
     .unwrap();
     if shown == 0 {
-        html.push_str("</section>");
+        html.push_str(r#"<div class="empty py-5"><h3>No records to display</h3></div></section>"#);
         return;
     }
-    write!(html, r#"<table aria-label="{title}"><thead><tr>"#).unwrap();
+    let (list, sort) = if title == "Hosts" {
+        ("hosts", 2)
+    } else {
+        ("streams", 1)
+    };
+    write!(
+        html,
+        r#"<div class="table-responsive">
+    <table aria-label="{title}" data-list="/{list}" data-sort-by="{sort}" class="table table-vcenter card-table">
+      <thead><tr><th scope="col" class="record-id">ID</th>"#
+    )
+    .unwrap();
     for column in columns {
         write!(html, r#"<th scope="col">{column}</th>"#).unwrap();
     }
     html.push_str("</tr></thead><tbody>");
 }
 
-fn records(data: Inventory) -> String {
+fn dashboard(counts: &Counts) -> String {
+    let mut html =
+        String::from(r#"<section class="row row-cards mb-4" aria-label="Record counts">"#);
+    for (label, count, color, url) in [
+        ("Hosts", Some(counts.hosts), "blue", Some("/hosts")),
+        ("Streams", Some(counts.streams), "azure", Some("/streams")),
+        ("Active services", counts.active, "teal", None),
+        ("Sign-in locks", counts.locks, "orange", None),
+    ] {
+        let value = count.map_or_else(|| "—".to_owned(), |v| v.to_string());
+        html.push_str(r#"<div class="col-6 col-xl-3">"#);
+        if let Some(url) = url {
+            write!(html, r#"<a class="card card-link" href="{url}">"#).unwrap();
+        } else {
+            html.push_str(r#"<div class="card">"#);
+        }
+        write!(html, r#"<div class="card-body">
+  <div class="d-flex align-items-center gap-2"><span class="status-dot bg-{color}"></span><span class="subheader">{label}</span></div>
+  <div class="h1 mt-2 mb-0">{value}</div>
+</div>"#).unwrap();
+        html.push_str(if url.is_some() {
+            "</a></div>"
+        } else {
+            "</div></div>"
+        });
+    }
+    html.push_str(r#"</section>
+<div class="alert alert-info d-block"><strong>Read-only preview.</strong> These counts come from the saved snapshot. Active services are enabled hosts and streams. Sign-in locks count saved block rules, excluding whitelist entries. Live traffic and new sign-in attempts are outside this snapshot.</div>
+<p class="text-secondary">Open <a href="/compatibility">Migration check</a> to see which saved services can run on container loopback.</p>"#);
+    html
+}
+
+fn records(data: Inventory, path: &str) -> String {
     const LIMIT: usize = 100;
     let counts = data.counts;
-    let mut html = String::from(r#"<section aria-label="Record counts"><dl class="totals">"#);
-    for (label, count) in [
-        ("Hosts", counts.hosts),
-        ("Streams", counts.streams),
-        ("Access lists", counts.lists),
-        ("Users", counts.users),
-        ("Members", counts.members),
-        ("Certificates", counts.certificates),
-    ] {
-        write!(html, "<div><dt>{label}</dt><dd>{count}</dd></div>").unwrap();
+    if path == "/" {
+        return dashboard(&counts);
     }
-    html.push_str("</dl></section>");
-    table(
-        &mut html,
-        "Hosts",
-        &["ID", "Domains", "Type", "Saved state", "Request buffering"],
-        data.hosts.len().min(LIMIT),
-        counts.hosts,
+    let mut html = String::from(
+        r#"<div class="alert alert-info d-block"><strong>Read-only preview.</strong> Optional routing is restricted to container loopback. The saved state can differ from the routes in use. Each list shows up to 100 records. Private destinations, source paths and some aliases are omitted.</div>"#,
     );
-    if !data.hosts.is_empty() {
+    if path == "/inventory" {
+        html.push_str(r#"<section aria-label="Record counts" class="row row-cards mb-3">"#);
+        for (label, count, color) in [
+            ("Hosts", counts.hosts, "blue"),
+            ("Streams", counts.streams, "azure"),
+            ("Access lists", counts.lists, "teal"),
+            ("Users", counts.users, "purple"),
+            ("Members", counts.members, "indigo"),
+            ("Certificates", counts.certificates, "orange"),
+        ] {
+            write!(html, r#"<div class="col-6 col-md-4 col-xl-2"><div class="card"><div class="card-body">
+  <div class="d-flex align-items-center gap-2"><span class="status-dot bg-{color}"></span><span class="subheader">{label}</span></div>
+  <div class="h1 mt-2 mb-0">{count}</div>
+</div></div></div>"#).unwrap();
+        }
+        html.push_str("</section>");
+    }
+    if !data.hosts.is_empty() || !data.streams.is_empty() {
+        html.push_str(r#"<div class="mb-3"><input class="form-control" data-filter placeholder="Filter records" type="search" aria-label="Filter records"></div>"#);
+    }
+    if path != "/streams" {
+        table(
+            &mut html,
+            "Hosts",
+            &[
+                "Saved state",
+                "Domains / Sources",
+                "Host type",
+                "Authentication",
+                "Request buffering",
+            ],
+            data.hosts.len().min(LIMIT),
+            counts.hosts,
+        );
         for row in data.hosts.iter().take(LIMIT) {
             let kind = match row.kind.as_str() {
-                "proxy" => "Proxy",
-                "redirect" => "Redirect",
-                "dead" => "404",
-                "management" => "Management",
-                _ => "Other",
+                "proxy" => "Proxy host",
+                "redirect" => "Redirection",
+                "dead" => "404 host",
+                "management" => "Management console",
+                _ => "Unknown",
             };
             let buffering = match (row.kind.as_str(), row.buffering) {
                 ("proxy", Some(true)) => "On",
@@ -309,35 +635,42 @@ fn records(data: Inventory) -> String {
                 ("proxy", None) => "Inherited",
                 _ => "—",
             };
-            write!(
-                html,
-                r#"<tr><th scope="row">{}</th><td class="domains">"#,
-                row.id
-            )
-            .unwrap();
+            let maintenance = if row.enabled && row.kind == "proxy" && row.maintenance {
+                r#" <span class="badge bg-yellow-lt">Maintenance</span>"#
+            } else {
+                ""
+            };
+            write!(html, r#"<tr data-row><th class="record-id" scope="row">{}</th><td>{}{maintenance}</td><td class="text-secondary text-wrap text-break">"#, row.id, enabled(row.enabled)).unwrap();
             if row.domains.is_empty() {
                 html.push_str("—");
             }
             for domain in &row.domains {
-                write!(html, "<bdi>{}</bdi>", escape(domain)).unwrap();
+                write!(html, "<div><bdi>{}</bdi></div>", escape(domain)).unwrap();
             }
             write!(
                 html,
                 "</td><td>{kind}</td><td>{}</td><td>{buffering}</td></tr>",
-                enabled(row.enabled)
+                authentication(row.login.as_deref())
             )
             .unwrap();
         }
-        html.push_str("</tbody></table></section>");
+        if !data.hosts.is_empty() {
+            html.push_str("</tbody></table></div></section>");
+        }
     }
-    table(
-        &mut html,
-        "Streams",
-        &["ID", "Incoming port", "Protocols", "Saved state"],
-        data.streams.len().min(LIMIT),
-        counts.streams,
-    );
-    if !data.streams.is_empty() {
+    if path != "/hosts" {
+        table(
+            &mut html,
+            "Streams",
+            &[
+                "Incoming port",
+                "Protocols",
+                "Authentication",
+                "Saved state",
+            ],
+            data.streams.len().min(LIMIT),
+            counts.streams,
+        );
         for row in data.streams.iter().take(LIMIT) {
             let protocols = match (row.tcp, row.udp) {
                 (true, true) => "TCP / UDP",
@@ -345,46 +678,132 @@ fn records(data: Inventory) -> String {
                 (false, true) => "UDP",
                 (false, false) => "None",
             };
-            write!(
-                html,
-                r#"<tr><th scope="row">{}</th><td>{}</td><td>{protocols}</td><td>{}</td></tr>"#,
-                row.id,
-                row.port,
-                enabled(row.enabled)
-            )
-            .unwrap();
+            write!(html, r#"<tr data-row><th class="record-id" scope="row">{}</th><td>{}</td><td>{protocols}</td><td>{}</td><td>{}</td></tr>"#, row.id, row.port, authentication(row.login.as_deref()), enabled(row.enabled)).unwrap();
         }
-        html.push_str("</tbody></table></section>");
+        if !data.streams.is_empty() {
+            html.push_str("</tbody></table></div></section>");
+        }
     }
     html
 }
 
 pub(super) fn inventory(csrf: &str, data: &str) -> String {
+    overview(csrf, "/inventory", data)
+}
+
+pub(super) fn overview(csrf: &str, path: &str, data: &str) -> String {
+    let title = match path {
+        "/hosts" => "Hosts",
+        "/streams" => "Streams",
+        "/inventory" => "Inventory",
+        "/" => "Overview",
+        _ => return String::new(),
+    };
     let data = if data.len() <= 96 * 1024 && data.trim_start().starts_with('{') {
         data
     } else {
         ""
     };
     let details = match serde_json::from_str::<Inventory>(data) {
-        Ok(data) => records(data),
+        Ok(data) => records(data, path),
         Err(_) if serde_json::from_str::<NoMount>(data).is_ok() =>
-            "<section><h2>No data mounted</h2><p>Mount a read-only copy of the test data directory with its matching master key to inspect saved settings.</p></section>".to_owned(),
-        Err(_) => "<section><h2>Inventory unavailable</h2><p>No data could be read.</p></section>".to_owned(),
+            r#"<section class="card"><div class="empty py-5"><h2 class="empty-title">No data mounted</h2><p class="empty-subtitle text-secondary">Mount a read-only copy of the test data directory with its matching master key to inspect saved settings.</p></div></section>"#.to_owned(),
+        Err(_) => r#"<div class="alert alert-warning d-block" role="status"><strong>Inventory unavailable</strong><div>No data could be read.</div></div>"#.to_owned(),
     };
-    administration(
-        "Inventory",
-        &hidden(csrf),
-        r#"<a href="/updates">Updates</a><a aria-current="page" href="/inventory">Inventory</a>"#,
-        &format!(
-            r#"<div class="notice"><strong>Read-only preview.</strong> No active proxy serves these hosts or streams in this preview. Enabled and disabled refer to the saved configuration. Domain lists may omit aliases and paths.</div>{details}"#
-        ),
-    )
+    administration(title, &hidden(csrf), path, &details)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn assert_admin_assets(html: &str) {
+        let mut rest = html.to_owned();
+        for element in [
+            r#"<img src="/_gate/mark.svg" width="44" height="44" alt="">"#,
+            r#"<script src="/_gate/tabler.min.js" defer></script>"#,
+            r#"<script src="/_gate/gate.js" defer></script>"#,
+        ] {
+            assert_eq!(rest.matches(element).count(), 1);
+            rest = rest.replace(element, "");
+        }
+        for item in [
+            "<img", "<script", "<style", "style=", "onclick=", "https://", "http://",
+        ] {
+            assert!(!rest.contains(item), "{item}");
+        }
+        for item in [
+            r#"href="/_gate/icon.svg""#,
+            r#"href="/_gate/tabler.min.css""#,
+            r#"href="/_gate/gate.css""#,
+            r#"id="theme""#,
+            r#"class="navbar navbar-vertical navbar-expand-lg""#,
+            r#"href="/""#,
+            r#"href="/hosts""#,
+            r#"href="/streams""#,
+            r#"href="/inventory""#,
+            r#"href="/updates""#,
+            r#"href="/compatibility""#,
+        ] {
+            assert!(html.contains(item), "{item}");
+        }
+        assert_eq!(html.matches(r#"aria-current="page""#).count(), 1);
+    }
+
+    #[test]
+    fn report_shares_the_console_and_escapes_all_diagnostics() {
+        let html = compatibility(r#"a"b"#, "Host #11\n</pre><script>1</script><img src=x>");
+        assert_admin_assets(&html);
+        assert!(
+            html.contains("Host #11\n&lt;/pre&gt;&lt;script&gt;1&lt;/script&gt;&lt;img src=x&gt;")
+        );
+        assert!(
+            html.contains(r#"class="nav-link selected" aria-current="page" href="/compatibility""#)
+        );
+        assert_eq!(html.matches("<form ").count(), 1);
+        assert!(html.contains(r#"action="/logout""#));
+        assert!(html.contains(r#"value="a&quot;b""#));
+        assert!(compatibility("csrf", "").contains("Migration check unavailable"));
+    }
+
+    #[test]
+    fn workspace_uses_snapshot_totals_and_only_the_selected_service_table() {
+        let data = json!({
+            "counts":{"hosts":250,"streams":120,"active":317,"locks":8,"lists":3,"users":2,"members":4,"certificates":1},
+            "hosts":[{"id":7,"kind":"proxy","domains":["app.test"],"enabled":true,"login":"gui_totp","maintenance":true,"name":"PRIVATE","password":"PRIVATE"}],
+            "streams":[{"id":15,"port":4321,"udp":true,"tcp":true,"enabled":false,"login":"PRIVATE","target":"PRIVATE"}]
+        }).to_string();
+        for path in ["/", "/hosts", "/streams"] {
+            let html = overview("csrf", path, &data);
+            assert_admin_assets(&html);
+            assert!(html.contains(&format!(r#"aria-current="page" href="{path}""#)));
+            assert_eq!(html.matches("<form ").count(), 1);
+            assert!(html.contains("Read-only preview."));
+            assert!(!html.contains("PRIVATE"));
+            assert_eq!(html.contains("app.test"), path == "/hosts");
+            assert_eq!(html.contains("GUI login + TOTP"), path == "/hosts");
+            assert_eq!(html.contains("Maintenance"), path == "/hosts");
+            assert_eq!(html.contains("Showing 1 of 250"), path == "/hosts");
+            assert_eq!(html.contains(">4321<"), path == "/streams");
+            assert_eq!(html.contains("Showing 1 of 120"), path == "/streams");
+            assert_eq!(html.contains("TCP / UDP"), path == "/streams");
+            assert_eq!(html.contains(">Unknown<"), path == "/streams");
+            for card in [
+                "Active services",
+                "Sign-in locks",
+                ">317<",
+                ">8<",
+                ">120<",
+                ">250<",
+            ] {
+                assert_eq!(html.contains(card), path == "/");
+            }
+            assert!(overview("csrf", path, "{}").contains("No data mounted"));
+            assert!(!overview("csrf", path, "PRIVATE").contains("PRIVATE"));
+        }
+        assert!(overview("csrf", "/undesired", &data).is_empty());
+    }
 
     #[test]
     fn inventory_renders_saved_settings_without_credentials() {
@@ -403,7 +822,7 @@ mod tests {
         for text in [
             "Showing 4 of 5",
             "Showing 1 of 1",
-            "No active proxy",
+            "Optional routing",
             "Request buffering",
             ">On<",
             ">Off<",
@@ -419,9 +838,8 @@ mod tests {
             assert!(html.contains(text), "missing {text}");
         }
         assert_eq!(html.matches("<form ").count(), 1);
-        assert!(
-            !html.contains("<img") && !html.contains("<script") && !html.contains("DO_NOT_SHOW")
-        );
+        assert_admin_assets(&html);
+        assert!(!html.contains("DO_NOT_SHOW"));
         assert!(page("csrf", "{}", "").contains(r#"href="/inventory""#));
     }
 
@@ -458,9 +876,54 @@ mod tests {
     }
 
     #[test]
+    fn console_activity_separates_unlocks_and_limits_history() {
+        let peer = std::net::IpAddr::from([192, 0, 2, 1]);
+        let rows: Vec<_> = (1..=101)
+            .rev()
+            .map(|id| ConsoleEntry {
+                id,
+                ip: peer,
+                at: 1_700_000_000 + id,
+                success: id % 2 == 0,
+            })
+            .collect();
+        for (locks, path) in [(true, "/locks"), (false, "/logs")] {
+            let html = activity("a\"b", locks, peer, &rows, "<script>");
+            assert!(html.contains("&lt;script&gt;"));
+            assert!(html.contains(r#"href="/locks""#) && html.contains(r#"href="/logs""#));
+            assert!(html.contains(&format!(r#"href="{path}?before=2""#)));
+            assert!(html.contains(&format!(r#"data-list="{path}""#)));
+            assert!(html.contains("data-filter") && html.contains("data-sort-by"));
+            assert_eq!(html.matches("<tr data-row>").count(), 100);
+            assert_eq!(html.matches("<time data-time=").count(), 100);
+            assert!(!html.contains("1700000001"));
+            assert_eq!(
+                html.matches(r#"action="/locks""#).count(),
+                if locks { 100 } else { 0 }
+            );
+            assert_eq!(
+                html.contains(">Successful<") && html.contains(">Failed<"),
+                !locks
+            );
+            for form in html.split(r#"<form method="post" action="/locks""#).skip(1) {
+                let body = form.split_once("</form>").unwrap().0;
+                assert!(body.contains(r#"name="_csrf" value="a&quot;b""#));
+                assert!(body.contains(r#"name="lock_id""#));
+                assert!(body.contains(r#"name="confirm" required"#));
+                assert_eq!(body.matches("name=").count(), 3);
+            }
+            assert!(!activity("csrf", locks, peer, &rows[..100], "").contains("?before="));
+            assert!(!activity("csrf", locks, peer, &[], "").contains("data-row"));
+        }
+    }
+
+    #[test]
     fn login_is_neutral_and_never_renders_unsanitized_values() {
         let html = login("a\"b", "<img src=x> & 'error'");
         assert!(html.contains(r#"method="post" action="/login""#));
+        assert!(html.contains(r#"href="/login/form.css""#));
+        assert!(html.contains(r#"class="page page-center""#));
+        assert!(!html.contains("/_gate/"));
         assert!(html.contains(r#"name="_csrf" value="a&quot;b""#));
         assert!(html.contains(r#"type="password" name="token""#));
         assert!(html.contains("&lt;img src=x&gt; &amp; &#39;error&#39;"));
@@ -512,7 +975,7 @@ mod tests {
                 }
             }
             assert_eq!(forms, 4);
-            assert!(!html.contains("<script") && !html.contains("https://"));
+            assert_admin_assets(&html);
         }
     }
 

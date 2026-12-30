@@ -1,7 +1,7 @@
 //! Single-threaded container init. The Angie guard runs in its own process
 //! group. Only the unprivileged management service gets the broker socket.
 use std::{
-    ffi::CString,
+    ffi::{CString, OsStr},
     fs::{self, File},
     io,
     os::{
@@ -20,6 +20,7 @@ use std::{
 use ysnp::Result;
 
 const SERVICE: u32 = 110;
+const CERTIFICATES: u32 = 112;
 const RUNTIME: &str = "/run/ysnp-management";
 const SIGNALS: [i32; 5] = [
     libc::SIGHUP,
@@ -102,21 +103,52 @@ fn reset_child() -> io::Result<()> {
     Ok(())
 }
 
-fn guard(dir: &Path, mode: &str) -> Command {
-    let mut command = Command::new(dir.join("ysnp-supervisor"));
+fn routing(value: Option<&OsStr>) -> Result<&'static str> {
+    match value.map(OsStr::as_bytes) {
+        None | Some(b"0") => Ok("0"),
+        Some(b"1") => Ok("1"),
+        _ => Err("YSNP_RUST_ROUTING must be 0 or 1".into()),
+    }
+}
+
+// Both the guard and the gateway drop privileges after their own setup.
+// No environment data or file descriptors are inherited from the launcher.
+fn root_command(dir: &Path, binary: &str, mode: &str) -> Command {
+    let mut command = Command::new(dir.join(binary));
     command
         .env_clear()
         .arg(mode)
         .stdin(Stdio::null())
         .process_group(0);
     unsafe {
-        command.pre_exec(reset_child);
+        command.pre_exec(|| {
+            reset_child()?;
+            check(libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0))?;
+            check(libc::syscall(
+                libc::SYS_close_range,
+                3u32,
+                u32::MAX,
+                libc::CLOSE_RANGE_CLOEXEC,
+            ) as i32)
+        });
     }
     command
 }
 
-fn management(dir: &Path, channel: &UnixStream) -> Result<i32> {
-    let binary = dir.join("ysnp-management");
+enum Worker<'a> {
+    Management(&'a UnixStream),
+    Certificates,
+}
+
+fn worker(dir: &Path, role: Worker<'_>) -> Result<i32> {
+    let (binary, uid, channel) = match role {
+        Worker::Management(socket) => (
+            dir.join("ysnp-management"),
+            SERVICE,
+            Some(socket.as_raw_fd()),
+        ),
+        Worker::Certificates => (dir.join("ysnp-certificates"), CERTIFICATES, None),
+    };
     // Updated files live below a root-only directory. Open the selected ELF
     // before dropping privileges without granting traversal to the service.
     let file = File::options()
@@ -125,13 +157,12 @@ fn management(dir: &Path, channel: &UnixStream) -> Result<i32> {
         .open(&binary)?;
     let meta = file.metadata()?;
     if !meta.is_file() || meta.uid() != 0 || meta.mode() & 0o6022 != 0 || meta.mode() & 1 == 0 {
-        return Err("unsafe management executable".into());
+        return Err("unsafe worker executable".into());
     }
     let program = CString::new(binary.as_os_str().as_bytes())?;
-    let fd = channel.as_raw_fd();
     let exe = file.as_raw_fd();
-    if exe <= 3 {
-        return Err("conflicting management descriptors".into());
+    if exe < 3 || (exe == 3 && channel.is_some()) {
+        return Err("conflicting service descriptors".into());
     }
     let mut command = Command::new(&binary);
     command
@@ -139,29 +170,45 @@ fn management(dir: &Path, channel: &UnixStream) -> Result<i32> {
         .arg("serve")
         .stdin(Stdio::null())
         .process_group(0);
-    // Only async-signal-safe operations between fork and exec. Descriptor 3 is
-    // the sole inherited service capability. There is no shell or path fallback.
+    // Only async-signal-safe operations between fork and exec. The certificate
+    // service inherits no private descriptors. Its ELF may itself be FD 3 and
+    // must remain open until execveat succeeds, hence CLOSE_RANGE_CLOEXEC.
+    let port = if channel.is_none() {
+        Some(c"19080")
+    } else {
+        None
+    };
     unsafe {
         command.pre_exec(move || {
             reset_child()?;
-            check(libc::dup2(fd, 3))?;
-            check(libc::fcntl(3, libc::F_SETFD, 0))?;
+            let first = if let Some(fd) = channel {
+                check(libc::dup2(fd, 3))?;
+                check(libc::fcntl(3, libc::F_SETFD, 0))?;
+                4u32
+            } else {
+                3u32
+            };
             check(libc::syscall(
                 libc::SYS_close_range,
-                4u32,
+                first,
                 u32::MAX,
                 libc::CLOSE_RANGE_CLOEXEC,
             ) as i32)?;
             check(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))?;
             check(libc::setgroups(0, std::ptr::null()))?;
-            check(libc::setresgid(SERVICE, SERVICE, SERVICE))?;
-            check(libc::setresuid(SERVICE, SERVICE, SERVICE))?;
+            check(libc::setresgid(uid, uid, uid))?;
+            check(libc::setresuid(uid, uid, uid))?;
             let header = [0x20080522u32, 0]; // Linux capability ABI v3
             let caps = [0u32; 6]; // effective, permitted and inheritable, low/high
             check(libc::syscall(libc::SYS_capset, header.as_ptr(), caps.as_ptr()) as i32)?;
             check(libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0))?;
             libc::umask(0o077);
-            let argv = [program.as_ptr(), c"serve".as_ptr(), std::ptr::null()];
+            let argv = [
+                program.as_ptr(),
+                c"serve".as_ptr(),
+                port.map_or(std::ptr::null(), |value| value.as_ptr()),
+                std::ptr::null(),
+            ];
             let env = [std::ptr::null::<libc::c_char>()];
             libc::syscall(
                 libc::SYS_execveat,
@@ -204,6 +251,8 @@ struct Children {
     guard: i32,
     management: i32,
     broker: i32,
+    gateway: i32,
+    certificates: i32,
 }
 
 fn send(pid: i32, sig: i32) {
@@ -222,13 +271,31 @@ fn stop_group(pid: i32) {
 }
 
 impl Children {
+    fn ids(&self) -> [i32; 5] {
+        [
+            self.guard,
+            self.management,
+            self.broker,
+            self.gateway,
+            self.certificates,
+        ]
+    }
     fn stop(&self, sig: i32) {
-        send(self.guard, sig);
-        send(self.management, sig);
-        send(self.broker, sig);
+        for pid in self.ids() {
+            send(pid, sig);
+        }
     }
     fn remove(&mut self, pid: i32) -> bool {
-        for entry in [&mut self.guard, &mut self.management, &mut self.broker] {
+        if pid <= 0 {
+            return false;
+        }
+        for entry in [
+            &mut self.guard,
+            &mut self.management,
+            &mut self.broker,
+            &mut self.gateway,
+            &mut self.certificates,
+        ] {
             if *entry == pid {
                 *entry = 0;
                 return true;
@@ -269,22 +336,7 @@ impl Children {
                     }
                 }
             }
-            let timeout = deadline.map(|end| {
-                let remaining = end.saturating_duration_since(Instant::now());
-                libc::timespec {
-                    tv_sec: remaining.as_secs() as _,
-                    tv_nsec: remaining.subsec_nanos() as _,
-                }
-            });
-            let sig = unsafe {
-                libc::sigtimedwait(
-                    mask,
-                    std::ptr::null_mut(),
-                    timeout
-                        .as_ref()
-                        .map_or(std::ptr::null(), std::ptr::from_ref),
-                )
-            };
+            let sig = wait_signal(mask, deadline)?;
             match sig {
                 libc::SIGHUP if deadline.is_none() => send(self.guard, libc::SIGHUP),
                 libc::SIGTERM | libc::SIGINT | libc::SIGQUIT if deadline.is_none() => {
@@ -295,33 +347,99 @@ impl Children {
                         sig
                     });
                 }
-                -1 => {
-                    let err = io::Error::last_os_error();
-                    if err.kind() == io::ErrorKind::Interrupted {
-                        continue;
-                    }
-                    if err.kind() == io::ErrorKind::WouldBlock {
-                        return Err("runtime shutdown timed out".into());
-                    }
-                    return Err(err.into());
-                }
                 _ => {}
             }
         }
     }
 }
+fn wait_signal(mask: &libc::sigset_t, deadline: Option<Instant>) -> Result<i32> {
+    loop {
+        if deadline.is_some_and(|end| Instant::now() >= end) {
+            return Err("runtime operation timed out".into());
+        }
+        let timeout = deadline.map(|end| {
+            let remaining = end.saturating_duration_since(Instant::now());
+            libc::timespec {
+                tv_sec: remaining.as_secs() as _,
+                tv_nsec: remaining.subsec_nanos() as _,
+            }
+        });
+        let sig = unsafe {
+            libc::sigtimedwait(
+                mask,
+                std::ptr::null_mut(),
+                timeout
+                    .as_ref()
+                    .map_or(std::ptr::null(), std::ptr::from_ref),
+            )
+        };
+
+        if sig >= 0 {
+            return Ok(sig);
+        }
+        let err = io::Error::last_os_error();
+        if err.kind() != io::ErrorKind::Interrupted {
+            return Err(err.into());
+        }
+    }
+}
+
+// Cleanup is bounded, including when a partial launch fails or a worker hangs.
+// Kill every process group first, then reap direct children and adopted workers.
+fn terminate(pids: &[i32]) {
+    if !pids.iter().any(|&p| p > 0) {
+        return;
+    }
+    for &pid in pids {
+        stop_group(pid);
+        send(pid, libc::SIGKILL);
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        let pid = unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) };
+        if pid == 0 {
+            std::thread::sleep(Duration::from_millis(10));
+        } else if pid < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            break;
+        }
+    }
+}
 impl Drop for Children {
     fn drop(&mut self) {
-        // Handles partial startup and expired grace periods as well.
-        for pid in [self.guard, self.management, self.broker] {
-            if pid <= 0 {
-                continue;
+        terminate(&self.ids());
+    }
+}
+
+fn preflight(command: &mut Command, mask: &libc::sigset_t, reason: &'static str) -> Result<()> {
+    let mut child = command.spawn()?;
+    let pid = child.id() as i32;
+    let deadline = Some(Instant::now() + GRACE);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if status.success() {
+                    return Ok(());
+                }
+                // The leader was already reaped. Only signal its remaining group.
+                stop_group(pid);
+                return Err(reason.into());
             }
-            stop_group(pid);
-            send(pid, libc::SIGKILL);
-            while unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) } < 0
-                && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
-            {}
+            Ok(None) => (),
+            Err(e) => {
+                terminate(&[pid]);
+                return Err(e.into());
+            }
+        }
+        match wait_signal(mask, deadline) {
+            Ok(libc::SIGINT | libc::SIGTERM | libc::SIGQUIT) => {
+                terminate(&[pid]);
+                return Err("startup interrupted".into());
+            }
+            Ok(_) => (),
+            Err(e) => {
+                terminate(&[pid]);
+                return Err(e);
+            }
         }
     }
 }
@@ -330,20 +448,34 @@ pub(super) fn launch(dir: &Path, mode: &str) -> Result<()> {
     if !dir.is_absolute() || !matches!(mode, "check" | "run") || unsafe { libc::geteuid() } != 0 {
         return Err("invalid runtime launch".into());
     }
+    let routing = routing(std::env::var_os("YSNP_RUST_ROUTING").as_deref())?;
     let mask = block_signals()?;
-    if !guard(dir, "check").status()?.success() {
-        return Err("startup configuration rejected".into());
-    }
+    preflight(
+        root_command(dir, "ysnp-management", "prepare-routes").arg(routing),
+        &mask,
+        "route preparation failed",
+    )?;
+    preflight(
+        &mut root_command(dir, "ysnp-supervisor", "check"),
+        &mask,
+        "startup configuration rejected",
+    )?;
     if mode == "check" {
         return Ok(());
     }
     private_runtime()?;
     let mut children = Children::default();
-    children.guard = guard(dir, "run").spawn()?.id() as i32;
+    children.certificates = worker(dir, Worker::Certificates)?;
+    children.gateway = root_command(dir, "ysnp-management", "gateway")
+        .arg(routing)
+        .arg(dir)
+        .spawn()?
+        .id() as i32;
+    children.guard = root_command(dir, "ysnp-supervisor", "run").spawn()?.id() as i32;
     // Allocate the client first so fd 3 is occupied even after the fork.
     let (client, parent) = UnixStream::pair()?;
     children.broker = broker(dir, parent, &client)?;
-    children.management = management(dir, &client)?;
+    children.management = worker(dir, Worker::Management(&client))?;
     drop(client);
     children.supervise(&mask)
 }
@@ -355,12 +487,36 @@ fn tracks_only_owned_service_processes() {
         guard: 10,
         management: 11,
         broker: 12,
+        gateway: 13,
+        certificates: 14,
     });
-    assert!(!children.remove(13));
+    assert!(!children.remove(15));
+    assert_eq!(children.ids(), [10, 11, 12, 13, 14]);
+    assert!(children.remove(13));
+    assert!(!children.remove(0));
+    assert!(children.remove(14));
     assert!(children.remove(11));
     assert!(!children.remove(11));
     assert_eq!(
         (children.guard, children.management, children.broker),
         (10, 0, 12)
     );
+}
+
+#[test]
+fn routing_is_disabled_by_default_and_rejects_ambiguous_values() {
+    assert_eq!(routing(None).unwrap(), "0");
+    assert_eq!(routing(Some(OsStr::new("0"))).unwrap(), "0");
+    assert_eq!(routing(Some(OsStr::new("1"))).unwrap(), "1");
+    for invalid in [
+        b"".as_slice(),
+        b"true",
+        b"01",
+        b" 1",
+        b"1\n",
+        b"off",
+        &[255],
+    ] {
+        assert!(routing(Some(OsStr::from_bytes(invalid))).is_err());
+    }
 }

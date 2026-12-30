@@ -6,6 +6,7 @@ usage() {
     echo '       ./update.sh --restart'
     echo '       ./update.sh --rebuild-image [--data DIR]'
     echo 'Only --rebuild-image builds locally, capped at 50% of Docker CPU capacity.'
+    echo 'Rebuilds retain private routing unless YSNP_RUST_ROUTING=0 or 1 is specified. Restart cannot change it.'
     echo 'Without a channel, use the saved channel (default release). Staging does not restart the preview.'
 }
 case ${1:-} in
@@ -19,6 +20,10 @@ case ${1:-} in
         esac ;;
     '') [ "$#" -eq 0 ] || { usage >&2; exit 2; } ;;
     *) usage >&2; exit 2 ;;
+esac
+case ${YSNP_RUST_ROUTING-0} in
+    0|1) ;;
+    *) echo 'YSNP_RUST_ROUTING must be 0 or 1.' >&2; exit 2 ;;
 esac
 cd -P -- "$(dirname -- "$0")"
 unset YSNP_RUST_IMAGE COMPOSE_FILE COMPOSE_ENV_FILES COMPOSE_PROJECT_NAME COMPOSE_PROFILES

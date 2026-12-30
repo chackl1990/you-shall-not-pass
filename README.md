@@ -1,7 +1,7 @@
 # <img src="app/public/mark.svg" width="48" height="48" align="center" alt=""> YouShallNotPass
 
 > [!WARNING]
-> **rust-dev is an isolated migration preview.** The Rust console supports application updates and a read-only inventory. Angie only serves an internal health endpoint. No proxy hosts or streams are activated. Keep your existing gateway running. The architecture, screenshots, ports and management features below the preview instructions describe the Ruby gateway.
+> **Keep your working gateway on the current version.** This Rust development branch can test selected services on container loopback. It cannot replace a complete installation yet. Do not move your host, data, DNS or public traffic to this branch. The architecture, screenshots and operator guides under “Ruby gateway reference” describe the existing gateway.
 
 ## Rust preview
 
@@ -15,7 +15,11 @@ cd ysnp-rust
 
 Open **https://127.0.0.1:8181** on the Docker host. Verify the certificate fingerprint in the logs first. The installer prints the command for a single-use code valid for ten minutes. After five consecutive failures, [unlock the exact console IP from the Docker host](docs/rust-migration.md#console-locks-and-recovery).
 
-Open **Inventory** to compare saved hosts, stream listeners and resource counts with the original installation. [Check static network rules](docs/rust-migration.md#inspect-a-snapshot) from the command line. In **Updates**, choose **Release**, **Prerelease** or **Custom Release** with an exact published tag. Saving a channel, checking it, staging signed binaries and restarting are separate actions.
+The English console reuses the local Tabler assets, sidebar, color preference, filtering, sorting and browser time display. **Overview**, **Hosts**, **Streams** and **Inventory** show saved data. **Security** and **Logs** manage automatic console locks and display recent sign-ins. The console uses single-use codes. Existing administrator accounts, managers, service editors and live monitoring are still pending.
+
+Open **Migration check** to review individual host and stream exclusions before [testing private routes](docs/rust-migration.md#private-route-tests). Routing defaults to off. Use [synthetic data](docs/rust-components.md#start-with-synthetic-data) on a dedicated test host. The Rust services support a subset of HTTP and TLS routes, classic WebSockets, IP controls, Basic and browser sign-in with existing TOTP factors, local HTTP-01 checks and restricted TCP/UDP forwarding.
+
+In **Updates**, choose **Release**, **Prerelease** or **Custom Release** with an exact published tag. Saving a channel, checking it, staging signed binaries and restarting are separate actions.
 
 `./update.sh` stages signed release binaries from the saved channel. `./update.sh --restart` asks for confirmation before activation. With no compatible signed Rust assets, use a reviewed checkout and `./update.sh --rebuild-image` for a new local development image. Compilers run only in the Docker builder. The running image contains no Ruby, gems, shell or build tools.
 

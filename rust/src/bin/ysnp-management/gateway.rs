@@ -1,0 +1,655 @@
+//! Loopback routing from a consistent, read-only snapshot. Only the startup
+//! renderer can write configuration. The request service runs as UID 111.
+#[path = "gateway/browser.rs"]
+mod browser;
+#[path = "gateway/portal.rs"]
+mod portal;
+#[path = "gateway/report.rs"]
+mod report;
+use super::{locks::Locks, streams};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, HashSet},
+    fs::{self, File, Permissions},
+    io::{self, Read, Write},
+    net::IpAddr,
+    os::{
+        fd::AsRawFd,
+        unix::{
+            fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+            net::{UnixListener, UnixStream},
+        },
+    },
+    path::Path,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use ysnp::{
+    Result,
+    access::{Decision, Policy},
+    basic::Accounts,
+    identity::Verifier,
+    routes,
+    store::GatewayData,
+    throttle::FormLimits,
+};
+
+const CONFIG: &str = "/opt/angie/run/config";
+const CHECKS: &str = "/opt/angie/run/gateway/checks.sock";
+const DB: &str = "/var/lib/ysnp-gateway";
+const DEFAULT: &str = r#"
+ssl_certificate /run/config/gateway.pem;
+ssl_certificate_key /run/config/gateway.key;
+ssl_protocols TLSv1.2 TLSv1.3;
+server {
+    listen 127.0.0.1:19080 default_server;
+    include /run/config/http01.conf;
+    location / { return 444; }
+}
+server { listen 127.0.0.1:19443 ssl default_server; listen 127.0.0.1:19443 quic reuseport default_server; ssl_reject_handshake on; location / { return 444; } }
+"#;
+
+struct Host {
+    policy: Policy,
+    accounts: Option<Accounts>,
+    scope: String,
+    gui: bool,
+}
+
+struct Plan {
+    config: String,
+    names: Vec<String>,
+    certificates: HashMap<u64, Vec<String>>,
+    hosts: HashMap<String, Host>,
+}
+
+fn certificate_id(row: &Value) -> Result<Option<u64>> {
+    match row.get("certificate_id") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => Ok(Some(
+            v.as_u64()
+                .filter(|n| *n > 0)
+                .ok_or("invalid certificate assignment")?,
+        )),
+    }
+}
+fn certificate(data: &GatewayData, id: u64, names: &[String]) -> Result<(Vec<u8>, Vec<u8>)> {
+    let record = data
+        .certificates
+        .iter()
+        .find(|r| r["id"] == id)
+        .ok_or("missing certificate")?;
+    ysnp::live_certs::pair(Path::new("/data"), record, names)
+}
+fn compile(data: &GatewayData, row: &Value) -> Result<(Host, String)> {
+    let conf = if let Some(id) = certificate_id(row)? {
+        // A selected keypair must never fall back to the temporary TLS identity.
+        let mut host = row.clone();
+        host.as_object_mut()
+            .ok_or("invalid host")?
+            .remove("certificate_id");
+        let text = routes::render(&host, &data.settings, &data.lists, &data.locks)?;
+        let marker = "listen 127.0.0.1:19443 ssl;";
+        if text.matches(marker).count() != 1 {
+            return Err("missing TLS listener".into());
+        }
+        text.replacen(marker,&format!("{marker}\nssl_certificate /run/config/server-{id}.pem;\nssl_certificate_key /run/config/server-{id}.key;"),1)
+    } else {
+        routes::render(row, &data.settings, &data.lists, &data.locks)?
+    };
+    let scope = format!("hosts:{}", row["id"]);
+    let policy = Policy::compile(&data.settings, Some(row), &scope, &data.lists, &data.locks)?;
+    let gui = matches!(row["login"].as_str(), Some("gui" | "gui_totp"));
+    let accounts = if gui {
+        Some(Accounts::gui(row, &data.user_lists, &data.members)?)
+    } else if row["login"] == "basic" {
+        Some(Accounts::compile(row, &data.user_lists, &data.members)?)
+    } else {
+        None
+    };
+    Ok((
+        Host {
+            policy,
+            accounts,
+            gui,
+            scope,
+        },
+        conf,
+    ))
+}
+
+fn plan(data: Option<&GatewayData>) -> Result<Plan> {
+    let mut result = Plan {
+        config: DEFAULT.into(),
+        names: vec!["localhost".into()],
+        certificates: HashMap::new(),
+        hosts: HashMap::new(),
+    };
+    let Some(data) = data else { return Ok(result) };
+    let mut used = HashSet::new();
+    // A skipped or folder-specific service must never fall through to a
+    // broader wildcard. Reserve every hostname, including disabled records.
+    for row in &data.hosts {
+        let mut own = HashSet::new();
+        for name in row["domains"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            let base = name
+                .split('/')
+                .next()
+                .unwrap()
+                .trim_end_matches('.')
+                .to_ascii_lowercase();
+            if base.starts_with("*.") {
+                return Err("wildcard requires complete host coverage".into());
+            }
+            if own.insert(base.clone()) && !used.insert(base) {
+                return Err("overlapping snapshot hostnames".into());
+            }
+        }
+    }
+    for row in &data.hosts {
+        if row["enabled"] != true {
+            continue;
+        }
+        let Ok((host, conf)) = compile(data, row) else {
+            eprintln!("Omitting unsupported loopback host #{}", row["id"]);
+            continue;
+        };
+        for name in row["domains"].as_array().unwrap() {
+            let name = name
+                .as_str()
+                .unwrap()
+                .trim_end_matches('/')
+                .to_ascii_lowercase();
+            if let Some(id) = certificate_id(row)? {
+                result.certificates.entry(id).or_default().push(name)
+            } else {
+                result.names.push(name)
+            }
+        }
+        if result.names.len() > 1024 || result.config.len() + conf.len() > 6 * 1024 * 1024 {
+            return Err("route limit exceeded".into());
+        }
+        if result
+            .hosts
+            .insert(format!("/hosts/{}", row["id"]), host)
+            .is_some()
+        {
+            return Err("duplicate host id".into());
+        }
+        result.config.push_str(&conf);
+    }
+    Ok(result)
+}
+
+fn pem(label: &str, der: &[u8]) -> String {
+    let mut value = format!("-----BEGIN {label}-----\n");
+    for line in STANDARD.encode(der).as_bytes().chunks(64) {
+        value.push_str(std::str::from_utf8(line).unwrap());
+        value.push('\n');
+    }
+    format!("{value}-----END {label}-----\n")
+}
+
+fn file(name: &str, value: impl AsRef<[u8]>) -> Result<()> {
+    let path = Path::new(CONFIG).join(name);
+    let mut out = File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o400)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?;
+    if out.metadata()?.gid() != 101 {
+        return Err("configuration group not inherited".into());
+    }
+    out.write_all(value.as_ref())?;
+    out.set_permissions(Permissions::from_mode(0o440))?;
+    Ok(())
+}
+
+fn prepare(plan: &Plan, create: bool, data: Option<&GatewayData>) -> Result<()> {
+    let root = Path::new(CONFIG);
+    ysnp::isolation::gateway_dir(CONFIG, 0)?;
+    let existing = root.join("routes.conf").try_exists()?;
+    if create {
+        for (&id, names) in &plan.certificates {
+            let (cert, key) = certificate(data.ok_or("no data")?, id, names)?;
+            for (ext, value) in [("pem", cert), ("key", key)] {
+                let name = format!("server-{id}.{ext}");
+                if existing {
+                    if fs::read(root.join(&name))? != value {
+                        return Err("certificate changed, recreate the preview".into());
+                    }
+                } else {
+                    file(&name, value)?
+                }
+            }
+        }
+    }
+    // A live validation must not replace the current certificate or routes.
+    if existing || !create {
+        if fs::read_to_string(root.join("routes.conf"))? != plan.config
+            || fs::read_to_string(root.join("http01.conf"))? != routes::HTTP01
+        {
+            return Err("snapshot configuration changed, recreate the preview".into());
+        }
+        return Ok(());
+    }
+    let tls = rcgen::generate_simple_self_signed(plan.names.clone())?;
+    file(
+        "gateway.key",
+        &pem("PRIVATE KEY", &tls.signing_key.serialize_der()),
+    )?;
+    file("gateway.pem", &pem("CERTIFICATE", tls.cert.der()))?;
+    file("http01.conf", routes::HTTP01)?;
+    file("routes.conf", &plan.config)?;
+    Ok(())
+}
+
+fn drop_privileges() -> Result<()> {
+    unsafe {
+        libc::umask(0o077);
+        let caps = [0u32; 6];
+        let header = [0x20080522u32, 0];
+        if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
+            || libc::setgroups(0, std::ptr::null()) != 0
+            || libc::setresgid(111, 111, 111) != 0
+            || libc::setresuid(111, 111, 111) != 0
+            || libc::syscall(libc::SYS_capset, header.as_ptr(), caps.as_ptr()) != 0
+            || libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) != 0
+        {
+            return Err(io::Error::last_os_error().into());
+        }
+    }
+    Ok(())
+}
+
+fn storage() -> Result<Locks> {
+    if unsafe { libc::geteuid() } != 111 || unsafe { libc::getegid() } != 111 {
+        return Err("run as gateway service 111:111".into());
+    }
+    unsafe {
+        libc::umask(0o077);
+    }
+    ysnp::isolation::landlock(&[(DB, 2 | 4 | 8 | 32 | 256 | 16384)])?;
+    drop(ysnp::isolation::exec_gate()?);
+    Locks::open_at(Path::new(DB), 111, 111)
+}
+
+fn blocked(db: &rusqlite::Connection, scope: &str, ip: &str) -> Result<bool> {
+    Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM records WHERE kind='locks' AND json_extract(payload,'$.scope')=? AND json_extract(payload,'$.rule')=?)",(scope,ip),|r|r.get(0))?)
+}
+
+fn session<'a>(scope: &str, cookies: &'a str) -> Option<&'a str> {
+    use sha2::{Digest, Sha256};
+    let name = format!(
+        "__Host-s_{}",
+        &format!("{:x}", Sha256::digest(scope.as_bytes()))[..12]
+    );
+    let mut values = cookies
+        .split(';')
+        .filter_map(|s| s.trim().split_once('='))
+        .filter(|(k, _)| *k == name);
+    let value = values.next()?.1;
+    (values.next().is_none()
+        && value.len() == 43
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c)))
+    .then_some(value)
+}
+fn parsed(raw: &[u8]) -> Result<(&str, IpAddr, &str, &str)> {
+    let mut headers = [httparse::EMPTY_HEADER; 12];
+    let mut req = httparse::Request::new(&mut headers);
+    if req.parse(raw)? != httparse::Status::Complete(raw.len()) || req.method != Some("GET") {
+        return Err("invalid subrequest".into());
+    }
+    let mut host = false;
+    let mut authorization = None;
+    let mut cookies = None;
+    let mut ip = None;
+    for h in req.headers.iter() {
+        let text = std::str::from_utf8(h.value)?;
+        match h.name.to_ascii_lowercase().as_str() {
+            "host" if !host && text == "internal" => host = true,
+            "x-client-ip" if ip.is_none() => ip = Some(ysnp::access::address(text)?),
+            "x-gate-cookie" if cookies.is_none() => cookies = Some(text),
+            "authorization" if authorization.is_none() => authorization = Some(text),
+            "connection" if text.eq_ignore_ascii_case("close") => (),
+            _ => return Err("unexpected subrequest header".into()),
+        }
+    }
+    if !host {
+        return Err("missing host".into());
+    }
+    Ok((
+        req.path.ok_or("missing path")?,
+        ip.ok_or("missing peer")?,
+        authorization.unwrap_or(""),
+        cookies.unwrap_or(""),
+    ))
+}
+
+struct Checks {
+    hosts: HashMap<String, Host>,
+    locks: Locks,
+    limits: FormLimits,
+    verifier: Option<Verifier>,
+    browser: browser::Browser,
+}
+
+impl Checks {
+    fn check(&mut self, raw: &[u8]) -> Result<u16> {
+        let (path, peer, auth, cookies) = parsed(raw)?;
+        let host = self.hosts.get(path).ok_or("unknown host")?;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)?
+            .as_secs()
+            .try_into()?;
+        let ip = peer.to_string();
+        match host.policy.check(&ip, now) {
+            Decision::Allow => Ok(204),
+            Decision::Login if host.policy.credentials_allowed(&ip, now) => {
+                if blocked(&self.locks.0, &host.scope, &ip)? {
+                    return Ok(403);
+                }
+                if host.gui {
+                    return Ok(
+                        if session(&host.scope, cookies)
+                            .is_some_and(|token| self.browser.valid(&host.scope, peer, token, now))
+                        {
+                            204
+                        } else {
+                            401
+                        },
+                    );
+                }
+                let accounts = host
+                    .accounts
+                    .as_ref()
+                    .ok_or("missing credentials provider")?;
+                if auth.is_empty() {
+                    return Ok(401);
+                }
+                if self.verifier.is_none() {
+                    self.verifier = Some(Verifier::new()?)
+                }
+                let ok = accounts.verify(
+                    auth,
+                    self.verifier.as_ref().unwrap(),
+                    &mut self.limits,
+                    &mut self.locks.0,
+                    &host.scope,
+                    peer,
+                    now,
+                )?;
+                Ok(if ok { 204 } else { 401 })
+            }
+            _ => Ok(403),
+        }
+    }
+
+    fn serve(&mut self, mut socket: UnixStream) -> Result<()> {
+        let mut peer: libc::ucred = unsafe { std::mem::zeroed() };
+        let mut len = std::mem::size_of_val(&peer) as libc::socklen_t;
+        if unsafe {
+            libc::getsockopt(
+                socket.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                (&mut peer as *mut libc::ucred).cast(),
+                &mut len,
+            )
+        } != 0
+            || peer.uid != 100
+        {
+            return Err("invalid gateway peer".into());
+        }
+        let end = std::time::Instant::now() + Duration::from_secs(2);
+        socket.set_write_timeout(Some(Duration::from_secs(2)))?;
+        let mut raw = [0; 8192];
+        let mut used = 0;
+        while used < raw.len() {
+            socket.set_read_timeout(Some(
+                end.saturating_duration_since(std::time::Instant::now()),
+            ))?;
+            let n = socket.read(&mut raw[used..])?;
+            if n == 0 {
+                break;
+            }
+            used += n;
+            if raw[..used].ends_with(b"\r\n\r\n") {
+                break;
+            }
+        }
+        let status = match self.check(&raw[..used]) {
+            Ok(204) => "204 No Content",
+            Ok(401) => "401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"Restricted\"",
+            _ => "403 Forbidden",
+        };
+        write!(
+            socket,
+            "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )?;
+        Ok(())
+    }
+}
+
+fn run(dir: &Path, data: Option<GatewayData>, plan: Plan) -> Result<()> {
+    ysnp::isolation::gateway_dir("/opt/angie/run/gateway", 111)?;
+    // Reserve fd 3 for the control channel during relay execveat.
+    let reserve = File::open(dir)?;
+    let relay = File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(dir.join("ysnp-relay"))?;
+    drop(reserve);
+    let mut portal = if plan.hosts.values().any(|h| h.gui) {
+        Some(portal::Portal::launch(dir)?)
+    } else {
+        None
+    };
+    drop_privileges()?;
+    let socket = UnixListener::bind(CHECKS)?;
+    if fs::symlink_metadata(CHECKS)?.gid() != 101 {
+        return Err("invalid socket group".into());
+    }
+    fs::set_permissions(CHECKS, Permissions::from_mode(0o660))?;
+    let browser = data
+        .as_ref()
+        .map(|d| browser::Browser::from_settings(&d.settings))
+        .unwrap_or_else(browser::Browser::new)?;
+    let replay: Vec<_> = data
+        .iter()
+        .flat_map(|d| d.members.iter())
+        .filter_map(|m| m.get("ysnp_totp_floor").cloned())
+        .collect();
+    let handler = if let Some(data) = data {
+        streams::launch(
+            &data.settings,
+            &data.streams,
+            &data.lists,
+            &data.locks,
+            relay,
+        )?
+    } else {
+        drop(relay);
+        None
+    };
+    let mut locks = storage()?;
+    let tx = locks.0.transaction()?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS used_codes(key TEXT PRIMARY KEY,at INTEGER NOT NULL)",
+    )?;
+    for mark in replay {
+        let key = mark[0].as_str().ok_or("invalid replay key")?;
+        let at = mark[1].as_i64().ok_or("invalid replay timestamp")?;
+        tx.execute("INSERT INTO used_codes(key,at) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET at=excluded.at WHERE used_codes.at<excluded.at",(key,at))?;
+    }
+    tx.commit()?;
+    let mut checks = Checks {
+        hosts: plan.hosts,
+        locks,
+        limits: FormLimits::default(),
+        verifier: None,
+        browser,
+    };
+    eprintln!("Loopback HTTP hosts: {}", checks.hosts.len());
+    let mut fds = [
+        socket.as_raw_fd(),
+        portal.as_ref().map_or(-1, portal::Portal::fd),
+    ]
+    .map(|fd| libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    });
+    loop {
+        if handler.as_ref().is_some_and(|h| !h.alive()) {
+            return Err("relay stopped".into());
+        }
+        let millis = if handler.is_some() { 1000 } else { -1 };
+        if unsafe { libc::poll(fds.as_mut_ptr(), 2, millis) } < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error.into());
+        }
+        if fds.iter().any(|p| p.revents & !libc::POLLIN != 0) {
+            return Err("gateway channel disconnected".into());
+        }
+        if fds[1].revents != 0
+            && let Some(worker) = &mut portal
+        {
+            worker.request(|fields| {
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)?
+                    .as_secs()
+                    .try_into()?;
+                browser::decide(&mut checks, fields, now)
+            })?;
+        }
+        if fds[0].revents == 0 {
+            continue;
+        }
+        let (client, _) = socket.accept()?;
+        let _ = checks.serve(client);
+    }
+}
+
+fn probe(domain: &str) -> Result<()> {
+    if domain.len() > 253 {
+        return Err("domain too long".into());
+    }
+    let mut client = UnixStream::connect("/run/ysnp/certificates.sock")?;
+    client.set_read_timeout(Some(Duration::from_secs(5)))?;
+    writeln!(client, "{}", json!({"op":"probe","domain":domain}))?;
+    let mut response = String::new();
+    client.take(16).read_to_string(&mut response)?;
+    if response != "passed\n" {
+        return Err("Local HTTP-01 check failed or busy".into());
+    }
+    println!("Local HTTP-01 check passed");
+    Ok(())
+}
+
+pub(super) fn command(args: &[String]) -> Result<()> {
+    match args {
+        [cmd] if cmd == "compatibility" => {
+            let dir = Path::new("/data");
+            super::snapshot_files(dir)?;
+            drop(ysnp::isolation::exec_gate()?);
+            let data = ysnp::store::gateway(dir)?;
+            report::show(&data)?;
+            return Ok(());
+        }
+        [cmd, domain] if cmd == "http01" => return probe(domain),
+        [cmd, service] if cmd == "gateway-blocked" => {
+            let scope = scope(service)?;
+            for ip in storage()?.blocked_scope(&scope)? {
+                println!("{ip}")
+            }
+            return Ok(());
+        }
+        [cmd, service, ip] if cmd == "gateway-unblock" => {
+            if !storage()?.unblock_scope(&scope(service)?, ip)? {
+                return Err("no matching automatic lock".into());
+            }
+            println!("Removed automatic gateway lock. Temporary rate limits still apply.");
+            return Ok(());
+        }
+        [cmd, _] if cmd == "prepare-routes" => (),
+        [cmd, _, _] if cmd == "gateway" => (),
+        _ => return Err("invalid gateway command".into()),
+    }
+    if unsafe { libc::geteuid() } != 0 {
+        return Err("root startup helper required".into());
+    }
+    let data = match args[1].as_str() {
+        "0" => None,
+        "1" => {
+            let dir = Path::new("/data");
+            super::snapshot_files(dir)?;
+            Some(ysnp::store::gateway(dir)?)
+        }
+        _ => return Err("invalid routing flag".into()),
+    };
+    let plan = plan(data.as_ref())?;
+    let create = args[0] == "prepare-routes";
+    if create && let Some(data) = &data {
+        streams::supported(data)?;
+    }
+    prepare(&plan, create, data.as_ref())?;
+    if create {
+        return Ok(());
+    }
+    run(Path::new(&args[2]), data, plan)
+}
+
+fn scope(raw: &str) -> Result<String> {
+    let id = raw.parse::<std::num::NonZeroU64>()?;
+    Ok(format!("hosts:{id}"))
+}
+
+#[test]
+fn rejects_missing_or_ambiguous_gateway_headers() {
+    let valid = "GET /hosts/4 HTTP/1.1\r\nHost: internal\r\nX-Client-IP: 127.0.0.1\r\n";
+    assert!(parsed(format!("{valid}\r\n").as_bytes()).is_ok());
+    for more in [
+        "X-Client-IP: ::1",
+        "Content-Length: 42",
+        "Host: internal",
+        "Authorization: a\r\nAuthorization: b",
+        "Transfer-Encoding: chunked",
+    ] {
+        assert!(parsed(format!("{valid}{more}\r\n\r\n").as_bytes()).is_err())
+    }
+}
+
+#[test]
+fn disabled_and_protected_names_never_become_public() -> Result<()> {
+    let host = json!({"id":4,"enabled":true,"domains":["test.local"],"type":"proxy","target":"127.0.0.1","scheme":"http","port":8080});
+    let mut data = GatewayData {
+        settings: json!({}),
+        hosts: vec![host.clone()],
+        streams: vec![],
+        lists: vec![],
+        locks: vec![],
+        certificates: vec![],
+        members: vec![],
+        user_lists: vec![],
+    };
+    assert_eq!(plan(Some(&data))?.hosts.len(), 1);
+    data.hosts[0]["login"] = json!("gui_totp");
+    assert!(plan(Some(&data))?.hosts.is_empty());
+    data.hosts.push(host);
+    assert!(plan(Some(&data)).is_err());
+    data.hosts[0]["domains"] = json!(["*.local"]);
+    assert!(plan(Some(&data)).is_err());
+    Ok(())
+}

@@ -279,9 +279,11 @@ async fn main() -> Result<()> {
     unsafe {
         libc::umask(0o077);
     }
+    ysnp::isolation::gateway_dir("/opt/angie/run/certificates", uid)?;
     let command = bind(CONTROL, uid, false)?;
     let http = bind(DELIVERY, uid, true)?;
     ysnp::isolation::landlock(&[])?;
+    drop(ysnp::isolation::exec_gate()?);
     let state: Shared = Default::default();
     tokio::try_join!(
         serve(command, uid, state.clone(), port, false),

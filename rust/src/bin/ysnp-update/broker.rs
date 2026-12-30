@@ -12,7 +12,10 @@ use ysnp::Result;
 
 fn allowed(args: &[String]) -> bool {
     match args {
-        [op] => matches!(op.as_str(), "status" | "check" | "stage" | "inventory"),
+        [op] => matches!(
+            op.as_str(),
+            "status" | "check" | "stage" | "inventory" | "compatibility"
+        ),
         [op, src] => op == "channel" && matches!(src.as_str(), "release" | "prerelease"),
         [op, src, tag] => op == "channel" && src == "custom" && github::valid_tag(tag),
         _ => false,
@@ -21,7 +24,8 @@ fn allowed(args: &[String]) -> bool {
 pub(super) fn serve(mut channel: UnixStream, _dir: &Path) -> Result<()> {
     // A snapshot is tied to one preview run. Do not re-scan a large archive
     // on every page view or keep a privileged SQLite connection alive.
-    let mut snapshot: Option<String> = None;
+    let mut inventory_cache: Option<String> = None;
+    let mut report_cache: Option<String> = None;
     loop {
         let mut size = [0; 4];
         channel.read_exact(&mut size)?;
@@ -39,14 +43,23 @@ pub(super) fn serve(mut channel: UnixStream, _dir: &Path) -> Result<()> {
             continue;
         }
         // Keep the trust anchor in the immutable image.
-        let inventory = args[0] == "inventory";
-        if inventory && let Some(data) = &snapshot {
+        let report = args[0] == "compatibility";
+        let snapshot = if report {
+            &mut report_cache
+        } else {
+            &mut inventory_cache
+        };
+        let inventory = report || args[0] == "inventory";
+        if inventory && let Some(data) = snapshot.as_ref() {
             channel.write_all(&(data.len() as u32).to_be_bytes())?;
             channel.write_all(data.as_bytes())?;
             continue;
         }
         let (program, limit) = if inventory {
-            ("/usr/local/bin/ysnp-management", 96 * 1024)
+            (
+                "/usr/local/bin/ysnp-management",
+                if report { 192 * 1024 } else { 96 * 1024 },
+            )
         } else {
             ("/usr/local/bin/ysnp-update", 2048)
         };
@@ -70,13 +83,15 @@ pub(super) fn serve(mut channel: UnixStream, _dir: &Path) -> Result<()> {
         channel.write_all(&(text.len() as u32).to_be_bytes())?;
         channel.write_all(text.as_bytes())?;
         if inventory && out.status.success() && text.len() <= limit {
-            snapshot = Some(text);
+            *snapshot = Some(text);
         }
     }
 }
 
 #[test]
 fn narrow_admin_protocol() {
+    assert!(allowed(&["compatibility".into()]));
+    assert!(!allowed(&["compatibility".into(), "1".into()]));
     assert!(allowed(&["inventory".into()]));
     assert!(!allowed(&["inventory".into(), "/data".into()]));
     for arg in ["launch", "angie", "manifest", "rollback", "/bin/sh"] {

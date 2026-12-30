@@ -8,9 +8,50 @@ tags:
 
 # Rust component preview
 
-[Handbook](README.md) · [Existing migration guide](migration.md) · [Access policies](access.md)
+[Handbook](README.md) · [Rust installation and updates](rust-migration.md) · [NPM migration](migration.md) · [Access policies](access.md)
 
-The `rust-dev` image builds separate programs under `/usr/local/bin`. The update console is separate from application sign-in. The console does not yet supply the policy decisions, certificate workflows or stream grants described below. The preview does not start the portal, certificate broker or relay as an integrated gateway. Keep it isolated from production traffic and production data.
+> [!WARNING]
+> Use a disposable Linux test environment. Keep the existing gateway running. The Rust preview supports a subset of saved routes on **container loopback only**. Never publish the test listeners, point production DNS at them or mount live data.
+
+## What starts
+
+The image contains seven Rust programs. The console and application gateway run as separate processes of the same executable.
+
+| Program | Role in the preview |
+| --- | --- |
+| `ysnp-update` | Starts and supervises the runtime, brokers console operations and verifies staged application binaries. |
+| `ysnp-supervisor` | Checks the generated configuration with Angie and guards the isolated Angie process. |
+| `ysnp-management` | Prepares the snapshot, serves the HTTPS console as UID 110 and handles application access decisions in a separate gateway as UID 111. |
+| `ysnp-certificates` | Runs the in-memory HTTP-01 proof broker and local probe as UID 112. |
+| `ysnp-portal` | Renders browser sign-in pages as UID 113 when a supported GUI host needs them. |
+| `ysnp-relay` | Handles TCP and UDP when the gateway has eligible static stream routes. |
+| `ysnp-migrate` | Runs an offline NPM preview or import on explicit invocation. |
+
+Compose publishes only the management console at **https://127.0.0.1:8181**. The private Angie health check uses port 19081. HTTP tests use 19080 and HTTPS tests use 19443 on container loopback. The default `YSNP_RUST_ROUTING=0` leaves saved services inactive. The local HTTP-01 probe works without a mounted database.
+
+**Overview**, **Hosts**, **Streams** and **Inventory** show a read-only snapshot. Counts cover all records. The service tables show up to 100 rows each. Enabled services and saved sign-in locks are database counts, not live traffic or current preview locks. **Migration check** explains which active IDs qualify for loopback testing. A successful report can include exclusions. It does not check connectivity or prove a production migration is safe.
+
+## Start with synthetic data
+
+From the repository root on a dedicated Linux test host with Cargo installed, create a private fixture outside the checkout. The example takes exactly one new directory path and refuses to reuse an existing directory. The host command builds a test helper. The runtime image contains no compiler.
+
+```sh
+test_root=$(mktemp -d) || exit 1
+cargo run --manifest-path rust/Cargo.toml --locked --release --example gateway_fixture -- "$test_root/data" || exit 1
+YSNP_RUST_ROUTING=1 ./install.sh --data "$test_root/data"
+```
+
+The fixture contains 17 synthetic records, two local application lists, fresh encrypted test data and a new self-signed identity for `tls.test`. **Its demo password and TOTP test factor are public.** The fixture contains no management account. Use the [console code procedure](rust-migration.md#open-updates). Keep the directory while the preview uses it. Never reuse its credentials, keys or certificate.
+
+| Fixture | Expected behavior with the corresponding local probe running |
+| --- | --- |
+| `proxy.test`, `deny.test` | Forward an allowed HTTP request and keep a denied request away from the backend. |
+| `basic.test`, `gui.test`, `otp.test` | Exercise Basic, sealed browser login and browser login with a mandatory second factor. |
+| `ws.test`, `tls.test` | Exercise a classic WebSocket upgrade and an assigned TLS identity with HTTP/3 disabled. |
+| `unsupported.test` | Exclude the TOTP-only host and report the unsupported setting. |
+| TCP 20011 and UDP 20012 | Forward loopback traffic to the test echo servers on 20001 and 20002. |
+
+The fixture creates data only. It never starts backend servers. Run the probes in the same disposable runtime environment as the gateway. A request from the Docker host's own loopback cannot reach the container's internal listeners.
 
 ## Try a read-only NPM preview
 
@@ -44,44 +85,65 @@ The importer checks SQLite integrity, the destination key and encrypted metrics 
 - TLS entries become plans linked to affected services. Recorded names are compared with hostnames, including single-label wildcards. **No PEM pair is read, verified or installed.** Assign and verify replacement certificates separately.
 - Free-form proxy directives, scripts, DNS credentials, old sessions and API tokens are excluded. Review client IP trust and any original routing restrictions before recreating them. Audit import keeps selected action fields and omits raw metadata. Timestamps without a zone are interpreted as UTC. Global default-site settings remain unchanged.
 
-## Private worker interfaces
+## Private routing and worker interfaces
 
-These workers require a launcher and trusted management peers. Do not publish their sockets, substitute an always-allow responder or point their control channels at Angie.
+### HTTP and TLS
 
-### Browser portal · `ysnp-portal`
+At startup the gateway reads the mounted snapshot, prepares private configuration and checks it with Angie before serving requests. Unsupported individual routes can be omitted. Ambiguous hostnames, conflicting listeners or a missing selected certificate can block startup. Inspect **Migration check** with routing disabled first when evaluating an existing backup.
 
-Each unprivileged worker expects a private Unix SCGI listener on file descriptor 3 and a connected management socket on descriptor 4. Landlock denies filesystem access after initialization. The syscall filter limits the worker to handling inherited connections and processing requests. Forms and local assets are compiled into the binary.
+The renderer supports numeric upstream addresses. Plain HTTP uses HTTP/1.1. HTTPS can select HTTP/1.1, HTTP/2 or HTTP/3 with system trust and an expected certificate DNS name. Classic WebSocket upgrades use HTTP/1.1. HTTP/3 advertisement does not demonstrate a completed QUIC connection. Private upstream CAs, unchecked HTTPS, arbitrary directives, custom locations, dynamic feeds and maintenance or fallback pages remain outside this subset.
 
-The worker validates bounded HTTPS SCGI metadata, scope, form fields, CSRF, submitted origins and sealed credential envelopes. It passes a limited request to management and renders its response. The form routes support `/_gate/` and the outer `/_access/` prefix. There is a manual key entry screen for TOTP enrollment. An unavailable or malformed management response stops the worker without replaying the submission.
+A saved certificate is checked against its assigned names and matching private key. The startup helper copies the selected pair into restricted configuration tmpfs. Angie cannot read the original data directory. Hosts without an assigned certificate use the temporary test identity. Treat applications that rely on cookies with care. The current proxy drops the entire Cookie header when it contains a protected cookie name, including any application cookies in that header.
 
-**Remaining work** includes management-side challenge issuance and decryption, identity checks, limits, session and access decisions, browser grants and a launcher for the isolated workers. A rendered login form alone cannot protect a host.
+### Browser portal
 
-### HTTP-01 broker · `ysnp-certificates`
+The launcher gives the portal a private Unix SCGI listener on descriptor 3 and a decision channel on descriptor 4. The worker validates HTTPS metadata, form fields, CSRF, origins and sealed envelopes. Landlock and seccomp restrict it after initialization. The gateway checks policy, opens the one-use envelope, verifies local application credentials and manages scoped sessions. The management console uses separate one-time codes.
 
-The broker accepts proof registrations on `/run/ysnp/certificates.sock` from its own unprivileged UID. Angie UID 100 has a separate delivery endpoint at `/opt/angie/run/certificates/http01.sock` outside the jail, visible inside as `/run/certificates/http01.sock` if provisioned. The launcher must prepare trusted parent directories and handle stale sockets.
+The preview supports existing enrolled TOTP factors on eligible GUI hosts. Test password-only and mandatory TOTP flows separately. Pending verification cannot authorize a backend request. A gateway restart ends browser sessions. Full account setup, password changes, factor enrollment, TOTP-only access and browser-authorized streams remain migration work.
 
-A proof lives in memory for up to 300 seconds or until its owning control connection closes. Only an exact GET or HEAD challenge lookup can return it. The hostname is case-insensitive and the token is case-sensitive. A miss returns internal status 461 only when Angie explicitly signals passthrough. Otherwise it returns 403. Malformed requests return 404. The broker never contacts the backend itself.
+### HTTP-01 broker
 
-The local probe compares a random proof through the loopback HTTP listener. It cannot verify public DNS or internet reachability. Work and restart reservations exclude one another only when callers participate.
+Angie sends matching challenge requests to `/run/certificates/http01.sock` inside its jail. Only the separate control socket at `/run/ysnp/certificates.sock` can register proofs. A proof lives in memory for up to 300 seconds or until its owning connection closes. Exact GET and HEAD requests match a case-insensitive hostname and case-sensitive token. A local proof takes priority. For a miss on a passthrough-enabled route, Angie handles the internal 461 response by contacting the configured HTTP destination without forwarding client cookies or credentials. A miss without passthrough is denied.
 
-**Remaining work** includes Angie routing that supplies trusted headers and handles 461, global policy integration, lifecycle and restart coordination, ACME issuance and renewal, DNS adapters and private-key storage. The broker alone cannot prevent an external container restart.
+Run this check from the checkout with a running preview. It registers a random proof and retrieves it through Angie on loopback.
 
-### TCP and UDP relay · `ysnp-relay`
+```sh
+docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml exec -T --user 112:112 angie /usr/local/bin/ysnp-management http01 probe.test
+```
 
-The unprivileged relay expects a wake descriptor on standard input and a private management connection on descriptor 3. Management supplies versioned routes, permission-check timing and decisions. Configured listeners bind all IPv4 interfaces and, unless `NRG_IPV6=0`, IPv6 interfaces. Keep tests in an isolated network namespace.
+The check cannot verify public DNS, firewall rules or internet reachability. ACME issuance, renewal, DNS provider adapters and full restart coordination remain incomplete. An external container restart can interrupt a probe.
 
-New TCP connections and UDP associations require an explicit grant. The relay rechecks live grants periodically and on policy changes, closes changed or revoked flows and exits on management channel loss. The combined capacity is 384 flows. Per-service and per-client limits share a reserve for other streams. IPv6 clients are grouped by /64. Browser-granted flows report connection details to management.
+### TCP and UDP relay
 
-**Remaining work** includes the management policy and browser heartbeat service, shared-IP admission windows, stream configuration and TLS socket provisioning. Anyone sharing an authorized public IP may be able to open a connection during its admission window.
+The gateway launches the relay with `YSNP_LOOPBACK_ONLY=1`, a wake descriptor on standard input and a private decision channel on descriptor 3. Eligible streams require a numeric destination, no login, a default-deny policy and an explicit static allow list. Reserved ports, including ports below 1024, are excluded. Do not start a standalone relay to bypass these restrictions.
+
+The relay checks new TCP connections and UDP associations and rechecks permissions periodically. Loss of the control channel stops the relay. The shared capacity is 384 flows with per-service and per-client limits. Browser grants, shared-IP admission windows, stream TLS termination and live policy editing are unavailable in this preview.
 
 ## Local checks
 
-From the repository root, run these checks with the locked Rust dependencies.
+Run the following from the repository root. Cargo tests compile and run the test harnesses. They do not execute the integration probes' main functions.
 
 ```sh
-cd rust
-cargo test --locked --release --lib npm
-cargo test --locked --release --bin ysnp-portal --bin ysnp-certificates --bin ysnp-relay
+cargo test --manifest-path rust/Cargo.toml --locked --release --all-targets
+sh dockerbuild/test/compose_scripts.sh
 ```
 
-The tests use temporary databases, private socket pairs and loopback traffic. They cover component behavior with test peers. End-to-end authorization, public HTTP-01, real certificate issuance and production migration remain separate verification tasks.
+For a separate disposable Docker smoke test, use a host with Docker, Compose, Buildx and Python 3. It builds a fresh image without host ports or data binds and checks startup, readiness, HTTP-01, update status, runtime files and code issuance. Exit 77 means Docker was unavailable.
+
+```sh
+sh dockerbuild/test/rust_preview.sh --run
+```
+
+### Integration probes
+
+The [Rust examples](../rust/examples) are development tools. Build them on the test host for the target architecture. Run them sequentially in a disposable VM with the matching runtime filesystem and loopback network. They are absent from the shipped runtime image. Do not relax the production isolation settings to install them.
+
+| Example | What to check |
+| --- | --- |
+| `gateway_fixture NEW_DIRECTORY` | Creates the synthetic dataset above. Its unit tests check permissions, encrypted data, TLS name matching and refusal to reuse a directory. |
+| `gateway_probe` | Starts temporary test backends and checks TCP, UDP, proxy denial, Basic credential stripping, HTTP-01 passthrough and invalid requests, WebSocket echo, the saved TLS identity and HTTP/3 advertisement. |
+| `browser_probe`, then `browser_probe --otp` | Tests browser redirects, sealed sign-in, session cookies, logout and the mandatory TOTP step. Both runs use port 20005. |
+| `console` | Exercises HTTPS sign-in, cached inventory, channel changes, replay rejection and logout. Use a disposable console volume because the probe changes the saved channel. |
+| `jail`, `upload` | Require dedicated isolation and upload test setups. The upload probe expects special Angie routes and a free port 19082. |
+
+The probes do not establish production parity. Public routing, the full administrative editor and API, live monitoring, backup and restore, and the remaining authentication and certificate workflows still need end-to-end verification.

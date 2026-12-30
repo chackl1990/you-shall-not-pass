@@ -1,7 +1,11 @@
+#[path = "ysnp-management/gateway.rs"]
+mod gateway;
 #[path = "ysnp-management/locks.rs"]
 mod locks;
 #[path = "ysnp-management/server.rs"]
 mod server;
+#[path = "ysnp-management/streams.rs"]
+mod streams;
 #[path = "ysnp-management/ui.rs"]
 mod ui;
 use std::path::Path;
@@ -18,6 +22,14 @@ fn main() -> ysnp::Result<()> {
                 return Err("No automatic console lock for this address".into());
             }
             println!("Removed automatic console lock. Temporary rate limits still apply.");
+        }
+        Some("prepare-routes")
+        | Some("compatibility")
+        | Some("gateway")
+        | Some("http01")
+        | Some("gateway-blocked")
+        | Some("gateway-unblock") => {
+            gateway::command(&std::env::args().skip(1).collect::<Vec<_>>())?
         }
         Some("inventory") => inspect_data(None)?,
         Some("check-access") if std::env::args().len() == 4 => {
@@ -92,7 +104,7 @@ fn ready() -> ysnp::Result<()> {
 // Short-lived inspection helper. The HTTPS process never reads the database,
 // credential files or the key. Restrict the helper before SQLite reads data.
 fn inspect_data(check: Option<(&str, &str)>) -> ysnp::Result<()> {
-    use std::{io::Write, os::unix::fs::MetadataExt};
+    use std::io::Write;
     let dir = Path::new("/data");
     if !dir.try_exists()? {
         if check.is_some() {
@@ -101,26 +113,7 @@ fn inspect_data(check: Option<(&str, &str)>) -> ysnp::Result<()> {
         print!("{{}}");
         return Ok(());
     }
-    let mut flags: libc::statvfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statvfs(c"/data".as_ptr(), &mut flags) } != 0
-        || flags.f_flag & libc::ST_RDONLY == 0
-        || !dir.symlink_metadata()?.is_dir()
-    {
-        return Err("inventory requires a read-only data directory".into());
-    }
-    let mut files = Vec::new();
-    for file in [
-        "/data/gate.sqlite",
-        "/data/master.key",
-        "/data/gate.sqlite-wal",
-        "/data/gate.sqlite-shm",
-    ] {
-        match std::fs::symlink_metadata(file) {
-            Ok(m) if m.is_file() && m.dev() == dir.metadata()?.dev() => files.push((file, 4)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-            _ => return Err("unexpected inventory file".into()),
-        }
-    }
+    let files = snapshot_files(dir)?;
     ysnp::isolation::landlock(&files)?;
     drop(ysnp::isolation::exec_gate()?);
     if let Some((scope, ip)) = check {
@@ -169,4 +162,29 @@ fn console_store() -> ysnp::Result<locks::Locks> {
     ysnp::isolation::landlock(&[("/var/lib/ysnp-console", SQLITE)])?;
     drop(ysnp::isolation::exec_gate()?);
     locks::Locks::open()
+}
+
+fn snapshot_files(dir: &Path) -> ysnp::Result<Vec<(&'static str, u64)>> {
+    use std::os::unix::fs::MetadataExt;
+    let mut flags: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c"/data".as_ptr(), &mut flags) } != 0
+        || flags.f_flag & libc::ST_RDONLY == 0
+        || !dir.symlink_metadata()?.is_dir()
+    {
+        return Err("inventory requires a read-only data directory".into());
+    }
+    let mut files = Vec::new();
+    for file in [
+        "/data/gate.sqlite",
+        "/data/master.key",
+        "/data/gate.sqlite-wal",
+        "/data/gate.sqlite-shm",
+    ] {
+        match std::fs::symlink_metadata(file) {
+            Ok(m) if m.is_file() && m.dev() == dir.metadata()?.dev() => files.push((file, 4)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            _ => return Err("unexpected inventory file".into()),
+        }
+    }
+    Ok(files)
 }

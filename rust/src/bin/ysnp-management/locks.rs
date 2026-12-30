@@ -14,7 +14,7 @@ use ysnp::{Result, access};
 const DIRECTORY: &str = "/var/lib/ysnp-console";
 const FILE: &str = "attempts.sqlite";
 
-pub(super) struct Locks(Connection);
+pub(super) struct Locks(pub(super) Connection);
 
 fn private_file(m: std::fs::Metadata, uid: u32, gid: u32) -> Result<()> {
     if !m.is_file()
@@ -33,7 +33,7 @@ impl Locks {
         Self::open_at(Path::new(DIRECTORY), 110, 110)
     }
 
-    fn open_at(dir: &Path, uid: u32, gid: u32) -> Result<Self> {
+    pub(super) fn open_at(dir: &Path, uid: u32, gid: u32) -> Result<Self> {
         let m = dir.symlink_metadata()?;
         if !m.is_dir()
             || m.uid() != uid
@@ -122,14 +122,69 @@ impl Locks {
         .accepted)
     }
 
+    // Keyset pagination stays stable while new login events arrive. Keep
+    // raw JSON, other scopes and any non-automatic restrictions private.
+    pub(super) fn activity(
+        &self,
+        locks: bool,
+        before: i64,
+    ) -> Result<Vec<super::ui::ConsoleEntry>> {
+        let sql = if locks {
+            "SELECT id, json_extract(payload,'$.rule'), updated, 0
+             FROM records WHERE kind='locks' AND id < ?1 AND json_extract(payload,'$.scope')='admin'
+             AND json_extract(payload,'$.type')='soft' AND json_type(payload,'$.automatic')='true'
+             ORDER BY id DESC LIMIT 101"
+        } else {
+            "SELECT id, json_extract(payload,'$.ip'), updated, json_extract(payload,'$.success')
+             FROM records WHERE kind='login_logs' AND id < ?1 AND json_extract(payload,'$.scope')='admin'
+             ORDER BY id DESC LIMIT 101"
+        };
+        let mut stmt = self.0.prepare_cached(sql)?;
+        let mut rows = stmt.query([before])?;
+        let mut result = Vec::new();
+        while let Some(row) = rows.next()? {
+            result.push(super::ui::ConsoleEntry {
+                id: row.get(0)?,
+                ip: access::address(row.get_ref(1)?.as_str()?)?,
+                at: row.get(2)?,
+                success: row.get(3)?,
+            });
+        }
+        Ok(result)
+    }
+
+    pub(super) fn unlock_id(&mut self, id: i64) -> Result<bool> {
+        use rusqlite::OptionalExtension;
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let rule:Option<String> = tx.query_row(
+            "DELETE FROM records WHERE id=?1 AND kind='locks' AND json_extract(payload,'$.scope')='admin'
+             AND json_extract(payload,'$.type')='soft' AND json_type(payload,'$.automatic')='true'
+             RETURNING json_extract(payload,'$.rule')", [id], |r|r.get(0)).optional()?;
+        let Some(rule) = rule else {
+            return Ok(false);
+        };
+        let ip = access::address(&rule)?.to_string();
+        tx.execute(
+            "DELETE FROM failed_attempts WHERE scope='admin' AND ip=?1",
+            [ip],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
     pub(super) fn blocked(&self) -> Result<Vec<String>> {
+        self.blocked_scope("admin")
+    }
+    pub(super) fn blocked_scope(&self, scope: &str) -> Result<Vec<String>> {
         let mut query = self.0.prepare(
             "SELECT json_extract(payload,'$.rule') FROM records
-             WHERE kind='locks' AND json_extract(payload,'$.scope')='admin'
+             WHERE kind='locks' AND json_extract(payload,'$.scope')=?1
                AND json_extract(payload,'$.type')='soft' AND json_type(payload,'$.automatic')='true'",
         )?;
         let mut addresses = Vec::new();
-        let mut rows = query.query([])?;
+        let mut rows = query.query([scope])?;
         while let Some(row) = rows.next()? {
             addresses.push(access::address(row.get_ref(0)?.as_str()?)?.to_string());
         }
@@ -139,19 +194,22 @@ impl Locks {
     }
 
     pub(super) fn unblock(&mut self, ip: &str) -> Result<bool> {
+        self.unblock_scope("admin", ip)
+    }
+    pub(super) fn unblock_scope(&mut self, scope: &str, ip: &str) -> Result<bool> {
         let ip = access::address(ip)?.to_string();
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let locks = tx.execute(
             "DELETE FROM records WHERE kind='locks'
-               AND json_extract(payload,'$.scope')='admin' AND json_extract(payload,'$.type')='soft'
+               AND json_extract(payload,'$.scope')=?2 AND json_extract(payload,'$.type')='soft'
                AND json_type(payload,'$.automatic')='true' AND json_extract(payload,'$.rule')=?1",
-            [&ip],
+            [ip.as_str(), scope],
         )?;
         let counters = tx.execute(
-            "DELETE FROM failed_attempts WHERE scope='admin' AND ip=?1",
-            [&ip],
+            "DELETE FROM failed_attempts WHERE scope=?2 AND ip=?1",
+            [ip.as_str(), scope],
         )?;
         tx.commit()?;
         Ok(locks + counters > 0)
@@ -188,6 +246,45 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn activity_pages_are_stable_and_unlock_is_scope_bound() -> Result<()> {
+        let dir = Directory::create()?;
+        let mut locks = dir.open()?;
+        for _ in 0..103 {
+            assert!(locks.attempt("192.0.2.12".parse()?, true)?);
+        }
+        let first = locks.activity(false, i64::MAX)?;
+        assert_eq!(first.len(), 101);
+        assert!(first[0].success);
+        for _ in 0..5 {
+            assert!(!locks.attempt("2001:db8::4".parse()?, false)?);
+        }
+        let tail = locks.activity(false, first[99].id)?;
+        assert_eq!(tail.len(), 3);
+        assert_eq!(tail[0].id, first[100].id);
+        assert!(!locks.activity(false, i64::MAX)?[0].success);
+        for (scope, kind, automatic) in [
+            ("admin", "hard", true),
+            ("hosts:1", "soft", true),
+            ("admin", "soft", false),
+        ] {
+            let item = serde_json::json!({"scope":scope, "rule":"192.0.2.5","type":kind,"automatic":automatic});
+            locks.0.execute(
+                "INSERT INTO records(kind,payload,updated) VALUES('locks',?1,1)",
+                [item.to_string()],
+            )?;
+            assert!(!locks.unlock_id(locks.0.last_insert_rowid())?);
+        }
+        let rows = locks.activity(true, i64::MAX)?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].ip.to_string(), "2001:db8::4");
+        assert!(!locks.unlock_id(first[0].id)?);
+        assert!(locks.unlock_id(rows[0].id)?);
+        assert!(!locks.unlock_id(rows[0].id)?);
+        assert!(locks.activity(true, i64::MAX)?.is_empty());
+        Ok(())
     }
 
     #[test]

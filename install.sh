@@ -5,6 +5,7 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 usage() {
     echo 'Usage: ./install.sh [--data DIR]'
     echo 'Build the Rust preview at 50% of Docker CPU capacity. Existing ./data is read-only.'
+    echo 'Set YSNP_RUST_ROUTING=1 to enable private loopback routing with a read-only data copy. Default 0.'
     echo 'Use ./update.sh --rebuild-image to rebuild an installed preview.'
 }
 
@@ -12,6 +13,10 @@ action=install
 case ${1:-} in
     --help|-h) usage; exit 0 ;;
     --rebuild-image|--restart) action=$1; shift ;;
+esac
+case ${YSNP_RUST_ROUTING-0} in
+    0|1) ;;
+    *) fail 'YSNP_RUST_ROUTING must be 0 or 1.' ;;
 esac
 source_dir=''
 mount=''
@@ -48,11 +53,24 @@ fi
 existing=$(compose ps --all --quiet angie)
 if [ "$action" = install ]; then
     [ -z "$existing" ] || fail 'The Rust preview already exists. Use ./update.sh.'
+    export YSNP_RUST_ROUTING="${YSNP_RUST_ROUTING-0}"
     if [ -z "$source_dir" ] && { [ -e ./data ] || [ -L ./data ]; }; then
         source_dir=$PWD/data
     fi
 else
     [ -n "$existing" ] || fail 'No Rust preview. Use ./install.sh first.'
+    # Inspect only this setting. Never expose the rest of the environment.
+    # An absent setting on an older preview means private routing was off.
+    installed=$(docker inspect --type container --format '{{range .Config.Env}}{{if eq (index (split . "=") 0) "YSNP_RUST_ROUTING"}}{{if eq . "YSNP_RUST_ROUTING=1"}}1{{else if eq . "YSNP_RUST_ROUTING=0"}}0{{else}}invalid{{end}}{{end}}{{end}}' "$existing")
+    case "$installed" in
+        '') installed=0 ;;
+        0|1) ;;
+        *) fail 'Invalid or duplicate routing setting in the installed preview.' ;;
+    esac
+    export YSNP_RUST_ROUTING="${YSNP_RUST_ROUTING-$installed}"
+    if [ "$action" = --restart ] && [ "$YSNP_RUST_ROUTING" != "$installed" ]; then
+        fail 'A restart preserves routing. Use ./update.sh --rebuild-image to change YSNP_RUST_ROUTING.'
+    fi
     # Recover the exact bind from the running container rather than assuming
     # a new checkout uses the same data. An active APK override needs review.
     mount=$(docker inspect --type container --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Type}} {{.RW}} {{.Source}}{{end}}{{end}}' "$existing")
@@ -89,6 +107,8 @@ if [ -n "$source_dir" ]; then
         fi
         export YSNP_RUST_DATA="$source_dir"
         echo 'Existing data will be verified and mounted read-only. No migration or writes.'
+    elif [ "$YSNP_RUST_ROUTING" = 1 ]; then
+        fail 'Private routing requires a non-empty data copy.'
     elif [ -n "${mount:-}" ]; then
         fail 'The previously mounted data directory is now empty.'
     else
@@ -96,6 +116,12 @@ if [ -n "$source_dir" ]; then
     fi
 fi
 
+if [ "$YSNP_RUST_ROUTING" = 1 ]; then
+    [ -n "${YSNP_RUST_DATA:-}" ] || fail 'Private routing requires an existing data copy. Use --data DIR.'
+    echo 'Private routing is enabled on container loopback. Review the saved destinations before testing.'
+else
+    echo 'Private routing is disabled.'
+fi
 compose config --quiet
 if [ "$action" = --restart ]; then
     probe() { compose exec -T --user 0:0 angie "$@"; }

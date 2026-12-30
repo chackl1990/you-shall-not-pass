@@ -124,6 +124,52 @@ fn totp_replay() -> Result<()> {
     Ok(())
 }
 #[test]
+fn imported_totp_watermark_survives_reopen_and_never_moves_backwards() -> Result<()> {
+    use argon2::password_hash::rand_core::RngCore;
+    use std::{fs, os::unix::fs::DirBuilderExt, path::PathBuf};
+
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let mut nonce = [0; 16];
+    OsRng.fill_bytes(&mut nonce);
+    let dir = std::env::temp_dir().join(format!("ysnp-replay-{:032x}", u128::from_be_bytes(nonce)));
+    fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    let scratch = Scratch(dir);
+    let file = scratch.0.join("attempts.sqlite");
+    let secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+    let key = format!("{:x}", Sha256::digest(secret));
+    // Adjacent RFC 6238 steps. Both codes are in the permitted clock-skew
+    // window, so only the persistent watermark can reject a replay.
+    let now = 1_111_111_111;
+    {
+        let db = Connection::open(&file)?;
+        db.execute_batch("CREATE TABLE used_codes(key TEXT PRIMARY KEY,at INTEGER NOT NULL)")?;
+        // Simulate the row already consumed by Ruby before migration.
+        db.execute("INSERT INTO used_codes VALUES(?1,1111111080)", [&key])?;
+    }
+    {
+        let db = Connection::open(&file)?;
+        assert!(!accept_code(&db, secret, "081804", now)?);
+        assert!(accept_code(&db, secret, "050471", now)?);
+    }
+    {
+        let db = Connection::open(&file)?;
+        assert!(!accept_code(&db, secret, "050471", now)?);
+        assert!(!accept_code(&db, secret, "081804", now - 2)?);
+        let floor: i64 = db.query_row("SELECT at FROM used_codes WHERE key=?1", [&key], |r| {
+            r.get(0)
+        })?;
+        assert_eq!(floor, 1_111_111_110);
+        assert!(accept_code(&db, secret, "005924", 1_234_567_890)?);
+    }
+    Ok(())
+}
+#[test]
 fn passwords() -> Result<()> {
     let v = Verifier::new()?;
     let pass = "migration test";

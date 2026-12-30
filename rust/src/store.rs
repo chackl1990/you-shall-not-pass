@@ -109,6 +109,13 @@ fn immutable_uri(dir: &Path) -> Result<String> {
 }
 
 fn verified_read<T>(dir: &Path, read: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+    verified_secrets(dir, |db, _| read(db))
+}
+
+fn verified_secrets<T>(
+    dir: &Path,
+    read: impl FnOnce(&Connection, &Secrets) -> Result<T>,
+) -> Result<T> {
     let mut key = fs::File::options()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
@@ -145,7 +152,7 @@ fn verified_read<T>(dir: &Path, read: impl FnOnce(&Connection) -> Result<T>) -> 
         Connection::open_with_flags(&path, flags)?
     };
     verify_store(&db, &secrets)?;
-    let result = read(&db)?;
+    let result = read(&db, &secrets)?;
     // Reject a race with writer startup or a database replacement. Live
     // readers already have a consistent transaction maintained by SQLite.
     if snapshot && (!offline(dir)? || before != fingerprint()?) {
@@ -253,6 +260,17 @@ fn domains(v: &Value) -> Vec<String> {
 
 fn summary(kind: &str, id: i64, v: &Value) -> Option<Value> {
     let enabled = v.get("enabled").is_none_or(|value| value == true);
+    // Expose the method only. Neither free text nor account assignments are
+    // part of the read-only overview.
+    let login = match v.get("login") {
+        None | Some(Value::Null) => "none",
+        Some(Value::String(s)) => match s.as_str() {
+            "" => "none",
+            method @ ("none" | "basic" | "gui" | "gui_totp" | "totp") => method,
+            _ => "unknown",
+        },
+        _ => "unknown",
+    };
     if kind == "hosts" {
         let host_type = match v["type"].as_str() {
             Some(t @ ("proxy" | "redirect" | "dead" | "management")) => t,
@@ -263,18 +281,21 @@ fn summary(kind: &str, id: i64, v: &Value) -> Option<Value> {
         } else {
             None
         };
-        Some(
-            json!({"id":id,"domains":domains(&v["domains"]),"enabled":enabled,"kind":host_type,"buffering":buffering}),
-        )
+        Some(json!({
+            "id":id,"domains":domains(&v["domains"]),"enabled":enabled,
+            "kind":host_type,"buffering":buffering,"login":login,
+            "maintenance":enabled && host_type == "proxy" && v["maintenance_enabled"] == true
+        }))
     } else {
         let field = &v["incoming_port"];
         let port = field
             .as_u64()
             .or_else(|| field.as_str()?.parse().ok())
             .filter(|p| (1..=65535).contains(p))?;
-        Some(
-            json!({"id":id,"port":port,"tcp":v["tcp"]==true,"udp":v["udp"]==true,"enabled":enabled}),
-        )
+        Some(json!({
+            "id":id,"port":port,"tcp":v["tcp"]==true,"udp":v["udp"]==true,
+            "enabled":enabled,"login":login
+        }))
     }
 }
 
@@ -283,6 +304,25 @@ fn summary(kind: &str, id: i64, v: &Value) -> Option<Value> {
 pub fn inventory(dir: &Path) -> Result<Value> {
     verified_read(dir, |db| {
         let mut report = json!({"counts":{},"hosts":[],"streams":[]});
+        // Count all stored services, not just the first 100 preview rows.
+        // Missing enabled flags follow summary() for older snapshots. A
+        // string or integer must never be treated as a JSON boolean.
+        let active: i64 = db.query_row(
+            "SELECT count(*) FROM records WHERE kind IN ('hosts','streams')
+             AND coalesce(json_type(payload,'$.enabled'),'true')='true'",
+            [],
+            |r| r.get(0),
+        )?;
+        // Like the original dashboard, this counts saved blocks, not
+        // whitelist rules or the preview's separate, live login history.
+        let locks: i64 = db.query_row(
+            "SELECT count(*) FROM records WHERE kind='locks'
+             AND json_extract(payload,'$.type') IS NOT 'white'",
+            [],
+            |r| r.get(0),
+        )?;
+        report["counts"]["active"] = json!(active);
+        report["counts"]["locks"] = json!(locks);
         let mut count = db.prepare("SELECT count(*) FROM records WHERE kind=?")?;
         let mut sample =
             db.prepare("SELECT id,payload FROM records WHERE kind=? ORDER BY id LIMIT 100")?;
@@ -410,24 +450,27 @@ fn inventory_is_bounded_and_exposes_only_public_route_metadata() -> Result<()> {
     }
     insert(
         "hosts",
-        json!({"id":10,"type":"proxy","domains":["App.Test/PRIVATE","APP.test","*.example.org","<PRIVATE>","https://PRIVATE","user:PRIVATE@test","::1"],"proxy_request_buffering":false,"proxy_buffering":true}),
+        json!({"id":10,"type":"proxy","domains":["App.Test/PRIVATE","APP.test","*.example.org","<PRIVATE>","https://PRIVATE","user:PRIVATE@test","::1"],"proxy_request_buffering":false,"proxy_buffering":true,"login":"gui_totp","maintenance_enabled":true,"totp_keys":["PRIVATE"]}),
     )?;
     insert(
         "hosts",
-        json!({"id":11,"type":"PRIVATE","domains":["-PRIVATE","PRIVATE."],"enabled":false}),
+        json!({"id":11,"type":"PRIVATE","domains":["-PRIVATE","PRIVATE."],"enabled":false,"login":"PRIVATE","name":"PRIVATE"}),
     )?;
     insert(
         "streams",
         json!({"id":12,"incoming_port":"3389","port":9999,"tcp":true,"udp":false,"enabled":false}),
     )?;
+    for (id, kind) in [(13, "soft"), (14, "hard"), (15, "white")] {
+        insert("locks", json!({"id":id,"type":kind,"rule":"PRIVATE"}))?;
+    }
     let small = inventory(&dir)?;
     assert_eq!(
         small,
         json!({
-            "counts":{"hosts":2,"streams":1,"lists":1,"users":1,"members":1,"certificates":1},
-            "hosts":[{"id":10,"kind":"proxy","domains":["app.test","*.example.org","::1"],"buffering":false,"enabled":true},
-                     {"id":11,"kind":"unknown","domains":[],"buffering":null,"enabled":false}],
-            "streams":[{"id":12,"port":3389,"tcp":true,"udp":false,"enabled":false}]
+            "counts":{"hosts":2,"streams":1,"lists":1,"users":1,"members":1,"certificates":1,"active":1,"locks":2},
+            "hosts":[{"id":10,"kind":"proxy","domains":["app.test","*.example.org","::1"],"buffering":false,"enabled":true,"login":"gui_totp","maintenance":true},
+                     {"id":11,"kind":"unknown","domains":[],"buffering":null,"enabled":false,"login":"unknown","maintenance":false}],
+            "streams":[{"id":12,"port":3389,"tcp":true,"udp":false,"enabled":false,"login":"none"}]
         })
     );
     let aliases = (0..35)
@@ -436,17 +479,19 @@ fn inventory_is_bounded_and_exposes_only_public_route_metadata() -> Result<()> {
     for id in 20..125 {
         insert(
             "hosts",
-            json!({"id":id,"type":"proxy","domains":aliases,"proxy_request_buffering":true}),
+            json!({"id":id,"type":"proxy","domains":aliases,"proxy_request_buffering":true,"enabled":true,"login":"gui_totp"}),
         )?;
         insert(
             "streams",
-            json!({"id":id+200,"incoming_port":65535,"udp":true}),
+            json!({"id":id+200,"incoming_port":65535,"udp":true,"enabled":id != 124,"login":"gui"}),
         )?;
     }
     drop(writer);
     let large = inventory(&dir)?;
     assert_eq!(large["counts"]["hosts"], 107);
     assert_eq!(large["counts"]["streams"], 106);
+    assert_eq!(large["counts"]["active"], 210);
+    assert_eq!(large["counts"]["locks"], 2);
     assert_eq!(large["hosts"].as_array().unwrap().len(), 100);
     assert_eq!(large["streams"].as_array().unwrap().len(), 100);
     assert_eq!(large["hosts"][2]["buffering"], true);
@@ -572,5 +617,135 @@ fn saved_policy_reads_the_correct_service_and_pending_locks() -> Result<()> {
     }
     drop(writer);
     fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+/// Only service records. No console accounts or certificate keys are copied
+/// into the long-lived gateway. All rows come from one checked transaction.
+pub struct GatewayData {
+    pub settings: Value,
+    pub hosts: Vec<Value>,
+    pub streams: Vec<Value>,
+    pub lists: Vec<Value>,
+    pub locks: Vec<Value>,
+    pub members: Vec<Value>,
+    pub user_lists: Vec<Value>,
+    pub certificates: Vec<Value>,
+}
+
+pub fn gateway(dir: &Path) -> Result<GatewayData> {
+    verified_secrets(dir, |db, secrets| {
+        let mut budget = 32 * 1024 * 1024usize;
+        let mut query = db.prepare("SELECT id,payload FROM records WHERE kind=? ORDER BY id")?;
+        let mut collect = |kind: &str, limit: usize| -> Result<Vec<Value>> {
+            let mut rows = query.query([kind])?;
+            let mut values = Vec::new();
+            while let Some(row) = rows.next()? {
+                if values.len() == limit {
+                    return Err("gateway record limit".into());
+                }
+                budget = budget
+                    .checked_sub(row.get_ref(1)?.as_bytes()?.len())
+                    .ok_or("gateway snapshot limit")?;
+                values.push(record(row)?.1);
+            }
+            Ok(values)
+        };
+        let settings = collect("settings", 1)?
+            .pop()
+            .filter(|v| v["id"] == 1)
+            .ok_or("missing gateway settings")?;
+        let hosts = collect("hosts", 512)?;
+        let mut members = collect("members", 65536)?;
+        application_enrollments(&hosts, &mut members, db, secrets)?;
+        Ok(GatewayData {
+            settings,
+            hosts,
+            streams: collect("streams", 512)?,
+            lists: collect("lists", 4096)?,
+            locks: collect("locks", 65536)?,
+            members,
+            user_lists: collect("user_lists", 4096)?,
+            certificates: collect("certificates", 4096)?,
+        })
+    })
+}
+
+// Reserved in-memory fields are never trusted from storage. Only decrypt
+// application factors required by assigned, enabled browser-login hosts.
+fn application_enrollments(
+    hosts: &[Value],
+    members: &mut [Value],
+    db: &Connection,
+    secrets: &Secrets,
+) -> Result<()> {
+    use rusqlite::OptionalExtension;
+    use sha2::{Digest, Sha256};
+    let assigned = hosts
+        .iter()
+        .filter(|h| h["enabled"] == true && matches!(h["login"].as_str(), Some("gui" | "gui_totp")))
+        .flat_map(|h| h["user_list_ids"].as_array().into_iter().flatten())
+        .filter_map(Value::as_i64)
+        .collect::<std::collections::HashSet<_>>();
+    for user in members {
+        let fields = user.as_object_mut().ok_or("invalid application member")?;
+        fields.remove("ysnp_totp_plain");
+        fields.remove("ysnp_totp_floor");
+        if user["enabled"] != true
+            || !user["list_id"]
+                .as_i64()
+                .is_some_and(|id| assigned.contains(&id))
+        {
+            continue;
+        }
+        let Some(cipher) = user["totp_secret"].as_str().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if cipher.len() > 512 {
+            return Err("invalid application enrollment".into());
+        }
+        let secret =
+            String::from_utf8(secrets.decrypt(cipher)?).map_err(|_| "invalid enrollment")?;
+        if !(8..=128).contains(&secret.len())
+            || !secret
+                .bytes()
+                .all(|c| c.is_ascii_uppercase() || b"234567=".contains(&c))
+        {
+            return Err("unsupported application enrollment".into());
+        }
+        let hash = format!("{:x}", Sha256::digest(secret.as_bytes()));
+        let floor: Option<i64> = db
+            .query_row("SELECT at FROM used_codes WHERE key=?1", [&hash], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        if let Some(at) = floor {
+            user["ysnp_totp_floor"] = json!([hash, at]);
+        }
+        user["ysnp_totp_plain"] = Value::String(secret);
+    }
+    Ok(())
+}
+
+#[test]
+fn application_factors_are_authenticated_and_replay_watermarks_imported() -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let db = Connection::open_in_memory()?;
+    db.execute_batch("CREATE TABLE used_codes(key TEXT PRIMARY KEY,at INTEGER NOT NULL)")?;
+    let key = Secrets::new(&[2; 32])?;
+    let value = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+    let digest = format!("{:x}", Sha256::digest(value.as_bytes()));
+    db.execute("INSERT INTO used_codes VALUES(?1,1234)", [&digest])?;
+    let mut users = vec![
+        json!({"id":4,"list_id":3,"enabled":true,"totp_secret":key.encrypt(value.as_bytes())?}),
+        json!({"id":5,"list_id":30,"enabled":true,"ysnp_totp_plain":"BAD","ysnp_totp_floor":["BAD",1000]}),
+    ];
+    let hosts = [json!({"login":"gui_totp","enabled":true,"user_list_ids":[3]})];
+    application_enrollments(&hosts, &mut users, &db, &key)?;
+    assert_eq!(users[0]["ysnp_totp_plain"], value);
+    assert_eq!(users[0]["ysnp_totp_floor"], json!([digest, 1234]));
+    assert!(users[1].get("ysnp_totp_plain").is_none() && users[1].get("ysnp_totp_floor").is_none());
+    users[0]["totp_secret"] = json!("tampered");
+    assert!(application_enrollments(&hosts, &mut users, &db, &key).is_err());
     Ok(())
 }

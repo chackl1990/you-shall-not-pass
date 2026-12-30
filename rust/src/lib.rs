@@ -1,6 +1,10 @@
 pub mod access;
+pub mod basic;
 pub mod engine;
+pub mod envelopes;
 pub mod identity;
+pub mod live_certs;
+pub mod routes;
 pub mod store;
 pub mod throttle;
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;

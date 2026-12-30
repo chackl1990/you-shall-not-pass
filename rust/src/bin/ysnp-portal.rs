@@ -268,6 +268,21 @@ fn main() -> Result<()> {
     sandbox()?;
     loop {
         let (mut client, _) = listener.accept()?;
+        let mut peer: libc::ucred = unsafe { std::mem::zeroed() };
+        let mut len = std::mem::size_of_val(&peer) as libc::socklen_t;
+        if unsafe {
+            libc::getsockopt(
+                std::os::fd::AsRawFd::as_raw_fd(&client),
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                (&mut peer as *mut libc::ucred).cast(),
+                &mut len,
+            )
+        } != 0
+            || peer.uid != 100
+        {
+            continue;
+        }
         let limit = Some(Duration::from_secs(5));
         if client.set_read_timeout(limit).is_ok() && client.set_write_timeout(limit).is_ok() {
             serve(&mut client, &mut channel)?;

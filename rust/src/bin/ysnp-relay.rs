@@ -553,8 +553,10 @@ impl Relay {
                 self.blocked.clear();
                 self.next_flush = Instant::now() + HOUSEKEEPING;
                 if self.stats != [Stats::default(), Stats::default()] {
-                    self.ctrl
-                        .send(json!(["stats",{"tcp":self.stats[0],"udp":self.stats[1]}]))?;
+                    if self.monitoring {
+                        self.ctrl
+                            .send(json!(["stats",{"tcp":self.stats[0],"udp":self.stats[1]}]))?;
+                    }
                     self.stats = Default::default();
                 }
             }
@@ -646,6 +648,27 @@ impl Relay {
     }
 }
 
+fn listener_addresses(local: bool, ipv6: bool) -> Vec<IpAddr> {
+    if local {
+        return vec![IpAddr::from([127, 0, 0, 1])];
+    }
+    let mut addresses = vec![IpAddr::from([0; 4])];
+    if ipv6 {
+        addresses.push(IpAddr::from([0; 16]));
+    }
+    addresses
+}
+
+#[test]
+fn preview_never_binds_wildcards() {
+    for ipv6 in [true, false] {
+        assert_eq!(
+            listener_addresses(true, ipv6),
+            [IpAddr::from([127, 0, 0, 1])]
+        );
+    }
+}
+
 fn main() -> Result<()> {
     // The launcher owns UID separation, dropping privileges and fd assignment.
     // Refuse to run as root. No app state, credentials or scripts are needed.
@@ -661,16 +684,23 @@ fn main() -> Result<()> {
         UnixStream::from_raw_fd(3)
     })?;
     ctrl.channel.get_ref().peer_addr()?;
-    let mut bind_addresses = vec![IpAddr::from([0; 4])];
-    if std::env::var("NRG_IPV6").as_deref() != Ok("0") {
-        bind_addresses.push(IpAddr::from([0; 16]));
+    let local = match std::env::var_os("YSNP_LOOPBACK_ONLY") {
+        None => false,
+        Some(v) if v == "1" => true,
+        Some(_) => return Err("invalid relay network mode".into()),
+    };
+    let bind_addresses = listener_addresses(local, std::env::var("NRG_IPV6").as_deref() != Ok("0"));
+    if local {
+        // The snapshot controller only accepts numeric targets.
+        ysnp::isolation::landlock(&[])?;
+    } else {
+        let dns: Vec<_> = ["/etc/hosts", "/etc/resolv.conf"]
+            .into_iter()
+            .filter(|p| std::path::Path::new(p).exists())
+            .map(|p| (p, 4))
+            .collect();
+        ysnp::isolation::landlock(&dns)?;
     }
-    let dns: Vec<_> = ["/etc/hosts", "/etc/resolv.conf"]
-        .into_iter()
-        .filter(|p| std::path::Path::new(p).exists())
-        .map(|p| (p, 4))
-        .collect();
-    ysnp::isolation::landlock(&dns)?;
     // Closing the listener without authorizing any exec prevents program launch.
     drop(ysnp::isolation::exec_gate()?);
     let mut relay = Relay::new(ctrl, bind_addresses);

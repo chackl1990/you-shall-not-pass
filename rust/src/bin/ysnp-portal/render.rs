@@ -19,20 +19,31 @@ fn escape(value: &str) -> String {
         .replace('\'', "&#39;")
 }
 
+fn token(value: &str, len: usize) -> Option<&str> {
+    (value.len() == len
+        && value
+            .bytes()
+            .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')))
+    .then_some(value)
+}
+
 pub fn page(req: &Request, result: &V) -> Option<String> {
     let p = req.prefix;
-    let csrf = &req.data["csrf"];
-    let stream = req.data["scope"].starts_with("streams:");
+    if !matches!(p, "/_gate/" | "/_access/") {
+        return None;
+    }
+    let csrf = token(req.data.get("csrf")?, 64)?;
+    let stream = req.data.get("scope")?.starts_with("streams:");
     let hidden = format!(r#"<input type="hidden" name="_csrf" value="{csrf}">"#);
     let mut html = format!(
-        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Access</title><link rel="stylesheet" href="{p}form.css"><script src="{p}auth.js" defer></script><script src="{p}form.js" defer></script></head><body><main class="container"><div class="card">"#
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Access</title><link rel="stylesheet" href="{p}form.css"><script src="{p}auth.js" defer></script><script src="{p}form.js" defer></script></head><body><div class="page page-center"><main class="container container-tight py-5"><div class="card card-md"><div class="card-body">"#
     );
     let flags = result["flags"].as_str()?;
     let values = &result["values"];
     let field = |key: &str| values[key].as_str().map(escape);
     match (result["page"].as_str()?, result["stage"].as_str()?) {
         ("auth", stage) => {
-            write!(html, "<h1>{}</h1>", field("title")?).ok()?;
+            write!(html, r#"<h1 class="h2 mb-3">{}</h1>"#, field("title")?).ok()?;
             if flags.contains('e') {
                 write!(
                     html,
@@ -46,29 +57,50 @@ pub fn page(req: &Request, result: &V) -> Option<String> {
                 write!(html,r#"<p role="status" data-retry-after="{seconds}">Please wait before trying again.</p>"#).ok()?;
             }
             match stage {
-                "login"|"change"|"verify"=>{
-                    let otp=stage=="login" && flags.contains('o');
-                    if stage=="verify" && flags.contains('q'){
-                        write!(html,r#"<p>Enter this key in your authenticator app, then enter its six-digit code.</p><code>{}</code>"#,field("secret")?).ok()?;
+                "login" | "change" | "verify" => {
+                    let otp = stage == "login" && flags.contains('o');
+                    let basic = flags.contains('b');
+                    let form = token(values["form"].as_str()?, 104)?;
+                    if stage == "verify" && flags.contains('q') {
+                        write!(html, r#"<p>Enter this key in your authenticator app, then enter its six-digit code.</p><code>{}</code>"#, field("secret")?).ok()?;
+                    } else if stage == "change" {
+                        html.push_str("<p>Enter your current password and choose a new one with at least 10 characters.</p>");
                     }
-                    write!(html,r#"<form action="{p}{stage}" method="post" data-sealed>{hidden}<input type="hidden" name="_form" value="{}">"#,field("form")?).ok()?;
-                    if (stage=="login" && !otp) || (stage=="change" && flags.contains('b')){
-                        html.push_str(r#"<label class="form-label" for="username">Username</label><input class="form-control" name="username" id="username" required autocomplete="username" autocapitalize="none">"#);
+                    write!(html, r#"<form action="{p}{stage}" method="post" data-sealed>{hidden}<input type="hidden" name="_form" value="{form}">"#).ok()?;
+                    if (stage == "login" && !otp) || (stage == "change" && basic) {
+                        html.push_str(r#"<label class="form-label" for="username">Username</label><input class="form-control mb-3" name="username" id="username" required autocomplete="username" autocapitalize="none" spellcheck="false" pattern="[^\s:]{1,128}">"#);
                     }
-                    if stage=="verify" || otp {
-                        let label=if otp || flags.contains('q'){"Authenticator code"}else{"Authenticator or recovery code"};
-                        write!(html,r#"<label class="form-label" for="code">{label}</label><input class="form-control" name="code" id="code" required autocomplete="one-time-code" spellcheck="false" maxlength="35" data-secret disabled>"#).ok()?;
-                    }else{
-                        html.push_str(r#"<label class="form-label" for="password">Password</label><input class="form-control" id="password" type="password" name="password" required autocomplete="current-password" data-secret disabled>"#);
-                        if stage=="change"{
-                            for (name,label) in [("new_password","New password"),("confirm","Confirm password")]{
-                                write!(html,r#"<label class="form-label" for="{name}">{label}</label><input class="form-control" id="{name}" type="password" name="{name}" minlength="10" required autocomplete="new-password" data-secret disabled>"#).ok()?;
+                    if stage == "verify" || otp {
+                        // Only offer backup codes for a verifier that accepts them.
+                        // A text field preserves leading zeroes on numeric keyboards.
+                        let (label, validation) = if otp || flags.contains('q') || flags.contains('t') {
+                            ("Authenticator code", r#"maxlength="6" inputmode="numeric" pattern="[0-9]{6}""#)
+                        } else {
+                            ("Authenticator or recovery code", r#"maxlength="35" pattern="[0-9]{6}|[a-fA-F0-9]{32}|[a-fA-F0-9]{8}(-[a-fA-F0-9]{8}){3}""#)
+                        };
+                        write!(html, r#"<label class="form-label" for="code">{label}</label><input class="form-control form-control-lg text-center mb-3" id="code" name="code" type="text" autocomplete="one-time-code" spellcheck="false" autocapitalize="none" {validation} placeholder="000000" required data-secret disabled>"#).ok()?;
+                    } else {
+                        let label = if stage == "change" { "Current password" } else { "Password" };
+                        write!(html, r#"<label class="form-label" for="password">{label}</label><input class="form-control mb-3" id="password" type="password" name="password" required maxlength="512" autocomplete="current-password" data-secret disabled>"#).ok()?;
+                        if stage == "change" {
+                            for (name, label) in [("new_password", "New password"), ("confirm", "Confirm password")] {
+                                write!(html, r#"<label class="form-label" for="{name}">{label}</label><input class="form-control mb-3" id="{name}" type="password" name="{name}" minlength="10" maxlength="512" required autocomplete="new-password" data-secret disabled>"#).ok()?;
                             }
-                        }else if !stream {
-                            html.push_str(r#"<label class="form-check"><input class="form-check-input" name="remember" type="checkbox" value="1">Stay signed in on this trusted device</label>"#);
+                        } else if !stream {
+                            html.push_str(r#"<label class="form-check"><input class="form-check-input" name="remember" type="checkbox" value="1"><span class="form-check-label">Stay signed in on this trusted device</span></label>"#);
                         }
                     }
-                    html.push_str(r#"<button class="btn btn-primary">Continue</button><noscript>Enable JavaScript for secure sign-in.</noscript></form>"#);
+                    let label = match stage {
+                        "login" => "Sign in",
+                        "verify" => "Verify code",
+                        _ => "Update password",
+                    };
+                    write!(html, r#"<button type="submit" class="btn btn-primary w-100 mt-2">{label}</button><noscript>Enable JavaScript to send encrypted credentials.</noscript></form>"#).ok()?;
+                    if matches!(stage, "verify" | "change") && !basic {
+                        // Separate, CSRF-protected POST. No secret fields, no
+                        // required inputs, and no retry timer on cancellation.
+                        write!(html, r#"<form action="{p}logout" method="post">{hidden}<button type="submit" class="btn btn-link w-100 mt-2">Cancel</button></form>"#).ok()?;
+                    }
                 }
                 "changed"=>html.push_str("<p>You can close this tab and reload the application.</p>"),
                 "basic"=>write!(html,r#"<p>Use your browser’s sign-in prompt.</p><a class="btn" href="{p}change">Change password</a>"#).ok()?,
@@ -108,6 +140,103 @@ pub fn page(req: &Request, result: &V) -> Option<String> {
         }
         _ => return None,
     }
-    html.push_str("</div></main></body></html>");
+    html.push_str("</div></div></main></div></body></html>");
     Some(html)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn request(prefix: &'static str, scope: &str) -> Request {
+        Request {
+            data: [
+                ("csrf".into(), "a".repeat(64)),
+                ("scope".into(), scope.into()),
+            ]
+            .into(),
+            prefix,
+            asset: None,
+            csrf_cookie: None,
+            head: false,
+            blocks: false,
+        }
+    }
+
+    fn prompt(stage: &str, flags: &str) -> V {
+        json!({"page":"auth","stage":stage,"flags":flags,
+            "values":{"form":"b".repeat(104),"title":"Sign in","error":"<unsafe>","delay":"5"}})
+    }
+
+    #[test]
+    fn verify_has_a_separate_csrf_protected_cancel_even_during_retry() {
+        for prefix in ["/_gate/", "/_access/"] {
+            let req = request(prefix, "hosts:8");
+            let html = page(&req, &prompt("verify", "ted")).unwrap();
+            assert!(html.contains(r#"data-retry-after="5""#));
+            assert!(html.contains("&lt;unsafe&gt;"));
+            assert!(html.contains(r#"inputmode="numeric" pattern="[0-9]{6}""#));
+            assert!(html.contains(r#"maxlength="6""#));
+            assert!(html.contains(r#"autocomplete="one-time-code""#));
+            assert!(!html.contains("recovery code") && !html.contains("remember"));
+            let (login, cancel) = html.split_once("</form>").unwrap();
+            assert!(login.contains("data-secret disabled"));
+            assert!(cancel.contains(&format!(r#"<form action="{prefix}logout" method="post">"#)));
+            assert!(cancel.contains(&format!(r#"name="_csrf" value="{}""#, req.data["csrf"])));
+            assert!(cancel.contains(">Cancel</button>"));
+            for absent in [
+                "_form",
+                "data-secret",
+                "data-sealed",
+                "required",
+                "disabled",
+            ] {
+                assert!(!cancel.contains(absent));
+            }
+        }
+    }
+
+    #[test]
+    fn credential_controls_follow_the_current_step() {
+        let host = request("/_gate/", "hosts:1");
+        let login = page(&host, &prompt("login", "")).unwrap();
+        assert!(login.contains(r#"name="remember""#));
+        assert!(login.contains(r#"pattern="[^\s:]{1,128}""#));
+        assert!(login.contains(r#"autocomplete="current-password" data-secret disabled"#));
+        assert!(!login.contains("Cancel"));
+        let stream = request("/_gate/", "streams:1");
+        assert!(
+            !page(&stream, &prompt("login", ""))
+                .unwrap()
+                .contains("remember")
+        );
+        let otp = page(&host, &prompt("login", "o")).unwrap();
+        assert!(otp.contains(r#"pattern="[0-9]{6}""#));
+        for absent in ["remember", "username", "password", "Cancel"] {
+            assert!(!otp.contains(absent));
+        }
+        let recovery = page(&host, &prompt("verify", "")).unwrap();
+        assert!(recovery.contains("recovery code") && recovery.contains(r#"maxlength="35""#));
+        assert!(!recovery.contains("inputmode"));
+        let change = page(&host, &prompt("change", "")).unwrap();
+        assert!(change.contains("Current password") && change.contains("Cancel"));
+        assert_eq!(change.matches(r#"minlength="10""#).count(), 2);
+        assert!(
+            !page(&host, &prompt("change", "b"))
+                .unwrap()
+                .contains("Cancel")
+        );
+    }
+
+    #[test]
+    fn invalid_form_metadata_is_never_interpolated() {
+        let mut req = request("/_gate/", "hosts:1");
+        let mut result = prompt("login", "");
+        result["values"]["form"] = json!("\"><script>");
+        assert!(page(&req, &result).is_none());
+        req.data.insert("csrf".into(), "\"><script>".into());
+        assert!(page(&req, &prompt("login", "")).is_none());
+        assert!(page(&request("//outside/", "hosts:1"), &prompt("login", "")).is_none());
+    }
 }

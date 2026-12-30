@@ -8,6 +8,7 @@ trap 'rm -rf "$work"' EXIT
 cp install.sh update.sh "$work/"
 mkdir -p "$work/dockerbuild/rust"
 cp dockerbuild/rust/build.sh "$work/dockerbuild/rust/"
+unset YSNP_RUST_ROUTING INSTALLED_ROUTING
 export TEST_ROOT="$work" PATH="$work:$PATH"
 # Never inherit the production checkout's Compose settings.
 export COMPOSE_PROJECT_NAME=production COMPOSE_FILE=compose.yaml COMPOSE_REMOVE_ORPHANS=1
@@ -37,6 +38,7 @@ if [ "$1" != compose ] && [ "$1" != inspect ]; then
 fi
 if [ "$1" = inspect ]; then
     case "$*" in
+        *'.Config.Env'*'YSNP_RUST_ROUTING'*) printf '%s\n' "${INSTALLED_ROUTING-}" ;;
         *'/data'*) echo "${DATA_SOURCE:-}" ;;
         *'/opt/angie/usr/sbin'*) echo "${OVERRIDE:-}" ;;
         *) exit 88 ;;
@@ -54,9 +56,11 @@ printf '%s\n' "$*" >>"$TEST_ROOT/calls"
 case "$*" in
     *' gate'*|*'--remove-orphans'*|*' ruby '*) exit 85 ;;
     'ps --all --quiet angie'|'ps --status running --quiet angie') echo "${CONTAINER:-}" ;;
+    'config --quiet'|'restart --no-deps angie'|up*|*'launch check')
+        printf '%s\n' "${YSNP_RUST_ROUTING-missing}" >>"$TEST_ROOT/routing"
+        case "$*" in *'launch check') exit "${PROBE:-0}" ;; esac ;;
     build*) exit 85 ;;
     *'angie check-store'|*'ysnp-management check-store') exit "${STORE:-0}" ;;
-    *'launch check') exit "${PROBE:-0}" ;;
     *'ysnp-update stage'*) exit "${STAGE:-0}" ;;
     'exec -T --user 110:110 angie /usr/local/bin/ysnp-management ready')
         test "$(cat clock)" -ge "${READY_AT:-0}" ;;
@@ -78,6 +82,7 @@ run_test() {
     echo 0 >clock
     : >calls
     : >binds
+    : >routing
     "$@" >log 2>&1
 }
 reject() {
@@ -87,7 +92,20 @@ reject() {
 no_build() {
     if grep -Eq '^(up|restart|down|stop|build|buildx|info) |--build' calls; then cat calls >&2; exit 1; fi
 }
+expect_routing() {
+    # Resolved config, preflight and activation must agree.
+    test "$(wc -l <routing)" -eq 3
+    if grep -vx "$1" routing; then exit 1; fi
+}
 reject ./update.sh
+for bad in '' 01 false true 2; do
+    YSNP_RUST_ROUTING=$bad reject ./install.sh
+    test ! -s calls
+    YSNP_RUST_ROUTING=$bad reject ./update.sh
+    test ! -s calls
+done
+YSNP_RUST_ROUTING=1 reject ./install.sh
+no_build
 reject ./install.sh --data missing
 test ! -e missing
 for invalid in '' 0 -2 01 2.5 lots 100000; do
@@ -135,7 +153,12 @@ if grep -q 'token' calls; then exit 1; fi
 grep -Fx 'up -d --no-build --pull never --no-deps --no-recreate angie' calls
 test ! -s binds
 
+expect_routing 0
 mkdir data
+YSNP_RUST_ROUTING=1 reject ./install.sh
+no_build
+YSNP_RUST_ROUTING=1 reject ./install.sh --data data
+no_build
 run_test ./install.sh
 test ! -s binds
 echo test >data/gate.sqlite
@@ -149,7 +172,11 @@ echo wal >data/gate.sqlite-wal
 reject ./install.sh
 echo shm >data/gate.sqlite-shm
 STORE=1 reject ./install.sh
+YSNP_RUST_ROUTING=1 run_test ./install.sh
+expect_routing 1
+grep -q '^buildx create .*cpu-quota=400000 ' calls
 run_test ./install.sh
+expect_routing 0
 grep -Fx "$work/data" binds >/dev/null
 grep -Fx 'run --rm --no-deps --pull never --entrypoint /usr/local/bin/ysnp-management angie check-store' calls
 grep -Fx 'run --rm --no-deps --pull never --entrypoint /usr/local/bin/ysnp-update angie launch check' calls
@@ -186,6 +213,14 @@ STAGE=1 reject ./update.sh
 no_build
 DATA_SOURCE='bind true /data' reject ./update.sh --rebuild-image
 OVERRIDE=patched reject ./update.sh --rebuild-image
+INSTALLED_ROUTING=1 reject ./update.sh --rebuild-image
+no_build
+YSNP_RUST_ROUTING=1 reject ./update.sh --rebuild-image
+no_build
+INSTALLED_ROUTING=invalid reject ./update.sh --rebuild-image
+no_build
+INSTALLED_ROUTING=11 reject ./update.sh --rebuild-image
+no_build
 export DATA_SOURCE="bind false $work/existing data"
 BUILD=1 reject ./update.sh --rebuild-image
 STORE=1 reject ./update.sh --rebuild-image
@@ -205,3 +240,22 @@ grep -q '^buildx build .*CARGO_BUILD_JOBS=4 ' calls
 grep -Fx "$ready" calls
 grep -Fx 'up -d --no-build --pull never --no-deps --force-recreate angie' calls
 if grep -q "$(printf '\033')" log; then exit 1; fi
+
+expect_routing 0
+for old in 0 1; do
+    export INSTALLED_ROUTING=$old
+    printf 'yes\n' | run_test ./update.sh --rebuild-image
+    expect_routing "$old"
+    grep -q '^buildx create .*cpu-quota=400000 ' calls
+    printf 'yes\n' | run_test ./update.sh --restart
+    expect_routing "$old"
+    if grep -Eq '^(buildx|info|up) ' calls; then exit 1; fi
+    export YSNP_RUST_ROUTING=$((1-old))
+    reject ./update.sh --restart
+    grep -q 'A restart preserves routing' log
+    no_build
+    printf 'yes\n' | run_test ./update.sh --rebuild-image
+    expect_routing "$YSNP_RUST_ROUTING"
+    grep -q '^buildx create .*cpu-quota=400000 ' calls
+    unset YSNP_RUST_ROUTING
+done

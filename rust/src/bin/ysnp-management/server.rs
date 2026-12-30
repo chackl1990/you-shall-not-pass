@@ -103,6 +103,7 @@ fn tokens(listener: UnixListener, state: Arc<Mutex<Access>>) {
 
 struct Request {
     path: String,
+    before: i64,
     post: bool,
     cookies: BTreeMap<String, String>,
     form: BTreeMap<String, String>,
@@ -131,6 +132,14 @@ fn decode(s: &str) -> Result<String> {
     }
     Ok(out)
 }
+fn record_id(value: &str) -> Result<i64> {
+    let n: i64 = value.parse()?;
+    if n < 1 || n.to_string() != value {
+        return Err("invalid id".into());
+    }
+    Ok(n)
+}
+
 fn request(input: &mut impl Read) -> Result<Request> {
     let mut bytes = [0u8; 8192];
     let mut used = 0;
@@ -149,10 +158,21 @@ fn request(input: &mut impl Read) -> Result<Request> {
     if !req.parse(&bytes[..header_end])?.is_complete() || req.version != Some(1) {
         return Err("invalid request".into());
     }
-    let path = req.path.ok_or("path")?.to_owned();
+    let raw_path = req.path.ok_or("path")?;
+    let (path, before) = match raw_path.split_once("?before=") {
+        Some((base @ ("/locks" | "/logs"), cursor)) if req.method == Some("GET") => {
+            (base.to_owned(), record_id(cursor)?)
+        }
+        _ => (raw_path.to_owned(), i64::MAX),
+    };
     let post = match (req.method, path.as_str()) {
-        (Some("GET"), "/" | "/updates" | "/inventory") => false,
-        (Some("POST"), "/login" | "/logout" | "/updates") => true,
+        (
+            Some("GET"),
+            "/" | "/hosts" | "/streams" | "/logs" | "/locks" | "/updates" | "/inventory"
+            | "/compatibility",
+        ) => false,
+        (Some("GET"), asset) if static_content(asset).is_some() => false,
+        (Some("POST"), "/login" | "/logout" | "/locks" | "/updates") => true,
         _ => return Err("unknown request".into()),
     };
     let mut h = BTreeMap::new();
@@ -201,7 +221,7 @@ fn request(input: &mut impl Read) -> Result<Request> {
             let (k, v) = field.split_once('=').ok_or("malformed form")?;
             if !matches!(
                 k,
-                "token" | "_csrf" | "action" | "channel" | "tag" | "confirm"
+                "token" | "_csrf" | "action" | "channel" | "tag" | "confirm" | "lock_id"
             ) || form.insert(k.into(), decode(v)?).is_some()
             {
                 return Err("unknown or duplicate field".into());
@@ -211,6 +231,7 @@ fn request(input: &mut impl Read) -> Result<Request> {
     Ok(Request {
         post,
         path,
+        before,
         cookies,
         form,
     })
@@ -221,9 +242,27 @@ struct Console {
     access: Arc<Mutex<Access>>,
     control: Mutex<UnixStream>,
 }
+// Embedded, allowlisted assets only. No path is constructed from a request.
+fn static_content(path: &str) -> Option<(&'static str, &'static str)> {
+    macro_rules! public {
+        ($file:literal) => {
+            include_str!(concat!("../../../../app/public/", $file))
+        };
+    }
+    match path {
+        "/login/form.css" => Some(("text/css", public!("form.css"))),
+        "/_gate/tabler.min.css" => Some(("text/css", public!("tabler.min.css"))),
+        "/_gate/gate.css" => Some(("text/css", public!("gate.css"))),
+        "/_gate/tabler.min.js" => Some(("text/javascript", public!("tabler.min.js"))),
+        "/_gate/gate.js" => Some(("text/javascript", include_str!("workspace.js"))),
+        "/_gate/mark.svg" => Some(("image/svg+xml", public!("mark.svg"))),
+        "/_gate/icon.svg" => Some(("image/svg+xml", public!("icon.svg"))),
+        _ => None,
+    }
+}
 fn response(status: &str, headers: &str, body: &str) -> String {
     format!(
-        "HTTP/1.1 {status}\r\nConnection: close\r\nCache-Control: no-store\r\nContent-Type: text/html; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'\r\n{headers}Content-Length: {}\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\nConnection: close\r\nCache-Control: no-store\r\nContent-Type: text/html; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; img-src 'self' data:; style-src 'self'; script-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'\r\n{headers}Content-Length: {}\r\n\r\n{body}",
         body.len()
     )
 }
@@ -249,7 +288,9 @@ impl Console {
         let mut size = [0; 4];
         s.read_exact(&mut size)?;
         let n = u32::from_be_bytes(size) as usize;
-        let limit = if args == ["inventory"] {
+        let limit = if args == ["compatibility"] {
+            192 * 1024
+        } else if args == ["inventory"] {
             96 * 1024
         } else {
             2048
@@ -265,13 +306,37 @@ impl Console {
         let get = |name: &str| r.form.get(name).map(String::as_str).unwrap_or("");
         let id = r.cookies.get(COOKIE).map(String::as_str).unwrap_or("");
         let csrf = r.cookies.get(CSRF).map(String::as_str).unwrap_or("");
+        if let Some((kind, content)) = static_content(&r.path) {
+            if r.path != "/login/form.css"
+                && !self
+                    .access
+                    .lock()
+                    .map_err(|_| "session unavailable")?
+                    .signed_in(id, csrf)
+            {
+                return Ok(response("404 Not Found", "", ""));
+            }
+            return Ok(format!(
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nCache-Control: private, max-age=300\r\nContent-Type: {kind}; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; frame-ancestors 'none'\r\nContent-Length: {}\r\n\r\n{content}",
+                content.len()
+            ));
+        }
         if r.post && !equal(csrf, get("_csrf")) {
             return Err("csrf".into());
         }
         let mut state = self.access.lock().map_err(|_| "session unavailable")?;
         let login = r.path == "/login";
-        let confirmation =
-            r.post && r.path == "/updates" && matches!(get("action"), "stage" | "channel");
+        let unlocking = r.post && r.path == "/locks";
+        let lock_id = if unlocking {
+            if r.form.len() != 3 || !r.form.contains_key("confirm") {
+                return Err("unexpected lock fields".into());
+            }
+            Some(record_id(get("lock_id"))?)
+        } else {
+            None
+        };
+        let confirmation = unlocking
+            || (r.post && r.path == "/updates" && matches!(get("action"), "stage" | "channel"));
         if login || (confirmation && state.signed_in(id, csrf)) {
             let stage = if login {
                 Stage::Otp
@@ -309,6 +374,18 @@ impl Console {
                     let nonce = random();
                     headers.push_str(&cookie(CSRF, &nonce));
                     ui::login(&nonce, &message)
+                } else if unlocking {
+                    ui::activity(
+                        csrf,
+                        true,
+                        peer,
+                        &self
+                            .locks
+                            .lock()
+                            .map_err(|_| "lock database unavailable")?
+                            .activity(true, i64::MAX)?,
+                        &message,
+                    )
                 } else {
                     ui::page(csrf, &self.call(&["status"])?, &message)
                 };
@@ -318,7 +395,7 @@ impl Console {
         if login {
             let (id, nonce) = (random(), random());
             let headers = format!(
-                "Location: /updates\r\n{}{}",
+                "Location: /\r\n{}{}",
                 cookie(COOKIE, &id),
                 cookie(CSRF, &nonce)
             );
@@ -336,6 +413,48 @@ impl Console {
                 if r.post { "403 Forbidden" } else { "200 OK" },
                 &cookie(CSRF, &nonce),
                 &ui::login(&nonce, message),
+            ));
+        }
+        if matches!(r.path.as_str(), "/locks" | "/logs") {
+            let locks = r.path == "/locks";
+            let mut store = self.locks.lock().map_err(|_| "lock database unavailable")?;
+            if let Some(lock_id) = lock_id {
+                if !store.unlock_id(lock_id)? {
+                    return Ok(response(
+                        "409 Conflict",
+                        "",
+                        &ui::activity(
+                            csrf,
+                            true,
+                            peer,
+                            &store.activity(true, i64::MAX)?,
+                            "The selected lock is no longer available.",
+                        ),
+                    ));
+                }
+                return Ok(response("303 See Other", "Location: /locks\r\n", ""));
+            }
+            drop(state);
+            let rows = store.activity(locks, r.before)?;
+            drop(store);
+            return Ok(response(
+                "200 OK",
+                "",
+                &ui::activity(csrf, locks, peer, &rows, ""),
+            ));
+        }
+        if r.path == "/compatibility" {
+            drop(state);
+            let report = self.call(&["compatibility"]).unwrap_or_default();
+            return Ok(response("200 OK", "", &ui::compatibility(csrf, &report)));
+        }
+        if matches!(r.path.as_str(), "/" | "/hosts" | "/streams") {
+            drop(state);
+            let inventory = self.call(&["inventory"]).unwrap_or_default();
+            return Ok(response(
+                "200 OK",
+                "",
+                &ui::overview(csrf, &r.path, &inventory),
             ));
         }
         if r.path == "/inventory" {
@@ -479,6 +598,75 @@ mod tests {
         assert!(!a.signed_in(&id, &csrf));
     }
     #[test]
+    fn management_interactions_match_the_shared_browser_code() {
+        let js = include_str!("workspace.js");
+        let shared = include_str!("../../../../app/public/gate.js");
+        let tables = shared.split_once("// The select stays").unwrap().0.trim();
+        let theme = &shared[shared
+            .find("  const root = document.documentElement;")
+            .unwrap()
+            ..shared
+                .find("  const hostType = document.querySelector('#f-type');")
+                .unwrap()];
+        assert!(js.contains(tables) && js.contains(theme.trim()));
+        assert!(!js.contains("fetch(") && !js.contains("sealAction"));
+    }
+
+    #[test]
+    fn unlock_requires_session_csrf_and_a_fresh_confirmation() -> Result<()> {
+        let db = rusqlite::Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE records(id INTEGER PRIMARY KEY,kind TEXT,payload TEXT,updated INTEGER);
+            CREATE TABLE failed_attempts(scope TEXT, ip TEXT, attempts INTEGER,PRIMARY KEY(scope,ip));")?;
+        let mut locks = super::super::locks::Locks(db);
+        for address in ["192.0.2.1", "192.0.2.2"] {
+            for _ in 0..5 {
+                assert!(!locks.attempt(address.parse()?, false)?);
+            }
+        }
+        let rows = locks.activity(true, i64::MAX)?;
+        let (id, csrf) = (random(), random());
+        let mut state = Access::default();
+        state.session = Some((id.clone(), csrf.clone(), Instant::now()));
+        let code = state.issue();
+        let (control, _peer) = UnixStream::pair()?;
+        let console = Console {
+            locks: Mutex::new(locks),
+            access: Arc::new(Mutex::new(state)),
+            control: Mutex::new(control),
+        };
+        let peer = "198.51.100.10".parse()?;
+        let submit = |session: &str, token: &str, key: i64| {
+            let body = format!("_csrf={token}&confirm={code}&lock_id={key}");
+            let msg = format!(
+                "POST /locks HTTP/1.1\r\nHost: localhost:8181\r\nOrigin: https://localhost:8181\r\nCookie: {COOKIE}={session}; {CSRF}={csrf}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            console.handle(request(&mut msg.as_bytes())?, peer)
+        };
+        assert!(submit(&random(), &csrf, rows[0].id)?.starts_with("HTTP/1.1 403"));
+        assert!(submit(&id, &random(), rows[0].id).is_err());
+        assert_eq!(console.locks.lock().unwrap().blocked()?.len(), 2);
+        assert!(submit(&id, &csrf, rows[0].id)?.starts_with("HTTP/1.1 303"));
+        assert!(submit(&id, &csrf, rows[1].id)?.starts_with("HTTP/1.1 403"));
+        assert_eq!(console.locks.lock().unwrap().blocked()?, ["192.0.2.1"]);
+        Ok(())
+    }
+
+    #[test]
+    fn activity_cursors_are_strict_and_read_only() {
+        for path in ["/logs", "/locks"] {
+            let raw = format!("GET {path}?before=42 HTTP/1.1\r\nHost: localhost:8181\r\n\r\n");
+            let r = request(&mut raw.as_bytes()).unwrap();
+            assert_eq!(r.before, 42);
+            assert_eq!(r.path, path);
+            for wrong in ["0", "-1", "+1", "01", "123&before=4", "9223372036854775808"] {
+                assert!(request(&mut raw.replace("42", wrong).as_bytes()).is_err());
+            }
+            assert!(request(&mut raw.replace(path, "/updates").as_bytes()).is_err());
+        }
+    }
+
+    #[test]
     fn exact_origin_and_framing() {
         let msg = "POST /updates HTTP/1.1\r\nHost: localhost:8181\r\nOrigin: https://localhost:8181\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 12\r\n\r\naction=check";
         assert!(request(&mut msg.as_bytes()).is_ok());
@@ -498,5 +686,30 @@ mod tests {
         ] {
             assert!(request(&mut bad.as_bytes()).is_err())
         }
+    }
+}
+
+#[test]
+fn management_assets_are_fixed_and_read_only() {
+    for uri in [
+        "/login/form.css",
+        "/_gate/mark.svg",
+        "/_gate/icon.svg",
+        "/_gate/tabler.min.css",
+        "/_gate/tabler.min.js",
+        "/_gate/gate.css",
+        "/_gate/gate.js",
+    ] {
+        assert!(!static_content(uri).unwrap().1.is_empty());
+        let msg = format!("POST {uri} HTTP/1.1\r\nHost: localhost:8181\r\n\r\n");
+        assert!(request(&mut msg.as_bytes()).is_err());
+    }
+    for uri in [
+        "/_gate/../gate.css",
+        "/login/mark.svg",
+        "/_gate/gate.css?x",
+        "/data/master.key",
+    ] {
+        assert!(static_content(uri).is_none());
     }
 }

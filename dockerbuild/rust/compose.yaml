@@ -4,10 +4,13 @@ services:
   angie:
     image: ${YSNP_RUST_IMAGE:-ysnp-rust-dev-angie:local}
     pull_policy: never
+    environment:
+      YSNP_RUST_ROUTING: "${YSNP_RUST_ROUTING:-0}"
     ports:
       - "127.0.0.1:8181:8181"
     volumes:
       - updates:/var/lib/ysnp-updates
+      - gateway:/var/lib/ysnp-gateway
       - console:/var/lib/ysnp-console
     read_only: true
     cap_drop: [ALL]
@@ -15,10 +18,15 @@ services:
     security_opt: [no-new-privileges:true]
     pids_limit: 64
     tmpfs:
+      - /run/ysnp:rw,noexec,nosuid,nodev,size=1m,uid=112,gid=112,mode=0700
+      - /opt/angie/run/config:rw,noexec,nosuid,nodev,size=8m,uid=0,gid=101,mode=2750
+      - /opt/angie/run/gateway:rw,noexec,nosuid,nodev,size=1m,uid=111,gid=101,mode=2750
+      - /opt/angie/run/certificates:rw,noexec,nosuid,nodev,size=1m,uid=112,gid=101,mode=2750
       - /run/ysnp-management:rw,noexec,nosuid,nodev,size=1m,uid=110,gid=110,mode=0700
       - /opt/angie/var/log/angie:rw,noexec,nosuid,nodev,size=32m,uid=100,gid=101,mode=0700
       - /opt/angie/var/cache/angie:rw,noexec,nosuid,nodev,size=96m,uid=100,gid=101,mode=0700
     stop_grace_period: 30s
 volumes:
   console:
+  gateway:
   updates:

@@ -68,7 +68,12 @@ impl Browser {
         if status != expected {
             return Err(format!("{method} {path} expected {expected} received {status}").into());
         }
-        if !head.contains("Cache-Control: no-store")
+        let cache = if path.starts_with("/_gate/") {
+            "Cache-Control: private, max-age=300"
+        } else {
+            "Cache-Control: no-store"
+        };
+        if !head.contains(cache)
             || !head.contains("frame-ancestors 'none'")
             || !head
                 .lines()
@@ -141,7 +146,7 @@ fn main() -> Result<()> {
             // The successful sign-in cleared any old consecutive counter.
             for attempt in 1..=5 {
                 if attempt > 1 {
-                    std::thread::sleep(Duration::from_secs(5));
+                    std::thread::sleep(Duration::from_secs(6));
                 }
                 client.request("/login", &initial_cookie, &signin, ORIGIN, 403)?;
                 client.request("/login", &initial_cookie, &signin, ORIGIN, 429)?;
@@ -156,14 +161,14 @@ fn main() -> Result<()> {
         None => (),
         _ => return Err("unknown test mode".into()),
     }
-    assert!(signed.contains("Location: /updates\r\n"));
+    assert!(signed.contains("Location: /\r\n"));
     let csrf = cookie(&signed, CSRF)?;
     assert!(nonce != csrf);
     let cookies = format!("{CSRF}={csrf}; {SESSION}={}", cookie(&signed, SESSION)?);
     client.request("/login", &initial_cookie, &signin, ORIGIN, 403)?;
     let blocked = client.request("/login", &initial_cookie, &signin, ORIGIN, 429)?;
     assert!(blocked.contains("Retry-After: "));
-    std::thread::sleep(Duration::from_secs(5));
+    std::thread::sleep(Duration::from_secs(6));
     let updates = client.request("/updates", &cookies, "", ORIGIN, 200)?;
     assert!(
         updates.contains("Application updates")
@@ -177,6 +182,20 @@ fn main() -> Result<()> {
         assert!(!saved.contains("master.key") && !saved.contains("encrypted_key"));
     }
     println!("Console authenticated inventory and cached read passed");
+    let report = client.request("/compatibility", &cookies, "", ORIGIN, 200)?;
+    assert!(report.contains("Hosts included:") && report.contains("Streams included:"));
+    assert!(!report.contains("master.key") && !report.contains("encrypted_key"));
+    let theme = client.request("/_gate/gate.js", &cookies, "", ORIGIN, 200)?;
+    assert!(theme.contains("nrg-mode"));
+    for path in ["/", "/hosts", "/streams", "/locks", "/logs"] {
+        let view = client.request(path, &cookies, "", ORIGIN, 200)?;
+        assert!(view.contains("navbar-vertical") && !view.contains("master.key"));
+    }
+    let history = client.request("/logs", &cookies, "", ORIGIN, 200)?;
+    assert!(history.contains("data-time=") && !history.contains(&signin));
+    let invalid = format!("_csrf={csrf}&lock_id=1&confirm={}", token()?);
+    client.request("/locks", &cookies, &invalid, ORIGIN, 409)?;
+    println!("Management dashboard, migration report and theme passed");
     for tag in [".", "v1.lock", "v1..2", "v1."] {
         let form = format!(
             "_csrf={csrf}&action=channel&channel=custom&tag={tag}&confirm={}",
@@ -215,7 +234,7 @@ fn main() -> Result<()> {
         let blocked = client.request("/updates", &cookies, &form, ORIGIN, 429)?;
         assert!(blocked.contains("Retry-After: "));
         if channel != "release" {
-            std::thread::sleep(Duration::from_secs(5));
+            std::thread::sleep(Duration::from_secs(6));
         }
         println!("Console channel {channel} and replay rejection passed");
     }

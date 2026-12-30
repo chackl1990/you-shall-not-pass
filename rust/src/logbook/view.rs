@@ -281,10 +281,31 @@ pub fn history(db: &Connection, actor: &str, days: i64) -> Result<Value> {
         }
     }
     let mut metrics = counters();
+    let mut counts = json!({"hosts":0,"streams":0,"active":0,"locks":0});
+    for kind in ["hosts", "streams"] {
+        for row in all(db, kind)? {
+            if labels.contains_key(&format!("{kind}:{}", id(&row)?)) {
+                counts[kind] = json!(counts[kind].as_i64().unwrap_or_default() + 1);
+                if row["enabled"] != false {
+                    counts["active"] = json!(counts["active"].as_i64().unwrap_or_default() + 1)
+                }
+            }
+        }
+    }
+    counts["locks"] = json!(
+        all(db, "locks")?
+            .iter()
+            .filter(|l| l["type"] != "white"
+                && (administrator(&user)
+                    || l["scope"].as_str().is_some_and(|s| labels.contains_key(s)))
+                && l["expires_at"].as_i64().is_none_or(|t| t > now()))
+            .count()
+    );
+    let enabled = get(db, "settings", 1)?["monitoring_enabled"] != false;
     if !administrator(&user) {
         metrics = Value::Null;
     }
     Ok(
-        json!({"start":start,"step":size,"totals":totals,"services":series,"names":labels,"metrics":metrics}),
+        json!({"enabled":enabled,"counts":counts,"start":start,"step":size,"totals":totals,"services":series,"names":labels,"metrics":metrics}),
     )
 }

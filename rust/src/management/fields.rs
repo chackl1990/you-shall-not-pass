@@ -61,9 +61,6 @@ pub const BOOL: &[&str] = &[
     "quic_gso",
     "tls_session_cache",
     "native_metrics",
-    "monitoring_enabled",
-    "metrics_enabled",
-    "metrics_token_required",
 ];
 pub const NUM: &[&str] = &[
     "offline_port",
@@ -269,10 +266,6 @@ pub fn keys(kind: &str) -> &'static [&'static str] {
             "native_metrics",
             "error_page_mode",
             "error_html",
-            "monitoring_enabled",
-            "metrics_allow_ids",
-            "metrics_token_required",
-            "metrics_enabled",
         ],
         "locks" => &["rule", "type", "scope", "expires_at"],
         _ => &[],

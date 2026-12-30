@@ -97,6 +97,14 @@ for (const table of document.querySelectorAll('table[data-sort-by]')) {
     root.dataset.bsTheme = root.dataset.bsTheme === 'dark' ? 'light' : 'dark';
     localStorage.setItem('nrg-mode', root.dataset.bsTheme);
   });
+  document.querySelector('#copy-metrics-key')?.addEventListener('click', async () => {
+    const field = document.querySelector('#metrics-key');
+    const status = document.querySelector('#metrics-copy-status');
+    try {
+      await navigator.clipboard.writeText(field.value);
+      status.textContent = 'Copied. Keep this key private.';
+    } catch { field.select(); status.textContent = 'Copy the selected value using your keyboard.'; }
+  });
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   for (const elem of document.querySelectorAll('time[data-time]')) {
     const date = new Date(Number(elem.dataset.time)*1000);
@@ -211,13 +219,19 @@ for (const table of document.querySelectorAll('table[data-sort-by]')) {
     const note = sample.state === 'partial' ? 'Native traffic data unavailable. ' :
       sample.native ? '' : 'Native traffic counters are off. ';
     show(status, sample.state === 'partial' ? 'orange' : 'green', note +
-      (sample.scrape ? 'The /metrics endpoint on port 8182 requires an allowed IP address and a bearer token.' :
+      (sample.scrape ? 'The /metrics endpoint is enabled. Check source and key restrictions in Monitoring.' :
         'The /metrics endpoint is off.'));
     stamp.textContent = 'Updated ' + new Date(sample.at * 1000).toLocaleTimeString();
     for (const item of panel.querySelectorAll('[data-native]')) item.hidden = !sample.traffic;
     for (const elem of panel.querySelectorAll('[data-metric]')) {
       const field = elem.dataset.metric;
       elem.textContent = display(field, sample.traffic?.[field] ?? sample.connections[field]);
+    }
+    for (const elem of document.querySelectorAll('[data-extra]')) {
+      const [group, field] = elem.dataset.extra.split('.');
+      const value = sample[group]?.[field];
+      elem.textContent = !Number.isFinite(value) ? '—' :
+        (field.endsWith('_bytes') || field === '3' || field === '4' ? bytes(value) : count.format(value));
     }
     rates(sample);
   }

@@ -3,6 +3,7 @@
 pub mod account;
 pub mod fields;
 pub mod member;
+pub mod metrics;
 mod validation;
 pub(crate) use validation::acl_policy;
 mod view;

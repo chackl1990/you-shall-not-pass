@@ -12,6 +12,8 @@ mod editor;
 mod logs;
 #[path = "records.rs"]
 mod records;
+#[path = "report.rs"]
+mod report;
 use super::{
     migration,
     operations::{self, Operation},
@@ -259,6 +261,12 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
     };
     let post = match (req.method, path.as_str()) {
         (Some(method @ ("GET" | "POST" | "PUT" | "DELETE")), _) if is_api => method != "GET",
+        (Some("GET"), "/monitoring" | "/monitoring/history" | "/monitoring/history?days=7")
+            if managed =>
+        {
+            false
+        }
+        (Some("POST"), "/monitoring") if managed => true,
         (Some("GET"), "/account") => false,
         (Some("POST"), "/account") => true,
         (
@@ -320,7 +328,10 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
             1048576
         } else if path == "/dns-providers" {
             3 * ysnp::dns::MAX_DEFINITION + 8192
-        } else if path == "/certificates" || records::kind(&path).is_some() {
+        } else if ysnp::envelopes::editor(&path) && managed
+            || path == "/certificates"
+            || records::kind(&path).is_some()
+        {
             ysnp::OPERATION_LIMIT
         } else if credentials {
             32768
@@ -378,6 +389,10 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
     if post {
         for field in std::str::from_utf8(&body)?.split('&') {
             let (k, v) = field.split_once('=').ok_or("malformed form")?;
+            if path == "/monitoring" && k == "metrics_allow_ids" {
+                records::insert(&mut form, k, decode(v, false)?)?;
+                continue;
+            }
             if records::kind(&path).is_some() && k != "_csrf" {
                 if !records::allowed(&path, k) {
                     return Err("unknown input".into());
@@ -403,6 +418,7 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
                         )
                     }
                     "/certificates" => certificate::allowed(k),
+                    "/monitoring" => report::allowed(k),
                     "/migration" => matches!(k, "action" | "snapshot" | "confirm"),
                     "/locks" => matches!(k, "lock_id" | "confirm"),
                     "/updates" => matches!(k, "action" | "channel" | "tag" | "confirm"),
@@ -412,7 +428,10 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
                 || form
                     .insert(
                         k.into(),
-                        if matches!(path.as_str(), "/certificates" | "/dns-providers") {
+                        if matches!(
+                            path.as_str(),
+                            "/certificates" | "/dns-providers" | "/monitoring"
+                        ) {
                             textarea(v)?
                         } else {
                             decode(v, credentials)?
@@ -610,12 +629,38 @@ impl Console {
             if manager
                 && !matches!(
                     r.path.as_str(),
-                    "/" | "/hosts" | "/streams" | "/locks" | "/security" | "/logs" | "/account"
+                    "/" | "/hosts"
+                        | "/streams"
+                        | "/locks"
+                        | "/security"
+                        | "/logs"
+                        | "/account"
+                        | "/monitoring/history"
+                        | "/monitoring/history?days=7"
                 )
             {
                 return Ok(response("403 Forbidden", "", ""));
             }
             if actor.managed {
+                if matches!(
+                    r.path.as_str(),
+                    "/" | "/monitoring/history" | "/monitoring/history?days=7"
+                ) && !r.post
+                {
+                    drop(state);
+                    return self.overview(actor, csrf, &r.path);
+                }
+                if r.path == "/monitoring" {
+                    let e = self.editor(
+                        &mut state,
+                        &r,
+                        actor,
+                        peer,
+                        r.post && get("action") == "access",
+                    )?;
+                    drop(state);
+                    return self.monitoring_settings(&e, r.post);
+                }
                 if r.path == "/logs" && !r.post {
                     drop(state);
                     return self.logs(&r, actor, csrf);

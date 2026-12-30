@@ -1116,7 +1116,7 @@ pub type MonitorView = (Value, crate::access::Policy, Vec<u8>, Vec<Value>);
 pub fn monitoring(dir: &Path) -> Result<MonitorView> {
     verified_secrets(dir, |db, secrets| {
         let mut budget = 32 * 1024 * 1024;
-        let settings = project(
+        let mut settings = project(
             db,
             "settings",
             &[
@@ -1133,6 +1133,19 @@ pub fn monitoring(dir: &Path) -> Result<MonitorView> {
         .ok_or("missing settings")?;
         let (lists, locks) = network_view(db, &mut budget)?;
         let policy = crate::access::Policy::current(&settings, None, "admin", &lists, &locks)?;
+        let has_policy: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('metrics_auth') WHERE name='required')",
+            [],
+            |r| r.get(0),
+        )?;
+        let required = if has_policy {
+            db.query_row("SELECT required FROM metrics_auth WHERE id=1", [], |r| {
+                r.get::<_, i64>(0)
+            })? != 0
+        } else {
+            true
+        };
+        settings["metrics_token_required"] = serde_json::Value::Bool(required);
         let key: String = db.query_row(
             "SELECT encrypted_key FROM metrics_auth WHERE id=1",
             [],

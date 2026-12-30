@@ -20,6 +20,7 @@ pub(super) struct Runtime<'a> {
     pub dir: &'a Path,
     pub routing: &'a str,
     pub scrape: bool,
+    pub telemetry: telemetry::Link,
     pub socket: Option<UnixListener>,
 }
 
@@ -89,7 +90,9 @@ impl Runtime<'_> {
         }
         children.guard = guard.spawn()?.id() as i32;
         let mut monitor = root_command(self.dir, "ysnp-management", "monitoring");
-        if std::env::var_os("YSNP_METRICS_TOKEN_FILE").is_some() {
+        if self.routing == "live" {
+            self.telemetry.connect(&mut monitor)?;
+        } else if std::env::var_os("YSNP_METRICS_TOKEN_FILE").is_some() {
             monitor.env("YSNP_METRICS_TOKEN_FILE", "configured");
         }
         if self.scrape {
@@ -111,18 +114,25 @@ impl Runtime<'_> {
         let fd = unsafe { libc::signalfd(-1, mask, libc::SFD_CLOEXEC | libc::SFD_NONBLOCK) };
         check(fd)?;
         let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-        let mut items = [fd.as_raw_fd(), listener.as_raw_fd()].map(|fd| libc::pollfd {
-            fd,
-            events: libc::POLLIN,
-            revents: 0,
-        });
+        let mut items =
+            [fd.as_raw_fd(), listener.as_raw_fd(), self.telemetry.fd()].map(|fd| libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            });
         loop {
             let rc = unsafe { libc::poll(items.as_mut_ptr(), items.len() as _, -1) };
             if rc < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
                 continue;
             }
             check(rc)?;
-            if items.iter().any(|e| e.revents & !libc::POLLIN != 0) {
+            if items[2].revents != 0 {
+                self.telemetry.handle(children);
+                if items[0].revents == 0 && items[1].revents == 0 {
+                    return Ok(libc::SIGCHLD);
+                }
+            }
+            if items[..2].iter().any(|e| e.revents & !libc::POLLIN != 0) {
                 return Err("runtime event unavailable".into());
             }
             if items[0].revents != 0 {

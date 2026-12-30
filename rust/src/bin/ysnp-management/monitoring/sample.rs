@@ -414,7 +414,8 @@ pub(super) fn collect(at: i64, enabled: bool, scrape: bool, certs: &[Value]) -> 
     } else {
         "ready"
     };
-    let dashboard=json!({"at":at,"state":state,"scrape":scrape,"native":enabled,"connections":conn,"traffic":native.as_ref().map(|(summary,_)| summary)}).to_string();
+    let extra = super::query(b'S').unwrap_or(Value::Null);
+    let dashboard=json!({"at":at,"state":state,"scrape":scrape,"native":enabled,"connections":conn,"system":extra["system"],"tcp":extra["tcp"],"udp":extra["udp"],"totals":extra["http"],"traffic":native.as_ref().map(|(summary,_)| summary)}).to_string();
     let mut metrics = String::new();
     if scrape {
         let gauge = |out: &mut String, name: &str, value: u64| {
@@ -458,6 +459,9 @@ pub(super) fn collect(at: i64, enabled: bool, scrape: bool, certs: &[Value]) -> 
             }
         }
         certificates(certs, at, &mut metrics);
+        if super::TELEMETRY.get().is_some() {
+            super::prometheus::append(&mut metrics, &extra);
+        }
     }
     Sample {
         dashboard: if dashboard.len() <= super::MAX_JSON {

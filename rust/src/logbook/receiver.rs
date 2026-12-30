@@ -124,6 +124,7 @@ struct Policy {
     interval: u64,
     markers: Vec<String>,
     labels: BTreeMap<String, String>,
+    names: BTreeMap<String, String>,
     scopes: BTreeMap<String, Value>,
 }
 impl Policy {
@@ -131,13 +132,25 @@ impl Policy {
         lease.read(Path::new(DATA), |db, _| {
             let settings = managed::get(db, "settings", 1)?;
             let mut labels = BTreeMap::new();
+            let mut names = BTreeMap::new();
             let mut scopes = BTreeMap::new();
             for kind in ["hosts", "streams"] {
                 for mut row in managed::all(db, kind)? {
+                    let id = id(&row)?;
+                    names.insert(
+                        format!("{kind}:{id}"),
+                        row["name"]
+                            .as_str()
+                            .unwrap_or("")
+                            .chars()
+                            .filter(|c| !c.is_control())
+                            .take(200)
+                            .collect(),
+                    );
                     if row["type"] == "management" {
                         continue;
                     }
-                    let scope = format!("{kind}:{}", id(&row)?);
+                    let scope = format!("{kind}:{id}");
                     if config::persist(&row) {
                         labels.insert(scope.clone(), archive::label(kind, &row));
                     }
@@ -163,6 +176,7 @@ impl Policy {
                 retention: settings["retention"].as_i64().unwrap_or(30).clamp(1, 365),
                 interval: settings["log_interval"].as_u64().unwrap_or(30).clamp(1, 60),
                 labels,
+                names,
                 scopes,
                 markers,
             })
@@ -370,9 +384,11 @@ struct State {
     totals: BTreeMap<(i64, String), [u64; 5]>,
     errors: BTreeMap<(i64, &'static str, &'static str), u64>,
     stats: [[i64; 5]; 2],
-    http: [u64; 6],
+    http: [u64; 7],
+    unassigned: [u64; 7],
+    responses: BTreeMap<String, [u64; 5]>,
+    country_events: BTreeMap<String, [u64; 4]>,
     blocks: BTreeMap<String, BTreeMap<String, u64>>,
-    countries: BTreeMap<String, BTreeMap<String, u64>>,
 }
 impl State {
     fn append(&mut self, row: Value, persist: bool) {
@@ -400,7 +416,26 @@ impl State {
             return;
         }
         self.dirty = true;
+        let Ok(ip) = address(&row.ip) else { return };
+        let status = (row.status / 100).saturating_sub(1) as usize;
+        let mut code = None;
+        if !stream && key == "default" {
+            self.unassigned[0] = self.unassigned[0].saturating_add(1);
+            self.unassigned[1] = self.unassigned[1].saturating_add(row.bytes);
+            self.unassigned[2 + status] = self.unassigned[2 + status].saturating_add(1);
+            self.country_events
+                .entry(code.get_or_insert_with(|| country(ip)).clone())
+                .or_default()[1] += 1;
+        }
         if !stream && service.is_some() {
+            if key.starts_with("hosts:") {
+                self.responses.entry(key.clone()).or_default()[status] += 1;
+                if status >= 3 {
+                    self.country_events
+                        .entry(code.get_or_insert_with(|| country(ip)).clone())
+                        .or_default()[status - 1] += 1;
+                }
+            }
             let bucket = self
                 .totals
                 .entry((at / 3600 * 3600, key.clone()))
@@ -416,7 +451,13 @@ impl State {
                 bucket[i] = bucket[i].saturating_add(*n);
                 self.http[i] = self.http[i].saturating_add(*n);
             }
-            self.http[5] = self.http[5].saturating_add((row.duration * 1000000.0) as u64);
+            if row.status != 101
+                && !matches!(row.method.as_str(),"CONNECT" if row.status==200)
+                && row.source != "stream"
+            {
+                self.http[5] = self.http[5].saturating_add((row.duration * 1000000.0) as u64);
+                self.http[6] = self.http[6].saturating_add(1);
+            }
         }
         if !matches!(
             row.block.as_str(),
@@ -438,12 +479,11 @@ impl State {
                     .blocks
                     .entry(key.clone())
                     .or_default()
-                    .entry(row.block.clone())
+                    .entry(format!("{}:{}", row.status, row.block))
                     .or_default() += 1;
             }
         }
         let persist = p.labels.contains_key(key);
-        let Ok(ip) = address(&row.ip) else { return };
         if !persist && (!p.details || service.is_some_and(|s| s["access_log"] == false)) {
             return;
         }
@@ -454,15 +494,8 @@ impl State {
             m @ ("TCP" | "UDP") if stream => m,
             _ => "OTHER",
         };
-        let code = country(ip);
-        if service.is_some() {
-            *self
-                .countries
-                .entry(key.clone())
-                .or_default()
-                .entry(code.clone())
-                .or_default() += 1;
-        }
+        let code = code.unwrap_or_else(|| country(ip));
+
         let mut out = json!({"at":at,"scope":key,"status":row.status,"ip":ip,"method":method,"bytes":row.bytes,"received":row.received,"country":code});
         if protocol(&row.scheme) {
             out["scheme"] = json!(row.scheme)
@@ -520,12 +553,17 @@ impl State {
             return;
         };
         if message.contains("handshake rejected while SSL handshaking") {
-            if p.tls
-                && let Some((_, s)) = message.split_once(", client: ")
+            if let Some((_, s)) = message.split_once(", client: ")
                 && let Some(ip) = s.split([',', ' ']).next().and_then(|v| address(v).ok())
             {
+                let code = country(ip);
+                self.dirty = true;
+                self.country_events.entry(code.clone()).or_default()[0] += 1;
+                if !p.tls {
+                    return;
+                }
                 self.append(
-                    json!({"at":at,"scope":"tls_rejected","ip":ip,"country":country(ip),"sni":"/"}),
+                    json!({"at":at,"scope":"tls_rejected","ip":ip,"country":code,"sni":"/"}),
                     true,
                 );
             }
@@ -601,7 +639,7 @@ impl State {
             );
         }
     }
-    fn snapshot(&mut self) -> Result<()> {
+    fn snapshot(&mut self, p: &Policy) -> Result<()> {
         if !self.dirty {
             return Ok(());
         }
@@ -611,7 +649,7 @@ impl State {
         }
         publish(EVENTS, &bytes)?;
         let stats = json!({"at":now(),"tcp":self.stats[0],"udp":self.stats[1],"http":self.http,
-            "blocked":self.blocks,"countries":self.countries});
+            "blocked":self.blocks,"countries":self.country_events,"names":p.names,"responses":self.responses,"unassigned":self.unassigned});
         publish(METRICS, &serde_json::to_vec(&stats)?)?;
         self.dirty = false;
         Ok(())
@@ -648,7 +686,8 @@ impl State {
     fn refresh(&mut self, p: &Policy) {
         self.blocks
             .retain(|name, _| p.scopes.contains_key(name) || name == "admin" || name == "default");
-        self.countries.retain(|name, _| p.scopes.contains_key(name));
+
+        self.responses.retain(|name, _| p.scopes.contains_key(name));
         for row in &mut self.stats {
             row[0] = 0
         }
@@ -657,7 +696,11 @@ impl State {
             self.bytes = 0;
             self.pending.clear();
             self.blocks.clear();
-            self.countries.clear();
+            self.country_events.clear();
+            self.http = [0; 7];
+            self.responses.clear();
+            self.unassigned = [0; 7];
+            self.stats = [[0; 5]; 2];
         }
         self.dirty = true;
     }
@@ -722,6 +765,7 @@ pub fn serve(fd: i32) -> Result<()> {
     drop(crate::isolation::exec_gate()?);
     let mut state = State::default();
     let mut policy = Policy::load(&lease)?;
+    state.refresh(&policy);
     let mut descriptors = inputs.each_ref().map(|(s, _)| libc::pollfd {
         fd: s.as_raw_fd(),
         events: libc::POLLIN,
@@ -775,7 +819,7 @@ pub fn serve(fd: i32) -> Result<()> {
             }
         }
         if last_snapshot.elapsed() >= Duration::from_secs(1) {
-            if state.snapshot().is_err() {
+            if state.snapshot(&policy).is_err() {
                 eprintln!("In-memory log buffer unavailable.")
             }
             last_snapshot = Instant::now();

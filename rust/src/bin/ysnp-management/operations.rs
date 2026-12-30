@@ -33,6 +33,9 @@ pub(super) enum Operation {
     Logs {
         query: ysnp::logbook::Query,
     },
+    Monitoring {
+        command: ysnp::management::metrics::Change,
+    },
     History {
         days: i64,
     },
@@ -166,6 +169,9 @@ impl Request {
             Logs { query } => {
                 store::verified_read(data, |db| ysnp::logbook::activity(db, name, &query))
             }
+            Monitoring { command } => {
+                ysnp::management::metrics::apply(data, writer()?, name, command)
+            }
             History { days } => {
                 store::verified_read(data, |db| ysnp::logbook::history(db, name, days))
             }
@@ -287,6 +293,7 @@ pub(super) fn command() -> Result<()> {
         request.operation,
         Operation::Api { .. }
             | Operation::Attempt { .. }
+            | Operation::Monitoring { .. }
             | Operation::RefreshFeed { .. }
             | Operation::Setup { .. }
             | Operation::Account { .. }

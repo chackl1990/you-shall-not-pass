@@ -207,6 +207,12 @@ pub(super) fn workspace(
         "Migration check",
         "M12 3 3 6v5q1 7 9 10 8-3 9-10V6z M8 12l3 3 5-6",
     );
+    let monitoring = nav_link(
+        current,
+        "/monitoring",
+        "Monitoring",
+        "M2 12h5l3-9 4 18 3-9h5",
+    );
     let updates = nav_link(
         current,
         "/updates",
@@ -219,7 +225,7 @@ pub(super) fn workspace(
         String::new()
     };
     let maintenance = if admin {
-        format!("{npm}{migration}{updates}{settings}{inventory}")
+        format!("{monitoring}{npm}{migration}{updates}{settings}{inventory}")
     } else {
         String::new()
     };
@@ -649,7 +655,7 @@ fn table(html: &mut String, title: &str, columns: &[&str], shown: usize, total: 
     html.push_str("</tr></thead><tbody>");
 }
 
-fn live_monitoring(html: &mut String) {
+pub(super) fn live_monitoring(html: &mut String) {
     html.push_str(
         r#"<section id="live-monitoring" class="mt-4" aria-labelledby="live-heading">
   <div class="d-flex align-items-center gap-2 flex-wrap mb-2">

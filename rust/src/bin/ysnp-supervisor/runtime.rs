@@ -20,6 +20,8 @@ use std::{
 use ysnp::Result;
 #[path = "activation.rs"]
 mod activation;
+#[path = "telemetry.rs"]
+mod telemetry;
 
 const SERVICE: u32 = 110;
 const CERTIFICATES: u32 = 112;
@@ -290,6 +292,9 @@ fn broker(
     lease: Option<&ysnp::store::managed::Lease>,
 ) -> Result<i32> {
     let mut endpoints = ysnp::dns::endpoints();
+    if telemetry::mounted() {
+        endpoints.insert("YSNP_EXTERNAL_METRICS".into(), "1".into());
+    }
     for k in [
         "NPM_API",
         "GATE_MANAGER_PREVIEW",
@@ -602,6 +607,7 @@ pub(super) fn launch(dir: &Path, mode: &str) -> Result<()> {
         dir,
         routing,
         scrape,
+        telemetry: telemetry::Link::default(),
         socket,
     };
     let view = runtime.render(&mask, None)?;

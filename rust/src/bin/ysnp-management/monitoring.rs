@@ -1,5 +1,7 @@
 //! An on-demand, isolated read-only monitor. No anonymous console endpoint,
 //! background polling, input paths from HTTP or unfiltered status forwarding.
+#[path = "monitoring/prometheus.rs"]
+mod prometheus;
 #[path = "monitoring/sample.rs"]
 mod sample;
 use serde_json::Value;
@@ -8,7 +10,7 @@ use std::{
     io::{self, Read, Write},
     net::{TcpListener, TcpStream},
     os::{
-        fd::AsRawFd,
+        fd::{AsRawFd, FromRawFd},
         linux::net::SocketAddrExt,
         unix::net::{SocketAddr, UnixListener, UnixStream},
     },
@@ -87,24 +89,57 @@ fn valid_key(key: &[u8]) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(b))
 }
 
+static TELEMETRY: std::sync::OnceLock<Mutex<Option<UnixStream>>> = std::sync::OnceLock::new();
+fn query(cmd: u8) -> Result<Value> {
+    let mut slot = TELEMETRY
+        .get()
+        .ok_or("offline")?
+        .lock()
+        .map_err(|_| "monitor unavailable")?;
+    let mut channel = slot.take().ok_or("monitor disconnected")?;
+    channel.write_all(&[cmd])?;
+    let mut n = [0; 4];
+    channel.read_exact(&mut n)?;
+    let len = u32::from_be_bytes(n) as usize;
+    if !(1..=3 * 1024 * 1024).contains(&len) {
+        return Err("invalid sample".into());
+    }
+    let mut bytes = vec![0; len];
+    channel.read_exact(&mut bytes)?;
+    *slot = Some(channel);
+    Ok(serde_json::from_slice(&bytes)?)
+}
 struct Auth {
     policy: Policy,
     expected: [u8; 32],
+    managed: bool,
+    required: bool,
 }
 impl Auth {
     fn new(settings: &Value, policy: Policy, mut token: Vec<u8>, scrape: bool) -> Option<Self> {
-        let ok = scrape
-            && settings["monitoring_enabled"] == true
-            && settings["metrics_allow_ids"].as_array().is_some_and(|ids| {
-                !ids.is_empty() && ids.iter().all(|v| v.as_i64().is_some_and(|id| id > 0))
-            })
-            && settings
-                .get("trusted_proxies")
-                .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty))
-            && valid_key(&token);
+        let managed = TELEMETRY.get().is_some();
+        let required = settings["metrics_token_required"] != false;
+        let ok = if managed {
+            scrape && settings["monitoring_enabled"] != false && valid_key(&token)
+        } else {
+            scrape
+                && settings["monitoring_enabled"] == true
+                && settings["metrics_allow_ids"].as_array().is_some_and(|ids| {
+                    !ids.is_empty() && ids.iter().all(|v| v.as_i64().is_some_and(|id| id > 0))
+                })
+                && settings
+                    .get("trusted_proxies")
+                    .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty))
+                && valid_key(&token)
+        };
         let expected = Sha256::digest(&token).into();
         token.fill(0);
-        ok.then_some(Self { policy, expected })
+        ok.then_some(Self {
+            policy,
+            expected,
+            managed,
+            required,
+        })
     }
 
     fn accepts(&self, raw: &[u8]) -> bool {
@@ -141,6 +176,18 @@ impl Auth {
                 _ => (),
             }
         }
+        if !host {
+            return false;
+        }
+        let mut external = None;
+        if self.managed {
+            match query(b'K') {
+                Ok(Value::Null) if !self.required => return true,
+                Ok(Value::Null) => {}
+                Ok(Value::String(h)) if h.len() == 64 => external = Some(h),
+                _ => return false,
+            }
+        }
         let Some(value) = bearer else { return false };
         if !host
             || value.len() < 7
@@ -150,6 +197,10 @@ impl Auth {
             return false;
         }
         let hash: [u8; 32] = Sha256::digest(&value[7..]).into();
+        if let Some(h) = external {
+            let hex = format!("{:x}", Sha256::digest(&value[7..]));
+            return bool::from(h.as_bytes().ct_eq(hex.as_bytes()));
+        }
         bool::from(self.expected.ct_eq(&hash))
     }
 }
@@ -174,12 +225,16 @@ impl Monitor {
         }
         // Never silently fall back to the stored token if a mounted secret
         // was requested. External rotation is not available in the preview.
+        let live = TELEMETRY.get().is_some();
         let scrape = scrape
-            && std::env::var_os("YSNP_METRICS_TOKEN_FILE").is_none()
-            && matches!(std::fs::symlink_metadata("/run/secrets/metrics_token"),Err(e) if e.kind()==io::ErrorKind::NotFound);
+            && (live
+                || (std::env::var_os("YSNP_METRICS_TOKEN_FILE").is_none()
+                    && matches!(std::fs::symlink_metadata("/run/secrets/metrics_token"),Err(e) if e.kind()==io::ErrorKind::NotFound)));
         isolation::landlock(&super::snapshot_files(dir)?)?;
         let (settings, policy, key, certificates) = ysnp::store::monitoring(dir)?;
-        if settings["monitoring_enabled"] != true {
+        if settings["monitoring_enabled"] == false
+            || (!live && settings["monitoring_enabled"] != true)
+        {
             return Ok(None);
         }
         let auth = Auth::new(&settings, policy, key, scrape);
@@ -277,6 +332,15 @@ fn isolate() -> Result<()> {
 }
 
 pub(super) fn serve(scrape: bool) -> Result<()> {
+    let live = std::env::var("YSNP_LIVE").as_deref() == Ok("1");
+    if live {
+        let channel = unsafe { UnixStream::from_raw_fd(0) };
+        channel.set_read_timeout(Some(Duration::from_secs(2)))?;
+        channel.set_write_timeout(Some(Duration::from_secs(1)))?;
+        TELEMETRY
+            .set(Mutex::new(Some(channel)))
+            .map_err(|_| "duplicate monitor")?;
+    }
     let monitor = match Monitor::read(scrape) {
         Ok(v) => v.map(Arc::new),
         Err(_) => {
@@ -286,15 +350,23 @@ pub(super) fn serve(scrape: bool) -> Result<()> {
     };
     isolate()?;
     let local = UnixListener::bind_addr(&address()?)?;
-    if let Some(m) = monitor.as_ref().filter(|m| m.auth.is_some()).cloned() {
-        let tcp = TcpListener::bind("0.0.0.0:8182")?;
+    if (live && scrape) || monitor.as_ref().is_some_and(|m| m.auth.is_some()) {
+        let m = monitor.clone();
+        let dual = live && std::env::var("NRG_IPV6").as_deref() != Ok("0");
+        let tcp = TcpListener::bind(if dual { "[::]:8182" } else { "0.0.0.0:8182" })?;
         // A slow scrape must never delay the admin console. One blocking
         // listener bounds memory use without spawning a thread per client.
         std::thread::Builder::new()
             .name("metrics".into())
             .spawn(move || {
                 for socket in tcp.incoming().flatten() {
-                    let _ = m.scrape(socket);
+                    if let Some(m)=&m{let _=m.scrape(socket);}else{
+                        let mut socket=socket;
+                        let _=socket.set_write_timeout(Some(Duration::from_secs(1)));
+                        let _=socket.set_read_timeout(Some(Duration::from_secs(1)));
+                        let _=socket.read(&mut [0;4096]);
+                        let _=socket.write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\nCache-Control: no-store\r\n\r\n");
+                    }
                 }
             })?;
     } else if scrape {

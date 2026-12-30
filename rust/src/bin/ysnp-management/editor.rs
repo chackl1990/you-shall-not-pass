@@ -72,7 +72,11 @@ impl Console {
             }
             let mut store = self.locks.lock().map_err(|_| "lock database")?;
             let ok = profile.confirm(name, &password, &code, &mut store, self)?;
-            if !store.admin_attempt(ip, ok, actor.white)? {
+            if !if actor.managed {
+                self.managed_attempt(ip, ok, false)?
+            } else {
+                store.admin_attempt(ip, ok, actor.white)?
+            } {
                 state.limits.record_failure(
                     "admin",
                     ip,

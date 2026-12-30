@@ -746,8 +746,8 @@ impl Profile {
             return Ok(denied());
         }
         let white = self.policy.lock(&exact, now)? == Some(Lock::White);
-        let allowed =
-            self.policy.credentials_allowed(&exact, now) && (white || !locks.blocked_peer(ip)?);
+        let allowed = self.policy.credentials_allowed(&exact, now)
+            && (self.managed || white || !locks.blocked_peer(ip)?);
         let token = r
             .cookies
             .get(COOKIE)
@@ -987,7 +987,14 @@ impl Profile {
             // A password alone must not clear failures or grant an exemption.
             return self.issue(ip, name.to_owned(), true, remember, console);
         }
-        if locks.admin_attempt(ip, verified, white)? {
+        let accepted = if self.managed {
+            console
+                .ok_or("installation unavailable")?
+                .managed_attempt(ip, verified, false)?
+        } else {
+            locks.admin_attempt(ip, verified, white)?
+        };
+        if accepted {
             self.tickets.remove(&key);
             limits.remember_success(SCOPE, ip, name);
             if let Some(result) = recovery {

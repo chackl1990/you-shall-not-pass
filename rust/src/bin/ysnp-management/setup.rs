@@ -70,11 +70,6 @@ impl Console {
             .admin
             .as_ref()
             .is_some_and(|profile| profile.may_setup(ip, now))
-            || self
-                .locks
-                .lock()
-                .map_err(|_| "lock store")?
-                .blocked_peer(ip)?
         {
             return Ok(response("403 Forbidden", "", ""));
         }
@@ -137,11 +132,7 @@ impl Console {
             && password == &fields["confirm"]
             && password.chars().count() >= 10
             && state.consume(&fields["token"]);
-        let accepted = self
-            .locks
-            .lock()
-            .map_err(|_| "lock store")?
-            .attempt(ip, valid)?;
+        let accepted = self.managed_attempt(ip, valid, true)?;
         if !accepted {
             let wait = state
                 .limits

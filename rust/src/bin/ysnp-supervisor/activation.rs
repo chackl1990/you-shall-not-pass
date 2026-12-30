@@ -238,7 +238,10 @@ impl Saved {
         let mut paths = Vec::new();
         for entry in fs::read_dir(CONFIG)? {
             let path = entry?.path();
-            if path == Path::new(PREVIOUS) || path == Path::new(CONFIG).join("public.sock") {
+            if path == Path::new(PREVIOUS)
+                || path == Path::new(CONFIG).join("public.sock")
+                || path == Path::new(CONFIG).join("events.sock")
+            {
                 continue;
             }
             let meta = path.symlink_metadata()?;

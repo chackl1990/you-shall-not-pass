@@ -1,0 +1,799 @@
+//! Accept only kernel-identified service peers. Never write raw datagrams,
+//! forwarded headers, backend text or an unrecognised error message.
+use super::{EVENTS, HTTP_SOCKET, METRICS, Result, SIGNAL, STREAM_SOCKET, Value, archive, config};
+use crate::{
+    access::address,
+    management::id,
+    store::managed::{self, Lease, now},
+};
+use serde::Deserialize;
+use serde_json::json;
+use std::{
+    collections::{BTreeMap, VecDeque},
+    fs::{self, File, OpenOptions, Permissions},
+    io::{self, Write},
+    net::IpAddr,
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::{
+            fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+            net::UnixDatagram,
+        },
+    },
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
+};
+const DATA: &str = "/data";
+const CAPACITY: usize = 2048;
+static STOP: AtomicBool = AtomicBool::new(false);
+extern "C" fn stop(_: i32) {
+    STOP.store(true, Ordering::Relaxed)
+}
+
+fn socket(path: &str, gid: u32) -> Result<UnixDatagram> {
+    let s = UnixDatagram::bind(path)?;
+    if fs::symlink_metadata(path)?.gid() != gid {
+        return Err("unsafe event group".into());
+    }
+    fs::set_permissions(
+        path,
+        Permissions::from_mode(if gid == 0 { 0o600 } else { 0o660 }),
+    )?;
+    let enable = 1i32;
+    if unsafe {
+        libc::setsockopt(
+            s.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PASSCRED,
+            (&enable as *const i32).cast(),
+            size_of::<i32>() as _,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error().into());
+    }
+    s.set_nonblocking(true)?;
+    Ok(s)
+}
+fn receive(s: &UnixDatagram, uid: u32, raw: &mut [u8]) -> Result<Option<usize>> {
+    let mut buffer = libc::iovec {
+        iov_base: raw.as_mut_ptr().cast(),
+        iov_len: raw.len(),
+    };
+    let mut control = [0usize; 16];
+    let mut header: libc::msghdr = unsafe { std::mem::zeroed() };
+    header.msg_iov = &mut buffer;
+    header.msg_iovlen = 1;
+    header.msg_control = control.as_mut_ptr().cast();
+    header.msg_controllen = std::mem::size_of_val(&control) as _;
+    let n = unsafe {
+        libc::recvmsg(
+            s.as_raw_fd(),
+            &mut header,
+            libc::MSG_DONTWAIT | libc::MSG_CMSG_CLOEXEC,
+        )
+    };
+    if n < 0 {
+        let error = io::Error::last_os_error();
+        if matches!(
+            error.kind(),
+            io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+        ) {
+            return Ok(None);
+        }
+        return Err(error.into());
+    }
+    let mut accepted = false;
+    unsafe {
+        let mut c = libc::CMSG_FIRSTHDR(&header);
+        while !c.is_null() {
+            if (*c).cmsg_level == libc::SOL_SOCKET {
+                if (*c).cmsg_type == libc::SCM_CREDENTIALS
+                    && (*c).cmsg_len as usize
+                        == libc::CMSG_LEN(size_of::<libc::ucred>() as _) as usize
+                {
+                    let cred = std::ptr::read_unaligned(libc::CMSG_DATA(c).cast::<libc::ucred>());
+                    accepted = cred.uid == uid && cred.pid > 0;
+                } else if (*c).cmsg_type == libc::SCM_RIGHTS {
+                    let bytes = ((*c).cmsg_len as usize).saturating_sub(libc::CMSG_LEN(0) as usize);
+                    for i in 0..bytes / size_of::<i32>() {
+                        libc::close(std::ptr::read_unaligned(
+                            libc::CMSG_DATA(c).cast::<i32>().add(i),
+                        ));
+                    }
+                }
+            }
+            c = libc::CMSG_NXTHDR(&header, c);
+        }
+    }
+    Ok(Some(
+        if accepted && header.msg_flags & (libc::MSG_CTRUNC | libc::MSG_TRUNC) == 0 {
+            n as usize
+        } else {
+            0
+        },
+    ))
+}
+struct Policy {
+    enabled: bool,
+    details: bool,
+    errors: bool,
+    tls: bool,
+    retention: i64,
+    interval: u64,
+    markers: Vec<String>,
+    labels: BTreeMap<String, String>,
+    scopes: BTreeMap<String, Value>,
+}
+impl Policy {
+    fn load(lease: &Lease) -> Result<Self> {
+        lease.read(Path::new(DATA), |db, _| {
+            let settings = managed::get(db, "settings", 1)?;
+            let mut labels = BTreeMap::new();
+            let mut scopes = BTreeMap::new();
+            for kind in ["hosts", "streams"] {
+                for mut row in managed::all(db, kind)? {
+                    if row["type"] == "management" {
+                        continue;
+                    }
+                    let scope = format!("{kind}:{}", id(&row)?);
+                    if config::persist(&row) {
+                        labels.insert(scope.clone(), archive::label(kind, &row));
+                    }
+                    row.as_object_mut().unwrap().retain(|k, _| {
+                        matches!(
+                            k.as_str(),
+                            "access_log" | "access_log_url" | "access_log_paths"
+                        )
+                    });
+                    scopes.insert(scope, row);
+                }
+            }
+            if settings["persist_unassigned_http"] != false {
+                labels.insert("default".into(), "unassigned-http".into());
+            }
+            let mut markers: Vec<_> = config::MARKERS.split('|').map(str::to_string).collect();
+            markers.extend(config::markers(&settings)?);
+            Ok(Self {
+                enabled: settings["monitoring_enabled"] != false,
+                details: settings["access_log"] != false,
+                errors: settings["persist_errors"] != false,
+                tls: settings["persist_tls_rejected"] != false,
+                retention: settings["retention"].as_i64().unwrap_or(30).clamp(1, 365),
+                interval: settings["log_interval"].as_u64().unwrap_or(30).clamp(1, 60),
+                labels,
+                scopes,
+                markers,
+            })
+        })
+    }
+}
+const REDACTED: &str = "/[redacted]";
+const ACME: &str = "/.well-known/acme-challenge/[redacted]";
+pub(super) fn url(raw: &str, v: &Value, markers: &[String]) -> Option<String> {
+    if raw.len() > 1400 || !raw.is_ascii() || raw.contains(['?', '#', '@']) {
+        return None;
+    }
+    let suffix = raw
+        .strip_prefix("https://")
+        .or_else(|| raw.strip_prefix("http://"))?;
+    let (host, path) = suffix.split_at(suffix.find('/').unwrap_or(suffix.len()));
+    if host.is_empty()
+        || host.len() > 260
+        || !host
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b".-_[]:".contains(&c))
+    {
+        return None;
+    }
+    let mode = v["access_log_url"].as_str().unwrap_or("sanitized");
+    if mode == "disabled" {
+        return None;
+    }
+    let base = raw[..raw.len() - path.len()].to_string();
+    if path.is_empty() || mode == "domain" {
+        return Some(base);
+    }
+    let allowed = mode == "allowlist";
+    if allowed
+        && !v["access_log_paths"]
+            .as_array()
+            .is_some_and(|paths| paths.iter().any(|p| p == path))
+    {
+        return Some(base);
+    }
+    if path == ACME || path == REDACTED {
+        return Some(raw.into());
+    }
+    let lower = path.to_ascii_lowercase();
+    if lower.trim_start_matches('/').starts_with(".well-known/") && lower.contains("acme-challenge")
+    {
+        return None;
+    }
+    let plain = path.strip_suffix(REDACTED).unwrap_or(path);
+    if path.len() > 1024
+        || !plain
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._~+/,:!=-".contains(&c))
+    {
+        return Some(base + REDACTED);
+    }
+    let mut first = None;
+    for marker in markers {
+        if let Some(i) = lower.find(marker)
+            && first.is_none_or(|(j, _)| i < j)
+        {
+            first = Some((i, marker.len()));
+        }
+    }
+    for key in ["auth", "otp"] {
+        for (i, _) in lower.match_indices(key) {
+            if (i + key.len() == lower.len() || lower.as_bytes()[i + key.len()] == b'/')
+                && first.is_none_or(|(j, _)| i < j)
+            {
+                first = Some((i, key.len()));
+            }
+        }
+    }
+    if let Some((i, len)) = first {
+        if allowed {
+            return Some(base);
+        }
+        return Some(base + &path[..i + len] + REDACTED);
+    }
+    Some(raw.into())
+}
+#[derive(Deserialize)]
+struct Event {
+    scope: String,
+    ip: String,
+    method: String,
+    bytes: u64,
+    status: u16,
+    #[serde(default)]
+    duration: f64,
+    #[serde(default)]
+    received: u64,
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    scheme: String,
+    #[serde(default)]
+    block: String,
+    #[serde(default)]
+    url: String,
+}
+fn protocol(raw: &str) -> bool {
+    let (front, back) = raw.split_once('-').unwrap_or((raw, ""));
+    matches!(
+        front,
+        "http" | "https" | "http1.1" | "https1.1" | "http2" | "http3"
+    ) && matches!(back, "" | "http1.1" | "http2" | "http3")
+}
+fn visible_name(host: &str) -> bool {
+    host.len() <= 253
+        && host.bytes().any(|b| b.is_ascii_lowercase())
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+        })
+}
+fn event(raw: &[u8]) -> Option<Event> {
+    let (_, payload) = std::str::from_utf8(raw)
+        .ok()?
+        .split_once(" ysnp_access: ")?;
+    let row: Event = serde_json::from_str(payload.trim_end()).ok()?;
+    if !(100..=599).contains(&row.status)
+        || row.bytes > i64::MAX as u64
+        || row.received > i64::MAX as u64
+        || row.ip.len() > 45
+        || row.method.len() > 32
+        || row.scope.len() > 30
+        || row.duration < 0.0
+        || !row.duration.is_finite()
+    {
+        return None;
+    }
+    Some(row)
+}
+fn classification(message: &str) -> (&'static str, &'static str) {
+    let severity = if message.contains("[warn]") {
+        "warn"
+    } else if message.contains("[crit]") {
+        "crit"
+    } else if message.contains("[alert]") {
+        "alert"
+    } else if message.contains("[emerg]") {
+        "emerg"
+    } else {
+        "error"
+    };
+    let head = message
+        .split(", client:")
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let category = if head.contains("connect() to unix:") && head.contains("/run/gateway/") {
+        "Management unavailable"
+    } else if head.contains("connect() to unix:") && head.contains("public.sock") {
+        "Public login unavailable"
+    } else if head.contains("no live upstreams") {
+        "No live upstreams"
+    } else if head.contains("upstream timed out") {
+        "Upstream timeout"
+    } else if head.contains("upstream prematurely closed") {
+        "Upstream closed connection"
+    } else if head.contains("upstream sent too big header") {
+        "Upstream response headers too large"
+    } else if head.contains("connect() failed") {
+        "Upstream connection failed"
+    } else if head.contains("upstream") && head.contains("certificate") {
+        "Upstream certificate verification failed"
+    } else if head.contains("ssl") || head.contains("tls") {
+        "TLS handshake failure"
+    } else if head.contains("worker_connections") {
+        "Open-file configuration"
+    } else if head.contains("too large body") {
+        "Request body too large"
+    } else if head.contains("buffered to a temporary file") {
+        "Buffering to disk"
+    } else if head.contains("permission denied") {
+        "Permission denied"
+    } else if head.contains("no space left") {
+        "Filesystem full"
+    } else if head.contains("host not found") {
+        "DNS resolution failed"
+    } else {
+        "Other Angie diagnostic"
+    };
+    (severity, category)
+}
+fn country(ip: IpAddr) -> String {
+    crate::feeds::country(ip)
+        .ok()
+        .flatten()
+        .filter(|s| s.len() == 2 && s.bytes().all(|v| v.is_ascii_uppercase()))
+        .unwrap_or_else(|| "ZZ".into())
+}
+#[derive(Default)]
+struct State {
+    recent: VecDeque<Vec<u8>>,
+    pending: Vec<Value>,
+    bytes: usize,
+    dirty: bool,
+    totals: BTreeMap<(i64, String), [u64; 5]>,
+    errors: BTreeMap<(i64, &'static str, &'static str), u64>,
+    stats: [[i64; 5]; 2],
+    http: [u64; 6],
+    blocks: BTreeMap<String, BTreeMap<String, u64>>,
+    countries: BTreeMap<String, BTreeMap<String, u64>>,
+}
+impl State {
+    fn append(&mut self, row: Value, persist: bool) {
+        if let Ok(mut encoded) = serde_json::to_vec(&row)
+            && encoded.len() <= 4096
+        {
+            encoded.push(b'\n');
+            self.bytes += encoded.len();
+            self.recent.push_back(encoded);
+            while self.recent.len() > CAPACITY || self.bytes > super::MAX_BYTES as usize {
+                if let Some(line) = self.recent.pop_front() {
+                    self.bytes -= line.len()
+                }
+            }
+            self.dirty = true;
+        }
+        if persist && self.pending.len() < 4096 {
+            self.pending.push(row)
+        }
+    }
+    fn observe(&mut self, mut row: Event, at: i64, p: &Policy, stream: bool) {
+        let key = &row.scope;
+        let service = p.scopes.get(key);
+        if service.is_none() && !matches!(key.as_str(), "default" | "admin") {
+            return;
+        }
+        self.dirty = true;
+        if !stream && service.is_some() {
+            let bucket = self
+                .totals
+                .entry((at / 3600 * 3600, key.clone()))
+                .or_default();
+            let values = [
+                1,
+                (400..500).contains(&row.status) as u64,
+                (row.status >= 500) as u64,
+                row.bytes,
+                row.received,
+            ];
+            for (i, n) in values.iter().enumerate() {
+                bucket[i] = bucket[i].saturating_add(*n);
+                self.http[i] = self.http[i].saturating_add(*n);
+            }
+            self.http[5] = self.http[5].saturating_add((row.duration * 1000000.0) as u64);
+        }
+        if !matches!(
+            row.block.as_str(),
+            "global_block"
+                | "hard_lock"
+                | "deny_list"
+                | "default_deny"
+                | "cloudflare_required"
+                | "source_unavailable"
+        ) {
+            row.block.clear()
+        }
+        if matches!(row.status, 403 | 444) {
+            if row.block.is_empty() && key == "default" {
+                row.block = "unassigned_host".into()
+            }
+            if !row.block.is_empty() {
+                *self
+                    .blocks
+                    .entry(key.clone())
+                    .or_default()
+                    .entry(row.block.clone())
+                    .or_default() += 1;
+            }
+        }
+        let persist = p.labels.contains_key(key);
+        let Ok(ip) = address(&row.ip) else { return };
+        if !persist && (!p.details || service.is_some_and(|s| s["access_log"] == false)) {
+            return;
+        }
+        let method = match row.method.as_str() {
+            m @ ("GET" | "HEAD" | "POST" | "PUT" | "DELETE" | "OPTIONS" | "CONNECT" | "TRACE"
+            | "PATCH" | "COPY" | "LOCK" | "MKCOL" | "MOVE" | "PROPFIND" | "PROPPATCH"
+            | "UNLOCK") => m,
+            m @ ("TCP" | "UDP") if stream => m,
+            _ => "OTHER",
+        };
+        let code = country(ip);
+        if service.is_some() {
+            *self
+                .countries
+                .entry(key.clone())
+                .or_default()
+                .entry(code.clone())
+                .or_default() += 1;
+        }
+        let mut out = json!({"at":at,"scope":key,"status":row.status,"ip":ip,"method":method,"bytes":row.bytes,"received":row.received,"country":code});
+        if protocol(&row.scheme) {
+            out["scheme"] = json!(row.scheme)
+        }
+        if matches!(
+            row.source.as_str(),
+            "angie"
+                | "upstream"
+                | "access-denied"
+                | "acme-missing"
+                | "acme-local"
+                | "acme-passthrough"
+        ) {
+            out["source"] = json!(row.source);
+        }
+        if !row.block.is_empty() {
+            out["block"] = json!(row.block)
+        } else if row.source == "angie" && matches!(row.status, 502 | 504) {
+            out["reason"] = json!(if row.status == 502 {
+                "upstream_gateway_error"
+            } else {
+                "upstream_timeout"
+            });
+        } else if row.status == 200
+            && row.bytes == 0
+            && method == "GET"
+            && row.scheme.contains("-http")
+        {
+            out["reason"] = json!("upstream_empty_response");
+        }
+        if persist {
+            if key == "default" {
+                out["requested_host"] = json!(if visible_name(&row.url) {
+                    &row.url
+                } else {
+                    "/"
+                });
+            } else if let Some(service) = service
+                && let Some(s) = url(&row.url, service, &p.markers)
+            {
+                out["url"] = json!(s)
+            }
+        }
+        self.append(out, persist);
+    }
+
+    fn angie(&mut self, raw: &[u8], at: i64, p: &Policy) {
+        if let Some(row) = event(raw) {
+            return self.observe(row, at, p, false);
+        }
+        let Ok(line) = std::str::from_utf8(raw) else {
+            return;
+        };
+        let Some((_, message)) = line.split_once(" ysnp_error: ") else {
+            return;
+        };
+        if message.contains("handshake rejected while SSL handshaking") {
+            if p.tls
+                && let Some((_, s)) = message.split_once(", client: ")
+                && let Some(ip) = s.split([',', ' ']).next().and_then(|v| address(v).ok())
+            {
+                self.append(
+                    json!({"at":at,"scope":"tls_rejected","ip":ip,"country":country(ip),"sni":"/"}),
+                    true,
+                );
+            }
+            return;
+        }
+        if !["[warn]", "[error]", "[crit]", "[alert]", "[emerg]"]
+            .iter()
+            .any(|k| message.contains(k))
+        {
+            return;
+        }
+        let (severity, category) = classification(message);
+        *self
+            .errors
+            .entry((at / 3600 * 3600, severity, category))
+            .or_default() += 1;
+        self.append(
+            json!({"at":at,"scope":"errors","severity":severity,"category":category}),
+            p.errors,
+        );
+    }
+    fn stream(&mut self, raw: &[u8], at: i64, p: &Policy) {
+        let Ok(value) = serde_json::from_slice::<Value>(raw) else {
+            return;
+        };
+        if value[0] == "stats" {
+            for (i, key) in ["tcp", "udp"].iter().enumerate() {
+                for (j, field) in [
+                    "active",
+                    "opened_total",
+                    "rejected_total",
+                    "upstream_bytes_total",
+                    "downstream_bytes_total",
+                ]
+                .iter()
+                .enumerate()
+                {
+                    if let Some(n) = value[1][key][field]
+                        .as_i64()
+                        .filter(|n| (j == 0 || *n >= 0) && n.unsigned_abs() <= i64::MAX as u64 / 2)
+                    {
+                        let slot = &mut self.stats[i][j];
+                        *slot = slot.saturating_add(n).max(0);
+                        self.dirty = true;
+                    }
+                }
+            }
+        } else if value[0] == "access"
+            && let (Some(id), Some(ip), Some(method @ ("TCP" | "UDP")), Some(status @ (200 | 403))) = (
+                value[1].as_u64(),
+                value[2].as_str(),
+                value[3].as_str(),
+                value[4].as_u64(),
+            )
+        {
+            self.observe(
+                Event {
+                    scope: format!("streams:{id}"),
+                    ip: ip.into(),
+                    method: method.into(),
+                    bytes: 0,
+                    status: status as u16,
+                    duration: 0.0,
+                    received: 0,
+                    source: String::new(),
+                    scheme: String::new(),
+                    block: String::new(),
+                    url: String::new(),
+                },
+                at,
+                p,
+                true,
+            );
+        }
+    }
+    fn snapshot(&mut self) -> Result<()> {
+        if !self.dirty {
+            return Ok(());
+        }
+        let mut bytes = Vec::with_capacity(self.bytes);
+        for line in &self.recent {
+            bytes.extend_from_slice(line)
+        }
+        publish(EVENTS, &bytes)?;
+        let stats = json!({"at":now(),"tcp":self.stats[0],"udp":self.stats[1],"http":self.http,
+            "blocked":self.blocks,"countries":self.countries});
+        publish(METRICS, &serde_json::to_vec(&stats)?)?;
+        self.dirty = false;
+        Ok(())
+    }
+    fn flush(&mut self, lease: &Lease, p: &Policy) -> Result<()> {
+        if !self.pending.is_empty() {
+            let batch = std::mem::take(&mut self.pending);
+            if archive::append(&batch, &p.labels).is_err() {
+                eprintln!("Could not write access events. Check log storage.")
+            }
+        }
+        if self.totals.is_empty() && self.errors.is_empty() {
+            return Ok(());
+        }
+        lease.write(Path::new(DATA),|db,_|{
+            for ((at,scope),v) in &self.totals{
+                db.execute("INSERT INTO http_hours(at,scope,requests,client_errors,server_errors,bytes,received)
+                VALUES(?,?,?,?,?,?,?) ON CONFLICT(at,scope) DO UPDATE SET requests=requests+excluded.requests,
+                client_errors=client_errors+excluded.client_errors,server_errors=server_errors+excluded.server_errors,
+                bytes=bytes+excluded.bytes,received=received+excluded.received",
+                 (at,scope,v[0],v[1],v[2],v[3],v[4]))?;
+            }
+            for ((at,severity,category),n) in &self.errors{
+                db.execute("INSERT INTO nginx_errors(at,severity,category,occurrences) VALUES(?,?,?,?)
+                    ON CONFLICT(at,severity,category) DO UPDATE SET occurrences=occurrences+excluded.occurrences",
+                    (at,severity,category,n))?;
+            }
+            Ok(())
+        })?;
+        self.totals.clear();
+        self.errors.clear();
+        Ok(())
+    }
+    fn refresh(&mut self, p: &Policy) {
+        self.blocks
+            .retain(|name, _| p.scopes.contains_key(name) || name == "admin" || name == "default");
+        self.countries.retain(|name, _| p.scopes.contains_key(name));
+        for row in &mut self.stats {
+            row[0] = 0
+        }
+        if !p.enabled {
+            self.recent.clear();
+            self.bytes = 0;
+            self.pending.clear();
+            self.blocks.clear();
+            self.countries.clear();
+        }
+        self.dirty = true;
+    }
+}
+fn publish(path: &str, bytes: &[u8]) -> Result<()> {
+    let stage = format!("{path}.next");
+    let mut f = OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&stage)?;
+    f.write_all(bytes)?;
+    fs::rename(stage, path)?;
+    Ok(())
+}
+fn prune(lease: &Lease, p: &Policy, at: i64) -> Result<()> {
+    lease.write(Path::new(DATA), |db, _| {
+        let cutoff = at - p.retention * 86400;
+        db.execute(
+            "DELETE FROM records WHERE kind IN ('audit','login_logs') AND updated<?",
+            [cutoff],
+        )?;
+        db.execute("DELETE FROM http_hours WHERE at<?", [cutoff])?;
+        db.execute("DELETE FROM nginx_errors WHERE at<?", [cutoff])?;
+        db.execute("DELETE FROM identities WHERE expires<=?", [at])?;
+        db.execute("DELETE FROM used_codes WHERE at<?", [at - 120])?;
+        db.execute("DELETE FROM api_tokens WHERE expires<=?", [at])?;
+        db.execute("DELETE FROM form_keys WHERE expires<=?", [at])?;
+        Ok(())
+    })?;
+    archive::maintain(at, p.retention)
+}
+pub fn serve(fd: i32) -> Result<()> {
+    if fd < 3 || unsafe { libc::geteuid() != 0 || libc::fcntl(fd, libc::F_GETFD) < 0 } {
+        return Err("isolated log worker required".into());
+    }
+    let data = Path::new(DATA);
+    let lease = Lease::from_file(data, unsafe { File::from_raw_fd(fd) })?;
+    unsafe {
+        libc::umask(0o077);
+        for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGQUIT] {
+            if libc::signal(sig, stop as *const () as libc::sighandler_t) == libc::SIG_ERR {
+                return Err(io::Error::last_os_error().into());
+            }
+        }
+    }
+    archive::directory(Path::new(archive::ROOT), true)?;
+    let inputs = [
+        (socket(SIGNAL, 0)?, 0),
+        (socket(HTTP_SOCKET, 101)?, 100),
+        (socket(STREAM_SOCKET, 111)?, 111),
+    ];
+    let rules = 2 | 4 | 8 | 32 | 256 | 16384;
+    crate::isolation::landlock(&[
+        (DATA, rules),
+        (archive::ROOT, rules | 16 | 128),
+        ("/run/ysnp-jobs", rules),
+        (crate::feeds::DIRECTORY, 4),
+    ])?;
+    drop(crate::isolation::exec_gate()?);
+    let mut state = State::default();
+    let mut policy = Policy::load(&lease)?;
+    let mut descriptors = inputs.each_ref().map(|(s, _)| libc::pollfd {
+        fd: s.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    });
+    let mut buf = [0; 8192];
+    let mut last_flush = Instant::now();
+    let mut last_snapshot = last_flush;
+    let mut last_prune = now() / 86400 - 1;
+    while !STOP.load(Ordering::Relaxed) {
+        let wait = if state.dirty {
+            1000i32.saturating_sub(last_snapshot.elapsed().as_millis().min(1000) as i32)
+        } else if state.pending.is_empty() && state.totals.is_empty() {
+            60000
+        } else {
+            (policy.interval as i32 * 1000 - (last_flush.elapsed().as_millis().min(60000) as i32))
+                .max(0)
+        };
+        let rc = unsafe { libc::poll(descriptors.as_mut_ptr(), descriptors.len() as _, wait) };
+        if rc < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error.into());
+        }
+        let at = now();
+        for (i, (s, uid)) in inputs.iter().enumerate() {
+            if descriptors[i].revents & libc::POLLIN == 0 {
+                continue;
+            }
+            for _ in 0..256 {
+                let Some(n) = receive(s, *uid, &mut buf)? else {
+                    break;
+                };
+                if n == 0 {
+                    continue;
+                }
+                if i == 0 {
+                    let _ = state.flush(&lease, &policy);
+                    policy = Policy::load(&lease)?;
+                    state.refresh(&policy);
+                } else if policy.enabled {
+                    if i == 1 {
+                        state.angie(&buf[..n], at, &policy)
+                    } else {
+                        state.stream(&buf[..n], at, &policy)
+                    }
+                }
+                buf[..n].fill(0);
+            }
+        }
+        if last_snapshot.elapsed() >= Duration::from_secs(1) {
+            if state.snapshot().is_err() {
+                eprintln!("In-memory log buffer unavailable.")
+            }
+            last_snapshot = Instant::now();
+        }
+        if last_flush.elapsed() >= Duration::from_secs(policy.interval)
+            || state.pending.len() >= 2048
+        {
+            if state.flush(&lease, &policy).is_err() {
+                eprintln!("Hourly traffic aggregation delayed.")
+            }
+            last_flush = Instant::now()
+        }
+        if at / 86400 > last_prune {
+            if prune(&lease, &policy, at).is_err() {
+                eprintln!("Log retention could not finish. Check storage.")
+            }
+            last_prune = at / 86400;
+        }
+    }
+    state.flush(&lease, &policy)
+}

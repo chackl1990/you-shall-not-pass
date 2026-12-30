@@ -4,7 +4,7 @@
 //! is no DNS, HTTP or database work on the request path.
 
 use crate::{Result, feeds};
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -458,7 +458,7 @@ pub struct Attempt {
     pub new_soft_lock: bool,
 }
 
-fn append_record(tx: &Transaction<'_>, kind: &str, data: Value, now: i64) -> Result<()> {
+fn append_record(tx: &Connection, kind: &str, data: Value, now: i64) -> Result<()> {
     tx.execute(
         "INSERT INTO records(kind,payload,updated) VALUES(?1,'{}',?2)",
         params![kind, now],
@@ -486,13 +486,25 @@ pub fn record_attempt(
     setup: bool,
     now: i64,
 ) -> Result<Attempt> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let result = record_in(&tx, scope, ip, verified, setup, now)?;
+    tx.commit()?;
+    Ok(result)
+}
+pub fn record_in(
+    tx: &Connection,
+    scope: &str,
+    ip: &str,
+    verified: bool,
+    setup: bool,
+    now: i64,
+) -> Result<Attempt> {
     if scope == "global" || now < 0 || (setup && scope != "admin") {
         return Err("invalid sign-in context".into());
     }
     scope_id(scope)?;
     let visitor = address(ip)?;
     let exact = visitor.to_string();
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     // Load only applicable locks. This uses the legacy locks_by_scope index
     // and cannot race another success, failed attempt or administrator edit.
     let state = {
@@ -510,7 +522,13 @@ pub fn record_attempt(
             }
             let value: Value = serde_json::from_str(row.get_ref(0)?.as_str()?)?;
             let (kind, expiry, rule) = lock_fields(&value)?;
-            if (expiry == 0 || expiry > now) && Range::parse(rule)?.contains(visitor) {
+            if (expiry == 0 || expiry > now)
+                && if feeds::name(rule) {
+                    feeds::lookup(&format!("dns:{}", rule.to_ascii_lowercase()), visitor, now)?
+                } else {
+                    Range::parse(rule)?.contains(visitor)
+                }
+            {
                 state = state.max(Some(kind));
             }
         }
@@ -560,7 +578,6 @@ pub fn record_attempt(
             now,
         )?;
     }
-    tx.commit()?;
     Ok(Attempt {
         accepted,
         new_soft_lock,

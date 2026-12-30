@@ -335,6 +335,7 @@ struct Children {
     renewal: i32,
     members: i32,
     sources: i32,
+    events: i32,
 }
 
 fn send(pid: i32, sig: i32) {
@@ -353,7 +354,7 @@ fn stop_group(pid: i32) {
 }
 
 impl Children {
-    fn ids(&self) -> [i32; 9] {
+    fn ids(&self) -> [i32; 10] {
         [
             self.guard,
             self.management,
@@ -364,6 +365,7 @@ impl Children {
             self.renewal,
             self.members,
             self.sources,
+            self.events,
         ]
     }
     fn stop(&self, sig: i32) {
@@ -385,6 +387,7 @@ impl Children {
             &mut self.renewal,
             &mut self.members,
             &mut self.sources,
+            &mut self.events,
         ] {
             if *entry == pid {
                 *entry = 0;
@@ -624,6 +627,12 @@ pub(super) fn launch(dir: &Path, mode: &str) -> Result<()> {
             source.pre_exec(move || check(libc::fcntl(fd, libc::F_SETFD, 0)));
         }
         children.sources = source.spawn()?.id() as i32;
+        let mut events = root_command(dir, "ysnp-management", "events");
+        events.arg(fd.to_string());
+        unsafe {
+            events.pre_exec(move || check(libc::fcntl(fd, libc::F_SETFD, 0)));
+        }
+        children.events = events.spawn()?.id() as i32;
     }
     runtime.start(&mut children, view)?;
     if let Some(lock) = &lease {
@@ -650,9 +659,10 @@ fn tracks_only_owned_service_processes() {
         renewal: 17,
         members: 18,
         sources: 19,
+        events: 20,
     });
     assert!(!children.remove(15));
-    assert_eq!(children.ids(), [10, 11, 12, 13, 14, 16, 17, 18, 19]);
+    assert_eq!(children.ids(), [10, 11, 12, 13, 14, 16, 17, 18, 19, 20]);
     assert!(children.remove(16));
     assert!(children.remove(13));
     assert!(!children.remove(0));

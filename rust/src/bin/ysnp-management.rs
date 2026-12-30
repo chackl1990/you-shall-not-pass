@@ -28,6 +28,9 @@ fn main() -> ysnp::Result<()> {
         Some("sources") if std::env::args().len() == 3 => {
             ysnp::feeds::serve(std::env::args().nth(2).unwrap().parse()?)?
         }
+        Some("events") if std::env::args().len() == 3 => {
+            ysnp::logbook::serve(std::env::args().nth(2).unwrap().parse()?)?
+        }
         Some("migrate") => migration::command()?,
         Some("monitoring") if std::env::args().len() == 2 => monitoring::serve(false)?,
         Some("monitoring")

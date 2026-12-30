@@ -211,21 +211,63 @@ fn attempt(
     verified: bool,
     now: i64,
 ) -> Result<bool> {
-    let acc = checks
+    let scope = checks
         .hosts
         .get(path)
-        .and_then(|h| h.accounts.as_ref())
-        .ok_or("missing credentials")?;
-    acc.finish(
-        Some(name),
-        verified,
-        stage,
-        &mut checks.limits,
-        &mut checks.locks.0,
+        .ok_or("missing account")?
+        .scope
+        .clone();
+    record(
+        &scope,
         ip,
+        Some(name),
+        stage,
+        verified,
+        None,
         now,
+        &mut checks.locks.0,
+        &mut checks.limits,
         checks.browser.delay,
     )
+}
+#[allow(clippy::too_many_arguments)]
+pub(super) fn record(
+    scope: &str,
+    ip: IpAddr,
+    name: Option<&str>,
+    stage: Limit,
+    verified: bool,
+    code: Option<String>,
+    now: i64,
+    db: &rusqlite::Connection,
+    limits: &mut ysnp::throttle::FormLimits,
+    delay: u64,
+) -> Result<bool> {
+    let reply = request(Job::Attempt {
+        scope: scope.into(),
+        ip,
+        verified,
+        code,
+    })?;
+    if reply["locked"] == true {
+        db.execute(
+            "INSERT INTO records(kind,payload,updated) VALUES('locks',?,?)",
+            (
+                json!({"scope":scope,"type":"soft","rule":ip,"automatic":true,"at":now})
+                    .to_string(),
+                now,
+            ),
+        )?;
+    }
+    let accepted = reply["ok"] == true;
+    if accepted {
+        if let Some(name) = name {
+            limits.remember_success(scope, ip, name);
+        }
+    } else {
+        limits.record_failure(scope, ip, name, stage, delay);
+    }
+    Ok(accepted)
 }
 fn rehash(
     checks: &mut Checks,
@@ -234,7 +276,7 @@ fn rehash(
     m: &Candidate,
     password: &str,
 ) -> Result<()> {
-    if m.legacy && password.len() <= 72 {
+    if m.legacy && password.len() <= 72 && path.matches('/').count() == 2 {
         let scope = checks.hosts[path].scope.clone();
         if update(
             checks,

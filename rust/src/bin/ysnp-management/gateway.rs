@@ -40,6 +40,7 @@ const CONFIG: &str = "/opt/angie/run/config";
 const CHECKS: &str = "/opt/angie/run/gateway/checks.sock";
 const DB: &str = "/var/lib/ysnp-gateway";
 const DEFAULT: &str = r#"
+access_log off;
 map $http_cookie $ysnp_mixed_cookie {
     default "";
     ~*(?:__Host-(?:csrf|s_|ysnp_)|nrg_) $http_cookie;
@@ -338,7 +339,18 @@ fn prepare(plan: &Plan, create: bool, data: Option<&GatewayData>) -> Result<()> 
         Ok(())
     };
     account(plan.config.len())?;
-    let workers = format!("worker_processes {};\n", plan.workers);
+    let mut workers = format!("worker_processes {};\n", plan.workers);
+    let logged = plan.live && data.is_some_and(|s| s.settings["monitoring_enabled"] != false);
+    workers.push_str(if logged {
+        "error_log syslog:server=unix:/run/config/events.sock,nohostname,tag=ysnp_error info;\n"
+    } else {
+        "error_log stderr emerg;\n"
+    });
+    let proof = if logged {
+        routes::live::proof_logs(routes::HTTP01)
+    } else {
+        routes::HTTP01.into()
+    };
     account(workers.len())?;
     account(plan.stream_config.len())?;
     if existing || !create {
@@ -348,7 +360,7 @@ fn prepare(plan: &Plan, create: bool, data: Option<&GatewayData>) -> Result<()> 
     } else {
         file("streams.conf", &plan.stream_config)?;
     }
-    account(routes::HTTP01.len())?;
+    account(proof.len())?;
     account(256 * 1024)?;
     for (name, value) in &plan.files {
         if !ysnp::isolation::asset(name) {
@@ -383,7 +395,7 @@ fn prepare(plan: &Plan, create: bool, data: Option<&GatewayData>) -> Result<()> 
     if existing || !create {
         if fs::read_to_string(root.join("process.conf"))? != workers
             || fs::read_to_string(root.join("routes.conf"))? != plan.config
-            || fs::read_to_string(root.join("http01.conf"))? != routes::HTTP01
+            || fs::read_to_string(root.join("http01.conf"))? != proof
         {
             return Err("snapshot configuration changed, recreate the preview".into());
         }
@@ -402,7 +414,7 @@ fn prepare(plan: &Plan, create: bool, data: Option<&GatewayData>) -> Result<()> 
         file("gateway.pem", &pem("CERTIFICATE", tls.cert.der()))?;
     }
     file("process.conf", workers)?;
-    file("http01.conf", routes::HTTP01)?;
+    file("http01.conf", proof)?;
     file("routes.conf", &plan.config)?;
     Ok(())
 }
@@ -599,18 +611,14 @@ impl Checks {
             })?
             .0)
     }
-    fn authorize(&mut self, r: &Check<'_>) -> Result<(u16, IpAddr)> {
+    fn authorize(&mut self, r: &Check<'_>) -> Result<(u16, IpAddr, &'static str)> {
         let now = ysnp::store::managed::now();
         let raw = r.peer.to_string();
         if r.redirect {
             let global = self.hosts.get("/global").ok_or("missing global policy")?;
-            if global
-                .policy
-                .authorize(&raw, r.xff, r.real, r.cf, now)?
-                .decision
-                != Decision::Allow
-            {
-                return Ok((403, r.peer));
+            let global = global.policy.authorize(&raw, r.xff, r.real, r.cf, now)?;
+            if global.decision != Decision::Allow {
+                return Ok((403, global.ip, ysnp::logbook::reason(global.decision)));
             }
         }
         let host = self.hosts.get(r.path).ok_or("unknown host")?;
@@ -624,7 +632,7 @@ impl Checks {
             Decision::Login if r.redirect => 204,
             Decision::Login if visitor.credentials => {
                 if !visitor.white && blocked(&self.locks.0, &host.scope, &ip)? {
-                    return Ok((403, peer));
+                    return Ok((403, peer, ""));
                 }
                 if host.gui {
                     return Ok((
@@ -636,6 +644,7 @@ impl Checks {
                             401
                         },
                         peer,
+                        "",
                     ));
                 }
                 let accounts = host
@@ -643,10 +652,14 @@ impl Checks {
                     .as_ref()
                     .ok_or("missing credentials provider")?;
                 if auth.is_empty() {
-                    return Ok((401, peer));
+                    return Ok((401, peer, ""));
                 }
                 if self.browser.live {
-                    return Ok((browser::member::basic(self, r.path, auth, peer, now)?, peer));
+                    return Ok((
+                        browser::member::basic(self, r.path, auth, peer, now)?,
+                        peer,
+                        "",
+                    ));
                 }
                 if self.verifier.is_none() {
                     self.verifier = Some(Verifier::new()?)
@@ -664,7 +677,7 @@ impl Checks {
             }
             _ => 403,
         };
-        Ok((status, peer))
+        Ok((status, peer, ysnp::logbook::reason(visitor.decision)))
     }
 
     fn serve(&mut self, mut socket: UnixStream) -> Result<()> {
@@ -702,9 +715,10 @@ impl Checks {
         }
         let mut visitor = String::new();
         let checked = parsed(&raw[..used]).and_then(|r| {
-            let (status, address) = self.authorize(&r)?;
-            if status == 204 {
-                visitor = format!("X-Gate-Visitor: {address}\r\n");
+            let (status, address, reason) = self.authorize(&r)?;
+            visitor = format!("X-Gate-Visitor: {address}\r\n");
+            if !reason.is_empty() {
+                visitor.push_str(&format!("X-Gate-Block: {reason}\r\n"));
             }
             Ok((status, r.cookies))
         });
@@ -813,7 +827,18 @@ fn run(dir: &Path, data: Option<GatewayData>, plan: Plan) -> Result<()> {
         None
     };
     ysnp::isolation::bind_capability(false)?;
-    let mut locks = storage()?;
+    let mut locks = if plan.live {
+        // The authoritative lock and failure counters are in gate.sqlite.
+        // Cache newly imposed locks only until the next validated reload.
+        ysnp::isolation::landlock(&[(ysnp::feeds::DIRECTORY, 4)])?;
+        drop(ysnp::isolation::exec_gate()?);
+        let db = rusqlite::Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE records(id INTEGER PRIMARY KEY,kind TEXT,payload TEXT,updated INTEGER);
+             CREATE INDEX by_scope ON records(kind,json_extract(payload,'$.scope'),json_extract(payload,'$.rule'));")?;
+        Locks(db)
+    } else {
+        storage()?
+    };
     let tx = locks.0.transaction()?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS used_codes(key TEXT PRIMARY KEY,at INTEGER NOT NULL)",

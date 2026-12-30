@@ -268,3 +268,14 @@ document.getElementById('feed-catalog')?.addEventListener('change', event => {
     input.dispatchEvent(new Event('change', {bubbles:true}));
   }
 });
+
+{
+  const auto = document.getElementById('auto-refresh');
+  if (auto && location.pathname === '/logs') {
+    auto.checked = sessionStorage.getItem('log-refresh') === 'on';
+    auto.addEventListener('change', () => sessionStorage.setItem('log-refresh', auto.checked ? 'on' : 'off'));
+    setInterval(() => {
+      if (auto.checked && !document.hidden && !window.getSelection().toString() && !document.activeElement?.matches('input:not([type=checkbox]), select')) location.reload();
+    }, 15000);
+  }
+}

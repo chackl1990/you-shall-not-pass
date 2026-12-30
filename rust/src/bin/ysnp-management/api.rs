@@ -170,17 +170,11 @@ impl Console {
             return json_response(&error(403));
         };
         let now = ysnp::store::managed::now();
-        let Some((white, allowed, delay)) = profile.api_access(hostname, peer, now)? else {
+        let Some((_white, allowed, delay)) = profile.api_access(hostname, peer, now)? else {
             return json_response(&error(403));
         };
         req.ip = peer;
-        req.soft = !allowed
-            || !white
-                && self
-                    .locks
-                    .lock()
-                    .map_err(|_| "lock database")?
-                    .blocked_peer(peer)?;
+        req.soft = !allowed;
         let name = req.name().filter(|v| v.len() <= 512).map(str::to_owned);
         let stage = if req.path.ends_with("/2fa") || req.path.contains("/2fa/") {
             Stage::Otp
@@ -201,11 +195,7 @@ impl Console {
             PROFILE_DIRTY.store(true, Ordering::Release);
         }
         if let Some(ok) = reply["attempt"].as_bool() {
-            let accepted = self
-                .locks
-                .lock()
-                .map_err(|_| "lock database")?
-                .admin_attempt(peer, ok, white)?;
+            let accepted = self.managed_attempt(peer, ok, false)?;
             if !accepted {
                 state
                     .limits

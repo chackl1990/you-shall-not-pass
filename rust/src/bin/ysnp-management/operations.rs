@@ -30,6 +30,17 @@ pub(super) enum Operation {
         request: ysnp::api::Request,
     },
     Profile,
+    Logs {
+        query: ysnp::logbook::Query,
+    },
+    History {
+        days: i64,
+    },
+    Attempt {
+        ip: std::net::IpAddr,
+        verified: bool,
+        setup: bool,
+    },
     Account {
         stamp: String,
         command: ysnp::management::account::Action,
@@ -89,6 +100,27 @@ impl Request {
             }
             return Ok(ysnp::api::execute(data, writer()?, request));
         }
+        if let Attempt {
+            ip,
+            verified,
+            setup,
+        } = self.operation
+        {
+            if !self.actor.is_empty() {
+                return Err("unexpected actor".into());
+            }
+            return writer()?.write(data, |db, _| {
+                let result = ysnp::access::record_in(
+                    db,
+                    "admin",
+                    &ip.to_string(),
+                    verified,
+                    setup,
+                    managed::now(),
+                )?;
+                Ok(json!({"ok":result.accepted,"locked":result.new_soft_lock}))
+            });
+        }
         if let Setup {
             totp,
             username,
@@ -129,6 +161,13 @@ impl Request {
         match self.operation {
             Account { stamp, command } => {
                 ysnp::management::account::action(data, writer()?, name, &stamp, command)
+            }
+            Attempt { .. } => unreachable!(),
+            Logs { query } => {
+                store::verified_read(data, |db| ysnp::logbook::activity(db, name, &query))
+            }
+            History { days } => {
+                store::verified_read(data, |db| ysnp::logbook::history(db, name, days))
             }
             Records {
                 kind,
@@ -247,6 +286,7 @@ pub(super) fn command() -> Result<()> {
     let writes = matches!(
         request.operation,
         Operation::Api { .. }
+            | Operation::Attempt { .. }
             | Operation::RefreshFeed { .. }
             | Operation::Setup { .. }
             | Operation::Account { .. }
@@ -281,7 +321,16 @@ pub(super) fn command() -> Result<()> {
     ) {
         files.push(("/data/certificates", ysnp::certificates::renewal::FILES));
     }
-    if matches!(request.operation, Operation::Api { .. }) {
+    if matches!(request.operation, Operation::Logs { .. }) && Path::new("/data/logs").is_dir() {
+        files.push(("/data/logs", 4 | 8));
+    }
+    if matches!(request.operation, Operation::Attempt { .. }) {
+        crate::sources(&mut files);
+    }
+    if matches!(
+        request.operation,
+        Operation::Api { .. } | Operation::Logs { .. } | Operation::History { .. }
+    ) {
         files.push(("/run/ysnp-jobs", 4));
     }
     if matches!(request.operation, Operation::Profile) {

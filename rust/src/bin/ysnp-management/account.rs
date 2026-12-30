@@ -189,7 +189,11 @@ impl Profile {
         } else {
             return Ok(denied());
         };
-        if !locks.admin_attempt(ip, result["ok"] == true, white)? {
+        if !if self.managed {
+            console.managed_attempt(ip, result["ok"] == true, false)?
+        } else {
+            locks.admin_attempt(ip, result["ok"] == true, white)?
+        } {
             limits.record_failure(SCOPE, ip, Some(name), Limit::Confirmation, self.delay);
             return Ok(denied());
         }

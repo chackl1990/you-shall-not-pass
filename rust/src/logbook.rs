@@ -38,40 +38,76 @@ pub fn recent_http() -> Result<Vec<Value>> {
 // Events go to an isolated local consumer. Sending cannot stall admission
 // when monitoring is busy or disabled. Only projected stream data is sent.
 pub fn stream(msg: &Value) {
-    use std::os::{
-        linux::net::SocketAddrExt,
-        unix::net::{SocketAddr, UnixDatagram},
-    };
-    let Ok(data) = serde_json::to_vec(msg) else {
-        return;
-    };
-    if data.len() > 2048 {
-        return;
+    use std::os::unix::net::UnixDatagram;
+    if let Ok(data) = serde_json::to_vec(msg)
+        && data.len() <= 2048
+        && let Ok(sender) = UnixDatagram::unbound()
+        && sender.set_nonblocking(true).is_ok()
+    {
+        let _ = sender.send_to(&data, STREAM_SOCKET);
     }
-    let Ok(destination) = SocketAddr::from_abstract_name(b"ysnp-management-stream-events-v1")
-    else {
-        return;
-    };
-    let Ok(socket) = UnixDatagram::unbound() else {
-        return;
-    };
-    if socket.set_nonblocking(true).is_ok() && socket.connect_addr(&destination).is_ok() {
-        let mut peer: libc::ucred = unsafe { std::mem::zeroed() };
-        let mut len = size_of::<libc::ucred>() as libc::socklen_t;
-        use std::os::fd::AsRawFd;
-        if unsafe {
-            libc::getsockopt(
-                socket.as_raw_fd(),
-                libc::SOL_SOCKET,
-                libc::SO_PEERCRED,
-                (&mut peer as *mut libc::ucred).cast(),
-                &mut len,
-            )
-        } == 0
-            && peer.uid == 0
-            && peer.pid > 1
-        {
-            let _ = socket.send(&data);
+}
+const STREAM_SOCKET: &str = "/run/ysnp-members/streams.sock";
+const HTTP_SOCKET: &str = "/opt/angie/run/config/events.sock";
+const SIGNAL: &str = "/run/ysnp-jobs/flush";
+pub const METRICS: &str = "/run/ysnp-jobs/counters.json";
+mod archive;
+mod config;
+mod receiver;
+mod view;
+pub use config::directives;
+pub use receiver::serve;
+pub use view::{Query, activity, history};
+pub fn reason(decision: crate::access::Decision) -> &'static str {
+    use crate::access::{Decision::Deny, Reason::*};
+    match decision {
+        Deny(GlobalBlock) => "global_block",
+        Deny(HardLock) => "hard_lock",
+        Deny(DenyList) => "deny_list",
+        Deny(DefaultDeny) => "default_deny",
+        Deny(CloudflareRequired) => "cloudflare_required",
+        Deny(SourceUnavailable) => "source_unavailable",
+        _ => "",
+    }
+}
+pub fn wake() {
+    if let Ok(s) = std::os::unix::net::UnixDatagram::unbound()
+        && s.set_nonblocking(true).is_ok()
+    {
+        let _ = s.send_to(b"C", SIGNAL);
+    }
+}
+pub fn counters() -> Value {
+    let read = || -> Result<Value> {
+        let file = File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(METRICS)?;
+        if !file.metadata()?.is_file() {
+            return Err("no metrics".into());
         }
-    }
+        Ok(serde_json::from_reader(BufReader::new(
+            file.take(2 * 1024 * 1024),
+        ))?)
+    };
+    read().unwrap_or(Value::Null)
+}
+pub(super) fn day(at: i64) -> Result<String> {
+    let d = time::OffsetDateTime::from_unix_timestamp(at)?;
+    Ok(format!(
+        "{:04}-{:02}-{:02}",
+        d.year(),
+        u8::from(d.month()),
+        d.day()
+    ))
+}
+pub fn stamp(at: i64) -> Result<String> {
+    let d = time::OffsetDateTime::from_unix_timestamp(at)?;
+    Ok(format!(
+        "{}T{:02}:{:02}:{:02}Z",
+        day(at)?,
+        d.hour(),
+        d.minute(),
+        d.second()
+    ))
 }

@@ -8,6 +8,8 @@ mod api;
 mod certificate;
 #[path = "editor.rs"]
 mod editor;
+#[path = "logs.rs"]
+mod logs;
 #[path = "records.rs"]
 mod records;
 use super::{
@@ -223,9 +225,17 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
         p => p,
     };
     let is_api = managed && api::path(raw_path);
+    let mut filters = BTreeMap::new();
     let mut parent = None;
     let (path, before) = if is_api {
         (raw_path.to_owned(), i64::MAX)
+    } else if managed
+        && req.method == Some("GET")
+        && raw_path.starts_with("/logs?")
+        && !raw_path.starts_with("/logs?before=")
+    {
+        filters = logs::query(&raw_path[6..])?;
+        ("/logs".into(), i64::MAX)
     } else if req.method == Some("GET")
         && let Some((base, id, list)) = records::parse(raw_path)?
     {
@@ -347,7 +357,7 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
     let mut body = vec![0; length];
     body[..used - header_end].copy_from_slice(&bytes[header_end..used]);
     input.read_exact(&mut body[used - header_end..])?;
-    let mut form = BTreeMap::new();
+    let mut form = filters;
     if is_api {
         let api = api::parse(raw_path, req.method.ok_or("missing method")?, &h, &body)?;
         body.fill(0);
@@ -480,6 +490,22 @@ fn cookie(name: &str, value: &str) -> String {
     )
 }
 impl Console {
+    fn managed_attempt(&self, ip: std::net::IpAddr, verified: bool, setup: bool) -> Result<bool> {
+        let result = self.perform(
+            "",
+            Operation::Attempt {
+                ip,
+                verified,
+                setup,
+            },
+        )?;
+        if result["locked"] == true {
+            PROFILE_DIRTY.store(true, Ordering::Release);
+        }
+        result["ok"]
+            .as_bool()
+            .ok_or_else(|| "credential decision unavailable".into())
+    }
     fn call(&self, args: &[&str]) -> Result<String> {
         let msg = serde_json::to_vec(args)?;
         if msg.len() > 512 {
@@ -590,9 +616,13 @@ impl Console {
                 return Ok(response("403 Forbidden", "", ""));
             }
             if actor.managed {
+                if r.path == "/logs" && !r.post {
+                    drop(state);
+                    return self.logs(&r, actor, csrf);
+                }
                 let target = match r.path.as_str() {
                     "/" if manager => Some("hosts"),
-                    "/locks" if manager => Some("locks"),
+                    "/locks" => Some("locks"),
                     _ => records::kind(&r.path),
                 };
                 if let Some(kind) = target {

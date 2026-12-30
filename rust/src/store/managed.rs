@@ -229,6 +229,7 @@ impl Lease {
         prepared.finish(commit.is_ok());
         if changed && commit.is_ok() && dir == Path::new("/data") {
             crate::feeds::wake();
+            crate::logbook::wake();
         }
         commit?;
         Ok(result)

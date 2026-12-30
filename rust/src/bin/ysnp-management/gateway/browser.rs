@@ -748,14 +748,29 @@ pub(super) fn decide(checks: &mut Checks, fields: Fields, now: i64) -> Result<Va
             ) else {
                 return Ok(denied(None));
             };
-            let allowed = accounts.verify_totp(
-                &secrets["code"],
-                &mut checks.limits,
-                &mut checks.locks.0,
-                scope,
-                ip,
-                now,
-            )?;
+            let allowed = if browser.live {
+                member::record(
+                    scope,
+                    ip,
+                    None,
+                    Limit::Otp,
+                    false,
+                    Some(secrets["code"].clone()),
+                    now,
+                    &checks.locks.0,
+                    &mut checks.limits,
+                    browser.delay,
+                )?
+            } else {
+                accounts.verify_totp(
+                    &secrets["code"],
+                    &mut checks.limits,
+                    &mut checks.locks.0,
+                    scope,
+                    ip,
+                    now,
+                )?
+            };
             drop(secrets);
             return if allowed {
                 browser.sign_in(&binding, ANONYMOUS, "", false, now)

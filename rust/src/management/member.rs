@@ -21,6 +21,12 @@ pub struct Ticket {
 #[serde(deny_unknown_fields, tag = "action", rename_all = "snake_case")]
 pub enum Job {
     Resume,
+    Attempt {
+        scope: String,
+        ip: IpAddr,
+        verified: bool,
+        code: Option<String>,
+    },
     Login {
         ticket: Ticket,
         remember: bool,
@@ -211,6 +217,49 @@ impl Service {
         let time = now();
         self.sessions.retain(|_, t| t.expires > time);
         match request {
+            Attempt {
+                scope,
+                ip,
+                mut verified,
+                code,
+            } => {
+                let (kind, id) = scope.split_once(':').ok_or("missing scope")?;
+                if !matches!(kind, "streams" | "hosts") {
+                    return Err("invalid service".into());
+                }
+                let id = id.parse::<i64>()?;
+                lease.write(data, |db, key| {
+                    let row = get(db, kind, id)?;
+                    if row["enabled"] == false || row["migration_blocked"] == true {
+                        return Err("inactive service".into());
+                    }
+                    if let Some(code) = code {
+                        if row["login"] != "totp" || verified {
+                            return Err("code-only service required".into());
+                        }
+                        for entry in row["totp_keys"]
+                            .as_array()
+                            .ok_or("authenticators unavailable")?
+                            .iter()
+                            .filter(|v| v["enabled"] != false)
+                        {
+                            let secret = String::from_utf8(
+                                key.decrypt(entry["secret"].as_str().ok_or("no enrollment")?)?,
+                            )?;
+                            verified |= identity::accept_code(db, &secret, &code, time)?;
+                        }
+                    }
+                    let outcome = crate::access::record_in(
+                        db,
+                        &scope,
+                        &ip.to_string(),
+                        verified,
+                        false,
+                        time,
+                    )?;
+                    Ok(json!({"ok":outcome.accepted,"locked":outcome.new_soft_lock}))
+                })
+            }
             Credential {
                 scope,
                 uid,

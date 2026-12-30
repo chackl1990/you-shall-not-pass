@@ -38,6 +38,8 @@ map $http_host $forward_host { default $http_host; '' $host; }
 map $request $gate_log_scope { default default; }
 map $request $gate_proxy_suffix { default ""; }
 auth_request_set $ysnp_visitor $upstream_http_x_gate_visitor;
+auth_request_set $ysnp_reason $upstream_http_x_gate_block;
+auth_request_set $ysnp_auth_status $upstream_status;
 map $ysnp_visitor $ysnp_ip { "" $remote_addr; default $ysnp_visitor; }
 ssl_protocols TLSv1.2 TLSv1.3;
 server_tokens off;
@@ -79,7 +81,7 @@ fn auth_location(index: usize, path: &str, basic: bool, upgrade: bool) -> String
 }
 fn auth(index: usize) -> String {
     format!(
-        "auth_request /_nrg/check/{index};\nauth_request_set $ysnp_visitor $upstream_http_x_gate_visitor;\nauth_request_set $ysnp_change $upstream_http_x_gate_redirect;\n"
+        "auth_request /_nrg/check/{index};\nauth_request_set $ysnp_visitor $upstream_http_x_gate_visitor;\nauth_request_set $ysnp_change $upstream_http_x_gate_redirect;\nauth_request_set $ysnp_reason $upstream_http_x_gate_block;\nauth_request_set $ysnp_auth_status $upstream_status;\n"
     )
 }
 fn guarded(target: &str, index: usize, location: &str) -> String {
@@ -888,6 +890,7 @@ pub fn render(data: &GatewayData, ipv6: bool) -> Result<Routes> {
         certificates: HashMap::new(),
     };
     result.checks.insert("/global".into(), Value::Null);
+    result.config += &crate::logbook::directives(data)?;
     let custom = Snippet::parse(field(s, "advanced_http", "")?)?;
     if flag(s, "tls_session_cache", false)? && !custom.names.contains("ssl_session_cache") {
         result.config += "ssl_session_cache shared:ysnp_tls:2m;\n";
@@ -923,6 +926,17 @@ pub fn render(data: &GatewayData, ipv6: bool) -> Result<Routes> {
     }
     let mut config = renderer.pools.into_iter().collect::<String>();
     config += &renderer.result.config;
-    renderer.result.config = config;
+    renderer.result.config = if s["monitoring_enabled"] != false {
+        proof_logs(&config)
+    } else {
+        config
+    };
     Ok(renderer.result)
+}
+
+pub fn proof_logs(config: &str) -> String {
+    // Do not change any unrelated access_log off, including the portal.
+    config.replace("access_log off;\n    if ($scheme != http)","set $ysnp_acme local;\n    if ($scheme != http)")
+        .replace("location @ysnp_device_proof {\n    error_log stderr emerg;\n    set $ysnp_acme local;",
+            "location @ysnp_device_proof {\n    error_log stderr emerg;\n    set $ysnp_acme device;")
 }

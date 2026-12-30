@@ -29,6 +29,7 @@ pub const MAX_SNAPSHOT: u64 = 96 * 1024 * 1024;
 pub enum Update {
     None,
     Services,
+    Streams,
     All,
 }
 
@@ -46,7 +47,8 @@ impl Prepared {
         if change == Update::None || dir != Path::new("/data") {
             return Ok(Self(None, change));
         }
-        let view = store::gateway_from(db, key)?;
+        let mut view = store::gateway_from(db, key)?;
+        view.stream_edit = change == Update::Streams;
         let mut channel = UnixStream::connect(APPLY)?;
         let timeout = Some(Duration::from_secs(50));
         channel.set_read_timeout(timeout)?;
@@ -74,7 +76,7 @@ impl Prepared {
             // or monitoring settings. Changed files still pass angie -t.
             let reply: &[u8] = match (committed, self.1) {
                 (false, _) => b"X",
-                (true, Update::Services) => b"AS",
+                (true, Update::Services | Update::Streams) => b"AS",
                 _ => b"A",
             };
             if channel.write_all(reply).is_err()

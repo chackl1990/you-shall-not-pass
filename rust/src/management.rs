@@ -818,7 +818,9 @@ pub fn execute(dir: &Path, lease: &Lease, name: &str, kind: &str, change: Change
         }
         let update = if kind == "users" || label_only {
             Update::None
-        } else if resource(kind) {
+        } else if kind == "streams" {
+            Update::Streams
+        } else if kind == "hosts" {
             Update::Services
         } else {
             Update::All

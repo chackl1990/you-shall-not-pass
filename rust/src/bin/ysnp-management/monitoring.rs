@@ -91,25 +91,63 @@ fn valid_key(key: &[u8]) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(b))
 }
 
-static TELEMETRY: std::sync::OnceLock<Mutex<Option<UnixStream>>> = std::sync::OnceLock::new();
+// The supervisor also owns route activation. A slow preflight can delay a
+// complete reply beyond the dashboard timeout. Discard that reply before
+// issuing another command, particularly before verifying a scrape token.
+struct Link {
+    channel: UnixStream,
+    pending: bool,
+}
+impl Link {
+    fn receive(&mut self, timeout: i32) -> Result<Option<Vec<u8>>> {
+        let mut fd = libc::pollfd {
+            fd: self.channel.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let available = unsafe { libc::poll(&mut fd, 1, timeout) };
+        if available < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error.into());
+            }
+        }
+        if available <= 0 {
+            return Ok(None);
+        }
+        let mut n = [0; 4];
+        self.channel.read_exact(&mut n)?;
+        let len = u32::from_be_bytes(n) as usize;
+        if !(1..=3 * 1024 * 1024).contains(&len) {
+            return Err("invalid sample".into());
+        }
+        let mut bytes = vec![0; len];
+        self.channel.read_exact(&mut bytes)?;
+        self.pending = false;
+        Ok(Some(bytes))
+    }
+
+    fn exchange(&mut self, cmd: u8, timeout: i32) -> Result<Option<Vec<u8>>> {
+        if self.pending && self.receive(0)?.is_none() {
+            return Ok(None);
+        }
+        self.channel.write_all(&[cmd])?;
+        self.pending = true;
+        self.receive(timeout)
+    }
+}
+static TELEMETRY: std::sync::OnceLock<Mutex<Option<Link>>> = std::sync::OnceLock::new();
 fn query(cmd: u8) -> Result<Value> {
     let mut slot = TELEMETRY
         .get()
         .ok_or("offline")?
         .lock()
         .map_err(|_| "monitor unavailable")?;
-    let mut channel = slot.take().ok_or("monitor disconnected")?;
-    channel.write_all(&[cmd])?;
-    let mut n = [0; 4];
-    channel.read_exact(&mut n)?;
-    let len = u32::from_be_bytes(n) as usize;
-    if !(1..=3 * 1024 * 1024).contains(&len) {
-        return Err("invalid sample".into());
-    }
-    let mut bytes = vec![0; len];
-    channel.read_exact(&mut bytes)?;
-    *slot = Some(channel);
-    Ok(serde_json::from_slice(&bytes)?)
+    let mut link = slot.take().ok_or("monitor disconnected")?;
+    let bytes = link.exchange(cmd, 1500)?;
+    *slot = Some(link);
+    drop(slot);
+    Ok(serde_json::from_slice(&bytes.ok_or("monitor busy")?)?)
 }
 struct Auth {
     policy: Policy,
@@ -200,9 +238,9 @@ impl Auth {
         {
             return false;
         }
-        let hash: [u8; 32] = Sha256::digest(&value[7..]).into();
+        let hash = Sha256::digest(&value[7..]);
         if let Some(h) = external {
-            let hex = format!("{:x}", Sha256::digest(&value[7..]));
+            let hex = format!("{hash:x}");
             return bool::from(h.as_bytes().ct_eq(hex.as_bytes()));
         }
         bool::from(self.expected.ct_eq(&hash))
@@ -210,16 +248,28 @@ impl Auth {
 }
 
 struct Sample {
+    available: bool,
     dashboard: String,
     metrics: String,
     at: Instant,
+}
+struct Sampler {
+    rolling: window::Window,
+    latest: Option<Arc<Sample>>,
+}
+impl Sampler {
+    fn new(interval: i64) -> Self {
+        Self {
+            rolling: window::Window::new(interval),
+            latest: None,
+        }
+    }
 }
 struct Monitor {
     native: bool,
     auth: Option<Auth>,
     certificates: Vec<Value>,
-    rolling: Mutex<window::Window>,
-    cache: Mutex<Option<Arc<Sample>>>,
+    sampler: Mutex<Sampler>,
 }
 
 const SAMPLE_SECONDS: u64 = 3;
@@ -250,39 +300,49 @@ impl Monitor {
             native,
             auth,
             certificates,
-            rolling: Mutex::new(window::Window::new(
+            sampler: Mutex::new(Sampler::new(
                 settings["log_interval"].as_i64().unwrap_or(30),
             )),
-            cache: Mutex::new(None),
         }))
     }
 
     fn sample(&self) -> Result<Arc<Sample>> {
-        let mut cache = self.cache.lock().map_err(|_| "monitor unavailable")?;
-        if let Some(old) = cache.as_ref().filter(|v| {
-            v.at.elapsed()
-                < Duration::from_secs(
-                    if TELEMETRY.get().is_none() || v.dashboard.contains("unavailable") {
-                        1
-                    } else {
-                        SAMPLE_SECONDS
-                    },
-                )
-        }) {
-            return Ok(old.clone());
+        let mut cache = self.sampler.lock().map_err(|_| "monitor unavailable")?;
+        if let Some(old) = cache.latest.as_ref() {
+            let ttl = if TELEMETRY.get().is_none() || !old.available {
+                1
+            } else {
+                SAMPLE_SECONDS
+            };
+            if old.at.elapsed() < Duration::from_secs(ttl) {
+                return Ok(old.clone());
+            }
         }
         let value = Arc::new(sample::collect(
             now()?,
             self.native,
             self.auth.is_some(),
             &self.certificates,
-            &mut *self
-                .rolling
-                .lock()
-                .map_err(|_| "traffic window unavailable")?,
+            &mut cache.rolling,
         ));
-        *cache = Some(value.clone());
+        cache.latest = Some(value.clone());
         Ok(value)
+    }
+
+    fn tick(&self) -> Result<()> {
+        let mut cache = self.sampler.lock().map_err(|_| "monitor unavailable")?;
+        if cache
+            .latest
+            .as_ref()
+            .is_some_and(|v| v.at.elapsed() < Duration::from_secs(SAMPLE_SECONDS))
+        {
+            return Ok(());
+        }
+        // Release potentially large summaries as soon as they expire.
+        cache.latest = None;
+        let at = now()?;
+        cache.rolling.record(at, sample::idle(self.native));
+        Ok(())
     }
 
     fn scrape(&self, mut socket: TcpStream) -> Result<()> {
@@ -379,7 +439,10 @@ pub(super) fn serve(scrape: bool) -> Result<()> {
         channel.set_read_timeout(Some(Duration::from_secs(2)))?;
         channel.set_write_timeout(Some(Duration::from_secs(1)))?;
         TELEMETRY
-            .set(Mutex::new(Some(channel)))
+            .set(Mutex::new(Some(Link {
+                channel,
+                pending: false,
+            })))
             .map_err(|_| "duplicate monitor")?;
     }
     let monitor = match Monitor::read(scrape) {
@@ -436,15 +499,8 @@ pub(super) fn serve(scrape: bool) -> Result<()> {
         let mut timeout = -1;
         if live && let Some(m) = &monitor {
             if due <= Instant::now() {
-                let delay = if m
-                    .sample()
-                    .is_ok_and(|s| !s.dashboard.contains("unavailable"))
-                {
-                    SAMPLE_SECONDS
-                } else {
-                    1
-                };
-                due = Instant::now() + Duration::from_secs(delay);
+                let _ = m.tick();
+                due = Instant::now() + Duration::from_secs(SAMPLE_SECONDS);
             }
             timeout = due.saturating_duration_since(Instant::now()).as_millis() as i32 + 1;
         }
@@ -481,6 +537,29 @@ pub(super) fn serve(scrape: bool) -> Result<()> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn delayed_telemetry_never_becomes_a_later_token_reply() -> Result<()> {
+        let (channel, mut peer) = UnixStream::pair()?;
+        let mut link = Link {
+            channel,
+            pending: false,
+        };
+        let mut command = [0];
+        assert!(link.exchange(b'S', 0)?.is_none());
+        peer.read_exact(&mut command)?;
+        assert_eq!(command[0], b'S');
+        assert!(link.exchange(b'K', 0)?.is_none());
+        ysnp::console::send(&mut peer, b"stale")?;
+        assert!(link.exchange(b'K', 0)?.is_none());
+        peer.read_exact(&mut command)?;
+        assert_eq!(command[0], b'K');
+        ysnp::console::send(&mut peer, b"expired")?;
+        ysnp::console::send(&mut peer, b"current")?;
+        assert_eq!(link.exchange(b'K', 1000)?.as_deref(), Some(&b"current"[..]));
+        assert!(!link.pending);
+        Ok(())
+    }
 
     fn auth(settings: &Value, key: &[u8], opt_in: bool) -> Option<Auth> {
         let lists = [json!({"type":"ip","id":9,"name":"local","entries":["127.0.0.1"]})];
@@ -543,12 +622,15 @@ mod tests {
                 true,
             ),
             certificates: vec![],
-            rolling: Mutex::new(window::Window::new(30)),
-            cache: Mutex::new(Some(Arc::new(Sample {
-                dashboard: "{}".into(),
-                metrics: "angie_up 1\n".into(),
-                at: Instant::now(),
-            }))),
+            sampler: Mutex::new(Sampler {
+                rolling: window::Window::new(30),
+                latest: Some(Arc::new(Sample {
+                    available: true,
+                    dashboard: "{}".into(),
+                    metrics: "angie_up 1\n".into(),
+                    at: Instant::now(),
+                })),
+            }),
         };
         let listener = TcpListener::bind("127.0.0.1:0")?;
         for valid in [false, true] {

@@ -1,4 +1,4 @@
-//! Numeric allowlist for the two fixed, private Angie endpoints. The raw
+//! Numeric allowlist for the fixed, private Angie endpoints. The raw
 //! status document is discarded before publishing a sample.
 use super::{DOWN, Instant, Sample, window};
 use serde::Serialize;
@@ -44,6 +44,9 @@ fn probe(path: &'static str, max: usize) -> Result<Vec<u8>> {
     let httparse::Status::Complete(start) = response.parse(&raw)? else {
         return Err("missing status".into());
     };
+    if response.code == Some(404) {
+        return Err(std::io::Error::from(std::io::ErrorKind::NotFound).into());
+    }
     if response.code != Some(200) {
         return Err("unavailable status".into());
     }
@@ -212,6 +215,112 @@ fn histogram(
     Some((mean, p95))
 }
 
+fn service_scope(name: &str) -> Option<String> {
+    if name == "default_http" {
+        return Some("default".into());
+    }
+    let id = name
+        .strip_prefix("hosts_")
+        .or_else(|| name.strip_prefix("streams_"))?;
+    (!id.starts_with('0')
+        && id.bytes().all(|b| b.is_ascii_digit())
+        && id.parse::<i64>().is_ok_and(|n| n > 0))
+    .then(|| name.replace('_', ":"))
+}
+
+fn service_counts(name: &str, totals: &Value) -> Option<window::Counts> {
+    let mut service = window::Counts::default();
+    let mut key = String::with_capacity(name.len() + 16);
+    key.push_str(name);
+    key.push('_');
+    for (i, k) in [
+        "info",
+        "success",
+        "redirect",
+        "client_errors",
+        "server_errors",
+        "bytes",
+        "received",
+        "timed_count",
+    ]
+    .iter()
+    .enumerate()
+    {
+        key.truncate(name.len() + 1);
+        key.push_str(k);
+        service[i] = optional(totals, &key)?;
+    }
+    key.truncate(name.len() + 1);
+    key.push_str("timed_seconds");
+    let seconds = totals.get(&key).map_or(Some(0.), Value::as_f64)?;
+    if !seconds.is_finite() || seconds < 0. || seconds > i64::MAX as f64 / 1e6 {
+        return None;
+    }
+    service[8] = (seconds * 1e6).round() as u64;
+    Some(service)
+}
+
+// No readers need a full dashboard during an idle period. Keep just the
+// cumulative counts for the same rolling window, including traffic that
+// arrived before an operator opened the overview.
+fn window_totals(zone: &Value) -> Option<window::Totals> {
+    if zone["discarded"] != 0 {
+        return None;
+    }
+    let totals = &zone["metrics"];
+    let mut rows = window::Totals::new();
+    let mut last = "";
+    // A counter name starts with hosts_<id>_, streams_<id>_ or default_http_.
+    // Ignore any unrelated metrics. Never copy arbitrary labels into the UI.
+    for key in totals.as_object()?.keys() {
+        let Some((_, suffix)) = key
+            .split_once('_')
+            .and_then(|(_, tail)| tail.split_once('_'))
+        else {
+            continue;
+        };
+        let name = &key[..key.len() - suffix.len() - 1];
+        if last == name {
+            continue;
+        }
+        last = name;
+        if let Some(scope) = service_scope(name) {
+            rows.insert(scope, service_counts(name, totals)?);
+            if rows.len() > 4096 {
+                return None;
+            }
+        }
+    }
+    Some(rows)
+}
+
+pub(super) fn idle(enabled: bool) -> Option<window::Totals> {
+    if !enabled {
+        // A new application slot can run on a previous supervisor. Avoid
+        // sending an unknown command on the private telemetry channel.
+        let rows = if std::env::var_os("YSNP_WINDOW_TOTALS").is_some() {
+            super::query(b'W').ok()?
+        } else {
+            super::query(b'S').ok()?["services"].take()
+        };
+        return serde_json::from_value(rows).ok();
+    }
+    match probe("/native_service_totals", 1 << 20) {
+        Ok(bytes) => window_totals(&serde_json::from_slice::<Value>(&bytes).ok()?),
+        // A signed app update may still run with an older container image.
+        Err(err)
+            if err
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            let raw = probe("/native_http_status", 1 << 20).ok()?;
+            let root = serde_json::from_slice::<Value>(&raw).ok()?;
+            window_totals(&root["http"]["metric_zones"]["ysnp_totals"])
+        }
+        Err(_) => None,
+    }
+}
+
 fn native(raw: &[u8], names: &Value) -> Option<(Traffic, String)> {
     let root: Value = serde_json::from_slice(raw).ok()?;
     let http = &root["http"];
@@ -227,45 +336,10 @@ fn native(raw: &[u8], names: &Value) -> Option<(Traffic, String)> {
     let mut data = Traffic::default();
     let mut zones = Vec::new();
     for (name, row) in http["server_zones"].as_object()? {
-        if name != "default_http"
-            && !name
-                .strip_prefix("hosts_")
-                .or_else(|| name.strip_prefix("streams_"))
-                .is_some_and(|s| {
-                    s.parse::<i64>()
-                        .is_ok_and(|id| id > 0 && id.to_string() == s)
-                })
-        {
+        let Some(scope) = service_scope(name) else {
             continue;
-        }
-        let scope = if name == "default_http" {
-            "default".to_string()
-        } else {
-            name.replace('_', ":")
         };
-        let mut service = window::Counts::default();
-        for (i, k) in [
-            "info",
-            "success",
-            "redirect",
-            "client_errors",
-            "server_errors",
-            "bytes",
-            "received",
-            "timed_count",
-        ]
-        .iter()
-        .enumerate()
-        {
-            service[i] = optional(totals, &format!("{name}_{k}"))?;
-        }
-        let seconds = totals
-            .get(format!("{name}_timed_seconds"))
-            .map_or(Some(0.), Value::as_f64)?;
-        if !seconds.is_finite() || seconds < 0. || seconds > i64::MAX as f64 / 1e6 {
-            return None;
-        }
-        service[8] = (seconds * 1e6).round() as u64;
+        let service = service_counts(name, totals)?;
         let mut labels = format!(r#"scope="{name}""#);
         if let Some(id) = name.strip_prefix("hosts_") {
             // Use the configured display name only. Never copy request hosts,
@@ -540,6 +614,7 @@ pub(super) fn collect(
     }
     let recent = window.observe(at, services);
     let dashboard=json!({"at":at,"state":state,"scrape":scrape,"native":enabled,"connections":conn,"window":recent,"countries":extra["countries"],"system":extra["system"],"tcp":extra["tcp"],"udp":extra["udp"],"totals":extra["http"],"traffic":native.as_ref().map(|(summary,_)| summary)}).to_string();
+    let available = conn.is_some() && dashboard.len() <= super::MAX_JSON;
     let mut metrics = String::new();
     if scrape {
         let gauge = |out: &mut String, name: &str, value: u64| {
@@ -588,6 +663,7 @@ pub(super) fn collect(
         }
     }
     Sample {
+        available,
         dashboard: if dashboard.len() <= super::MAX_JSON {
             dashboard
         } else {
@@ -618,6 +694,30 @@ mod tests {
                 "ysnp_latency_v2":{"discarded":0,"metrics":{"request":{"hist":hist,"sum":0.001}}}
             }
         }})
+    }
+
+    #[test]
+    fn idle_counters_match_an_active_dashboard_and_skip_private_labels() {
+        let mut data = status();
+        let metrics = &mut data["http"]["metric_zones"]["ysnp_totals"]["metrics"];
+        metrics["hosts_15_success"] = json!(17);
+        metrics["hosts_15_timed_seconds"] = json!(0.001234);
+        metrics["hosts_15_received"] = json!(83);
+        metrics["PRIVATE_4_success"] = json!(66);
+        let zone = &data["http"]["metric_zones"]["ysnp_totals"];
+        let idle = window_totals(zone).unwrap();
+        let full = native(&serde_json::to_vec(&data).unwrap(), &Value::Null)
+            .unwrap()
+            .0;
+        assert_eq!(idle, full.services);
+        assert_eq!(idle["hosts:15"][8], 1234);
+        assert_eq!(idle["hosts:15"][1], 17);
+        assert!(window_totals(&json!({"discarded":1,"metrics":{}})).is_none());
+        let mut w = window::Window::new(30);
+        assert!(w.record(0, Some(Default::default())));
+        assert!(w.record(3, Some(idle.clone())));
+        let recent = w.observe(4, Some(idle));
+        assert_eq!(recent["services"]["hosts:15"][1], 17);
     }
 
     #[test]

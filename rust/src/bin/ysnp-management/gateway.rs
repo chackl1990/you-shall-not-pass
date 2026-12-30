@@ -324,11 +324,13 @@ fn file(name: &str, value: impl AsRef<[u8]>) -> Result<()> {
         return Err("configuration group not inherited".into());
     }
     out.write_all(value.as_ref())?;
-    out.set_permissions(Permissions::from_mode(0o440))?;
+    if name != destinations::PINS {
+        out.set_permissions(Permissions::from_mode(0o440))?;
+    }
     Ok(())
 }
 
-fn prepare(plan: &Plan, create: bool, data: Option<&GatewayData>) -> Result<()> {
+fn prepare(plan: &Plan, create: bool, data: Option<&GatewayData>, pins: &[u8]) -> Result<()> {
     let root = Path::new(CONFIG);
     ysnp::isolation::gateway_dir(CONFIG, 0)?;
     let existing = root.join("routes.conf").try_exists()?;
@@ -403,6 +405,11 @@ fn prepare(plan: &Plan, create: bool, data: Option<&GatewayData>) -> Result<()> 
         return Ok(());
     }
     if plan.live {
+        // Only the root activation helper reads this file. It is not in
+        // Angie's Landlock allowlist and is restored on a failed commit.
+        if !pins.is_empty() && account(pins.len()).is_ok() {
+            file(destinations::PINS, pins)?;
+        }
         let (chain, key) = ysnp::certificates::fallback_pair(Path::new("/data"))?;
         file("gateway.pem", chain)?;
         file("gateway.key", key)?;
@@ -1174,6 +1181,8 @@ fn probe(domain: &str) -> Result<()> {
 // between Angie validation and installation of the matching policies.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Snapshot {
+    #[serde(skip)]
+    pins: Vec<u8>,
     data: Option<GatewayData>,
     ca: HashMap<String, String>,
 }
@@ -1236,12 +1245,13 @@ fn snapshot(args: &[String]) -> Result<Snapshot> {
     {
         d.settings["ysnp_ipv6"] = json!(std::env::var("NRG_IPV6").as_deref() != Ok("0"));
     }
+    let mut pins = Vec::new();
     let ca = data
         .as_mut()
-        .map(destinations::prepare)
+        .map(|data| destinations::prepare(data, &mut pins))
         .transpose()?
         .unwrap_or_default();
-    let snapshot = Snapshot { data, ca };
+    let snapshot = Snapshot { data, ca, pins };
     if cmd != "gateway"
         && let Some(arg) = args.get(2)
     {
@@ -1259,7 +1269,7 @@ pub(super) fn command(args: &[String]) -> Result<()> {
             super::snapshot_files(dir)?;
             drop(ysnp::isolation::exec_gate()?);
             let mut data = ysnp::store::gateway(dir)?;
-            destinations::prepare(&mut data)?;
+            destinations::prepare(&mut data, &mut Vec::new())?;
             report::show(&data)?;
             return Ok(());
         }
@@ -1289,7 +1299,7 @@ pub(super) fn command(args: &[String]) -> Result<()> {
     if !matches!(args[1].as_str(), "0" | "1" | "test" | "live") {
         return Err("invalid routing mode".into());
     }
-    let Snapshot { data, ca } = snapshot(args)?;
+    let Snapshot { data, ca, pins } = snapshot(args)?;
     let mut plan = if args[1] == "live" {
         live_plan(data.as_ref().ok_or("installation required")?)?
     } else {
@@ -1310,7 +1320,8 @@ pub(super) fn command(args: &[String]) -> Result<()> {
     {
         streams::supported(data)?;
     }
-    prepare(&plan, create, data.as_ref()).map_err(|e| format!("gateway configuration: {e}"))?;
+    prepare(&plan, create, data.as_ref(), &pins)
+        .map_err(|e| format!("gateway configuration: {e}"))?;
     if create {
         return Ok(());
     }
@@ -1342,6 +1353,7 @@ fn rejects_missing_or_ambiguous_gateway_headers() {
 fn disabled_and_protected_names_never_become_public() -> Result<()> {
     let host = json!({"id":4,"enabled":true,"domains":["test.local"],"type":"proxy","target":"127.0.0.1","scheme":"http","port":8080});
     let mut data = GatewayData {
+        stream_edit: false,
         settings: json!({}),
         hosts: vec![host.clone()],
         streams: vec![],

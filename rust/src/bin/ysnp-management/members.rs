@@ -22,7 +22,7 @@ use ysnp::{
 };
 const ENDPOINT: &str = "/run/ysnp-members/member.sock";
 
-fn peer(channel: &UnixStream, uid: u32) -> Result<()> {
+pub(super) fn peer(channel: &UnixStream, uid: u32) -> Result<()> {
     let mut credentials: libc::ucred = unsafe { std::mem::zeroed() };
     let mut len = size_of::<libc::ucred>() as libc::socklen_t;
     if unsafe {

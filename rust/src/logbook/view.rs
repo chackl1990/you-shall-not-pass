@@ -445,7 +445,7 @@ pub fn activity(db: &Connection, actor: &str, q: &Query) -> Result<Value> {
 pub fn overview_state(db: &Connection, actor: &Value) -> Result<Value> {
     let admin = administrator(actor);
     let at = now();
-    let mut services = db.prepare(
+    let mut services = db.prepare_cached(
         "SELECT kind,id,updated,json_type(payload,'$.enabled') IS NOT 'false'
          FROM records WHERE kind IN ('hosts','streams') AND
            (?1 OR (COALESCE(json_extract(payload,'$.type'),'')<>'management' AND
@@ -470,7 +470,7 @@ pub fn overview_state(db: &Connection, actor: &Value) -> Result<Value> {
         versions.push((key.clone(), row.get::<_, i64>(2)?, enabled));
         scopes.insert(key);
     }
-    let mut locks = db.prepare(
+    let mut locks = db.prepare_cached(
         "SELECT json_extract(payload,'$.scope') FROM records WHERE kind='locks'
         AND json_extract(payload,'$.type') IS NOT 'white' AND
         (json_type(payload,'$.expires_at') IS NOT 'integer' OR json_extract(payload,'$.expires_at')>?1)"
@@ -489,22 +489,18 @@ pub fn overview_state(db: &Connection, actor: &Value) -> Result<Value> {
     }
 
     let latest: Option<i64> = if admin {
-        db.query_row(
-            "SELECT max(id) FROM records WHERE kind='login_logs'",
-            [],
-            |r| r.get(0),
-        )?
+        db.prepare_cached("SELECT max(id) FROM records WHERE kind='login_logs'")?
+            .query_row([], |r| r.get(0))?
     } else {
-        db.query_row(
+        db.prepare_cached(
             "SELECT max(id) FROM records WHERE kind='login_logs'
              AND json_extract(payload,'$.scope') IN (SELECT value FROM json_each(?1))",
-            [serde_json::to_string(&scopes)?],
-            |r| r.get(0),
         )?
+        .query_row([serde_json::to_string(&scopes)?], |r| r.get(0))?
     };
     let hour = at / 3600 * 3600;
     let mut history =
-        db.prepare("SELECT scope,requests FROM http_hours WHERE at>=?1 AND at<=?2")?;
+        db.prepare_cached("SELECT scope,requests FROM http_hours WHERE at>=?1 AND at<=?2")?;
     let mut saved = 0i64;
     let mut rows = history.query((hour - 3600, hour))?;
     while let Some(row) = rows.next()? {

@@ -17,20 +17,59 @@ fn dns(key: &str) -> bool {
         })
 }
 
+// Pins are private metadata alongside the active configuration on tmpfs.
+// A stream-only commit must not block on DNS for unrelated HTTP hosts, or
+// move their already-validated backends. Reload and host edits resolve anew.
+pub(super) const PINS: &str = ".http-addresses";
+const MAX_PINS: u64 = 512 * 1024;
+type Pins = std::collections::BTreeMap<String, IpAddr>;
+
+fn valid(ip: &IpAddr) -> bool {
+    !ip.is_multicast()
+        && !ip.is_unspecified()
+        && !ip.is_loopback()
+        && match ip {
+            IpAddr::V4(v) => !v.is_link_local() && !v.is_broadcast() && v.octets()[0] != 0,
+            IpAddr::V6(v) => v.to_ipv4_mapped().is_none() && !v.is_unicast_link_local(),
+        }
+}
+
+fn previous() -> Result<Pins> {
+    use std::{
+        fs::File,
+        io::Read,
+        os::unix::fs::{MetadataExt, OpenOptionsExt},
+        path::Path,
+    };
+    let file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(Path::new(super::CONFIG).join(".previous").join(PINS))?;
+    let meta = file.metadata()?;
+    if !meta.is_file()
+        || meta.uid() != 0
+        || meta.gid() != 101
+        || meta.nlink() != 1
+        || meta.mode() & 0o7777 != 0o400
+        || meta.len() > MAX_PINS
+    {
+        return Err("invalid upstream address table".into());
+    }
+    let mut raw = Vec::with_capacity(meta.len() as usize);
+    file.take(MAX_PINS).read_to_end(&mut raw)?;
+    let table: Pins = serde_json::from_slice(&raw)?;
+    if !table.iter().all(|(name, ip)| dns(name) && valid(ip)) {
+        return Err("invalid upstream pin".into());
+    }
+    Ok(table)
+}
+
 fn resolve(name: &str) -> Option<IpAddr> {
     (name, 0)
         .to_socket_addrs()
         .ok()?
         .map(|a| a.ip().to_canonical())
-        .filter(|ip| {
-            !ip.is_multicast()
-                && !ip.is_unspecified()
-                && !ip.is_loopback()
-                && match ip {
-                    IpAddr::V4(v) => !v.is_link_local() && !v.is_broadcast() && v.octets()[0] != 0,
-                    IpAddr::V6(v) => !v.is_unicast_link_local(),
-                }
-        })
+        .filter(valid)
         .min()
 }
 
@@ -60,8 +99,28 @@ fn destination(
     }
 }
 
-pub(super) fn prepare(data: &mut GatewayData) -> Result<HashMap<String, String>> {
-    let mut cache = HashMap::new();
+pub(super) fn prepare(
+    data: &mut GatewayData,
+    pins: &mut Vec<u8>,
+) -> Result<HashMap<String, String>> {
+    let saved = if std::mem::take(&mut data.stream_edit) {
+        previous().unwrap_or_default()
+    } else {
+        Pins::new()
+    };
+    project(data, pins, saved)
+}
+
+fn project(
+    data: &mut GatewayData,
+    pins: &mut Vec<u8>,
+    saved: Pins,
+) -> Result<HashMap<String, String>> {
+    let reuse = !saved.is_empty();
+    let mut cache = saved
+        .into_iter()
+        .map(|(key, value)| (key, Some(value)))
+        .collect();
     let mut ca = HashMap::new();
     for row in &mut data.hosts {
         if row["enabled"] != true {
@@ -100,6 +159,23 @@ pub(super) fn prepare(data: &mut GatewayData) -> Result<HashMap<String, String>>
             }
         }
     }
+    // Only positive results from the host projection belong in this file.
+    // Stream targets are always resolved when applying their listeners.
+    if !cache.is_empty() {
+        let addresses = cache
+            .iter()
+            .filter_map(|(name, addr)| addr.map(|ip| (name, ip)))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        if !addresses.is_empty() {
+            let bytes = serde_json::to_vec(&addresses)?;
+            if bytes.len() as u64 <= MAX_PINS {
+                *pins = bytes;
+            }
+        }
+    }
+    if reuse {
+        cache.clear();
+    }
     for row in &mut data.streams {
         if row["enabled"] == true {
             destination(row, "target", "", &mut cache);
@@ -135,4 +211,40 @@ fn pins_the_endpoint_and_preserves_tls_identity_and_path() {
     ] {
         assert!(!dns(invalid));
     }
+}
+
+#[test]
+fn stream_projection_reuses_only_validated_http_destinations() -> Result<()> {
+    use serde_json::json;
+    let mut data: GatewayData = serde_json::from_value(json!({
+        "settings":{}, "lists":[], "locks":[], "members":[], "certificates":[], "user_lists":[],
+        "hosts":[{"id":1, "type":"proxy", "enabled":true, "target":"Origin.test/assets",
+            "offline_action":"target", "offline_target":"alt.test",
+            "locations":[{"target":"origin.test/a"}]}],
+        "streams":[{"id":7,"enabled":true,"target":"10.1.1.1"}]
+    }))?;
+    let saved = Pins::from([
+        ("origin.test".into(), "10.0.0.7".parse()?),
+        ("alt.test".into(), "2001:db8::8".parse()?),
+    ]);
+    let expected = serde_json::to_vec(&saved)?;
+    let mut pins = Vec::new();
+    project(&mut data, &mut pins, saved)?;
+    assert_eq!(pins, expected);
+    assert_eq!(data.hosts[0]["target"], "10.0.0.7/assets");
+    assert_eq!(data.hosts[0]["locations"][0]["target"], "10.0.0.7/a");
+    assert_eq!(data.hosts[0]["upstream_tls_name"], "origin.test");
+    assert_eq!(data.hosts[0]["offline_target"], "2001:db8::8");
+    assert_eq!(data.streams[0]["target"], "10.1.1.1");
+    assert!(!ysnp::isolation::asset(PINS));
+    for ip in [
+        "127.0.0.1",
+        "169.254.1.2",
+        "::1",
+        "::ffff:127.0.0.1",
+        "ff02::1",
+    ] {
+        assert!(!valid(&ip.parse()?));
+    }
+    Ok(())
 }

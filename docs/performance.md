@@ -13,6 +13,10 @@ tags:
 
 On **Overview**, compare CPU and memory for the container, Angie and the Rust components. One fully occupied logical CPU reads as 100%. The dashboard refreshes every three seconds while visible. Use the same traffic mix, measurement period and Angie worker count when comparing two builds. Wait until startup and any configuration reload have finished.
 
+During an active session the overview uses one private read-only helper for repeated requests. The helper checks account status and service assignments in a fresh transaction on every refresh. It exits after 30 seconds without an overview request. While nobody is viewing or scraping metrics, the monitor maintains the traffic window without scanning the process tree or building detailed charts.
+
+Saving a display name does not reload services. Compatible changes to a stream update the relay over its private channel. When the complete generated configuration matches the active files, the supervisor keeps Angie running. Changed Angie files still require validation. See [applying a change](proxy.md#applying-a-change).
+
 In the Compose directory, inspect the current container and the local build cache with these read-only commands.
 
 ```sh

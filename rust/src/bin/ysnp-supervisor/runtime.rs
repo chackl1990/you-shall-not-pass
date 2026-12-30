@@ -136,7 +136,7 @@ pub(super) fn restrict_service(command: &mut Command) {
     }
 }
 
-fn root_command(dir: &Path, binary: &str, mode: &str) -> Command {
+pub(super) fn root_command(dir: &Path, binary: &str, mode: &str) -> Command {
     let mut command = Command::new(dir.join(binary));
     if binary != "ysnp-supervisor" {
         restrict_service(&mut command);

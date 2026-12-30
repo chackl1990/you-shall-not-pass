@@ -49,23 +49,23 @@ fn secret() -> Result<String> {
 }
 
 // The first fields after the final ')' in /proc/PID/stat start at field 3.
-fn process(pid: i32) -> Option<(String, u64, i64, u64)> {
+fn process(pid: i32) -> Option<(u64, i64, u64)> {
     if pid <= 1 {
         return None;
     }
     let info = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let (name, values) = info.rsplit_once(") ")?;
-    let fields = values.split_ascii_whitespace().take(22).collect::<Vec<_>>();
+    let (_, values) = info.rsplit_once(") ")?;
+    let mut fields = values.split_ascii_whitespace();
+    // utime, stime, starttime and resident pages (fields 14, 15, 22, 24).
     let ticks = fields
-        .get(11)?
+        .nth(11)?
         .parse::<u64>()
         .ok()?
-        .saturating_add(fields.get(12)?.parse().ok()?);
+        .saturating_add(fields.next()?.parse().ok()?);
     Some((
-        name.split_once('(')?.1.to_string(),
         ticks,
-        fields.get(19)?.parse().ok()?,
-        fields.get(21)?.parse().ok()?,
+        fields.nth(6)?.parse().ok()?,
+        fields.nth(1)?.parse().ok()?,
     ))
 }
 fn descendants(pid: i32) -> Vec<i32> {
@@ -124,7 +124,7 @@ impl Usage {
             }
         }
         for (pid, key) in pids {
-            let Some((_, cpu, start, pages)) = process(pid) else {
+            let Some((cpu, start, pages)) = process(pid) else {
                 continue;
             };
             let row = totals.entry(key).or_insert((0u64, 0u64));
@@ -184,7 +184,8 @@ impl Link {
         self.external.set(self.external.get() || mounted());
         command
             .stdin(Stdio::from(std::os::fd::OwnedFd::from(worker)))
-            .env("YSNP_LIVE", "1");
+            .env("YSNP_LIVE", "1")
+            .env("YSNP_WINDOW_TOTALS", "1");
         if std::env::var("NRG_IPV6").as_deref() == Ok("0") {
             command.env("NRG_IPV6", "0");
         }
@@ -214,6 +215,14 @@ impl Link {
                     Value::Null
                 } else {
                     secret().map(Value::String).unwrap_or(json!(false))
+                }
+            }
+            b'W' => {
+                let mut counters = ysnp::logbook::counters();
+                if counters["at"].is_number() {
+                    counters["services"].take()
+                } else {
+                    Value::Null
                 }
             }
             b'S' => {

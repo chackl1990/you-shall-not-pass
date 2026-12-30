@@ -135,7 +135,7 @@ The new hostname exposes the console wherever that HTTPS listener is reachable a
 1. Management checks permissions, field values, duplicate names, protocols and ports. A simple change to a display name only updates the record and its audit entry. For routing or policy changes the supervisor prepares a candidate on private tmpfs.
 2. The supervisor compares every generated file, including the TLS material, with the current configuration. It runs `angie -t` before activating any changed files. A failed validation retains the previous configuration.
 3. Management acknowledges the database transaction. A rejected change restores the saved configuration.
-4. If the generated files changed, the supervisor replaces Angie so its Landlock rules cover the new files. When the files match exactly, it keeps Angie and the existing files. The gateway applies the updated access policy.
+4. If the generated files changed, the supervisor replaces Angie so its Landlock rules cover the new files. When the files match exactly, it keeps Angie and the existing files. The gateway applies the updated access policy. A stream-only change reuses the active addresses of unrelated HTTP targets when available. Host changes, a full reload or a service restart refresh those DNS lookups.
 
 Initial startup also validates the rendered configuration. An ambiguous transaction during activation fails closed and the next startup reconstructs routes from committed data. Raw HTTP, server and location directives are trusted administrative code with the privileges of the Angie runtime. Review migrated fragments before activation. Custom directives can circumvent generated access checks.
 

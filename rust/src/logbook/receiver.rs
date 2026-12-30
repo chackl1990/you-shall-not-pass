@@ -350,6 +350,7 @@ struct State {
     pending: Vec<Value>,
     bytes: usize,
     dirty: bool,
+    recent_dirty: bool,
     totals: BTreeMap<(i64, String), [u64; 5]>,
     errors: BTreeMap<(i64, &'static str, &'static str), u64>,
     hellos: BTreeMap<u64, (u64, String, i64)>,
@@ -374,6 +375,7 @@ impl State {
             encoded.push(b'\n');
             self.bytes += encoded.len();
             self.recent.push_back(encoded);
+            self.recent_dirty = true;
             while self.recent.len() > CAPACITY || self.bytes > super::MAX_BYTES as usize {
                 if let Some(line) = self.recent.pop_front() {
                     self.bytes -= line.len()
@@ -741,14 +743,43 @@ impl State {
         if !self.dirty {
             return Ok(());
         }
-        let mut bytes = Vec::with_capacity(self.bytes);
-        for line in &self.recent {
-            bytes.extend_from_slice(line)
+        // Counters can change without a new access event. Never copy or
+        // rewrite the recent multi-megabyte log just to publish a counter.
+        if self.recent_dirty {
+            publish(EVENTS, |out| {
+                for line in &self.recent {
+                    out.write_all(line)?;
+                }
+                Ok(())
+            })?;
+            self.recent_dirty = false;
         }
-        publish(EVENTS, &bytes)?;
-        let stats = json!({"at":now(),"tcp":self.stats[0],"udp":self.stats[1],"http":self.http,
-            "blocked":self.blocks,"countries":self.country_events,"names":p.names,"responses":self.responses,"unassigned":self.unassigned,"services":self.services});
-        publish(METRICS, &serde_json::to_vec(&stats)?)?;
+        #[derive(serde::Serialize)]
+        struct Stats<'a> {
+            at: i64,
+            tcp: [i64; 5],
+            udp: [i64; 5],
+            http: [u64; 7],
+            blocked: &'a BTreeMap<String, BTreeMap<String, u64>>,
+            countries: &'a BTreeMap<String, [u64; 4]>,
+            names: &'a BTreeMap<String, String>,
+            responses: &'a BTreeMap<String, [u64; 5]>,
+            unassigned: [u64; 7],
+            services: &'a BTreeMap<String, [u64; 9]>,
+        }
+        let stats = Stats {
+            at: now(),
+            tcp: self.stats[0],
+            udp: self.stats[1],
+            http: self.http,
+            blocked: &self.blocks,
+            countries: &self.country_events,
+            names: &p.names,
+            responses: &self.responses,
+            unassigned: self.unassigned,
+            services: &self.services,
+        };
+        publish(METRICS, |out| Ok(serde_json::to_writer(out, &stats)?))?;
         self.dirty = false;
         Ok(())
     }
@@ -811,18 +842,21 @@ impl State {
             self.stats = [[0; 5]; 2];
         }
         self.dirty = true;
+        self.recent_dirty = true;
     }
 }
-fn publish(path: &str, bytes: &[u8]) -> Result<()> {
+fn publish(path: &str, write: impl FnOnce(&mut io::BufWriter<File>) -> Result<()>) -> Result<()> {
     let stage = format!("{path}.next");
-    let mut f = OpenOptions::new()
+    let f = OpenOptions::new()
         .create(true)
         .truncate(true)
         .write(true)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW)
         .open(&stage)?;
-    f.write_all(bytes)?;
+    let mut writer = io::BufWriter::with_capacity(32 * 1024, f);
+    write(&mut writer)?;
+    writer.flush()?;
     fs::rename(stage, path)?;
     Ok(())
 }

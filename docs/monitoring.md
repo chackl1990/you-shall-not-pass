@@ -65,7 +65,7 @@ Hover over a segment or tap it to see that host’s values. Focus a bar with the
 
 ## Native Angie metrics
 
-**Settings → Angie → Native Angie monitoring counters** is on by default. The monitoring service reads the private Angie status API every three seconds with a timeout and response size limit. Dashboard refreshes and protected Prometheus scrapes share the sample. The raw API stays private.
+**Settings → Angie → Native Angie monitoring counters** is on by default. The monitoring service reads the private Angie status API with a timeout and response size limit. Dashboard refreshes and protected Prometheus scrapes share the full sample for up to three seconds. Between requests, the monitoring service collects only the counters needed for recent traffic rates. The raw API stays private.
 
 Every host-specific series includes `host_id` and `host_name`. This includes the six Angie request, response and wire byte series with `scope="hosts_7"` for host 7, as well as host response classes and blocked requests. Every certificate series includes `certificate_id` and `certificate_name`. The names come from the configured records. If a name is missing, the exporter uses `Host #7` or `Certificate #7` with the corresponding ID. Listener totals, country aggregates and unassigned requests have no host label.
 
@@ -390,9 +390,9 @@ Use `rate(youshallnotpass_http_requests_total[5m])` for traffic and `increase(yo
 
 For availability alerts, monitor `up{job="youshallnotpass"} == 0` as well as both health gauges. When Angie itself stops, the HTTPS endpoint also becomes unreachable.
 
-The management process samples Angie status, CPU, RSS and TCP/UDP counters every three seconds. A failed status check is retried the next second. Samples older than six seconds expire. The dashboard refreshes every three seconds. The access log reader follows the separate interval in Settings (30 seconds by default) and can retry a backlog every second.
+The visible dashboard refreshes every three seconds. An authorized dashboard request or scrape collects Angie status, CPU, RSS and TCP/UDP counters when the previous sample has expired. If Angie is unavailable, the next request can retry after one second. When there are no readers, a smaller three-second sample maintains recent traffic rates. The access log reader follows the separate interval in Settings (30 seconds by default).
 
-The stream relay loads its listeners at startup and after committed stream changes. Without enabled streams the relay process stops and its management supervisor sleeps until a committed change or shutdown. Idle listeners wait for socket events or configuration changes. Active flows keep their half-second housekeeping interval. The TCP/UDP permission check interval in **Settings → Angie** defaults to 3 seconds and accepts fractional values from 0.1 to 60 seconds. Committed access changes and explicit revocations trigger an additional check of active clients, even when monitoring is off. Failed listener binds are retried even if the configuration stays unchanged.
+The first enabled stream starts the relay. The relay can wait with all listeners closed after you disable the last active stream. Idle listeners wait for socket events or configuration changes. Active flows keep their half-second housekeeping interval. The TCP/UDP permission check interval in **Settings → Angie** defaults to 3 seconds and accepts fractional values from 0.1 to 60 seconds. Committed access changes and explicit revocations trigger an additional check of active clients, even when monitoring is off.
 
 Service counters reset at process startup and when monitoring resumes. The collector skips old records, keeps up to two retired log descriptors across rotation and drains up to one chunk per configured interval second (maximum 32 chunks) per descriptor per read. Each chunk holds up to 1 MiB or 8,192 lines. The live window holds at most 4,096 service IDs per second. During a backlog, stale input or overflow the health gauge falls to zero and affected series are omitted. Sustained overload or rapid repeated rotations can lose live samples. Hourly history uses the same parsed events.
 

@@ -138,12 +138,15 @@ pub fn counters() -> Value {
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(METRICS)?;
-        if !file.metadata()?.is_file() {
+        let meta = file.metadata()?;
+        if !meta.is_file() || meta.len() > 2 * 1024 * 1024 {
             return Err("no metrics".into());
         }
-        Ok(serde_json::from_reader(BufReader::new(
-            file.take(2 * 1024 * 1024),
-        ))?)
+        // Snapshots are atomically replaced. Decode from the same bounded
+        // file without paying the per-byte reader overhead of from_reader.
+        let mut bytes = Vec::with_capacity(meta.len() as usize);
+        file.take(meta.len()).read_to_end(&mut bytes)?;
+        Ok(serde_json::from_slice(&bytes)?)
     };
     read().unwrap_or(Value::Null)
 }

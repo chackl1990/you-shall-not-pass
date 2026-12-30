@@ -1,4 +1,4 @@
-//! Fixed management actions, executed in short-lived workers. The HTTPS
+//! Fixed management actions, executed in isolated workers. The HTTPS
 //! process never opens the installation key, the snapshot or gate.sqlite.
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -178,6 +178,24 @@ fn host_issue(reason: &str) -> Option<&'static str> {
     })
 }
 
+fn live(db: &rusqlite::Connection, name: &str) -> Result<Value> {
+    if name.is_empty() {
+        return Err("authentication required".into());
+    }
+    let actor = managed::actor(db, name)?;
+    if managed::get(db, "settings", 1)?["monitoring_enabled"] == false {
+        return Ok(json!({"disabled":true}));
+    }
+    let mut state = ysnp::logbook::overview_state(db, &actor)?;
+    let admin = state["admin"] == true;
+    if !admin && state["scopes"].as_array().is_none_or(Vec::is_empty) {
+        return Err("access denied".into());
+    }
+    state["restart_required"] =
+        json!(admin && ysnp::activation::version()["restart_required"] == true);
+    Ok(state)
+}
+
 impl Request {
     fn perform(self, data: &Path, source: &Path, lease: Option<&Lease>) -> Result<Value> {
         use Operation::*;
@@ -297,20 +315,7 @@ impl Request {
             Monitoring { command } => {
                 ysnp::management::metrics::apply(data, writer()?, name, command)
             }
-            Live => store::verified_read(data, |db| {
-                let actor = managed::actor(db, name)?;
-                if managed::get(db, "settings", 1)?["monitoring_enabled"] == false {
-                    return Ok(json!({"disabled":true}));
-                }
-                let mut state = ysnp::logbook::overview_state(db, &actor)?;
-                let admin = state["admin"] == true;
-                if !admin && state["scopes"].as_array().is_none_or(Vec::is_empty) {
-                    return Err("access denied".into());
-                }
-                state["restart_required"] =
-                    json!(admin && ysnp::activation::version()["restart_required"] == true);
-                Ok(state)
-            }),
+            Live => store::verified_read(data, |db| live(db, name)),
             History { days } => {
                 store::verified_read(data, |db| ysnp::logbook::history(db, name, days))
             }
@@ -435,6 +440,44 @@ pub(super) fn valid_name(name: &str) -> bool {
 
 // IANA tzdata 2026c zone and link names, also available in the scratch image.
 pub(super) const ZONES: &str = include_str!("zones.txt");
+
+// Reuse only the isolated process. Each poll starts a separate verified
+// read transaction and checks the signed-in actor and current assignments.
+pub(super) fn overview() -> Result<()> {
+    use std::os::unix::net::UnixStream;
+    if unsafe { libc::geteuid() } != 0 {
+        return Err("private overview worker required".into());
+    }
+    let mut channel = unsafe { UnixStream::from_raw_fd(0) };
+    if !channel.peer_addr()?.is_unnamed() {
+        return Err("private broker required".into());
+    }
+    crate::members::peer(&channel, 0)?;
+    channel.set_read_timeout(None)?;
+    let data = Path::new("/data");
+    let mut files = super::snapshot_files(data)?;
+    files.retain(|(f, _)| f.starts_with("/data/"));
+    files.push(("/run/ysnp-jobs", 4));
+    ysnp::isolation::landlock(&files)?;
+    drop(ysnp::isolation::exec_gate()?);
+    let mut reader = store::OverviewReader::open(data)?;
+    channel.write_all(b"V")?;
+    loop {
+        let bytes = ysnp::console::frame(&mut channel, 1024)?;
+        let request: Request = serde_json::from_slice(&bytes)?;
+        if !matches!(request.operation, Operation::Live) {
+            return Err("invalid overview request".into());
+        }
+        let value = reader
+            .read(|db| live(db, &request.actor))
+            .unwrap_or_else(|_| json!({"error":"unavailable"}));
+        let reply = serde_json::to_vec(&value)?;
+        if reply.len() > ysnp::REPLY_LIMIT {
+            return Err("oversized overview".into());
+        }
+        ysnp::console::send(&mut channel, &reply)?;
+    }
+}
 
 pub(super) fn command() -> Result<()> {
     if unsafe { libc::geteuid() } != 0 {
@@ -565,4 +608,17 @@ pub(super) fn command() -> Result<()> {
         return Err("reply too large".into());
     }
     Ok(std::io::stdout().write_all(&reply)?)
+}
+
+#[test]
+fn live_request_keeps_the_private_reader_wire_format() -> Result<()> {
+    let request = Request {
+        actor: "reader".into(),
+        operation: Operation::Live,
+    };
+    assert_eq!(
+        serde_json::to_string(&request)?,
+        r#"{"actor":"reader","operation":{"action":"live"}}"#
+    );
+    Ok(())
 }

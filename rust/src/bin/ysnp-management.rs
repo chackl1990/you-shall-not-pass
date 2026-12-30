@@ -41,6 +41,7 @@ fn main() -> ysnp::Result<()> {
         }
         Some("healthcheck") if std::env::args().len() == 2 => operator::healthcheck()?,
         Some("setup-token") if std::env::args().len() == 2 => server::token(true)?,
+        Some("overview") if std::env::args().len() == 2 => operations::overview()?,
         Some("operation") if std::env::args().len() == 3 => operations::command()?,
         Some("members") if std::env::args().len() == 3 => members::serve()?,
         Some("sources") if std::env::args().len() == 3 => {

@@ -95,6 +95,91 @@ fn operation(
     }
     Ok(body)
 }
+// The only long-lived read operation is an authenticated overview poll.
+// Preserve the original wire format: older management binaries can always
+// use the one-shot operation above. This is a dispatch hint only. The reader
+// independently decodes the complete request and only accepts Live.
+const DASHBOARD_IDLE: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn overview(msg: &[u8]) -> bool {
+    msg.len() <= 1024
+        && msg.starts_with(br#"{"actor":""#)
+        && msg.ends_with(br#"","operation":{"action":"live"}}"#)
+}
+
+struct Viewer {
+    child: std::process::Child,
+    socket: UnixStream,
+    last_used: std::time::Instant,
+}
+impl Viewer {
+    fn open(dir: &Path) -> Result<Self> {
+        let (socket, input) = UnixStream::pair()?;
+        let limit = Some(std::time::Duration::from_secs(5));
+        socket.set_read_timeout(limit)?;
+        socket.set_write_timeout(limit)?;
+        let child = super::runtime::root_command(dir, "ysnp-management", "overview")
+            .stdin(Stdio::from(std::os::fd::OwnedFd::from(input)))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let mut reader = Self {
+            child,
+            socket,
+            last_used: std::time::Instant::now(),
+        };
+        let mut ready = [0];
+        reader.socket.read_exact(&mut ready)?;
+        if ready != [b'V'] {
+            return Err("overview reader did not start".into());
+        }
+        Ok(reader)
+    }
+
+    fn fetch(&mut self, body: &[u8]) -> Result<Vec<u8>> {
+        ysnp::console::send(&mut self.socket, body)?;
+        let mut reply = ysnp::console::frame(&mut self.socket, ysnp::REPLY_LIMIT)?;
+        if reply.is_empty() {
+            return Err("empty overview".into());
+        }
+        self.last_used = std::time::Instant::now();
+        Ok(std::mem::take(&mut *reply))
+    }
+
+    // Wait for the next command or release the reader. Never interrupt a
+    // partially received frame or wake the broker periodically when idle.
+    fn keep(&self, channel: &UnixStream) -> Result<bool> {
+        use std::os::fd::AsRawFd;
+        let mut fd = libc::pollfd {
+            fd: channel.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        loop {
+            let time = DASHBOARD_IDLE.saturating_sub(self.last_used.elapsed());
+            if time.is_zero() {
+                return Ok(false);
+            }
+            let n = unsafe { libc::poll(&mut fd, 1, time.as_millis() as i32 + 1) };
+            if n >= 0 {
+                return Ok(n > 0);
+            }
+            let err = std::io::Error::last_os_error();
+            if err.kind() != std::io::ErrorKind::Interrupted {
+                return Err(err.into());
+            }
+        }
+    }
+}
+
+impl Drop for Viewer {
+    fn drop(&mut self) {
+        // A truncated or timed out reply must never cross session boundaries.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 pub(super) fn serve(
     mut channel: UnixStream,
     dir: &Path,
@@ -105,7 +190,13 @@ pub(super) fn serve(
     // on every page view or keep a privileged SQLite connection alive.
     let mut inventory_cache: Option<String> = None;
     let mut report_cache: Option<String> = None;
+    let mut viewer: Option<Viewer> = None;
     loop {
+        if let Some(reader) = &viewer
+            && !reader.keep(&channel)?
+        {
+            viewer = None;
+        }
         let mut size = [0; 4];
         channel.read_exact(&mut size)?;
         let n = u32::from_be_bytes(size) as usize;
@@ -115,8 +206,21 @@ pub(super) fn serve(
         let mut msg = vec![0; n];
         channel.read_exact(&mut msg)?;
         if matches!(msg.first(), Some(b'{' | b'B')) {
-            let body = operation(dir, lease, &msg, endpoints)
-                .unwrap_or_else(|_| br#"{"error":"unavailable"}"#.to_vec());
+            let live = lease.is_some() && overview(&msg);
+            if live && viewer.is_none() {
+                // Older application slots may only implement "operation".
+                viewer = Viewer::open(dir).ok();
+            }
+            let reply = if live && let Some(reader) = &mut viewer {
+                let result = reader.fetch(&msg);
+                if result.is_err() {
+                    viewer = None;
+                }
+                result
+            } else {
+                operation(dir, lease, &msg, endpoints)
+            };
+            let body = reply.unwrap_or_else(|_| br#"{"error":"unavailable"}"#.to_vec());
             msg.fill(0);
             inventory_cache = None;
             report_cache = None;
@@ -213,4 +317,20 @@ fn narrow_admin_protocol() {
     }
     assert!(!allowed(&["channel".into(), "custom".into(), "../".into()]));
     assert!(allowed(&["channel".into(), "custom".into(), "v1.0".into()]));
+}
+
+#[test]
+fn overview_dispatch_does_not_match_writes_or_backup_commands() {
+    assert!(overview(
+        br#"{"actor":"reader","operation":{"action":"live"}}"#
+    ));
+    assert!(!overview(
+        br#"{"actor":"reader","operation":{"action":"change"}}"#
+    ));
+    assert!(!overview(
+        br#"B{"actor":"reader","operation":{"action":"live"}}"#
+    ));
+    assert!(!overview(
+        br#"{"actor":"reader","operation":{"action":"live","path":"/"}}"#
+    ));
 }

@@ -110,14 +110,96 @@ fn immutable_uri(dir: &Path) -> Result<String> {
     Ok(uri)
 }
 
-pub fn verified_read<T>(dir: &Path, read: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
-    verified_secrets(dir, |db, _| read(db))
+/// Private, read-only overview connection. PID 1 holds the WAL open.
+/// Pin the file identities, never a transaction, key, user or projection.
+pub struct OverviewReader<'a> {
+    dir: &'a Path,
+    db: Connection,
+    identity: [(u64, u64); 4],
+}
+impl<'a> OverviewReader<'a> {
+    fn identity(dir: &Path) -> Result<[(u64, u64); 4]> {
+        let file = |name| -> Result<_> {
+            let meta = dir.join(name).symlink_metadata()?;
+            if !meta.is_file() || meta.nlink() != 1 {
+                return Err("invalid installation file".into());
+            }
+            Ok((meta.dev(), meta.ino()))
+        };
+        if !managed::writable(dir)? || offline(dir)? {
+            return Err("live WAL required".into());
+        }
+        Ok([
+            file("gate.sqlite")?,
+            file("gate.sqlite-shm")?,
+            file("gate.sqlite-wal")?,
+            file("master.key")?,
+        ])
+    }
+
+    pub fn open(dir: &'a Path) -> Result<Self> {
+        let identity = Self::identity(dir)?;
+        let db = Connection::open_with_flags(
+            dir.join("gate.sqlite"),
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        db.busy_timeout(std::time::Duration::from_secs(3))?;
+        db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA query_only=ON; PRAGMA cache_size=-512;")?;
+        Ok(Self { dir, db, identity })
+    }
+
+    pub fn read<T>(&mut self, read: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        if Self::identity(self.dir)? != self.identity {
+            return Err("installation files changed".into());
+        }
+        let tx = self.db.transaction()?;
+        verify_key(&tx, &master_key(self.dir)?)?;
+        let result = read(&tx)?;
+        tx.rollback()?;
+        Ok(result)
+    }
 }
 
-pub(crate) fn verified_secrets<T>(
-    dir: &Path,
-    read: impl FnOnce(&Connection, &Secrets) -> Result<T>,
-) -> Result<T> {
+#[test]
+fn overview_can_read_subsequent_commits_but_never_a_replaced_or_unverified_store() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!("ysnp-overview-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let writer = fixture(&dir)?;
+    let mut reader = OverviewReader::open(&dir)?;
+    let actor = |db: &Connection| managed::actor(db, "reader");
+    assert!(reader.read(actor).is_err());
+    writer.execute(
+        "INSERT INTO records VALUES (2,'users',?)",
+        [r#"{"id":2,"username":"reader","enabled":true,"admin":true}"#],
+    )?;
+    assert_eq!(reader.read(actor)?["admin"], true);
+    assert!(
+        reader
+            .read(|db| Ok(db.execute("DELETE FROM records", [])?))
+            .is_err()
+    );
+    writer.execute(
+        "UPDATE records SET payload=json_set(payload,'$.enabled',json('false')) WHERE id=2",
+        [],
+    )?;
+    assert!(reader.read(actor).is_err());
+    assert!(reader.db.is_autocommit());
+    writer.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+    let key = dir.join("master.key");
+    fs::write(&key, [9; 32])?;
+    assert!(reader.read(|_| Ok(())).is_err());
+    fs::write(&key, [7; 32])?;
+    reader.read(|_| Ok(()))?;
+    fs::rename(&key, dir.join("old.key"))?;
+    fs::write(&key, [7; 32])?;
+    assert!(reader.read(|_| Ok(())).is_err());
+    drop(reader);
+    drop(writer);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+fn master_key(dir: &Path) -> Result<Secrets> {
     let mut key = fs::File::options()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
@@ -126,10 +208,20 @@ pub(crate) fn verified_secrets<T>(
     if !meta.is_file() || meta.len() != 32 {
         return Err("invalid master key file".into());
     }
-    let mut bytes = [0; 32];
-    key.read_exact(&mut bytes)?;
-    let secrets = Secrets::new(&bytes)?;
-    bytes.fill(0);
+    let mut bytes = zeroize::Zeroizing::new([0; 32]);
+    key.read_exact(&mut *bytes)?;
+    Secrets::new(&*bytes)
+}
+
+pub fn verified_read<T>(dir: &Path, read: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+    verified_secrets(dir, |db, _| read(db))
+}
+
+pub(crate) fn verified_secrets<T>(
+    dir: &Path,
+    read: impl FnOnce(&Connection, &Secrets) -> Result<T>,
+) -> Result<T> {
+    let secrets = master_key(dir)?;
     let path = dir.join("gate.sqlite");
     let fingerprint = || -> Result<_> {
         let st = path.symlink_metadata()?;
@@ -182,20 +274,16 @@ fn verify_store(db: &Connection, secrets: &Secrets) -> Result<()> {
 }
 
 fn verify_key(db: &Connection, secrets: &Secrets) -> Result<()> {
-    let settings: String = db.query_row(
-        "SELECT payload FROM records WHERE kind='settings' AND id=1",
-        [],
-        |r| r.get(0),
-    )?;
+    let settings: String = db
+        .prepare_cached("SELECT payload FROM records WHERE kind='settings' AND id=1")?
+        .query_row([], |r| r.get(0))?;
     let settings: Value = serde_json::from_str(&settings)?;
     if secrets.decrypt(settings["check"].as_str().ok_or("missing key check")?)? != b"gate" {
         return Err("wrong master key".into());
     }
-    let metrics: String = db.query_row(
-        "SELECT encrypted_key FROM metrics_auth WHERE id=1",
-        [],
-        |r| r.get(0),
-    )?;
+    let metrics: String = db
+        .prepare_cached("SELECT encrypted_key FROM metrics_auth WHERE id=1")?
+        .query_row([], |r| r.get(0))?;
     if secrets.decrypt(&metrics)?.is_empty() {
         return Err("empty metrics credential".into());
     }
@@ -776,6 +864,9 @@ fn saved_policy_reads_the_correct_service_and_pending_locks() -> Result<()> {
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GatewayData {
+    /// Ephemeral activation hint. Never read from user-supplied settings.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stream_edit: bool,
     pub settings: Value,
     pub hosts: Vec<Value>,
     pub streams: Vec<Value>,
@@ -830,6 +921,7 @@ pub fn gateway_from(db: &Connection, secrets: &Secrets) -> Result<GatewayData> {
         crate::feeds::project(list)?;
     }
     Ok(GatewayData {
+        stream_edit: false,
         settings,
         hosts,
         streams,

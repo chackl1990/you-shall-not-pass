@@ -100,10 +100,15 @@ impl Window {
             samples: VecDeque::new(),
         }
     }
-    pub fn observe(&mut self, at: i64, rows: Option<Totals>) -> Value {
+    pub fn record(&mut self, at: i64, rows: Option<Totals>) -> bool {
         let Some(rows) = rows.filter(|m| m.len() <= 4096 && m.keys().all(|k| service(k))) else {
-            return Value::Null;
+            return false;
         };
+        // A live request can arrive during an idle tick. Keep the earlier
+        // counter baseline so the next delta still includes this second.
+        if self.previous.as_ref().is_some_and(|(old, _)| *old == at) {
+            return true;
+        }
         let cutoff = at - self.span;
         if let Some((old, _)) = &self.previous
             && (*old > at || *old < cutoff)
@@ -114,9 +119,7 @@ impl Window {
         while self.samples.front().is_some_and(|(time, _)| *time < cutoff) {
             self.samples.pop_front();
         }
-        if let Some((old, before)) = &self.previous
-            && *old != at
-        {
+        if let Some((_, before)) = &self.previous {
             let mut delta = Totals::new();
             for (name, row) in &rows {
                 let prev = before.get(name).copied().unwrap_or_default();
@@ -131,6 +134,12 @@ impl Window {
             }
         }
         self.previous = Some((at, rows));
+        true
+    }
+    pub fn observe(&mut self, at: i64, rows: Option<Totals>) -> Value {
+        if !self.record(at, rows) {
+            return Value::Null;
+        }
         let mut out = Totals::new();
         for (_, changes) in &self.samples {
             for (key, row) in changes {

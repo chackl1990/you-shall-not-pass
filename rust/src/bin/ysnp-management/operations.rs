@@ -61,6 +61,10 @@ pub(super) enum Operation {
         kind: String,
         change: ysnp::management::Change,
     },
+    RefreshFeed {
+        id: i64,
+        revision: String,
+    },
     Certificates,
     Certificate {
         command: ysnp::certificates::Command,
@@ -135,6 +139,20 @@ impl Request {
             }),
             Change { kind, change } => {
                 ysnp::management::execute(data, writer()?, name, &kind, change)
+            }
+            RefreshFeed { id, revision } => {
+                writer()?.write(data,|db,_|{
+                    managed::admin(db,name)?;
+                    let row=managed::get(db,"lists",id)?;
+                    if row["type"]!="feed"||row["enabled"]==false||ysnp::management::digest(&row)!=revision{
+                        return Err("unavailable source".into())
+                    }
+                    db.execute("INSERT INTO access_sources(key,status,refresh_at) VALUES(?,'Pending',0) ON CONFLICT(key) DO UPDATE SET status='Pending',refresh_at=0",
+                         [ysnp::feeds::key(&row)?])?;
+                    Ok(())
+                })?;
+                ysnp::feeds::wake();
+                Ok(json!({"ok":true}))
             }
             Certificates => store::verified_read(data, |db| {
                 managed::admin(db, name)?;
@@ -229,6 +247,7 @@ pub(super) fn command() -> Result<()> {
     let writes = matches!(
         request.operation,
         Operation::Api { .. }
+            | Operation::RefreshFeed { .. }
             | Operation::Setup { .. }
             | Operation::Account { .. }
             | Operation::Change { .. }

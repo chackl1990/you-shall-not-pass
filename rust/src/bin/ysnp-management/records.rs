@@ -642,7 +642,12 @@ fn list(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
             ("totp_required", "TOTP"),
         ],
         "user_lists" => vec![("name", "Name"), ("type", "Source"), ("count", "Members")],
-        "lists" => vec![("name", "Name"), ("type", "Source"), ("count", "Entries")],
+        "lists" => vec![
+            ("name", "Name"),
+            ("type", "Source"),
+            ("count", "Entries"),
+            ("source_status", "Last refresh"),
+        ],
         "locks" => vec![
             ("rule", "Address"),
             ("type", "Action"),
@@ -763,6 +768,46 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
         r#"<form class="card resource-editor" autocomplete="off" data-kind="{kind}" method="post" action="{base}" data-sealed>{versioned}
 <input type="hidden" name="action" value="save"><div class="card-header"><h2 class="card-title me-auto">{heading_text}</h2><a href="{back}" class="btn-close" aria-label="Close"></a></div>"#
     )?;
+    for (field, title) in [
+        ("source", "Feed"),
+        ("country", "Country database"),
+        ("edge", "Cloudflare ranges"),
+    ] {
+        if let Some(state) = view.get(field) {
+            write!(
+                html,
+                r#"<div class="card-body"><strong>{title}</strong> · {}"#,
+                text_value(&state["status"])
+            )?;
+            if let Some(time) = state["updated_at"].as_i64() {
+                write!(html, r#" · <time data-time="{time}">{time}</time>"#)?;
+            }
+            if field != "country" {
+                write!(
+                    html,
+                    " · {} entries · +{} / −{}",
+                    text_value(&state["count"]),
+                    text_value(&state["added"]),
+                    text_value(&state["removed"])
+                )?;
+            }
+            html.push_str("</div>");
+        }
+    }
+    if kind == "lists" {
+        let catalog: Vec<Value> =
+            serde_json::from_str(include_str!("../../../../app/catalog/feeds.json"))?;
+        html.push_str(r#"<div class="card-body"><label class="form-label" for="feed-catalog">Optional feed catalog</label><select class="form-select" id="feed-catalog"><option value="">Custom source</option>"#);
+        for item in catalog {
+            write!(
+                html,
+                r#"<option value="{}">{}</option>"#,
+                escape(&item.to_string()),
+                text_value(&item["name"])
+            )?;
+        }
+        html.push_str("</select></div>");
+    }
     if row["migration_blocked"] == true {
         html.push_str(r#"<div class="alert alert-warning m-3 d-block">This service was imported from NPM. Review its access rules, TLS settings, destinations and custom directives before enabling it."#);
         if admin {
@@ -863,6 +908,9 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
             )?;
             Ok(())
         };
+        if writable && kind == "lists" && row["type"] == "feed" && row["enabled"] != false {
+            extra("refresh", "Refresh feed", "btn-outline-primary", "")?;
+        }
         if writable && kind != "locks" {
             if row["enabled"] == true {
                 extra("disable", "Disable", "btn-outline-warning", "")?;
@@ -959,6 +1007,15 @@ impl Console {
         }
         let revision = e.get("revision").to_string();
         let action = e.get("action");
+        if action == "refresh" && kind == "lists" && e.admin {
+            let id = e.id()?;
+            let reply = self.perform(e.name, Operation::RefreshFeed { id, revision })?;
+            return Ok(if reply["ok"] == true {
+                response("303 See Other", &format!("Location: /lists/{id}\r\n"), "")
+            } else {
+                failure()
+            });
+        }
         let change = match action {
             "save" => {
                 let attrs = input(e, kind)?;

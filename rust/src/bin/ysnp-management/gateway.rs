@@ -146,7 +146,7 @@ fn live_plan(data: &GatewayData) -> Result<Plan> {
         } else {
             format!("hosts:{}", row["id"])
         };
-        let policy = Policy::compile(
+        let policy = Policy::current(
             &data.settings,
             (!row.is_null()).then_some(&row),
             &scope,
@@ -429,7 +429,9 @@ fn storage() -> Result<Locks> {
     unsafe {
         libc::umask(0o077);
     }
-    ysnp::isolation::landlock(&[(DB, 2 | 4 | 8 | 32 | 256 | 16384)])?;
+    let mut rules = vec![(DB, 2 | 4 | 8 | 32 | 256 | 16384)];
+    crate::sources(&mut rules);
+    ysnp::isolation::landlock(&rules)?;
     drop(ysnp::isolation::exec_gate()?);
     Locks::open_at(Path::new(DB), 111, 111)
 }

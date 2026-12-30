@@ -1,8 +1,5 @@
 use super::*;
-use crate::{
-    access::{self, Ranges},
-    dns,
-};
+use crate::access::{self, Ranges};
 use std::collections::{HashMap, HashSet};
 
 pub(super) fn field(k: &str, v: &Value) -> Result<()> {
@@ -88,7 +85,7 @@ fn range(row: &Value, key: &str, min: i64, max: i64) -> Result<()> {
     Ok(())
 }
 fn dns_name(s: &str) -> bool {
-    dns::domain(&s.to_ascii_lowercase())
+    crate::feeds::name(s)
 }
 pub fn address_entry(s: &str) -> bool {
     dns_name(s) || Ranges::new([s]).is_ok()

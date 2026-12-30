@@ -803,11 +803,15 @@ pub fn gateway_from(db: &Connection, secrets: &Secrets) -> Result<GatewayData> {
     hosts.append(&mut streams);
     application_enrollments(&hosts, &mut members, db, secrets)?;
     let streams = hosts.split_off(count);
+    let mut lists = collect("lists", 4096)?;
+    for list in &mut lists {
+        crate::feeds::project(list)?;
+    }
     Ok(GatewayData {
         settings,
         hosts,
         streams,
-        lists: collect("lists", 4096)?,
+        lists,
         locks: collect("locks", 65536)?,
         members,
         user_lists: collect("user_lists", 4096)?,
@@ -996,13 +1000,18 @@ fn project(
     Ok(result)
 }
 fn network_view(db: &Connection, budget: &mut usize) -> Result<(Vec<Value>, Vec<Value>)> {
-    let lists = project(
+    let mut lists = project(
         db,
         "lists",
-        &["name", "type", "enabled", "entries", "list_ids"],
+        &[
+            "name", "type", "enabled", "entries", "list_ids", "url", "format", "column",
+        ],
         4096,
         budget,
     )?;
+    for list in &mut lists {
+        crate::feeds::project(list)?;
+    }
     let mut locks = project(
         db,
         "locks",
@@ -1123,7 +1132,7 @@ pub fn monitoring(dir: &Path) -> Result<MonitorView> {
         .pop()
         .ok_or("missing settings")?;
         let (lists, locks) = network_view(db, &mut budget)?;
-        let policy = crate::access::Policy::compile(&settings, None, "admin", &lists, &locks)?;
+        let policy = crate::access::Policy::current(&settings, None, "admin", &lists, &locks)?;
         let key: String = db.query_row(
             "SELECT encrypted_key FROM metrics_auth WHERE id=1",
             [],

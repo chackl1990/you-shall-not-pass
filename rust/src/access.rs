@@ -3,7 +3,7 @@
 //! A compilation error must disable access, never retain an older grant. There
 //! is no DNS, HTTP or database work on the request path.
 
-use crate::Result;
+use crate::{Result, feeds};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -33,10 +33,10 @@ pub fn rate_address(input: &str) -> Result<String> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Range(IpAddr, IpAddr);
+pub(crate) struct Range(pub(crate) IpAddr, pub(crate) IpAddr);
 
 impl Range {
-    fn parse(rule: &str) -> Result<Self> {
+    pub(crate) fn parse(rule: &str) -> Result<Self> {
         if rule.len() > 91 {
             return Err("invalid network rule length".into());
         }
@@ -88,7 +88,7 @@ impl Range {
 
 /// Disjoint sorted intervals. A lookup needs no allocations or rule parsing.
 #[derive(Default)]
-pub struct Ranges(Vec<Range>);
+pub struct Ranges(pub(crate) Vec<Range>, Vec<String>, Vec<String>);
 impl Ranges {
     pub fn new<'a>(rules: impl IntoIterator<Item = &'a str>) -> Result<Self> {
         let mut result = Self::default();
@@ -106,7 +106,7 @@ impl Ranges {
         Ok(())
     }
 
-    fn compact(mut self) -> Self {
+    pub(crate) fn compact(mut self) -> Self {
         self.0.sort_unstable();
         self.0.dedup_by(|next, prev| {
             if next.0 <= prev.adjacent_end() {
@@ -120,6 +120,27 @@ impl Ranges {
         self
     }
 
+    fn dns(&mut self, rule: &str) {
+        self.1.push(format!("dns:{}", rule.to_ascii_lowercase()));
+    }
+    fn matches(&self, ip: IpAddr, now: i64) -> std::result::Result<bool, Reason> {
+        if self.contains(ip) {
+            return Ok(true);
+        }
+        for key in &self.1 {
+            if feeds::lookup(key, ip, now).map_err(|_| Reason::SourceUnavailable)? {
+                return Ok(true);
+            }
+        }
+        if !self.2.is_empty() {
+            let code = feeds::country(ip).map_err(|_| Reason::SourceUnavailable)?;
+            return Ok(code.is_some_and(|c| self.2.contains(&c)));
+        }
+        Ok(false)
+    }
+    fn permitted(&self, ip: IpAddr, now: i64) -> bool {
+        self.matches(ip, now).unwrap_or(false)
+    }
     pub fn contains(&self, ip: IpAddr) -> bool {
         let ip = ip.to_canonical();
         let pos = self.0.partition_point(|r| r.1 < ip);
@@ -158,7 +179,7 @@ fn choice<'a>(row: &'a Value, key: &str, default: &'a str) -> Result<&'a str> {
     }
 }
 
-struct Lists<'a>(HashMap<u64, &'a Value>);
+struct Lists<'a>(HashMap<u64, &'a Value>, bool);
 impl<'a> Lists<'a> {
     fn new(rows: &'a [Value]) -> Result<Self> {
         if rows.len() > MAX_LISTS {
@@ -170,7 +191,7 @@ impl<'a> Lists<'a> {
                 return Err("duplicate list ID".into());
             }
         }
-        Ok(Self(by_id))
+        Ok(Self(by_id, false))
     }
 
     fn select(&self, roots: &[Value], direct_only: bool) -> Result<Ranges> {
@@ -222,7 +243,10 @@ impl Selection {
                             return Err("missing network list name".into());
                         }
                         match kind {
-                            "ip" | "network" | "mixed" => {
+                            "ip" | "network" | "mixed" | "dns" => {
+                                if kind == "dns" && !lists.1 {
+                                    return Err("DNS sources unavailable".into());
+                                }
                                 for entry in
                                     row["entries"].as_array().ok_or("missing list entries")?
                                 {
@@ -230,8 +254,36 @@ impl Selection {
                                     if kind == "ip" && rule.contains(['-', '/']) {
                                         return Err("expected a single IP".into());
                                     }
-                                    self.ranges.push(rule)?;
+                                    if lists.1
+                                        && matches!(kind, "mixed" | "dns")
+                                        && feeds::name(rule)
+                                    {
+                                        self.ranges.dns(rule)
+                                    } else if kind == "dns" {
+                                        return Err("invalid DNS rule".into());
+                                    } else {
+                                        self.ranges.push(rule)?;
+                                    }
                                 }
+                                0
+                            }
+                            "country" if lists.1 => {
+                                for code in
+                                    row["entries"].as_array().ok_or("missing country codes")?
+                                {
+                                    let v = code
+                                        .as_str()
+                                        .filter(|v| {
+                                            v.len() == 2
+                                                && v.bytes().all(|b| b.is_ascii_alphabetic())
+                                        })
+                                        .ok_or("invalid country")?;
+                                    self.ranges.2.push(v.to_ascii_uppercase())
+                                }
+                                0
+                            }
+                            "feed" if lists.1 => {
+                                self.ranges.1.push(feeds::reference(row)?);
                                 0
                             }
                             "combined" => {
@@ -283,6 +335,7 @@ struct Locks {
     hard: Ranges,
     white: Ranges,
     timed: Vec<(i64, Lock, Range)>,
+    hosts: Vec<(i64, Lock, String)>,
 }
 
 fn lock_fields(row: &Value) -> Result<(Lock, i64, &str)> {
@@ -301,7 +354,7 @@ fn lock_fields(row: &Value) -> Result<(Lock, i64, &str)> {
 }
 
 impl Locks {
-    fn compile(scope: &str, rows: &[Value]) -> Result<Self> {
+    fn compile(scope: &str, rows: &[Value], sources: bool) -> Result<Self> {
         if rows.len() > MAX_LOCKS {
             return Err("lock count limit exceeded".into());
         }
@@ -313,7 +366,11 @@ impl Locks {
                 continue;
             }
             let (kind, expires, rule) = lock_fields(row)?;
-            if expires == 0 {
+            if sources && feeds::name(rule) {
+                result
+                    .hosts
+                    .push((expires, kind, format!("dns:{}", rule.to_ascii_lowercase())));
+            } else if expires == 0 {
                 match kind {
                     Lock::Soft => &mut result.soft,
                     Lock::Hard => &mut result.hard,
@@ -344,6 +401,14 @@ impl Locks {
         } else {
             None
         };
+        let fixed = self
+            .hosts
+            .iter()
+            .filter(|(end, _, _)| *end == 0 || *end > now)
+            .filter(|(_, _, key)| feeds::lookup(key, ip, now).unwrap_or(false))
+            .map(|(_, k, _)| *k)
+            .max()
+            .max(fixed);
         let start = self.timed.partition_point(|&(end, _, _)| end <= now);
         self.timed[start..]
             .iter()
@@ -357,6 +422,7 @@ impl Locks {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reason {
     InvalidRule,
+    SourceUnavailable,
     ImportPending,
     Disabled,
     GlobalBlock,
@@ -557,9 +623,12 @@ impl Resource {
         })
     }
 
-    fn decide(&self, ip: IpAddr, lock: Option<Lock>) -> Decision {
-        let deny = self.deny.contains(ip);
-        let permitted = match (self.allow.contains(ip), deny) {
+    fn decide(&self, ip: IpAddr, lock: Option<Lock>, now: i64) -> Decision {
+        let (Ok(allow), Ok(deny)) = (self.allow.matches(ip, now), self.deny.matches(ip, now))
+        else {
+            return Decision::Deny(Reason::SourceUnavailable);
+        };
+        let permitted = match (allow, deny) {
             (true, true) => self.conflict_allow,
             (false, false) => self.default_allow,
             (yes, _) => yes,
@@ -575,7 +644,10 @@ impl Resource {
         }
         if self.login == Login::None
             || self.either
-            || self.bypass.contains(ip)
+            || match self.bypass.matches(ip, now) {
+                Ok(v) => v,
+                Err(e) => return Decision::Deny(e),
+            }
             || (self.login == Login::Totp && lock != Some(Lock::Soft) && self.otp.contains(ip))
         {
             Decision::Allow
@@ -594,8 +666,8 @@ pub struct Authorization {
 }
 
 pub struct Policy {
-    edge: Ranges,
-    edge_expires: i64,
+    sources: bool,
+    global_filter: bool,
     trusted: Ranges,
     global: Ranges,
     metrics: Option<Ranges>,
@@ -614,10 +686,30 @@ impl Policy {
         lists: &[Value],
         locks: &[Value],
     ) -> Result<Self> {
+        Self::build(settings, resource, scope, lists, locks, false)
+    }
+    pub fn current(
+        settings: &Value,
+        resource: Option<&Value>,
+        scope: &str,
+        lists: &[Value],
+        locks: &[Value],
+    ) -> Result<Self> {
+        Self::build(settings, resource, scope, lists, locks, true)
+    }
+    fn build(
+        settings: &Value,
+        resource: Option<&Value>,
+        scope: &str,
+        lists: &[Value],
+        locks: &[Value],
+        sources: bool,
+    ) -> Result<Self> {
         if !settings.is_object() {
             return Err("missing network settings".into());
         }
-        let lists = Lists::new(lists)?;
+        let mut lists = Lists::new(lists)?;
+        lists.1 = sources;
         let resource = match (scope_id(scope)?, resource) {
             (None, None) => None,
             (Some(id), Some(row)) => Some(Resource::compile(row, id, &lists)?),
@@ -625,7 +717,12 @@ impl Policy {
         };
         let mut trusted = Ranges::default();
         for entry in array(settings, "trusted_proxies")? {
-            trusted.push(entry.as_str().ok_or("invalid trusted proxy")?)?;
+            let rule = entry.as_str().ok_or("invalid trusted proxy")?;
+            if sources && feeds::name(rule) {
+                trusted.dns(rule)
+            } else {
+                trusted.push(rule)?
+            }
         }
         let metrics = match array(settings, "metrics_allow_ids") {
             Ok([]) => None,
@@ -634,16 +731,15 @@ impl Policy {
             Err(_) => Some(Ranges::default()),
         };
         Ok(Self {
-            edge: Ranges::new(
-                array(settings, "ysnp_cloudflare")?
+            sources,
+            global_filter: !array(settings, "global_ids")?.is_empty()
+                || locks
                     .iter()
-                    .map(|v| v.as_str().unwrap_or("")),
-            )?,
-            edge_expires: settings["ysnp_cloudflare_expires"].as_i64().unwrap_or(0),
+                    .any(|r| r["scope"] == "global" && r["type"] == "hard"),
             trusted: trusted.compact(),
             global: lists.select(array(settings, "global_ids")?, false)?,
             metrics,
-            locks: Locks::compile(scope, locks)?,
+            locks: Locks::compile(scope, locks, sources)?,
             resource,
         })
     }
@@ -652,7 +748,8 @@ impl Policy {
     /// trusted-proxy ranges. CF-Connecting-IP is not an alias for X-Real-IP.
     pub fn client_ip(&self, peer: &str, xff: Option<&str>, real: Option<&str>) -> Result<IpAddr> {
         let mut current = address(peer)?;
-        if !self.trusted.contains(current) {
+        let now = crate::store::managed::now();
+        if !self.trusted.permitted(current, now) {
             return Ok(current);
         }
         let chain = xff
@@ -664,7 +761,7 @@ impl Policy {
         }
         if !chain.is_empty() {
             for (index, hop) in chain.rsplit(',').enumerate() {
-                if !self.trusted.contains(current) {
+                if !self.trusted.permitted(current, now) {
                     break;
                 }
                 if index >= MAX_HOPS {
@@ -685,8 +782,26 @@ impl Policy {
         now: i64,
     ) -> Result<Authorization> {
         let edge = address(peer)?;
-        let verified = self.edge_expires > now && self.edge.contains(edge);
         let edge_only = self.resource.as_ref().is_some_and(|r| r.cloudflare_only);
+        let global_cf =
+            self.resource.is_none() && self.global_filter && cf.is_some_and(|s| !s.is_empty());
+        let verified = if self.sources && (edge_only || global_cf) {
+            match feeds::lookup("cloudflare", edge, now) {
+                Ok(ok) => ok,
+                Err(_) if global_cf => {
+                    return Ok(Authorization {
+                        ip: edge,
+                        decision: Decision::Deny(Reason::SourceUnavailable),
+                        white: false,
+                        credentials: false,
+                        skip_otp: false,
+                    });
+                }
+                Err(_) => false,
+            }
+        } else {
+            false
+        };
         let candidate = if edge_only || self.resource.is_none() && verified && cf.is_some() {
             if verified {
                 cf.filter(|s| !s.is_empty())
@@ -700,7 +815,8 @@ impl Policy {
             self.client_ip(peer, xff, real)?
         };
         let decision = if verified
-            && (self.global.contains(edge) || self.locks.get(edge, now) == Some(Lock::Hard))
+            && (self.global.matches(edge, now).unwrap_or(true)
+                || self.locks.get(edge, now) == Some(Lock::Hard))
         {
             Err(Reason::GlobalBlock)
         } else {
@@ -791,7 +907,7 @@ impl Policy {
                 return Err(Reason::Disabled);
             }
         }
-        if self.global.contains(ip) {
+        if self.global.matches(ip, now)? {
             return Err(Reason::GlobalBlock);
         }
         if metrics && self.metrics.as_ref().is_some_and(|m| !m.contains(ip)) {
@@ -807,7 +923,7 @@ impl Policy {
         let decision = self
             .resource
             .as_ref()
-            .map_or(Decision::Allow, |r| r.decide(ip, state));
+            .map_or(Decision::Allow, |r| r.decide(ip, state, now));
         match decision {
             Decision::Deny(reason) => Err(reason),
             _ => Ok((decision, ip, state)),

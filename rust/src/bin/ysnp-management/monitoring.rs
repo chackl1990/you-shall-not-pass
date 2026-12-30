@@ -257,7 +257,9 @@ impl Monitor {
 fn isolate() -> Result<()> {
     // This final ruleset also removes the snapshot grant. No key material,
     // database descriptors or administrative control sockets are retained.
-    isolation::landlock(&[])?;
+    let mut sources = vec![];
+    crate::sources(&mut sources);
+    isolation::landlock(&sources)?;
     let hdr = [0x20080522u32, 0];
     let caps = [0u32; 6];
     unsafe {

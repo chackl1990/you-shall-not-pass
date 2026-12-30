@@ -25,6 +25,9 @@ fn main() -> ysnp::Result<()> {
     match std::env::args().nth(1).as_deref() {
         Some("operation") if std::env::args().len() == 3 => operations::command()?,
         Some("members") if std::env::args().len() == 3 => members::serve()?,
+        Some("sources") if std::env::args().len() == 3 => {
+            ysnp::feeds::serve(std::env::args().nth(2).unwrap().parse()?)?
+        }
         Some("migrate") => migration::command()?,
         Some("monitoring") if std::env::args().len() == 2 => monitoring::serve(false)?,
         Some("monitoring")
@@ -199,6 +202,7 @@ fn console_store() -> ysnp::Result<locks::Locks> {
     if std::env::args().nth(1).as_deref() == Some("serve") {
         paths.push(("/run/ysnp-management/local.der", 2 | 4 | 16384));
     }
+    sources(&mut paths);
     ysnp::isolation::landlock(&paths)?;
     drop(ysnp::isolation::exec_gate()?);
     locks::Locks::open()
@@ -221,7 +225,13 @@ fn snapshot_files(dir: &Path) -> ysnp::Result<Vec<(&'static str, u64)>> {
             _ => return Err("unexpected inventory file".into()),
         }
     }
+    sources(&mut files);
     Ok(files)
+}
+fn sources(files: &mut Vec<(&'static str, u64)>) {
+    if Path::new(ysnp::feeds::DIRECTORY).is_dir() {
+        files.push((ysnp::feeds::DIRECTORY, 4));
+    }
 }
 
 // Invoked only by PID 1 with a new anonymous file. Never serialize

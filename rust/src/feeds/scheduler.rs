@@ -1,0 +1,466 @@
+use super::*;
+use crate::{
+    management::{account, id},
+    store::managed::{self, Lease, get, now},
+};
+use rusqlite::{Connection, OptionalExtension, params};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File},
+    os::unix::{
+        fs::{MetadataExt, OpenOptionsExt},
+        net::UnixDatagram,
+    },
+    path::Path,
+    time::Duration,
+};
+const SIGNAL: &str = "/run/ysnp-jobs/sources";
+
+pub fn wake() {
+    if let Ok(socket) = UnixDatagram::unbound()
+        && socket.set_nonblocking(true).is_ok()
+    {
+        let _ = socket.send_to(b"w", SIGNAL);
+    }
+}
+pub fn status(db: &Connection, key: &str) -> Result<Value> {
+    Ok(db.query_row("SELECT status,count,updated_at,refresh_at,expires_at,added,removed FROM access_sources WHERE key=?",
+        [key],|r|Ok(json!({"status":r.get::<_,Option<String>>(0)?,"count":r.get::<_,i64>(1)?,
+                 "updated_at":r.get::<_,Option<i64>>(2)?,"refresh_at":r.get::<_,i64>(3)?,
+                 "expires_at":r.get::<_,i64>(4)?,"added":r.get::<_,i64>(5)?,"removed":r.get::<_,i64>(6)?}))).optional()?
+        .unwrap_or_else(||json!({"status":"Pending","count":0})))
+}
+
+enum Job {
+    Name(String, i64),
+    Cloudflare,
+    List(Value),
+    IpDeny,
+    Mmdb(String),
+}
+impl Job {
+    fn fetch(&self, agent: &Https) -> Result<Update> {
+        let mut result = Update::default();
+        match self {
+            Self::Name(host, grace) => {
+                (result.entries, result.ttl) = resolver::resolve(host)?;
+                result.grace = *grace;
+            }
+            Self::Cloudflare => {
+                for url in CLOUDFLARE {
+                    result
+                        .entries
+                        .extend(parse(&download(agent, url, MAX)?, &json!({}))?)
+                }
+                result.ttl = 21600;
+                result.grace = 86400;
+            }
+            Self::List(list) => {
+                let url = list["url"].as_str().ok_or("missing feed URL")?;
+                result.ttl = list["interval"].as_i64().unwrap_or(21600);
+                if !(300..=604800).contains(&result.ttl) {
+                    return Err("invalid feed interval".into());
+                }
+                result.entries = parse(&download(agent, url, MAX)?, list)?;
+            }
+            Self::IpDeny => {
+                let (bytes, version) = countries::fetch(agent)?;
+                result.geo = Some(("country.ipdeny", bytes, version));
+                result.ttl = 21600;
+            }
+            Self::Mmdb(template) => {
+                let time = time::OffsetDateTime::now_utc();
+                let date = format!("{}-{:02}", time.year(), u8::from(time.month()));
+                let url = template.replace("{YYYY-MM}", &date);
+                let bytes = download(agent, &url, 64 * 1024 * 1024)?;
+                countries::check_mmdb(&bytes)?;
+                let version = if url.starts_with("https://download.db-ip.com/") {
+                    "db-ip".into()
+                } else {
+                    account::hash(template)
+                };
+                result.geo = Some(("country.mmdb", bytes, version));
+                result.ttl = if template.contains("{YYYY-MM}") {
+                    let date = time.date().replace_day(1)? + time::Duration::days(32);
+                    (date
+                        .replace_day(1)?
+                        .midnight()
+                        .assume_utc()
+                        .unix_timestamp()
+                        - time.unix_timestamp())
+                    .max(60)
+                } else {
+                    86400
+                }
+            }
+        }
+        Ok(result)
+    }
+    fn retry(&self) -> i64 {
+        match self {
+            Self::IpDeny => 21600,
+            Self::Mmdb(t) if t.contains("{YYYY-MM}") => 21600,
+            Self::Mmdb(_) => 3600,
+            _ => 60,
+        }
+    }
+    fn current(&self, db: &Connection, data: &Path) -> Result<bool> {
+        Ok(match self {
+            Self::List(list) => get(db, "lists", id(list)?).is_ok_and(|r| &r == list),
+            Self::IpDeny | Self::Mmdb(_) => {
+                let settings = get(db, "settings", 1)?;
+                match self {
+                    Self::IpDeny => source(data, &settings) == "ipdeny",
+                    Self::Mmdb(url) => {
+                        source(data, &settings) == "mmdb" && settings["geoip_url"] == **url
+                    }
+                    _ => false,
+                }
+            }
+            _ => true,
+        })
+    }
+}
+pub fn source<'a>(data: &Path, s: &'a Value) -> &'a str {
+    if let Some(value) = s["geoip_source"].as_str() {
+        return value;
+    }
+    match s["geoip_url"].as_str().unwrap_or("") {
+        COUNTRY_URL => "ipdeny",
+        "" if s["geoip_disabled"] == true
+            || data.join("country.mmdb").exists() && !data.join("country.ipdeny").exists() =>
+        {
+            "paused"
+        }
+        "" => "ipdeny",
+        _ => "mmdb",
+    }
+}
+
+#[derive(Default)]
+struct Update {
+    entries: Vec<String>,
+    ttl: i64,
+    grace: i64,
+    geo: Option<(&'static str, Vec<u8>, String)>,
+}
+fn current_entries(db: &Connection, k: &str) -> Result<Option<(String, String, i64)>> {
+    Ok(db.query_row("SELECT entries,version,expires_at FROM access_sources WHERE key=? AND version IS NOT NULL AND length(entries)<=16777216",
+        [k],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?)
+}
+impl Update {
+    fn save(&self, db: &Connection, data: &Path, k: &str) -> Result<bool> {
+        let old = current_entries(db, k)?;
+        let time = now();
+        let refresh = time + self.ttl;
+        let expires = refresh + self.grace;
+        let encoded = serde_json::to_string(&self.entries)?;
+        let mut version = account::hash(&encoded);
+        let mut publish = true;
+        if let Some((name, bytes, source)) = &self.geo {
+            version = source.clone();
+            let identical = old.as_ref().is_some_and(|(_, v, _)| v == source)
+                && read_geo(data, name).is_ok_and(|current| current == *bytes);
+            if !identical {
+                table::write(data, name, bytes, true)?
+            }
+            if *name == "country.mmdb" && data.join("country.ipdeny").try_exists()? {
+                fs::remove_file(data.join("country.ipdeny"))?;
+            }
+            publish = !identical;
+        }
+        if old
+            .as_ref()
+            .is_some_and(|(text, ver, _)| ver == &version && text == &encoded)
+        {
+            db.execute("UPDATE access_sources SET status='OK',updated_at=?,refresh_at=?,expires_at=?,added=0,removed=0 WHERE key=?",
+                (time,refresh,expires,k))?;
+            return Ok(k.starts_with("dns:") || k == "cloudflare" || self.geo.is_some() && publish);
+        }
+        let old: Vec<String> = old
+            .and_then(|(v, _, _)| serde_json::from_str(&v).ok())
+            .unwrap_or_default();
+        let mut sorted: Vec<_> = old.iter().collect();
+        sorted.sort_unstable();
+        let added = self
+            .entries
+            .iter()
+            .filter(|s| sorted.binary_search(s).is_err())
+            .count();
+        let removed = old.len().saturating_sub(self.entries.len() - added);
+        db.execute("INSERT INTO access_sources(key,entries,status,version,count,updated_at,refresh_at,expires_at,added,removed)
+            VALUES(?,?,'OK',?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET entries=excluded.entries,
+            status='OK',version=excluded.version,count=excluded.count,updated_at=excluded.updated_at,refresh_at=excluded.refresh_at,
+            expires_at=excluded.expires_at,added=excluded.added,removed=excluded.removed",
+            params![k,encoded,version,self.entries.len(),time,refresh,expires,added,removed])?;
+        Ok(true)
+    }
+}
+fn read_geo(data: &Path, name: &str) -> Result<Vec<u8>> {
+    let file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(data.join(name))?;
+    let m = file.metadata()?;
+    if !m.is_file()
+        || m.nlink() != 1
+        || m.len() > 64 * 1024 * 1024
+        || m.uid() != data.metadata()?.uid()
+        || m.mode() & 0o022 != 0
+    {
+        return Err("untrusted country file".into());
+    }
+    let mut bytes = Vec::with_capacity(m.len() as usize);
+    file.take(64 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() != m.len() as usize {
+        return Err("country database changed".into());
+    }
+    if name == "country.mmdb" {
+        countries::check_mmdb(&bytes)?
+    } else {
+        countries::split(&bytes)?;
+    }
+    Ok(bytes)
+}
+fn plan(db: &Connection, data: &Path) -> Result<BTreeMap<String, Job>> {
+    let mut plan = BTreeMap::new();
+    let settings = get(db, "settings", 1)?;
+    let grace = settings["dns_grace"]
+        .as_i64()
+        .unwrap_or(300)
+        .clamp(0, 86400);
+    let add = |value: &Value, plan: &mut BTreeMap<String, Job>| {
+        if let Some(host) = value.as_str().filter(|s| name(s)) {
+            let host = host.to_ascii_lowercase();
+            plan.insert(format!("dns:{host}"), Job::Name(host, grace));
+        }
+    };
+    for v in settings["trusted_proxies"].as_array().into_iter().flatten() {
+        add(v, &mut plan)
+    }
+    let mut cf = settings["global_ids"]
+        .as_array()
+        .is_some_and(|a| !a.is_empty());
+    let mut q=db.prepare("SELECT id,payload FROM records WHERE kind='lists' AND json_extract(payload,'$.type') IN ('dns','mixed','feed')")?;
+    let mut rows = q.query([])?;
+    while let Some(row) = rows.next()? {
+        let mut list: Value = serde_json::from_str(row.get_ref(1)?.as_str()?)?;
+        if list["enabled"] == false {
+            continue;
+        }
+        list["id"] = json!(row.get::<_, i64>(0)?);
+        if list["type"] == "feed" {
+            plan.insert(key(&list)?, Job::List(list));
+        } else {
+            for entry in list["entries"].as_array().into_iter().flatten() {
+                add(entry, &mut plan)
+            }
+        }
+        if plan.len() > 65536 {
+            return Err("source count limit".into());
+        }
+    }
+    for lock in managed::all(db, "locks")? {
+        cf |= lock["scope"] == "global"
+            && lock["type"] == "hard"
+            && lock["expires_at"]
+                .as_i64()
+                .is_none_or(|t| t <= 0 || t > now());
+        add(&lock["rule"], &mut plan)
+    }
+    if cf||db.query_row("SELECT EXISTS(SELECT 1 FROM records WHERE kind IN ('hosts','streams') AND json_extract(payload,'$.cloudflare_only')=1)",[],|r|r.get::<_,bool>(0))?{
+        plan.insert("cloudflare".into(),Job::Cloudflare);
+    }
+    match source(data, &settings) {
+        "ipdeny" => {
+            plan.insert("geoip".into(), Job::IpDeny);
+        }
+        "mmdb" => {
+            plan.insert(
+                "geoip".into(),
+                Job::Mmdb(settings["geoip_url"].as_str().unwrap_or("").into()),
+            );
+        }
+        _ => (),
+    }
+    Ok(plan)
+}
+
+fn restore(db: &Connection, key: &str) -> Result<()> {
+    if let Some((text, version, expires)) = current_entries(db, key)? {
+        if account::hash(&text) != version {
+            return Err("invalid cached ranges".into());
+        }
+        let entries: Vec<String> = serde_json::from_str(&text)?;
+        if entries.is_empty() {
+            return Err("empty cached source".into());
+        }
+        table::publish(
+            key,
+            &entries,
+            if key.starts_with("feed:") { 0 } else { expires },
+        )?;
+    }
+    Ok(())
+}
+fn jobs(
+    data: &Path,
+    lease: &Lease,
+    loaded: &mut BTreeSet<String>,
+) -> Result<BTreeMap<String, (i64, Job)>> {
+    let plan = lease.read(data, |db, _| plan(db, data))?;
+    let keys = plan.keys().cloned().collect::<BTreeSet<_>>();
+    table::cleanup(&keys)?;
+    loaded.retain(|k| keys.contains(k));
+    lease.read(data, |db, _| {
+        let mut jobs = BTreeMap::new();
+        let mut q = db.prepare("SELECT refresh_at FROM access_sources WHERE key=?")?;
+        for (k, job) in plan {
+            let mut due = q
+                .query_row([&k], |r| r.get::<_, i64>(0))
+                .optional()?
+                .unwrap_or(0);
+            if k != "geoip" && !loaded.contains(&k) {
+                if restore(db, &k).is_err() {
+                    due = 0
+                }
+                loaded.insert(k.clone());
+            }
+            if matches!(job, Job::IpDeny) && due > now() + 21600 {
+                due = 0
+            }
+            jobs.insert(k, (due, job));
+        }
+        Ok(jobs)
+    })
+}
+fn update(data: &Path, lease: &Lease, agent: &Https, key: &str, job: &Job) -> Result<i64> {
+    let downloaded = job.fetch(agent)?;
+    let publish = lease.write(data, |db, _| {
+        if !job.current(db, data)? {
+            return Ok(false);
+        }
+        downloaded.save(db, data, key)
+    })?;
+    if publish {
+        if let Some((_, bytes, _)) = downloaded.geo {
+            table::write(Path::new(DIRECTORY), "geoip", &bytes, false)?;
+        } else {
+            table::publish(
+                key,
+                &downloaded.entries,
+                if key.starts_with("feed:") {
+                    0
+                } else {
+                    now() + downloaded.ttl + downloaded.grace
+                },
+            )?;
+        }
+    }
+    Ok(now() + downloaded.ttl)
+}
+// A single background worker processes due jobs. An administrative commit
+// triggers a reread. Idle installations don't rescan lists every second.
+pub fn run(data: &Path, lease: &Lease, socket: UnixDatagram) -> Result<()> {
+    let directory = Path::new(DIRECTORY);
+    let meta = directory.symlink_metadata()?;
+    if !meta.is_dir() || meta.uid() != 0 || meta.mode() & 0o022 != 0 {
+        return Err("untrusted range directory".into());
+    }
+    for file in ["country.ipdeny", "country.mmdb"] {
+        if data.join(file).try_exists()? {
+            if let Ok(bytes) = read_geo(data, file) {
+                table::write(directory, "geoip", &bytes, false)?
+            }
+            break;
+        }
+    }
+    let agent = Https::default();
+    let mut loaded = BTreeSet::new();
+    let mut queue = jobs(data, lease, &mut loaded)?;
+    let mut signal = [0];
+    loop {
+        let at = now();
+        let mut due: Vec<_> = queue
+            .iter()
+            .filter(|(_, job)| job.0 <= at)
+            .map(|(k, _)| k.clone())
+            .collect();
+        // IPdeny downloads are large. Refresh admission sources first.
+        due.sort_by_key(|k| k == "geoip");
+        let mut reload = false;
+        for key in due {
+            let Some((next, job)) = queue.get_mut(&key) else {
+                continue;
+            };
+            *next = match update(data, lease, &agent, &key, job) {
+                Ok(t) => t,
+                Err(_) => {
+                    let retry = now() + job.retry();
+                    let _=lease.write(data,|db,_|{
+                        if job.current(db,data)?{
+                            db.execute("INSERT INTO access_sources(key,status,refresh_at) VALUES(?,'Failed (unavailable)',?)
+                              ON CONFLICT(key) DO UPDATE SET status=excluded.status,refresh_at=excluded.refresh_at",(&key,retry))?;
+                        }
+                        Ok(())
+                    });
+                    retry
+                }
+            };
+            socket.set_nonblocking(true)?;
+            if socket.recv(&mut signal).is_ok() {
+                reload = true;
+                break;
+            }
+        }
+        if !reload {
+            socket.set_nonblocking(false)?;
+            let seconds = (queue.values().map(|j| j.0).min().unwrap_or(now() + 3600) - now())
+                .clamp(1, 3600) as u64;
+            socket.set_read_timeout(Some(Duration::from_secs(seconds)))?;
+            match socket.recv(&mut signal) {
+                Ok(_) => reload = true,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::TimedOut
+                            | std::io::ErrorKind::WouldBlock
+                            | std::io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    ()
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        if reload {
+            socket.set_nonblocking(true)?;
+            while socket.recv(&mut signal).is_ok() {}
+            if let Ok(changed) = jobs(data, lease, &mut loaded) {
+                queue = changed
+            }
+        }
+    }
+}
+pub fn serve(fd: i32) -> Result<()> {
+    use std::os::fd::FromRawFd;
+    if fd < 3 || unsafe { libc::geteuid() != 0 || libc::fcntl(fd, libc::F_GETFD) < 0 } {
+        return Err("private source worker required".into());
+    }
+    unsafe {
+        libc::umask(0o077);
+    }
+    let socket = UnixDatagram::bind(SIGNAL)?;
+    let data = Path::new("/data");
+    let lease = Lease::from_file(data, unsafe { File::from_raw_fd(fd) })?;
+    let write = 2 | 4 | 8 | 32 | 256 | 16384;
+    let mut paths = vec![("/data", write), (DIRECTORY, write)];
+    for p in ["/etc/hosts", "/etc/resolv.conf"] {
+        if Path::new(p).exists() {
+            paths.push((p, 4))
+        }
+    }
+    crate::isolation::landlock(&paths)?;
+    drop(crate::isolation::exec_gate()?);
+    run(data, &lease, socket)
+}

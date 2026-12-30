@@ -6,6 +6,7 @@ pub mod certificates;
 pub mod dns;
 pub mod engine;
 pub mod envelopes;
+pub mod feeds;
 pub mod identity;
 pub mod live_certs;
 pub mod logbook;

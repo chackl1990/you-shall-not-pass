@@ -240,7 +240,11 @@ impl Profile {
         let settings = &value["settings"];
         let managed = value["managed"] == true;
         let lists = value["lists"].as_array().ok_or("missing network lists")?;
-        let policy = Policy::compile(
+        let policy = (if managed {
+            Policy::current
+        } else {
+            Policy::compile
+        })(
             settings,
             None,
             SCOPE,

@@ -175,6 +175,16 @@ pub fn view(
             }
             view["revision"] = json!(digest(&row));
             let mut record = public(kind, &row, admin);
+            if kind == "lists" && row["type"] == "feed" {
+                view["source"] = crate::feeds::status(db, &crate::feeds::key(&row)?)?;
+            }
+            if kind == "settings" {
+                if record.get("geoip_source").is_none() {
+                    record["geoip_source"] = json!(crate::feeds::source(Path::new("/data"), &row));
+                }
+                view["country"] = crate::feeds::status(db, "geoip")?;
+                view["edge"] = crate::feeds::status(db, "cloudflare")?;
+            }
             if kind == "settings" {
                 let mut initial = defaults(kind);
                 initial
@@ -239,6 +249,11 @@ pub fn view(
                 continue;
             }
             let mut summary = item(kind, &row);
+            if kind == "lists" && row["type"] == "feed" {
+                let state = crate::feeds::status(db, &crate::feeds::key(&row)?)?;
+                summary["count"] = state["count"].clone();
+                summary["source_status"] = state["status"].clone();
+            }
             if kind == "user_lists" {
                 summary["count"] = json!(counts.get(&id(&row)?).copied().unwrap_or(0));
             }

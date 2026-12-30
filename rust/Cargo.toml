@@ -40,6 +40,8 @@ qrcode = {version = "0.14", default-features = false}
 tar = {version = "0.4", default-features = false}
 flate2 = "1"
 csv = "1"
+maxminddb = "0.28"
+memmap2 = "0.9"
 
 rcgen = { version = "0.14", default-features = false, features = ["ring", "crypto", "pem", "x509-parser"] }
 

@@ -255,3 +255,16 @@ for (const table of document.querySelectorAll('table[data-sort-by]')) {
   });
   poll();
 })();
+
+document.getElementById('feed-catalog')?.addEventListener('change', event => {
+  const selector = event.currentTarget;
+  if (!selector.value) return;
+  const item = JSON.parse(selector.value);
+  const fields = selector.form.elements;
+  for (const [field, value] of Object.entries({type:'feed', name:item.name, format:item.format, url:item.url, column:item.column || ''})) {
+    const input = fields.namedItem(field);
+    if (!input || input.disabled) continue;
+    input.value = value;
+    input.dispatchEvent(new Event('change', {bubbles:true}));
+  }
+});

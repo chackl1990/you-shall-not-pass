@@ -162,7 +162,11 @@ impl Snapshot {
                 continue;
             }
             let Ok(policy) =
-                Policy::compile(settings, Some(row), &format!("streams:{id}"), lists, locks)
+                (if live {
+                    Policy::current
+                } else {
+                    Policy::compile
+                })(settings, Some(row), &format!("streams:{id}"), lists, locks)
             else {
                 continue;
             };

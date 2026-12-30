@@ -616,7 +616,7 @@ pub fn execute(dir: &Path, lease: &Lease, name: &str, kind: &str, change: Change
                 let old = ctx.require(kind, id)?;
                 revision(&old, &version)?;
                 ctx.remove(kind, id, None)?;
-                json!({"id":id})
+                json!({"id":id,"list_id":old["list_id"]})
             }
             Toggle {
                 id,
@@ -719,6 +719,9 @@ pub fn execute(dir: &Path, lease: &Lease, name: &str, kind: &str, change: Change
             }
         };
         reply["id"] = row["id"].clone();
+        if kind == "members" {
+            reply["list_id"] = row["list_id"].clone();
+        }
         if kind == "settings" {
             tls = Some(certificates::prepare_management(dir, &row, key)?);
         }

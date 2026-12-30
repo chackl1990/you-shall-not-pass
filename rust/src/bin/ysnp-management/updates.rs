@@ -64,6 +64,11 @@ fn content(e: &Editor<'_>, v: &Value, message: &str) -> Result<String> {
     if v["reverted"] == true {
         html.push_str(r#"<div class="alert alert-warning">An update failed to start. The last working selection was restored. Review the container log.</div>"#)
     }
+    let refreshing = if v["restarting"] == true {
+        " data-restarting"
+    } else {
+        ""
+    };
     let status = if v["restarting"] == true {
         "Restart scheduled. Sign in again after the service returns."
     } else if blocked {
@@ -78,7 +83,7 @@ fn content(e: &Editor<'_>, v: &Value, message: &str) -> Result<String> {
     write!(
         html,
         r#"<section class="card card-body mb-3"><h2 class="card-title">Service controls</h2>
-<p id="update-status" data-busy="{busy}" data-app="{app}" data-engine="{engine}">{status}</p>
+<p id="update-status" data-busy="{busy}" data-app="{app}" data-engine="{engine}"{refreshing}>{status}</p>
 <div class="row"><div class="col-lg-4">{}</div><div class="col-lg-4">{}</div><div class="col-lg-4">{}</div></div></section>"#,
         confirm(
             e,
@@ -102,7 +107,7 @@ fn content(e: &Editor<'_>, v: &Value, message: &str) -> Result<String> {
             e,
             "restart",
             "Restart Docker",
-            "Stop all services. Docker must have an automatic restart policy. Keep access to the host.",
+            "Stop all services. Docker must have an automatic restart policy. Keep access to the host so you can run docker compose restart gate.",
             "",
             app || engine,
             busy
@@ -141,8 +146,8 @@ fn content(e: &Editor<'_>, v: &Value, message: &str) -> Result<String> {
 <dt class="col-sm-3">Verified target</dt><dd class="col-sm-9 text-break">{} · {}</dd>
 <dt class="col-sm-3">Next startup</dt><dd class="col-sm-9 text-break">{}</dd></dl>
 <form action="/updates" method="post" class="row g-2 align-items-end">{}<input type="hidden" name="action" value="check">
-<div class="col-md-4"><label class="form-label">Source<select class="form-select" name="source">{options}</select></label></div>
-<div class="col-md-3"><label class="form-label">Custom tag<input type="text" class="form-control" name="tag" placeholder="v1.2.3" maxlength="128" value="{}"></label></div>
+<div class="col-md-4"><label class="form-label">Source<select class="form-select" name="source" id="update-source">{options}</select></label></div>
+<div class="col-md-3" id="release-tag"><label class="form-label">Custom tag<input id="update-tag" type="text" class="form-control" name="tag" placeholder="v1.2.3" maxlength="128" value="{}"></label></div>
 <div class="col-md-3"><label class="form-label">Check interval (hours)<input type="number" class="form-control" min="1" max="168" name="interval_hours" required value="{}"></label></div>
 <div class="col-md-2 mb-2"><button class="btn btn-primary" type="submit" {disabled}>Check now</button></div></form>
 <p class="text-secondary">Automatic checks report availability only. A matching signed build for this architecture and an existing successful check for the exact commit are required.</p>"#,

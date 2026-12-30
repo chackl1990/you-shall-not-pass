@@ -1086,6 +1086,7 @@ pub fn console_access(dir: &Path, managed: bool) -> Result<Value> {
                 "session_hours",
                 "remember_days",
                 "admin_remember",
+                "timezone",
                 "management_domain",
                 "trusted_proxies",
             ],

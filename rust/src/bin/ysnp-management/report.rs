@@ -2,9 +2,14 @@ use super::{editor::Editor, ui::escape, *};
 use std::fmt::Write as _;
 use ysnp::management::metrics::Change;
 fn checkbox(name: &str, title: &str, checked: bool) -> String {
+    let id = if name == "require_key" {
+        "metrics-key-required"
+    } else {
+        name
+    };
     let flag = if checked { " checked" } else { "" };
     format!(
-        r#"<label class="form-check form-switch"><input class="form-check-input" type="checkbox" name="{name}" value="1"{flag}><span class="form-check-label">{title}</span></label>"#
+        r#"<label class="form-check form-switch"><input class="form-check-input" type="checkbox" id="{id}" name="{name}" value="1"{flag}><span class="form-check-label">{title}</span></label>"#
     )
 }
 pub(super) fn allowed(key: &str) -> bool {
@@ -28,20 +33,33 @@ fn settings(e: &Editor<'_>, view: &Value) -> Result<String> {
             .ok_or("missing monitoring settings")?,
     );
     let hidden = format!(r#"<input type="hidden" name="revision" value="{revision}">"#);
+    let port = std::env::var("YSNP_METRICS_PORT")
+        .ok()
+        .and_then(|s| s.parse::<u16>().ok())
+        .filter(|p| *p > 0)
+        .unwrap_or(82);
+    let endpoint = if view["enabled"] == true {
+        format!(
+            r#"<p>Scrape URL <a class="text-break font-monospace" data-metrics-url="{port}" rel="noreferrer">http://SERVER:{port}/metrics</a></p>"#
+        )
+    } else {
+        r#"<p class="text-secondary">Metrics are unavailable while monitoring is off.</p>"#
+            .to_string()
+    };
     let mut html = format!(
         r#"<div class="row row-cards"><section class="col-lg-5"><div class="card"><div class="card-header"><h2 class="card-title">Traffic collection</h2></div>
-        <form class="card-body" method="post" action="/monitoring">{}{hidden}<input type="hidden" name="action" value="collection">{}<p class="form-hint mb-3">Turning monitoring off pauses all access logs, dashboard metrics and Prometheus. Sign-ins and configuration changes remain in the audit history.</p>{}{}<p class="form-hint">Persistent logs store peer addresses and country codes on disk. Busy listeners can write large volumes of data.</p>
+        <form id="monitoring-collection" class="card-body" method="post" action="/monitoring">{}{hidden}<input type="hidden" name="action" value="collection">{}<p class="form-hint mb-3">Turning monitoring off pauses all access logs, dashboard metrics and Prometheus. Sign-ins and configuration changes remain in the audit history.</p>{}{}<p class="form-hint">Persistent logs store peer addresses and country codes on disk. Busy listeners can write large volumes of data.</p>
         <div class="d-flex align-items-center gap-2"><button class="btn btn-primary">Save collection settings</button><a class="btn" href="/logs">View logs</a></div>
         </form></div><div class="card mt-3"><div class="card-header"><h2 class="card-title">Prometheus configuration</h2></div>
-        <div class="card-body"><p>Use your server address and published metrics port. HTTP carries the key in clear text. Restrict access to a trusted network.</p><pre><code>scrape_configs:
+        <div class="card-body">{endpoint}<p>Use your server address and published metrics port. HTTP carries the key in clear text. Restrict access to a trusted network.</p><pre><code>scrape_configs:
   - job_name: youshallnotpass
     scheme: http
     metrics_path: /metrics
     scrape_interval: 15s
 {}    static_configs:
-      - targets: ["proxy.example.test:82"]</code></pre></div></div></section>
+      - targets: ["proxy.example.test:{port}"]</code></pre></div></div></section>
         <section class="col-lg-7"><div class="card"><div class="card-header"><h2 class="card-title">Prometheus access</h2></div>
-        <form method="post" action="/monitoring" class="card-body" data-sealed>{}{hidden}<input type="hidden" name="action" value="access">
+        <form id="metrics-key-form" method="post" action="/monitoring" class="card-body" data-sealed>{}{hidden}<input type="hidden" name="action" value="access">
         <label class="form-label" for="metrics-allow">Allowed source IP lists</label>
         <select id="metrics-allow" class="form-select" name="metrics_allow_ids" multiple size="5">"#,
         e.plain(),

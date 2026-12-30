@@ -204,13 +204,30 @@ document.querySelectorAll('select[multiple]').forEach(choiceList);
       scroller.scrollBy({top:table.getBoundingClientRect().top - view.top, behavior:'instant'});
     }
   }
-  document.querySelector('#copy-metrics-key')?.addEventListener('click', async () => {
-    const field = document.querySelector('#metrics-key');
-    const status = document.querySelector('#metrics-copy-status');
+  const metrics = document.querySelector('[data-metrics-url]');
+  if (metrics) {
+    metrics.href = 'http://' + location.hostname + ':' + metrics.dataset.metricsUrl + '/metrics';
+    metrics.textContent = metrics.href;
+  }
+  document.getElementById('copy-metrics-key')?.addEventListener('click', async () => {
+    const key = document.getElementById('metrics-key');
+    const status = document.getElementById('metrics-copy-status');
     try {
-      await navigator.clipboard.writeText(field.value);
-      status.textContent = 'Copied. Keep this key private.';
-    } catch { field.select(); status.textContent = 'Copy the selected value using your keyboard.'; }
+      await navigator.clipboard.writeText(key.value);
+    } catch {
+      key.type = 'text';
+      key.focus();
+      key.select();
+      key.addEventListener('blur', () => { key.type = 'password'; }, {once:true});
+      let copied = false;
+      try { copied = document.execCommand('copy'); } catch {}
+      if (!copied) {
+        status.textContent = 'Key selected. Use your browser’s Copy command.';
+        return;
+      }
+      key.blur();
+    }
+    status.textContent = 'API key copied.';
   });
   const source = document.querySelector('#update-source');
   if (!source) return;

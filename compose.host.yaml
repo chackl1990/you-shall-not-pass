@@ -3,4 +3,6 @@
 services:
   gate:
     network_mode: host
+    environment:
+      YSNP_METRICS_PORT: "82"
     ports: !reset []

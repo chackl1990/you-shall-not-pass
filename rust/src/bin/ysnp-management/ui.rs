@@ -104,6 +104,12 @@ pub(super) struct Software {
     current: Option<String>,
     angie: Option<String>,
     restart: bool,
+    #[serde(default)]
+    migration: bool,
+    #[serde(skip)]
+    timezone: &'static str,
+    #[serde(skip)]
+    connection: Option<(std::net::IpAddr, std::net::IpAddr)>,
 }
 impl Software {
     fn labels(&self) -> String {
@@ -129,8 +135,18 @@ impl Software {
 thread_local! {
     static VERSIONS: std::cell::RefCell<Software> = std::cell::RefCell::default();
 }
-pub(super) fn software(value: Software) {
+pub(super) fn software(
+    mut value: Software,
+    timezone: &'static str,
+    connected: std::net::IpAddr,
+    effective: std::net::IpAddr,
+) {
+    value.timezone = timezone;
+    value.connection = Some((connected, effective));
     VERSIONS.replace(value);
+}
+pub(super) fn connection() -> Option<(std::net::IpAddr, std::net::IpAddr)> {
+    VERSIONS.with_borrow(|v| v.connection)
 }
 
 fn nav_link(current: &str, path: &str, label: &str, icon: &str) -> String {
@@ -254,12 +270,16 @@ pub(super) fn workspace(
         "Inventory",
         "M9 5h12 M9 12h12 M9 19h12 M3 5h1 M3 12h1 M3 19h1",
     );
-    let npm = nav_link(
-        current,
-        "/migration",
-        "NPM import",
-        "M12 3v12 M7 10l5 5 5-5 M4 16v5h16v-5",
-    );
+    let npm = if managed && !VERSIONS.with_borrow(|v| v.migration) {
+        String::new()
+    } else {
+        nav_link(
+            current,
+            "/migration",
+            "NPM import",
+            "M12 3v12 M7 10l5 5 5-5 M4 16v5h16v-5",
+        )
+    };
     let migration = nav_link(
         current,
         "/compatibility",
@@ -310,9 +330,14 @@ pub(super) fn workspace(
         r#"<div class="col-auto"><span class="badge bg-orange-lt">Rust preview</span></div>"#
     };
     let footer = if managed {
-        "Rust · Angie OSS"
+        VERSIONS.with_borrow(|v| {
+            format!(
+                r#"Server time zone · <span id="timezone">{}</span>"#,
+                escape(v.timezone)
+            )
+        })
     } else {
-        "Private testing only"
+        "Private testing only".into()
     };
     format!(
         r##"<!doctype html>

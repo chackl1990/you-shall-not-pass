@@ -224,6 +224,15 @@ fn records(
             }
             view["revision"] = json!(digest(&row));
             let mut record = public(kind, &row, admin);
+            if kind == "user_lists" && admin {
+                view["members"] = Value::Array(
+                    all(db, "members")?
+                        .into_iter()
+                        .filter(|m| m["list_id"] == n)
+                        .map(|m| item("members", &m))
+                        .collect(),
+                );
+            }
             if kind == "hosts" {
                 let locations = row["locations"]
                     .as_array()

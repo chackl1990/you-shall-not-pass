@@ -56,7 +56,7 @@ pub(super) struct Editor<'a> {
     pub csrf: &'a str,
     pub factor: bool,
     pub form: String,
-    pub security: Option<String>,
+    pub secondary: Option<String>,
     pub input: &'a BTreeMap<String, String>,
     pub secrets: BTreeMap<String, String>,
 }
@@ -100,11 +100,12 @@ impl Console {
         let profile = state.admin.as_mut().ok_or("account required")?;
         let name = &actor.name;
         let form = profile.form(r, ip)?;
-        let security = if !r.post
-            && matches!(r.path.as_str(), "/hosts" | "/streams")
-            && (1..i64::MAX).contains(&r.before)
-        {
-            Some(profile.form_for(r, ip, "/security")?)
+        let secondary = if !r.post && (1..i64::MAX).contains(&r.before) {
+            match r.path.as_str() {
+                "/hosts" | "/streams" => Some(profile.form_for(r, ip, "/security")?),
+                "/user_lists" if actor.admin => Some(profile.form_for(r, ip, "/members")?),
+                _ => None,
+            }
         } else {
             None
         };
@@ -169,7 +170,7 @@ impl Console {
             csrf: r.cookies.get(CSRF).ok_or("missing nonce")?,
             factor,
             form,
-            security,
+            secondary,
             input: &r.form,
             secrets,
         })

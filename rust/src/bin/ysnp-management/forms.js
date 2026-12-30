@@ -380,3 +380,50 @@
     });
   }
 })();
+
+// Poll only while a requested operation is blocking the controls. Return
+// with GET even when the status page was the response to a sealed POST.
+(() => {
+  const panel = document.getElementById('update-status');
+  const restarting = document.querySelector('[data-restarting]');
+  if (!restarting && panel?.dataset.busy !== 'true') return;
+  const destination = location.pathname === '/backups' ? '/backups' : '/updates';
+  const dot = document.getElementById('restart-dot');
+  let timer, pending = false, done = false;
+  const refresh = async () => {
+    clearTimeout(timer);
+    if (pending || done || document.hidden) return;
+    pending = true;
+    try {
+      const result = await fetch('/updates/status', {cache: 'no-store', redirect: 'manual'});
+      if (result.type === 'opaqueredirect' || [401, 403].includes(result.status)) {
+        done = true;
+      } else if (result.ok) {
+        const status = await result.json();
+        if (dot) dot.hidden = !status.required.length;
+        done = !status.restarting && !status.busy && !status.certificate_busy;
+      }
+    } catch { /* The listener may be down while the service starts. */ }
+    finally {
+      pending = false;
+      if (done) location.replace(destination);
+      else if (!document.hidden) timer = setTimeout(refresh, 5000);
+    }
+  };
+  timer = setTimeout(refresh, restarting ? 5000 : 2500);
+  document.addEventListener('visibilitychange', refresh);
+})();
+
+(() => {
+  const form = document.getElementById('member-delete');
+  if (!form) return;
+  const submit = form.querySelector('button[type=submit]');
+  document.addEventListener('click', event => {
+    const button = event.target.closest('button[data-delete-member]');
+    if (!button || form.dataset.busy) return;
+    form.elements.namedItem('id').value = button.dataset.deleteMember;
+    form.elements.namedItem('revision').value = button.dataset.version;
+    submit.textContent = 'Delete member “' + button.dataset.label + '”?';
+    form.requestSubmit(submit);
+  });
+})();

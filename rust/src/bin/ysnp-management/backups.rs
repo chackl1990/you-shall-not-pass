@@ -141,7 +141,7 @@ impl Console {
             (
                 "200 OK",
                 format!(
-                    r#"<div class="alert alert-info d-block">Restore staged. Safety snapshot <code>{}</code> is available in the backups directory. Sign in again after the container restarts.</div><a class="btn btn-primary" href="/">Return to sign-in</a>"#,
+                    r#"<div class="alert alert-info d-block" data-restarting>Restore staged. Safety snapshot <code>{}</code> is available in the backups directory. Sign in again after the container restarts.</div><a class="btn btn-primary" href="/">Return to sign-in</a>"#,
                     escape(view["safety"].as_str().unwrap_or_default())
                 ),
             )

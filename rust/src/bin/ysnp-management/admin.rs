@@ -87,6 +87,7 @@ struct Ticket {
 
 pub(super) struct Profile {
     pub(super) managed: bool,
+    pub(super) timezone: &'static str,
     hostname: String,
     policy: Policy,
     users: HashMap<String, User>,
@@ -371,6 +372,10 @@ impl Profile {
         };
         let mut profile = Self {
             managed,
+            timezone: settings["timezone"]
+                .as_str()
+                .and_then(|s| super::operations::ZONES.lines().find(|zone| *zone == s))
+                .unwrap_or("Europe/Vienna"),
             hostname: settings["management_domain"]
                 .as_str()
                 .filter(|_| managed)

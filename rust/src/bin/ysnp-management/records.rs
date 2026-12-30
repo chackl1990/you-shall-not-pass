@@ -453,6 +453,29 @@ fn render_field(
         ("hosts", "error_page_mode") => "Gateway error page".to_string(),
         _ => fields::label(k),
     };
+    if k == "trusted_proxies" && admin && kind == "settings" {
+        out.push_str(r#"<div class="col-12" data-field="trusted_proxies"><fieldset class="border rounded p-3" id="trusted-proxies">
+<legend class="float-none w-auto px-1 fs-4 mb-0">Trusted reverse proxies</legend>
+<div class="d-flex flex-wrap gap-3 mb-2 align-items-center"><span class="badge bg-green-lt">Built-in Angie · automatic</span>"#);
+        if let Some((connected, effective)) = super::ui::connection() {
+            write!(
+                out,
+                r#"<span>Connected peer <code>{connected}</code></span><span>Effective client <code>{effective}</code></span>"#
+            )?;
+        }
+        write!(
+            out,
+            r#"</div>
+<p class="mb-1"><strong>Leave this list empty for direct connections.</strong> The built-in Angie is already handled automatically.</p>
+<p class="mb-1">If another proxy sits in front of this gateway, add its address only if it replaces or sanitizes client IP headers. For example, if a load balancer at <code>10.0.0.5</code> forwards requests here, add <code>10.0.0.5</code>.</p>
+<p class="text-secondary mb-1">Network rules, sign-in locks and OTP exemptions use the effective client address after checking forwarded headers.</p>
+<p class="text-secondary mb-2">This applies to management, HTTP hosts and stream sign-in pages. TCP and UDP connections always use the direct peer. Cloudflare-only services use a separate check.</p>
+<label class="form-label" for="f-{k}">IP address, CIDR or DNS name</label>
+<textarea class="form-control" rows="3" id="f-{k}" name="{k}">{}</textarea></fieldset></div>"#,
+            text_value(v)
+        )?;
+        return Ok(());
+    }
     if k == "landlock_mode" && admin && kind == "settings" {
         let status = ysnp::isolation::enforced_abi()
             .map(|n| format!("Enforced · ABI {n}"))
@@ -1010,7 +1033,7 @@ fn protection(
 ) -> Result<()> {
     html.push_str(r#"<div class="tab-content"><section class="card-body tab-pane" id="panel-protection" role="tabpanel" aria-labelledby="tab-protection">"#);
     if let Some(n) = id {
-        let form = e.security.as_deref().ok_or("missing security binding")?;
+        let form = e.secondary.as_deref().ok_or("missing security binding")?;
         let signed = format!(
             r#"{}<input type="hidden" name="scope" value="{kind}:{n}"><input type="hidden" name="source" value="service">"#,
             ui::secure(e.csrf, form)
@@ -1068,6 +1091,81 @@ fn protection(
     Ok(())
 }
 
+// An individual list owns the member table. Only ids and presentation
+// fields leave the worker. Use a single sealed form, even for large lists.
+fn member_table(html: &mut String, e: &Editor<'_>, view: &Value, id: i64) -> Result<()> {
+    let members = view["members"].as_array().ok_or("missing members")?;
+    let local = view["record"]["type"] == "local";
+    let writable = view["writable"] == true;
+    html.push_str(r#"<section class="card mt-3"><div class="card-header d-flex flex-wrap gap-2"><h2 class="card-title">Members</h2>
+<input class="form-control w-auto" type="search" data-filter aria-label="Filter members" placeholder="Filter members">"#);
+    if local && writable {
+        write!(
+            html,
+            r#"<a class="ms-auto btn btn-primary" href="/members/new?list_id={id}">Add member</a>"#
+        )?;
+    }
+    write!(
+        html,
+        r#"</div><div class="table-responsive"><table class="table table-vcenter card-table" data-list="/user_lists/{id}" data-sort-by="1"><thead><tr>
+<th class="record-id">ID</th><th>Username</th><th>Status</th><th>Require OTP</th><th data-no-sort>Actions</th></tr></thead><tbody>"#
+    )?;
+    if members.is_empty() {
+        html.push_str(r#"<tr data-sort-fixed><td colspan="5" class="text-secondary">No members yet.</td></tr>"#);
+    }
+    for row in members {
+        let n = management::id(row)?;
+        let username = text_value(&row["username"]);
+        let status = if !local {
+            "Disabled"
+        } else if row["npm_reset_required"] == true {
+            "Reset required"
+        } else if row["enabled"] == true {
+            "Enabled"
+        } else {
+            "Disabled"
+        };
+        let otp = if row["totp_required"] == true {
+            "Yes"
+        } else {
+            "No"
+        };
+        if local {
+            write!(
+                html,
+                r#"<tr data-row data-edit="/members/{n}"><td class="record-id">{n}</td><td><a href="/members/{n}">{username}</a></td>"#
+            )?;
+        } else {
+            write!(
+                html,
+                r#"<tr data-row><td class="record-id">{n}</td><td>{username}</td>"#
+            )?;
+        }
+        write!(html, r#"<td>{status}</td><td>{otp}</td><td>"#)?;
+        if writable {
+            write!(
+                html,
+                r#"<button type="button" class="btn btn-sm btn-outline-danger" data-delete-member="{n}" data-version="{}" data-label="{username}">Delete</button>"#,
+                text_value(&row["revision"])
+            )?;
+        }
+        html.push_str("</td></tr>");
+    }
+    html.push_str("</tbody></table></div></section>");
+    if writable && !members.is_empty() {
+        let form = e.secondary.as_deref().ok_or("missing member binding")?;
+        write!(
+            html,
+            r#"<form id="member-delete" method="post" action="/members" data-sealed>
+{}<input type="hidden" name="action" value="delete"><input type="hidden" name="id"><input type="hidden" name="revision">
+<div data-confirmation>{}</div><button hidden type="submit">Delete member</button></form>"#,
+            ui::secure(e.csrf, form),
+            e.confirm()
+        )?;
+    }
+    Ok(())
+}
+
 fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
     let admin = view["admin"] == true;
     let base = uri(kind);
@@ -1078,7 +1176,7 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
     let back = if kind == "members"
         && let Some(n) = row["list_id"].as_i64()
     {
-        format!("{base}?list_id={n}")
+        format!("/user_lists/{n}")
     } else if kind == "settings" {
         "/".into()
     } else {
@@ -1263,6 +1361,12 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
     html.push_str("</form>");
     if resource(kind) {
         protection(&mut html, e, kind, view, id)?;
+    }
+    if admin
+        && kind == "user_lists"
+        && let Some(n) = id
+    {
+        member_table(&mut html, e, view, n)?;
     }
     if id.is_some() && kind != "settings" && view["writable"] == true {
         let mut extra = |action: &str, label: &str, class: &str, fields: &str| -> Result<()> {
@@ -1532,8 +1636,12 @@ impl Console {
             format!("/{kind}/{n}?saved=1#panel-protection")
         } else if action == "duplicate" {
             format!("{base}/{}", management::id(&result)?)
-        } else if kind == "members" && !e.get("list_id").is_empty() {
-            format!("/members?list_id={}", record_id(e.get("list_id"))?)
+        } else if kind == "user_lists" && action == "save" {
+            format!("/user_lists/{}?saved=1", management::id(&result)?)
+        } else if kind == "members"
+            && let Some(n) = result["list_id"].as_i64()
+        {
+            format!("/user_lists/{n}?saved=1")
         } else {
             format!("{base}?saved=1")
         };

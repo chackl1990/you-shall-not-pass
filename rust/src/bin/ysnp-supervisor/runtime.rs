@@ -236,6 +236,14 @@ fn worker(dir: &Path, role: Worker<'_>) -> Result<i32> {
     // this socket and no network capability.
     let live = std::env::var("YSNP_RUST_ROUTING").as_deref() == Ok("live");
     let listener = if channel.is_some() && live {
+        // This is the external port in the example scrape URL. The
+        // internal metrics listener is always bound on port 82.
+        let public_port = std::env::var("YSNP_METRICS_PORT")
+            .ok()
+            .and_then(|v| v.rsplit(':').next()?.parse::<u16>().ok())
+            .filter(|p| *p != 0)
+            .unwrap_or(82);
+        command.env("YSNP_METRICS_PORT", public_port.to_string());
         let dual = std::env::var("NRG_IPV6").as_deref() != Ok("0");
         let socket = std::net::TcpListener::bind(if dual { "[::]:81" } else { "0.0.0.0:81" })?;
         let fd = unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 10) };

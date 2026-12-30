@@ -869,7 +869,8 @@ impl Console {
         if r.path == "/metrics" {
             return Ok(response("404 Not Found", "", ""));
         }
-        let mut peer = peer.to_canonical();
+        let connected = peer.to_canonical();
+        let mut peer = connected;
         if (r.forwarded.is_some() || r.real_ip.is_some())
             && let Some(profile) = &self.access.lock().map_err(|_| "session unavailable")?.admin
         {
@@ -989,6 +990,13 @@ impl Console {
                 {
                     ui::software(
                         serde_json::from_str(&self.call(&["display"])?).unwrap_or_default(),
+                        state
+                            .admin
+                            .as_ref()
+                            .map(|p| p.timezone)
+                            .unwrap_or("Europe/Vienna"),
+                        connected,
+                        peer,
                     );
                 }
                 if r.path == "/updates" {

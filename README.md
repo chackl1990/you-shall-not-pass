@@ -44,7 +44,7 @@ The default [compose.yaml](compose.yaml) publishes these ports on **all host int
 
 Allow both TCP and UDP on port 443 through the firewall and any port forwarding. Keep the external port the same for both protocols. Browsers can still use HTTPS over TCP when UDP is unavailable.
 
-Add an explicit publication per TCP or UDP stream. Keep internal proxy ports on trusted networks. For alternative published HTTP, HTTPS and metrics ports, see [the Compose examples](docs/rust-migration.md#manual-compose-commands).
+[Publish each stream port](docs/rust-migration.md#change-stream-ports) for TCP, UDP or both. Keep internal proxy ports on trusted networks. For alternative HTTP, HTTPS and metrics ports, see [Compose settings](docs/rust-migration.md#manual-compose-commands).
 
 ### Reuse an existing data directory
 
@@ -196,7 +196,7 @@ Administrators see the latest result at the top of **Overview** for up to five m
 
 With **No authentication**, the network rules decide whether Relay forwards traffic. With **AND**, a denied IP cannot sign in. With **OR**, a denied IP can still qualify by signing in. Global blocks and effective hard locks take precedence.
 
-**Every authenticated stream requires a live browser grant**, even when a network rule skips credentials. Open **Authorize stream** from the same source IP as the stream client and keep the tab connected. Clients sharing that IP can use the stream within the configured admission window.
+**Every authenticated stream requires a live browser grant**, even when a network rule skips credentials. Open the linked stream name in **Streams** from the same source IP as the stream client. Keep the tab connected. Clients sharing that IP can use the stream within the configured admission window.
 
 [Stream routing and revocation](docs/proxy.md#tcp-and-udp) · [IP rules and login exceptions](docs/access.md#evaluation-order)
 
@@ -236,7 +236,7 @@ Under **Access lists**, add validated addresses in batches or search for countri
 <details>
 <summary><strong>TCP and UDP streams</strong> · Configure the port, IP rules and authentication</summary>
 
-This loopback example uses one incoming port for both protocols. For a deployment, publish the port for both TCP and UDP and choose a trusted certificate for the authorization hostname.
+This loopback example uses one incoming port for both protocols. For a deployment, [publish both protocols](docs/rust-migration.md#change-stream-ports). The sign-in page can automatically select a matching certificate for the authorization hostname. To terminate TCP TLS, explicitly select a certificate for the TCP listener.
 
 ![Stream General tab with TCP and UDP enabled, the destination, authorization hostname, restricted connection mode and browser timeout](docs/screenshots/stream-general.png)
 
@@ -253,7 +253,7 @@ This loopback example uses one incoming port for both protocols. For a deploymen
 <details>
 <summary><strong>Browser authorization</strong> · Sign in, keep the stream active and revoke access</summary>
 
-Choose **Authorize stream** in the Streams table. The public sign-in page opens in a separate tab without the management sidebar.
+Select the linked name in **Streams**. The public sign-in page opens in a separate tab. The earlier layout shown below used a separate authorization link.
 
 ![Streams table with the Authorize stream link under the TCP and UDP forwarding rule](docs/screenshots/stream-list.png)
 
@@ -261,7 +261,7 @@ Choose **Authorize stream** in the Streams table. The public sign-in page opens 
 | --- | --- |
 | ![Public stream sign-in with empty username and password fields](docs/screenshots/stream-signin.png) | ![Restricted browser grant with live TCP and UDP associations, admission windows, source ports and durations](docs/screenshots/stream-active.png) |
 
-Unrestricted mode explicitly warns that new flows can be opened by anyone sharing the IP throughout the grant:
+The browser panel refreshes every three seconds. In either mode, **Block new connections** immediately stops new TCP connections and UDP associations. Active connections continue while the grant and access rules allow them. In unrestricted mode, anyone sharing the IP can open new connections until you block them or revoke access.
 
 ![Unrestricted browser grant showing the insecure warning and an active TCP connection](docs/screenshots/stream-insecure.png)
 
@@ -333,7 +333,7 @@ This example publishes a Git service and requires an approved network and a user
 
 For a Cloudflare-only host, enable **Require Cloudflare connection**. An allow list cannot bypass that check. Shared Cloudflare IPs alone do not identify your zone. See [network policies](docs/access.md).
 
-**Streams** can forward TCP and UDP independently or together. An authenticated stream needs a distinct authorization hostname and matching TLS certificate. Open **Authorize stream** and keep the tab connected. **Restricted mode** opens independent TCP and UDP 60-second admission windows at the first admitted flow of each protocol. Existing flows retain access while the grant and policy remain active; idle UDP associations expire after 60 seconds. The **Allow new connections for 60 seconds** button explicitly reopens both enabled windows without disconnecting existing flows. Heartbeats never reopen them. **Unrestricted (Insecure)** permits new flows throughout the IP grant. Both modes share access with clients on the same public IP. The browser panel shows active connections and remaining windows without additional polling. Closing the tab requests revocation. Lost heartbeats expire after 30 seconds by default. See [routing and streams](docs/proxy.md).
+**Streams** can forward TCP and UDP independently or together. An authenticated stream needs a distinct authorization hostname and matching TLS certificate. Open its linked name in **Streams** and keep the tab connected. **Restricted mode** opens a separate 60-second window for each protocol on the first admitted flow. Idle UDP associations expire after 60 seconds. **Block new connections** closes both windows early. **Allow new connections for 60 seconds** reopens them. Automatic refreshes never reopen a closed window. In **Unrestricted (Insecure)** mode you can also block and resume new connections. The controls affect everyone sharing the source IP. Closing the tab requests revocation. Lost heartbeats expire after 30 seconds by default. See [routing and streams](docs/proxy.md#tcp-and-udp).
 
 ## Migrate from NPM
 

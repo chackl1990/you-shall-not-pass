@@ -87,6 +87,28 @@ Use `compose.volume.yaml` and `YSNP_DATA_VOLUME` for a named volume instead. App
 
 For alternative host ports set `YSNP_MANAGEMENT_PORT` and `YSNP_METRICS_PORT`, or supply an explicit port overlay. `YSNP_HTTP_PUBLIC_PORT`, `YSNP_HTTPS_PUBLIC_PORT` and `YSNP_METRICS_PUBLIC_PORT` control generated links, redirects and HTTP/3 advertisements. Keep them consistent with the actual public endpoints. See [development](development.md) for a dedicated loopback-only project.
 
+### Change stream ports
+
+In bridge mode, add each incoming stream port to `compose.override.yaml` in the project directory. Merge the entries into any existing `ysnp` service configuration. This example publishes port 25565 for both protocols on all host interfaces. Include only the protocols you enable in **Streams** and restrict incoming traffic in the host firewall.
+
+```yaml
+services:
+  ysnp:
+    ports:
+      - "25565:25565/tcp"
+      - "25565:25565/udp"
+```
+
+If you set `COMPOSE_FILE` explicitly, include `compose.override.yaml` in that file list. Check the existing bindings with `docker compose ps ysnp`. Keep every required port and address restriction, including any loopback bindings, in the merged Compose configuration. **`--compose-ports` replaces the container's entire set of published ports.** The upgrade reuses the existing data mount.
+
+```sh
+docker compose config --quiet
+./upgrade.sh --compose-ports
+docker compose ps ysnp
+```
+
+A restart keeps the existing port bindings. For host networking, configure the listener in **Streams** and adjust the host firewall. Docker port mappings do not apply in that mode.
+
 ## Build CPU limit
 
 `dockerbuild/rust/build.sh` creates a dedicated Buildx worker. Its CFS quota is 50,000 microseconds per logical Docker CPU for each 100,000 microsecond period. Docker CPU shares are set to the minimum of 2, which corresponds to a weight of 1 on cgroup v2. The script checks the effective kernel limits and refuses an unlimited build. It never switches the global builder.

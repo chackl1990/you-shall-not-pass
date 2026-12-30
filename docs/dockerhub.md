@@ -19,21 +19,21 @@ Keep ports 81 and 82 on trusted networks. Publish both TCP and UDP for client HT
 
 ```sh
 docker compose config --quiet
-docker compose pull gate
-docker compose up -d --no-build gate
-docker compose ps gate
-docker compose logs --tail 30 gate
-docker compose exec gate /usr/local/bin/ysnp-management healthcheck
-docker compose exec gate /usr/local/bin/ysnp-management isolation
+docker compose pull ysnp
+docker compose up -d --no-build ysnp
+docker compose ps ysnp
+docker compose logs --tail 30 ysnp
+docker compose exec ysnp /usr/local/bin/ysnp-management healthcheck
+docker compose exec ysnp /usr/local/bin/ysnp-management isolation
 ```
 
-Compare the certificate fingerprint in a trusted terminal. On a new installation only, follow [First administrator](../README.md#first-administrator). For existing Ruby storage follow the [offline preparation](rust-migration.md#use-existing-ruby-data) before starting a replacement service.
+Compare the certificate fingerprint in a trusted terminal. On a new installation only, follow [First administrator](../README.md#first-administrator). For existing Ruby storage follow the [offline preparation](rust-migration.md#use-existing-data) before starting a replacement service.
 
 ## Storage and upgrades
 
 Retain the Compose project name, verified image digest, storage path, named volumes, secret mounts, port bindings and custom overlays. The application stores the SQLite database, key, certificate files, backups and logs in `/data`. The private volumes for updates, console and gateway state are separate. Never run two writers against the same installation.
 
-Before switching digests, verify a [backup](backup.md) and review any [selected application or Angie patch](updates.md#persistence-and-recovery). Record the old image and the exact Compose settings. Set the new verified digest in the same project, pull it and recreate `gate` with the commands above. Recheck TLS, sign-in rules, streams and monitoring before restoring public access.
+Before switching digests, verify a [backup](backup.md) and review any [selected application or Angie patch](updates.md#persistence-and-recovery). Record the old image and the exact Compose settings. Set the new verified digest in the same project, pull it and recreate `ysnp` with the commands above. Recheck TLS, sign-in rules, streams and monitoring before restoring public access.
 
 The source-based `./upgrade.sh` builds the local image from a checkout. For this image-only procedure use the supplied digest and Compose file. A signed application update is a separate operation with its own [verification requirements](updates.md#prepare-and-restart).
 

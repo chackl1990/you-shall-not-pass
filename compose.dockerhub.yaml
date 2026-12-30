@@ -1,6 +1,6 @@
-# Use an explicitly selected Rust image. Existing Ruby tags cannot start this runtime.
+# Use an explicitly selected Rust image or digest.
 services:
-  gate:
+  ysnp:
     image: ${YSNP_IMAGE:?Set YSNP_IMAGE to the published Rust image or digest}
     pull_policy: missing
     restart: unless-stopped

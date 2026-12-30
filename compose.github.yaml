@@ -1,6 +1,6 @@
 # Optional read-only token for GitHub API requests. Keep it outside the checkout.
 services:
-  gate:
+  ysnp:
     volumes:
       - type: bind
         source: ${YSNP_GITHUB_TOKEN_PATH:?Set YSNP_GITHUB_TOKEN_PATH to an existing private file}

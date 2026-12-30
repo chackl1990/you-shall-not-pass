@@ -16,18 +16,18 @@ global controls. Review the current management settings, administrator
 names and lock IDs.
 
 ```sh
-docker compose stop gate
+docker compose stop ysnp
 umask 077
 mkdir -p "$PWD/backups"
-docker compose run --rm --no-deps -v "$PWD/backups:/backups" --pull never gate ysnp-management backup create "/backups/pre-recovery-$(date -u +%Y%m%dT%H%M%SZ).zip"
-docker compose run --rm --no-deps --pull never gate ysnp-management status
+docker compose run --rm --no-deps -v "$PWD/backups:/backups" --pull never ysnp ysnp-management backup create "/backups/pre-recovery-$(date -u +%Y%m%dT%H%M%SZ).zip"
+docker compose run --rm --no-deps --pull never ysnp ysnp-management status
 ```
 
 Choose only the operation you need. Replace the example IDs and username
 with the results of the status command. All changes require `--confirm`
 as the last argument and create an audit entry.
 
-| Command after `docker compose run --rm --no-deps --pull never gate ysnp-management` | Effect |
+| Command after `docker compose run --rm --no-deps --pull never ysnp ysnp-management` | Effect |
 |---|---|
 | `unlock 12 --confirm` | Remove one management or global soft or hard lock by lock ID. |
 | `unblock 17 --confirm` | Detach one global blocklist entry by list ID. This can affect access across the entire proxy. Other assignments and the list itself remain intact. |
@@ -46,7 +46,7 @@ Read the JSON from `status`. Compare the actual client address with `locks[].rul
 If the matching row has scope `admin` or `global`, type `soft` or `hard` and ID 12, run
 
 ```sh
-docker compose run --rm --no-deps --pull never gate ysnp-management unlock 12 --confirm
+docker compose run --rm --no-deps --pull never ysnp ysnp-management unlock 12 --confirm
 ```
 
 Look for `Recovery change saved` and verify the ID is gone. This also clears the failure counter for the same scope and exact rule. Removing a subnet lock affects the entire subnet. The command refuses whitelist entries and host or stream locks. Manage those in the console.
@@ -56,7 +56,7 @@ Look for `Recovery change saved` and verify the ID is gone. This also clears the
 If list 17 is the confirmed cause and you accept temporarily lifting that assignment for **every matching client**, run
 
 ```sh
-docker compose run --rm --no-deps --pull never gate ysnp-management unblock 17 --confirm
+docker compose run --rm --no-deps --pull never ysnp ysnp-management unblock 17 --confirm
 ```
 
 Look for `Recovery change saved` and verify that list 17 has been detached. This retains the list, its members and its other assignments. Use the console to correct the list and reapply the global restriction before reopening access. A whitelist cannot override a global blocklist.
@@ -64,14 +64,14 @@ Look for `Recovery change saved` and verify that list 17 has been detached. This
 ### Verify either change
 
 ```sh
-docker compose run --rm --no-deps --pull never gate ysnp-management status
+docker compose run --rm --no-deps --pull never ysnp ysnp-management status
 ```
 
 Check that only the intended lock ID or global assignment disappeared. Review overlapping rules if necessary. A [temporary throttle](login-throttling.md) alone needs no database change. Once the offline state is correct, start the service and run the health check after startup.
 
 ```sh
-docker compose start gate
-docker compose exec gate /usr/local/bin/ysnp-management healthcheck
+docker compose start ysnp
+docker compose exec ysnp /usr/local/bin/ysnp-management healthcheck
 ```
 
 Keep the original data volume and master key. This command never creates

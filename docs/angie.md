@@ -9,7 +9,7 @@ tags:
 
 [Handbook](README.md) · [Installation](rust-migration.md) · [Routing](proxy.md) · [Updates](updates.md)
 
-Angie OSS handles HTTP, HTTPS, QUIC and TCP TLS termination. The Rust services manage policy, sign-in, certificates, monitoring and stream forwarding. One `gate` container runs these processes. The [runtime image](../dockerbuild/rust/Dockerfile) includes a verified Angie executable and matching headers-more module. There is no application source mount.
+Angie OSS handles HTTP, HTTPS, QUIC and TCP TLS termination. The Rust services manage policy, sign-in, certificates, monitoring and stream forwarding. One `ysnp` container runs these processes. The [runtime image](../dockerbuild/rust/Dockerfile) includes a verified Angie executable and matching headers-more module. There is no application source mount.
 
 ## Upgrade and recovery
 
@@ -22,7 +22,7 @@ The supervisor validates each candidate with `angie -t`. If a custom directive f
 
 ## Compatibility
 
-- Existing [Ruby data](rust-migration.md#use-existing-ruby-data) retains its proxy, stream and certificate records. The NPM-style `/api/nginx` paths remain available when compatibility mode is enabled. Import an external NPM snapshot separately under [Migration](migration.md).
+- Existing [Ruby data](rust-migration.md#use-existing-data) retains its proxy, stream and certificate records. The NPM-style `/api/nginx` paths remain available when compatibility mode is enabled. Import an external NPM snapshot separately under [Migration](migration.md).
 - Client HTTP/3 and the [upstream HTTP version](proxy.md#upstream-http-version) are independent. Configure both TCP and UDP listeners for client QUIC. The default upstream protocol version is HTTP/1.1.
 - HTTPS upstream certificates are verified by default, including legacy records with no confirmed exception. Review [the primary name and CA](proxy.md#test-the-primary-destination) if the backend returns a TLS error. An HTTP-01 device fallback has a separate HTTP port, even when the main application uses HTTPS.
 - The [guard](../rust/src/bin/ysnp-supervisor/guard.rs) confines Angie to a private filesystem root with Landlock and seccomp. Configuration, selected key pairs and temporary buffers live on tmpfs. The supervisor replaces the process when a new set of files needs a new access policy. See [applying changes](proxy.md#applying-a-change).
@@ -30,7 +30,7 @@ The supervisor validates each candidate with `angie -t`. If a custom directive f
 
 ## Acceptance checks
 
-Check `docker compose ps gate`, then run the [health and isolation commands](../README.md#operator-commands). Confirm the expected Angie version in Updates and the enforced profiles under Settings. Test the direct console, allowed and denied clients, browser authentication, certificate chain, local HTTP-01 routing, TCP/UDP access and authorized monitoring. The [validation notes](rust-migration.md#validation) distinguish local checks from a production image build.
+Check `docker compose ps ysnp`, then run the [health and isolation commands](../README.md#operator-commands). Confirm the expected Angie version in Updates and the enforced profiles under Settings. Test the direct console, allowed and denied clients, browser authentication, certificate chain, local HTTP-01 routing, TCP/UDP access and authorized monitoring. The [validation notes](rust-migration.md#validation) distinguish local checks from a production image build.
 
 ## Official Angie references
 

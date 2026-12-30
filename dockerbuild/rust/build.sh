@@ -7,7 +7,7 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 image=${YSNP_RUST_IMAGE:-ysnp-rust-dev-angie:local}
 builder=ysnp-rust-dev-half
 case "$image" in
-    ysnp-rust-dev-angie:local|ysnp-rust-gate:local) ;;
+    ysnp-rust-dev-angie:local|ysnp:local) ;;
     ysnp-rust-test-*:local) builder=${image%:local} ;;
     *) fail 'Unexpected local Rust image name.' ;;
 esac

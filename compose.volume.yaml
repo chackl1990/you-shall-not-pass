@@ -1,6 +1,6 @@
-# Docker-managed storage. An explicit name can retain a previous Ruby volume.
+# Docker-managed storage. An explicit name can retain an existing volume.
 services:
-  gate:
+  ysnp:
     volumes:
       - data:/data
 volumes:

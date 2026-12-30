@@ -15,7 +15,11 @@ Use **a local rebuild** to deploy changes from `rust-dev`. The **Updates** page 
 
 ### Build locally
 
-Use the original checkout and Compose project. Check `git status --short` before pulling and preserve any local changes. Keep the existing `gate` container so the script can recover its storage, network mode and published ports. For the first conversion from Ruby, read [Use existing Ruby data](rust-migration.md#use-existing-ruby-data) first.
+Use the original checkout and Compose project. Check `git status --short` before pulling and preserve any local changes. Keep the existing container so the script can recover its storage, network mode and published ports. Read [Use existing data](rust-migration.md#use-existing-data) before the first upgrade.
+
+**Upgrading a service named `gate`.** Retain the old container in the same project. Rename the service key in local Compose overrides to `ysnp`. Run the full `./upgrade.sh` once. The script creates the replacement without starting it, stops only this project's `gate`, starts `ysnp` and removes the stopped container without deleting volumes. The default local image is `ysnp:local`. Compose names the container `<project>-ysnp-1`. Update any service references in scripts or scrape targets, for example `http://ysnp:82/metrics`. The database filename remains `gate.sqlite`.
+
+If Docker cannot start the replacement, the old container stays stopped. Check `docker compose ps --all` and the error before continuing. Keep only one writer on the data directory. When both service names exist the script refuses to choose between them.
 
 1. Record the current image, Compose files, environment and mount paths. Save a [verified backup](backup.md). Keep a private offline snapshot including `master.key` and hidden files before switching runtimes.
 2. On the existing `rust-dev` branch run the following in the project directory.
@@ -25,15 +29,15 @@ Use the original checkout and Compose project. Check `git status --short` before
    ./upgrade.sh
    ```
 
-3. Review the build result and type `yes` when ready to recreate `gate`. The script builds and loads the replacement image before the restart prompt. A running service can continue serving during compilation. Stop a service caught in a startup loop with `docker compose stop gate` before retrying.
+3. Review the build result and type `yes` when ready to recreate `ysnp`. The script builds and loads the replacement image before the restart prompt. A running service can continue serving during compilation. Stop a service caught in a startup loop with `docker compose stop ysnp` before retrying.
 4. Check the mounted data, ports, administration, sign-in rules, HTTPS and streams. A previously configured installation should show its usual accounts. If it asks for first setup, stop it and verify the mount before continuing.
 
    ```sh
-   docker compose ps gate
-   docker compose logs --tail 30 gate
-   docker compose exec gate /usr/local/bin/ysnp-management healthcheck
-   docker compose exec gate /usr/local/bin/ysnp-management isolation
-   docker compose exec -T --user 0:0 gate /usr/local/bin/ysnp-supervisor update status
+   docker compose ps ysnp
+   docker compose logs --tail 30 ysnp
+   docker compose exec ysnp /usr/local/bin/ysnp-management healthcheck
+   docker compose exec ysnp /usr/local/bin/ysnp-management isolation
+   docker compose exec -T --user 0:0 ysnp /usr/local/bin/ysnp-supervisor update status
    ```
 
 `./upgrade.sh --rebuild-image` is the explicit form. `./update.sh` remains a compatibility entry point. Use `--compose-ports` only to replace existing publications with the current Compose configuration. Keep any host-specific settings for [later manual commands](rust-migration.md#manual-compose-commands).
@@ -67,7 +71,7 @@ These commands stage a release. Activation is a separate decision. Verify the pr
 | --- | --- |
 | Restart application | Restarts the Rust application services, ends application sessions and closes relayed streams. Angie stays up. Use a container restart if the generated configuration also changes. |
 | Restart Angie | Checks configuration and replaces the engine and workers. HTTP connections and TLS streams can close. |
-| Restart Docker | Stops the processes in `gate`. The Docker restart policy is responsible for bringing that container back. Keep terminal access for `docker compose restart gate`. |
+| Restart Docker | Stops the processes in `ysnp`. The Docker restart policy is responsible for bringing that container back. Keep terminal access for `docker compose restart ysnp`. |
 
 Respect the busy indication during certificate jobs, restores and maintenance. Wait for the service to become ready and sign in again when required. An external host restart or process failure can interrupt a job.
 
@@ -78,8 +82,8 @@ The private `updates` volume keeps verified releases and the selected, previous 
 The supervisor validates a new trial and can return to the previous selection after a failed start. A trusted operator can also request the previous application selection if it is still compatible with the installation.
 
 ```sh
-docker compose exec -T --user 0:0 gate /usr/local/bin/ysnp-supervisor update status
-docker compose exec -T --user 0:0 gate /usr/local/bin/ysnp-supervisor update rollback
+docker compose exec -T --user 0:0 ysnp /usr/local/bin/ysnp-supervisor update status
+docker compose exec -T --user 0:0 ysnp /usr/local/bin/ysnp-supervisor update rollback
 ./upgrade.sh --restart
 ```
 
@@ -111,7 +115,7 @@ Use these exports before installation or recreation. If you already use custom f
 Release operators use [scripts/sign-app.sh](../scripts/sign-app.sh) on a clean checkout and a local Linux image built from that exact commit. Supply `release` or `prerelease`, the tag, an absolute private key path, an absolute new output directory and optionally the local image name.
 
 ```sh
-./scripts/sign-app.sh release v1.2.3 /secure/signing.key /secure/release-amd64 ysnp-rust-gate:local
+./scripts/sign-app.sh release v1.2.3 /secure/signing.key /secure/release-amd64 ysnp:local
 ```
 
 The operator-owned Ed25519 key must have mode 0400 or 0600 and match [the trusted public key](../dockerbuild/update-signing.pub). Keep the key and output outside the checkout. Only public material is used in Docker. The script checks the image revision, extracts the five executables, verifies the generated manifest against the files, signs it outside Docker and verifies the signature.

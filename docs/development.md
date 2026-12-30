@@ -16,7 +16,7 @@ Use the `rust-dev` checkout. Keep the `main` branch as the Ruby reference. Do al
 Use a local AMD64 or ARM64 Linux Docker daemon with a working CFS CPU quota, Compose v2.24.4 or newer and Buildx. For the running service the kernel must support Landlock ABI 3 or later and seccomp user notification. Use a private checkout on a filesystem that permits build scripts to execute.
 
 ```sh
-YSNP_RUST_IMAGE=ysnp-rust-gate:local sh dockerbuild/rust/build.sh
+YSNP_RUST_IMAGE=ysnp:local sh dockerbuild/rust/build.sh
 ```
 
 This creates the local image without starting the gateway. The temporary compiler runs at idle priority with [a 50% CPU limit](rust-migration.md#build-cpu-limit). It reads the Rust sources and embedded assets, never the active installation. The compiler cache lives in `./rust/build/compile`. The five static programs in `./rust/build` are also copied into the runtime image. The build rechecks the inputs and output digests on subsequent runs. Do not copy binaries or caches between untrusted checkouts.
@@ -31,11 +31,11 @@ export COMPOSE_FILE=compose.yaml:compose.dev.yaml
 export YSNP_DATA_DIR="$PWD/data-dev"
 docker compose config --quiet
 ./install.sh
-docker compose ps gate
-docker compose logs --tail 30 gate
+docker compose ps ysnp
+docker compose logs --tail 30 ysnp
 ```
 
-Compare the console's certificate fingerprint in a private terminal and open `https://127.0.0.1:28081`. When the enrollment page is ready, run `docker compose exec gate /usr/local/bin/ysnp-management setup-token`. The development overlay publishes HTTP on 28080, HTTPS on 28443/TCP and UDP, and the HTTP metrics endpoint on 28082. Keep the metrics credential private.
+Compare the console's certificate fingerprint in a private terminal and open `https://127.0.0.1:28081`. When the enrollment page is ready, run `docker compose exec ysnp /usr/local/bin/ysnp-management setup-token`. The development overlay publishes HTTP on 28080, HTTPS on 28443/TCP and UDP, and the HTTP metrics endpoint on 28082. Keep the metrics credential private.
 
 For the read-only, isolated routing exercise see [loopback preview](rust-migration.md#loopback-preview). Keep the preview and development data separate. Never run two writers against the same installation.
 
@@ -65,6 +65,6 @@ taskset -c 0 nice -n 19 ionice -c 3 chrt --idle 0 cargo test \
 sh dockerbuild/test/compose_scripts.sh
 ```
 
-The script tests use a mock Docker CLI. For a live browser check, build `ysnp-rust-gate:local` locally, install Python Playwright and Chromium, then run `python3 dockerbuild/test/managed.py --run`. It uses a separate Compose project and disposable storage. The optional `sh dockerbuild/test/rust_preview.sh --run` builds and checks the isolated preview. Neither installation nor upgrade invokes these suites.
+The script tests use a mock Docker CLI. For a live browser check, build `ysnp:local` locally, install Python Playwright and Chromium, then run `python3 dockerbuild/test/managed.py --run`. It uses a separate Compose project and disposable storage. The optional `sh dockerbuild/test/rust_preview.sh --run` builds and checks the isolated preview. Neither installation nor upgrade invokes these suites.
 
 Review [validation limits](rust-migration.md#validation) before relying on an emulated run for a release. The legacy Ruby workflows belong to the reference branch.

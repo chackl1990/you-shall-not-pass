@@ -60,13 +60,13 @@ The host controls its mount ownership, mode and ACLs. The gateway does not requi
 
 The argument is the absolute directory on the Docker host. It must already exist. For subsequent manual Compose invocations set `YSNP_DATA_DIR=/data` in the project's private `.env` or export it in the shell. Keep the same Compose project name. The `--data` option belongs to the read-only preview.
 
-**Within an existing Compose project**, keep the original project name and the existing `gate` container. Stop it, take the offline backup, and switch the trusted checkout to `rust-dev`. Preserve any custom Compose files and review their mounts. Remove any obsolete `/app` bind from private overrides. Then run
+**Within an existing Compose project**, keep the original project name and the existing container. Stop it, take the offline backup, and switch the trusted checkout to `rust-dev`. Preserve any custom Compose files and review their mounts. Remove any obsolete `/app` bind from private overrides. Then run
 
 ```sh
 ./upgrade.sh
 ```
 
-The script discovers the previous writable bind or named volume, host network, read-only NPM source, mounted tokens and published ports. It builds first and asks before recreating `gate`. A stopped container is sufficient. Removing it with `docker compose down` loses the mount information used for discovery. See [manual Compose examples](docs/rust-migration.md#manual-compose-commands).
+The script discovers the previous writable bind or named volume, host network, read-only NPM source, mounted tokens and published ports. It builds first and asks before starting `ysnp`. The first upgrade from `gate` prepares the new container, stops the old one and removes it after Docker starts `ysnp`. Rename the service key in any private Compose override from `gate` to `ysnp` before upgrading. A stopped container is sufficient. Removing it with `docker compose down` loses the mount information used for discovery. See [manual Compose examples](docs/rust-migration.md#manual-compose-commands).
 
 The Rust service takes the same exclusive installation lock as Ruby. It checks the key, updates the schema in place and clears temporary browser grants. **Sign in with the existing administrator.** No setup token or NPM import is required. The Rust service does not execute operator-supplied Ruby code. Recreate any local DNS extensions as [JSON providers](docs/dns-providers.md). Keep a test copy isolated from production upstreams, DNS APIs and certificate issuance.
 
@@ -75,14 +75,14 @@ The Rust service takes the same exclusive installation lock as Ruby. It checks t
 Check startup in a private terminal.
 
 ```sh
-docker compose ps gate
-docker compose logs --tail 30 gate
+docker compose ps ysnp
+docker compose logs --tail 30 ysnp
 ```
 
 Wait for the local TLS certificate fingerprint. Open `https://SERVER-IP:81` and compare the SHA-256 fingerprint before trusting the certificate. For a fresh installation only, generate a one-time token.
 
 ```sh
-docker compose exec gate /usr/local/bin/ysnp-management setup-token
+docker compose exec ysnp /usr/local/bin/ysnp-management setup-token
 ```
 
 Enter it on the setup screen and create the administrator. The token expires after ten minutes. A new token or restart invalidates the previous one. Store any recovery codes privately.
@@ -92,17 +92,17 @@ Enter it on the setup screen and create the administrator. The token expires aft
 For the running service, use the absolute binary path.
 
 ```sh
-docker compose exec gate /usr/local/bin/ysnp-management --help
-docker compose exec gate /usr/local/bin/ysnp-management healthcheck
-docker compose exec gate /usr/local/bin/ysnp-management isolation
+docker compose exec ysnp /usr/local/bin/ysnp-management --help
+docker compose exec ysnp /usr/local/bin/ysnp-management healthcheck
+docker compose exec ysnp /usr/local/bin/ysnp-management isolation
 ```
 
-For offline work, stop `gate` and use the same project, data mount and overlays. The image entry point accepts a restricted set of management commands.
+For offline work, stop `ysnp` and use the same project, data mount and overlays. The image entry point accepts a restricted set of management commands.
 
 ```sh
-docker compose stop gate
-docker compose run --rm --no-deps --pull never gate ysnp-management status
-docker compose start gate
+docker compose stop ysnp
+docker compose run --rm --no-deps --pull never ysnp ysnp-management status
+docker compose start ysnp
 ```
 
 Check the [offline recovery guide](docs/recovery.md) before changing an account, restoring data or removing a lock. A second writer is rejected while a running gateway owns the installation lock.
@@ -426,7 +426,7 @@ Monitoring is on by default. Angie writes temporary access data in RAM. **Turnin
 
 ## Uninstall
 
-**To stop temporarily**, use `docker compose stop gate`. Resume with `docker compose start gate`. To uninstall, follow the steps below.
+**To stop temporarily**, use `docker compose stop ysnp`. Resume with `docker compose start ysnp`. To uninstall, follow the steps below.
 
 1. Move traffic away and remove DNS records, port forwards and monitoring jobs that point to this instance. Removing the container does not switch traffic back to NPM.
 2. Create and verify a last backup. Copy it somewhere outside the checkout. Save any logs, Compose overrides, secrets and local code changes you need separately.
@@ -470,7 +470,7 @@ Browse the [handbook](docs/README.md) or open the `docs` folder as an Obsidian v
 
 ## Development and deployment options
 
-See [local development](docs/development.md) for isolated Compose ports and the optional loopback preview. Build a local image with `YSNP_RUST_IMAGE=ysnp-rust-gate:local sh dockerbuild/rust/build.sh`. Keep the same CPU ceiling on local Cargo builds. On a host with a two-CPU allowance, bind Cargo and its children to one allowed CPU.
+See [local development](docs/development.md) for isolated Compose ports and the optional loopback preview. Build a local image with `YSNP_RUST_IMAGE=ysnp:local sh dockerbuild/rust/build.sh`. Keep the same CPU ceiling on local Cargo builds. On a host with a two-CPU allowance, bind Cargo and its children to one allowed CPU.
 
 ## Verification
 

@@ -1,6 +1,6 @@
 # Use only a consistent, offline NPM snapshot separate from the installation.
 services:
-  gate:
+  ysnp:
     volumes:
       - type: bind
         source: ${YSNP_NPM_DIR:?Set YSNP_NPM_DIR to an existing NPM snapshot directory}

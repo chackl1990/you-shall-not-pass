@@ -1,8 +1,8 @@
 # Build the local image with ./install.sh or ./upgrade.sh.
 # The built-in supervisor is PID 1 and holds the exclusive data lock.
 services:
-  gate:
-    image: ${YSNP_IMAGE:-ysnp-rust-gate:local}
+  ysnp:
+    image: ${YSNP_IMAGE:-ysnp:local}
     pull_policy: never
     restart: unless-stopped
     user: "0:0"

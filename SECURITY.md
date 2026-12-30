@@ -4,7 +4,7 @@
 
 The service runs [Angie and five Rust programs](docs/architecture.md) in one Docker container. The Docker host, operator, build inputs, image, update volume, private keys and supervisor are trusted. A successful build, signature check or startup cannot establish that the saved policy is suitable for the network.
 
-The standard installation opens **one writable installation** at `/data`. Preserve `gate.sqlite`, the matching `master.key`, certificates, backups and hidden files together. Never run two writers. Use an independent snapshot before [upgrading from Ruby](docs/rust-migration.md#use-existing-ruby-data). There is no in-place downgrade. A [recovery command](docs/recovery.md) needs the same mount and an inactive service.
+The standard installation opens **one writable installation** at `/data`. Preserve `gate.sqlite`, the matching `master.key`, certificates, backups and hidden files together. Never run two writers. Use an independent snapshot before [upgrading from Ruby](docs/rust-migration.md#use-existing-data). There is no in-place downgrade. A [recovery command](docs/recovery.md) needs the same mount and an inactive service.
 
 Landlock limits what the confined processes can do on this host. It cannot protect the database or keys from local users with access to the underlying mount. The installer and runtime preserve existing directory permissions. Keep other host users and untrusted containers away from this data. New secrets and backups are created with restrictive permissions.
 

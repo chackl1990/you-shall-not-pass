@@ -24,7 +24,7 @@ cd -P -- "$(dirname -- "$0")/.."
 [[ $key != "$PWD"/* && $dest != "$PWD"/* && $dest != "$PWD" && -d $parent && $parent != *,* ]] || fail 'Choose existing parent directories outside the checkout.'
 sha=$(git rev-parse --verify HEAD)
 [[ $sha =~ ^[0-9a-f]{40}$ && -z $(git status --porcelain --untracked-files=normal) ]] || fail 'Use a clean checkout of the exact reviewed commit.'
-image=${5:-ysnp-rust-gate:local}
+image=${5:-ysnp:local}
 info=$(docker image inspect --format '{{.Id}} {{.Os}} {{.Architecture}}' -- "$image")
 read -r id os arch <<< "$info"
 [[ $os == linux && $id =~ ^sha256:[0-9a-f]{64}$ ]] || fail 'Expected a local Linux image.'

@@ -82,15 +82,15 @@ Enable each service in isolation. Compare the source and destination with valid,
 After administrator setup run the following from the project directory with the local image built. The CLI takes an exclusive offline lock. Review the first report before running the import. Keep the source immutable between commands because the CLI does not pass the console’s preview token between invocations.
 
 ```sh
-docker compose stop gate
-docker compose run --rm --no-deps -v "$PWD/../snapshot:/migration:ro" --pull never gate ysnp-management migration preview
+docker compose stop ysnp
+docker compose run --rm --no-deps -v "$PWD/../snapshot:/migration:ro" --pull never ysnp ysnp-management migration preview
 ```
 
 After reviewing the report, set `SNAPSHOT_TOKEN` to the complete `snapshot` value in the report. This pins both the database and certificate files. Use the same Compose settings as the stopped service.
 
 ```sh
-docker compose run --rm --no-deps -v "$PWD/../snapshot:/migration:ro" --pull never gate ysnp-management migration import "$SNAPSHOT_TOKEN"
-docker compose start gate
+docker compose run --rm --no-deps -v "$PWD/../snapshot:/migration:ro" --pull never ysnp ysnp-management migration import "$SNAPSHOT_TOKEN"
+docker compose start ysnp
 ```
 
 Use the [local checks](development.md#local-checks) for conversion fixtures. Rehearse the full workflow on an isolated copy before cutover. Confirm that the staged services are disabled and review each access policy and certificate before enabling a listener.

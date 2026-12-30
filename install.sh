@@ -8,7 +8,7 @@ case ${1:-} in
     --help|-h)
         echo 'Usage: ./install.sh [--manage-data DIR | --volume] [--migration DIR] [--host]'
         echo 'Default: bridge networking and writable ./data. Take an offline backup before migrating an existing installation.'
-        echo 'Use --manage-data /data for an existing writable host directory. Keep Ruby stopped.'
+        echo 'Use --manage-data /data for an existing writable host directory. Stop the previous container first.'
         echo '       ./install.sh --preview [--data DIR] for an isolated local preview.'
         exit 0 ;;
 esac

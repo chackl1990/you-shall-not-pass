@@ -105,7 +105,7 @@ fn content(e: &Editor<'_>, v: &Value, message: &str) -> Result<String> {
             e,
             "restart",
             "Restart Docker",
-            "Stop all services. Docker must have an automatic restart policy. Keep access to the host so you can run docker compose restart gate.",
+            "Stop all services. Docker must have an automatic restart policy. Keep access to the host so you can run docker compose restart ysnp.",
             "",
             app || engine,
             busy

@@ -12,7 +12,7 @@ tags:
 
 ## What starts
 
-In the default deployment, `./install.sh` builds the image and starts one writable service named `gate`. The private preview below is optional. Its loopback addresses, read-only snapshot and test routing apply only when the preview is explicitly selected.
+In the default deployment, `./install.sh` builds the image and starts one writable service named `ysnp`. The private preview below is optional. Its loopback addresses, read-only snapshot and test routing apply only when the preview is explicitly selected.
 
 - [ysnp-supervisor](../rust/src/bin/ysnp-supervisor.rs) runs as PID 1, owns the installation lock, starts Angie and service workers, brokers operations and verifies application updates. Its Angie guard checks the sandbox before executing the engine.
 - [ysnp-management](../rust/src/bin/ysnp-management.rs) serves the console and API. Its other roles enforce access, import NPM data, manage local lists, serve metrics, archive logs, refresh sources and handle snapshots.

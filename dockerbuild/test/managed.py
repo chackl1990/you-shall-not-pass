@@ -12,7 +12,7 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
-IMAGE = "ysnp-rust-gate:local"
+IMAGE = "ysnp:local"
 
 
 def port():
@@ -33,7 +33,7 @@ class Site:
                     if not k.startswith(("YSNP_", "GATE_", "NRG_", "COMPOSE_"))}
         self.env["COMPOSE_DISABLE_ENV_FILE"] = "1"
         self.override = f"""services:
-  gate:
+  ysnp:
     restart: "no"
     environment:
       YSNP_PORTAL_WORKERS: "2"
@@ -61,23 +61,23 @@ networks:
 
     def verify(self):
         cfg = json.loads(self.compose("config", "--format", "json").stdout)
-        gate = cfg["services"]["gate"]
-        mounts = {x.split(":", 1)[0] for x in gate["tmpfs"]}
-        ports = {(p.get("host_ip"), p["target"], int(p["published"])) for p in gate["ports"]}
-        if (cfg["name"] != self.project or set(cfg["services"]) != {"gate"}
+        ysnp = cfg["services"]["ysnp"]
+        mounts = {x.split(":", 1)[0] for x in ysnp["tmpfs"]}
+        ports = {(p.get("host_ip"), p["target"], int(p["published"])) for p in ysnp["ports"]}
+        if (cfg["name"] != self.project or set(cfg["services"]) != {"ysnp"}
                 or set(cfg["networks"]) != {"default"}
                 or cfg["networks"]["default"].get("name") != self.project + "_default"
                 or cfg["networks"]["default"].get("internal") is not True
                 or cfg["networks"]["default"].get("external")
-                or gate.get("image") != IMAGE or not gate.get("read_only")
-                or any(gate.get(k) for k in ("volumes", "volumes_from", "build", "secrets", "configs",
+                or ysnp.get("image") != IMAGE or not ysnp.get("read_only")
+                or any(ysnp.get(k) for k in ("volumes", "volumes_from", "build", "secrets", "configs",
                                              "privileged", "network_mode", "devices", "container_name"))
                 or not {"/data", "/run/ysnp-jobs", "/var/lib/ysnp-updates"} <= mounts
                 or ports != {("127.0.0.1", 81, self.admin), ("127.0.0.1", 82, self.metrics)}):
             raise RuntimeError("Unexpected local test configuration")
 
     def ready(self):
-        cmd = ["exec", "-T", "gate", "/usr/local/bin/ysnp-management"]
+        cmd = ["exec", "-T", "ysnp", "/usr/local/bin/ysnp-management"]
         end = time.monotonic() + 120
         while self.compose(*cmd, "healthcheck", check=False).returncode:
             if time.monotonic() >= end:
@@ -224,7 +224,7 @@ def main():
     if site.compose("ps", "--all", "--quiet").stdout.strip():
         raise SystemExit("Refusing to reuse a test installation")
     try:
-        site.compose("up", "--detach", "--no-build", "--pull", "never", "gate")
+        site.compose("up", "--detach", "--no-build", "--pull", "never", "ysnp")
         token = site.ready()
         with sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path=shutil.which("chromium"),

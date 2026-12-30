@@ -25,27 +25,38 @@ if [ "${YSNP_PREVIEW:-}" = 1 ]; then
 else
     test "$COMPOSE_PROJECT_NAME" = production
     case "$*" in
-        'compose exec -T --user 0:0 gate /usr/local/bin/ysnp-supervisor update stage '*)
+        'compose exec -T --user 0:0 ysnp /usr/local/bin/ysnp-supervisor update stage '*)
             echo "$*" >>"$TEST_ROOT/calls"
             exit "${STAGE:-0}" ;;
     esac
     test "${COMPOSE_REMOVE_ORPHANS:-}" = 0
-    test "$YSNP_IMAGE" = ysnp-rust-gate:local
+    test "$YSNP_IMAGE" = ysnp:local
     case "$1" in
         compose)
             shift
             echo "$*" >>"$TEST_ROOT/calls"
             case "$*" in
-                'ps --all --quiet gate') echo "${CONTAINER:-}" ;;
-                'up -d --no-deps --no-build --pull never --no-recreate gate'|'up -d --no-deps --no-build --pull never --force-recreate gate'|'restart --no-deps gate')
+                'config --services') printf '%s\n' "${SERVICES-ysnp}" ;;
+                'ps --all --orphans=true --no-trunc --format {{.Service}} {{.ID}}')
+                    if [ -n "${CONTAINER:-}" ]; then printf '%s %s\n' "${SERVICE-ysnp}" "$CONTAINER"; fi
+                    if [ -n "${EXTRA:-}" ]; then printf '%s %s\n' "$EXTRA" "$CONTAINER"; fi ;;
+                'start ysnp') test "$COMPOSE_IGNORE_ORPHANS" = 1; exit "${START:-0}" ;;
+                'up --no-start --no-deps --no-build --pull never --no-recreate ysnp'|'up -d --no-deps --no-build --pull never --no-recreate ysnp'|'up -d --no-deps --no-build --pull never --force-recreate ysnp'|'restart --no-deps ysnp')
                     printf '%s\n' "$COMPOSE_FILE" "${YSNP_DATA_DIR:-}" "${YSNP_DATA_VOLUME:-}" "${YSNP_NPM_DIR:-}" "${YSNP_METRICS_TOKEN_PATH:-}" "${YSNP_GITHUB_TOKEN_PATH:-}" >>"$TEST_ROOT/binds"
-                    case "$COMPOSE_FILE" in *:-) cat >"$TEST_ROOT/ports" ;; esac ;;
-                'ps gate') ;;
+                    case "$COMPOSE_FILE" in *:-) cat >"$TEST_ROOT/ports" ;; esac
+                    exit "${PREPARE:-0}" ;;
+                'ps ysnp') ;;
                 *) exit 88 ;;
             esac
             exit 0 ;;
+        stop|rm)
+            test "$SERVICE" = gate
+            test "$2" = "$CONTAINER" && test "$#" -eq 2
+            echo "$*" >>"$TEST_ROOT/calls"
+            exit 0 ;;
         inspect)
             case "$*" in
+                *'com.docker.compose.oneoff'*) echo "${ONEOFF-False}" ;;
                 *'/migration'*) echo "${MIGRATION_SOURCE:-}" ;;
                 *'/data'*) echo "${DATA_SOURCE:-}" ;;
                 *'.HostConfig.NetworkMode'*) echo "${NETWORK:-bridge}" ;;
@@ -95,8 +106,8 @@ if [ "$1" != compose ] && [ "$1" != inspect ]; then
         'exec buildx_buildkit_ysnp-rust-dev-half0 cat /sys/fs/cgroup/cpu.max') [ "${V1:-0}" = 0 ] || exit 1; echo "${EFFECTIVE:-${QUOTA:-400000}} 100000" ;;
         'exec buildx_buildkit_ysnp-rust-dev-half0 cat /sys/fs/cgroup/cpu/cpu.cfs_quota_us') echo "${EFFECTIVE:-${QUOTA:-400000}}" ;;
         'exec buildx_buildkit_ysnp-rust-dev-half0 cat /sys/fs/cgroup/cpu/cpu.cfs_period_us') echo 100000 ;;
-        'buildx build --builder ysnp-rust-dev-half --pull --output type=cacheonly --tag ysnp-rust-'*':local --build-arg GATE_REVISION='*' --file dockerbuild/rust/Dockerfile .') exit "${BUILD:-0}" ;;
-        'buildx build --builder ysnp-rust-dev-half --output type=docker,dest=- --tag ysnp-rust-'*':local --build-arg GATE_REVISION='*' --file dockerbuild/rust/Dockerfile .')
+        'buildx build --builder ysnp-rust-dev-half --pull --output type=cacheonly --tag ysnp'*':local --build-arg GATE_REVISION='*' --file dockerbuild/rust/Dockerfile .') exit "${BUILD:-0}" ;;
+        'buildx build --builder ysnp-rust-dev-half --output type=docker,dest=- --tag ysnp'*':local --build-arg GATE_REVISION='*' --file dockerbuild/rust/Dockerfile .')
             printf 'standalone-archive'
             exit "${EXPORT:-0}" ;;
         'image load --input '*'/ysnp-image.'*'/image.tar')
@@ -139,7 +150,7 @@ if [ "${YSNP_RUST_METRICS-0}" = 1 ]; then
 fi
 printf '%s\n' "$*" >>"$TEST_ROOT/calls"
 case "$*" in
-    *' gate'*|*'--remove-orphans'*|*' ruby '*) exit 85 ;;
+    *' ysnp'*|*' gate'*|*'--remove-orphans'*|*' ruby '*) exit 85 ;;
     'ps --all --quiet angie'|'ps --status running --quiet angie') echo "${CONTAINER:-}" ;;
     'restart --no-deps angie'|up*)
         printf '%s\n' "${YSNP_RUST_ROUTING-missing}" >>"$TEST_ROOT/routing" ;;
@@ -364,7 +375,7 @@ reject ./install.sh --manage-data fresh --migration fresh
 reject ./install.sh --manage-data fresh --data fresh
 reject ./install.sh --migration missing
 
-# Live install, conversion of an existing Ruby bind/volume and restart-only.
+# Live install, conversion of an existing bind/volume and restart-only.
 unset YSNP_PREVIEW YSNP_RUST_ROUTING YSNP_RUST_METRICS YSNP_DATA_DIR YSNP_DATA_VOLUME YSNP_NPM_DIR DATA_SOURCE MIGRATION_SOURCE
 reject ./upgrade.sh --yes
 reject ./install.sh --manage-data fresh --migration fresh
@@ -373,13 +384,14 @@ run_test ./install.sh --manage-data fresh --migration source --host
 grep -Fxq 'compose.yaml:compose.host.yaml:compose.data.yaml:compose.migration.yaml' binds
 grep -Fxq "$work/fresh" binds
 grep -Fxq "$work/source" binds
-grep -q '^up .*--no-recreate gate$' calls
+grep -q '^up .*--no-recreate ysnp$' calls
 grep -q '^buildx create .*cpu-quota=400000 ' calls
 grep -q '^buildx build .*--output type=cacheonly ' calls
 grep -q '^buildx build .*--output type=docker,dest=- ' calls
 grep -q '^image load --input ' calls
 EFFECTIVE=800000 reject ./install.sh
-export CONTAINER=existing
+CONTAINER=$(printf '%064d' 1)
+export CONTAINER
 reject ./install.sh
 reject ./upgrade.sh --yes
 DATA_SOURCE="bind false $work/fresh" reject ./upgrade.sh --yes
@@ -391,7 +403,7 @@ MIGRATION_SOURCE="bind false $work/source" NETWORK=host run_test ./upgrade.sh --
 grep -Fxq "$work/fresh" binds
 grep -Fxq "$work/source" binds
 grep -Fxq 'compose.yaml:compose.host.yaml:compose.data.yaml:compose.migration.yaml' binds
-grep -q '^up .*--force-recreate gate$' calls
+grep -q '^up .*--force-recreate ysnp$' calls
 export DATA_SOURCE='volume true production_data'
 reject ./upgrade.sh --manage-data fresh --yes
 printf 'yes\n' | run_test ./upgrade.sh
@@ -422,8 +434,35 @@ no_build
 run_test ./upgrade.sh --compose-ports --yes
 test ! -s ports
 run_test ./upgrade.sh --restart --yes
-grep -Fxq 'restart --no-deps gate' calls
+grep -Fxq 'restart --no-deps ysnp' calls
 if grep -Eq '^(buildx|info|up) ' calls; then exit 1; fi
+
+# Only the explicitly selected previous service may be retired. A prepare
+# failure must leave it running and a failed start must retain its container.
+SERVICE=gate reject ./install.sh
+SERVICE=gate reject ./upgrade.sh --restart --yes
+SERVICE=gate reject ./upgrade.sh
+SERVICE=gate EXTRA=ysnp reject ./upgrade.sh --yes
+ONEOFF=True reject ./upgrade.sh --yes
+SERVICES='gate
+ysnp' reject ./upgrade.sh --yes
+no_build
+export SERVICE=gate
+if PREPARE=1 run_test ./upgrade.sh --yes; then exit 1; fi
+if grep -Eq '^(stop|start|rm) ' calls; then exit 1; fi
+if START=1 run_test ./upgrade.sh --yes; then exit 1; fi
+grep -Fxq "stop $CONTAINER" calls
+if grep -Eq '^rm ' calls; then exit 1; fi
+EXTRA=unrelated run_test ./upgrade.sh --yes
+test "$(grep -E '^(up|stop|start|rm) ' calls)" = "up --no-start --no-deps --no-build --pull never --no-recreate ysnp
+stop $CONTAINER
+start ysnp
+rm $CONTAINER"
+grep -Fxq 'production_data' binds
+grep -Fq '  ysnp:' ports
+grep -Fq '"127.0.0.1:18081:81/tcp"' ports
+if grep -Eq '^down |--remove-orphans|^rm -' calls; then exit 1; fi
+unset SERVICE
 run_test ./upgrade.sh custom 2.8-rc1
 grep -q 'ysnp-supervisor update stage custom 2.8-rc1$' calls
 reject ./upgrade.sh custom ../bad

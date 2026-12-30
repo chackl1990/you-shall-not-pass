@@ -70,10 +70,10 @@ Restoring replaces the database, master key, certificates, local providers and c
 Use the identifier shown under **Backup file or directory**. With the default bind mount, a new project name still points to the same directory. Stop the service and keep the original directory intact. The example assumes a separate, empty destination next to the original. Replace BACKUP_NAME before running the restore.
 
 ```sh
-docker compose stop gate
+docker compose stop ysnp
 umask 077
 mkdir ./data-recovered
-docker compose run --rm --no-deps --pull never -v "$PWD/data:/previous:ro" -v "$PWD/data-recovered:/data" gate \
+docker compose run --rm --no-deps --pull never -v "$PWD/data:/previous:ro" -v "$PWD/data-recovered:/data" ysnp \
   ysnp-management backup restore /previous/backups/BACKUP_NAME
 ```
 
@@ -95,12 +95,12 @@ fresh filename ending in `.zip` for each backup. A destination without this suff
 ```sh
 umask 077
 mkdir -p "$PWD/backups"
-docker compose stop gate
-docker compose run --rm --no-deps --pull never -v "$PWD/backups:/backups" gate \
+docker compose stop ysnp
+docker compose run --rm --no-deps --pull never -v "$PWD/backups:/backups" ysnp \
   ysnp-management backup create /backups/before-change.zip
-docker compose run --rm --no-deps --pull never -v "$PWD/backups:/backups:ro" gate \
+docker compose run --rm --no-deps --pull never -v "$PWD/backups:/backups:ro" ysnp \
   ysnp-management backup verify /backups/before-change.zip
-docker compose start gate
+docker compose start ysnp
 ```
 
 The CLI validates the copied SQLite database and key, discards browser
@@ -115,11 +115,11 @@ application's legacy certificate links. The archive reader accepts only the expe
 Use the same image version as the original installation. Keep the previous service stopped and its storage intact. The CLI refuses to overwrite an existing installation. Use a fresh destination on every attempt.
 
 ```sh
-docker compose stop gate
+docker compose stop ysnp
 umask 077
 mkdir ./data-recovered
 docker compose run --rm --no-deps --pull never -v "$PWD/data-recovered:/data" \
-  -v "$PWD/backups:/backups:ro" gate \
+  -v "$PWD/backups:/backups:ro" ysnp \
   ysnp-management backup restore /backups/before-change.zip
 ```
 

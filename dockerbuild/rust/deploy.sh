@@ -47,7 +47,7 @@ ysnp_preserve_ports() {
             if (parts[2] == "tcp" && !(parts[1] in public)) public[parts[1]] = $2
         }
         END {
-            print "services:\n  gate:\n    ports: !override" (entries ? entries : " []")
+            print "services:\n  ysnp:\n    ports: !override" (entries ? entries : " []")
             if (public[80] || public[443] || public[82]) {
                 print "    environment:"
                 if (public[80]) print "      YSNP_HTTP_PUBLIC_PORT: \"${YSNP_HTTP_PUBLIC_PORT:-" public[80] "}\""
@@ -55,6 +55,23 @@ ysnp_preserve_ports() {
                 if (public[82]) print "      YSNP_METRICS_PUBLIC_PORT: \"${YSNP_METRICS_PUBLIC_PORT:-" public[82] "}\""
             }
         }'
+}
+# Compose still reports the former service as an orphan of this project.
+# Match only those two names and refuse to guess between multiple installations.
+ysnp_existing() {
+    rows=$(docker compose ps --all --orphans=true --no-trunc --format '{{.Service}} {{.ID}}') || return 1
+    printf '%s\n' "$rows" | awk '
+        $1 == "ysnp" || $1 == "gate" {
+            if (++found != 1 || NF != 2 || length($2) != 64 || $2 ~ /[^0-9a-f]/) exit 1
+            print $1, $2
+        }'
+}
+ysnp_compose() {
+    if [ -n "$bindings" ]; then
+        printf '%s\n' "$bindings" | COMPOSE_FILE="${COMPOSE_FILE}:-" docker compose "$@"
+    else
+        docker compose "$@"
+    fi
 }
 ysnp_keep_secret() {
     # Inspect only the mount description. No token contents enter the shell.
@@ -101,17 +118,28 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 cd -P -- "$(dirname -- "$0")/../.."
-export COMPOSE_REMOVE_ORPHANS=0 YSNP_IMAGE=ysnp-rust-gate:local YSNP_RUST_IMAGE=ysnp-rust-gate:local
-existing=$(docker compose ps --all --quiet gate)
+export COMPOSE_REMOVE_ORPHANS=0 YSNP_IMAGE=ysnp:local YSNP_RUST_IMAGE=ysnp:local
+services=$(docker compose config --services) || fail 'Check Compose files. Rename gate to ysnp in local service overrides.'
+if printf '%s\n' "$services" | grep -Fxq gate || ! printf '%s\n' "$services" | grep -Fxq ysnp; then
+    fail 'Rename gate to ysnp in local Compose files before continuing.'
+fi
+previous=$(ysnp_existing) || fail 'Cannot identify one installation. Check docker compose ps --all for gate and ysnp.'
+service=${previous%% *}
+existing=${previous#* }
+if [ -n "$existing" ]; then
+    oneoff=$(docker inspect --type container --format '{{index .Config.Labels "com.docker.compose.oneoff"}}' "$existing")
+    case "$oneoff" in False|false) ;; *) fail 'Refusing to replace a one-off container.' ;; esac
+fi
 case "$action" in
     install)
-        [ -z "$existing" ] || fail 'A gate container already exists in this project. Use ./upgrade.sh.'
+        [ -z "$existing" ] || fail 'An installation already exists in this project. Use ./upgrade.sh.'
         if [ -z "$selected" ] && [ "$volume" = 0 ] && [ -L ./data ]; then fail 'Refusing a symbolic link for ./data.'; fi ;;
     restart)
-        [ -n "$existing" ] || fail 'No gate container in this project.'
+        [ -n "$existing" ] || fail 'No ysnp container in this project.'
+        [ "$service" = ysnp ] || fail 'Run ./upgrade.sh once to migrate gate to ysnp before using --restart.'
         [ -z "$selected$migration" ] && [ "$host$volume" = 00 ] || fail 'A restart preserves all mounts and ports. Use --rebuild-image to change them.' ;;
     rebuild)
-        [ -n "$existing" ] || fail 'No gate container in this project. Use ./install.sh first.'
+        [ -n "$existing" ] || fail 'No ysnp container in this project. Use ./install.sh first.'
         # Recover only mount and network metadata, never environment secrets.
         mount=$(docker inspect --type container --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Type}} {{.RW}} {{if eq .Type "volume"}}{{.Name}}{{else}}{{.Source}}{{end}}{{end}}{{end}}' "$existing")
         case "$mount" in
@@ -164,25 +192,34 @@ if [ "$action" != restart ]; then
 fi
 if [ "$action" != install ] && [ "$yes" != 1 ]; then
     echo 'Active clients will disconnect. Keep a private backup and wait for certificate operations to finish.'
-    printf 'Type yes to restart gate: '
+    if [ "$service" = gate ]; then
+        echo 'This replaces gate with ysnp in the same project and preserves the data mount.'
+    fi
+    printf 'Type yes to restart ysnp: '
     IFS= read -r answer && [ "$answer" = yes ] || fail 'Container left unchanged.'
 fi
-current=$(docker compose ps --all --quiet gate)
-[ "$current" = "$existing" ] || fail 'The gate container changed during preparation.'
+current=$(ysnp_existing) || fail 'Cannot identify the original container.'
+[ "$current" = "$previous" ] || fail 'The container changed during preparation.'
 case "$action" in
-    install) docker compose up -d --no-deps --no-build --pull never --no-recreate gate ;;
-    restart) docker compose restart --no-deps gate ;;
+    install) docker compose up -d --no-deps --no-build --pull never --no-recreate ysnp ;;
+    restart) docker compose restart --no-deps ysnp ;;
     rebuild)
-        if [ -n "$bindings" ]; then
-            printf '%s\n' "$bindings" | COMPOSE_FILE="${COMPOSE_FILE}:-" docker compose up -d --no-deps --no-build --pull never --force-recreate gate
+        if [ "$service" = gate ]; then
+            # Prepare without starting a second writer. Stop and retire only
+            # the previous project container, never other orphans or volumes.
+            export COMPOSE_IGNORE_ORPHANS=1
+            ysnp_compose up --no-start --no-deps --no-build --pull never --no-recreate ysnp
+            docker stop "$existing" >/dev/null
+            docker compose start ysnp || fail 'Start failed. The previous gate container is stopped and its data retained. Check docker compose ps --all.'
+            docker rm "$existing" >/dev/null
         else
-            docker compose up -d --no-deps --no-build --pull never --force-recreate gate
+            ysnp_compose up -d --no-deps --no-build --pull never --force-recreate ysnp
         fi ;;
 esac
-docker compose ps gate
-echo 'Use docker compose logs --tail 30 gate in a private terminal to verify the management TLS fingerprint.'
+docker compose ps ysnp
+echo 'Use docker compose logs --tail 30 ysnp in a private terminal to verify the management TLS fingerprint.'
 echo 'Use the published management port shown above (default https://SERVER-IP:81) from a trusted network.'
 echo 'Sign in with an existing management account.'
 echo 'Only for a new installation, issue a single-use token in a private terminal. It expires in 10 minutes.'
-echo 'docker compose exec gate /usr/local/bin/ysnp-management setup-token'
+echo 'docker compose exec ysnp /usr/local/bin/ysnp-management setup-token'
 echo 'Reuse the same Compose overlays and data directory when recreating the service.'

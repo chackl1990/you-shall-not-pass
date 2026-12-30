@@ -23,7 +23,7 @@ case ${1:-} in
             *) [ "$#" -eq 1 ] || exit 2 ;;
         esac
         cd "$base"
-        docker compose exec -T --user 0:0 gate /usr/local/bin/ysnp-supervisor update stage "$@"
+        docker compose exec -T --user 0:0 ysnp /usr/local/bin/ysnp-supervisor update stage "$@"
         echo 'Use ./upgrade.sh --restart when ready to activate this release.' ;;
     --restart) shift; exec sh "$base/dockerbuild/rust/deploy.sh" restart "$@" ;;
     --rebuild-image) shift; exec sh "$base/dockerbuild/rust/deploy.sh" rebuild "$@" ;;

@@ -28,7 +28,7 @@ Angie forwards public sign-in requests to the private gateway. [Public](../rust/
 
 | Mode | Browser interaction | Server decision |
 | --- | --- | --- |
-| First setup | Open `/_gate/setup` and submit username, token, password and confirmation | Only while uninitialized. Obtain a one-use, ten-minute token with `docker compose exec gate /usr/local/bin/ysnp-management setup-token` |
+| First setup | Open `/_gate/setup` and submit username, token, password and confirmation | Only while uninitialized. Obtain a one-use, ten-minute token with `docker compose exec ysnp /usr/local/bin/ysnp-management setup-token` |
 | GUI password | Username and password, optionally Remember me | Check enabled identity, service membership and password. Apply any required change or second factor |
 | GUI with TOTP | Password followed by verification or enrollment | Keep a pending ticket until the second step succeeds |
 | TOTP Only | Code without username, recovery or Remember me | Check enabled service keys. Apply network and service protection without a named account |

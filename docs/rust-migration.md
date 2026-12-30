@@ -21,22 +21,22 @@ Run one of the following from the project directory.
 - Add `--migration /srv/npm-snapshot` to mount a [separate NPM snapshot](migration.md) read-only. You do not need this for a Ruby installation.
 - Add `--host` for Linux host networking. Docker port mappings do not protect listeners in this mode.
 
-Use `docker compose ps gate` and `docker compose logs --tail 30 gate` privately. Wait for the TLS certificate fingerprint. Compare it with the certificate at `https://SERVER-IP:81`. A cold build may take considerably longer than a restart.
+Use `docker compose ps ysnp` and `docker compose logs --tail 30 ysnp` privately. Wait for the TLS certificate fingerprint. Compare it with the certificate at `https://SERVER-IP:81`. A cold build may take considerably longer than a restart.
 
 On a new installation generate one single-use setup token.
 
 ```sh
-docker compose exec gate /usr/local/bin/ysnp-management setup-token
+docker compose exec ysnp /usr/local/bin/ysnp-management setup-token
 ```
 
 Enter it and the new account details on the setup screen within ten minutes. A replacement token or service restart invalidates the previous token. An existing installation uses its current management accounts.
 
-## Use existing Ruby data
+## Use existing data
 
 Keep the independent reference checkout on `main`. Preserve the existing Compose project name and any override files. A separate clone with a different default project name cannot discover a previous service automatically.
 
 1. In the existing console, create and verify a backup. Keep an encrypted copy outside the host. Save the original Compose files, environment and separately mounted secrets.
-2. Run `docker compose stop gate` in the original project. Keep the stopped container so the upgrade script can inspect its mount. A consistent offline copy must include hidden files, certificate directories and the matching `master.key`. Never point two gateways at the same data.
+2. In the original project, stop the current service with `docker compose stop ysnp` (or `docker compose stop gate` before the service rename). Keep the stopped container so the upgrade script can inspect its mount. A consistent offline copy must include hidden files, certificate directories and the matching `master.key`. Never point two gateways at the same data.
 3. For a rehearsal, securely copy the entire stopped directory with ownership, modes and links intact. Keep this copy isolated from production traffic, certificate authorities and DNS provider APIs. Existing scheduled work can resume on startup.
 4. Choose one path below. The Rust supervisor takes the installation lock, checks the database against its key, applies additive schema changes and discards temporary grants. A partial database or an incorrect key stops startup. Keep the untouched snapshot for recovery.
 5. Sign in with the previous administrator. Check the management certificate fingerprint, host assignments, application lists, certificate coverage and backups before introducing traffic.
@@ -80,7 +80,7 @@ Compose resolves variables and files again for every new container. An `export` 
 export YSNP_DATA_DIR=/srv/ysnp/data
 export COMPOSE_FILE=compose.yaml:compose.data.yaml
 docker compose config --quiet
-docker compose ps gate
+docker compose ps ysnp
 ```
 
 Use `compose.volume.yaml` and `YSNP_DATA_VOLUME` for a named volume instead. Append `compose.host.yaml` for host mode. Append `compose.migration.yaml` with `YSNP_NPM_DIR` only while reviewing NPM. Use `compose.monitoring.yaml` with `YSNP_METRICS_TOKEN_PATH` or `compose.github.yaml` with `YSNP_GITHUB_TOKEN_PATH` to mount external secrets. Keep token files private, outside the checkout. Use `docker compose config --quiet` to avoid printing resolved configuration.
@@ -106,11 +106,11 @@ Keep the checkout and executable cache under trusted control. Do not copy caches
 
 For the gateway image, the first Buildx call fills the local builder cache. A new session exports a Docker archive. Only a completed export reaches `docker image load`. A failed build never starts or recreates the gateway. The script prefers `/dev/shm` with at least 128 MiB free and otherwise uses a private temporary directory under `TMPDIR` or `/tmp`. The archive is removed on exit.
 
-If an older Buildx invocation stopped with `DeadlineExceeded: no active session` during OCI export, keep the builder cache. Check for an existing service with `docker compose ps --all gate`. Update the checkout and repeat the original install command, including the correct data path. If an earlier gateway already exists, use the upgrade command. Review the build output for `exporting to docker image format` followed by `Loaded image`.
+If an older Buildx invocation stopped with `DeadlineExceeded: no active session` during OCI export, keep the builder cache. Check for an existing service with `docker compose ps --all ysnp`. Update the checkout and repeat the original install command, including the correct data path. If an earlier gateway already exists, use the upgrade command. Review the build output for `exporting to docker image format` followed by `Loaded image`.
 
 ## Loopback preview
 
-This optional preview uses Compose project `ysnp-rust-dev` and service `angie`. It is separate from the full `gate` service. Keep any existing data out of the preview checkout. Use a consistent isolated copy for `--data`. The preview publishes management on `https://127.0.0.1:8181`.
+This optional preview uses Compose project `ysnp-rust-dev` and service `angie`. It is separate from the full `ysnp` service. Keep any existing data out of the preview checkout. Use a consistent isolated copy for `--data`. The preview publishes management on `https://127.0.0.1:8181`.
 
 ```sh
 ./install.sh --preview

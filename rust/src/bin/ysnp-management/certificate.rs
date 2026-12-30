@@ -120,32 +120,74 @@ fn create(e: &Editor<'_>, view: &Value) -> String {
     )
 }
 
+// Use a compact row of labelled controls. Only actions needing additional
+// inputs open a dedicated form. Password-only actions use the shared dialog.
 fn action(e: &Editor<'_>, id: i64, op: &str, title: &str, fields: &str) -> String {
-    let (wrapper, hidden, confirmation) = if confirm(op) {
-        ("data-sealed", e.signed(), e.confirm())
-    } else if op == "inspect" {
-        ("data-sealed", e.signed(), String::new())
-    } else {
-        ("", e.plain(), String::new())
+    if id == 0 {
+        return format!(
+            r#"<form method="post" action="/certificates" class="certificate-control">{}<input type="hidden" name="action" value="{op}">{fields}<button class="btn btn-sm btn-outline-primary">{title}</button></form>"#,
+            e.plain()
+        );
+    }
+    let path = match op {
+        "download" => "M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4",
+        "export" => "M14 13a5 5 0 1 0-3-3l-8 8v3h4v-3h3v-2zM16 8h.01",
+        "renew" => "M20 5v5h-5M4 19v-5h5M5 9a7.5 7.5 0 0 1 13-2l2 3M4 14l2 3a7.5 7.5 0 0 0 13-2",
+        "revoke" => "M5.6 5.6l12.8 12.8M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0",
+        "delete" => "M4 6h16M9 6V3h6v3m-9 0 1 15h10l1-15m-8 4v7m4-7v7",
+        "inspect" => "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6",
+        "replace" => "M4 7h15l-4-4m4 14H4l4 4M19 7l-4 4M4 17l4-4",
+        _ => "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2",
     };
-    let record = if id > 0 {
-        format!(r#"<input type="hidden" name="id" value="{id}">"#)
+    let danger = matches!(op, "delete" | "revoke");
+    let style = if danger { "action-danger" } else { "" };
+    let button = if fields.is_empty() {
+        r#"type="submit""#.to_string()
+    } else {
+        format!(r#"type="button" aria-haspopup="dialog" data-open-dialog="cert-{op}-{id}""#)
+    };
+    let control = format!(
+        r#"<button class="btn btn-icon btn-sm certificate-action {style}" {button} aria-label="{title}" title="{title}"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{path}"/></svg></button>"#
+    );
+    let (sealed, hidden) = if confirm(op) || op == "inspect" {
+        ("data-sealed", e.signed())
+    } else {
+        ("", e.plain())
+    };
+    let inputs = format!(
+        r#"{hidden}<input type="hidden" name="id" value="{id}"><input type="hidden" name="action" value="{op}">"#
+    );
+    if fields.is_empty() {
+        let confirmation = if confirm(op) {
+            e.confirm()
+        } else {
+            String::new()
+        };
+        let note = match op {
+            "export" => "The ZIP contains the unencrypted private key. Store it securely.",
+            "delete" => "Deletion is permanent. Only unassigned certificates can be deleted.",
+            _ => "",
+        };
+        let download = if op == "export" { "data-download" } else { "" };
+        return format!(
+            r#"<form method="post" action="/certificates" {sealed} {download} data-confirm-note="{note}">{inputs}{confirmation}{control}</form>"#
+        );
+    }
+    let credential = if confirm(op) {
+        ui::dialog_fields(e.factor)
     } else {
         String::new()
     };
-    let class = if matches!(op, "delete" | "revoke") {
-        "btn-outline-danger"
-    } else {
-        "btn-outline-primary"
-    };
-    let form = format!(
-        r#"<form class="my-2" method="post" action="/certificates" {wrapper}>{hidden}{record}<input type="hidden" name="action" value="{op}">{fields}{confirmation}<button class="btn btn-sm {class}">{title}</button></form>"#
-    );
-    if confirm(op) || op == "inspect" {
-        format!(r#"<details class="my-2"><summary>{title}</summary>{form}</details>"#)
-    } else {
-        form
-    }
+    let submit = if danger { "btn-danger" } else { "btn-primary" };
+    format!(
+        r#"{control}<dialog id="cert-{op}-{id}" class="certificate-dialog" aria-labelledby="cert-title-{op}-{id}">
+<form method="post" action="/certificates" {sealed} autocomplete="off">{inputs}
+<div class="card-body"><h2 class="card-title" id="cert-title-{op}-{id}">{title}</h2>
+<p class="text-break text-secondary" data-certificate-name></p>{fields}{credential}</div>
+<div class="card-footer d-flex gap-2 justify-content-end">
+<button type="button" class="btn" data-cancel>Cancel</button><button type="submit" class="btn {submit}">{title}</button>
+</div></form></dialog>"#
+    )
 }
 
 fn page(e: &Editor<'_>, view: &Value, notice: &str, latest: &str) -> String {
@@ -239,7 +281,7 @@ fn page(e: &Editor<'_>, view: &Value, notice: &str, latest: &str) -> String {
             html.push_str("</section>");
         }
         html.push_str(r#"<section class="card mb-3"><div class="card-header"><h2 class="card-title me-auto">Certificates</h2><input class="form-control w-auto" data-filter placeholder="Filter certificates" aria-label="Filter certificates"></div>
-<div class="table-responsive"><table class="table table-vcenter card-table" data-list="/certificates" data-sort-by="1"><thead><tr><th>ID</th><th>Name</th><th>Source</th><th>Status</th><th>Expires</th><th>Renewal</th><th data-no-sort>Actions</th></tr></thead><tbody>"#);
+<div class="table-responsive"><table class="table table-vcenter card-table certificate-table" data-list="/certificates" data-sort-by="1"><thead><tr><th>ID</th><th>Name</th><th>Source</th><th>Status</th><th>Expires</th><th>Renewal</th><th class="text-end" data-no-sort>Actions</th></tr></thead><tbody>"#);
         for row in view["records"].as_array().into_iter().flatten() {
             let Some(id) = row["id"].as_i64() else {
                 continue;
@@ -253,14 +295,24 @@ fn page(e: &Editor<'_>, view: &Value, notice: &str, latest: &str) -> String {
             } else {
                 row["status"].as_str().unwrap_or("")
             };
+            let name = row["name"].as_str().unwrap_or("");
             let names = row["domains"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter_map(Value::as_str)
+                .filter(|domain| *domain != name)
                 .map(escape)
                 .collect::<Vec<_>>()
                 .join(", ");
+            let name = escape(name);
+            let source = match kind {
+                "acme" => "Let’s Encrypt",
+                "import" => "Imported",
+                "self_signed" => "Self-signed",
+                "internal" => "Internal CA",
+                _ => kind,
+            };
             let stamp = |v: &Value| {
                 v.as_i64()
                     .map(|ts| format!(r#"<time data-time="{ts}">{ts}</time>"#))
@@ -268,14 +320,18 @@ fn page(e: &Editor<'_>, view: &Value, notice: &str, latest: &str) -> String {
             };
             let _ = write!(
                 html,
-                r#"<tr data-row data-edit="/certificates/{id}"><td>{id}</td><td class="text-wrap"><a href="/certificates/{id}"><strong>{}</strong></a><div>{names}</div></td><td>{}{}</td><td data-status-id="{id}">{}</td><td>{}</td><td>{}</td><td>"#,
-                escape(row["name"].as_str().unwrap_or("")),
-                escape(kind),
+                r#"<tr data-row data-edit="/certificates/{id}" data-label="{name} · #{id}">
+<td class="text-secondary">{id}</td>
+<td class="certificate-name"><a href="/certificates/{id}"><strong>{name}</strong></a><div class="text-secondary small">{names}</div></td>
+<td data-column="Source">{}{}</td><td data-column="Status"><span class="certificate-status" data-status-id="{id}" data-state="{}">{}</span></td>
+<td data-column="Expires">{}</td><td data-column="Renewal">{}</td><td><div class="certificate-actions">"#,
+                escape(source),
                 if row["staging"] == true {
                     " · Staging"
                 } else {
                     ""
                 },
+                escape(&status.to_ascii_lowercase()),
                 escape(status),
                 stamp(&row["expires_at"]),
                 if kind == "import" {
@@ -304,7 +360,7 @@ fn page(e: &Editor<'_>, view: &Value, notice: &str, latest: &str) -> String {
                     if detail.is_some()
                         && row["dns_provider"].as_str().is_some_and(|s| !s.is_empty())
                     {
-                        html.push_str(&action(e,id,"propagation","Save timeout",&format!(r#"<label class="form-label">Seconds<input class="form-control" type="number" min="0" max="900" required id="dns-timeout" name="propagation" value="{}"></label>"#,row["propagation"].as_u64().unwrap_or(60))));
+                        html.push_str(&action(e,id,"propagation","DNS timeout",&format!(r#"<label class="form-label">Seconds<input class="form-control" type="number" min="0" max="900" required id="dns-timeout" name="propagation" value="{}"></label>"#,row["propagation"].as_u64().unwrap_or(60))));
                     }
                     if enabled
                         && row["expires_at"].is_number()
@@ -315,7 +371,7 @@ fn page(e: &Editor<'_>, view: &Value, notice: &str, latest: &str) -> String {
                 }
                 html.push_str(&action(e, id, "delete", "Delete unused certificate", ""));
             }
-            html.push_str("</td></tr>");
+            html.push_str("</div></td></tr>");
         }
         let open = if e.get("log") == "1" || detail.is_some() {
             " open"

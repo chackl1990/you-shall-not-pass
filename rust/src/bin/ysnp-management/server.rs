@@ -715,6 +715,8 @@ fn static_content(path: &str) -> Option<(&'static str, &'static str, &'static st
         "/_gate/diagnostics.js" => asset!("text/javascript", include_str!("diagnostics.js")),
         "/_gate/monitoring.js" => asset!("text/javascript", public!("monitoring.js")),
         "/_gate/monitoring.css" => asset!("text/css", public!("monitoring.css")),
+        "/_gate/choices.css" => asset!("text/css", include_str!("choices.css")),
+        "/_gate/choices.js" => asset!("text/javascript", include_str!("choices.js")),
         "/_gate/forms.js" => asset!("text/javascript", include_str!("forms.js")),
         "/_gate/gate.js" => asset!("text/javascript", include_str!("workspace.js")),
         "/_gate/mark.svg" => asset!("image/svg+xml", public!("mark.svg")),
@@ -898,7 +900,9 @@ impl Console {
             return Err("csrf".into());
         }
         let mut state = self.access.lock().map_err(|_| "session unavailable")?;
-        let public_asset = matches!(r.path.as_str(), "/login/form.css" | "/login/auth.js");
+        let public_asset = matches!(r.path.as_str(), "/login/form.css" | "/login/auth.js")
+            || state.setup.is_some()
+                && matches!(r.path.as_str(), "/_gate/choices.css" | "/_gate/choices.js");
         if state.setup.is_some() && r.path == "/monitoring/live" {
             return Ok(response("403 Forbidden", "", ""));
         }
@@ -1896,6 +1900,8 @@ fn management_assets_are_fixed_and_read_only() {
         "/_gate/tabler.min.js",
         "/_gate/gate.css",
         "/_gate/gate.js",
+        "/_gate/choices.js",
+        "/_gate/choices.css",
     ] {
         assert!(!static_content(uri).unwrap().1.is_empty());
         let msg = format!("POST {uri} HTTP/1.1\r\nHost: localhost:8181\r\n\r\n");

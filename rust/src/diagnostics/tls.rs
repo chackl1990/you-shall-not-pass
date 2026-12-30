@@ -22,6 +22,7 @@ type Der = CertificateDer<'static>;
 pub(super) struct Trust {
     verifier: Option<Arc<WebPkiServerVerifier>>,
     devices: Vec<Der>,
+    intermediates: Vec<Der>,
     local: Vec<Der>,
     label: &'static str,
     allow_invalid: bool,
@@ -47,15 +48,23 @@ impl Trust {
         }
         let local = Der::pem_slice_iter(&raw).collect::<std::result::Result<Vec<_>, _>>()?;
         let mut devices = Vec::new();
+        let mut intermediates = Vec::new();
         if private {
             for der in &local {
                 let (_, cert) = parse_x509_certificate(der).map_err(|_| "invalid trust anchor")?;
                 // Never promote an end-entity certificate to an issuing CA.
                 // An issued leaf is displayable but needs its trusted issuer.
+                let direct = self_signed(&cert);
                 if cert.is_ca() {
-                    roots.add(der.clone())?;
+                    // Angie requires a chain to a trusted root. Supplying an
+                    // intermediate alone must not make the diagnostic pass.
+                    if direct {
+                        roots.add(der.clone())?;
+                    } else {
+                        intermediates.push(der.clone());
+                    }
                 }
-                if self_signed(&cert) && crate::live_certs::server_usage(&cert) {
+                if direct && crate::live_certs::server_usage(&cert) {
                     devices.push(der.clone());
                 }
             }
@@ -73,6 +82,7 @@ impl Trust {
         Ok(Arc::new(Self {
             verifier,
             devices,
+            intermediates,
             local,
             label: if private {
                 "Private trust bundle"
@@ -115,7 +125,13 @@ impl ServerCertVerifier for Capture {
             // TLS handshake signatures are still checked by the provider.
             verify_device(leaf, name, now)
         } else if let Some(verifier) = &self.trust.verifier {
-            verifier.verify_server_cert(leaf, sent, name, ocsp, now)
+            let mut chain = sent.to_vec();
+            for ca in &self.trust.intermediates {
+                if !chain.contains(ca) {
+                    chain.push(ca.clone());
+                }
+            }
+            verifier.verify_server_cert(leaf, &chain, name, ocsp, now)
         } else {
             Err(Error::InvalidCertificate(CertificateError::UnknownIssuer))
         };
@@ -344,12 +360,28 @@ fn first_certificate_can_be_selected_without_trusting_an_issued_leaf_as_a_ca() -
     ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     let signer = KeyPair::generate()?;
     let ca = ca_params.self_signed(&signer)?;
-    let issued = params.signed_by(&key, &Issuer::new(ca_params, signer))?;
+    let root = Issuer::new(ca_params, signer);
+    let issued = params.signed_by(&key, &root)?;
     let chain = describe(issued.der(), &[ca.der().clone()], &[], "System trust")?;
     assert_eq!(chain[0]["self_signed"], false);
     let saved = chain[0]["pem"].as_str().unwrap();
     assert!(check(&probe(saved)?, issued.der(), "device.test").is_err());
     let bundle = format!("{saved}{}", chain[1]["pem"].as_str().unwrap());
     check(&probe(&bundle)?, issued.der(), "device.test")?;
+
+    // A selected intermediate can complete a chain but cannot substitute
+    // for the trusted self-signed root required by Angie.
+    let mut intermediate = CertificateParams::new(vec![])?;
+    intermediate
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, "Issuing CA");
+    intermediate.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+    let signing_key = KeyPair::generate()?;
+    let issuer = intermediate.signed_by(&signing_key, &root)?;
+    let server = params.signed_by(&key, &Issuer::new(intermediate, signing_key))?;
+    let partial = format!("{}{}", server.pem(), issuer.pem());
+    assert!(check(&probe(&partial)?, server.der(), "device.test").is_err());
+    let complete = format!("{partial}{}", ca.pem());
+    check(&probe(&complete)?, server.der(), "device.test")?;
     Ok(())
 }

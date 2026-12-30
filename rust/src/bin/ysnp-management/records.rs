@@ -302,10 +302,10 @@ fn options(kind: &str, k: &str) -> Vec<(&'static str, &'static str)> {
             ("custom", "Custom"),
         ],
         "default_site" => vec![
-            ("block", "Follow blocked connection settings"),
-            ("444", "Close connection"),
-            ("403", "Forbidden"),
-            ("404", "Not found"),
+            ("block", "Follow blocked connection handling (default)"),
+            ("444", "444 · Close connection without a response"),
+            ("403", "403 · Forbidden"),
+            ("404", "404 · Not found"),
             ("welcome", "Welcome page"),
             ("redirect", "Redirect"),
             ("html", "Custom HTML"),
@@ -316,8 +316,8 @@ fn options(kind: &str, k: &str) -> Vec<(&'static str, &'static str)> {
             ("paused", "Keep local data · no downloads"),
         ],
         "blocked_response" => vec![
-            ("444", "Close connection without response (444)"),
-            ("403", "Return Forbidden (403)"),
+            ("444", "444 · Close connection without a response"),
+            ("403", "403 · Forbidden"),
         ],
         "format" => vec![
             ("plain", "Plain text"),
@@ -336,6 +336,16 @@ fn section(kind: &str, k: &str) -> &'static str {
         return "Availability";
     }
     match k {
+        "blocked_response"
+        | "default_site"
+        | "default_redirect_url"
+        | "default_html"
+        | "error_page_mode"
+        | "error_html"
+            if kind == "settings" =>
+        {
+            "Error pages / codes"
+        }
         "error_page_mode" | "error_html" => "Error pages",
         "certificate_id" | "force_ssl" | "http2" | "http3" | "hsts" | "hsts_subdomains"
         | "acme_passthrough" | "acme_port" => "SSL/TLS",
@@ -353,16 +363,12 @@ fn section(kind: &str, k: &str) -> &'static str {
         | "tls_session_cache"
         | "log_interval"
         | "stream_check_interval"
-        | "default_site"
-        | "default_redirect_url"
-        | "default_html"
         | "advanced_http" => "Angie",
         "session_hours"
         | "api_token_days"
         | "remember_days"
         | "admin_remember"
         | "login_delay"
-        | "blocked_response"
         | "landlock_mode"
         | "access_log_redact_terms" => "Security",
         "metrics_allow_ids"
@@ -702,6 +708,12 @@ fn render_field(
             )?;
         }
     }
+    if kind == "settings" && k == "blocked_response" {
+        out.push_str(r#"<div class="form-hint">Applies to blocked IP addresses and denied requests. With 444, Angie closes the connection without sending an HTTP response.</div>"#);
+    }
+    if kind == "settings" && k == "default_site" {
+        out.push_str(r#"<div class="form-hint">For unknown HTTP hostnames. Follow the block setting above or choose a separate response. Unknown TLS names are rejected during the handshake.</div>"#);
+    }
     if admin && kind == "hosts" && k == "target" {
         out.push_str(r#"<details class="mt-2"><summary>Connection and TLS diagnostics</summary>
 <label class="form-label mt-2">WebSocket path (optional)<input class="form-control" id="probe-ws-path" placeholder="/socket" maxlength="1024"></label>
@@ -816,7 +828,11 @@ fn action_dialog(e: &Editor<'_>, kind: &str, view: &Value) -> String {
     if view["writable"] != true || !(view["admin"] == true || kind == "locks") {
         return String::new();
     }
-    let auth = if e.admin { e.confirm() } else { String::new() };
+    let auth = if e.admin {
+        ui::dialog_fields(e.factor)
+    } else {
+        String::new()
+    };
     let parent = view["parent"]["id"]
         .as_i64()
         .map(|n| format!(r#"<input type="hidden" name="list_id" value="{n}">"#))
@@ -1054,11 +1070,7 @@ fn protection(
             r#"{}<input type="hidden" name="scope" value="{kind}:{n}"><input type="hidden" name="source" value="service">"#,
             ui::secure(e.csrf, form)
         );
-        let confirm = if e.admin {
-            format!(r#"<div data-confirmation>{}</div>"#, e.confirm())
-        } else {
-            String::new()
-        };
+        let confirm = if e.admin { e.confirm() } else { String::new() };
         let writable = view["writable"] == true;
         if writable && e.admin {
             write!(
@@ -1174,7 +1186,7 @@ fn member_table(html: &mut String, e: &Editor<'_>, view: &Value, id: i64) -> Res
             html,
             r#"<form id="member-delete" method="post" action="/members" data-sealed>
 {}<input type="hidden" name="action" value="delete"><input type="hidden" name="id"><input type="hidden" name="revision">
-<div data-confirmation>{}</div><button hidden type="submit">Delete member</button></form>"#,
+{}<button hidden type="submit">Delete member</button></form>"#,
             ui::secure(e.csrf, form),
             e.confirm()
         )?;
@@ -1288,6 +1300,7 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
         "Network",
         "Availability",
         "Error pages",
+        "Error pages / codes",
         "SSL/TLS",
         "Access",
         "Login",
@@ -1361,7 +1374,7 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
             r#"<details class="card-body" data-panel="{name}" {open}><summary class="h3">{name}</summary><div class="row g-3">{body}</div></details>"#
         )?;
     }
-    let confirm = format!(r#"<div data-confirmation>{}</div>"#, e.confirm());
+    let confirm = e.confirm();
     if writable {
         let logs = id.filter(|_| resource(kind) && row["type"]!="management").map(|n|format!(r#"<a class="btn me-auto" href="/logs?log=access&amp;scope={kind}:{n}">View logs</a>"#)).unwrap_or_default();
         let routine = if resource(kind) && id.is_some() {
@@ -1385,15 +1398,21 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
         member_table(&mut html, e, view, n)?;
     }
     if id.is_some() && kind != "settings" && view["writable"] == true {
+        html.push_str(r#"<div class="record-actions">"#);
         let mut extra = |action: &str, label: &str, class: &str, fields: &str| -> Result<()> {
             let auth = if kind == "locks" && !admin || matches!(action, "refresh" | "revoke") {
                 ""
             } else {
                 &confirm
             };
+            let ask = if auth.is_empty() {
+                r#"data-ask="Confirm this action for the current entry.""#
+            } else {
+                ""
+            };
             write!(
                 html,
-                r#"<details class="record-action"><summary>{label}</summary><form method="post" action="{base}" data-sealed>{versioned}<input type="hidden" name="action" value="{action}">{fields}{auth}<button class="btn {class}">{label}</button></form></details>"#
+                r#"<form method="post" action="{base}" data-sealed>{versioned}<input type="hidden" name="action" value="{action}">{fields}{auth}<button class="btn btn-sm {class}" {ask}>{label}</button></form>"#
             )?;
             Ok(())
         };
@@ -1435,6 +1454,7 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
                 "",
             )?;
         }
+        html.push_str("</div>");
         if admin && resource(kind) {
             for rev in view["revisions"].as_array().into_iter().flatten() {
                 let snapshot = management::id(rev)?;
@@ -1473,9 +1493,6 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
             r#"<dialog id="record-editor" aria-label="{} · {heading_text}">{html}</dialog>"#,
             title(kind)
         );
-    }
-    if writable {
-        html.push_str(include_str!("approval.html"));
     }
     Ok(heading(e, kind, view, &html))
 }

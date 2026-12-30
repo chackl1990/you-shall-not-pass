@@ -106,7 +106,7 @@ fn page(e: &Editor<'_>, view: &Value) -> Result<String> {
             r#"<tr><td>{}</td><td><code>{id}</code></td><td>{size}</td><td>{verified}</td>
         <td><form method="post" action="/backups" class="d-flex flex-wrap gap-2 align-items-center">{csrf}<input type="hidden" name="backup_id" value="{id}">
         <button class="btn btn-sm" name="action" value="verify">Verify</button><a class="btn btn-sm" href="/backups?restore={id}">Restore</a>
-        <details><summary class="text-danger">Delete</summary><button class="btn btn-sm btn-danger" name="action" value="delete">Delete permanently</button></details></form></td></tr>"#,
+        <button class="btn btn-sm btn-outline-danger" name="action" value="delete" data-ask="Permanently delete this snapshot? This cannot be undone.">Delete</button></form></td></tr>"#,
             time(&entry["created"])
         )?;
     }

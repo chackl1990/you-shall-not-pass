@@ -34,7 +34,8 @@ fn form(csrf: &str, token: &str, failed: bool) -> String {
     format!(
         r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>Access</title>
-<link rel="stylesheet" href="/login/form.css"><script src="/login/auth.js" defer></script></head>
+<link rel="stylesheet" href="/login/form.css"><link rel="stylesheet" href="/_gate/choices.css">
+<script src="/login/auth.js" defer></script><script src="/_gate/choices.js" defer></script></head>
 <body><div class="page page-center"><main class="container container-tight py-5"><div class="card card-md"><div class="card-body">
 <h1 class="h2 mb-3">Initial setup</h1>{notice}
 <p class="text-secondary">Use the one-time token from the server console. It expires after 10 minutes.</p>

@@ -63,7 +63,7 @@ impl Console {
         let body = format!(
             r#"<article class="card"><div class="card-header"><h2 class="card-title">Generated configuration</h2></div>
 <div class="card-body"><p>Configure custom directives in the advanced options for each <a href="/hosts">host</a>. Angie validates the complete configuration before each activation.</p>
-<details><summary>Test &amp; reload</summary><form action="/config" method="post" data-sealed>{}{}<button class="btn btn-primary">Test &amp; reload</button></form></details>
+<form action="/config" method="post" data-sealed>{}{}<button class="btn btn-primary">Test &amp; reload</button></form>
 <pre class="mt-4">{text}</pre></div></article>"#,
             e.signed(),
             e.confirm()

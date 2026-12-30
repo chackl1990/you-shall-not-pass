@@ -306,9 +306,9 @@ pub(super) fn build(
                 if let Some(site) = view["default_site"].as_str() {
                     let _ = write!(
                         out,
-                        r#"<details class="card card-body mb-3"><summary>Use imported default site · {}</summary><form action="/migration" method="post" data-sealed>
+                        r#"<section class="card card-body mb-3"><h3>Use imported default site · {}</h3><form action="/migration" method="post" data-sealed>
                         <input type="hidden" name="report" value="{report}"><input type="hidden" name="action" value="default">{credentials}
-                        <button class="btn btn-primary">Apply default site</button></form></details>"#,
+                        <button class="btn btn-primary">Apply default site</button></form></section>"#,
                         escape(site)
                     );
                 }

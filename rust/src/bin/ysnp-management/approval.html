@@ -2,6 +2,7 @@
 <dialog id="credential-dialog" aria-labelledby="credential-title">
 <form method="dialog" autocomplete="off">
 <div class="card-body"><h2 class="card-title" id="credential-title">Confirm changes</h2>
+<p class="text-break text-secondary" id="credential-note" hidden></p>
 <label class="form-label">Confirm your password<input class="form-control" type="password" id="credential-password" autocomplete="current-password" maxlength="512" autofocus required></label>
 <label class="form-label">Authenticator code<input class="form-control" type="password" id="credential-code" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required></label>
 </div><div class="card-footer d-flex gap-2 justify-content-end">

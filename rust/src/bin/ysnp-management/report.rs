@@ -104,7 +104,7 @@ fn settings(e: &Editor<'_>, view: &Value) -> Result<String> {
     html.push_str(r#"</select><p class="form-hint mb-3">Only static IP, network and range lists are available. An empty selection allows any source IP. Global blocks and the API key policy still apply. <a href="/lists">Manage lists</a></p>"#);
     write!(
         html,
-        r#"<div data-confirmation>{}</div><button type="submit" class="btn btn-primary btn-sm">Save IP access</button></form>"#,
+        r#"{}<button type="submit" class="btn btn-primary btn-sm">Save IP access</button></form>"#,
         e.confirm()
     )?;
     if view["external"] == true {
@@ -122,7 +122,7 @@ fn settings(e: &Editor<'_>, view: &Value) -> Result<String> {
         ));
         write!(
             html,
-            r#"<div data-confirmation>{}</div><button type="submit" class="btn btn-primary btn-sm">Save changes</button></form><div class="card-body pt-0">"#,
+            r#"{}<button type="submit" class="btn btn-primary btn-sm">Save changes</button></form><div class="card-body pt-0">"#,
             e.confirm()
         )?;
         if let Some(key) = view["key"].as_str() {
@@ -139,7 +139,6 @@ fn settings(e: &Editor<'_>, view: &Value) -> Result<String> {
         html.push_str(r#"<p class="text-warning-emphasis">Without an API key every allowed source can read host and certificate names.</p></div>"#);
     }
     html.push_str("</div></section></div>");
-    html.push_str(include_str!("approval.html"));
     Ok(html)
 }
 fn number(v: &Value) -> u64 {

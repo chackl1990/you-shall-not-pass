@@ -120,7 +120,12 @@
       let manual = Boolean(hostType.form.querySelector('input[name=id]'));
       version.addEventListener('change', () => { manual = true; });
       for (const key of ['target','port','scheme','upstream_host','upstream_tls_name','upstream_ca_pem']) {
-        fields[key].addEventListener('input', () => { if (!manual) version.value = '1.1'; });
+        fields[key].addEventListener('input', () => {
+          if (!manual) {
+            version.value = '1.1';
+            version.dispatchEvent(new Event('selection-updated'));
+          }
+        });
       }
       function showProtocols(protocols) {
         const panel = document.createElement('div');
@@ -145,7 +150,10 @@
         const advice = document.createElement('div');
         advice.className = 'mt-2 fw-semibold';
         if (best) {
-          if (!manual) version.value = best;
+          if (!manual) {
+            version.value = best;
+            version.dispatchEvent(new Event('selection-updated'));
+          }
           advice.textContent = (manual ? 'Recommended: ' : 'Selected: ')+names[best]+(manual ? '. Your setting is unchanged.' : '.');
         } else {
           advice.textContent = 'No eligible HTTP version confirmed. Check the destination and TLS settings.';
@@ -278,6 +286,27 @@
       });
     }
   }
+  for (const elem of document.querySelectorAll('.certificate-table time[data-time]')) {
+    const date = new Date(Number(elem.dataset.time) * 1000);
+    if (isNaN(date)) continue;
+    const clock = document.createElement('span');
+    clock.className = 'text-secondary small';
+    clock.textContent = date.toLocaleTimeString();
+    elem.replaceChildren(date.toLocaleDateString() + ' ', clock);
+  }
+  for (const button of document.querySelectorAll('[data-open-dialog]')) {
+    const dialog = document.getElementById(button.dataset.openDialog);
+    const form = dialog.querySelector('form');
+    dialog.querySelector('[data-certificate-name]').textContent = button.closest('[data-label]').dataset.label;
+    // A row's search text and click target must exclude the hidden form.
+    document.body.append(dialog);
+    button.addEventListener('click', () => dialog.showModal());
+    dialog.querySelector('[data-cancel]').addEventListener('click', () => dialog.close());
+    dialog.addEventListener('close', () => {
+      form.reset();
+      for (const input of dialog.querySelectorAll('[data-secret]')) input.value = '';
+    });
+  }
   const badges = document.querySelectorAll('[data-status-id]');
   if (badges.length) {
     const active = () => Array.from(badges).some(cell =>
@@ -292,7 +321,10 @@
             const statuses = await resp.json();
             for (const cell of badges) {
               const value = statuses[cell.dataset.statusId];
-              if (typeof value === 'string') cell.textContent = value;
+              if (typeof value === 'string') {
+                cell.textContent = value;
+                cell.dataset.state = value.toLowerCase();
+              }
             }
           }
         } catch { /* Leave the last successful result visible. */ }

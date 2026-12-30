@@ -127,6 +127,7 @@
         input.value = value;
       }
     }
+    row.querySelectorAll('select:not([multiple])').forEach(input => input.dispatchEvent(new Event('selection-updated')));
   }
 
   function describe(row, route) {
@@ -156,6 +157,7 @@
         if (key === 'mode') {
           if (!await selectPolicy(route, input.value)) {
             input.value = modeOf(route);
+            input.dispatchEvent(new Event('selection-updated'));
             return;
           }
           populate(row, route);
@@ -186,6 +188,7 @@
     populate(row, route);
     describe(row, route);
     rows.append(row);
+    row.querySelectorAll('select:not([multiple])').forEach(window.searchableSelect);
     return row;
   }
 

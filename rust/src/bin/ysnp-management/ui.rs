@@ -32,7 +32,19 @@ pub(super) fn escape(s: &str) -> String {
         .replace('\'', "&#39;")
 }
 
+// Signed forms keep only the transport fields. The reusable dialog asks for
+// the current password and, when enabled, the authenticator code on submit.
 pub(super) fn confirmation(factor: bool) -> String {
+    let code = if factor {
+        r#"<input type="hidden" name="admin_code" disabled data-secret>"#
+    } else {
+        ""
+    };
+    format!(
+        r#"<span data-confirmation hidden><input type="hidden" name="admin_password" disabled data-secret>{code}</span>"#
+    )
+}
+pub(super) fn dialog_fields(factor: bool) -> String {
     let code = if factor {
         r#"<label class="form-label">Authenticator code<input class="form-control" type="password" inputmode="numeric" name="admin_code" autocomplete="one-time-code" maxlength="6" required disabled data-secret></label>"#
     } else {
@@ -349,6 +361,13 @@ pub(super) fn workspace(
     } else {
         r#"<div class="col-auto"><span class="badge bg-orange-lt">Rust preview</span></div>"#
     };
+    // The read-only preview has no managed editing controls. Account and
+    // import forms can still request a credential dialog there.
+    let approval = if managed || content.contains("data-confirmation") {
+        include_str!("approval.html")
+    } else {
+        ""
+    };
     let footer = if managed {
         VERSIONS.with_borrow(|v| {
             format!(
@@ -370,11 +389,13 @@ pub(super) fn workspace(
   <link rel="icon" type="image/svg+xml" href="/_gate/icon.svg">
   <link rel="stylesheet" href="/_gate/tabler.min.css">
   <link rel="stylesheet" href="/_gate/gate.css">
+  <link rel="stylesheet" href="/_gate/choices.css">
   <script src="/_gate/tabler.min.js" defer></script>
   <script src="/_gate/gate.js" defer></script>
   <script src="/_gate/diagnostics.js" defer></script>
   <script src="/_gate/forms.js" defer></script>
   <script src="/login/auth.js" defer></script>
+  <script src="/_gate/choices.js" defer></script>
 </head>
 <body>
 <div class="page">
@@ -423,6 +444,7 @@ pub(super) fn workspace(
         {banner}
       </div></div>
       {content}
+      {approval}
     </main>
     <footer class="footer mt-auto"><div class="container-xl d-flex flex-wrap gap-1 justify-content-between"><span>YouShallNotPass</span><span>{footer}</span></div></footer>
   </div>
@@ -1185,6 +1207,7 @@ mod tests {
             r#"<script src="/_gate/gate.js" defer></script>"#,
             r#"<script src="/_gate/diagnostics.js" defer></script>"#,
             r#"<script src="/_gate/forms.js" defer></script>"#,
+            r#"<script src="/_gate/choices.js" defer></script>"#,
             r#"<script src="/login/auth.js" defer></script>"#,
         ] {
             assert_eq!(rest.matches(element).count(), 1);
@@ -1199,6 +1222,7 @@ mod tests {
             r#"href="/_gate/icon.svg""#,
             r#"href="/_gate/tabler.min.css""#,
             r#"href="/_gate/gate.css""#,
+            r#"href="/_gate/choices.css""#,
             r#"id="theme""#,
             r#"class="navbar navbar-vertical navbar-expand-lg""#,
             r#"href="/""#,

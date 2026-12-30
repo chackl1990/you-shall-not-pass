@@ -149,9 +149,9 @@ pub(super) fn page(
             if !slug.is_empty() {
                 let _ = write!(
                     out,
-                    r#"</form><details class="mt-4"><summary>Delete unused provider</summary><form method="post" action="/dns-providers" data-sealed>{sealed}
+                    r#"</form><form class="mt-2" method="post" action="/dns-providers" data-sealed>{sealed}
 <input type="hidden" name="slug" value="{}"><input type="hidden" name="revision" value="{}"><input type="hidden" name="action" value="delete">{confirm}
-<button class="btn btn-outline-danger">Delete unused provider</button></form></details><form method="get" action="/dns-providers">"#,
+<button class="btn btn-outline-danger">Delete unused provider</button></form><form method="get" action="/dns-providers">"#,
                     escape(slug),
                     escape(rev)
                 );

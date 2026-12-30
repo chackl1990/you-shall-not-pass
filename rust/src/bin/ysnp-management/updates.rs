@@ -33,10 +33,8 @@ fn confirm(
     };
     let disabled = if disabled { "disabled" } else { "" };
     format!(
-        r#"<details class="border rounded p-3 mb-2"><summary class="fw-semibold">{title}</summary>
-<p class="text-secondary mt-2">{detail}</p>
-<form action="/updates" method="post" data-sealed>{}<input type="hidden" name="action" value="{action}">{fields}{}
-<button class="btn {class}" type="submit" {disabled}>{title}</button></form></details>"#,
+        r#"<form class="d-flex flex-column align-items-start h-100 gap-2 pb-2" action="/updates" method="post" data-sealed data-confirm-note="{detail}">{}<input type="hidden" name="action" value="{action}">{fields}{}
+<button class="btn {class}" type="submit" {disabled}>{title}</button><p class="form-hint m-0">{detail}</p></form>"#,
         e.signed(),
         e.confirm()
     )

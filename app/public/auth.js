@@ -94,6 +94,13 @@
         form.append(box);
         for (const input of inputs) input.disabled = true;
         HTMLFormElement.prototype.submit.call(form);
+        // Attachments leave this document open. A second export must ask
+        // for fresh credentials and send a single, new sealed envelope.
+        if (form.hasAttribute('data-download')) {
+          box.remove();
+          for (const input of inputs) input.disabled = false;
+          delete form.dataset.busy;
+        }
       } catch (error) {
         delete form.dataset.busy;
         if (error instanceof ChallengeError) warn(error.message);

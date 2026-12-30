@@ -69,10 +69,10 @@ Global blocks, host deny lists, hard locks, required Cloudflare connections and 
 
 ### Blocked connections
 
-**Settings → Security → Blocked connection handling** controls what happens after a final HTTP access denial. It leaves the evaluation order, sign-in challenges and upstream responses unchanged. In OR mode a failed network check can still lead to sign-in.
+**Settings → Error pages / codes → Blocked connection handling** controls what happens after a final HTTP access denial. It leaves the evaluation order, sign-in challenges and upstream responses unchanged. In OR mode a failed network check can still lead to sign-in.
 
-- **Close connection without response (444)** is the default. [Angie records 444](https://en.angie.software/angie/docs/configuration/modules/http/http_rewrite/) internally and sends no HTTP status line. Over HTTPS the TLS handshake has already completed. With HTTP/2 or HTTP/3 the client may see a stream error. Cloudflare may return [error 520](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-520/).
-- **Return Forbidden (403)** gives clients an explicit HTTP error. The reason stays in the gateway's [access logs and metrics](monitoring.md#blocked-http-requests).
+- **444 · Close connection without a response** is the default. [Angie records 444](https://en.angie.software/angie/docs/configuration/modules/http/http_rewrite/) internally and sends no HTTP status line. Over HTTPS the TLS handshake has already completed. With HTTP/2 or HTTP/3 the client may see a stream error. Cloudflare may return [error 520](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-520/).
+- **403 · Forbidden** gives clients an explicit HTTP error. The reason stays in the gateway's [access logs and metrics](monitoring.md#blocked-http-requests).
 
 | Reason | Decision |
 | --- | --- |

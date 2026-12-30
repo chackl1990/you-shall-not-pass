@@ -282,7 +282,7 @@
   // The dialog has no network action and its password fields have no
   // names. Only auth.js can submit the requested credentials, sealed.
   const approval = document.getElementById('editor-approval');
-  const askCredentials = async (container, label) => {
+  const askCredentials = async (container, label, submitter) => {
     const dialog = approval.content.firstElementChild.cloneNode(true);
     const password = dialog.querySelector('#credential-password');
     const code = dialog.querySelector('#credential-code');
@@ -292,6 +292,12 @@
     code.disabled = !second;
     code.closest('label').hidden = !second;
     dialog.querySelector('h2').textContent = label;
+    const note = dialog.querySelector('#credential-note');
+    const target = container.closest('[data-label]')?.dataset.label;
+    note.textContent = [target, container.closest('form').dataset.confirmNote].filter(Boolean).join(' · ');
+    note.hidden = !note.textContent;
+    const accept = dialog.querySelector('[value=accept]');
+    if (submitter?.matches('.btn-danger, .btn-outline-danger, .action-danger')) accept.className = 'btn btn-danger';
     const finished = new Promise(resolve => dialog.addEventListener('close', resolve, {once:true}));
     dialog.querySelector('[value=cancel]').addEventListener('click', () => dialog.close('cancel'));
     document.body.append(dialog);
@@ -307,6 +313,13 @@
     dialog.remove();
     return Boolean(ok);
   };
+  for (const button of document.querySelectorAll('button[data-ask]')) {
+    button.addEventListener('click', async event => {
+      event.preventDefault();
+      if (await askAction(button.dataset.ask, button.textContent, button.classList.contains('btn-outline-danger')))
+        button.form.requestSubmit(button);
+    });
+  }
   const target = ['action', 'id', 'revision', 'snapshot', 'report', 'plan', 'certificate', 'slug', 'sha', 'version', 'reason', 'tag', 'source', 'scope'];
   for (const form of document.querySelectorAll('form[data-sealed]')) {
     const intent = document.createElement('input');
@@ -364,12 +377,12 @@
         } catch { /* Leave confirmation enabled. */ }
       }
       try {
-        const label = event.submitter?.textContent.trim() || 'Confirm changes';
+        const label = event.submitter?.getAttribute('aria-label') || event.submitter?.textContent.trim() || 'Confirm changes';
         const key = form.querySelector('#metrics-key-required');
         if (key?.defaultChecked && !key.checked && !await askAction(
           'Allow access without an API key? When monitoring is on, anyone allowed by the network rules can read metrics, host names and certificate names.',
           label, true)) return;
-        if (required && !await askCredentials(credentials, label)) return;
+        if (required && !await askCredentials(credentials, label, event.submitter)) return;
         pending = false;
         send = true;
         form.requestSubmit();

@@ -5,7 +5,7 @@
 
 ## Rust preview
 
-Use a separate checkout on a Linux test host with Docker Compose. Build and start with a consistent copy of the existing data, or omit `--data` for automatic detection of `./data`. The preview verifies the database and installation key read-only. It can start without data.
+Use a separate checkout on a Linux test host with Docker Compose and Buildx. The installer and `./update.sh --rebuild-image` limit the build container to [50% of Docker CPU capacity](docs/rust-migration.md#build-cpu-limit). The running services keep their existing CPU allocation. Build and start with a consistent copy of the existing data, or omit `--data` for automatic detection of `./data`. The preview verifies the database and installation key read-only. It can start without data.
 
 ```sh
 git clone --branch rust-dev --single-branch https://github.com/chackl1990/you-shall-not-pass.git ysnp-rust

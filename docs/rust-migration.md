@@ -15,7 +15,7 @@ tags:
 
 ## Build and start
 
-Use a dedicated Linux test host with recent Docker Engine, BuildKit and Compose. Use a separate checkout of `rust-dev`. The two scripts target only project `ysnp-rust-dev`, service `angie`. The default Compose file at repository root still runs the Ruby gateway.
+Use a dedicated Linux test host with recent Docker Engine, BuildKit, Buildx and Compose. Use a separate checkout of `rust-dev`. The two scripts target only project `ysnp-rust-dev`, service `angie`. The default Compose file at repository root still runs the Ruby gateway.
 
 - AMD64 and ARM64 use native musl binaries. The image build downloads locked Rust dependencies, an official Angie Minimal Alpine image and signed Angie packages. The final filesystem contains the seven Rust executables, the restricted Angie tree, APK tools and trust material. There is no shell, compiler, Ruby interpreter or gem installation at startup.
 - The kernel and container policy must support Landlock ABI 3 or later, seccomp user notification, `PR_SET_MDWE`, `close_range` and `execveat`. Use a recent kernel such as Linux 6.18 with Landlock enabled. Startup fails when required controls are unavailable. Do not switch to privileged mode or disable seccomp.
@@ -28,6 +28,24 @@ cd ysnp-rust
 ```
 
 With no argument, `./install.sh` detects `./data` in the checkout. Missing or empty default data starts a clean preview without a gateway database. An explicit path must already exist. Installation builds the image, checks supplied data, verifies the selected binaries and runs isolated `angie -t`. It refuses to overwrite an existing preview. The final readiness check expects both an Angie health response and a successful HTTPS sign-in page with the current local certificate.
+
+## Build CPU limit
+
+Both `./install.sh` and `./update.sh --rebuild-image` use [the same host build script](../dockerbuild/rust/build.sh). Ordinary binary updates, restarts and the running services do not use the builder. The preview Compose file only starts a local image, so it cannot silently rebuild using an uncapped default builder.
+
+1. Read the logical CPU count from the Docker daemon. On Docker Desktop this is the capacity assigned to the Docker VM.
+2. Start a dedicated [Buildx docker-container worker](https://docs.docker.com/build/builders/drivers/docker-container/) named `ysnp-rust-dev-half`. Set a shared CPU quota of **50,000 µs per logical CPU in each 100,000 µs period**. Verify the Docker configuration and Linux cgroup value before the build. Missing controls, an unlimited quota or a conflicting builder stop the build.
+3. Use up to half as many Cargo jobs as CPUs, rounded up. Three CPUs allow two jobs sharing 1.5 CPUs of execution time. The same quota covers parallel build stages. Short sampling windows may show higher or lower usage. Docker daemon work outside the builder, such as loading the finished image, is outside this quota.
+4. Load the local image and remove the temporary builder, retaining its BuildKit cache for future builds. The global builder selection stays unchanged. After an interrupted build, inspect `docker buildx inspect ysnp-rust-dev-half`. Only if it belongs to this project and is idle, run `docker buildx rm --keep-state ysnp-rust-dev-half` before retrying.
+
+Local Alpine Linux 6.18.71 VM tests used two CPU-bound tasks per virtual CPU for about seven seconds. CPU utilization below is the change in cgroup v2 `cpu.stat` usage divided by elapsed time and virtual CPU count. These measurements exercise the scheduler, not a Docker build.
+
+| Architecture | vCPUs | With quota | Without quota |
+| --- | ---: | ---: | ---: |
+| AMD64 | 1 | 49.66% | 86.60% |
+| AMD64 | 3 | 49.49% | 86.97% |
+| ARM64 | 1 | 50.49% | 97.52% |
+| ARM64 | 3 | 50.07% | 99.26% |
 
 ## Existing data and manual preparation
 

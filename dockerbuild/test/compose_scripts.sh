@@ -6,6 +6,8 @@ work=$(mktemp -d)
 work=$(cd -P -- "$work" && pwd -P)
 trap 'rm -rf "$work"' EXIT
 cp install.sh update.sh "$work/"
+mkdir -p "$work/dockerbuild/rust"
+cp dockerbuild/rust/build.sh "$work/dockerbuild/rust/"
 export TEST_ROOT="$work" PATH="$work:$PATH"
 # Never inherit the production checkout's Compose settings.
 export COMPOSE_PROJECT_NAME=production COMPOSE_FILE=compose.yaml COMPOSE_REMOVE_ORPHANS=1
@@ -16,6 +18,23 @@ test "$PWD" = "$TEST_ROOT"
 test "${COMPOSE_REMOVE_ORPHANS:-}" = 0
 test "${COMPOSE_DISABLE_ENV_FILE:-}" = 1
 test -z "${COMPOSE_FILE:-}${COMPOSE_PROJECT_NAME:-}"
+if [ "$1" != compose ] && [ "$1" != inspect ]; then
+    printf '%s\n' "$*" >>"$TEST_ROOT/calls"
+    case "$*" in
+        'info --format {{.NCPU}}') echo "${CPUS-8}" ;;
+        'buildx inspect ysnp-rust-dev-half'|'container inspect buildx_buildkit_ysnp-rust-dev-half0') exit "${EXISTS:-1}" ;;
+        'buildx create --name ysnp-rust-dev-half --driver docker-container --driver-opt cpu-period=100000 --driver-opt cpu-quota='*' --driver-opt restart-policy=no') exit "${CREATE:-0}" ;;
+        'buildx inspect --bootstrap ysnp-rust-dev-half') exit "${BOOT:-0}" ;;
+        'container inspect --format {{.HostConfig.CpuQuota}} {{.HostConfig.CpuPeriod}} buildx_buildkit_ysnp-rust-dev-half0') echo "${QUOTA:-400000} 100000" ;;
+        'exec buildx_buildkit_ysnp-rust-dev-half0 cat /sys/fs/cgroup/cpu.max') [ "${V1:-0}" = 0 ] || exit 1; echo "${EFFECTIVE:-${QUOTA:-400000}} 100000" ;;
+        'exec buildx_buildkit_ysnp-rust-dev-half0 cat /sys/fs/cgroup/cpu/cpu.cfs_quota_us') echo "${EFFECTIVE:-${QUOTA:-400000}}" ;;
+        'exec buildx_buildkit_ysnp-rust-dev-half0 cat /sys/fs/cgroup/cpu/cpu.cfs_period_us') echo 100000 ;;
+        'buildx build --builder ysnp-rust-dev-half --pull --load --tag ysnp-rust-dev-angie:local --build-arg CARGO_BUILD_JOBS='*' --file dockerbuild/rust/Dockerfile .') exit "${BUILD:-0}" ;;
+        'buildx rm --keep-state ysnp-rust-dev-half') ;;
+        *) exit 98 ;;
+    esac
+    exit 0
+fi
 if [ "$1" = inspect ]; then
     case "$*" in
         *'/data'*) echo "${DATA_SOURCE:-}" ;;
@@ -35,7 +54,7 @@ printf '%s\n' "$*" >>"$TEST_ROOT/calls"
 case "$*" in
     *' gate'*|*'--remove-orphans'*|*' ruby '*) exit 85 ;;
     'ps --all --quiet angie'|'ps --status running --quiet angie') echo "${CONTAINER:-}" ;;
-    'build --pull angie') exit "${BUILD:-0}" ;;
+    build*) exit 85 ;;
     *'angie check-store'|*'ysnp-management check-store') exit "${STORE:-0}" ;;
     *'launch check') exit "${PROBE:-0}" ;;
     *'ysnp-update stage'*) exit "${STAGE:-0}" ;;
@@ -66,12 +85,40 @@ reject() {
     if grep -Eq '^(up|restart|down|stop) ' calls; then cat calls >&2; exit 1; fi
 }
 no_build() {
-    if grep -Eq '^(up|restart|down|stop|build) |--build' calls; then cat calls >&2; exit 1; fi
+    if grep -Eq '^(up|restart|down|stop|build|buildx|info) |--build' calls; then cat calls >&2; exit 1; fi
 }
 reject ./update.sh
 reject ./install.sh --data missing
 test ! -e missing
+for invalid in '' 0 -2 01 2.5 lots 100000; do
+    CPUS=$invalid reject ./install.sh
+    if grep -q '^buildx ' calls; then exit 1; fi
+done
+EXISTS=0 reject ./install.sh
+if grep -q '^buildx rm' calls; then exit 1; fi
+CREATE=1 reject ./install.sh
+if grep -q '^buildx rm' calls; then exit 1; fi
+BOOT=1 reject ./install.sh
+grep -qx 'buildx rm --keep-state ysnp-rust-dev-half' calls
+QUOTA=500000 reject ./install.sh
+if grep -q '^buildx build' calls; then exit 1; fi
+for bad in 0 max 500000; do
+    EFFECTIVE=$bad reject ./install.sh
+    if grep -q '^buildx build' calls; then exit 1; fi
+    grep -qx 'buildx rm --keep-state ysnp-rust-dev-half' calls
+done
+for n in 1 2 3 8 15; do
+    q=$((n * 50000))
+    CPUS=$n QUOTA=$q run_test ./install.sh
+    grep -q "^buildx create .*cpu-quota=$q " calls
+    grep -q "^buildx build .*CARGO_BUILD_JOBS=$(((n+1)/2)) " calls
+    grep -qx 'buildx rm --keep-state ysnp-rust-dev-half' calls
+done
+V1=1 run_test ./install.sh
+grep -q 'cpu.cfs_quota_us' calls
+V1=1 EFFECTIVE=-1 reject ./install.sh
 BUILD=1 reject ./install.sh
+grep -qx 'buildx rm --keep-state ysnp-rust-dev-half' calls
 PROBE=1 reject ./install.sh
 ready='exec -T --user 110:110 angie /usr/local/bin/ysnp-management ready'
 if READY_AT=31 run_test ./install.sh; then exit 1; fi
@@ -153,7 +200,8 @@ grep -Fx "$ready" calls
 if grep -Eq '^build |^up |--build' calls; then exit 1; fi
 printf 'yes\n' | run_test ./update.sh --rebuild-image
 grep -Fx "$work/existing data" binds >/dev/null
-grep -Fx 'build --pull angie' calls
+grep -q '^buildx create .*cpu-quota=400000 ' calls
+grep -q '^buildx build .*CARGO_BUILD_JOBS=4 ' calls
 grep -Fx "$ready" calls
 grep -Fx 'up -d --no-build --pull never --no-deps --force-recreate angie' calls
 if grep -q "$(printf '\033')" log; then exit 1; fi

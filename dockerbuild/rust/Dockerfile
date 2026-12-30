@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# Build from repository root with -f dockerbuild/rust/Dockerfile.
+# Build with sh dockerbuild/rust/build.sh to enforce the shared CPU quota.
 FROM rust:1.101.0-alpine3.24@sha256:35e1d77c3d3b5ba76e45a220f399bb331f6fdec5542b902bbbf76f4cd5c925ac AS build
 RUN apk add --no-cache build-base
 WORKDIR /src/rust
@@ -8,7 +8,8 @@ COPY rust/src/ src/
 COPY app/public/auth.js app/public/form.css app/public/form.js app/public/stream.js /src/app/public/
 COPY dockerbuild/update-signing.pub /src/dockerbuild/update-signing.pub
 # Initial build only. No compiler, source or scripts go into the runtime.
-RUN set -eu; target=$(rustc -vV | sed -n 's/^host: //p'); test -n "$target"; \
+ARG CARGO_BUILD_JOBS
+RUN set -eu; test -n "$CARGO_BUILD_JOBS"; target=$(rustc -vV | sed -n 's/^host: //p'); test -n "$target"; \
     RUSTFLAGS="-C target-feature=+crt-static" cargo build --locked --release --bins --target "$target"; mkdir /out; \
     for task in supervisor management certificates migrate portal relay update; do \
       if readelf -l "target/$target/release/ysnp-$task" | grep -q INTERP; then exit 1; fi; \

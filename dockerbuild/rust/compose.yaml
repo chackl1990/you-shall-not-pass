@@ -2,9 +2,8 @@
 name: ysnp-rust-dev
 services:
   angie:
-    build:
-      context: ../..
-      dockerfile: dockerbuild/rust/Dockerfile
+    image: ${YSNP_RUST_IMAGE:-ysnp-rust-dev-angie:local}
+    pull_policy: never
     ports:
       - "127.0.0.1:8181:8181"
     volumes:

@@ -5,6 +5,7 @@ usage() {
     echo 'Usage: ./update.sh [release | prerelease | custom TAG]'
     echo '       ./update.sh --restart'
     echo '       ./update.sh --rebuild-image [--data DIR]'
+    echo 'Only --rebuild-image builds locally, capped at 50% of Docker CPU capacity.'
     echo 'Without a channel, use the saved channel (default release). Staging does not restart the preview.'
 }
 case ${1:-} in
@@ -20,7 +21,7 @@ case ${1:-} in
     *) usage >&2; exit 2 ;;
 esac
 cd -P -- "$(dirname -- "$0")"
-unset COMPOSE_FILE COMPOSE_ENV_FILES COMPOSE_PROJECT_NAME COMPOSE_PROFILES
+unset YSNP_RUST_IMAGE COMPOSE_FILE COMPOSE_ENV_FILES COMPOSE_PROJECT_NAME COMPOSE_PROFILES
 export COMPOSE_DISABLE_ENV_FILE=1 COMPOSE_REMOVE_ORPHANS=0
 compose() { docker compose -p ysnp-rust-dev -f dockerbuild/rust/compose.yaml "$@"; }
 running=$(compose ps --status running --quiet angie)

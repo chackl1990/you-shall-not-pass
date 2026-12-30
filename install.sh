@@ -4,7 +4,7 @@ set -eu
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 usage() {
     echo 'Usage: ./install.sh [--data DIR]'
-    echo 'Build the isolated Rust preview from this checkout. Existing ./data is read-only.'
+    echo 'Build the Rust preview at 50% of Docker CPU capacity. Existing ./data is read-only.'
     echo 'Use ./update.sh --rebuild-image to rebuild an installed preview.'
 }
 
@@ -23,7 +23,7 @@ if [ "$#" -ne 0 ]; then
     esac
 fi
 cd -P -- "$(dirname -- "$0")"
-unset COMPOSE_FILE COMPOSE_ENV_FILES COMPOSE_PROJECT_NAME COMPOSE_PROFILES YSNP_RUST_DATA
+unset YSNP_RUST_IMAGE COMPOSE_FILE COMPOSE_ENV_FILES COMPOSE_PROJECT_NAME COMPOSE_PROFILES YSNP_RUST_DATA
 export COMPOSE_DISABLE_ENV_FILE=1 COMPOSE_REMOVE_ORPHANS=0
 probe_timeout=''
 compose() {
@@ -100,7 +100,7 @@ compose config --quiet
 if [ "$action" = --restart ]; then
     probe() { compose exec -T --user 0:0 angie "$@"; }
 else
-    compose build --pull angie
+    sh dockerbuild/rust/build.sh
     probe() { entry=$1; shift; compose run --rm --no-deps --pull never --entrypoint "$entry" angie "$@"; }
 fi
 if [ -n "${YSNP_RUST_DATA:-}" ]; then

@@ -1,0 +1,55 @@
+#!/bin/sh
+# One CFS ceiling for the entire local BuildKit worker, including parallel
+# Dockerfile stages. Never use the user's default builder as a fallback.
+set -eu
+cd -P -- "$(dirname -- "$0")/../.."
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+image=${YSNP_RUST_IMAGE:-ysnp-rust-dev-angie:local}
+builder=ysnp-rust-dev-half
+case "$image" in
+    ysnp-rust-dev-angie:local) ;;
+    ysnp-rust-test-*:local) builder=${image%:local} ;;
+    *) fail 'Unexpected local Rust image name.' ;;
+esac
+# Ask the daemon, which may run in a VM or on a different machine.
+cpus=$(docker info --format '{{.NCPU}}') || fail 'Docker CPU count unavailable.'
+case "$cpus" in ''|0*|*[!0-9]*) fail 'Invalid Docker CPU count.' ;; esac
+[ "${#cpus}" -le 5 ] || fail 'Docker CPU count out of range.'
+period=100000
+quota=$((cpus * 50000))
+jobs=$(((cpus + 1) / 2))
+node=${builder}0
+worker=buildx_buildkit_$node
+if docker buildx inspect "$builder" >/dev/null 2>&1 || docker container inspect "$worker" >/dev/null 2>&1; then
+    fail "Builder $builder already exists. Check for an active or interrupted build."
+fi
+printf 'Build CPU limit: 50%% of %s logical CPUs, quota %s/%s us, %s Cargo jobs.\n' "$cpus" "$quota" "$period" "$jobs"
+# Do not use --use or change the global Buildx selection. A fixed name prevents
+# a second installation on the same host from launching a competing worker.
+docker buildx create --name "$builder" --driver docker-container \
+    --driver-opt "cpu-period=$period" --driver-opt "cpu-quota=$quota" \
+    --driver-opt restart-policy=no >/dev/null
+cleanup() {
+    case "$builder" in
+        ysnp-rust-dev-half) docker buildx rm --keep-state "$builder" >/dev/null ;;
+        *) docker buildx rm "$builder" >/dev/null ;;
+    esac
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+docker buildx inspect --bootstrap "$builder" >/dev/null
+config=$(docker container inspect --format '{{.HostConfig.CpuQuota}} {{.HostConfig.CpuPeriod}}' "$worker")
+[ "$config" = "$quota $period" ] || fail 'BuildKit has an unexpected Docker CPU quota.'
+# Read back what the kernel enforces. Rootless or unsupported daemons can
+# ignore resource settings. Refuse an unlimited build in that case.
+if effective=$(docker exec "$worker" cat /sys/fs/cgroup/cpu.max 2>/dev/null); then
+    :
+else
+    base=/sys/fs/cgroup/cpu
+    q=$(docker exec "$worker" cat "$base/cpu.cfs_quota_us") || fail 'Cannot verify the build CPU quota.'
+    p=$(docker exec "$worker" cat "$base/cpu.cfs_period_us") || fail 'Cannot verify the build CPU period.'
+    effective="$q $p"
+fi
+[ "$effective" = "$quota $period" ] || fail 'Kernel CPU quota unavailable or different. Build cancelled.'
+docker buildx build --builder "$builder" --pull --load --tag "$image" \
+    --build-arg "CARGO_BUILD_JOBS=$jobs" --file dockerbuild/rust/Dockerfile .

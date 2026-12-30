@@ -520,7 +520,7 @@ impl Context<'_> {
         Ok(())
     }
 
-    pub(super) fn import_tls(&self, kind: &str, row: &Value) -> Result<()> {
+    pub(super) fn import_tls(&self, kind: &str, row: &Value, retained: bool) -> Result<()> {
         if row["npm_certificate_id"].is_null() {
             return Ok(());
         }
@@ -532,7 +532,10 @@ impl Context<'_> {
             .as_i64()
             .ok_or("import requires certificate assignment")?;
         let cert = get(self.db, "certificates", n)?;
-        if cert["status"] != "ready" {
+        // A renewal attempt changes the order state, not the live TLS identity.
+        // Never allow an unready certificate on initial review or reassignment.
+        // The installed key, fingerprint, validity and names are checked below.
+        if cert["status"] != "ready" && !(retained && certificates::active(&cert)) {
             return Err("certificate is not ready".into());
         }
         let mut names = if kind == "hosts" {
@@ -558,7 +561,7 @@ impl Context<'_> {
         Ok(())
     }
 
-    pub(super) fn validate_resource(&self, kind: &str, row: &Value) -> Result<()> {
+    pub(super) fn validate_resource(&self, kind: &str, row: &Value, old: &Value) -> Result<()> {
         for (k, v) in row.as_object().ok_or("invalid resource")? {
             if fields::keys(kind).contains(&k.as_str()) {
                 field(k, v)?;
@@ -598,7 +601,10 @@ impl Context<'_> {
             if row["migration_blocked"] == true {
                 return Err("review the imported service first".into());
             }
-            self.import_tls(kind, row)?;
+            let retained = old["migration_blocked"] != true
+                && old["certificate_id"].is_i64()
+                && old["certificate_id"] == row["certificate_id"];
+            self.import_tls(kind, row, retained)?;
         }
         if kind == "streams" {
             for key in ["connection_limit", "client_connection_limit"] {

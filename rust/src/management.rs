@@ -234,7 +234,7 @@ impl Context<'_> {
         }
         if resource(kind) && !old["npm_origin"].is_null() && old["migration_blocked"] == true {
             if review {
-                self.import_tls(kind, &row)?;
+                self.import_tls(kind, &row, false)?;
                 row["migration_blocked"] = json!(false);
                 row["npm_reviewed_at"] = json!(now());
                 self.audit("Reviewed NPM import", &format!("{kind}:{}", id(&old)?))?;
@@ -266,7 +266,7 @@ impl Context<'_> {
         self.validate_refs(&row)?;
         match kind {
             "hosts" | "streams" => {
-                self.validate_resource(kind, &row)?;
+                self.validate_resource(kind, &row, &old)?;
                 if !creating {
                     let snapshot = self.key.encrypt(old.to_string().as_bytes())?;
                     save(
@@ -501,6 +501,11 @@ pub enum Change {
         revision: String,
         enabled: bool,
     },
+    Maintenance {
+        id: i64,
+        revision: String,
+        enabled: bool,
+    },
     Restore {
         id: i64,
         revision: String,
@@ -629,6 +634,26 @@ pub fn execute(dir: &Path, lease: &Lease, name: &str, kind: &str, change: Change
                 }
                 revision(&ctx.require(kind, id)?, &version)?;
                 ctx.put(kind, json!({"id":id,"enabled":enabled}), false, true)?
+            }
+            Maintenance {
+                id,
+                revision: version,
+                enabled,
+            } => {
+                if kind != "hosts" {
+                    return Err("maintenance requires proxy".into());
+                }
+                let host = ctx.require(kind, id)?;
+                revision(&host, &version)?;
+                if host["type"] != "proxy" {
+                    return Err("maintenance requires proxy".into());
+                }
+                ctx.put(
+                    kind,
+                    json!({"id":id,"maintenance_enabled":enabled}),
+                    false,
+                    true,
+                )?
             }
             Restore {
                 id,

@@ -118,6 +118,63 @@ pub(super) enum Operation {
     },
 }
 
+// The worker can see private data and errors from the database, TLS parser
+// and supervisor. Only send fixed, actionable messages to the console.
+fn host_issue(reason: &str) -> Option<&'static str> {
+    Some(match reason {
+        "record changed since it was opened" => {
+            "This host changed after the page was opened. Reload Hosts and try again."
+        }
+        "maintenance requires proxy" => "Maintenance mode is available for proxy hosts only.",
+        "remove custom directives before enabling maintenance"
+        | "incompatible host directives"
+        | "incompatible location directives" => {
+            "Maintenance mode cannot run with custom Angie directives. Ask an administrator to review Advanced and each custom location before enabling it."
+        }
+        "availability HTML required" | "invalid custom HTML" => {
+            "Check the selected custom pages. Each HTML response needs content and can contain at most 256 KiB."
+        }
+        "select a different alternative destination" => {
+            "Choose an alternative destination different from the primary destination and all custom locations."
+        }
+        "invalid availability destination"
+        | "alternative port required"
+        | "missing alternative"
+        | "invalid alternative destination" => {
+            "Check the alternative destination and port under Availability."
+        }
+        "review the imported service first" => "Review this imported host before enabling it.",
+        "import requires certificate assignment" => {
+            "This imported host needs a certificate. Check the selection under SSL/TLS."
+        }
+        "certificate is not ready" | "certificate not available" => {
+            "Check the selected certificate under SSL/TLS. New assignments require a ready certificate."
+        }
+        "Invalid or unavailable live certificate" => {
+            "The installed certificate could not be verified. Check its validity, domain coverage and matching private key."
+        }
+        "invalid, reserved or duplicate location" | "invalid location destination" => {
+            "Check each custom location path and destination. Paths must be unique."
+        }
+        "upstream HTTP/2 or HTTP/3 requires TLS" => {
+            "HTTP/2 and HTTP/3 upstreams require HTTPS for clients, the primary destination and every custom location."
+        }
+        "explicit TLS verification policy required" => {
+            "Choose the verification policy for the HTTPS upstream under General."
+        }
+        "invalid domain or folder" | "missing domain" | "missing source" => {
+            "Check Domains / Sources. Enter a valid hostname and optional folder on each line."
+        }
+        "replace legacy assignments with local lists" | "local application list required" => {
+            "Check the local application lists assigned to this host under Login."
+        }
+        "Angie rejected the proposed configuration" => {
+            "The proposed routes failed validation. Check the domains, TLS settings and custom directives. The running configuration was kept."
+        }
+        _ => return None,
+    })
+}
+
 impl Request {
     fn perform(self, data: &Path, source: &Path, lease: Option<&Lease>) -> Result<Value> {
         use Operation::*;
@@ -280,7 +337,14 @@ impl Request {
                 parent,
             } => ysnp::management::view(data, name, &kind, selected, parent, lease.is_some()),
             Change { kind, change } => {
-                ysnp::management::execute(data, writer()?, name, &kind, change)
+                let result = ysnp::management::execute(data, writer()?, name, &kind, change);
+                if kind == "hosts"
+                    && let Err(error) = &result
+                    && let Some(message) = host_issue(&error.to_string())
+                {
+                    return Ok(json!({"error":"host_change", "message":message}));
+                }
+                result
             }
             RefreshFeed { id, revision } => {
                 writer()?.write(data,|db,_|{

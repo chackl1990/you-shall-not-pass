@@ -373,3 +373,82 @@ fn certificate_validation_placeholder_and_explicit_private_export() -> Result<()
     site.delete(&url);
     Ok(())
 }
+
+#[test]
+fn maintenance_retains_a_valid_certificate_during_renewal_and_checks_scope() -> Result<()> {
+    let site = Site::new()?;
+    crate::certificates::initialize(&site.dir, &site.lease)?;
+    let cert = site.create(
+        "nginx/certificates",
+        json!({"provider":"other","nice_name":"Example"}),
+    );
+    let cert_id = id(&cert)?;
+    let pair = rcgen::generate_simple_self_signed(vec!["app.test".into()])?;
+    site.call(
+        "POST",
+        &format!("nginx/certificates/{cert_id}/upload"),
+        json!({"certificate":pair.cert.pem(),"certificate_key":pair.signing_key.serialize_pem()}),
+        200,
+    );
+    let (n, original) = site.lease.write(&site.dir, |db, _| {
+        let mut current = get(db, "certificates", cert_id)?;
+        current["status"] = json!("error");
+        current["type"] = json!("acme");
+        save(db, "certificates", &mut current)?;
+        let manager = save(
+            db,
+            "users",
+            &mut json!({"username":"manager","admin":false,"enabled":true}),
+        )?;
+        save(
+            db,
+            "users",
+            &mut json!({"username":"other","admin":false,"enabled":true}),
+        )?;
+        let mut host = json!({"name":"Example","domains":["app.test"], "type":"proxy",
+            "scheme":"http","port":8080,"target":"backend.test","enabled":true,"login":"none",
+            "manager_ids":[manager],"certificate_id":cert_id,"npm_certificate_id":12,
+            "maintenance_action":"neutral","maintenance_html":"Kept for later"});
+        let id = save(db, "hosts", &mut host)?;
+        Ok((id, management::digest(&get(db, "hosts", id)?)))
+    })?;
+    let switch = |name: &str, version: &str, enabled| {
+        management::execute(
+            &site.dir,
+            &site.lease,
+            name,
+            "hosts",
+            management::Change::Maintenance {
+                id: n,
+                revision: version.into(),
+                enabled,
+            },
+        )
+    };
+    assert!(switch("other", &original, true).is_err());
+    switch("manager", &original, true)?;
+    assert!(switch("alice", &original, false).is_err());
+    let read = || site.lease.read(&site.dir, |db, _| get(db, "hosts", n));
+    let host = read()?;
+    assert_eq!(host["enabled"], true);
+    assert_eq!(host["maintenance_enabled"], true);
+    assert_eq!(host["certificate_id"], cert_id);
+    assert_eq!(host["maintenance_html"], "Kept for later");
+    switch("alice", &management::digest(&host), false)?;
+    assert_eq!(read()?["maintenance_enabled"], false);
+    // Retaining a selection never allows a name mismatch or a revoked key.
+    for (status, domain) in [("pending", "other.test"), ("revoked", "app.test")] {
+        let revision = site.lease.write(&site.dir, |db, _| {
+            let mut cert = get(db, "certificates", cert_id)?;
+            cert["status"] = json!(status);
+            save(db, "certificates", &mut cert)?;
+            let mut row = get(db, "hosts", n)?;
+            row["domains"] = json!([domain]);
+            save(db, "hosts", &mut row)?;
+            Ok(management::digest(&row))
+        })?;
+        assert!(switch("alice", &revision, true).is_err());
+        assert_eq!(read()?["maintenance_enabled"], false);
+    }
+    Ok(())
+}

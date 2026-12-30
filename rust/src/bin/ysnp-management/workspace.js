@@ -410,18 +410,31 @@ document.querySelectorAll('select[multiple]').forEach(choiceList);
     form.elements.namedItem('revision').value = row.dataset.version;
     form.elements.namedItem('action').value = action;
     const target = row.dataset.label || '#' + row.dataset.id;
-    const remove = action === 'delete';
+    const caption = button.getAttribute('aria-label') || button.textContent.trim();
+    const requiresConfirmation = !['refresh', 'revoke'].includes(action);
+    const credentials = requiresConfirmation && !!auth.querySelector('input');
+    const messages = {
+      enable: 'Enable “' + target + '”?',
+      disable: 'Disable “' + target + '”? Requests to this host will no longer be routed.',
+      maintenance_on: 'Enable maintenance mode for “' + target + '”? The saved maintenance response will replace the upstream while the host is enabled.',
+      maintenance_off: 'Disable maintenance mode for “' + target + '”? The upstream will handle requests while the host is enabled.',
+      delete: caption + ' “' + target + '”? This cannot be undone.',
+      revoke: 'Revoke all active browser grants for “' + target + '”?',
+      refresh: 'Refresh the entries in “' + target + '” now?'
+    };
+    if (!Object.hasOwn(messages, action)) return;
     clear();
-    auth.hidden = !remove;
-    for (const input of auth.querySelectorAll('input')) input.required = remove;
-    title.textContent = button.textContent + ' confirmation';
-    label.textContent = remove ? button.textContent + ' “' + target + '”? This cannot be undone.'
-      : action === 'revoke' ? 'Revoke all active browser grants for “' + target + '”?'
-      : 'Refresh the entries in “' + target + '” now?';
-    submit.textContent = button.textContent;
-    submit.className = 'btn ' + (action === 'refresh' ? 'btn-primary' : 'btn-danger');
+    auth.hidden = !credentials;
+    for (const input of auth.querySelectorAll('input')) input.required = credentials;
+    title.textContent = caption;
+    label.textContent = messages[action];
+    submit.textContent = caption;
+    const style = ['delete', 'revoke'].includes(action) ? 'danger'
+      : ['maintenance_on', 'disable'].includes(action) ? 'warning'
+      : action === 'refresh' ? 'primary' : 'success';
+    submit.className = 'btn btn-' + style;
     dialog.showModal();
-    const focus = remove && auth.querySelector('input');
+    const focus = credentials && auth.querySelector('input');
     (focus || submit).focus();
   });
 })();

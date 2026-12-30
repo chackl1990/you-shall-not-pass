@@ -134,7 +134,7 @@ fn action(e: &Editor<'_>, id: i64, op: &str, title: &str, fields: &str) -> Strin
         "export" => "M14 13a5 5 0 1 0-3-3l-8 8v3h4v-3h3v-2zM16 8h.01",
         "renew" => "M20 5v5h-5M4 19v-5h5M5 9a7.5 7.5 0 0 1 13-2l2 3M4 14l2 3a7.5 7.5 0 0 0 13-2",
         "revoke" => "M5.6 5.6l12.8 12.8M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0",
-        "delete" => "M4 6h16M9 6V3h6v3m-9 0 1 15h10l1-15m-8 4v7m4-7v7",
+        "delete" => ui::TRASH_ICON,
         "inspect" => "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6",
         "replace" => "M4 7h15l-4-4m4 14H4l4 4M19 7l-4 4M4 17l4-4",
         _ => "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2",

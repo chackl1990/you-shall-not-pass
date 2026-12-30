@@ -44,6 +44,8 @@ pub(super) fn confirmation(factor: bool) -> String {
         r#"<span data-confirmation hidden><input type="hidden" name="admin_password" disabled data-secret>{code}</span>"#
     )
 }
+pub(super) const TRASH_ICON: &str = "M4 6h16M9 6V3h6v3m-9 0 1 15h10l1-15m-8 4v7m4-7v7";
+
 pub(super) fn dialog_fields(factor: bool) -> String {
     let code = if factor {
         r#"<label class="form-label">Authenticator code<input class="form-control" type="password" inputmode="numeric" name="admin_code" autocomplete="one-time-code" maxlength="6" required disabled data-secret></label>"#

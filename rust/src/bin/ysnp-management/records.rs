@@ -124,7 +124,14 @@ pub(super) fn insert(form: &mut BTreeMap<String, String>, key: &str, value: Stri
 pub(super) fn confirm(action: &str) -> bool {
     matches!(
         action,
-        "save" | "delete" | "restore" | "duplicate" | "enable" | "disable"
+        "save"
+            | "delete"
+            | "restore"
+            | "duplicate"
+            | "enable"
+            | "disable"
+            | "maintenance_on"
+            | "maintenance_off"
     )
 }
 fn plain(value: &Value) -> String {
@@ -645,6 +652,18 @@ fn render_field(
                         add("auto", "Automatic · Match domains")?;
                     }
                     add("", "Default self-signed certificate")?;
+                    // Only ready certificates are offered for a new assignment.
+                    // Keep the installed one selected during a renewal or retry.
+                    if let Some(n) = v.as_i64().filter(|n| *n > 0)
+                        && !view[items]
+                            .as_array()
+                            .is_some_and(|certs| certs.iter().any(|c| c["id"] == n))
+                    {
+                        add(
+                            &current,
+                            &format!("Certificate #{n} · current selection, check status"),
+                        )?;
+                    }
                 }
                 for item in view[items].as_array().into_iter().flatten() {
                     if (k == "list_ids" && item["id"] == row["id"])
@@ -802,8 +821,54 @@ fn public_url(kind: &str, row: &Value) -> Option<String> {
         Some(format!("{scheme}://{host}{port}{path}"))
     }
 }
+fn host_actions(html: &mut String, row: &Value, admin: bool) -> Result<()> {
+    let mut button = |action: &str, title: &str, path: &str, attributes: &str| {
+        write!(
+            html,
+            r#"<button type="button" class="btn btn-icon btn-sm host-action" data-operation="{action}" title="{title}" aria-label="{title}" aria-haspopup="dialog" {attributes}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{path}"/></svg></button>"#
+        )
+    };
+    if row["enabled"] == true {
+        button("disable", "Disable", "M6 4h4v16H6zM14 4h4v16h-4z", "")?;
+    } else if row["migration_blocked"] == true {
+        button(
+            "enable",
+            "Review the import before enabling",
+            "M7 4l13 8-13 8z",
+            "disabled",
+        )?;
+    } else {
+        button("enable", "Enable", "M7 4l13 8-13 8z", "")?;
+    }
+    if row["type"] == "proxy" {
+        let barrier = "M3 7h18v8H3zM6 15v5m12-5v5M6 4v3m12-3v3M3 13l6-6m-2 8 8-8m-2 8 8-8";
+        if row["maintenance_enabled"] == true {
+            button(
+                "maintenance_off",
+                "Disable maintenance mode",
+                barrier,
+                r#"aria-pressed="true""#,
+            )?;
+        } else {
+            button(
+                "maintenance_on",
+                "Enable maintenance mode",
+                barrier,
+                r#"aria-pressed="false""#,
+            )?;
+        }
+    }
+    if admin {
+        button("delete", "Delete", ui::TRASH_ICON, "")?;
+    }
+    Ok(())
+}
+
 fn row_actions(html: &mut String, kind: &str, view: &Value, row: &Value) -> Result<()> {
     let admin = view["admin"] == true;
+    if kind == "hosts" && view["writable"] == true {
+        return host_actions(html, row, admin);
+    }
     if view["writable"] != true || !(admin || kind == "locks" && row["type"] == "soft") {
         return Ok(());
     }
@@ -825,10 +890,10 @@ fn row_actions(html: &mut String, kind: &str, view: &Value, row: &Value) -> Resu
     Ok(())
 }
 fn action_dialog(e: &Editor<'_>, kind: &str, view: &Value) -> String {
-    if view["writable"] != true || !(view["admin"] == true || kind == "locks") {
+    if view["writable"] != true || !(view["admin"] == true || matches!(kind, "locks" | "hosts")) {
         return String::new();
     }
-    let auth = if e.admin {
+    let auth = if e.admin || kind == "hosts" {
         ui::dialog_fields(e.factor)
     } else {
         String::new()
@@ -924,9 +989,10 @@ fn list(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
     for (_, label) in &columns {
         write!(html, "<th>{label}</th>")?;
     }
-    if kind == "hosts" && admin {
-        html.push_str("<th data-no-sort>Delete</th>");
-    } else if kind != "hosts" {
+    let actions = kind != "hosts" || view["writable"] == true;
+    if kind == "hosts" && actions {
+        html.push_str(r#"<th data-no-sort class="text-end">Actions</th>"#);
+    } else if actions {
         html.push_str("<th data-no-sort>Actions</th>");
     }
     html.push_str("</tr></thead><tbody>");
@@ -935,7 +1001,7 @@ fn list(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
         write!(
             html,
             r#"<tr data-sort-fixed><td class="text-secondary text-center p-4" colspan="{}">No entries yet.</td></tr>"#,
-            columns.len() + usize::from(kind != "hosts" || admin)
+            columns.len() + usize::from(actions)
         )?;
     }
     for row in rows {
@@ -1011,8 +1077,13 @@ fn list(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
                         )?;
                     }
                 }
-                "enabled" if row["maintenance_enabled"] == true => {
-                    value.push_str(r#" <span class="badge bg-orange-lt">Maintenance</span>"#);
+                "enabled"
+                    if kind == "hosts"
+                        && row["type"] == "proxy"
+                        && row["enabled"] == true
+                        && row["maintenance_enabled"] == true =>
+                {
+                    value = r#"<span class="badge bg-orange-lt">Maintenance</span>"#.into();
                 }
                 _ => {}
             }
@@ -1032,11 +1103,15 @@ fn list(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
             }
             write!(html, r#"<td class="text-wrap text-break">{value}</td>"#)?;
         }
-        if kind == "hosts" && !admin {
+        if !actions {
             html.push_str("</tr>");
             continue;
         }
-        html.push_str(r#"<td><div class="d-flex justify-content-end gap-2">"#);
+        html.push_str(if kind == "hosts" {
+            r#"<td><div class="host-actions">"#
+        } else {
+            r#"<td><div class="d-flex justify-content-end gap-2">"#
+        });
         if kind == "user_lists" && row["type"] == "local" {
             write!(
                 html,
@@ -1540,7 +1615,8 @@ impl Console {
     }
     pub(super) fn records(&self, e: &Editor<'_>, r: &Request, kind: &str) -> Result<String> {
         let base = uri(kind);
-        let failure = || {
+        let failure = |note: Option<&str>| {
+            let message = escape(note.unwrap_or("Could not complete the request. Check the latest record, permissions, references and configuration."));
             response(
                 "409 Conflict",
                 "",
@@ -1549,7 +1625,7 @@ impl Console {
                     &e.plain(),
                     &base,
                     &format!(
-                        r#"<div class="alert alert-danger" role="alert">Could not complete the request. Check the latest record, permissions, references and configuration.</div><a class="btn" href="{base}">Return to {}</a>"#,
+                        r#"<div class="alert alert-danger" role="alert">{message}</div><a class="btn" href="{base}">Return to {}</a>"#,
                         title(kind)
                     ),
                     e.admin,
@@ -1567,7 +1643,7 @@ impl Console {
                 },
             )?;
             if view.get("error").is_some() {
-                return Ok(failure());
+                return Ok(failure(None));
             }
             let html = if view.get("record").is_some() {
                 edit(e, kind, &view)?
@@ -1584,14 +1660,14 @@ impl Console {
             return Ok(if reply["ok"] == true {
                 response("303 See Other", &format!("Location: /lists/{id}\r\n"), "")
             } else {
-                failure()
+                failure(None)
             });
         }
         let change = match action {
             "save" => {
                 let attrs = input(e.input, kind)?;
                 if e.secret("password") != e.secret("confirm") {
-                    return Ok(failure());
+                    return Ok(failure(None));
                 }
                 let remove_keys = e
                     .get("remove_keys")
@@ -1628,6 +1704,13 @@ impl Console {
                 revision,
                 snapshot: record_id(e.get("snapshot"))?,
             },
+            "maintenance_on" | "maintenance_off" if kind == "hosts" && e.confirmed => {
+                Change::Maintenance {
+                    id: e.id()?,
+                    revision,
+                    enabled: action == "maintenance_on",
+                }
+            }
             "enable" | "disable" => Change::Toggle {
                 id: e.id()?,
                 revision,
@@ -1643,7 +1726,7 @@ impl Console {
             },
         )?;
         if result.get("error").is_some() {
-            return Ok(failure());
+            return Ok(failure(result["message"].as_str()));
         }
         if let Some(key) = result.get("enroll") {
             let name = key["name"].as_str().ok_or("missing label")?;

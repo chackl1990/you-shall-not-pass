@@ -27,7 +27,7 @@ Actions such as deletion, removing a location, changing a lock, restoring a vers
 
 ## Hosts and streams
 
-To use a dedicated hostname for this gateway, choose [**Management console**](proxy.md#local-management-console) as the host type. This administrator-only destination always uses HTTPS. A standard proxy pointing at the Docker host's port 81 filters the cookies the console needs.
+To use a dedicated hostname for this gateway, choose [**Management console**](proxy.md#local-management-console) as the host type. This destination uses HTTPS and passes the browser to Public for management sign-in. It never forwards the API. Only administrators can configure it. A standard proxy pointing at the Docker host's port 81 filters the cookies the console needs.
 
 Click a host name to open the first concrete source address in a new tab. The link keeps the source path and uses HTTPS when the host serves it. Wildcard-only hosts have no single address to open. Click the rest of the row or focus its ID and press Enter to edit the host.
 

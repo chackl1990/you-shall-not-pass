@@ -15,14 +15,16 @@ Start with the [operator guide](auth.md) for enrollment and account settings. Th
 
 | Entry point | Login and challenge routes | Authority |
 | --- | --- | --- |
-| Management HTTPS, normally port 81 | `/login` and `/login/challenge` | `admin` scope, enabled administrators or managers with assigned permissions |
+| Public on HTTPS port 81 or the configured management hostname | `/login` and `/login/challenge` | `admin` scope, enabled administrators or managers with assigned permissions |
 | Application host | `/_gate/login` and `/_gate/challenge` | `hosts:<id>`, assigned enabled lists |
 | Stream browser panel | `/_gate/login` and `/_gate/challenge` | `streams:<id>`, assigned enabled lists |
 | Outer protection of a management host | `/_access/login` and `/_access/challenge` | Separate outer ticket, then management authentication |
 
 The outer gate maps its routes to the internal gateway handlers and uses separate cookies including `__Host-nrg_access`. Passing it confers no console rights. Derive the service from the validated route and configuration. Never accept a service ID or role from a hidden field as proof of access.
 
-Angie forwards public sign-in requests to the private gateway. [Public](../rust/src/bin/ysnp-public.rs) renders a fixed set of pages. The [gateway](../rust/src/bin/ysnp-management/gateway.rs) validates application credentials and scoped sessions. Protected requests still require a current authorization decision.
+[Public](../rust/src/bin/ysnp-public.rs) handles console sign-in, setup and second-factor pages. Its console process accepts HTTPS on port 81 and requests on Angie's private console socket. It asks [Management](../rust/src/bin/ysnp-management/ingress.rs) for permission before forwarding protected requests over inherited socket pairs. Management checks each ticket again and keeps the password verifiers and session store private.
+
+Application and stream sign-in use a separate Public process. The [gateway](../rust/src/bin/ysnp-management/gateway.rs) validates application credentials and scoped sessions independently.
 
 ## Select the mask
 
@@ -42,7 +44,7 @@ The [browser script](../app/public/auth.js), [management server](../rust/src/bin
 
 1. Render a same-origin form with hidden `_csrf` and `_form`. Secret controls start disabled. JavaScript removes their submission names before enabling them. If the script or required browser crypto fails, keep submission closed. Never accept a plaintext fallback.
 2. Issue a 104-character hexadecimal form value containing an eight-character timestamp, 32 random hex characters and a 64-character HMAC-SHA256. Bind it to the service, client IP, CSRF value, current authentication token, operation and login mode. The signing key lives in management memory. Reload after ten minutes or a management restart.
-3. POST the operation and `_form` to the matching challenge endpoint with `X-CSRF-Token`. Check the token against `__Host-csrf`, validate the supplied Origin and verify the binding. Keep the exchange same-origin, uncached and free of redirects.
+3. POST the operation and `_form` to the matching challenge endpoint with `X-CSRF-Token`. Check the token against the corresponding cookie (`__Host-ysnp_login` for the initial console form, `__Host-ysnp_csrf` for the pending or active console session), validate the supplied Origin and verify the binding. Keep the exchange same-origin, uncached and free of redirects.
 4. Return a 64-hex-character challenge ID and public key. Bind this challenge to the specific form as well. Store the encrypted private key with a 90-second deadline. A replacement for the same binding invalidates its predecessor. Independent tabs have distinct form values.
 5. The browser generates an ephemeral X25519 key pair. Derive an AES-256-GCM key from the shared secret using HKDF-SHA256 with the UTF-8 challenge ID as salt and `secure form submission` as info. Use a fresh 12-byte IV and authenticate the ID as additional data.
 6. Send `_sealed` as JSON with `id`, `key`, `iv` and `data`. The last three are Base64 encodings of the browser's SPKI public key, IV and ciphertext with its 16-byte authentication tag. Include `_csrf` and `_form` in the final POST.
@@ -63,7 +65,7 @@ Pending verification or enrollment lasts five minutes. Use `/_gate/verify` for t
 
 Replace tickets on state changes. Only an active ticket grants normal access. Keep the random token in a Secure, HttpOnly, SameSite=Strict cookie with Path=/ and a scope-specific name such as `__Host-s_<12 hex characters>`. Store a digest server-side. Check expiry, boot identity and current authorization state including membership and credential changes. Default lifetimes are 12 hours or 30 days when remembered, subject to the absolute limit. Stream panels cannot use Remember me.
 
-Use `/_gate/account` for self-service and POST to `/_gate/logout` to invalidate the ticket. For sensitive console actions the browser requests a separate one-use challenge with operation `/action-confirmation`. It seals the target path, action, password and optional authenticator code. Management consumes the challenge before the resource transaction and checks the path and action against the actual submission. A rollback cannot restore the challenge. Approval exists only on that request. A read-only preview can identify routine host and stream edits. The server repeats its decision inside the save transaction. The [API](api.md) retains its own token-based policy.
+For applications, use `/_gate/account` for self-service and POST to `/_gate/logout` to invalidate the ticket. The console uses `/account` and `/logout`. For sensitive console actions the browser requests a separate one-use challenge with operation `/action-confirmation`. It seals the target path, action, password and optional authenticator code. Management consumes the challenge before the resource transaction and checks the path and action against the actual submission. A rollback cannot restore the challenge. Approval exists only on that request. A read-only preview can identify routine host and stream edits. The server repeats its decision inside the save transaction. The [API](api.md) on port 81 also requires a signed-in browser for the same account. Management hostnames do not forward API calls.
 
 ## Acceptance checks for another implementation
 

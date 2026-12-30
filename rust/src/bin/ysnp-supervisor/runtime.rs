@@ -204,23 +204,37 @@ fn console_profile(dir: &Path, mask: &libc::sigset_t) -> Result<File> {
 }
 
 enum Worker<'a> {
-    Management(&'a UnixStream, &'a File, &'a UnixStream, &'a UnixStream),
+    Management(
+        &'a UnixStream,
+        &'a File,
+        &'a UnixStream,
+        &'a UnixStream,
+        &'a [UnixStream],
+    ),
     Certificates,
 }
 
 fn worker(dir: &Path, role: Worker<'_>) -> Result<i32> {
     let startup = match &role {
-        Worker::Management(_, _, writer, _) => {
+        Worker::Management(_, _, writer, _, _) => {
             Stdio::from(std::os::fd::OwnedFd::from(writer.try_clone()?))
         }
         _ => Stdio::null(),
     };
+    let mut connections = Vec::new();
     let (binary, uid, channel) = match role {
-        Worker::Management(socket, profile, _, batch) => (
-            dir.join("ysnp-management"),
-            SERVICE,
-            Some((socket.as_raw_fd(), profile.as_raw_fd(), batch.as_raw_fd())),
-        ),
+        Worker::Management(socket, profile, _, batch, links) => {
+            for link in links {
+                let high = unsafe { libc::fcntl(link.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 16) };
+                check(high)?;
+                connections.push(unsafe { File::from_raw_fd(high) });
+            }
+            (
+                dir.join("ysnp-management"),
+                SERVICE,
+                Some((socket.as_raw_fd(), profile.as_raw_fd(), batch.as_raw_fd())),
+            )
+        }
         Worker::Certificates => (dir.join("ysnp-certificates"), CERTIFICATES, None),
     };
     // Updated files live below a root-only directory. Open the selected ELF
@@ -234,7 +248,7 @@ fn worker(dir: &Path, role: Worker<'_>) -> Result<i32> {
         return Err("unsafe worker executable".into());
     }
     let program = CString::new(binary.as_os_str().as_bytes())?;
-    let descriptor = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 8) };
+    let descriptor = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 16) };
     check(descriptor)?;
     let executable = unsafe { File::from_raw_fd(descriptor) };
     let exe = executable.as_raw_fd();
@@ -244,16 +258,13 @@ fn worker(dir: &Path, role: Worker<'_>) -> Result<i32> {
         .arg("serve")
         .stdin(startup)
         .process_group(0);
-    // Reserve 3–7 for the management channels and listeners. Keep the ELF
-    // above them until execveat succeeds, then close it with CLOEXEC.
-    // The certificate service inherits no private management descriptors.
-    // Bind privileged ports before changing UID. The HTTPS worker inherits
-    // this socket and no network capability.
+    // Management receives the two broker channels, a sealed profile, the
+    // private Public links and a denial sender. It inherits no listener.
     let live = std::env::var("YSNP_RUST_ROUTING").as_deref() == Ok("live");
     // execveat below uses its own environment. Build only the
     // public link ports, before fork, without inheriting operator secrets.
     let mut published = Vec::new();
-    let listener = if channel.is_some() && live {
+    let events = if channel.is_some() && live {
         for (name, listener) in [
             ("YSNP_METRICS_PUBLIC_PORT", 82),
             ("YSNP_HTTP_PUBLIC_PORT", 80),
@@ -264,36 +275,17 @@ fn worker(dir: &Path, role: Worker<'_>) -> Result<i32> {
                 ysnp::routes::published_port(listener)
             ))?);
         }
-        let dual = std::env::var("NRG_IPV6").as_deref() != Ok("0");
-        let socket = std::net::TcpListener::bind(if dual { "[::]:81" } else { "0.0.0.0:81" })?;
-        let fd = unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 10) };
-        check(fd)?;
-        Some(unsafe { File::from_raw_fd(fd) })
-    } else {
-        None
-    };
-    let events = if listener.is_some() {
         let socket = ysnp::logbook::denial_channel(ysnp::logbook::ADMIN_DENIALS)?;
-        let fd = unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 10) };
+        let fd = unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 16) };
         check(fd)?;
         Some(unsafe { File::from_raw_fd(fd) })
     } else {
         None
     };
-    let console = listener
-        .as_ref()
-        .zip(events.as_ref())
-        .map(|(tcp, sender)| (tcp.as_raw_fd(), sender.as_raw_fd()));
     let port = if channel.is_none() {
-        Some(
-            if std::env::var("YSNP_RUST_ROUTING").as_deref() == Ok("live") {
-                c"80"
-            } else {
-                c"19080"
-            },
-        )
+        Some(if live { c"80" } else { c"19080" })
     } else {
-        console.map(|_| c"81")
+        Some(if live { c"private" } else { c"preview" })
     };
     unsafe {
         command.pre_exec(move || {
@@ -310,15 +302,12 @@ fn worker(dir: &Path, role: Worker<'_>) -> Result<i32> {
                 check(libc::fcntl(4, libc::F_SETFD, 0))?;
                 check(libc::dup2(batch, 5))?;
                 check(libc::fcntl(5, libc::F_SETFD, 0))?;
-                if let Some((fd, sender)) = console {
-                    check(libc::dup2(fd, 6))?;
-                    check(libc::fcntl(6, libc::F_SETFD, 0))?;
-                    check(libc::dup2(sender, 7))?;
-                    check(libc::fcntl(7, libc::F_SETFD, 0))?;
-                    8u32
-                } else {
-                    6u32
+                let mut next = ysnp::console::PRIVATE_BASE;
+                for link in connections.iter().chain(events.iter()) {
+                    check(libc::dup2(link.as_raw_fd(), next))?;
+                    next += 1;
                 }
+                next as u32
             } else {
                 3u32
             };
@@ -423,6 +412,7 @@ fn broker(
 struct Children {
     guard: i32,
     management: i32,
+    console: i32,
     broker: i32,
     gateway: i32,
     public: i32,
@@ -452,10 +442,11 @@ fn stop_group(pid: i32) {
 }
 
 impl Children {
-    fn ids(&self) -> [i32; 13] {
+    fn ids(&self) -> [i32; 14] {
         [
             self.guard,
             self.management,
+            self.console,
             self.broker,
             self.gateway,
             self.public,
@@ -500,6 +491,7 @@ impl Children {
         for entry in [
             &mut self.guard,
             &mut self.management,
+            &mut self.console,
             &mut self.broker,
             &mut self.gateway,
             &mut self.public,
@@ -841,7 +833,21 @@ pub(super) fn launch(dir: &Path, mode: &str) -> Result<()> {
             lease.as_ref(),
         )?;
         let (mut startup, writer) = UnixStream::pair()?;
-        children.management = worker(dir, Worker::Management(&client, &profile, &writer, &batch))?;
+        // Create these after the broker fork. No other child owns either
+        // end of a console link. EOF on a link is fatal to the service.
+        let live = routing == "live";
+        let (frontend, backend): (Vec<_>, Vec<_>) = (0..ysnp::console::workers(live))
+            .map(|_| UnixStream::pair())
+            .collect::<io::Result<Vec<_>>>()?
+            .into_iter()
+            .unzip();
+        children.management = worker(
+            dir,
+            Worker::Management(&client, &profile, &writer, &batch, &backend),
+        )?;
+        drop(backend);
+        children.console = ysnp::public::spawn_console(dir, &frontend, live)?.id() as i32;
+        drop(frontend);
         drop(batch);
         drop(writer);
         startup.set_read_timeout(Some(Duration::from_secs(30)))?;
@@ -905,6 +911,7 @@ fn tracks_only_owned_service_processes() {
     let mut children = std::mem::ManuallyDrop::new(Children {
         guard: 10,
         management: 11,
+        console: 24,
         broker: 12,
         gateway: 13,
         public: 23,
@@ -920,7 +927,7 @@ fn tracks_only_owned_service_processes() {
     assert!(!children.remove(15));
     assert_eq!(
         children.ids(),
-        [10, 11, 12, 13, 23, 14, 16, 17, 18, 19, 20, 21, 22]
+        [10, 11, 24, 12, 13, 23, 14, 16, 17, 18, 19, 20, 21, 22]
     );
     assert!(children.remove(23));
     assert!(children.remove(16));
@@ -954,7 +961,7 @@ fn routing_is_disabled_by_default_and_rejects_ambiguous_values() {
     }
 }
 
-// UID 0 in the container deliberately has no DAC override. After a private
+// Retire files owned by non-root listeners under their original UID. After a private
 // application restart, remove only sockets known to belong to stopped workers,
 // with the same privileges as their owner. Keep Angie's own sockets in place.
 fn clear_sockets() -> Result<()> {
@@ -975,15 +982,10 @@ fn clear_sockets() -> Result<()> {
                 "/run/ysnp-members/streams.sock",
                 "/opt/angie/run/config/events.sock",
                 "/opt/angie/run/config/public.sock",
-            ][..],
-        ),
-        (
-            SERVICE,
-            &[
-                "/run/ysnp-management/token.sock",
                 "/opt/angie/run/console/http.sock",
             ][..],
         ),
+        (SERVICE, &["/run/ysnp-management/token.sock"][..]),
         (
             CERTIFICATES,
             &[

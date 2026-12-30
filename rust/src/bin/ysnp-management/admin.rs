@@ -530,6 +530,78 @@ impl Profile {
             },
         ))
     }
+    // The browser and the API share the exact same ticket, including
+    // expiry, the IP binding, the CSRF cookie and the pending OTP state.
+    fn ticket(&self, token: &str, nonce: &str, ip: IpAddr) -> Option<&Ticket> {
+        if token.is_empty() || nonce.is_empty() {
+            return None;
+        }
+        let key: Key = Sha256::digest(token).into();
+        let csrf: Key = Sha256::digest(nonce).into();
+        self.tickets.get(&key).filter(|t| {
+            t.expires > Instant::now()
+                && t.ip == ip
+                && t.csrf == csrf
+                && self.users.contains_key(&t.name)
+        })
+    }
+    pub(super) fn browser(
+        &self,
+        token: &str,
+        nonce: &str,
+        ip: IpAddr,
+        allow_forced: bool,
+    ) -> Option<&str> {
+        let t = self.ticket(token, nonce, ip)?;
+        (!t.pending && (allow_forced || !self.users.get(&t.name)?.forced))
+            .then_some(t.name.as_str())
+    }
+    pub(super) fn admission(
+        &self,
+        proof: &ysnp::console::Proof,
+        setup: bool,
+    ) -> Result<ysnp::console::State> {
+        use ysnp::console::State;
+        if !self.managed {
+            return Ok(State::Preview);
+        }
+        let mut ip = proof.peer.to_canonical();
+        if proof.forwarded.is_some() || proof.real.is_some() {
+            ip = self.client_ip(ip, proof.forwarded.as_deref(), proof.real.as_deref())?;
+        }
+        if let Some(reply) = self.network_response(ip)? {
+            return Ok(if reply.is_empty() {
+                State::Close
+            } else {
+                State::Blocked
+            });
+        }
+        let now = ysnp::store::managed::now();
+        if setup {
+            return Ok(if self.may_setup(ip, now) {
+                State::Setup
+            } else {
+                State::Blocked
+            });
+        }
+        if !self.hostname.is_empty() && !self.hostname.eq_ignore_ascii_case(&proof.hostname) {
+            return Ok(State::WrongHost);
+        }
+        if !self.policy.credentials_allowed(&ip.to_string(), now) {
+            return Ok(State::Guest);
+        }
+        let Some(t) = self.ticket(&proof.ticket, &proof.csrf, ip) else {
+            return Ok(State::Guest);
+        };
+        Ok(if t.pending {
+            State::Factor
+        } else if self.users[&t.name].forced {
+            State::ChangePassword
+        } else {
+            State::Signed
+        })
+    }
+
     pub(super) fn api_access(
         &self,
         host: &str,
@@ -675,89 +747,17 @@ impl Profile {
         failed: bool,
         ticket: Option<&Ticket>,
     ) -> Result<Outcome> {
-        let csrf = binding.csrf;
-        let form = self.forms.issue(binding, now)?;
-        let operation = binding.operation;
-        let verify = operation == VERIFY;
-        let (heading, fields) = if verify {
-            (
-                "Two-step verification",
-                r#"<label class="form-label" for="code">Authenticator code</label>
-<input id="code" name="code" class="form-control mb-3" autocomplete="one-time-code" inputmode="numeric" maxlength="6" required spellcheck="false" data-secret disabled>"#,
-            )
-        } else {
-            (
-                "Sign in",
-                r#"<label class="form-label" for="username">Username</label>
-<input id="username" name="username" class="form-control mb-3" autocomplete="username" autocapitalize="none" required>
-<label class="form-label" for="password">Password</label>
-<input id="password" name="password" type="password" class="form-control mb-3" autocomplete="current-password" required data-secret disabled>"#,
-            )
+        let view = ysnp::console::Page::Login {
+            csrf: binding.csrf.to_owned(),
+            form: self.forms.issue(binding, now)?,
+            verify: binding.operation == VERIFY,
+            managed: self.managed,
+            remember: self.remember.is_some(),
+            enrollment: ticket.and_then(|t| t.secret.as_ref().map(|s| (t.name.clone(), s.clone()))),
+            failed,
+            delay: ysnp::throttle::remaining(wait, failed),
         };
-        let (heading, fields) = if let Some(ticket) = ticket
-            && let Some(secret) = &ticket.secret
-        {
-            let qr = ysnp::identity::enrollment_qr(&ticket.name, secret, "Authenticator")?;
-            (
-                "Set up your authenticator",
-                format!(
-                    r#"<p>Scan the QR code or enter the setup key.</p>{qr}<details class="mb-3"><summary>Show setup key</summary><code>{secret}</code></details>{fields}"#
-                ),
-            )
-        } else if verify && self.managed {
-            (
-                heading,
-                fields
-                    .replace("Authenticator code", "Authenticator or recovery code")
-                    .replace("inputmode=\"numeric\" maxlength=\"6\"", "maxlength=\"35\""),
-            )
-        } else {
-            (heading, fields.into())
-        };
-        let remember = if !verify && self.remember.is_some() {
-            r#"<label class="form-check"><input class="form-check-input" type="checkbox" name="remember" value="1">Stay signed in on this trusted device</label>"#
-        } else {
-            ""
-        };
-        let mut headers = if verify {
-            String::new()
-        } else {
-            cookie(CSRF, csrf)
-        };
-        let notice = if failed {
-            String::from(
-                r#"<div class="alert alert-danger" role="alert">Access denied. Check your credentials.</div>"#,
-            )
-        } else {
-            String::new()
-        };
-        let lock = if let Some(delay) = ysnp::throttle::remaining(wait, failed) {
-            headers.push_str(&format!("Retry-After: {delay}\r\n"));
-            format!(r#" disabled data-unlock-after="{delay}""#)
-        } else {
-            String::new()
-        };
-        let body = format!(
-            r#"<!doctype html>
-<html lang="en" data-bs-theme="light"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Access</title><link rel="stylesheet" href="/login/form.css">
-<script src="/login/auth.js" defer></script></head><body>
-<div class="page page-center"><main class="container container-tight py-5"><div class="card card-md"><div class="card-body">
-<h1 class="h2 mb-3">{heading}</h1>{notice}
-<form method="post" action="{operation}" data-sealed data-login>
-<input type="hidden" name="_csrf" value="{csrf}">
-<input type="hidden" name="_form" value="{form}">
-{fields}{remember}
-<button type="submit" class="btn btn-primary w-100 mt-2"{lock}>Continue</button>
-<noscript>Enable JavaScript for secure sign-in.</noscript>
-</form></div></div></main></div></body></html>"#
-        );
-        Ok(Outcome::Reply(response(
-            if failed { "403 Forbidden" } else { "200 OK" },
-            &headers,
-            &body,
-        )))
+        Ok(Outcome::Reply(view.message()?))
     }
 
     pub(super) fn route(
@@ -812,12 +812,7 @@ impl Profile {
             .unwrap_or_default();
         let nonce = r.cookies.get(CSRF).cloned().unwrap_or_else(random);
         let key: Key = Sha256::digest(token).into();
-        let csrf: Key = Sha256::digest(&nonce).into();
-        let ticket = self
-            .tickets
-            .get(&key)
-            .filter(|t| t.expires > Instant::now() && t.ip == ip && t.csrf == csrf)
-            .cloned();
+        let ticket = self.ticket(token, &nonce, ip).cloned();
         let path = r.path.as_str();
         if path == "/logout"
             && let Some(t) = &ticket
@@ -1145,7 +1140,11 @@ mod tests {
         let Outcome::Reply(text) = out else {
             panic!("unexpected grant")
         };
-        text
+        if let Some(raw) = text.strip_prefix('\x01') {
+            super::super::test_view::render(serde_json::from_str(raw).unwrap()).unwrap()
+        } else {
+            text
+        }
     }
     fn hidden<'a>(text: &'a str, name: &str) -> &'a str {
         text.split_once(&format!("name=\"{name}\" value=\""))

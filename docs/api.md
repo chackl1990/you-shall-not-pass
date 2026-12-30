@@ -9,7 +9,9 @@ tags:
 
 [Handbook](README.md) · [Test a checkout with the published image](development.md) · [Architecture and data boundaries](architecture.md)
 
-The API listens on the management interface. Use the certificate's hostname and trust its CA. API requests do not accept GUI session cookies. Login clients use HTTPS JSON instead of the interactive form envelope. No credentials or bearer tokens belong in URLs.
+The API is available only through the dedicated Public HTTPS listener on port 81. First sign in to the console in the same browser and complete any required second factor or password change. Send API requests from the same origin with the browser session cookies. Use the certificate's hostname and trust its CA. Keep cookies, credentials and bearer tokens out of URLs and logs.
+
+Public returns an empty 404 before browser authentication, including for token issuance. The optional Angie console hostname always returns 404 for API paths. A valid browser session alone cannot authorize an API operation. The token must belong to the same management account. Signing out or letting the browser session expire blocks further use until a new interactive sign-in. Standalone token-only clients cannot connect.
 
 ## Tokens
 
@@ -18,7 +20,7 @@ Send `POST /api/v1/tokens` with `Content-Type: application/json` and an object c
 * When `requires_2fa` is true, send the `challenge_token` and a six-digit string `code` to `POST /api/v1/tokens/2fa` within 120 seconds from the same IP. A challenge is consumed once. Finish TOTP enrollment and required password changes in the management GUI beforehand.
 * Management IP policy, locks, attempt logging and user assignments apply to API clients. Only management users can sign in. Local user list members cannot authenticate to the management API.
 * Access tokens last one hour. Revoke the current token with `DELETE /api/v1/tokens`. Rotate a valid token with `GET /api/v1/tokens`. Only one concurrent refresh can consume the old token. Account revocation and credential changes invalidate tokens.
-* Summary responses omit raw Angie directives, TOTP keys, passwords and hashes. Explicit enrollment, recovery-code generation and private-key export return sensitive data exactly for those operations. Rejected requests return JSON errors with a status of 401, 403, 404, 405 or 422.
+* Summary responses omit raw Angie directives, TOTP keys, passwords and hashes. Explicit enrollment, recovery-code generation and private-key export return sensitive data exactly for those operations. After the browser check, rejected API requests return JSON errors with a status of 401, 403, 404, 405 or 422.
 
 ## Confirmation for service changes
 
@@ -136,7 +138,7 @@ Host logs expose sanitized access summaries. The error channel selects HTTP stat
 
 An administrator can request `GET /api/version/check`. The response reports the installed revision, the last verified update target and whether application files differ. A failed check returns null for the target and comparison. Before the first check the endpoint uses the operator-supplied GATE_REVISION and GATE_LATEST_REVISION values. The endpoint never starts a download or a new check. See [application updates](updates.md).
 
-Manager preview defaults to disabled. Set `GATE_MANAGER_PREVIEW=1` to enable `POST /api/users/{id}/login` for administrators. Require an authenticated administrative bearer token and send a fresh password using the `X-Confirm-Password` header. Protect this header from logging. The target must be an enabled non-administrator assigned to a service. Issuance is audited. The resulting read-only bearer can read the manager's own profile, reports, visible services and scoped logs. It cannot change resources, mint or renew tokens, authenticate to an application or enter the management GUI. It expires within five minutes and depends on the client IP, enabled preview mode, current assignments and a live, unchanged parent token. Rotating or deleting the parent invalidates the preview.
+Manager preview defaults to disabled. Set `GATE_MANAGER_PREVIEW=1` to enable `POST /api/users/{id}/login` for administrators. Require an authenticated administrative bearer token and send a fresh password using the `X-Confirm-Password` header. Protect this header from logging. The target must be an enabled non-administrator assigned to a service. Issuance is audited. Use the preview in the issuing administrator’s authenticated browser session. The resulting read-only bearer can read the manager's own profile, reports, visible services and scoped logs. It cannot change resources, mint or renew tokens, authenticate to an application or enter the management GUI. It expires within five minutes and depends on the client IP, enabled preview mode, current assignments and a live, unchanged parent token. Rotating or deleting the parent invalidates the preview.
 
 ### Coverage
 

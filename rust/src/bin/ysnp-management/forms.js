@@ -125,6 +125,15 @@
       const save = form.querySelector('button[type=submit]');
       if (save) save.disabled = blocked;
       hint('console-description').hidden = !consoleHost;
+      const explanation = hint('console-login');
+      const login = field('login');
+      if (explanation) explanation.hidden = !consoleHost;
+      const option = login?.querySelector('option[value="none"]');
+      const label = consoleHost ? 'Management account only' : 'No authentication';
+      if (option && option.textContent !== label) {
+        option.textContent = label;
+        login.dispatchEvent(new Event('selection-updated'));
+      }
     }
     let routes = [];
     let locationsTLS = form.dataset.locationTls === 'true';

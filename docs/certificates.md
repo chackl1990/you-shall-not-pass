@@ -101,7 +101,7 @@ The [additional DNS adapters](dns-providers.md) cover the other 82 catalog entri
 
 ## Managing issued certificates
 
-The routes below require an administrator token over HTTPS. Both the native API and its compatibility routes use these operations. The path names below are relative to `/api/v1/certificates`. Keep PEM inputs in request bodies, never in query strings or URLs.
+The routes below require an active Public browser session on port 81 and an [API token](api.md) for the same administrator. Both the native API and its compatibility routes use these operations. The path names below are relative to `/api/v1/certificates`. Keep PEM inputs in request bodies, never in query strings or URLs.
 
 | Operation | Request | Result |
 | --- | --- | --- |

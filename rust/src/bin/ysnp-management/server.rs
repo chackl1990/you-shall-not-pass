@@ -1,5 +1,5 @@
-// Local preview console. No general HTTP router, forwarded identities, remote
-// sessions or filesystem access outside the private console lock database.
+//! The private console and its CLI token socket. All HTTP enters through
+//! the dedicated Public front end on inherited, connected channels.
 #[path = "admin.rs"]
 pub(crate) mod admin;
 #[path = "api.rs"]
@@ -12,6 +12,8 @@ mod certificate;
 mod diagnostics;
 #[path = "editor.rs"]
 mod editor;
+#[path = "ingress.rs"]
+mod ingress;
 #[path = "logs.rs"]
 mod logs;
 #[path = "records.rs"]
@@ -33,7 +35,6 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     io::{Read, Write},
-    net::TcpListener,
     os::{
         fd::{AsRawFd, FromRawFd},
         unix::net::{UnixListener, UnixStream},
@@ -44,14 +45,15 @@ use std::{
 use subtle::ConstantTimeEq;
 use ysnp::{
     Result,
-    throttle::{FailureReplies, FormLimits, Stage},
+    throttle::{FormLimits, Stage},
 };
 
 const SOCKET: &str = "/run/ysnp-management/token.sock";
-const COOKIE: &str = "__Host-ysnp_updates";
-const CSRF: &str = "__Host-ysnp_csrf";
+use ysnp::console::{self, COOKIE, CSRF, SESSION_TTL, cookie, response};
+#[cfg(test)]
+#[path = "../ysnp-public/signin.rs"]
+mod test_view;
 const CODE_TTL: Duration = Duration::from_secs(600);
-const SESSION_TTL: Duration = Duration::from_secs(900);
 fn random() -> String {
     let mut bytes = [0u8; 32];
     OsRng.fill_bytes(&mut bytes);
@@ -519,10 +521,10 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
     let forwarded = h.get("x-forwarded-for").map(|v| v.to_string());
     let real_ip = h.get("x-real-ip").map(|v| v.to_string());
     let mut cookies = BTreeMap::new();
-    if !is_api && let Some(cookie) = h.get("cookie") {
+    if let Some(cookie) = h.get("cookie") {
         for pair in cookie.split(';') {
             let (name, value) = pair.trim().split_once('=').ok_or("cookie")?;
-            if matches!(name, COOKIE | CSRF)
+            if (matches!(name, COOKIE | CSRF) || managed && name == console::LOGIN_CSRF)
                 && (!valid(value) || cookies.insert(name.into(), value.into()).is_some())
             {
                 return Err("invalid cookie".into());
@@ -724,22 +726,6 @@ fn static_content(path: &str) -> Option<(&'static str, &'static str, &'static st
         _ => None,
     }
 }
-fn response(status: &str, headers: &str, body: &str) -> String {
-    format!(
-        "HTTP/1.1 {status}\r\nConnection: close\r\nCache-Control: no-store\r\nContent-Type: text/html; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: same-origin\r\nContent-Security-Policy: default-src 'none'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'\r\n{headers}Content-Length: {}\r\n\r\n{body}",
-        body.len()
-    )
-}
-fn cookie(name: &str, value: &str) -> String {
-    let ttl = if value.is_empty() {
-        0
-    } else {
-        SESSION_TTL.as_secs()
-    };
-    format!(
-        "Set-Cookie: {name}={value}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age={ttl}\r\n"
-    )
-}
 impl Console {
     fn managed_attempt(&self, ip: std::net::IpAddr, verified: bool, setup: bool) -> Result<bool> {
         let result = self.perform(
@@ -839,7 +825,17 @@ impl Console {
     }
     #[cfg(test)]
     fn handle(&self, r: Request, peer: std::net::IpAddr) -> Result<String> {
-        self.respond(r, peer, &mut Vec::new())
+        let head = r.head;
+        let reply = self.respond(r, peer, &mut Vec::new())?;
+        // Simulate the Public worker for in-process console tests.
+        let Some(model) = reply.strip_prefix('\x01') else {
+            return Ok(reply);
+        };
+        let mut page = test_view::render(serde_json::from_str(model)?)?;
+        if head {
+            page.truncate(page.find("\r\n\r\n").ok_or("missing response headers")? + 4);
+        }
+        Ok(page)
     }
     fn respond(
         &self,
@@ -857,7 +853,7 @@ impl Console {
             }
             Ok(result) => result,
         };
-        if head && !reply.is_empty() {
+        if head && !reply.is_empty() && !reply.starts_with('\x01') {
             let end = reply.find("\r\n\r\n").ok_or("missing response headers")? + 4;
             reply.truncate(end);
             attachment.fill(0);
@@ -890,7 +886,7 @@ impl Console {
             }
         }
         if let Some(req) = r.api {
-            return self.api(&r.hostname, req, peer, attachment);
+            return self.api(&r.hostname, &r.cookies, req, peer, attachment);
         }
         let get = |name: &str| r.form.get(name).map(String::as_str).unwrap_or("");
         let id = r.cookies.get(COOKIE).map(String::as_str).unwrap_or("");
@@ -1483,89 +1479,6 @@ extern "C" fn refresh_signal(_: i32) {
     PROFILE_DIRTY.store(true, Ordering::Release);
 }
 
-fn tls_config(profile: &mut Value) -> Result<Arc<rustls::ServerConfig>> {
-    use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, pem::PemObject};
-    let (chain, key) = if profile["managed"] == true {
-        let mut info = profile["tls"].take();
-        let chain = CertificateDer::pem_slice_iter(
-            info["certificate"]
-                .as_str()
-                .ok_or("missing management certificate")?
-                .as_bytes(),
-        )
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-        let Value::String(pem) = info["key"].take() else {
-            return Err("missing management key".into());
-        };
-        let mut raw = pem.into_bytes();
-        let key = PrivateKeyDer::from_pem_slice(&raw);
-        raw.fill(0);
-        (chain, key?)
-    } else {
-        let identity = rcgen::generate_simple_self_signed(vec![
-            "localhost".to_string(),
-            "127.0.0.1".to_string(),
-        ])?;
-        (
-            vec![identity.cert.der().clone()],
-            PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der()).into(),
-        )
-    };
-    let cert = chain.first().ok_or("empty management certificate")?.clone();
-    let config = rustls::ServerConfig::builder_with_provider(ysnp::tls_provider())
-        .with_safe_default_protocol_versions()?
-        .with_no_client_auth()
-        .with_single_cert(chain, key)?;
-    std::fs::write("/run/ysnp-management/local.der", &cert)?;
-    eprintln!("Local TLS certificate SHA-256 {:x}", Sha256::digest(&cert));
-    Ok(Arc::new(config))
-}
-
-// Update all connections under one lock, before accepting another login.
-// A failed refresh never falls back to the previous access policy.
-impl Console {
-    fn tls(&self, cache: &Mutex<Arc<rustls::ServerConfig>>) -> Result<Arc<rustls::ServerConfig>> {
-        let mut tls = cache.lock().map_err(|_| "TLS unavailable")?;
-        if PROFILE_DIRTY.swap(false, Ordering::AcqRel) {
-            let result = (|| -> Result<()> {
-                let mut state = self.access.lock().map_err(|_| "sessions unavailable")?;
-                let mut value = self.perform("", Operation::Profile)?;
-                if value["managed"] != true {
-                    return Err("profile unavailable".into());
-                }
-                let fresh = tls_config(&mut value)?;
-                let mut locks = self.locks.lock().map_err(|_| "lock database unavailable")?;
-                if let Some(admin) = &mut state.admin {
-                    admin.reload(value, &mut locks)?;
-                } else {
-                    state.admin = admin::Profile::load(value, &mut locks)?;
-                }
-                *tls = fresh;
-                Ok(())
-            })();
-            if let Err(e) = result {
-                PROFILE_DIRTY.store(true, Ordering::Release);
-                return Err(e);
-            }
-        }
-        Ok(tls.clone())
-    }
-}
-
-// Only the jailed Angie worker can deliver verified console requests. A
-// visitor header from a direct TLS connection never selects its client IP.
-fn console_socket() -> Result<UnixListener> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    let root = "/opt/angie/run/console";
-    ysnp::isolation::gateway_dir(root, 110)?;
-    let path = std::path::Path::new(root).join("http.sock");
-    let listener = UnixListener::bind(&path)?;
-    if std::fs::symlink_metadata(&path)?.gid() != 101 {
-        return Err("unexpected console group".into());
-    }
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o660))?;
-    Ok(listener)
-}
 fn sign_in(request: &Request) -> bool {
     request.post
         && (matches!(
@@ -1574,87 +1487,6 @@ fn sign_in(request: &Request) -> bool {
         ) || request.api.as_ref().is_some_and(|api| api.login()))
 }
 
-// Use the same write boundary for the TLS listener and the socket behind
-// an internal management host. Dispatch has released every lock by now.
-fn send_reply<S: Write + Send + 'static>(
-    failures: &FailureReplies,
-    login: bool,
-    reply: String,
-    mut attachment: Vec<u8>,
-    mut socket: S,
-    finish: impl FnOnce(&mut S) + Send + 'static,
-) {
-    let delayed =
-        login && (reply.starts_with("HTTP/1.1 403 ") || reply.starts_with("HTTP/1.1 401 "));
-    let write = move || {
-        if socket.write_all(reply.as_bytes()).is_ok() {
-            let _ = socket.write_all(&attachment);
-        }
-        attachment.fill(0);
-        finish(&mut socket);
-    };
-    if delayed {
-        failures.defer(write);
-    } else {
-        write();
-    }
-}
-
-fn forwarded_console(
-    listener: UnixListener,
-    console: Arc<Console>,
-    tls: Arc<Mutex<Arc<rustls::ServerConfig>>>,
-    failures: FailureReplies,
-) {
-    for mut socket in listener.incoming().flatten() {
-        let mut peer: libc::ucred = unsafe { std::mem::zeroed() };
-        let mut length = size_of::<libc::ucred>() as libc::socklen_t;
-        if unsafe {
-            libc::getsockopt(
-                socket.as_raw_fd(),
-                libc::SOL_SOCKET,
-                libc::SO_PEERCRED,
-                (&mut peer as *mut libc::ucred).cast(),
-                &mut length,
-            )
-        } != 0
-            || peer.uid != 100
-            || peer.gid != 101
-            || length as usize != size_of::<libc::ucred>()
-        {
-            continue;
-        }
-        let timeout = Some(Duration::from_secs(8));
-        if socket.set_read_timeout(timeout).is_err()
-            || socket.set_write_timeout(timeout).is_err()
-            || console.tls(&tls).is_err()
-        {
-            continue;
-        }
-        let mut attachment = Vec::new();
-        let mut login = false;
-        let reply = request_for(&mut socket, true)
-            .and_then(|mut request| {
-                if request.api.is_some()
-                    || request.path.starts_with("/api/")
-                    || request.path == "/_gate/setup"
-                {
-                    return Ok(response("404 Not Found", "", ""));
-                }
-                let ip = request.visitor.ok_or("verified peer required")?;
-                login = sign_in(&request);
-                request.forwarded = None;
-                request.real_ip = None;
-                console.respond(request, ip, &mut attachment)
-            })
-            .unwrap_or_else(|_| {
-                attachment.fill(0);
-                attachment.clear();
-                response("403 Forbidden", "", "")
-            });
-        send_reply(&failures, login, reply, attachment, socket, |_| {});
-    }
-}
 pub(super) fn serve() -> Result<()> {
     if unsafe { libc::geteuid() } != 110 || unsafe { libc::fcntl(3, libc::F_GETFD) } < 0 {
         return Err("unprivileged service and private channel required".into());
@@ -1683,25 +1515,30 @@ pub(super) fn serve() -> Result<()> {
     let batch = unsafe { UnixStream::from_raw_fd(5) };
     batch.peer_addr()?;
     batch.set_read_timeout(Some(Duration::from_secs(1250)))?;
-    let tcp = match std::env::args().nth(2).as_deref() {
-        Some("81") if managed && unsafe { libc::fcntl(6, libc::F_GETFD) } >= 0 => {
-            if unsafe { libc::fcntl(7, libc::F_GETFD) } < 0 {
-                return Err("missing listener event channel".into());
-            }
-            ysnp::logbook::report_denials(unsafe {
-                std::os::unix::net::UnixDatagram::from_raw_fd(7)
-            })?;
-            let listener = unsafe { TcpListener::from_raw_fd(6) };
-            if listener.local_addr()?.port() != 81 {
-                return Err("invalid management listener".into());
-            }
-            listener
-        }
-        None => TcpListener::bind("0.0.0.0:8181")?,
-        _ => return Err("unexpected management listener".into()),
+    let live = match std::env::args().nth(2).as_deref() {
+        Some("private") if managed => true,
+        Some("preview") => false,
+        _ => return Err("private console channels required".into()),
     };
-    let proxy = managed.then(console_socket).transpose()?;
-    let tls = Arc::new(Mutex::new(tls_config(&mut snapshot)?));
+    let mut links = Vec::new();
+    let last = console::PRIVATE_BASE + console::workers(live) as i32;
+    for fd in console::PRIVATE_BASE..last {
+        if unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0 {
+            return Err("missing Public channel".into());
+        }
+        let link = unsafe { UnixStream::from_raw_fd(fd) };
+        link.peer_addr()?;
+        links.push(link);
+    }
+    if live {
+        if unsafe { libc::fcntl(last, libc::F_GETFD) } < 0 {
+            return Err("missing listener event channel".into());
+        }
+        ysnp::logbook::report_denials(unsafe {
+            std::os::unix::net::UnixDatagram::from_raw_fd(last)
+        })?;
+    }
+    let tls = Arc::new(Mutex::new(ingress::identity(&mut snapshot, 1)?));
     let listener = UnixListener::bind(SOCKET)?;
     let mut store = super::console_store()?;
     let setup = (snapshot["setup"] == true)
@@ -1723,65 +1560,35 @@ pub(super) fn serve() -> Result<()> {
     std::thread::Builder::new()
         .name("console-tokens".into())
         .spawn(move || tokens(listener, state))?;
-    let failures = FailureReplies::start()?;
-    if let Some(listener) = proxy {
-        for socket in [listener.try_clone()?, listener] {
-            let proxy = console.clone();
-            let cache = tls.clone();
-            let failures = failures.clone();
-            std::thread::Builder::new()
-                .name("console-host".into())
-                .spawn(move || forwarded_console(socket, proxy, cache, failures))?;
+    // Never mark an update or a restore ready until every Public worker
+    // has entered its sandbox. No TCP or Angie listener is open here.
+    for link in &mut links {
+        link.set_read_timeout(Some(Duration::from_secs(25)))?;
+        link.set_write_timeout(Some(Duration::from_secs(15)))?;
+        let mut ack = [0];
+        link.read_exact(&mut ack)?;
+        if ack != [b'P'] {
+            return Err("unexpected Public worker".into());
         }
+        link.set_read_timeout(None)?;
     }
-    let work = move |listener: TcpListener| {
-        for socket in listener.incoming().flatten() {
-            let timeout = Some(Duration::from_secs(6));
-            if socket.set_read_timeout(timeout).is_err()
-                || socket.set_write_timeout(timeout).is_err()
-            {
-                continue;
-            }
-            let Ok(config) = console.tls(&tls) else {
-                continue;
-            };
-            let Ok(tls) = rustls::ServerConnection::new(config) else {
-                continue;
-            };
-            let Ok(peer) = socket.peer_addr() else {
-                continue;
-            };
-            let mut stream = rustls::StreamOwned::new(tls, socket);
-            let mut attachment = Vec::new();
-            let mut login = false;
-            let output = request_for(&mut stream, managed)
-                .and_then(|r| {
-                    login = sign_in(&r);
-                    console.respond(r, peer.ip(), &mut attachment)
-                })
-                .unwrap_or_else(|_| {
-                    attachment.fill(0);
-                    attachment.clear();
-                    response("403 Forbidden", "", "")
-                });
-            send_reply(&failures, login, output, attachment, stream, |stream| {
-                stream.conn.send_close_notify();
-                let _ = stream.flush();
-            });
-        }
-    };
-    for _ in 0..3 {
-        let w = work.clone();
-        let listener = tcp.try_clone()?;
-        std::thread::Builder::new().spawn(move || w(listener))?;
+    let first = links.remove(0);
+    for (i, link) in links.into_iter().enumerate() {
+        let via_host = i + 1 >= console::DIRECT;
+        let (console, cache) = (console.clone(), tls.clone());
+        std::thread::Builder::new()
+            .name("console-private".into())
+            .spawn(move || {
+                if ingress::serve(link, console, cache, managed, via_host).is_err() {
+                    eprintln!("Public console channel closed.");
+                    unsafe { libc::_exit(1) }
+                }
+            })?;
     }
-    // The supervisor releases a restore trial only after TLS, storage and
-    // the management request workers are ready.
     let mut startup = unsafe { UnixStream::from_raw_fd(0) };
     startup.write_all(b"M")?;
     drop(startup);
-    work(tcp);
-    Err("console stopped".into())
+    ingress::serve(first, console, tls, managed, false)
 }
 
 #[cfg(test)]

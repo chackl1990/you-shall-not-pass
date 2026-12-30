@@ -1,8 +1,6 @@
 //! First user creation is available only on a writable, verified store with
 //! zero management users. A one-use console token alone never signs in here.
-use super::{
-    Access, CSRF, Console, Operation, Request, Stage, cookie, operations, random, response,
-};
+use super::{Access, CSRF, Console, Operation, Request, Stage, operations, random, response};
 use std::{
     net::IpAddr,
     time::{SystemTime, UNIX_EPOCH},
@@ -14,48 +12,6 @@ use ysnp::{
 };
 
 const SETUP: &str = "/_gate/setup";
-
-fn form(csrf: &str, token: &str, failed: bool) -> String {
-    use std::fmt::Write;
-    let mut zones = String::new();
-    for zone in operations::ZONES.lines() {
-        let selected = if zone == "Europe/Vienna" {
-            " selected"
-        } else {
-            ""
-        };
-        let _ = write!(zones, r#"<option{selected}>{zone}</option>"#);
-    }
-    let notice = if failed {
-        r#"<div class="alert alert-danger" role="alert">Check the settings and the one-time token. Passwords must match and contain at least ten characters.</div>"#
-    } else {
-        ""
-    };
-    format!(
-        r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>Access</title>
-<link rel="stylesheet" href="/login/form.css"><link rel="stylesheet" href="/_gate/choices.css">
-<script src="/login/auth.js" defer></script><script src="/_gate/choices.js" defer></script></head>
-<body><div class="page page-center"><main class="container container-tight py-5"><div class="card card-md"><div class="card-body">
-<h1 class="h2 mb-3">Initial setup</h1>{notice}
-<p class="text-secondary">Use the one-time token from the server console. It expires after 10 minutes.</p>
-<form method="post" action="/_gate/setup" data-sealed data-login>
-<input type="hidden" name="_csrf" value="{csrf}"><input type="hidden" name="_form" value="{token}">
-<label class="form-label" for="token">One-time setup token</label>
-<input class="form-control mb-3" type="password" id="token" name="token" maxlength="64" required autocomplete="off" data-secret disabled>
-<label class="form-label" for="username">Username</label>
-<input class="form-control mb-3" id="username" name="username" maxlength="100" required autocomplete="username" autocapitalize="none">
-<label class="form-label" for="password">Password</label>
-<input class="form-control mb-3" type="password" id="password" name="password" required autocomplete="new-password" minlength="10" data-secret disabled>
-<label class="form-label" for="confirm">Confirm password</label>
-<input class="form-control mb-3" type="password" id="confirm" name="confirm" required autocomplete="new-password" minlength="10" data-secret disabled>
-<label class="form-label" for="timezone">Time zone</label>
-<select id="timezone" name="timezone" class="form-select mb-3">{zones}</select>
-<label class="form-check mb-3"><input class="form-check-input" type="checkbox" name="totp" value="1">Set up an authenticator</label>
-<button class="btn btn-primary w-100" type="submit">Create administrator</button>
-<noscript>Enable JavaScript for secure sign-in.</noscript></form></div></div></main></div></body></html>"#
-    )
-}
 
 impl Console {
     pub(super) fn initial_setup(
@@ -89,11 +45,13 @@ impl Console {
         };
         let forms = state.setup.as_mut().ok_or("setup unavailable")?;
         if !r.post {
-            return Ok(response(
-                "200 OK",
-                &cookie(CSRF, &nonce),
-                &form(&nonce, &forms.issue(&binding, now)?, false),
-            ));
+            return ysnp::console::Page::Setup {
+                csrf: nonce.clone(),
+                form: forms.issue(&binding, now)?,
+                failed: false,
+                delay: None,
+            }
+            .message();
         }
         let get = |key: &str| r.form.get(key).map(String::as_str).unwrap_or_default();
         if r.path == "/login/challenge" && r.form.len() == 3 && get("operation") == SETUP {
@@ -144,14 +102,13 @@ impl Console {
                 .as_ref()
                 .ok_or("setup unavailable")?
                 .issue(&binding, now)?;
-            let headers = ysnp::throttle::remaining(Some(wait), true)
-                .map(|left| format!("Retry-After: {left}\r\n"))
-                .unwrap_or_default();
-            return Ok(response(
-                "403 Forbidden",
-                &headers,
-                &form(&nonce, &fresh, true),
-            ));
+            return ysnp::console::Page::Setup {
+                csrf: nonce,
+                form: fresh,
+                failed: true,
+                delay: ysnp::throttle::remaining(Some(wait), true),
+            }
+            .message();
         }
         let hash = identity::hash_password(password)?;
         let result = self.perform(

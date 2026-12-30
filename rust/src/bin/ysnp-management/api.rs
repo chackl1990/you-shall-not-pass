@@ -1,5 +1,5 @@
-//! Parse API bodies separately from browser forms. No cookie, URL token,
-//! filename or forwarded identity participates in authentication.
+//! Require a complete Public browser session, then validate the API token
+//! separately. URL parameters and forwarded identities never authenticate.
 use super::*;
 use std::net::IpAddr;
 use ysnp::api::{Request as ApiRequest, error};
@@ -161,18 +161,29 @@ impl Console {
     pub(super) fn api(
         &self,
         hostname: &str,
+        cookies: &BTreeMap<String, String>,
         mut req: ApiRequest,
         peer: IpAddr,
         attachment: &mut Vec<u8>,
     ) -> Result<String> {
         let mut state = self.access.lock().map_err(|_| "session unavailable")?;
         let Some(profile) = &state.admin else {
-            return json_response(&error(403));
+            return Ok(response("404 Not Found", "", ""));
+        };
+        let cookie = |key: &str| cookies.get(key).map(String::as_str).unwrap_or_default();
+        let Some(browser) = profile
+            .browser(cookie(COOKIE), cookie(CSRF), peer, false)
+            .map(str::to_owned)
+        else {
+            return Ok(response("404 Not Found", "", ""));
         };
         let now = ysnp::store::managed::now();
         let Some((_white, allowed, delay)) = profile.api_access(hostname, peer, now)? else {
             return json_response(&error(403));
         };
+        if !allowed || state.setup.is_some() {
+            return Ok(response("404 Not Found", "", ""));
+        }
         req.ip = peer;
         req.soft = !allowed;
         let name = req.name().filter(|v| v.len() <= 512).map(str::to_owned);
@@ -187,7 +198,7 @@ impl Console {
             .limits
             .wait("admin", peer, name.as_deref(), stage)
             .is_some();
-        let reply = match self.perform("", Operation::Api { request: req }) {
+        let reply = match self.perform(&browser, Operation::Api { request: req }) {
             Ok(reply) => reply,
             Err(_) => return json_response(&error(503)),
         };

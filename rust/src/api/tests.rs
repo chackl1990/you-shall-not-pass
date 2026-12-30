@@ -7,6 +7,7 @@ struct Site {
     dir: PathBuf,
     lease: Lease,
     token: String,
+    browser: &'static str,
 }
 impl Drop for Site {
     fn drop(&mut self) {
@@ -22,6 +23,7 @@ impl Site {
             dir,
             lease,
             token: String::new(),
+            browser: "alice",
         };
         site.lease.initialize(&site.dir)?;
         site.lease.write(&site.dir, |db, _| {
@@ -66,7 +68,7 @@ impl Site {
     }
     fn send(&self, request: Request, status: u16) -> Value {
         let path = request.path.clone();
-        let reply = execute(&self.dir, &self.lease, request);
+        let reply = execute(&self.dir, &self.lease, self.browser, request);
         assert_eq!(reply["status"], status, "status for {path}");
         reply
     }
@@ -291,7 +293,12 @@ fn assign_and_limit_manager_to_one_service() -> Result<()> {
         json!({"proxy_hosts":"manage","meta":{"proxy_host_ids":[visible["id"]]}}),
     );
     let admin = site.token.clone();
+    site.browser = "member@example.org";
+    site.call("GET", "users/me", Value::Null, 403);
     site.token = site.login("member@example.org", "new-member-password");
+    site.browser = "alice";
+    site.call("GET", "users/me", Value::Null, 403);
+    site.browser = "member@example.org";
     assert_eq!(
         site.get("logs/sources")["hosts"]["proxy"]
             .as_array()
@@ -336,6 +343,7 @@ fn assign_and_limit_manager_to_one_service() -> Result<()> {
         json!({"type":"password","current":"new-member-password","secret":"replacement-password"}),
     );
     site.call("GET", "users/me", Value::Null, 401);
+    site.browser = "alice";
     site.token = admin;
     site.put(&permissions, json!({"proxy_hosts":"hidden"}));
     site.delete(&user);

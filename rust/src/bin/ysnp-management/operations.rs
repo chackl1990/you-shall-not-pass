@@ -183,10 +183,10 @@ impl Request {
         use Operation::*;
         let writer = || lease.ok_or("installation is read-only");
         if let Api { request } = self.operation {
-            if !self.actor.is_empty() {
-                return Err("unexpected session".into());
+            if self.actor.is_empty() {
+                return Err("browser session required".into());
             }
-            return Ok(ysnp::api::execute(data, writer()?, request));
+            return Ok(ysnp::api::execute(data, writer()?, &self.actor, request));
         }
         if let Attempt {
             ip,

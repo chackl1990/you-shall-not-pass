@@ -15,9 +15,9 @@ tags:
 In the default deployment, `./install.sh` builds the image and starts one writable service named `ysnp`. The private preview below is optional. Its loopback addresses, read-only snapshot and test routing apply only when the preview is explicitly selected.
 
 - [ysnp-supervisor](../rust/src/bin/ysnp-supervisor.rs) runs as PID 1, owns the installation lock, starts Angie and service workers, brokers operations, creates and verifies backups, handles restores and verifies application updates. Its Angie guard checks the sandbox before executing the engine.
-- [ysnp-management](../rust/src/bin/ysnp-management.rs) serves the console and API. Its other roles enforce access, import NPM data, manage local lists, serve metrics, archive logs and refresh sources.
+- [ysnp-management](../rust/src/bin/ysnp-management.rs) checks management sessions and serves the console and API over private channels from Public. Its other roles enforce access, import NPM data, manage local lists, serve metrics, archive logs and refresh sources.
 - [ysnp-certificates](../rust/src/bin/ysnp-certificates.rs) manages TLS certificates and isolates the HTTP-01 proof responder from key storage.
-- [ysnp-public](../rust/src/bin/ysnp-public.rs) handles public sign-in and browser authorization pages. The compatibility variable `YSNP_PORTAL_WORKERS` selects between two and eight worker channels.
+- [ysnp-public](../rust/src/bin/ysnp-public.rs) runs a console process on port 81 and the optional management hostname socket. A separate process handles application sign-in and stream grants. For that process, `YSNP_PORTAL_WORKERS` selects between two and eight worker channels.
 - [ysnp-relay](../rust/src/bin/ysnp-relay.rs) forwards TCP and UDP flows under the stream policy and any required live browser grant.
 
 Angie OSS remains the proxy. The supervisor checks generated configuration before activation. The [runtime image](../dockerbuild/rust/Dockerfile) receives the five static programs from `rust/build`. The host's compiler cache is excluded from the build context.

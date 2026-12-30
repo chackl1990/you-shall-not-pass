@@ -1,9 +1,13 @@
-// FD 3 is the private SCGI listener, 4 and above are per-thread connected
-// socketpairs to Management. Never open a network endpoint or the datastore.
+//! Separate application and management renderers. Only the dedicated
+//! console instance inherits port 81. Neither process can open a socket.
+#[path = "ysnp-public/console.rs"]
+mod console;
 #[path = "ysnp-public/render.rs"]
 mod render;
 #[path = "ysnp-public/request.rs"]
 mod request;
+#[path = "ysnp-public/signin.rs"]
+mod signin;
 use request::Request;
 use serde_json::Value as V;
 use sha2::{Digest, Sha256};
@@ -275,6 +279,13 @@ fn sandbox() -> Result<()> {
     Ok(())
 }
 fn main() -> Result<()> {
+    match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
+        [] => (),
+        [role, port] if role == "console" && matches!(port.as_str(), "81" | "8181") => {
+            return console::serve(port == "81");
+        }
+        _ => return Err("invalid Public service".into()),
+    }
     let count = ysnp::public_workers()?;
     inherited(3, true)?;
     for fd in 4..4 + count as i32 {

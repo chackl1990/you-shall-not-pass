@@ -316,7 +316,10 @@ fn running(all: &[Process], public: bool) -> bool {
                     && p.parent == init
                     && (!public || child(init, "ysnp-public", "") || child(p.id, "ysnp-public", ""))
             });
-            guard && gateway && child(init, "ysnp-certificates", "serve")
+            guard
+                && gateway
+                && child(init, "ysnp-public", "console")
+                && child(init, "ysnp-certificates", "serve")
         })
 }
 pub(super) fn healthcheck() -> Result<()> {
@@ -350,6 +353,7 @@ mod tests {
             (5, 1, "ysnp-certificates", "serve"),
             (6, 4, "angie-master", ""),
             (7, 3, "ysnp-public", ""),
+            (8, 1, "ysnp-public", "console"),
         ] {
             processes.push(Process {
                 id,
@@ -365,6 +369,8 @@ mod tests {
         processes[5].parent = 99;
         assert!(!running(&processes, true));
         assert!(running(&processes, false));
+        processes.pop();
+        assert!(!running(&processes, false));
     }
     #[test]
     fn offline_recovery_scope_and_revocation() -> Result<()> {

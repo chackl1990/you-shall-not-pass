@@ -28,7 +28,7 @@ The [Compose policy](../compose.yaml) drops all capabilities before adding the s
 - The supervisor installs [an inherited filesystem policy](../rust/src/isolation.rs). It can access managed data, selected update slots, system trust material, the Angie jail and private runtime paths. Data files cannot be executed. Management displays the installed ABI under **Settings → Security**.
 - Root helpers can use `DAC_OVERRIDE` for a trusted bind mount owned by a different host UID. There is no `CHOWN` capability. The service keeps existing host directory ownership, modes and ACLs. Filesystem protections on the host still matter. Any host process with access to the master key and database may recover secrets or alter the installation.
 - Network-facing workers change identities, drop the root data-access capability and narrow their file access. Angie runs inside a second root. Its view contains the approved binary, module, libraries, validated configuration, active TLS material, sockets, logs and buffers. It cannot open the installation database, backup archive or update credentials.
-- The HTTPS console uses UID 110. Short-lived management helpers perform authorized database operations over private channels. The access gateway and relay use UID 111. HTTP-01 uses UID 112, Public UID 113 and monitoring UID 114. These are service identities inside the container. There is no requirement to assign them to host data.
+- Public uses UID 115 for the console and UID 113 for application sign-in. The private management service uses UID 110. Short-lived helpers perform authorized database operations over private channels. The access gateway and relay use UID 111. HTTP-01 uses UID 112 and monitoring UID 114. These identities are internal to the container. Host directory ownership stays unchanged.
 - Console and gateway runtime stores use separate Docker volumes. Generated configuration, sockets, buffers, routing tables and transient jobs have dedicated tmpfs mounts. Do not mount an arbitrary host directory over these paths.
 
 ### Storage
@@ -60,7 +60,12 @@ Angie sends eligible HTTP-01 requests to the private responder. An exact active 
 
 ### Browser sign-in
 
-The supervisor opens port 81 and passes the socket to Management, which serves HTTPS and authenticates administrators and managers directly. A [console proxy host](proxy.md#local-management-console) can require a separate outer application sign-in. The console still requires its own login, including any enrolled second factor. Keep enrollment on the direct trusted management endpoint. See [form handling](login-forms.md).
+The supervisor binds port 81 and the [management host](proxy.md#local-management-console) socket. It gives these listeners only to the [Public console process](../rust/src/bin/ysnp-public/console.rs). That process terminates management HTTPS using the current leaf identity and key held in memory. It has no database, broker, filesystem or outbound socket access. The application sign-in process receives neither the management identity nor a console channel.
+
+1. For each request, Public sends the peer, host, trusted proxy inputs and management cookie pair to the [private session authority](../rust/src/bin/ysnp-management/ingress.rs). No API token, application cookie, path or request body is part of this check.
+2. Public renders [sign-in, setup and authenticator forms](../rust/src/bin/ysnp-public/signin.rs). Management validates the sealed submission, account, network policy and factors. Initial setup requires the one-time token on port 81.
+3. Public forwards protected console requests only after authentication. Management independently rechecks the ticket, policy and permissions. An incomplete second factor grants no console access. A forced password change limits access to the account flow.
+4. The [API](api.md) requires the same browser session on port 81 and matching API credentials. Port 82 remains independent. No management service listens on an alternate HTTP port in live mode.
 
 ### On-demand stream process
 

@@ -1,5 +1,6 @@
-//! The trusted launcher binds the SCGI listener. Unprivileged Public
-//! inherits only this listener and already connected decision channels.
+//! The supervisor owns the listeners. Management sign-in and application
+//! sign-in run in distinct Public instances with separate UIDs, listeners
+//! and decision channels. Neither inherits a broker or storage descriptor.
 use crate::Result;
 use std::{
     fs::{self, File, Permissions},
@@ -96,6 +97,66 @@ pub fn spawn(
     if !(2..=crate::MAX_PUBLIC_WORKERS).contains(&channels.len()) {
         return Err("invalid number of public workers".into());
     }
+    let mut inputs = vec![high_fd(listener)?];
+    inputs.extend(
+        channels
+            .iter()
+            .map(high_fd)
+            .collect::<io::Result<Vec<_>>>()?,
+    );
+    launch(dir, inputs, own_group, None)
+}
+
+/// Only the dedicated console front end receives HTTPS and the Angie socket.
+pub fn spawn_console(dir: &Path, channels: &[UnixStream], live: bool) -> Result<Child> {
+    use std::net::TcpListener;
+    if channels.len() != crate::console::workers(live) {
+        return Err("invalid console worker count".into());
+    }
+    let address = match (live, std::env::var("NRG_IPV6").as_deref() == Ok("0")) {
+        (false, _) => "0.0.0.0:8181",
+        (true, true) => "0.0.0.0:81",
+        (true, false) => "[::]:81",
+    };
+    let tcp = TcpListener::bind(address)?;
+    let mut inputs = vec![high_fd(&tcp)?];
+    if live {
+        let dir = "/opt/angie/run/console";
+        let device = crate::isolation::gateway_dir(dir, 110)?;
+        let path = Path::new(dir).join("http.sock");
+        let proxy = UnixListener::bind(&path)?;
+        let meta = fs::symlink_metadata(&path)?;
+        if !meta.file_type().is_socket()
+            || meta.dev() != device
+            || meta.nlink() != 1
+            || meta.uid() != 0
+            || meta.gid() != 101
+        {
+            return Err("untrusted management host socket".into());
+        }
+        fs::set_permissions(path, Permissions::from_mode(0o660))?;
+        inputs.push(high_fd(&proxy)?);
+    }
+    inputs.extend(
+        channels
+            .iter()
+            .map(high_fd)
+            .collect::<io::Result<Vec<_>>>()?,
+    );
+    launch(dir, inputs, true, Some(live))
+}
+
+fn launch(
+    dir: &Path,
+    inputs: Vec<OwnedFd>,
+    own_group: bool,
+    console: Option<bool>,
+) -> Result<Child> {
+    let uid = if console.is_some() {
+        crate::console::UID
+    } else {
+        UID
+    };
     let path = dir.join("ysnp-public");
     let file = File::options()
         .read(true)
@@ -113,12 +174,7 @@ pub fn spawn(
     let policy =
         crate::isolation::ruleset(&[(path.to_str().ok_or("invalid public binary")?, 1 | 4)])?;
     let bin = high_fd(&file)?;
-    let socket = high_fd(listener)?;
-    let controls = channels
-        .iter()
-        .map(high_fd)
-        .collect::<io::Result<Vec<_>>>()?;
-    let count = std::ffi::CString::new(format!("YSNP_PORTAL_WORKERS={}", controls.len()))?;
+    let count = std::ffi::CString::new(format!("YSNP_PORTAL_WORKERS={}", inputs.len() - 1))?;
     let parent = unsafe { libc::getpid() };
     let mut command = Command::new(path);
     command
@@ -142,20 +198,19 @@ pub fn spawn(
                 &mask,
                 std::ptr::null_mut(),
             ))?;
-            checked(libc::dup2(socket.as_raw_fd(), 3))?;
-            for (index, control) in controls.iter().enumerate() {
-                checked(libc::dup2(control.as_raw_fd(), 4 + index as i32))?;
+            for (index, input) in inputs.iter().enumerate() {
+                checked(libc::dup2(input.as_raw_fd(), 3 + index as i32))?;
             }
             checked(libc::syscall(
                 libc::SYS_close_range,
-                4 + controls.len() as u32,
+                3 + inputs.len() as u32,
                 u32::MAX,
                 libc::CLOSE_RANGE_CLOEXEC,
             ) as i32)?;
             checked(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))?;
             checked(libc::setgroups(0, std::ptr::null()))?;
-            checked(libc::setresgid(UID, UID, UID))?;
-            checked(libc::setresuid(UID, UID, UID))?;
+            checked(libc::setresgid(uid, uid, uid))?;
+            checked(libc::setresuid(uid, uid, uid))?;
             let header = [0x20080522u32, 0];
             let caps = [0u32; 6];
             checked(libc::syscall(libc::SYS_capset, header.as_ptr(), caps.as_ptr()) as i32)?;
@@ -165,8 +220,19 @@ pub fn spawn(
                 return Err(io::Error::from_raw_os_error(libc::ESRCH));
             }
             libc::umask(0o077);
-            let argv = [c"ysnp-public".as_ptr(), std::ptr::null()];
-            let env = [count.as_ptr(), std::ptr::null()];
+            let mut argv = [
+                c"ysnp-public".as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null(),
+            ];
+            let mut env = [std::ptr::null(); 2];
+            if let Some(live) = console {
+                argv[1] = c"console".as_ptr();
+                argv[2] = if live { c"81" } else { c"8181" }.as_ptr();
+            } else {
+                env[0] = count.as_ptr();
+            }
             libc::syscall(
                 libc::SYS_execveat,
                 bin.as_raw_fd(),

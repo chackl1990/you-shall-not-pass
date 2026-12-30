@@ -79,7 +79,7 @@ fn fetch(db: &Connection, verifier: &str, kind: &str, ip: Option<IpAddr>) -> Res
             && actor["npm_reset_required"] != true,
         401,
     )?;
-    if kind == "preview" {
+    let owner = if kind == "preview" {
         require(preview_enabled() && actor["admin"] != true, 401)?;
         let (parent, stamp): (String, String) = serde_json::from_str(&fp)?;
         let owner = fetch(db, &parent, "admin", None)?;
@@ -87,11 +87,14 @@ fn fetch(db: &Connection, verifier: &str, kind: &str, ip: Option<IpAddr>) -> Res
             management::administrator(&owner.actor) && fingerprint(&actor) == stamp,
             401,
         )?;
+        owner.owner
     } else {
         require(fingerprint(&actor) == fp, 401)?;
-    }
+        id(&actor)?
+    };
     Ok(Session {
         actor,
+        owner,
         verifier: verifier.into(),
         expires,
         absolute,
@@ -116,7 +119,13 @@ pub(super) fn lookup(db: &Connection, req: &Request) -> Result<Session> {
     }
 }
 
-pub(super) fn login(db: &Connection, key: &Secrets, req: &Request, work: &Work) -> Result<Value> {
+pub(super) fn login(
+    db: &Connection,
+    key: &Secrets,
+    req: &Request,
+    work: &Work,
+    uid: i64,
+) -> Result<Value> {
     require(!req.limited, 429)?;
     let body = req.body()?;
     let second = req.path.ends_with("/2fa");
@@ -126,6 +135,7 @@ pub(super) fn login(db: &Connection, key: &Secrets, req: &Request, work: &Work) 
         let token = body["challenge_token"].as_str().filter(|s| s.len() == 43);
         let actor = token
             .and_then(|s| fetch(db, &hash(s), "challenge", Some(req.ip)).ok())
+            .filter(|r| r.owner == uid)
             .map(|r| r.actor);
         match actor {
             Some(user)
@@ -143,7 +153,10 @@ pub(super) fn login(db: &Connection, key: &Secrets, req: &Request, work: &Work) 
         }
     } else {
         require(body["scope"].is_null() || body["scope"] == "user", 422)?;
-        let mut user = req.name().and_then(|n| managed::actor(db, n).ok());
+        let mut user = req
+            .name()
+            .and_then(|n| managed::actor(db, n).ok())
+            .filter(|row| id(row).ok() == Some(uid));
         let hash = user
             .as_ref()
             .and_then(|u| u["password_hash"].as_str())

@@ -4,6 +4,7 @@ pub mod api;
 pub mod backups;
 pub mod basic;
 pub mod certificates;
+pub mod console;
 pub mod diagnostics;
 pub mod dns;
 pub mod engine;

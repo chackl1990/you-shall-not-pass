@@ -194,6 +194,7 @@ impl Work {
 }
 struct Session {
     actor: Value,
+    owner: i64,
     verifier: String,
     expires: i64,
     absolute: i64,
@@ -321,17 +322,22 @@ impl Api<'_> {
     }
 }
 
-pub fn execute(dir: &Path, lease: &Lease, req: Request) -> Value {
+pub fn execute(dir: &Path, lease: &Lease, browser: &str, req: Request) -> Value {
     let work = Work::new();
     let run = |db: &Connection, key: &Secrets| {
         require(req.path.starts_with("/api/") || req.path == "/api", 404)?;
         if std::env::var("NPM_API").as_deref() == Ok("0") && !req.path.starts_with("/api/v1/") {
             return fail(404);
         }
+        // A bearer or a pending token challenge must belong to the same
+        // management account as the fully authenticated Public session.
+        let owner = managed::actor(db, browser).map_err(|_| Status(403))?;
+        let uid = id(&owner)?;
         if req.login() {
-            return auth::login(db, key, &req, &work).map(|r| (r, false));
+            return auth::login(db, key, &req, &work, uid).map(|r| (r, false));
         }
         let session = auth::lookup(db, &req)?;
+        require(session.owner == uid, 403)?;
         let ctx = Context {
             db,
             key,

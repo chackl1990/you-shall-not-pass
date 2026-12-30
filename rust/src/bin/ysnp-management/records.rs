@@ -744,7 +744,8 @@ fn render_field(
         out.push_str(r#"<span class="form-hint" id="certificate-hint">Automatic selection prefers a matching wildcard certificate.</span><button type="button" class="btn btn-sm mt-2" id="suggest-certificate">Find a matching certificate</button><div class="mt-1" role="status" id="match-result"></div>"#);
     }
     match k{
-        "type" if kind=="hosts" => out.push_str(r#"<div id="console-description" hidden class="form-hint">The console uses its own management login over HTTPS. This hostname cannot serve other applications.</div><div id="console-conflict" class="alert alert-warning" role="alert" hidden>Remove assigned managers, custom locations and custom directives before changing the host to a management console.</div>"#),
+        "type" if kind=="hosts" => out.push_str(r#"<div id="console-description" hidden class="form-hint">Public signs you in with a management account over HTTPS. This hostname is reserved for the console.</div><div id="console-conflict" class="alert alert-warning" role="alert" hidden>Remove assigned managers, custom locations and custom directives before changing the host to a management console.</div>"#),
+        "login" if kind=="hosts" => out.push_str(r#"<div id="console-login" hidden class="form-hint">Public always requires a management account and its configured second factor. Choose “Management account only” for a single sign-in. Other choices add a separate application login.</div>"#),
         "port" if kind=="hosts" => out.push_str(r#"<div id="console-port-hint" class="form-hint" hidden>To publish this management console on port 81, select Management console for the host type.</div>"#),
         "acme_port" => out.push_str(r#"<div class="form-hint" id="acme-routing"></div>"#),
         "upstream_keepalive" => out.push_str(r#"<div class="form-hint" id="keepalive-hint" role="status">Plain HTTP/1.1 destinations only. Client HTTPS is supported.</div>"#),

@@ -1,6 +1,6 @@
 # <img src="app/public/mark.svg" width="48" height="48" align="center" alt=""> YouShallNotPass
 
-The Docker service **`ysnp` runs Angie OSS and five Rust executables in one container**. Management serves the console and API and imports NGINX Proxy Manager snapshots. Supervisor manages processes and updates. Public renders sign-in pages. The certificate service issues and renews TLS certificates. Relay forwards TCP and UDP traffic.
+The Docker service **`ysnp` runs Angie OSS and five Rust executables in one container**. Public handles browser sign-in. Management serves the private console and API and imports NGINX Proxy Manager snapshots. The supervisor manages processes, backups and updates. The certificate service issues and renews TLS certificates. Relay forwards TCP and UDP traffic.
 
 > [!WARNING]
 > **Test release.** Start on a dedicated Linux test host. Keep a separate, verified backup before letting this build write to an existing installation. Use an isolated copy for rehearsals. Restrict management and metrics to trusted networks before starting Docker. This revision has not had an independent security audit.
@@ -37,7 +37,7 @@ The default [compose.yaml](compose.yaml) publishes these ports on **all host int
 | 80/TCP | HTTP | Proxied sites, redirects and ACME HTTP-01 challenges |
 | 443/TCP | HTTPS | TLS sites and stream sign-in pages |
 | 443/UDP | HTTPS over QUIC (HTTP/3) | The same TLS sites and stream sign-in pages |
-| **81/TCP** | **HTTPS only** | **Management console** at `https://SERVER-IP:81` |
+| **81/TCP** | **HTTPS only** | **Public sign-in for the management console** at `https://SERVER-IP:81` |
 | 82/TCP | HTTP only | Prometheus at `http://SERVER-IP:82/metrics` on a trusted network |
 
 **Client HTTP/2 and HTTP/3 are on by default for HTTPS hosts.** In **Hosts → SSL/TLS**, enabling HTTP/3 also enables HTTP/2. Turning off HTTP/2 turns off HTTP/3. HTTP/1.1 stays available. Both work with plain HTTP backends. Both switches are off and unavailable on a host without HTTPS. Stream sign-in pages also support HTTP/3. Stream forwarding uses separate ports.
@@ -126,13 +126,13 @@ Over the Christmas holidays, those small decisions became an AI-assisted project
 
 [Open the full-size SVG](docs/architecture.svg) · [Follow a request through the container](docs/architecture.md#request-path)
 
-Angie terminates public HTTP, HTTPS and QUIC connections. Management serves HTTPS on port 81 and supplies access decisions over private Unix sockets. A separate metrics role handles port 82. The public renderer receives only the data needed for an application page. The supervisor owns service lifecycle and the exclusive installation lock. Restricted helpers perform individual administrative transactions.
+Angie terminates public HTTP, HTTPS and QUIC connections. A dedicated `ysnp-public` process serves HTTPS on port 81. Sign in once with your management account and complete any required second factor. Only then can Public forward requests to the private console. The [management API](docs/api.md) also requires this browser session and its own credentials. Port 82 keeps its separate monitoring policy. A second Public instance serves application logins in isolation when needed.
 
 PID 1 installs a mandatory Landlock policy before starting services. Workers inherit it and apply additional role-specific Landlock and seccomp restrictions. Angie runs in a restricted filesystem. It sees generated routes and the live certificates for those routes. Management users never grant application access. Assign application user lists explicitly.
 
 Read [the process and storage boundaries](docs/architecture.md) and [the Rust components](docs/rust-components.md).
 
-**Angie OSS** accepts client connections and makes a separate request to the upstream. Each proxy host can use [HTTP/1.1, HTTP/2 or HTTP/3](docs/proxy.md#upstream-http-version). For example, a browser connecting over TCP can use a service that Angie reaches over QUIC.
+**Angie OSS** accepts client connections and makes a separate request to each upstream. [Upstream HTTP version](docs/proxy.md#upstream-http-version) sets the upper limit. HTTP/3 also permits HTTP/2, HTTP/1.1 and HTTP/1.0, while HTTP/2 permits both older versions. Each HTTPS destination uses its own negotiated protocol, independently of the browser.
 
 To reach this console on a dedicated HTTPS hostname, choose [**Management console**](docs/proxy.md#local-management-console) as the host type. If the login page loads but the form returns HTTP 403, check the host type. A regular proxy to port 81 removes the console’s CSRF cookie. [Convert the existing host](docs/proxy.md#local-management-console) and reopen the login page.
 

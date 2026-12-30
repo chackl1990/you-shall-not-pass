@@ -178,3 +178,56 @@ fn passwords() -> Result<()> {
     assert!(!v.matches(None, pass));
     Ok(())
 }
+
+/// Twenty random bytes produce exactly 32 unpadded RFC 4648 characters.
+pub fn new_factor() -> Result<String> {
+    use argon2::password_hash::rand_core::RngCore;
+    const LETTERS: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    let mut seed = [0u8; 20];
+    OsRng
+        .try_fill_bytes(&mut seed)
+        .map_err(|_| "randomness unavailable")?;
+    let (mut value, mut bits) = (0u16, 0usize);
+    let mut out = String::with_capacity(32);
+    for b in &seed {
+        value = (value << 8) | u16::from(*b);
+        bits += 8;
+        while bits >= 5 {
+            bits -= 5;
+            out.push(LETTERS[((value >> bits) & 31) as usize] as char);
+        }
+    }
+    seed.fill(0);
+    Ok(out)
+}
+
+pub fn enrollment_qr(label: &str, secret: &str, issuer: &str) -> Result<String> {
+    use std::fmt::Write;
+    let encode = |s: &str| {
+        form_urlencoded::byte_serialize(s.as_bytes())
+            .collect::<String>()
+            .replace('+', "%20")
+    };
+    let issuer = encode(issuer);
+    let uri = format!(
+        "otpauth://totp/{issuer}:{}?secret={}&issuer={issuer}",
+        encode(label),
+        encode(secret)
+    );
+    let qr = qrcode::QrCode::new(uri.as_bytes())?;
+    let n = qr.width();
+    let mut svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="216" height="216" viewBox="-4 -4 {} {}" role="img" aria-label="Authenticator enrollment" shape-rendering="crispEdges"><rect x="-4" y="-4" width="100%" height="100%" fill="white"/><path fill="black" d=""##,
+        n + 8,
+        n + 8
+    );
+    for y in 0..n {
+        for x in 0..n {
+            if qr[(x, y)] == qrcode::Color::Dark {
+                write!(svg, "M{x} {y}h1v1h-1z")?;
+            }
+        }
+    }
+    svg.push_str("\"/></svg>");
+    Ok(svg)
+}

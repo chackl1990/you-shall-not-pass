@@ -111,6 +111,47 @@ fn nav_link(current: &str, path: &str, label: &str, icon: &str) -> String {
 // Match the shared console layout. Only expose routes implemented by the
 // Rust server. Account operations remain separate from application access.
 pub(super) fn administration(title: &str, hidden: &str, current: &str, content: &str) -> String {
+    workspace(title, hidden, current, content, true)
+}
+pub(super) fn workspace(
+    title: &str,
+    hidden: &str,
+    current: &str,
+    content: &str,
+    admin: bool,
+) -> String {
+    let role = if admin { "Administrator" } else { "Manager" };
+    let initial = if admin { "A" } else { "M" };
+    let users = nav_link(
+        current,
+        "/users",
+        "Management users",
+        "M8 7a4 4 0 1 0 8 0a4 4 0 1 0 -8 0 M4 21v-2a6 5 0 0 1 6 -5h4a6 5 0 0 1 6 5v2",
+    );
+    let accounts = nav_link(
+        current,
+        "/user_lists",
+        "User lists",
+        "M3 7h7v5H3z M14 7h7v5h-7z M6 12v5h12v-5",
+    );
+    let lists = nav_link(
+        current,
+        "/lists",
+        "Access lists",
+        "M9 5h12 M9 12h12 M9 19h12 M3 5h1 M3 12h1 M3 19h1",
+    );
+    let settings = nav_link(
+        current,
+        "/settings",
+        "Settings",
+        "M4 6h16 M4 12h16 M4 18h16 M9 4v4 M16 10v4 M7 16v4",
+    );
+    let policies = nav_link(
+        current,
+        "/security",
+        "Network locks",
+        "M12 3 3 6v5q1 7 9 10 8-3 9-10V6z M8 12l3 3 5-6",
+    );
     let overview = nav_link(
         current,
         "/",
@@ -172,6 +213,16 @@ pub(super) fn administration(title: &str, hidden: &str, current: &str, content: 
         "Updates",
         "M3 12a9 9 0 1 1 3 6.7 M3 5v7h7 M12 7v9 M8 12l4 4 4-4",
     );
+    let access = if admin {
+        format!("{users}{accounts}{lists}{certificates}{providers}{security}")
+    } else {
+        String::new()
+    };
+    let maintenance = if admin {
+        format!("{npm}{migration}{updates}{settings}{inventory}")
+    } else {
+        String::new()
+    };
     let version = env!("CARGO_PKG_VERSION");
     format!(
         r##"<!doctype html>
@@ -203,15 +254,12 @@ pub(super) fn administration(title: &str, hidden: &str, current: &str, content: 
           {overview}
           {hosts}
           {streams}
-          {certificates}
-          {providers}
-          {inventory}
+          <li class="nav-label">Access</li>
+          {access}
+          {policies}
           <li class="nav-label">Operations</li>
-          {security}
           {logs}
-          {npm}
-          {migration}
-          {updates}
+          {maintenance}
         </ul>
         <dl class="sidebar-versions" aria-label="Software versions">
           <dt>YouShallNotPass</dt><dd>{version}</dd>
@@ -227,7 +275,7 @@ pub(super) fn administration(title: &str, hidden: &str, current: &str, content: 
           <button type="button" class="btn btn-icon btn-ghost-secondary" id="theme" title="Toggle color theme" aria-label="Toggle color theme">
             <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path fill="currentColor" d="M12 3a9 9 0 0 1 0 18Z"/></svg>
           </button>
-          <span class="d-flex align-items-center"><span class="avatar avatar-sm bg-teal-lt me-2" aria-hidden="true">A</span>Administrator</span>
+          <a class="d-flex align-items-center link-body-emphasis" href="/account" title="My account"><span class="avatar avatar-sm bg-teal-lt me-2" aria-hidden="true">{initial}</span>{role}</a>
           <form method="post" action="/logout">{hidden}<button type="submit" class="btn btn-sm">Sign out</button></form>
         </div>
       </div>

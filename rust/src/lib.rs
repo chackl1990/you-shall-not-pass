@@ -7,6 +7,7 @@ pub mod engine;
 pub mod envelopes;
 pub mod identity;
 pub mod live_certs;
+pub mod management;
 pub mod routes;
 pub mod store;
 pub mod throttle;

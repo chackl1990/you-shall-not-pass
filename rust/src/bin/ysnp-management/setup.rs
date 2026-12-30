@@ -49,6 +49,7 @@ fn form(csrf: &str, token: &str, failed: bool) -> String {
 <input class="form-control mb-3" type="password" id="confirm" name="confirm" required autocomplete="new-password" minlength="10" data-secret disabled>
 <label class="form-label" for="timezone">Time zone</label>
 <select id="timezone" name="timezone" class="form-select mb-3">{zones}</select>
+<label class="form-check mb-3"><input class="form-check-input" type="checkbox" name="totp" value="1">Set up an authenticator</label>
 <button class="btn btn-primary w-100" type="submit">Create administrator</button>
 <noscript>Enable JavaScript for secure sign-in.</noscript></form></div></div></main></div></body></html>"#
     )
@@ -110,7 +111,8 @@ impl Console {
                 1,
             ));
         }
-        if r.path != SETUP || r.form.len() != 5 {
+        let totp = get("totp") == "1";
+        if r.path != SETUP || r.form.len() != 5 + usize::from(totp) {
             return Err("bad setup form".into());
         }
         if let Some(wait) = state.limits.wait("admin", ip, None, Stage::Confirmation) {
@@ -159,6 +161,7 @@ impl Console {
         let result = self.perform(
             "",
             Operation::Setup {
+                totp,
                 username: username.into(),
                 password_hash: hash.clone(),
                 timezone: timezone.into(),
@@ -168,10 +171,12 @@ impl Console {
             return Err("could not initialize store".into());
         }
         state.setup = None;
-        state
-            .admin
-            .as_mut()
-            .ok_or("missing profile")?
-            .first_login(ip, username.into(), hash)
+        state.admin.as_mut().ok_or("missing profile")?.first_login(
+            ip,
+            username.into(),
+            hash,
+            totp,
+            &result,
+        )
     }
 }

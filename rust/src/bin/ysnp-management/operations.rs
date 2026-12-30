@@ -27,7 +27,12 @@ pub(super) struct Request {
 #[serde(deny_unknown_fields, tag = "action", rename_all = "snake_case")]
 pub(super) enum Operation {
     Profile,
+    Account {
+        stamp: String,
+        command: ysnp::management::account::Action,
+    },
     Setup {
+        totp: bool,
         username: String,
         password_hash: String,
         timezone: String,
@@ -43,6 +48,15 @@ pub(super) enum Operation {
     DeleteProvider {
         slug: String,
         revision: String,
+    },
+    Records {
+        kind: String,
+        selected: Option<i64>,
+        parent: Option<i64>,
+    },
+    Change {
+        kind: String,
+        change: ysnp::management::Change,
     },
     Certificates,
     Certificate {
@@ -63,6 +77,7 @@ impl Request {
         use Operation::*;
         let writer = || lease.ok_or("installation is read-only");
         if let Setup {
+            totp,
             username,
             password_hash,
             timezone,
@@ -84,10 +99,10 @@ impl Request {
                 settings["timezone"]=json!(timezone);
                 managed::save(db,"settings",&mut settings)?;
                 let mut user=json!({"name":username,"username":username,"password_hash":password_hash,
-                    "enabled":true,"admin":true,"totp_required":false});
+                    "enabled":true,"admin":true,"totp_required":totp});
                 let id=managed::save(db,"users",&mut user)?;
                 managed::audit(db,&username,"Initial setup","admin")?;
-                Ok(json!({"id":id}))
+                Ok(json!({"id":id,"fingerprint":ysnp::management::account::fingerprint(&user)}))
             });
         }
         if matches!(self.operation, Profile) && self.actor.is_empty() {
@@ -99,6 +114,19 @@ impl Request {
             return Err("authentication required".into());
         }
         match self.operation {
+            Account { stamp, command } => {
+                ysnp::management::account::action(data, writer()?, name, &stamp, command)
+            }
+            Records {
+                kind,
+                selected,
+                parent,
+            } => store::verified_read(data, |db| {
+                ysnp::management::view(db, name, &kind, selected, parent, lease.is_some())
+            }),
+            Change { kind, change } => {
+                ysnp::management::execute(data, writer()?, name, &kind, change)
+            }
             Certificates => store::verified_read(data, |db| {
                 managed::admin(db, name)?;
                 ysnp::certificates::listing(db, lease.is_some())
@@ -192,6 +220,8 @@ pub(super) fn command() -> Result<()> {
     let writes = matches!(
         request.operation,
         Operation::Setup { .. }
+            | Operation::Account { .. }
+            | Operation::Change { .. }
             | Operation::Certificate { .. }
             | Operation::Import { .. }
             | Operation::SaveProvider { .. }
@@ -216,7 +246,10 @@ pub(super) fn command() -> Result<()> {
         }
         files.push(("/migration", 4));
     }
-    if matches!(request.operation, Operation::Certificate { .. }) {
+    if matches!(
+        request.operation,
+        Operation::Certificate { .. } | Operation::Change { .. }
+    ) {
         files.push(("/data/certificates", ysnp::certificates::renewal::FILES));
     }
     if matches!(request.operation, Operation::Profile) {

@@ -4,6 +4,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use std::net::IpAddr;
 
 pub(super) struct Editor<'a> {
+    pub admin: bool,
     pub name: &'a str,
     pub csrf: &'a str,
     pub factor: bool,
@@ -70,7 +71,7 @@ impl Console {
                 return Err("confirmation rate limit".into());
             }
             let mut store = self.locks.lock().map_err(|_| "lock database")?;
-            let ok = profile.confirm(name, &password, &code, &mut store)?;
+            let ok = profile.confirm(name, &password, &code, &mut store, self)?;
             if !store.admin_attempt(ip, ok, actor.white)? {
                 state.limits.record_failure(
                     "admin",
@@ -84,6 +85,7 @@ impl Console {
             state.limits.remember_success("admin", ip, name);
         }
         Ok(Editor {
+            admin: actor.admin,
             name,
             csrf: r.cookies.get(CSRF).ok_or("missing nonce")?,
             factor,

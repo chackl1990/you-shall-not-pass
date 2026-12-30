@@ -404,7 +404,10 @@ fn install(
 fn management(dir: &Path, settings: &Value, key: &Secrets, changes: &mut Changes) -> Result<bool> {
     let _lock = files::lock(dir, "management")?;
     let mut names = vec!["localhost".to_string(), "127.0.0.1".into(), "::1".into()];
-    if let Some(name) = settings["management_domain"].as_str() {
+    if let Some(name) = settings["management_domain"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+    {
         names.push(name.to_owned());
     }
     let mut changed = false;
@@ -870,3 +873,15 @@ pub fn execute(dir: &Path, lease: &Lease, actor: &str, cmd: Command) -> Result<V
 
 #[cfg(test)]
 mod tests;
+
+pub struct ManagementChange(Changes);
+impl ManagementChange {
+    pub fn commit(self) {
+        self.0.commit();
+    }
+}
+pub fn prepare_management(dir: &Path, settings: &Value, key: &Secrets) -> Result<ManagementChange> {
+    let mut changes = Changes::default();
+    management(dir, settings, key, &mut changes)?;
+    Ok(ManagementChange(changes))
+}

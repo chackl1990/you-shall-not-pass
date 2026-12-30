@@ -36,6 +36,10 @@ scraper = { version = "0.25", default-features = false }
 pem = "3"
 zip = { version = "9.10", default-features = false }
 form_urlencoded = "1"
+qrcode = {version = "0.14", default-features = false}
+tar = {version = "0.4", default-features = false}
+flate2 = "1"
+csv = "1"
 
 rcgen = { version = "0.14", default-features = false, features = ["ring", "crypto", "pem", "x509-parser"] }
 

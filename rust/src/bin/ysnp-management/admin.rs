@@ -1,8 +1,11 @@
 //! Management credentials never come from application lists. PID 1 supplies a
 //! sealed, read-only projection of the immutable snapshot once, before serving.
 //! Only a literal null from that loader selects the empty preview sign-in.
+#[path = "account.rs"]
+mod account;
 use super::super::locks::Locks;
 use super::{COOKIE, CSRF, Request, cookie, random, response, static_content};
+use super::{Console, Operation};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -16,6 +19,7 @@ use std::{
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+use ysnp::management::account::Action;
 use ysnp::{
     Result,
     access::{Decision, Lock, Policy},
@@ -61,6 +65,11 @@ fn read_profile(file: File) -> Result<Value> {
 
 #[derive(PartialEq)]
 struct User {
+    uid: i64,
+    stamp: String,
+    enroll: bool,
+    forced: bool,
+    admin: bool,
     hash: String,
     factor: Option<String>,
 }
@@ -73,9 +82,12 @@ struct Ticket {
     expires: Instant,
     remember: bool,
     pending: bool,
+    secret: Option<String>,
 }
 
 pub(super) struct Profile {
+    pub(super) managed: bool,
+    hostname: String,
     policy: Policy,
     users: HashMap<String, User>,
     forms: Forms,
@@ -87,6 +99,8 @@ pub(super) struct Profile {
 }
 
 pub(super) struct Administrator {
+    pub(super) admin: bool,
+    pub(super) managed: bool,
     pub(super) name: String,
     pub(super) white: bool,
     pub(super) delay: u64,
@@ -224,6 +238,7 @@ impl Profile {
         mut note: impl FnMut(i64, &'static str),
     ) -> Result<(Self, Vec<(String, i64)>)> {
         let settings = &value["settings"];
+        let managed = value["managed"] == true;
         let lists = value["lists"].as_array().ok_or("missing network lists")?;
         let policy = Policy::compile(
             settings,
@@ -249,22 +264,22 @@ impl Profile {
             if !ids.insert(uid) || !names.insert(name.to_lowercase()) {
                 return Err("ambiguous management identity".into());
             }
-            // This preview offers global inventory and update operations. A
-            // manager or application member must never reach these pages.
+            // A read-only preview has no scoped workspace.
             if row["enabled"] != true {
                 note(uid, "Excluded. Account disabled or missing enabled flag.");
                 continue;
             }
-            if row["admin"] != true || row.get("list_id").is_some() {
+            if (!managed && row["admin"] != true) || row.get("list_id").is_some() {
                 note(
                     uid,
                     "Excluded. The preview excludes managers and list members.",
                 );
                 continue;
             }
-            if ["force_change", "npm_reset_required"]
-                .iter()
-                .any(|k| row.get(*k).is_some_and(|v| v != false))
+            if row.get("npm_reset_required").is_some_and(|v| v != false)
+                || row
+                    .get("force_change")
+                    .is_some_and(|v| !v.is_boolean() || !managed && v != false)
             {
                 note(
                     uid,
@@ -285,7 +300,11 @@ impl Profile {
                 || row
                     .get("totp_secret")
                     .is_some_and(|v| !v.is_null() && v != "");
-            let factor = if required {
+            let enroll = managed
+                && required
+                && row["ysnp_totp_plain"].is_null()
+                && row["totp_secret"].as_str().is_none_or(str::is_empty);
+            let factor = if required && !enroll {
                 let Some(secret) = row["ysnp_totp_plain"].as_str() else {
                     note(
                         uid,
@@ -329,6 +348,11 @@ impl Profile {
             users.insert(
                 name.to_owned(),
                 User {
+                    uid,
+                    stamp: row["fingerprint"].as_str().unwrap_or("").into(),
+                    enroll,
+                    forced: row["force_change"] == true,
+                    admin: row["admin"] == true,
                     hash: hash.to_owned(),
                     factor,
                 },
@@ -341,7 +365,13 @@ impl Profile {
             }
             _ => return Err("invalid remember option".into()),
         };
-        let profile = Self {
+        let mut profile = Self {
+            managed,
+            hostname: settings["management_domain"]
+                .as_str()
+                .filter(|_| managed)
+                .unwrap_or("")
+                .to_ascii_lowercase(),
             policy,
             users,
             forms: Forms::new()?,
@@ -351,6 +381,9 @@ impl Profile {
             session: duration(settings, "session_hours", 12, 1, 24)? * 3600,
             remember,
         };
+        if managed {
+            profile.restore_remembered(&value)?;
+        }
         Ok((profile, floors))
     }
 
@@ -396,6 +429,7 @@ impl Profile {
         password: &str,
         code: &str,
         storage: &mut Locks,
+        console: &Console,
     ) -> Result<bool> {
         let user = self.users.get(name).ok_or("unknown session")?;
         if self.verifier.is_none() {
@@ -410,6 +444,17 @@ impl Profile {
             return Ok(false);
         }
         if let Some(secret) = &user.factor {
+            if self.managed {
+                return Ok(self.action(
+                    console,
+                    name,
+                    Action::Verify {
+                        code: code.into(),
+                        recovery: false,
+                    },
+                )?["ok"]
+                    == true);
+            }
             return accept_code(&storage.0, secret, code, ysnp::store::managed::now());
         }
         Ok(code.is_empty())
@@ -423,12 +468,33 @@ impl Profile {
             && self.policy.check(&ip.to_string(), now) == Decision::Allow
             && self.policy.credentials_allowed(&ip.to_string(), now)
     }
-    pub(super) fn first_login(&mut self, ip: IpAddr, name: String, hash: String) -> Result<String> {
+    pub(super) fn first_login(
+        &mut self,
+        ip: IpAddr,
+        name: String,
+        hash: String,
+        totp: bool,
+        result: &Value,
+    ) -> Result<String> {
         if !self.users.is_empty() {
             return Err("already initialized".into());
         }
-        self.users.insert(name.clone(), User { hash, factor: None });
-        match self.issue(ip, name, false, false)? {
+        self.users.insert(
+            name.clone(),
+            User {
+                uid: ysnp::management::id(result)?,
+                stamp: result["fingerprint"]
+                    .as_str()
+                    .ok_or("missing fingerprint")?
+                    .into(),
+                enroll: totp,
+                forced: false,
+                admin: true,
+                hash,
+                factor: None,
+            },
+        );
+        match self.issue(ip, name, totp, false, None)? {
             Outcome::Reply(text) => Ok(text),
             _ => Err("session unavailable".into()),
         }
@@ -440,7 +506,14 @@ impl Profile {
         name: String,
         pending: bool,
         remember: bool,
+        console: Option<&Console>,
     ) -> Result<Outcome> {
+        let user = self.users.get(&name).ok_or("missing account")?;
+        let secret = (pending && user.factor.is_none())
+            .then(ysnp::identity::new_factor)
+            .transpose()?;
+        let forced = user.forced && !pending;
+        let remember = remember && !forced;
         let id = random();
         let csrf = random();
         let ttl = if pending {
@@ -459,6 +532,22 @@ impl Profile {
         if self.tickets.contains_key(&key) {
             return Err("invalid session".into());
         }
+        if !pending
+            && remember
+            && self.managed
+            && self.action(
+                console.ok_or("session store required")?,
+                &name,
+                Action::Remember {
+                    token: ysnp::management::account::hash(&id),
+                    ip,
+                    csrf: ysnp::management::account::hash(&csrf),
+                },
+            )?["ok"]
+                != true
+        {
+            return Err("cannot remember session".into());
+        }
         self.tickets.insert(
             key,
             Ticket {
@@ -468,6 +557,7 @@ impl Profile {
                 expires: now + Duration::from_secs(ttl),
                 remember,
                 pending,
+                secret,
             },
         );
         let age = if !pending && remember {
@@ -479,7 +569,13 @@ impl Profile {
             format!("Set-Cookie: {key}={val}; Secure; HttpOnly; SameSite=Strict; Path=/{age}\r\n")
         };
         Ok(redirect(
-            if pending { VERIFY } else { "/" },
+            if pending {
+                VERIFY
+            } else if forced {
+                "/account"
+            } else {
+                "/"
+            },
             &(header(COOKIE, &id) + &header(CSRF, &csrf)),
         ))
     }
@@ -490,6 +586,7 @@ impl Profile {
         now: i64,
         wait: Option<u64>,
         failed: bool,
+        ticket: Option<&Ticket>,
     ) -> Result<Outcome> {
         let csrf = binding.csrf;
         let form = self.forms.issue(binding, now)?;
@@ -509,6 +606,26 @@ impl Profile {
 <label class="form-label" for="password">Password</label>
 <input id="password" name="password" type="password" class="form-control mb-3" autocomplete="current-password" required data-secret disabled>"#,
             )
+        };
+        let (heading, fields) = if let Some(ticket) = ticket
+            && let Some(secret) = &ticket.secret
+        {
+            let qr = ysnp::identity::enrollment_qr(&ticket.name, secret, "Authenticator")?;
+            (
+                "Set up your authenticator",
+                format!(
+                    r#"<p>Scan the QR code or enter the setup key.</p>{qr}<p><code>{secret}</code></p>{fields}"#
+                ),
+            )
+        } else if verify && self.managed {
+            (
+                heading,
+                fields
+                    .replace("Authenticator code", "Authenticator or recovery code")
+                    .replace("inputmode=\"numeric\" maxlength=\"6\"", "maxlength=\"35\""),
+            )
+        } else {
+            (heading, fields.into())
         };
         let remember = if !verify && self.remember.is_some() {
             r#"<label class="form-check"><input class="form-check-input" type="checkbox" name="remember" value="1">Stay signed in on this trusted device</label>"#
@@ -560,14 +677,15 @@ impl Profile {
         ip: IpAddr,
         limits: &mut FormLimits,
         locks: &mut Locks,
+        console: &Console,
     ) -> Result<Outcome> {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)?
             .as_secs()
             .try_into()?;
-        self.route_at(r, ip, limits, locks, now)
+        self.dispatch(r, ip, limits, locks, now, Some(console))
     }
-
+    #[cfg(test)]
     fn route_at(
         &mut self,
         r: &Request,
@@ -576,6 +694,21 @@ impl Profile {
         locks: &mut Locks,
         now: i64,
     ) -> Result<Outcome> {
+        self.dispatch(r, ip, limits, locks, now, None)
+    }
+
+    fn dispatch(
+        &mut self,
+        r: &Request,
+        ip: IpAddr,
+        limits: &mut FormLimits,
+        locks: &mut Locks,
+        now: i64,
+        console: Option<&Console>,
+    ) -> Result<Outcome> {
+        if !self.hostname.is_empty() && !r.hostname.eq_ignore_ascii_case(&self.hostname) {
+            return Ok(Outcome::Reply(response("421 Misdirected Request", "", "")));
+        }
         let exact = ip.to_string();
         if self.policy.check(&exact, now) != Decision::Allow {
             return Ok(denied());
@@ -597,7 +730,18 @@ impl Profile {
             .filter(|t| t.expires > Instant::now() && t.ip == ip && t.csrf == csrf)
             .cloned();
         let path = r.path.as_str();
-        if path == "/logout" && ticket.is_some() {
+        if path == "/logout"
+            && let Some(t) = &ticket
+        {
+            if self.managed && t.remember && !t.pending {
+                self.action(
+                    console.ok_or("missing store")?,
+                    &t.name,
+                    Action::Logout {
+                        token: ysnp::management::account::hash(token),
+                    },
+                )?;
+            }
             self.tickets.remove(&key);
             return Ok(redirect("/", &(cookie(COOKIE, "") + &cookie(CSRF, ""))));
         }
@@ -605,6 +749,29 @@ impl Profile {
             && !t.pending
             && allowed
         {
+            let forced = self.users.get(&t.name).is_some_and(|user| user.forced);
+            if self.managed && path == "/account" {
+                return self.account(
+                    r,
+                    ip,
+                    t,
+                    limits,
+                    locks,
+                    white,
+                    console.ok_or("missing store")?,
+                );
+            }
+            if forced
+                && !(path == CHALLENGE
+                    && r.form.get("operation").is_some_and(|op| op == "/account"))
+                && static_content(path).is_none()
+            {
+                return Ok(if r.post {
+                    denied()
+                } else {
+                    redirect("/account", "")
+                });
+            }
             if path == CHALLENGE && r.post && r.form.len() == 3 {
                 let Some(op) = r
                     .form
@@ -644,6 +811,12 @@ impl Profile {
                 return Ok(if r.post { denied() } else { redirect("/", "") });
             }
             return Ok(Outcome::Signed(Administrator {
+                admin: self
+                    .users
+                    .get(&t.name)
+                    .ok_or("missing session account")?
+                    .admin,
+                managed: self.managed,
                 name: t.name.clone(),
                 white,
                 delay: self.delay,
@@ -668,7 +841,14 @@ impl Profile {
         };
         let get = |key: &str| r.form.get(key).map(String::as_str).unwrap_or_default();
         let (stage, limit) = if pending.is_some() {
-            (Stage::Otp, Limit::Otp)
+            (
+                if self.managed && pending.as_ref().is_some_and(|t| t.secret.is_none()) {
+                    Stage::Verify
+                } else {
+                    Stage::Otp
+                },
+                Limit::Otp,
+            )
         } else {
             (Stage::Password, Limit::Password)
         };
@@ -680,7 +860,13 @@ impl Profile {
                 return Ok(redirect(VERIFY, ""));
             }
             let name = pending.as_ref().map(|t| t.name.as_str());
-            return self.prompt(&binding, now, limits.wait(SCOPE, ip, name, limit), false);
+            return self.prompt(
+                &binding,
+                now,
+                limits.wait(SCOPE, ip, name, limit),
+                false,
+                pending.as_ref(),
+            );
         }
         if !allowed {
             return Ok(denied());
@@ -728,7 +914,29 @@ impl Profile {
             .forms
             .open(&binding, get("_form"), get("_sealed"), stage, now)?;
         let user = self.users.get(name);
-        let verified = if pending.is_some() {
+        let mut recovery = None;
+        let verified = if self.managed
+            && let Some(t) = &pending
+        {
+            let code = secrets["code"].clone();
+            let command = if let Some(secret) = &t.secret {
+                Action::Enroll {
+                    secret: secret.clone(),
+                    code,
+                }
+            } else {
+                Action::Verify {
+                    code,
+                    recovery: true,
+                }
+            };
+            let result =
+                self.action(console.ok_or("identity store unavailable")?, name, command)?;
+            if result["ok"] == true && t.secret.is_some() {
+                recovery = Some(result.clone());
+            }
+            recovery.is_some() || t.secret.is_none() && result["ok"] == true
+        } else if pending.is_some() {
             let secret = user
                 .and_then(|u| u.factor.as_deref())
                 .ok_or("unavailable factor")?;
@@ -743,17 +951,29 @@ impl Profile {
                 .matches(user.map(|u| u.hash.as_str()), &secrets["password"])
         };
         drop(secrets);
-        if verified && pending.is_none() && user.is_some_and(|u| u.factor.is_some()) {
+        if verified && pending.is_none() && user.is_some_and(|u| u.factor.is_some() || u.enroll) {
             // A password alone must not clear failures or grant an exemption.
-            return self.issue(ip, name.to_owned(), true, remember);
+            return self.issue(ip, name.to_owned(), true, remember, console);
         }
         if locks.admin_attempt(ip, verified, white)? {
             self.tickets.remove(&key);
             limits.remember_success(SCOPE, ip, name);
-            return self.issue(ip, name.to_owned(), false, remember);
+            if let Some(result) = recovery {
+                self.tickets.retain(|_, t| t.name != name);
+                let user = self.users.get_mut(name).ok_or("missing account")?;
+                user.factor = pending.as_ref().and_then(|t| t.secret.clone());
+                user.enroll = false;
+                user.stamp = result["fingerprint"]
+                    .as_str()
+                    .ok_or("missing fingerprint")?
+                    .into();
+                let next = self.issue(ip, name.to_owned(), false, remember, console)?;
+                return account::recovery(next, &result);
+            }
+            return self.issue(ip, name.to_owned(), false, remember, console);
         }
         let wait = limits.record_failure(SCOPE, ip, Some(name), limit, self.delay);
-        self.prompt(&binding, now, Some(wait), true)
+        self.prompt(&binding, now, Some(wait), true, pending.as_ref())
     }
 }
 
@@ -791,6 +1011,8 @@ mod tests {
     }
     fn req(path: &str, post: bool, id: &str, csrf: &str) -> Request {
         let mut r = Request {
+            hostname: "localhost".into(),
+            parent: None,
             path: path.into(),
             post,
             before: i64::MAX,

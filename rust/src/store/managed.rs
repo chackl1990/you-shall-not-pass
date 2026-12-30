@@ -276,17 +276,38 @@ pub fn get(db: &Connection, kind: &str, id: i64) -> Result<Value> {
     Ok(record(rows.next()?.ok_or("missing record")?)?.1)
 }
 
-pub fn actor(db: &Connection, username: &str) -> Result<Value> {
+pub fn enabled_user(db: &Connection, username: &str) -> Result<Value> {
     let mut query=db.prepare_cached("SELECT id,payload FROM records WHERE kind='users' AND json_extract(payload,'$.username')=? LIMIT 2")?;
     let mut rows = query.query([username])?;
     let (_, user) = record(rows.next()?.ok_or("missing account")?)?;
     if rows.next()?.is_some()
         || user["enabled"] != true
         || user.get("list_id").is_some()
-        || user["force_change"] == true
         || user["npm_reset_required"] == true
     {
         return Err("inactive or ambiguous account".into());
+    }
+    if !manager(db, &user)? {
+        return Err("no assigned services".into());
+    }
+    Ok(user)
+}
+pub fn manager(db: &Connection, user: &Value) -> Result<bool> {
+    if user.get("list_id").is_some() || user["enabled"] != true {
+        return Ok(false);
+    }
+    if user["admin"] == true {
+        return Ok(true);
+    }
+    let id = user["id"].as_i64().ok_or("missing management ID")?;
+    Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM records r, json_each(r.payload,'$.manager_ids') m
+        WHERE r.kind IN ('hosts','streams') AND (r.kind!='hosts' OR coalesce(json_extract(r.payload,'$.type'),'')!='management')
+        AND json_type(r.payload,'$.manager_ids')='array' AND m.type='integer' AND m.value=?)",[id],|r|r.get(0))?)
+}
+pub fn actor(db: &Connection, username: &str) -> Result<Value> {
+    let user = enabled_user(db, username)?;
+    if user["force_change"] == true {
+        return Err("password change required".into());
     }
     Ok(user)
 }

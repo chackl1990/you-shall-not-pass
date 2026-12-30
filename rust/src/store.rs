@@ -1035,9 +1035,16 @@ pub fn console_access(dir: &Path, managed: bool) -> Result<Value> {
             return Ok(Value::Null);
         }
         for user in &mut users {
+            if managed {
+                let eligible = managed::manager(db, user)?;
+                if !eligible {
+                    user["enabled"] = json!(false);
+                }
+                user["fingerprint"] = json!(crate::management::account::fingerprint(user));
+            }
             let item = user.as_object_mut().ok_or("invalid console user")?;
             let saved = item.remove("totp_secret").unwrap_or(Value::Null);
-            if item.get("admin") != Some(&Value::Bool(true))
+            if (!managed && item.get("admin") != Some(&Value::Bool(true)))
                 || item.get("enabled") != Some(&Value::Bool(true))
                 || item.contains_key("list_id")
             {
@@ -1060,6 +1067,8 @@ pub fn console_access(dir: &Path, managed: bool) -> Result<Value> {
                 "session_hours",
                 "remember_days",
                 "admin_remember",
+                "management_domain",
+                "trusted_proxies",
             ],
             1,
             &mut budget,
@@ -1069,6 +1078,9 @@ pub fn console_access(dir: &Path, managed: bool) -> Result<Value> {
         let (lists, locks) = network_view(db, &mut budget)?;
         let mut view = json!({"users":users,"lists":lists,"locks":locks,"settings":settings,"managed":managed});
         if managed {
+            if settings["admin_remember"] == true {
+                view["remembered"] = crate::management::account::remembered(db, secrets)?;
+            }
             let (cert, mut key) = crate::certificates::management_pair(dir, db)?;
             view["tls"] =
                 json!({"certificate":std::str::from_utf8(&cert)?,"key":std::str::from_utf8(&key)?});

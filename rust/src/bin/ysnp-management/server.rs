@@ -6,6 +6,8 @@ pub(crate) mod admin;
 mod certificate;
 #[path = "editor.rs"]
 mod editor;
+#[path = "records.rs"]
+mod records;
 use super::{
     migration,
     operations::{self, Operation},
@@ -117,6 +119,8 @@ fn tokens(listener: UnixListener, state: Arc<Mutex<Access>>) {
 }
 
 struct Request {
+    hostname: String,
+    parent: Option<i64>,
     path: String,
     before: i64,
     post: bool,
@@ -184,7 +188,11 @@ fn record_id(value: &str) -> Result<i64> {
     Ok(n)
 }
 
+#[cfg(test)]
 fn request(input: &mut impl Read) -> Result<Request> {
+    request_for(input, false)
+}
+fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
     let mut bytes = [0u8; 8192];
     let mut used = 0;
     let mut headers = [httparse::EMPTY_HEADER; 32];
@@ -203,28 +211,48 @@ fn request(input: &mut impl Read) -> Result<Request> {
         return Err("invalid request".into());
     }
     let raw_path = req.path.ok_or("path")?;
-    let (path, before) = match raw_path.split_once("?before=") {
-        Some((base @ ("/locks" | "/logs"), cursor)) if req.method == Some("GET") => {
-            (base.to_owned(), record_id(cursor)?)
+    let raw_path = match raw_path {
+        "/_gate/account" | "/_gate/change" => "/account",
+        "/_gate/logout" => "/logout",
+        p => p,
+    };
+    let mut parent = None;
+    let (path, before) = if req.method == Some("GET")
+        && let Some((base, id, list)) = records::parse(raw_path)?
+    {
+        parent = list;
+        (base, id)
+    } else {
+        match raw_path.split_once("?before=") {
+            Some((base @ ("/locks" | "/logs"), cursor)) if req.method == Some("GET") => {
+                (base.to_owned(), record_id(cursor)?)
+            }
+            _ if req.method == Some("GET") && raw_path.starts_with("/migration?report=") => (
+                "/migration".into(),
+                record_id(
+                    raw_path
+                        .strip_prefix("/migration?report=")
+                        .ok_or("report")?,
+                )?,
+            ),
+            _ => (raw_path.to_owned(), i64::MAX),
         }
-        _ if req.method == Some("GET") && raw_path.starts_with("/migration?report=") => (
-            "/migration".into(),
-            record_id(
-                raw_path
-                    .strip_prefix("/migration?report=")
-                    .ok_or("report")?,
-            )?,
-        ),
-        _ => (raw_path.to_owned(), i64::MAX),
     };
     let post = match (req.method, path.as_str()) {
+        (Some("GET"), "/account") => false,
+        (Some("POST"), "/account") => true,
         (
             Some("GET"),
             "/" | "/hosts" | "/streams" | "/certificates" | "/logs" | "/locks" | "/updates"
             | "/inventory" | "/compatibility" | "/dns-providers" | "/migration" | "/_gate/setup"
             | "/login" | "/_gate/verify" | "/api/monitoring",
         ) => false,
-        (Some("GET"), asset) if static_content(asset).is_some() => false,
+        (Some("GET"), asset)
+            if static_content(asset).is_some() || records::kind(asset).is_some() =>
+        {
+            false
+        }
+        (Some("POST"), route) if records::kind(route).is_some() => true,
         (
             Some("POST"),
             "/login" | "/login/challenge" | "/_gate/verify" | "/_gate/setup" | "/migration"
@@ -241,7 +269,17 @@ fn request(input: &mut impl Read) -> Result<Request> {
         }
     }
     let host = *h.get("host").ok_or("host")?;
-    if !matches!(host, "127.0.0.1:8181" | "localhost:8181") {
+    let authority = host.parse::<ureq::http::uri::Authority>()?;
+    let hostname = authority
+        .host()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    if host.contains('@')
+        || !ysnp::management::valid_host(&hostname, false)
+        || (authority.port().is_some() && authority.port_u16().is_none_or(|n| n == 0))
+        || !managed && !matches!(host, "127.0.0.1:8181" | "localhost:8181")
+    {
         return Err("untrusted host".into());
     }
     let length = h.get("content-length").copied().unwrap_or("0");
@@ -251,7 +289,7 @@ fn request(input: &mut impl Read) -> Result<Request> {
     let length = length.parse::<usize>()?;
     let credentials = matches!(
         path.as_str(),
-        "/login" | "/login/challenge" | "/_gate/verify" | "/_gate/setup"
+        "/login" | "/login/challenge" | "/_gate/verify" | "/_gate/setup" | "/account"
     );
     let content_type = h.get("content-type").copied().unwrap_or_default();
     let form_type = content_type.eq_ignore_ascii_case("application/x-www-form-urlencoded")
@@ -260,7 +298,7 @@ fn request(input: &mut impl Read) -> Result<Request> {
     if length
         > (if path == "/dns-providers" {
             3 * ysnp::dns::MAX_DEFINITION + 8192
-        } else if path == "/certificates" {
+        } else if path == "/certificates" || records::kind(&path).is_some() {
             ysnp::OPERATION_LIMIT
         } else if credentials {
             32768
@@ -292,14 +330,24 @@ fn request(input: &mut impl Read) -> Result<Request> {
     if post {
         for field in std::str::from_utf8(&body)?.split('&') {
             let (k, v) = field.split_once('=').ok_or("malformed form")?;
+            if records::kind(&path).is_some() && k != "_csrf" {
+                if !records::allowed(&path, k) {
+                    return Err("unknown input".into());
+                }
+                records::insert(&mut form, k, textarea(v)?)?;
+                continue;
+            }
             let allowed = k == "_csrf"
                 || match path.as_str() {
                     "/login" => {
                         matches!(k, "token" | "_sealed" | "_form" | "username" | "remember")
                     }
                     "/login/challenge" => matches!(k, "operation" | "_form"),
+                    "/account" => matches!(k, "action" | "_form" | "_sealed"),
                     "/_gate/verify" => matches!(k, "_sealed" | "_form"),
-                    "/_gate/setup" => matches!(k, "username" | "timezone" | "_sealed" | "_form"),
+                    "/_gate/setup" => {
+                        matches!(k, "username" | "timezone" | "_sealed" | "_form" | "totp")
+                    }
                     "/dns-providers" => {
                         matches!(
                             k,
@@ -338,6 +386,8 @@ fn request(input: &mut impl Read) -> Result<Request> {
         }
     }
     Ok(Request {
+        hostname,
+        parent,
         post,
         path,
         before,
@@ -459,7 +509,7 @@ impl Console {
         let Access { admin, limits, .. } = &mut *state;
         let administrator = if !public_asset && let Some(profile) = admin {
             let mut store = self.locks.lock().map_err(|_| "lock database unavailable")?;
-            match profile.route(&r, peer, limits, &mut store)? {
+            match profile.route(&r, peer, limits, &mut store, self)? {
                 admin::Outcome::Reply(text) => return Ok(text),
                 admin::Outcome::Signed(user) => Some(user),
             }
@@ -478,6 +528,52 @@ impl Console {
         }
         if preview && matches!(r.path.as_str(), "/login/challenge" | "/_gate/verify") {
             return Ok(response("403 Forbidden", "", ""));
+        }
+        if let Some(actor) = administrator.as_ref() {
+            let manager = !actor.admin;
+            if manager
+                && !matches!(
+                    r.path.as_str(),
+                    "/" | "/hosts" | "/streams" | "/locks" | "/security" | "/logs" | "/account"
+                )
+            {
+                return Ok(response("403 Forbidden", "", ""));
+            }
+            if actor.managed {
+                let target = match r.path.as_str() {
+                    "/" if manager => Some("hosts"),
+                    "/locks" if manager => Some("locks"),
+                    _ => records::kind(&r.path),
+                };
+                if let Some(kind) = target {
+                    if r.path == "/" || r.path == "/locks" {
+                        if r.post {
+                            return Ok(response("403 Forbidden", "", ""));
+                        }
+                        return Ok(response(
+                            "303 See Other",
+                            if r.path == "/" {
+                                "Location: /hosts\r\n"
+                            } else {
+                                "Location: /security\r\n"
+                            },
+                            "",
+                        ));
+                    }
+                    let editor = self.editor(
+                        &mut state,
+                        &r,
+                        actor,
+                        peer,
+                        r.post && records::confirm(get("action")),
+                    )?;
+                    drop(state);
+                    return self.records(&editor, &r, kind);
+                }
+            }
+            if manager {
+                return Ok(response("403 Forbidden", "", ""));
+            }
         }
         let login = preview && r.post && r.path == "/login";
         let unlocking = r.post && r.path == "/locks";
@@ -882,6 +978,7 @@ pub(super) fn serve() -> Result<()> {
         return Err("unprivileged service and private channel required".into());
     }
     let mut snapshot = admin::inherited()?;
+    let managed = snapshot["managed"] == true;
     if snapshot["managed"] == true
         && unsafe {
             libc::signal(
@@ -935,7 +1032,7 @@ pub(super) fn serve() -> Result<()> {
             };
             let mut stream = rustls::StreamOwned::new(tls, socket);
             let mut attachment = Vec::new();
-            let output = request(&mut stream)
+            let output = request_for(&mut stream, managed)
                 .and_then(|r| console.respond(r, peer.ip(), &mut attachment))
                 .unwrap_or_else(|_| {
                     attachment.fill(0);

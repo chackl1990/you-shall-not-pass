@@ -288,7 +288,17 @@ fn assignments(db: &Connection, id: i64) -> Result<(bool, Vec<String>)> {
             } else {
                 "certificate_id"
             };
-            if row[field] != id {
+            if kind == "streams" && row[field] == id {
+                // A manual TCP certificate can be in use independently of
+                // the browser certificate and need not cover its hostname.
+                used = true;
+            }
+            let browser = if kind == "streams" {
+                row.get("auth_certificate_id").unwrap_or(&row[field])
+            } else {
+                &row[field]
+            };
+            if browser != id {
                 continue;
             }
             used = true;

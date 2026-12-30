@@ -51,7 +51,11 @@ const REFERENCES: &[(&str, &[&str])] = &[
     ("user_lists", &["user_list_ids", "list_id"]),
     (
         "certificates",
-        &["certificate_id", "management_certificate_id"],
+        &[
+            "certificate_id",
+            "auth_certificate_id",
+            "management_certificate_id",
+        ],
     ),
 ];
 
@@ -61,6 +65,10 @@ pub fn id(row: &Value) -> Result<i64> {
         .filter(|n| *n > 0)
         .ok_or_else(|| "invalid record id".into())
 }
+fn browser_login(row: &Value) -> bool {
+    matches!(row["login"].as_str(), Some("gui" | "gui_totp" | "totp"))
+}
+
 pub fn resource(kind: &str) -> bool {
     matches!(kind, "hosts" | "streams")
 }
@@ -231,6 +239,45 @@ impl Context<'_> {
                 self.admin()?;
             }
             validation::normalize_host(&mut row, &attrs, &old)?;
+        } else if kind == "streams" {
+            // A stream's TCP certificate must always be an explicit selection.
+            // When splitting a legacy assignment, keep its sign-in certificate
+            // independent from a newly selected TCP identity.
+            if row["certificate_id"] == "auto" {
+                return Err("automatic selection is only available for browser sign-in".into());
+            }
+            if old["stream_tls"] != true
+                && row["stream_tls"] == true
+                && !attrs["certificate_id"].is_i64()
+            {
+                return Err("select a TCP certificate for TLS termination".into());
+            }
+            if row["auth_certificate_id"] == "auto" {
+                let name = row["auth_domain"].as_str().unwrap_or("").trim();
+                let selected = if browser_login(&row) && !name.is_empty() {
+                    if !valid_host(name, false) {
+                        return Err("invalid authorization hostname".into());
+                    }
+                    certificates::preferred(self.dir, self.db, &[name.to_owned()])?
+                } else {
+                    None
+                };
+                row["auth_certificate_id"] = json!(selected);
+            } else if row.get("auth_certificate_id").is_none()
+                && browser_login(&old)
+                && attrs.get("certificate_id").is_some()
+            {
+                row["auth_certificate_id"] = old["certificate_id"].clone();
+            }
+            if old.get("auth_certificate_id").is_none()
+                && browser_login(&old)
+                && old["stream_tls"] != true
+                && row["stream_tls"] != true
+                && attrs.get("auth_certificate_id").is_some()
+                && attrs.get("certificate_id").is_none()
+            {
+                row["certificate_id"] = Value::Null;
+            }
         }
         if resource(kind) && !old["npm_origin"].is_null() && old["migration_blocked"] == true {
             if review {
@@ -337,6 +384,7 @@ impl Context<'_> {
                 "udp",
                 "stream_tls",
                 "certificate_id",
+                "auth_certificate_id",
                 "login",
                 "auth_domain",
                 "timeout",

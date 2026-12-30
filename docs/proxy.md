@@ -232,6 +232,10 @@ This reduces direct disclosure, not protocol fingerprinting. TLS handshake detai
 
 ## TCP and UDP
 
+New streams start with **Persist access logs** enabled. Under **Streams → SSL/TLS**, **Automatic** matches the **Authorization hostname** against valid certificates when you save a stream with browser sign-in. A matching wildcard takes priority. If there is no match, the browser page uses its default self-signed certificate. You can also select a browser certificate manually.
+
+**Terminate TLS on TCP port** stays off by default. To enable it, select a TCP certificate manually, even if a browser certificate already matches. Plain TCP, TLS passthrough and UDP require no certificate on the relay. Existing streams keep their assigned certificates.
+
 The first enabled stream starts [ysnp-relay](architecture.md#on-demand-stream-process). Its event loop in [the relay](../rust/src/bin/ysnp-relay.rs) owns incoming TCP and UDP sockets, forwards bytes and asks the access gateway to check each new peer against the shared access policy. This permits live, per-IP revocation without reloading Angie for every authorization. For optional TCP TLS termination, ysnp-relay passes the encrypted connection to Angie over a private Unix socket. Angie uses the selected certificate and forwards plain TCP to the stream target. An authentication page always uses HTTPS and can use the same certificate. UDP payloads are passed through unchanged.
 
 - In bridge mode publish each incoming port for each selected protocol. Confirm that the address reaching the relay is the original source IP. Do not put an address-translating stream proxy in front of IP-based authorization. Publishing ports through Docker Desktop or a user-space proxy may hide the original address.

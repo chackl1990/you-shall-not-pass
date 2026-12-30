@@ -15,9 +15,13 @@ pub(super) fn field(k: &str, v: &Value) -> Result<()> {
             || (v.is_null()
                 && matches!(
                     k,
-                    "certificate_id" | "management_certificate_id" | "expires_at" | "api_acl_id"
+                    "certificate_id"
+                        | "auth_certificate_id"
+                        | "management_certificate_id"
+                        | "expires_at"
+                        | "api_acl_id"
                 ))
-            || k == "certificate_id" && v == "auto"
+            || matches!(k, "certificate_id" | "auth_certificate_id") && v == "auto"
     } else if k.ends_with("_ids") {
         v.as_array().is_some_and(|ids| {
             ids.len() <= 4096 && ids.iter().all(|n| n.as_i64().is_some_and(|n| n > 0))
@@ -554,7 +558,7 @@ impl Context<'_> {
                 .into_iter()
                 .collect()
         };
-        if cf || names.is_empty() {
+        if cf || names.is_empty() || kind == "streams" && row.get("auth_certificate_id").is_some() {
             names = serde_json::from_value(cert["domains"].clone())?;
         }
         live_certs::pair(self.dir, &cert, &names)?;
@@ -607,6 +611,12 @@ impl Context<'_> {
             self.import_tls(kind, row, retained)?;
         }
         if kind == "streams" {
+            if row["stream_tls"] == true
+                && row["enabled"] == true
+                && (row["tcp"] != true || row["certificate_id"].as_i64().is_none_or(|n| n <= 0))
+            {
+                return Err("select a TCP certificate for TLS termination".into());
+            }
             for key in ["connection_limit", "client_connection_limit"] {
                 range(row, key, 1, 352)?;
             }

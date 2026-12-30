@@ -991,6 +991,11 @@ pub fn render(data: &GatewayData, ipv6: bool) -> Result<Routes> {
     };
     for stream in portals {
         let mut row = stream.clone();
+        // Only the browser page uses this override. TCP always uses the
+        // original manual certificate_id. Absence preserves legacy streams.
+        if let Some(cert) = stream.get("auth_certificate_id") {
+            row["certificate_id"] = cert.clone();
+        }
         let name = name(field(stream, "auth_domain", "")?, false)?;
         row["domains"] = json!([name]);
         row["type"] = json!("stream");

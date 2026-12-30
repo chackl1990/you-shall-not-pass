@@ -205,6 +205,15 @@
         for (const key of ['target', 'scheme', 'port']) visible(prefix + '_' + key, active && mode === 'target');
       }
     }
+    if (kind === 'streams' && field('stream_tls')) {
+      const tls = field('stream_tls');
+      tls.disabled = !checked('tcp');
+      if (tls.disabled) tls.checked = false;
+      const tcpCert = field('certificate_id');
+      visible('certificate_id', tls.checked);
+      tcpCert.disabled = !tls.checked;
+      tcpCert.required = tls.checked;
+    }
     if (kind === 'settings') {
       visible('geoip_url', entry('geoip_source') === 'mmdb');
       const ipdeny = entry('geoip_source') === 'ipdeny';

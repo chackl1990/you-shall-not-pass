@@ -64,10 +64,11 @@
         out.replaceChildren();
       });
     });
-  const cert = document.querySelector('#f-certificate_id');
+  const browserCert = byId('f-auth_certificate_id');
+  const cert = browserCert || byId('f-certificate_id');
   const automatic = cert?.querySelector('option[value="auto"]');
   if (automatic) {
-    const domains = document.getElementById('domains-source') || document.getElementById('f-domains');
+    const domains = browserCert ? byId('f-auth_domain') : byId('domains-source') || byId('f-domains');
     const hint = document.getElementById('certificate-hint');
     const originalHint = hint.textContent;
     let auto = cert.value === 'auto', last, revision = 0;
@@ -78,7 +79,7 @@
         cert.value = 'auto';
         cert.dispatchEvent(new Event('input'));
       }
-      hint.textContent = auto ? originalHint : 'Manual selection. Choose Automatic to match the domains again.';
+      hint.textContent = auto ? originalHint : 'Manual selection. Choose Automatic to match the hostname again.';
     };
     const preview = async () => {
       if (!auto) return;
@@ -98,7 +99,8 @@
         const match = id && [...cert.options].find(option => option.value === String(id));
         cert.value = match ? match.value : 'auto';
         cert.dispatchEvent(new Event('input'));
-        hint.textContent = match ? 'Selected automatically for all domains. Matching wildcard certificates take priority.'
+        hint.textContent = match ? (browserCert ? 'Selected automatically for browser sign-in only.'
+          : 'Selected automatically for all domains. Matching wildcard certificates take priority.')
           : id ? 'The certificate list changed. The match will be checked on save.'
           : 'No matching certificate. Automatic will use the default self-signed certificate.';
       } catch {
@@ -107,6 +109,7 @@
         hint.textContent = 'Automatic selection will be checked on save.';
       }
     };
+    if (!auto && browserCert) reset();
     domains.addEventListener('input', reset);
     domains.addEventListener('change', preview);
     document.addEventListener('shown.bs.tab', () => { if (cert.offsetWidth) preview(); });
@@ -117,7 +120,8 @@
     });
     // Revalidate the automatic choice against the submitted names and current certificates.
     cert.form.addEventListener('formdata', event => {
-      if (auto) event.formData.set(cert.name, 'auto');
+      if (auto && (!browserCert || field('login') !== 'none')) event.formData.set(cert.name, 'auto');
+      if (browserCert && auto && field('login') === 'none') event.formData.delete(cert.name);
     });
   }
   const hostType = document.getElementById('f-type');

@@ -4,7 +4,7 @@ const recordOrder = new Intl.Collator('en', {numeric:true, sensitivity:'base'});
 // consume it on return, keeping the outer list when editing a member.
 const listViews = (() => {
   const key = 'gate-list-views';
-  const parent = document.querySelector('#record-editor .btn-close')?.pathname;
+  const parent = document.querySelector('#record-editor [data-editor-close]')?.pathname;
   let views;
   try {
     views = JSON.parse(sessionStorage.getItem(key));
@@ -166,7 +166,7 @@ function askAction(message, action = 'Continue', danger = false) {
     editor.showModal();
     editor.addEventListener('cancel', event => {
       event.preventDefault();
-      editor.querySelector('.btn-close').click();
+      editor.querySelector('[data-editor-close]').click();
     });
   }
   for (const [selector, item] of [['[data-proxies]', 'proxy'], ['[data-domains]', 'domain']]) {

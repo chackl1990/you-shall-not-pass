@@ -15,6 +15,7 @@ pub fn defaults(kind: &str) -> Value {
         }
         "streams" => {
             json!({"enabled":true,"tcp":true,"udp":false,"login":"none","connection_mode":"restricted","timeout":30,"http3":true,
+            "persist_access_log":true,"auth_certificate_id":"auto",
             "connection_limit":112,"client_connection_limit":32,"default_rule":"allow","conflict":"deny","logic":"and","access_log_url":"sanitized"})
         }
         "users" | "members" => json!({"enabled":true,"totp_required":false}),
@@ -249,6 +250,18 @@ fn records(
                 view["location_basic"] =
                     json!(locations.iter().any(|r| r["access"]["login"] == "basic"));
                 view["location_tls"] = json!(locations.iter().all(|r| r["scheme"] == "https"));
+            }
+            if kind == "streams" && admin && row.get("auth_certificate_id").is_none() {
+                // Older streams used one field for the sign-in page and TCP.
+                record["auth_certificate_id"] = if browser_login(&row) {
+                    row["certificate_id"].clone()
+                } else {
+                    json!("auto")
+                };
+            }
+            if kind == "streams" && admin && row["stream_tls"] != true {
+                // Starting TCP termination always requires a fresh selection.
+                record["certificate_id"] = Value::Null;
             }
             if kind == "lists" && row["type"] == "feed" {
                 view["source"] = crate::feeds::status(db, &crate::feeds::key(&row)?)?;

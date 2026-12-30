@@ -33,6 +33,7 @@ const NUM: &[&str] = &[
     "client_connection_limit",
     "redirect_code",
     "certificate_id",
+    "auth_certificate_id",
 ];
 const FLAGS: &[&str] = &[
     "upstream_verify",
@@ -154,6 +155,9 @@ fn validate(attrs: &Value, kind: &str, current: &Value, admin: bool) -> Result<(
                                     .all(|&k| l[k].is_string())
                         })
                     })
+            }
+            "auth_certificate_id" => {
+                kind == "streams" && admin && (v.is_i64() || v.is_null() || v == "auto")
             }
             _ if NUM.contains(&k) => v.is_i64() || k == "certificate_id" && v.is_null(),
             _ if FLAGS.contains(&k) => v.is_boolean(),

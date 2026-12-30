@@ -547,7 +547,14 @@ pub(super) fn command() -> Result<()> {
             files.push(("/opt/angie/run/config", 4));
         }
     }
-    if matches!(request.operation, Operation::Profile) {
+    if matches!(
+        request.operation,
+        Operation::Profile
+            | Operation::Diagnostic {
+                command: ysnp::diagnostics::Command::Preferred { .. },
+            }
+    ) {
+        // Match the exact live pair used on save, with read-only access.
         files.push(("/data/certificates/live", 4));
     }
     ysnp::isolation::landlock(&files)?;

@@ -173,7 +173,9 @@ fn input(form: &BTreeMap<String, String>, kind: &str) -> Result<Value> {
             }
         } else if k.ends_with("_ids") {
             json!(selections(s)?)
-        } else if k == "certificate_id" && s == "auto" && kind == "hosts" && result["id"].is_null()
+        } else if s == "auto"
+            && (k == "certificate_id" && kind == "hosts" && result["id"].is_null()
+                || k == "auth_certificate_id" && kind == "streams")
         {
             json!("auto")
         } else if fields::NUM.contains(&k) {
@@ -354,8 +356,16 @@ fn section(kind: &str, k: &str) -> &'static str {
             "Error pages / codes"
         }
         "error_page_mode" | "error_html" => "Error pages",
-        "certificate_id" | "force_ssl" | "http2" | "http3" | "hsts" | "hsts_subdomains"
-        | "acme_passthrough" | "acme_port" => "SSL/TLS",
+        "auth_certificate_id"
+        | "stream_tls"
+        | "certificate_id"
+        | "force_ssl"
+        | "http2"
+        | "http3"
+        | "hsts"
+        | "hsts_subdomains"
+        | "acme_passthrough"
+        | "acme_port" => "SSL/TLS",
         "allow_ids" | "deny_ids" | "logic" | "default_rule" | "conflict" | "cloudflare_only" => {
             "Access"
         }
@@ -454,6 +464,7 @@ fn render_field(
         ("hosts", "cloudflare_only") => "Require Cloudflare connection".to_string(),
         ("hosts", "target") => "Destination".to_string(),
         ("hosts", "port") => "Forward port".to_string(),
+        ("streams", "certificate_id") => "TCP termination certificate".to_string(),
         ("users" | "members", "name") => "Display name".to_string(),
         ("users", "totp_required") => "Require authenticator for management".to_string(),
         ("lists", "name") => "List name".to_string(),
@@ -544,7 +555,9 @@ fn render_field(
         | "global_ids" | "list_ids" => Some("lists"),
         "list_id" | "user_list_ids" => Some("user_lists"),
         "manager_ids" => Some("users"),
-        "certificate_id" | "management_certificate_id" => Some("certificates"),
+        "certificate_id" | "auth_certificate_id" | "management_certificate_id" => {
+            Some("certificates")
+        }
         _ => None,
     };
     let options = options(kind, k);
@@ -669,7 +682,14 @@ fn render_field(
                     if kind == "hosts" && row["id"].is_null() {
                         add("auto", "Automatic · Match domains")?;
                     }
-                    add("", "Default self-signed certificate")?;
+                    if k == "auth_certificate_id" {
+                        add("auto", "Automatic · Match authorization hostname")?;
+                    }
+                    if kind == "streams" && k == "certificate_id" {
+                        add("", "Choose a TCP certificate")?;
+                    } else {
+                        add("", "Default self-signed certificate")?;
+                    }
                     // Only ready certificates are offered for a new assignment.
                     // Keep the installed one selected during a renewal or retry.
                     if let Some(n) = v.as_i64().filter(|n| *n > 0)
@@ -761,6 +781,12 @@ fn render_field(
 <p class="text-secondary">The check connects to the configured destination directly. It does not forward credentials or follow redirects.</p>
 <button type="button" class="btn btn-primary" id="test-upstream">Test upstream connection</button>
 <div class="mt-2 text-break" role="status" id="probe-result"></div></details>"#);
+    }
+    if admin && kind == "streams" && k == "auth_certificate_id" {
+        out.push_str(r#"<span class="form-hint" id="certificate-hint">Only for browser sign-in. Automatic matches the authorization hostname and prefers a matching wildcard certificate.</span>"#);
+    }
+    if kind == "streams" && k == "stream_tls" {
+        out.push_str(r#"<div class="form-hint">TCP termination requires a manually selected certificate. Leave this off for plain TCP or TLS passthrough.</div>"#);
     }
     if admin && kind == "hosts" && k == "certificate_id" {
         out.push_str(r#"<span class="form-hint" id="certificate-hint">Automatic selection prefers a matching wildcard certificate.</span><button type="button" class="btn btn-sm mt-2" id="suggest-certificate">Find a matching certificate</button><div class="mt-1" role="status" id="match-result"></div>"#);

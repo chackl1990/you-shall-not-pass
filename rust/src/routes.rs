@@ -71,6 +71,30 @@ pub const HTTP01: &str = concat!(
     "    proxy_set_header X-Gate-Passthrough 0;\n}\n"
 );
 
+/// External links and HTTP/3 advertisements can differ from the
+/// container's fixed listeners, e.g. with the development port mappings.
+pub fn published_port(listener: u16) -> u16 {
+    let name = match listener {
+        80 => "YSNP_HTTP_PUBLIC_PORT",
+        443 => "YSNP_HTTPS_PUBLIC_PORT",
+        82 => "YSNP_METRICS_PUBLIC_PORT",
+        _ => return listener,
+    };
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.rsplit(':').next()?.parse::<u16>().ok())
+        .filter(|p| *p != 0)
+        .unwrap_or(listener)
+}
+pub fn published_suffix(listener: u16) -> String {
+    let port = published_port(listener);
+    if port == listener {
+        String::new()
+    } else {
+        format!(":{port}")
+    }
+}
+
 /// Protect the public, management, metrics and Angie status listeners.
 /// A live gateway has no preview listeners on 8181, 8182, 19080 or 19443.
 pub fn live_port(port: u16) -> bool {

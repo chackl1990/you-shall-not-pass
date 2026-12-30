@@ -131,7 +131,9 @@ pub(super) fn serve(
             let body = serde_json::to_vec(&serde_json::json!({
                 "current":value["current"],"angie":value["angie"],
                 "restart":value["restart_required"]==true,
-                "migration":std::path::Path::new("/migration").is_dir()
+                "migration":Path::new("/migration").is_dir(),
+                "public_required":Path::new(ysnp::public::PRIVATE).exists(),
+                "public_started":Path::new(ysnp::public::SOCKET).exists()
             }))?;
             channel.write_all(&(body.len() as u32).to_be_bytes())?;
             channel.write_all(&body)?;

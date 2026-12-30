@@ -106,6 +106,10 @@ pub(super) struct Software {
     restart: bool,
     #[serde(default)]
     migration: bool,
+    #[serde(default)]
+    public_required: bool,
+    #[serde(default)]
+    public_started: bool,
     #[serde(skip)]
     timezone: &'static str,
     #[serde(skip)]
@@ -144,6 +148,17 @@ pub(super) fn software(
     value.timezone = timezone;
     value.connection = Some((connected, effective));
     VERSIONS.replace(value);
+}
+pub(super) fn public_status() -> &'static str {
+    VERSIONS.with_borrow(|v| {
+        if v.public_started {
+            "Enforced"
+        } else if v.public_required {
+            "Restarting"
+        } else {
+            "On demand"
+        }
+    })
 }
 pub(super) fn connection() -> Option<(std::net::IpAddr, std::net::IpAddr)> {
     VERSIONS.with_borrow(|v| v.connection)

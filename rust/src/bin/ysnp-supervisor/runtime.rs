@@ -235,15 +235,20 @@ fn worker(dir: &Path, role: Worker<'_>) -> Result<i32> {
     // Bind privileged ports before changing UID. The HTTPS worker inherits
     // this socket and no network capability.
     let live = std::env::var("YSNP_RUST_ROUTING").as_deref() == Ok("live");
+    // execveat below uses its own empty environment. Build only the
+    // public link ports, before fork, without inheriting operator secrets.
+    let mut published = Vec::new();
     let listener = if channel.is_some() && live {
-        // This is the external port in the example scrape URL. The
-        // internal metrics listener is always bound on port 82.
-        let public_port = std::env::var("YSNP_METRICS_PORT")
-            .ok()
-            .and_then(|v| v.rsplit(':').next()?.parse::<u16>().ok())
-            .filter(|p| *p != 0)
-            .unwrap_or(82);
-        command.env("YSNP_METRICS_PORT", public_port.to_string());
+        for (name, listener) in [
+            ("YSNP_METRICS_PUBLIC_PORT", 82),
+            ("YSNP_HTTP_PUBLIC_PORT", 80),
+            ("YSNP_HTTPS_PUBLIC_PORT", 443),
+        ] {
+            published.push(CString::new(format!(
+                "{name}={}",
+                ysnp::routes::published_port(listener)
+            ))?);
+        }
         let dual = std::env::var("NRG_IPV6").as_deref() != Ok("0");
         let socket = std::net::TcpListener::bind(if dual { "[::]:81" } else { "0.0.0.0:81" })?;
         let fd = unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 10) };
@@ -306,7 +311,10 @@ fn worker(dir: &Path, role: Worker<'_>) -> Result<i32> {
                 port.map_or(std::ptr::null(), |value| value.as_ptr()),
                 std::ptr::null(),
             ];
-            let env = [std::ptr::null::<libc::c_char>()];
+            let mut env = [std::ptr::null::<libc::c_char>(); 4];
+            for (slot, value) in env.iter_mut().zip(published.iter()) {
+                *slot = value.as_ptr();
+            }
             libc::syscall(
                 libc::SYS_execveat,
                 exe,

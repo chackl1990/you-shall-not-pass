@@ -480,12 +480,18 @@ fn render_field(
         let status = ysnp::isolation::enforced_abi()
             .map(|n| format!("Enforced · ABI {n}"))
             .unwrap_or_else(|| "Unavailable".into());
+        let public = super::ui::public_status();
         write!(
             out,
             r#"<section class="col-12" id="isolation">
 <h3 class="mb-1">Filesystem isolation</h3>
 <p>Active mode <strong>Strict</strong> · Landlock <strong>{status}</strong></p>
-<p>The management console uses a private session store. Authorized operations run in separate processes with access to the files they need. Angie can read active TLS keys. The installation database and master key remain outside its filesystem.</p>
+<div class="table-responsive"><table class="table table-vcenter">
+<thead><tr><th>Service</th><th>Landlock</th><th>Access</th></tr></thead>
+<tbody><tr><td>Rust-Management</td><td>Enforced</td><td>Private sessions. Separate workers handle authorized changes to installation data.</td></tr>
+<tr><td>Angie</td><td>Enforced</td><td>Generated routes, active TLS keys, private service sockets and temporary buffers.</td></tr>
+<tr><td>Rust-Public</td><td>{public}</td><td>Sign-in forms use private sockets. The renderer cannot open files or initiate network connections.</td></tr>
+</tbody></table></div>
 <p class="text-secondary">The Rust services require Linux Landlock ABI 3 or later. The supervisor holds the installation lock and starts workers only after their isolation checks.</p>
 </section>"#
         )?;
@@ -768,10 +774,11 @@ fn public_url(kind: &str, row: &Value) -> Option<String> {
     } else {
         suffix
     };
+    let port = ysnp::routes::published_suffix(if scheme == "https" { 443 } else { 80 });
     if host.contains(':') {
-        Some(format!("{scheme}://[{host}]{path}"))
+        Some(format!("{scheme}://[{host}]{port}{path}"))
     } else {
-        Some(format!("{scheme}://{host}{path}"))
+        Some(format!("{scheme}://{host}{port}{path}"))
     }
 }
 fn row_actions(html: &mut String, kind: &str, view: &Value, row: &Value) -> Result<()> {

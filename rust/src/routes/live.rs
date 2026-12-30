@@ -499,7 +499,11 @@ fn location_headers(row: &Value, headers: &str, quic: bool) -> Result<(String, S
     if quic {
         if h3 {
             options.push_str("http3 on;\n");
-            headers.push_str("add_header Alt-Svc 'h3=\":443\"; ma=3600' always;\n");
+            writeln!(
+                headers,
+                "add_header Alt-Svc 'h3=\":{}\"; ma=3600' always;",
+                super::published_port(443)
+            )?;
         } else {
             options.push_str("http3 off;\nif ($http3) { return 421 'Request failed'; }\n");
         }
@@ -663,7 +667,7 @@ impl Renderer<'_> {
             let names = names.iter().cloned().collect::<Vec<_>>().join(" ");
             self.result.config += &guard.map;
             let mut common = format!(
-                "server_name {names};\n{}set $gate_log_scope {};\n",
+                "server_name {names};\nabsolute_redirect off;\n{}set $gate_log_scope {};\n",
                 guard.common,
                 if console { "admin" } else { &scope }
             );
@@ -705,7 +709,8 @@ impl Renderer<'_> {
                 }
                 writeln!(
                     upgrade,
-                    "location @ysnp_upgrade {{ return {code} https://$host$request_uri; }}\n}}"
+                    "location @ysnp_upgrade {{ return {code} https://$host{}$request_uri; }}\n}}",
+                    super::published_suffix(443)
                 )?;
             }
             let mut server = String::from("server {\n");

@@ -10,4 +10,6 @@ services:
     volumes:
       - "${YSNP_DATA_DIR:-./data-dev}:/data"
     environment:
-      YSNP_METRICS_PORT: "28082"
+      YSNP_HTTP_PUBLIC_PORT: "28080"
+      YSNP_HTTPS_PUBLIC_PORT: "28443"
+      YSNP_METRICS_PUBLIC_PORT: "28082"

@@ -33,11 +33,7 @@ fn settings(e: &Editor<'_>, view: &Value) -> Result<String> {
             .ok_or("missing monitoring settings")?,
     );
     let hidden = format!(r#"<input type="hidden" name="revision" value="{revision}">"#);
-    let port = std::env::var("YSNP_METRICS_PORT")
-        .ok()
-        .and_then(|s| s.parse::<u16>().ok())
-        .filter(|p| *p > 0)
-        .unwrap_or(82);
+    let port = ysnp::routes::published_port(82);
     let endpoint = if view["enabled"] == true {
         format!(
             r#"<p>Scrape URL <a class="text-break font-monospace" data-metrics-url="{port}" rel="noreferrer">http://SERVER:{port}/metrics</a></p>"#

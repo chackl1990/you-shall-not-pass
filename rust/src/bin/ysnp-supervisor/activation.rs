@@ -72,6 +72,12 @@ impl Runtime<'_> {
         if std::env::var("NRG_IPV6").as_deref() == Ok("0") {
             command.env("NRG_IPV6", "0");
         }
+        if self.routing == "live" {
+            command.env(
+                "YSNP_HTTPS_PUBLIC_PORT",
+                ysnp::routes::published_port(443).to_string(),
+            );
+        }
         inherit(command.arg(self.routing), &file);
         preflight(&mut command, mask, "route preparation failed")?;
         if !(1..=ysnp::activation::MAX_SNAPSHOT).contains(&file.metadata()?.len()) {
@@ -134,7 +140,12 @@ impl Runtime<'_> {
         let mut gateway = root_command(self.dir, "ysnp-management", "gateway");
         inherit(gateway.arg(self.routing).arg(self.dir), &file);
         let control = if self.routing == "live" {
-            gateway.env("YSNP_PORTAL_WORKERS", ysnp::public_workers()?.to_string());
+            gateway
+                .env("YSNP_PORTAL_WORKERS", ysnp::public_workers()?.to_string())
+                .env(
+                    "YSNP_HTTPS_PUBLIC_PORT",
+                    ysnp::routes::published_port(443).to_string(),
+                );
             let (control, worker) = UnixStream::pair()?;
             gateway.stdin(Stdio::from(OwnedFd::from(worker)));
             Some(control)

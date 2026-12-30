@@ -1,5 +1,5 @@
-// One isolated worker. FD 3 is the private SCGI listener, FD 4 a connected
-// socketpair to Management. Never open a network endpoint or the datastore.
+// FD 3 is the private SCGI listener, 4 and above are per-thread connected
+// socketpairs to Management. Never open a network endpoint or the datastore.
 #[path = "ysnp-public/render.rs"]
 mod render;
 #[path = "ysnp-public/request.rs"]
@@ -187,9 +187,9 @@ fn inherited(fd: i32, listener: bool) -> Result<()> {
 }
 
 fn sandbox() -> Result<()> {
-    isolation::landlock(&[])?;
-    // No creating sockets, connecting, opening files, forking, exec or attaching
-    // debuggers. exec_gate below additionally restricts executable memory.
+    // All workers inherited Landlock. Public needs no executable mappings.
+    // Once every thread has started, remove permission to create new
+    // threads, sockets, processes or file handles from the entire group.
     #[cfg(target_arch = "x86_64")]
     const ARCH: u32 = 0xc000003e;
     #[cfg(target_arch = "aarch64")]
@@ -200,6 +200,14 @@ fn sandbox() -> Result<()> {
         cmd(0x15, 1, 0, ARCH),
         cmd(6, 0, 0, libc::SECCOMP_RET_KILL_PROCESS),
         cmd(0x20, 0, 0, 0),
+        // mmap is needed for allocation. Check the protection argument
+        // and reject any executable mapping. mprotect and exec are absent
+        // from the allow-list, as is installation of additional filters.
+        cmd(0x15, 0, 4, libc::SYS_mmap as u32),
+        cmd(0x20, 0, 0, 32),
+        cmd(0x45, 0, 1, libc::PROT_EXEC as u32),
+        cmd(6, 0, 0, libc::SECCOMP_RET_ERRNO | libc::EPERM as u32),
+        cmd(6, 0, 0, libc::SECCOMP_RET_ALLOW),
     ];
     for nr in [
         libc::SYS_read,
@@ -213,7 +221,6 @@ fn sandbox() -> Result<()> {
         libc::SYS_setsockopt,
         libc::SYS_getsockopt,
         libc::SYS_brk,
-        libc::SYS_mmap,
         libc::SYS_munmap,
         libc::SYS_madvise,
         libc::SYS_mremap,
@@ -226,8 +233,6 @@ fn sandbox() -> Result<()> {
         libc::SYS_exit_group,
         libc::SYS_getpid,
         libc::SYS_gettid,
-        libc::SYS_seccomp,
-        libc::SYS_prctl,
     ] {
         rules.push(cmd(0x15, 0, 1, nr as u32));
         rules.push(cmd(6, 0, 0, libc::SECCOMP_RET_ALLOW));
@@ -241,31 +246,64 @@ fn sandbox() -> Result<()> {
         libc::syscall(
             libc::SYS_seccomp,
             libc::SECCOMP_SET_MODE_FILTER,
-            0u32,
+            libc::SECCOMP_FILTER_FLAG_TSYNC,
             &program,
         )
     } != 0
     {
         return Err("cannot restrict portal".into());
     }
-    drop(isolation::exec_gate()?);
     Ok(())
 }
 fn main() -> Result<()> {
+    let count = ysnp::public_workers()?;
     inherited(3, true)?;
-    inherited(4, false)?;
+    for fd in 4..4 + count as i32 {
+        inherited(fd, false)?;
+    }
     // The launcher supplies an unprivileged user distinct from Angie.
     if unsafe { libc::geteuid() } < 101
-        || unsafe { libc::syscall(libc::SYS_close_range, 5u32, u32::MAX, 0u32) } != 0
+        || unsafe { libc::syscall(libc::SYS_close_range, 4u32 + count as u32, u32::MAX, 0u32) } != 0
     {
         return Err("insufficient portal isolation".into());
     }
-    let listener = unsafe { UnixListener::from_raw_fd(3) };
-    let mut channel = unsafe { UnixStream::from_raw_fd(4) };
-    channel.peer_addr()?;
-    channel.set_read_timeout(Some(Duration::from_secs(30)))?;
-    channel.set_write_timeout(Some(Duration::from_secs(5)))?;
+    use std::sync::{Arc, Barrier};
+    let listener = Arc::new(unsafe { UnixListener::from_raw_fd(3) });
+    let mut channels = Vec::with_capacity(count);
+    for fd in 4..4 + count as i32 {
+        let channel = unsafe { UnixStream::from_raw_fd(fd) };
+        channel.peer_addr()?;
+        channel.set_read_timeout(Some(Duration::from_secs(30)))?;
+        channel.set_write_timeout(Some(Duration::from_secs(5)))?;
+        channels.push(channel);
+    }
+    // Complete per-thread inheritance before synchronizing the stricter
+    // allow-list. No worker can serve a client during initialization.
+    isolation::landlock(&[])?;
+    let barrier = Arc::new(Barrier::new(count));
+    let first = channels.remove(0);
+    for channel in channels {
+        let listener = Arc::clone(&listener);
+        let barrier = Arc::clone(&barrier);
+        std::thread::Builder::new()
+            .stack_size(768 * 1024)
+            .spawn(move || {
+                barrier.wait();
+                barrier.wait();
+                if worker(&listener, channel).is_err() {
+                    // A failed private channel terminates the renderer. The
+                    // supervisor detects the hangup and rebuilds the group.
+                    unsafe { libc::_exit(1) }
+                }
+            })?;
+    }
+    barrier.wait();
     sandbox()?;
+    barrier.wait();
+    worker(&listener, first)
+}
+
+fn worker(listener: &UnixListener, mut channel: UnixStream) -> Result<()> {
     channel.write_all(b"P")?;
     loop {
         let (mut client, _) = listener.accept()?;

@@ -1,5 +1,5 @@
 //! The public SCGI worker inherits only a Unix listener and a framed decision
-//! channel. Credentials and policy lookup stay inside the gateway.
+//! channel per worker. Credentials and policy lookup stay inside the gateway.
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
@@ -83,14 +83,20 @@ fn checked(n: i32) -> io::Result<i32> {
     }
 }
 
-// Move sources out of the way before overwriting either destination. This
-// also handles a listener or executable originally allocated as fd 3 or 4.
+// Reserve descriptor 3 for the shared SCGI listener and 4..12 for
+// per-thread decisions. Move all sources above that range before dup2.
 fn high_fd(source: &impl AsRawFd) -> io::Result<OwnedFd> {
-    let n = checked(unsafe { libc::fcntl(source.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 5) })?;
+    let n = checked(unsafe {
+        libc::fcntl(
+            source.as_raw_fd(),
+            libc::F_DUPFD_CLOEXEC,
+            4 + ysnp::MAX_PUBLIC_WORKERS as i32,
+        )
+    })?;
     Ok(unsafe { OwnedFd::from_raw_fd(n) })
 }
 
-fn spawn(dir: &Path, listener: &UnixListener, channel: &UnixStream) -> Result<Child> {
+fn spawn(dir: &Path, listener: &UnixListener, channels: &[UnixStream]) -> Result<Child> {
     let path = dir.join("ysnp-public");
     let file = File::options()
         .read(true)
@@ -107,7 +113,11 @@ fn spawn(dir: &Path, listener: &UnixListener, channel: &UnixStream) -> Result<Ch
     }
     let bin = high_fd(&file)?;
     let socket = high_fd(listener)?;
-    let control = high_fd(channel)?;
+    let controls = channels
+        .iter()
+        .map(high_fd)
+        .collect::<io::Result<Vec<_>>>()?;
+    let count = std::ffi::CString::new(format!("YSNP_PORTAL_WORKERS={}", controls.len()))?;
     let parent = unsafe { libc::getpid() };
     let mut command = Command::new(path);
     command
@@ -121,10 +131,12 @@ fn spawn(dir: &Path, listener: &UnixListener, channel: &UnixStream) -> Result<Ch
     unsafe {
         command.pre_exec(move || {
             checked(libc::dup2(socket.as_raw_fd(), 3))?;
-            checked(libc::dup2(control.as_raw_fd(), 4))?;
+            for (index, control) in controls.iter().enumerate() {
+                checked(libc::dup2(control.as_raw_fd(), 4 + index as i32))?;
+            }
             checked(libc::syscall(
                 libc::SYS_close_range,
-                5u32,
+                4 + controls.len() as u32,
                 u32::MAX,
                 libc::CLOSE_RANGE_CLOEXEC,
             ) as i32)?;
@@ -142,7 +154,7 @@ fn spawn(dir: &Path, listener: &UnixListener, channel: &UnixStream) -> Result<Ch
             }
             libc::umask(0o077);
             let argv = [c"ysnp-public".as_ptr(), std::ptr::null()];
-            let env = [std::ptr::null::<libc::c_char>()];
+            let env = [count.as_ptr(), std::ptr::null()];
             libc::syscall(
                 libc::SYS_execveat,
                 bin.as_raw_fd(),
@@ -198,7 +210,7 @@ fn exchange(channel: &mut UnixStream, handler: impl FnOnce(Fields) -> Result<Val
 pub(super) struct Portal {
     child: Child,
     socket: Socket,
-    channel: UnixStream,
+    channels: Vec<UnixStream>,
 }
 impl Portal {
     pub(super) fn launch(dir: &Path) -> Result<Self> {
@@ -206,29 +218,43 @@ impl Portal {
             return Err("portal startup requires root".into());
         }
         let socket = Socket::bind()?;
-        let (channel, worker) = UnixStream::pair()?;
-        channel.set_write_timeout(Some(TIMEOUT))?;
-        let child = spawn(dir, &socket.listener, &worker)?;
-        drop(worker);
+        let count = ysnp::public_workers()?;
+        let mut channels = Vec::with_capacity(count);
+        let mut workers = Vec::with_capacity(count);
+        for _ in 0..count {
+            let (channel, worker) = UnixStream::pair()?;
+            channel.set_write_timeout(Some(TIMEOUT))?;
+            channels.push(channel);
+            workers.push(worker);
+        }
+        let child = spawn(dir, &socket.listener, &workers)?;
+        drop(workers);
         let mut renderer = Self {
             child,
             socket,
-            channel,
+            channels,
         };
-        let mut ready = [0];
-        read_until(&mut renderer.channel, &mut ready, Instant::now() + TIMEOUT)?;
-        if ready != [b'P'] {
-            return Err("public renderer did not confirm isolation".into());
+        let end = Instant::now() + TIMEOUT;
+        for channel in &mut renderer.channels {
+            let mut ready = [0];
+            read_until(channel, &mut ready, end)?;
+            if ready != [b'P'] {
+                return Err("public renderer did not confirm isolation".into());
+            }
         }
         Ok(renderer)
     }
 
-    pub(super) fn fd(&self) -> i32 {
-        self.channel.as_raw_fd()
+    pub(super) fn fds(&self) -> impl Iterator<Item = i32> + '_ {
+        self.channels.iter().map(AsRawFd::as_raw_fd)
     }
 
-    pub(super) fn request(&mut self, handler: impl FnOnce(Fields) -> Result<Value>) -> Result<()> {
-        exchange(&mut self.channel, handler)
+    pub(super) fn request(
+        &mut self,
+        index: usize,
+        handler: impl FnOnce(Fields) -> Result<Value>,
+    ) -> Result<()> {
+        exchange(&mut self.channels[index], handler)
     }
 }
 
@@ -237,7 +263,9 @@ impl Drop for Portal {
         // UID 111 cannot signal UID 113. Wake both accept and the private
         // channel, then wait briefly. The gateway exits on channel failure,
         // triggering PDEATHSIG even for a worker stuck serving a client.
-        let _ = self.channel.shutdown(Shutdown::Both);
+        for channel in &self.channels {
+            let _ = channel.shutdown(Shutdown::Both);
+        }
         unsafe { libc::shutdown(self.socket.listener.as_raw_fd(), libc::SHUT_RDWR) };
         let _ = self.child.kill();
         let limit = Instant::now() + Duration::from_millis(250);

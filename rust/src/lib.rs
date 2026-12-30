@@ -20,6 +20,20 @@ pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub mod isolation;
 pub mod npm;
 
+/// Keep the same bounded number of Public workers and decision channels.
+pub const MAX_PUBLIC_WORKERS: usize = 8;
+pub fn public_workers() -> Result<usize> {
+    let count = match std::env::var("YSNP_PORTAL_WORKERS") {
+        Ok(value) => value.parse::<usize>()?,
+        Err(std::env::VarError::NotPresent) => MAX_PUBLIC_WORKERS,
+        Err(_) => return Err("invalid YSNP_PORTAL_WORKERS".into()),
+    };
+    if !(2..=MAX_PUBLIC_WORKERS).contains(&count) {
+        return Err("YSNP_PORTAL_WORKERS must be between 2 and 8".into());
+    }
+    Ok(count)
+}
+
 /// A published release tag, never a path or a branch.
 pub fn valid_tag(tag: &str) -> bool {
     (1..=128).contains(&tag.len())

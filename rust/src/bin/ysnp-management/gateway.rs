@@ -941,14 +941,16 @@ fn run(dir: &Path, data: Option<GatewayData>, plan: Plan) -> Result<()> {
     eprintln!("Active authorization policies: {}", checks.hosts.len());
     let mut fds = [
         socket.as_raw_fd(),
-        portal.as_ref().map_or(-1, portal::Portal::fd),
         control.as_ref().map_or(-1, AsRawFd::as_raw_fd),
     ]
+    .into_iter()
+    .chain(portal.iter().flat_map(portal::Portal::fds))
     .map(|fd| libc::pollfd {
         fd,
         events: libc::POLLIN,
         revents: 0,
-    });
+    })
+    .collect::<Vec<_>>();
     loop {
         if handler.as_ref().is_some_and(|h| !h.alive()) {
             return Err("relay stopped".into());
@@ -964,7 +966,7 @@ fn run(dir: &Path, data: Option<GatewayData>, plan: Plan) -> Result<()> {
         if fds.iter().any(|p| p.revents & !libc::POLLIN != 0) {
             return Err("gateway channel disconnected".into());
         }
-        if fds[2].revents != 0
+        if fds[1].revents != 0
             && let Some(control) = &mut control
         {
             let mut raw = [0; 8];
@@ -978,16 +980,19 @@ fn run(dir: &Path, data: Option<GatewayData>, plan: Plan) -> Result<()> {
             checks.browser.clear_stream(id)?;
             control.write_all(b"K")?;
         }
-        if fds[1].revents != 0
-            && let Some(worker) = &mut portal
-        {
-            worker.request(|fields| {
-                let now = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)?
-                    .as_secs()
-                    .try_into()?;
-                browser::decide(&mut checks, fields, now)
-            })?;
+        if let Some(worker) = &mut portal {
+            for (index, fd) in fds[2..].iter().enumerate() {
+                if fd.revents == 0 {
+                    continue;
+                }
+                worker.request(index, |fields| {
+                    let now = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)?
+                        .as_secs()
+                        .try_into()?;
+                    browser::decide(&mut checks, fields, now)
+                })?;
+            }
         }
         if fds[0].revents == 0 {
             continue;

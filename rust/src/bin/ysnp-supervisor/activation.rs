@@ -134,6 +134,7 @@ impl Runtime<'_> {
         let mut gateway = root_command(self.dir, "ysnp-management", "gateway");
         inherit(gateway.arg(self.routing).arg(self.dir), &file);
         let control = if self.routing == "live" {
+            gateway.env("YSNP_PORTAL_WORKERS", ysnp::public_workers()?.to_string());
             let (control, worker) = UnixStream::pair()?;
             gateway.stdin(Stdio::from(OwnedFd::from(worker)));
             Some(control)

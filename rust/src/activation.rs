@@ -25,13 +25,26 @@ pub fn version() -> serde_json::Value {
 }
 pub const APPLY: &str = "/run/ysnp-jobs/apply";
 pub const MAX_SNAPSHOT: u64 = 96 * 1024 * 1024;
-pub struct Prepared(Option<UnixStream>);
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub enum Update {
+    None,
+    Services,
+    All,
+}
+
+impl From<bool> for Update {
+    fn from(change: bool) -> Self {
+        if change { Self::All } else { Self::None }
+    }
+}
+
+pub struct Prepared(Option<UnixStream>, Update);
 
 impl Prepared {
-    pub fn begin(dir: &Path, db: &Connection, key: &Secrets, change: bool) -> Result<Self> {
+    pub fn begin(dir: &Path, db: &Connection, key: &Secrets, change: Update) -> Result<Self> {
         // Standalone, offline tools never contact a different installation.
-        if !change || dir != Path::new("/data") {
-            return Ok(Self(None));
+        if change == Update::None || dir != Path::new("/data") {
+            return Ok(Self(None, change));
         }
         let view = store::gateway_from(db, key)?;
         let mut channel = UnixStream::connect(APPLY)?;
@@ -48,7 +61,7 @@ impl Prepared {
         if code != [b'V'] {
             return Err("Angie rejected the proposed configuration".into());
         }
-        Ok(Self(Some(channel)))
+        Ok(Self(Some(channel), change))
     }
 
     pub fn finish(self, committed: bool) {
@@ -56,9 +69,15 @@ impl Prepared {
             // The caller must not reverse the already committed database or
             // keypair if PID 1 fails after acknowledging the validation.
             let mut answer = [0];
-            if channel
-                .write_all(if committed { b"A" } else { b"X" })
-                .is_err()
+            // Old supervisors consume only the initial commit byte and
+            // perform a full refresh. Services do not change console accounts
+            // or monitoring settings. Changed files still pass angie -t.
+            let reply: &[u8] = match (committed, self.1) {
+                (false, _) => b"X",
+                (true, Update::Services) => b"AS",
+                _ => b"A",
+            };
+            if channel.write_all(reply).is_err()
                 || channel.shutdown(Shutdown::Write).is_err()
                 || channel.read_exact(&mut answer).is_err()
                 || answer != [b'K']

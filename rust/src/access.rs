@@ -764,8 +764,19 @@ impl Policy {
     /// Headers are untrusted until their immediate sender matches the local
     /// trusted-proxy ranges. CF-Connecting-IP is not an alias for X-Real-IP.
     pub fn client_ip(&self, peer: &str, xff: Option<&str>, real: Option<&str>) -> Result<IpAddr> {
-        let mut current = address(peer)?;
-        let now = crate::store::managed::now();
+        self.client_from(address(peer)?, xff, real, crate::store::managed::now())
+    }
+
+    fn client_from(
+        &self,
+        mut current: IpAddr,
+        xff: Option<&str>,
+        real: Option<&str>,
+        now: i64,
+    ) -> Result<IpAddr> {
+        if xff.is_none() && real.is_none() {
+            return Ok(current);
+        }
         if !self.trusted.permitted(current, now) {
             return Ok(current);
         }
@@ -798,7 +809,20 @@ impl Policy {
         cf: Option<&str>,
         now: i64,
     ) -> Result<Authorization> {
-        let edge = address(peer)?;
+        self.authorize_ip(address(peer)?, xff, real, cf, now)
+    }
+
+    /// The private Angie listener already parsed and validated the address.
+    /// Keep it numeric through proxy-chain processing and every ACL check.
+    pub fn authorize_ip(
+        &self,
+        peer: IpAddr,
+        xff: Option<&str>,
+        real: Option<&str>,
+        cf: Option<&str>,
+        now: i64,
+    ) -> Result<Authorization> {
+        let edge = peer.to_canonical();
         let edge_only = self.resource.as_ref().is_some_and(|r| r.cloudflare_only);
         let global_cf =
             self.resource.is_none() && self.global_filter && cf.is_some_and(|s| !s.is_empty());
@@ -829,7 +853,7 @@ impl Policy {
                 edge
             }
         } else {
-            self.client_ip(peer, xff, real)?
+            self.client_from(edge, xff, real, now)?
         };
         let decision = if verified
             && (self.global.matches(edge, now).unwrap_or(true)
@@ -837,7 +861,7 @@ impl Policy {
         {
             Err(Reason::GlobalBlock)
         } else {
-            self.evaluate_request(&candidate.to_string(), now, false, verified)
+            self.evaluate_request(candidate, now, false, verified)
         };
         let (decision, state) = match decision {
             Ok((decision, _, state)) => (decision, state),
@@ -891,6 +915,12 @@ impl Policy {
             .unwrap_or_else(Decision::Deny)
     }
 
+    pub fn check_ip(&self, ip: IpAddr, now: i64) -> Decision {
+        self.evaluate_request(ip.to_canonical(), now, false, false)
+            .map(|(decision, _, _)| decision)
+            .unwrap_or_else(Decision::Deny)
+    }
+
     pub fn check_metrics(&self, ip: &str, now: i64) -> Decision {
         self.evaluate(ip, now, true)
             .map(|(decision, _, _)| decision)
@@ -903,16 +933,20 @@ impl Policy {
         now: i64,
         metrics: bool,
     ) -> std::result::Result<(Decision, IpAddr, Option<Lock>), Reason> {
-        self.evaluate_request(ip, now, metrics, false)
+        self.evaluate_request(
+            address(ip).map_err(|_| Reason::InvalidRule)?,
+            now,
+            metrics,
+            false,
+        )
     }
     fn evaluate_request(
         &self,
-        ip: &str,
+        ip: IpAddr,
         now: i64,
         metrics: bool,
         verified_edge: bool,
     ) -> std::result::Result<(Decision, IpAddr, Option<Lock>), Reason> {
-        let ip = address(ip).map_err(|_| Reason::InvalidRule)?;
         if now < 0 || (metrics && self.resource.is_some()) {
             return Err(Reason::InvalidRule);
         }

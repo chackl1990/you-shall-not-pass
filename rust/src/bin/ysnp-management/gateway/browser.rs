@@ -97,8 +97,8 @@ impl Browser {
         })
     }
 
-    // Called only when the relay endpoints, network policies, account
-    // memberships, keys and session settings are byte-for-byte unchanged.
+    // Shared identity and policy must match. The caller clears changed
+    // streams before the next browser request can use any of these tickets.
     pub(super) fn inherit_streams(&mut self, previous: &mut Self) {
         self.grants = previous.grants.clone();
         let old = std::mem::take(&mut previous.sessions);
@@ -353,13 +353,12 @@ impl Browser {
 }
 
 fn cookie(scope: &str, token: &str, max_age: Option<i64>) -> String {
-    let digest = format!("{:x}", Sha256::digest(scope));
     let age = max_age
         .map(|s| format!("; Max-Age={s}"))
         .unwrap_or_default();
     format!(
-        "__Host-s_{}={token}; Path=/; Secure; HttpOnly; SameSite=Strict{age}",
-        &digest[..12]
+        "{}={token}; Path=/; Secure; HttpOnly; SameSite=Strict{age}",
+        super::session_name(scope)
     )
 }
 
@@ -499,7 +498,7 @@ pub(super) fn decide(checks: &mut Checks, fields: Fields, now: i64) -> Result<Va
     };
     let Some(host) = checks.hosts.get(&format!("/{kind}/{id}")).filter(|h| {
         h.scope == scope
-            && (h.gui
+            && (h.session_name.is_some()
                 || checks.browser.live && h.accounts.as_ref().is_some_and(|a| a.login() == "basic"))
     }) else {
         return Ok(denied(None));
@@ -604,10 +603,23 @@ pub(super) fn decide(checks: &mut Checks, fields: Fields, now: i64) -> Result<Va
             let Some((uid, expires)) = current else {
                 return Ok(json!([303,{"location":LOGIN},null]));
             };
-            let mut grants = browser.grants.lock().map_err(|_| "grants unavailable")?;
             if get("submit") == Some("0") {
-                return grants.page(number, ip);
+                let name = if browser.live {
+                    Some(crate::members::request(
+                        ysnp::management::member::Job::StreamName {
+                            id: number.try_into()?,
+                        },
+                    )?)
+                } else {
+                    None
+                };
+                return browser
+                    .grants
+                    .lock()
+                    .map_err(|_| "grants unavailable")?
+                    .page(number, ip, name.as_ref().and_then(Value::as_str));
             }
+            let mut grants = browser.grants.lock().map_err(|_| "grants unavailable")?;
             let ticket = grants::Browser {
                 client: (number, ip),
                 session: binding.session.ok_or("session required")?,
@@ -879,7 +891,7 @@ pub(super) fn decide(checks: &mut Checks, fields: Fields, now: i64) -> Result<Va
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Host, Locks, session};
+    use super::super::{Host, Locks, session_by_name, session_name};
     use super::*;
     use base64::engine::general_purpose::STANDARD;
     use ring::{aead, agreement, hkdf};
@@ -893,6 +905,10 @@ mod tests {
     const SCOPE: &str = "hosts:8";
     const CSRF: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
+    fn session<'a>(scope: &str, cookies: &'a str) -> Option<&'a str> {
+        session_by_name(&session_name(scope), cookies)
+    }
+
     fn setup() -> Result<Checks> {
         let row = json!({"id":8,"enabled":true,"login":"gui","user_list_ids":[1]});
         let lists = [json!({"id":1,"type":"local","enabled":true})];
@@ -902,7 +918,7 @@ mod tests {
         let host = Host {
             accounts: Some(Accounts::gui(&row, &lists, &members)?),
             scope: SCOPE.into(),
-            gui: true,
+            session_name: Some(session_name(SCOPE)),
             policy: Policy::compile(&json!({}), Some(&row), SCOPE, &[], &[])?,
         };
         let db = Connection::open_in_memory()?;
@@ -914,6 +930,7 @@ mod tests {
             locks: Locks(db),
             limits: FormLimits::default(),
             verifier: None,
+            proofs: Default::default(),
             browser: Browser::from_settings(
                 &json!({"session_hours":1,"remember_days":2,"login_delay":8}),
             )?,
@@ -1016,7 +1033,7 @@ mod tests {
         ];
         let host = Host {
             accounts: Some(Accounts::gui(&row, &lists, &members)?),
-            gui: true,
+            session_name: Some(session_name(&scope)),
             policy: Policy::compile(&json!({}), Some(&row), &scope, &network, &[])?,
             scope,
         };

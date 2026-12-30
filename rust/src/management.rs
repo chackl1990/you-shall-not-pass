@@ -572,9 +572,11 @@ pub enum Change {
     },
 }
 pub fn execute(dir: &Path, lease: &Lease, name: &str, kind: &str, change: Change) -> Result<Value> {
+    use crate::activation::Update;
     use Change::*;
     let mut tls = None;
     let mut clear = None;
+    let mut label_only = false;
     let result = lease.publish(dir, |db, key| {
         let user = managed::actor(db, name)?;
         let ctx = Context {
@@ -663,7 +665,17 @@ pub fn execute(dir: &Path, lease: &Lease, name: &str, kind: &str, change: Change
                     }
                     attrs["management_domain"] = json!(domain);
                 }
-                ctx.put(kind, attrs, review, confirmed)?
+                let saved = ctx.put(kind, attrs, review, confirmed)?;
+                // Compare the validated output inside the write transaction.
+                // The log policy and actual routes still require a full apply.
+                if resource(kind) && !old.is_null() {
+                    let mut expected = old;
+                    if let Some(name) = saved.get("name") {
+                        expected["name"] = name.clone();
+                    }
+                    label_only = saved == expected;
+                }
+                saved
             }
             Delete {
                 id,
@@ -771,7 +783,7 @@ pub fn execute(dir: &Path, lease: &Lease, name: &str, kind: &str, change: Change
                 )?;
                 ctx.audit("Revoked stream access", &format!("streams:{id}"))?;
                 clear = Some(id);
-                return Ok((json!({"id":id}), false));
+                return Ok((json!({"id":id}), Update::None));
             }
             Duplicate {
                 id,
@@ -804,8 +816,18 @@ pub fn execute(dir: &Path, lease: &Lease, name: &str, kind: &str, change: Change
         if kind == "settings" {
             tls = Some(certificates::prepare_management(dir, &row, key)?);
         }
-        Ok((reply, kind != "users"))
+        let update = if kind == "users" || label_only {
+            Update::None
+        } else if resource(kind) {
+            Update::Services
+        } else {
+            Update::All
+        };
+        Ok((reply, update))
     })?;
+    if label_only && dir == Path::new("/data") {
+        crate::logbook::wake();
+    }
     if let Some(id) = clear {
         crate::activation::clear_leases(dir, id)?;
     }

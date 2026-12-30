@@ -44,7 +44,7 @@ impl Browser {
             let Some(host) = hosts.get(&format!("/{}", row.scope.replace(':', "/"))) else {
                 continue;
             };
-            if !host.gui
+            if host.session_name.is_none()
                 || host.scope != row.scope
                 || host.policy.skip_otp(&row.ip.to_string(), now) != row.skip_otp
                 || host
@@ -183,6 +183,11 @@ fn update(
     op: Credential,
 ) -> Result<Value> {
     let change = !matches!(op, Credential::Verify { .. });
+    // Clear before dispatch. A credential update may commit even if the
+    // private reply is lost. No old proof may survive that point.
+    if change {
+        checks.proofs.clear();
+    }
     let outcome = request(Job::Credential {
         scope: scope.into(),
         uid: m.id,
@@ -320,6 +325,7 @@ pub(in crate::gateway) fn basic(
     let Some(decoded) = ysnp::basic::credentials(auth) else {
         return Ok(401);
     };
+    let decoded = zeroize::Zeroizing::new(decoded);
     let (name, password) = decoded.split_once(':').ok_or("invalid Basic input")?;
     let scope = &checks.hosts[path].scope;
     if checks
@@ -329,8 +335,10 @@ pub(in crate::gateway) fn basic(
     {
         return Ok(401);
     }
-    let m = account(checks, path)?.select(name, password, false)?;
-    if let Some(m) = &m {
+    let known = checks.proofs.known(path, ip, auth);
+    let mut verified = known;
+    let mut reusable = false;
+    if !known && let Some(m) = account(checks, path)?.select(name, password, false)? {
         if m.forced {
             return Ok(if path.matches('/').count() == 2 {
                 470
@@ -338,15 +346,18 @@ pub(in crate::gateway) fn basic(
                 403
             });
         }
-        rehash(checks, path, name, m, password)?;
+        rehash(checks, path, name, &m, password)?;
+        verified = true;
+        reusable = !m.legacy;
     }
-    Ok(
-        if attempt(checks, path, ip, Limit::Password, name, m.is_some(), now)? {
-            204
-        } else {
-            401
-        },
-    )
+    // Even a known password requires the current transactional lock check.
+    if !attempt(checks, path, ip, Limit::Password, name, verified, now)? {
+        return Ok(401);
+    }
+    if reusable {
+        checks.proofs.remember(path, ip, auth);
+    }
+    Ok(204)
 }
 fn redirect(path: &str) -> Value {
     json!([303,{"location":path},null])

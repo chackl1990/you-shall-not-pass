@@ -415,6 +415,9 @@ impl Relay {
         if check {
             self.next_check = now + self.interval;
         }
+        if self.flows.is_empty() {
+            return Ok(());
+        }
         let mut grants = HashMap::new();
         for fd in self.flows.keys().copied().collect::<Vec<_>>() {
             let f = &self.flows[&fd];
@@ -424,6 +427,9 @@ impl Relay {
             }
             if !check {
                 continue;
+            }
+            if Instant::now() >= self.next_check {
+                break;
             }
             let key = f.key;
             let (id, ip) = (self.listeners[&key].route.id, f.peer.ip());
@@ -439,9 +445,13 @@ impl Relay {
             }
         }
         if check && Instant::now() >= self.next_check {
-            // A complete review must fit within the chosen permission interval.
-            // Repeatedly querying without servicing a single socket would spin.
-            return Err("stream authorization review timed out".into());
+            // Never forward on a partial or expired review. Keep the listeners
+            // and control channel available for independently checked new flows.
+            // A broken control channel remains fatal to the relay.
+            while let Some(&fd) = self.flows.keys().next() {
+                self.close(fd)?;
+            }
+            self.next_check = Instant::now() + self.interval;
         }
         Ok(())
     }

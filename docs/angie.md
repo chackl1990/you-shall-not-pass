@@ -18,7 +18,7 @@ Angie OSS handles HTTP, HTTPS, QUIC and TCP TLS termination. The Rust services m
 3. For an existing Compose installation run `./upgrade.sh` from the new checkout. The build precedes the restart prompt. A remote signed application update is a separate operation. See [service controls](updates.md#service-controls).
 4. Review the [acceptance checks](#acceptance-checks). Keep access restricted until the saved policy and certificates have been confirmed. Never share writable data between running installations.
 
-The supervisor validates each candidate with `angie -t`. If a custom directive fails, review it against the deployed module set. Changing the generated configuration by hand cannot repair the saved record. If the original installation must be recovered, use its matching offline snapshot and deployment files together. There is no supported in-place downgrade.
+The supervisor validates each changed configuration and every startup with `angie -t`. If a custom directive fails, review it against the deployed module set. Changing the generated configuration by hand cannot repair the saved record. If the original installation must be recovered, use its matching offline snapshot and deployment files together. There is no supported in-place downgrade.
 
 ## Compatibility
 

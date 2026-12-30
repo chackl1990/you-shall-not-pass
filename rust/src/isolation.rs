@@ -640,10 +640,13 @@ fn generated_asset_names_have_a_closed_alphabet() {
 // The kernel threshold can be zero on a Docker bridge. On a host network
 // only the two actual listeners may retain CAP_NET_BIND_SERVICE. Set this
 // before setresuid while the kernel still permits preserving capabilities.
+pub fn bind_threshold() -> u32 {
+    std::fs::read_to_string("/proc/sys/net/ipv4/ip_unprivileged_port_start")
+        .map_or(1024, |s| s.trim().parse::<u32>().unwrap_or(1024))
+}
+
 pub fn before_bind_as(port: u16) -> Result<bool> {
-    let threshold = std::fs::read_to_string("/proc/sys/net/ipv4/ip_unprivileged_port_start")
-        .map_or(1024, |s| s.trim().parse::<u32>().unwrap_or(1024));
-    let needed = u32::from(port) < threshold;
+    let needed = u32::from(port) < bind_threshold();
     if needed {
         checked(unsafe { libc::prctl(libc::PR_SET_KEEPCAPS, 1, 0, 0, 0) } as _)?;
     }

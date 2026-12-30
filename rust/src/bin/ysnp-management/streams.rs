@@ -9,6 +9,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::os::fd::AsRawFd;
 use std::os::unix::{fs::MetadataExt, net::UnixStream, process::CommandExt};
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use ysnp::{
@@ -211,7 +212,7 @@ impl Snapshot {
         if !(proto.is_null() || proto == "tcp" && service.tcp || proto == "udp" && service.udp) {
             return Ok(json!([revision, false]));
         }
-        let decision = service.policy.check(&ip.to_string(), now);
+        let decision = service.policy.check_ip(ip, now);
         let grant = if service.authenticated {
             grants.permit(id, ip, proto.as_str(), decision, now)
         } else {
@@ -242,6 +243,10 @@ impl Snapshot {
     }
 }
 
+struct Replacement {
+    policy: Snapshot,
+    applied: SyncSender<()>,
+}
 struct Channel(BufReader<UnixStream>);
 impl Channel {
     fn read(&mut self) -> Result<Value> {
@@ -274,17 +279,38 @@ impl Channel {
         self.0.get_ref().set_read_timeout(None)?;
         Ok(())
     }
-    fn serve(&mut self, policy: &Snapshot) -> Result<()> {
+    fn serve(&mut self, mut policy: Snapshot, updates: Receiver<Replacement>) -> Result<()> {
+        let mut pending = None;
         loop {
             let msg = self.read()?;
             if let Some(shared) = &policy.grants {
                 match msg[0].as_str() {
                     Some("config") => {
-                        let revision = shared
-                            .lock()
-                            .map_err(|_| "grant store unavailable")?
-                            .revision();
-                        self.send(&json!([revision]))?;
+                        let (revision, replacement) = {
+                            let grants = shared.lock().map_err(|_| "grant store unavailable")?;
+                            (grants.revision(), updates.try_recv().ok())
+                        };
+                        if let Some(update) = replacement {
+                            policy = update.policy;
+                            self.send(&json!([
+                                revision,
+                                policy.interval,
+                                policy.monitoring,
+                                policy.routes
+                            ]))?;
+                            pending = Some((revision, update.applied));
+                        } else {
+                            self.send(&json!([revision]))?;
+                        }
+                        continue;
+                    }
+                    // Route changes can emit close events before this reply.
+                    Some("applied") => {
+                        let (revision, reply) =
+                            pending.take().ok_or("unexpected relay acknowledgement")?;
+                        if msg != json!(["applied", revision]) || reply.send(()).is_err() {
+                            return Err("unconfirmed relay update".into());
+                        }
                         continue;
                     }
                     Some("open" | "close") => {
@@ -316,10 +342,38 @@ impl Channel {
 pub(super) struct Handle {
     child: Child,
     // Losing the parent closes the wake endpoint and all active relay flows.
-    _notify: UnixStream,
+    pub(super) notify: UnixStream,
     worker: Option<JoinHandle<()>>,
+    updates: SyncSender<Replacement>,
 }
 impl Handle {
+    pub(super) fn replace(
+        &self,
+        data: &ysnp::store::GatewayData,
+        grants: &Shared,
+        changed: &HashSet<u64>,
+    ) -> Result<()> {
+        let policy = Snapshot::compile(
+            &data.settings,
+            &data.streams,
+            &data.lists,
+            &data.locks,
+            Some(grants.clone()),
+        )?;
+        let (applied, ack) = mpsc::sync_channel(1);
+        {
+            // Publish the revision and the matching policy together. The
+            // worker takes the same lock only for the configuration message.
+            let mut store = grants.lock().map_err(|_| "grant store unavailable")?;
+            store.replace(&data.streams, changed)?;
+            self.updates
+                .try_send(Replacement { policy, applied })
+                .map_err(|_| "relay update unavailable")?;
+        }
+        ack.recv_timeout(TIMEOUT)
+            .map_err(|_| "relay listener update timed out")?;
+        Ok(())
+    }
     pub(super) fn alive(&self) -> bool {
         self.worker.as_ref().is_some_and(|w| !w.is_finished())
     }
@@ -444,9 +498,11 @@ pub(super) fn launch(
     drop(control);
     drop(input);
     drop(relay);
+    let (updates, receiver) = mpsc::sync_channel(1);
     let mut handle = Handle {
         child,
-        _notify: notify,
+        updates,
+        notify,
         worker: None,
     };
     let (started, ack) = std::sync::mpsc::sync_channel(1);
@@ -471,7 +527,7 @@ pub(super) fn launch(
                 if channel.configure(&snapshot).is_err() || started.send(()).is_err() {
                     return;
                 }
-                if let Err(err) = channel.serve(&snapshot) {
+                if let Err(err) = channel.serve(snapshot, receiver) {
                     eprintln!("Relay channel closed: {err}");
                 }
             })?,
@@ -686,7 +742,7 @@ mod tests {
         let mut peer = Channel(BufReader::new(client));
         let worker = thread::spawn(move || {
             channel.configure(&rules).unwrap();
-            assert!(channel.serve(&rules).is_err());
+            assert!(channel.serve(rules, mpsc::sync_channel(1).1).is_err());
         });
         peer.send(&json!(["isolation", true]))?;
         peer.send(&json!(["config", null]))?;

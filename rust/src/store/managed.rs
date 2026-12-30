@@ -216,19 +216,19 @@ impl Lease {
     }
 
     /// Commit only after the running supervisor validates the new routes.
-    pub fn publish<T>(
+    pub fn publish<T, U: Into<crate::activation::Update>>(
         &self,
         dir: &Path,
-        operation: impl FnOnce(&Connection, &Secrets) -> Result<(T, bool)>,
+        operation: impl FnOnce(&Connection, &Secrets) -> Result<(T, U)>,
     ) -> Result<T> {
         self.access(dir, true, operation)
     }
 
-    fn access<T>(
+    fn access<T, U: Into<crate::activation::Update>>(
         &self,
         dir: &Path,
         write: bool,
-        operation: impl FnOnce(&Connection, &Secrets) -> Result<(T, bool)>,
+        operation: impl FnOnce(&Connection, &Secrets) -> Result<(T, U)>,
     ) -> Result<T> {
         self.check(dir)?;
         let mut key = private().read(true).open(dir.join("master.key"))?;
@@ -262,10 +262,12 @@ impl Lease {
         };
         let (result, changed) = operation(&tx, &secrets)?;
         let notify=track && tx.last_insert_rowid()!=0 && tx.query_row("SELECT EXISTS(SELECT 1 FROM records WHERE kind IN ('audit','certificate_events') AND id>?)",[before],|row|row.get::<_,bool>(0))?;
+        let changed = changed.into();
         let prepared = crate::activation::Prepared::begin(dir, &tx, &secrets, changed)?;
         let commit = tx.commit();
         prepared.finish(commit.is_ok());
-        if changed && commit.is_ok() && dir == Path::new("/data") {
+        if changed != crate::activation::Update::None && commit.is_ok() && dir == Path::new("/data")
+        {
             crate::feeds::wake();
             crate::logbook::wake();
         }

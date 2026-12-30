@@ -21,6 +21,9 @@ pub struct Ticket {
 #[serde(deny_unknown_fields, tag = "action", rename_all = "snake_case")]
 pub enum Job {
     Resume,
+    StreamName {
+        id: i64,
+    },
     Attempt {
         scope: String,
         ip: IpAddr,
@@ -224,6 +227,15 @@ impl Service {
         let time = now();
         self.sessions.retain(|_, t| t.expires > time);
         match request {
+            // Read a label only when an authenticated tab opens. Neither an
+            // existing connection nor a periodic pulse needs this lookup.
+            StreamName { id } => lease.read(data, |db, _| {
+                let stream = managed::get(db, "streams", id)?;
+                if !browser_login(&stream) || stream["enabled"] == false {
+                    return Err("unavailable stream".into());
+                }
+                Ok(json!(stream["name"].as_str().unwrap_or("Stream")))
+            }),
             Attempt {
                 scope,
                 ip,

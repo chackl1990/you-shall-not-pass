@@ -769,7 +769,7 @@ pub(super) fn launch(dir: &Path, mode: &str) -> Result<()> {
             engine: std::cell::RefCell::new(engine),
             socket,
         };
-        let view = runtime.render(&mask, None)?;
+        let view = runtime.render(&mask)?;
         if mode == "check" {
             return Ok(());
         }

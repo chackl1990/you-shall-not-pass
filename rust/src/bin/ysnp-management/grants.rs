@@ -64,10 +64,17 @@ pub(super) struct Grants {
     groups: HashMap<Client, Group>,
     connections: HashMap<i64, Connection>,
     notify: Option<UnixStream>,
+    routes: u64,
     changes: u64,
 }
 impl Grants {
     pub fn register(&mut self, rows: &[Value], notify: UnixStream) -> Result<()> {
+        self.services = Self::services(rows)?;
+        self.notify = Some(notify);
+        Ok(())
+    }
+    fn services(rows: &[Value]) -> Result<HashMap<u64, Service>> {
+        let mut services = HashMap::new();
         for row in rows
             .iter()
             .filter(|r| r["enabled"] == true && r["login"] != "none")
@@ -85,7 +92,7 @@ impl Grants {
                     .ok_or("invalid stream port")?
                     .try_into()?
             };
-            self.services.insert(
+            services.insert(
                 id,
                 Service {
                     restricted: row["connection_mode"] == "restricted",
@@ -97,11 +104,26 @@ impl Grants {
                 },
             );
         }
-        self.notify = Some(notify);
+        Ok(services)
+    }
+    // Called with the grant lock held while the gateway queues a matching
+    // policy. All existing relay requests now carry a stale revision.
+    pub fn replace(
+        &mut self,
+        rows: &[Value],
+        changed: &std::collections::HashSet<u64>,
+    ) -> Result<()> {
+        self.services = Self::services(rows)?;
+        self.groups.retain(|(id, _), _| !changed.contains(id));
+        self.routes = self
+            .routes
+            .checked_add(1)
+            .ok_or("stream revision exhausted")?;
+        self.notify();
         Ok(())
     }
     pub fn revision(&self) -> [u64; 2] {
-        [1, self.changes.saturating_add(1)]
+        [self.routes + 1, self.changes.saturating_add(1)]
     }
     fn notify(&mut self) {
         self.changes = self.changes.saturating_add(1);
@@ -147,7 +169,7 @@ impl Grants {
             self.notify();
         }
     }
-    pub fn page(&self, id: u64, ip: IpAddr) -> Result<Value> {
+    pub fn page(&self, id: u64, ip: IpAddr, name: Option<&str>) -> Result<Value> {
         let service = self.services.get(&id).ok_or("missing stream")?;
         let mut flags = String::new();
         if service.tcp {
@@ -160,7 +182,7 @@ impl Grants {
             flags.push('r');
         }
         Ok(json!([200,{},{"page":"stream","stage":"-","flags":flags,
-            "values":{"ip":ip,"name":service.name,"port":service.port,"timeout":service.timeout}}]))
+            "values":{"ip":ip,"name":name.unwrap_or(&service.name),"port":service.port,"timeout":service.timeout}}]))
     }
     pub fn touch(
         &mut self,
@@ -276,9 +298,9 @@ impl Grants {
             "unrestricted"
         };
         let paused = group.paused;
-        // The relay asks about every new flow. Admission changes never need
-        // a revision change or a sweep of already authorized connections.
-        if action == "start" {
+        // A reopening must also evict the relay's short-lived denial cache.
+        // Never rotate the generation of an already authorized flow.
+        if action != "pulse" {
             self.notify();
         }
         Ok(
@@ -430,6 +452,50 @@ mod tests {
             }
             assert_eq!(grants.permit(4, ip, None, Decision::Login, 137), false);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn updating_one_listener_revokes_only_its_browser_grants() -> Result<()> {
+        let (notice, _rx) = UnixStream::pair()?;
+        let mut grants = Grants::default();
+        let mut rows = [4, 5].map(|id| {
+            json!({"id":id, "login":"gui", "enabled":true,
+            "tcp":true, "incoming_port":4430+id, "connection_mode":"restricted"})
+        });
+        grants.register(&rows, notice)?;
+        let ip = "192.0.2.3".parse()?;
+        for id in [4, 5] {
+            grants.touch(
+                Browser {
+                    client: (id, ip),
+                    session: "tab",
+                    uid: 3,
+                    expires: 1000,
+                    network: false,
+                },
+                "start",
+                &id.to_string().repeat(64),
+                100,
+            )?;
+        }
+        let rev = grants.revision();
+        let token = grants.permit(4, ip, Some("tcp"), Decision::Login, 100);
+        assert!(token.is_string());
+        assert!(
+            grants
+                .permit(5, ip, Some("tcp"), Decision::Login, 100)
+                .is_string()
+        );
+        rows[1]["connection_mode"] = json!("unrestricted");
+        grants.replace(&rows, &[5].into())?;
+        assert_ne!(grants.revision()[0], rev[0]);
+        assert_eq!(grants.permit(5, ip, None, Decision::Login, 101), false);
+        assert_eq!(
+            grants.permit(5, ip, Some("tcp"), Decision::Login, 101),
+            false
+        );
+        assert_eq!(grants.permit(4, ip, None, Decision::Login, 101), token);
         Ok(())
     }
 

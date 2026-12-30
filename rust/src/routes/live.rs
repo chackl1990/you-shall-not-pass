@@ -925,6 +925,13 @@ return 401 'Request failed';
     }
 }
 
+pub(crate) fn stream_portal(row: &Value) -> bool {
+    row["enabled"] != false
+        && row["login"]
+            .as_str()
+            .is_some_and(|s| !matches!(s, "none" | ""))
+}
+
 pub fn render(data: &GatewayData, ipv6: bool) -> Result<Routes> {
     let s = &data.settings;
     let status = field(s, "blocked_response", "444")?;
@@ -939,16 +946,7 @@ pub fn render(data: &GatewayData, ipv6: bool) -> Result<Routes> {
         _ => return Err("unknown worker mode".into()),
     };
     let active = |r: &&Value| r["enabled"] != false;
-    let portals: Vec<_> = data
-        .streams
-        .iter()
-        .filter(active)
-        .filter(|r| {
-            r["login"]
-                .as_str()
-                .is_some_and(|s| !matches!(s, "none" | ""))
-        })
-        .collect();
+    let portals: Vec<_> = data.streams.iter().filter(|r| stream_portal(r)).collect();
     let quic = portals.iter().any(|v| v["http3"] != false)
         || data
             .hosts

@@ -31,6 +31,8 @@ A management user with a configured authenticator must enter a code. Requiring T
 
 Basic authentication is the standard browser protocol over HTTPS. On forced change, use the separate password-change tab and then reload the application. The change applies to the matched local list member. Management credentials are independent. Stream authorization uses the browser login page.
 
+For repeated Basic requests the gateway can reuse a successful password check for up to 30 seconds. It holds up to 512 keyed digests in memory, each bound to the exact authorization header, route and client IP. Hits never extend the window. Credential changes and policy reloads discard these digests. Network rules, rate limits, locks and the sign-in audit still apply to every request.
+
 ## Implementation and limits
 
 - Every credential form gets a separate signed token when management prepares the page. It expires after 10 minutes or when management restarts. Reload a stale page before trying again. The token is bound to the CSRF cookie, session, console or service, login mode, operation and client IP. The signing key stays in Management memory.

@@ -132,6 +132,11 @@ pub fn directives(data: &GatewayData) -> Result<String> {
             .iter()
             .filter(|v| v["enabled"] != false && v["type"] != "management")
         {
+            // The relay sends raw TCP/UDP events separately. Only a
+            // stream's sign-in page can emit HTTP access logs from Angie.
+            if kind == "streams" && !crate::routes::live::stream_portal(item) {
+                continue;
+            }
             let n = id(item)?;
             let persist = persist(item);
             let details = persist || all && item["access_log"] != false;
@@ -181,4 +186,22 @@ pub fn directives(data: &GatewayData) -> Result<String> {
             "@UNASSIGNED@",
             if default { "$unassigned_name" } else { "\"\"" },
         ))
+}
+
+#[test]
+fn raw_stream_logging_does_not_change_the_http_configuration() {
+    use serde_json::json;
+    let mut data: GatewayData = serde_json::from_value(json!({
+        "settings": {}, "hosts": [], "streams": [], "lists": [],
+        "locks": [], "members": [], "user_lists": [], "certificates": []
+    }))
+    .unwrap();
+    let original = directives(&data).unwrap();
+    data.streams
+        .push(json!({"id":7, "login":"none", "persist_access_log":true}));
+    assert_eq!(directives(&data).unwrap(), original);
+    data.streams[0]["login"] = json!("gui");
+    assert!(directives(&data).unwrap().contains("streams:7 "));
+    data.streams[0]["enabled"] = json!(false);
+    assert_eq!(directives(&data).unwrap(), original);
 }

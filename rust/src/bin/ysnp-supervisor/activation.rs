@@ -39,10 +39,17 @@ fn inherit<'a>(command: &'a mut Command, file: &File) -> &'a mut Command {
 }
 
 impl Runtime<'_> {
-    pub fn render(&self, mask: &libc::sigset_t, proposal: Option<&UnixStream>) -> Result<File> {
-        self.render_for(self.dir, mask, proposal)
+    pub fn render(&self, mask: &libc::sigset_t) -> Result<File> {
+        self.render_for(self.dir, mask)
     }
-    fn render_for(
+
+    fn render_for(&self, dir: &Path, mask: &libc::sigset_t) -> Result<File> {
+        let routes = self.prepare_for(dir, mask, None)?;
+        self.check_for(dir, &self.engine.borrow(), mask)?;
+        Ok(routes)
+    }
+
+    fn prepare_for(
         &self,
         dir: &Path,
         mask: &libc::sigset_t,
@@ -90,7 +97,6 @@ impl Runtime<'_> {
                 libc::F_SEAL_WRITE | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL,
             )
         })?;
-        self.check_for(dir, &self.engine.borrow(), mask)?;
         Ok(file)
     }
 
@@ -202,6 +208,9 @@ impl Runtime<'_> {
         }
         if children.guard == 0 {
             children.guard = self.start_guard(&self.engine.borrow())?;
+        }
+        if children.monitoring != 0 {
+            return Ok(());
         }
         let mut monitor = root_command(self.dir, "ysnp-management", "monitoring");
         if self.routing == "live" {
@@ -349,7 +358,7 @@ impl Runtime<'_> {
                 if first == [b'U'] {
                     let dir = maintenance::application()?;
                     console_profile(&dir, mask)?;
-                    self.render_for(&dir, mask, None)?;
+                    self.render_for(&dir, mask)?;
                     maintenance::trial_application()?;
                 } else if first == [b'D'] {
                     maintenance::application()?;
@@ -402,8 +411,21 @@ impl Runtime<'_> {
             return Ok(());
         }
         let mut saved = Saved::stash()?;
-        let routes = match self.render(mask, Some(&client)) {
-            Ok(routes) => routes,
+        let proposal = self
+            .prepare_for(self.dir, mask, Some(&client))
+            .and_then(|routes| {
+                // Compare all files, including certificates, before starting a
+                // second Angie. Only byte-identical input can keep the validated
+                // running engine and its original files. Boot and updates always
+                // go through render_for, with an unconditional preflight.
+                let unchanged = saved.unchanged()?;
+                if !unchanged {
+                    self.check_for(self.dir, &self.engine.borrow(), mask)?;
+                }
+                Ok((routes, unchanged))
+            });
+        let (routes, unchanged) = match proposal {
+            Ok(verified) => verified,
             Err(_) => {
                 saved.restore()?;
                 let _ = client.write_all(b"X");
@@ -419,24 +441,32 @@ impl Runtime<'_> {
         match code {
             [b'X'] => saved.restore()?,
             [b'A'] => {
+                // The transaction shuts down its write half after the commit.
+                // Older clients send no scope, which requires the full refresh.
+                let mut scope = [0; 1];
+                let services_only = client.read(&mut scope)? == 1 && scope == [b'S'];
                 // The old Landlock rules pin individual files. A signal-only
                 // reload would leave those rules attached to stale inodes.
                 // Retain the exact old inodes when only the application
                 // access policy changed, preserving current HTTP connections.
-                if saved.unchanged()? {
+                if unchanged {
                     saved.restore()?;
                 } else {
                     retire_guard(&mut children.guard)?;
                     saved.discard()?;
                 }
-                retire(&mut children.monitoring)?;
+                if !services_only {
+                    retire(&mut children.monitoring)?;
+                }
                 if !self.refresh_gateway(&routes).unwrap_or(false) {
                     retire(&mut children.gateway)?;
                     self.grants.replace(None);
                     self.public.retire(children)?;
                 }
                 self.start(children, routes)?;
-                send(children.management, libc::SIGUSR1);
+                if !services_only {
+                    send(children.management, libc::SIGUSR1);
+                }
             }
             _ => return Err("invalid configuration acknowledgement".into()),
         }

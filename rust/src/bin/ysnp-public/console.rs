@@ -27,11 +27,17 @@ struct Head {
     bytes: Data,
 }
 impl Head {
-    fn read(stream: &mut impl Read, peer: Option<IpAddr>) -> Result<Self> {
+    fn read(stream: &mut impl Read, peer: Option<IpAddr>) -> Result<Option<Self>> {
         let mut bytes = Zeroizing::new(vec![0; HEAD]);
         let mut used = 0;
         let end = loop {
-            let n = stream.read(&mut bytes[used..])?;
+            // Browsers can open an extra TLS connection before they have a
+            // request for it. Never queue a 403 on a completely idle socket:
+            // a later navigation could receive it as its own response.
+            let n = match stream.read(&mut bytes[used..]) {
+                Ok(0) | Err(_) if used == 0 => return Ok(None),
+                result => result?,
+            };
             if n == 0 {
                 return Err("incomplete header".into());
             }
@@ -118,7 +124,7 @@ impl Head {
             ticket: cookies.get(COOKIE).copied().unwrap_or_default().into(),
             csrf: cookies.get(CSRF).copied().unwrap_or_default().into(),
         };
-        Ok(Self {
+        Ok(Some(Self {
             proof,
             path,
             read,
@@ -126,7 +132,7 @@ impl Head {
             length: end + length,
             used,
             bytes,
-        })
+        }))
     }
 }
 struct Reply {
@@ -189,8 +195,10 @@ fn asset(path: &str, state: State) -> Option<String> {
 }
 fn transact(link: &mut UnixStream, stream: &mut impl Read, peer: Option<IpAddr>) -> Result<Reply> {
     let invalid = || Reply::local(response("403 Forbidden", "", ""), false);
-    let Ok(mut req) = Head::read(stream, peer) else {
-        return Ok(invalid());
+    let mut req = match Head::read(stream, peer) {
+        Ok(Some(request)) => request,
+        Ok(None) => return Ok(Reply::local(String::new(), false)),
+        Err(_) => return Ok(invalid()),
     };
     link.write_all(b"P")?;
     json(link, &req.proof)?;
@@ -478,5 +486,23 @@ fn late_sign_in_page_cannot_replace_the_session_nonce() -> Result<()> {
     let text = signin::render(view)?;
     assert!(text.contains(&format!("Set-Cookie: {LOGIN_CSRF}=demo;")));
     assert!(!text.contains(&format!("Set-Cookie: {CSRF}=")));
+    Ok(())
+}
+
+#[test]
+fn an_unused_preconnection_sends_no_http_reply() -> Result<()> {
+    let (mut link, _authority) = UnixStream::pair()?;
+    let peer = Some("192.0.2.3".parse()?);
+    assert!(
+        transact(&mut link, &mut std::io::empty(), peer)?
+            .body
+            .is_empty()
+    );
+    let mut partial = b"GET / HTTP/1.1".as_slice();
+    assert!(
+        transact(&mut link, &mut partial, peer)?
+            .body
+            .starts_with(b"HTTP/1.1 403")
+    );
     Ok(())
 }

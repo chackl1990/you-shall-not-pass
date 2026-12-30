@@ -41,7 +41,7 @@ Angie selects the host and location, then asks the Rust gateway for an authoriza
 
 Local IP and CIDR entries, explicit ranges, country data and external feeds share the same access policy. Forwarded addresses apply only behind trusted proxies. Browser sessions and Basic credentials are checked separately from the network decision.
 
-When management applies a change, it prepares the new policies and validates the generated configuration with `angie -t`. Check the activation result and investigate any rejected configuration before relying on a new policy. The gateway checks live authorization for subsequent requests.
+When management applies a change, the gateway prepares the new policies. The supervisor checks any changed Angie files with `angie -t` before activation. Check the activation result and investigate any rejected configuration before relying on a new policy. The gateway checks live authorization for subsequent requests.
 
 ## Evaluation order
 

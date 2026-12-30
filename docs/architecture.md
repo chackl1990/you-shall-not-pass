@@ -71,6 +71,8 @@ The supervisor binds port 81 and the [management host](proxy.md#local-management
 
 `ysnp-relay` handles TCP and UDP forwarding. Authenticated streams require a live browser grant. A tab renews its authorization, and expiry or revocation terminates access. A grant is tied to a source address. Everyone sharing the same public IP may be able to use it while it is active. Review [stream policy](proxy.md#tcp-and-udp) before exposing any listener.
 
+An isolated stream edit updates listeners and grants through the private relay channel. Raw TCP and UDP access events go directly to the log receiver. Only browser sign-in pages and TCP TLS termination need corresponding Angie routes. If you disable the last active stream, an already running relay can sleep with no public sockets until a new configuration arrives.
+
 ## Operations
 
 Use [monitoring](monitoring.md) for traffic and resource history, [updates](updates.md) for service controls, [backups](backup.md) for recovery points and [offline recovery](recovery.md) for lockout. Inspect a boot failure in a private terminal. Do not disable the sandbox, loosen mount permissions or publish service logs to diagnose it.

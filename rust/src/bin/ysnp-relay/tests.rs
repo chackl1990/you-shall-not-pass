@@ -254,3 +254,27 @@ fn periodic_recheck_denies_without_wake_and_emits_status() {
     assert_eq!(c.read(&mut data).unwrap(), 0);
     h.stop();
 }
+
+#[test]
+fn an_overdue_review_closes_flows_and_keeps_listeners_available() {
+    let mut h = Harness::start();
+    let mut client = h.tcp();
+    let fd = h.grant("tcp");
+    let _peer = h.accept();
+    h.wake.write_all(b".").unwrap();
+    assert_eq!(h.next()[0], "config");
+    h.control
+        .send(json!([[2, 0], 0.1, false, [config(h.front, h.port)]]))
+        .unwrap();
+    assert_eq!(h.next(), json!(["applied", [2, 0]]));
+    assert_eq!(h.next(), json!(["allow", [2, 0], 11, "127.0.0.1", null]));
+    std::thread::sleep(Duration::from_millis(150));
+    h.control.send(json!([[2, 0], GENERATION])).unwrap();
+    assert_eq!(h.next(), json!(["close", fd]));
+    assert_eq!(client.read(&mut [0]).unwrap(), 0);
+    let _fresh = h.tcp();
+    assert_eq!(h.next(), json!(["allow", [2, 0], 11, "127.0.0.1", "tcp"]));
+    h.control.send(json!([[2, 0], true])).unwrap();
+    let _fresh_peer = h.accept();
+    h.stop();
+}

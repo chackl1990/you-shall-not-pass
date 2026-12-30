@@ -1,5 +1,7 @@
 //! Loopback routing from a consistent, read-only snapshot. Only the startup
 //! renderer can write configuration. The request service runs as UID 111.
+#[path = "gateway/basic_cache.rs"]
+mod basic_cache;
 #[path = "gateway/browser.rs"]
 mod browser;
 #[path = "gateway/destinations.rs"]
@@ -12,7 +14,7 @@ use super::{locks::Locks, streams};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, File, Permissions},
     io::{self, Read, Write},
     net::IpAddr,
@@ -64,7 +66,7 @@ struct Host {
     policy: Policy,
     accounts: Option<Accounts>,
     scope: String,
-    gui: bool,
+    session_name: Option<Box<str>>,
 }
 
 struct Plan {
@@ -129,7 +131,7 @@ fn compile(data: &GatewayData, row: &Value) -> Result<(Host, String)> {
         Host {
             policy,
             accounts,
-            gui,
+            session_name: gui.then(|| session_name(&scope)),
             scope,
         },
         conf,
@@ -177,8 +179,8 @@ fn live_plan(data: &GatewayData) -> Result<Plan> {
             Host {
                 policy,
                 accounts,
+                session_name: gui.then(|| session_name(&scope)),
                 scope,
-                gui,
             },
         );
     }
@@ -448,15 +450,17 @@ fn storage() -> Result<Locks> {
 }
 
 fn blocked(db: &rusqlite::Connection, scope: &str, ip: &str) -> Result<bool> {
-    Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM records WHERE kind='locks' AND json_extract(payload,'$.scope')=? AND json_extract(payload,'$.rule')=?)",(scope,ip),|r|r.get(0))?)
+    let mut query = db.prepare_cached("SELECT EXISTS(SELECT 1 FROM records WHERE kind='locks' AND json_extract(payload,'$.scope')=? AND json_extract(payload,'$.rule')=?)")?;
+    Ok(query.query_row((scope, ip), |r| r.get(0))?)
 }
 
-fn session<'a>(scope: &str, cookies: &'a str) -> Option<&'a str> {
+fn session_name(scope: &str) -> Box<str> {
     use sha2::{Digest, Sha256};
-    let name = format!(
-        "__Host-s_{}",
-        &format!("{:x}", Sha256::digest(scope.as_bytes()))[..12]
-    );
+    let digest = format!("{:x}", Sha256::digest(scope.as_bytes()));
+    format!("__Host-s_{}", &digest[..12]).into_boxed_str()
+}
+
+fn session_by_name<'a>(name: &str, cookies: &'a str) -> Option<&'a str> {
     let mut values = cookies
         .split(';')
         .filter_map(|s| s.trim().split_once('='))
@@ -558,17 +562,25 @@ fn parsed(raw: &[u8]) -> Result<Check<'_>> {
     let (mut xff, mut real, mut cf, mut redirect) = (None, None, None, false);
     for h in req.headers.iter() {
         let text = std::str::from_utf8(h.value)?;
-        match h.name.to_ascii_lowercase().as_str() {
-            "host" if !host && text == "internal" => host = true,
-            "x-client-ip" if ip.is_none() => ip = Some(ysnp::access::address(text)?),
-            "x-gate-cookie" if cookies.is_none() => cookies = Some(text),
-            "authorization" if authorization.is_none() => authorization = Some(text),
-            "x-gate-forwarded" if xff.is_none() => xff = Some(text),
-            "x-gate-real" if real.is_none() => real = Some(text),
-            "x-gate-cloudflare" if cf.is_none() => cf = Some(text),
-            "x-gate-redirect" if !redirect && text == "1" => redirect = true,
-            "connection" if text.eq_ignore_ascii_case("close") => (),
-            _ => return Err("unexpected subrequest header".into()),
+        let name = h.name;
+        if name.eq_ignore_ascii_case("host") && !host && text == "internal" {
+            host = true;
+        } else if name.eq_ignore_ascii_case("x-client-ip") && ip.is_none() {
+            ip = Some(ysnp::access::address(text)?);
+        } else if name.eq_ignore_ascii_case("x-gate-cookie") && cookies.is_none() {
+            cookies = Some(text);
+        } else if name.eq_ignore_ascii_case("authorization") && authorization.is_none() {
+            authorization = Some(text);
+        } else if name.eq_ignore_ascii_case("x-gate-forwarded") && xff.is_none() {
+            xff = Some(text);
+        } else if name.eq_ignore_ascii_case("x-gate-real") && real.is_none() {
+            real = Some(text);
+        } else if name.eq_ignore_ascii_case("x-gate-cloudflare") && cf.is_none() {
+            cf = Some(text);
+        } else if name.eq_ignore_ascii_case("x-gate-redirect") && !redirect && text == "1" {
+            redirect = true;
+        } else if !name.eq_ignore_ascii_case("connection") || !text.eq_ignore_ascii_case("close") {
+            return Err("unexpected subrequest header".into());
         }
     }
     if !host {
@@ -586,41 +598,66 @@ fn parsed(raw: &[u8]) -> Result<Check<'_>> {
     })
 }
 
+// A gateway worker handles these short requests serially. Allocate the
+// bounded input and a typical reply once. In particular, do not zero 16 KiB
+// for every 100-byte access check.
+struct CheckBuffers {
+    raw: [u8; 16384],
+    used: usize,
+    reply: String,
+}
+impl CheckBuffers {
+    fn new() -> Self {
+        Self {
+            raw: [0; 16384],
+            used: 0,
+            reply: String::with_capacity(256),
+        }
+    }
+    fn clear(&mut self) {
+        use zeroize::Zeroize;
+        self.raw[..self.used].zeroize();
+        self.used = 0;
+        self.reply.zeroize();
+    }
+}
+
 struct Checks {
     hosts: HashMap<String, Host>,
     locks: Locks,
     limits: FormLimits,
     verifier: Option<Verifier>,
+    proofs: basic_cache::Proofs,
     browser: browser::Browser,
 }
 
 impl Checks {
     fn authorize(&mut self, r: &Check<'_>) -> Result<(u16, IpAddr, &'static str)> {
         let now = ysnp::store::managed::now();
-        let raw = r.peer.to_string();
         if r.redirect {
             let global = self.hosts.get("/global").ok_or("missing global policy")?;
-            let global = global.policy.authorize(&raw, r.xff, r.real, r.cf, now)?;
+            let global = global
+                .policy
+                .authorize_ip(r.peer, r.xff, r.real, r.cf, now)?;
             if global.decision != Decision::Allow {
                 return Ok((403, global.ip, ysnp::logbook::reason(global.decision)));
             }
         }
         let host = self.hosts.get(r.path).ok_or("unknown host")?;
-        let visitor = host.policy.authorize(&raw, r.xff, r.real, r.cf, now)?;
+        let visitor = host.policy.authorize_ip(r.peer, r.xff, r.real, r.cf, now)?;
         let peer = visitor.ip;
-        let ip = peer.to_string();
         let auth = r.auth;
         let cookies = r.cookies;
         let status = match visitor.decision {
             Decision::Allow => 204,
             Decision::Login if r.redirect => 204,
             Decision::Login if visitor.credentials => {
-                if !visitor.white && blocked(&self.locks.0, &host.scope, &ip)? {
+                if !visitor.white && blocked(&self.locks.0, &host.scope, &peer.to_string())? {
                     return Ok((403, peer, ""));
                 }
-                if host.gui {
+                if let Some(name) = &host.session_name {
                     return Ok((
-                        if session(&host.scope, cookies)
+                        if session_by_name(name, cookies)
                             .is_some_and(|token| self.browser.valid(&host.scope, peer, token, now))
                         {
                             204
@@ -664,7 +701,7 @@ impl Checks {
         Ok((status, peer, ysnp::logbook::reason(visitor.decision)))
     }
 
-    fn serve(&mut self, mut socket: UnixStream) -> Result<()> {
+    fn serve(&mut self, mut socket: UnixStream, buffers: &mut CheckBuffers) -> Result<()> {
         let mut peer: libc::ucred = unsafe { std::mem::zeroed() };
         let mut len = std::mem::size_of_val(&peer) as libc::socklen_t;
         if unsafe {
@@ -682,64 +719,110 @@ impl Checks {
         }
         let end = std::time::Instant::now() + Duration::from_secs(2);
         socket.set_write_timeout(Some(Duration::from_secs(2)))?;
-        let mut raw = [0; 16384];
-        let mut used = 0;
-        while used < raw.len() {
-            socket.set_read_timeout(Some(
-                end.saturating_duration_since(std::time::Instant::now()),
-            ))?;
-            let n = socket.read(&mut raw[used..])?;
+        let CheckBuffers { raw, used, reply } = buffers;
+        while *used < raw.len() {
+            let wait = end.saturating_duration_since(std::time::Instant::now());
+            socket.set_read_timeout(Some(wait))?;
+            let n = socket.read(&mut raw[*used..])?;
             if n == 0 {
                 break;
             }
-            used += n;
-            if raw[..used].ends_with(b"\r\n\r\n") {
+            *used += n;
+            if raw[..*used].ends_with(b"\r\n\r\n") {
                 break;
             }
         }
-        let mut visitor = String::new();
-        let checked = parsed(&raw[..used]).and_then(|r| {
+        let checked = parsed(&raw[..*used]).and_then(|r| {
             let (status, address, reason) = self.authorize(&r)?;
-            visitor = format!("X-Gate-Visitor: {address}\r\n");
-            if !reason.is_empty() {
-                visitor.push_str(&format!("X-Gate-Block: {reason}\r\n"));
-            }
-            Ok((status, r.cookies))
+            Ok((status, address, reason, r.cookies))
         });
-        let (status, cookie) = match checked {
-            Ok((204, raw)) => ("204 No Content", application_cookies(raw)),
-            Ok((470, _)) => ("401 Unauthorized\r\nX-Gate-Redirect: change", None),
-            Ok((401, _)) => (
-                "401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"Restricted\"",
-                None,
-            ),
-            _ => ("403 Forbidden", None),
+        // A single short write for the whole subrequest. Reuse storage, but
+        // discard all cookie and credential bytes before the next connection.
+        use std::fmt::Write as _;
+        let status = match checked.as_ref().map(|reply| reply.0) {
+            Ok(204) => "204 No Content",
+            Ok(470) => "401 Unauthorized\r\nX-Gate-Redirect: change",
+            Ok(401) => "401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"Restricted\"",
+            _ => "403 Forbidden",
         };
-        let cookie = cookie
-            .map(|s| format!("X-Gate-Cookie: {s}\r\n"))
-            .unwrap_or_default();
-        write!(
-            socket,
-            "HTTP/1.1 {status}\r\n{visitor}{cookie}Content-Length: 0\r\nConnection: close\r\n\r\n"
-        )?;
+        write!(reply, "HTTP/1.1 {status}\r\n")?;
+        if let Ok((code, address, reason, raw_cookie)) = checked {
+            write!(reply, "X-Gate-Visitor: {address}\r\n")?;
+            if !reason.is_empty() {
+                write!(reply, "X-Gate-Block: {reason}\r\n")?;
+            }
+            if code == 204
+                && let Some(cookie) = application_cookies(raw_cookie)
+            {
+                write!(reply, "X-Gate-Cookie: {cookie}\r\n")?;
+            }
+        }
+        reply.push_str("Content-Length: 0\r\nConnection: close\r\n\r\n");
+        socket.write_all(reply.as_bytes())?;
         Ok(())
     }
 }
 
 fn requires_renderer(plan: &Plan) -> bool {
-    plan.hosts
-        .values()
-        .any(|h| h.gui || plan.live && h.accounts.as_ref().is_some_and(|a| a.login() == "basic"))
+    plan.hosts.values().any(|h| {
+        h.session_name.is_some()
+            || plan.live && h.accounts.as_ref().is_some_and(|a| a.login() == "basic")
+    })
 }
 
-/// Restrict policy swaps to snapshots with identical relay inputs. A change
-/// to an address, factor, account or membership needs fresh stream grants.
-fn relay_signature(data: &GatewayData) -> Result<Option<[u8; 32]>> {
+// Changes to shared identity or access rules still require fresh grants on
+// every stream. An isolated route edit affects just that stream's clients.
+struct RelayState {
+    common: [u8; 32],
+    streams: HashMap<u64, [u8; 32]>,
+    threshold: u32,
+    lowest: Option<u16>,
+}
+
+fn relay_signature(
+    data: &GatewayData,
+    threshold: u32,
+    keep_idle: bool,
+) -> Result<Option<RelayState>> {
     use sha2::{Digest, Sha256};
-    if !data.streams.iter().any(|s| s["enabled"] == true) {
+    let mut streams = HashMap::new();
+    for row in data.streams.iter().filter(|s| s["enabled"] == true) {
+        let id = row["id"].as_u64().ok_or("invalid stream id")?;
+        // Names are read on page open. Angie and the event receiver handle
+        // logging options. Hash every other field, including future options.
+        let mut hash = Sha256::new();
+        for (k, v) in row.as_object().ok_or("invalid stream record")? {
+            if !matches!(
+                k.as_str(),
+                "name"
+                    | "description"
+                    | "persist_access_log"
+                    | "access_log_url"
+                    | "access_log_paths"
+            ) {
+                serde_json::to_writer(&mut hash, &(k, v))?;
+            }
+        }
+        streams.insert(id, hash.finalize().into());
+    }
+    // An already running relay can sleep without any bound sockets.
+    // Avoid starting an unused one on boot, or keeping it after deletion.
+    if streams.is_empty() && (!keep_idle || data.streams.is_empty()) {
         return Ok(None);
     }
-    let mut hash = Sha256::new();
+    let lowest = data
+        .streams
+        .iter()
+        .filter(|r| r["enabled"] == true)
+        .filter_map(|r| {
+            r["incoming_port"]
+                .as_u64()
+                .and_then(|v| u16::try_from(v).ok())
+                .or_else(|| r["incoming_port"].as_str()?.parse().ok())
+        })
+        .min();
+    // Only the startup path can grant or drop the bind capability.
+    let privileged = lowest.is_some_and(|port| u32::from(port) < threshold);
     let locks = data
         .locks
         .iter()
@@ -749,10 +832,11 @@ fn relay_signature(data: &GatewayData) -> Result<Option<[u8; 32]>> {
                 .is_none_or(|s| !s.starts_with("hosts:") && s != "admin")
         })
         .collect::<Vec<_>>();
+    let mut hash = Sha256::new();
     serde_json::to_writer(
         &mut hash,
         &(
-            &data.streams,
+            privileged,
             &data.settings,
             &data.lists,
             locks,
@@ -760,13 +844,19 @@ fn relay_signature(data: &GatewayData) -> Result<Option<[u8; 32]>> {
             &data.members,
         ),
     )?;
-    Ok(Some(hash.finalize().into()))
+    Ok(Some(RelayState {
+        common: hash.finalize().into(),
+        streams,
+        threshold,
+        lowest,
+    }))
 }
 
 fn refresh(
     checks: &mut Checks,
     protocols: Option<&routes::protocol::Negotiator>,
-    signature: Option<[u8; 32]>,
+    signature: &mut Option<RelayState>,
+    relay: Option<&streams::Handle>,
     renderer: bool,
     channel: &mut UnixStream,
 ) -> Result<bool> {
@@ -782,8 +872,20 @@ fn refresh(
         return Err("incomplete snapshot".into());
     }
     let data = snapshot.data.ok_or("missing gateway data")?;
-    if relay_signature(&data)? != signature {
-        return Ok(false);
+    // A missing relay always takes the full startup path on first enable.
+    let threshold = signature.as_ref().map_or(0, |s| s.threshold);
+    let next = relay_signature(&data, threshold, relay.is_some())?;
+    let mut changed = HashSet::new();
+    match (signature.as_ref(), next.as_ref()) {
+        (None, None) => (),
+        (Some(old), Some(new)) if old.common == new.common && relay.is_some() => {
+            for id in old.streams.keys().chain(new.streams.keys()) {
+                if old.streams.get(id) != new.streams.get(id) {
+                    changed.insert(*id);
+                }
+            }
+        }
+        _ => return Ok(false),
     }
     let plan = live_plan(&data)?;
     if requires_renderer(&plan) != renderer || protocols.is_none() && !plan.protocols.is_empty() {
@@ -793,10 +895,25 @@ fn refresh(
     browser.resume(&plan.hosts)?;
     if signature.is_some() {
         browser.inherit_streams(&mut checks.browser);
+        if !changed.is_empty() {
+            if relay
+                .ok_or("missing relay")?
+                .replace(&data, &browser.grants, &changed)
+                .is_err()
+            {
+                // Keep the existing fail-closed full restart fallback.
+                return Ok(false);
+            }
+            for id in changed {
+                browser.clear_stream(id)?;
+            }
+        }
     }
+    *signature = next;
     if let Some(worker) = protocols {
         worker.replace(plan.protocols, &snapshot.ca)?;
     }
+    checks.proofs.clear();
     checks.browser = browser;
     checks.hosts = plan.hosts;
     // The persistent policy includes any automatic locks captured by this
@@ -824,24 +941,16 @@ fn run(dir: &Path, data: Option<GatewayData>, plan: Plan) -> Result<()> {
     } else {
         None
     };
-    let signature = if plan.live {
-        relay_signature(data.as_ref().ok_or("installation required")?)?
+    let mut signature = if plan.live {
+        relay_signature(
+            data.as_ref().ok_or("installation required")?,
+            ysnp::isolation::bind_threshold(),
+            false,
+        )?
     } else {
         None
     };
-    let low = data
-        .as_ref()
-        .filter(|_| plan.live)
-        .into_iter()
-        .flat_map(|d| d.streams.iter())
-        .filter(|r| r["enabled"] == true)
-        .filter_map(|r| {
-            r["incoming_port"]
-                .as_u64()
-                .and_then(|v| u16::try_from(v).ok())
-                .or_else(|| r["incoming_port"].as_str()?.parse().ok())
-        })
-        .min();
+    let low = signature.as_ref().and_then(|state| state.lowest);
     drop_privileges(
         low.map(ysnp::isolation::before_bind_as)
             .transpose()?
@@ -928,6 +1037,7 @@ fn run(dir: &Path, data: Option<GatewayData>, plan: Plan) -> Result<()> {
         locks,
         limits: FormLimits::default(),
         verifier: None,
+        proofs: Default::default(),
         browser,
     };
     // Only PID 1 holds the other end. This channel is never passed to Angie,
@@ -955,24 +1065,27 @@ fn run(dir: &Path, data: Option<GatewayData>, plan: Plan) -> Result<()> {
     let mut fds = [
         socket.as_raw_fd(),
         control.as_ref().map_or(-1, AsRawFd::as_raw_fd),
+        // The relay owns the other end. POLLHUP reports a dead relay
+        // immediately, without a periodic wakeup on idle installations.
+        handler.as_ref().map_or(-1, |h| h.notify.as_raw_fd()),
     ]
     .into_iter()
     .chain(portal.iter().flat_map(portal::Portal::fds))
     .map(readable)
     .collect::<Vec<_>>();
+    let mut buffers = CheckBuffers::new();
     loop {
         if handler.as_ref().is_some_and(|h| !h.alive()) {
             return Err("relay stopped".into());
         }
-        let millis = if handler.is_some() { 1000 } else { -1 };
-        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, millis) } < 0 {
+        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, -1) } < 0 {
             let error = io::Error::last_os_error();
             if error.kind() == io::ErrorKind::Interrupted {
                 continue;
             }
             return Err(error.into());
         }
-        if fds[..2].iter().any(|p| p.revents & !libc::POLLIN != 0) {
+        if fds[2].revents != 0 || fds[..2].iter().any(|p| p.revents & !libc::POLLIN != 0) {
             return Err("gateway channel disconnected".into());
         }
         if fds[1].revents != 0
@@ -983,7 +1096,7 @@ fn run(dir: &Path, data: Option<GatewayData>, plan: Plan) -> Result<()> {
             let id = u64::from_be_bytes(raw);
             if id == ysnp::public::ATTACH {
                 let worker = portal.as_mut().ok_or("no public listener")?;
-                fds.truncate(2);
+                fds.truncate(3);
                 if worker.attach().is_ok() {
                     fds.extend(worker.fds().map(readable));
                     control.write_all(b"P")?;
@@ -997,7 +1110,8 @@ fn run(dir: &Path, data: Option<GatewayData>, plan: Plan) -> Result<()> {
                 let kept = refresh(
                     &mut checks,
                     protocols.as_ref(),
-                    signature,
+                    &mut signature,
+                    handler.as_ref(),
                     portal.is_some(),
                     control,
                 )?;
@@ -1008,7 +1122,7 @@ fn run(dir: &Path, data: Option<GatewayData>, plan: Plan) -> Result<()> {
             control.write_all(b"K")?;
         }
         if let Some(worker) = &mut portal {
-            for (index, fd) in fds[2..].iter().enumerate() {
+            for (index, fd) in fds[3..].iter().enumerate() {
                 if fd.revents == 0 {
                     continue;
                 }
@@ -1026,7 +1140,7 @@ fn run(dir: &Path, data: Option<GatewayData>, plan: Plan) -> Result<()> {
                     // PID 1 replaces only the renderer. Keep authorization
                     // and stream rechecks active, with no replay on retry.
                     worker.detach()?;
-                    fds.truncate(2);
+                    fds.truncate(3);
                     break;
                 }
             }
@@ -1035,7 +1149,8 @@ fn run(dir: &Path, data: Option<GatewayData>, plan: Plan) -> Result<()> {
             continue;
         }
         let (client, _) = socket.accept()?;
-        let _ = checks.serve(client);
+        let _ = checks.serve(client, &mut buffers);
+        buffers.clear();
     }
 }
 
@@ -1261,5 +1376,42 @@ fn disabled_and_protected_names_never_become_public() -> Result<()> {
     data.hosts
         .push(json!({"id":8,"enabled":false,"domains":["app.lab.example.org"]}));
     assert!(plan(Some(&data)).is_err());
+    Ok(())
+}
+
+#[test]
+fn isolated_stream_changes_preserve_only_compatible_relay_state() -> Result<()> {
+    let mut data: GatewayData = serde_json::from_value(json!({
+        "settings": {}, "hosts": [], "streams": [], "lists": [],
+        "locks": [], "members": [], "user_lists": [], "certificates": []
+    }))?;
+    let state = |d: &GatewayData| relay_signature(d, 1024, true).unwrap().unwrap();
+    assert!(relay_signature(&data, 1024, true)?.is_none());
+    data.streams
+        .push(json!({"id":8, "incoming_port":"5555", "enabled":true, "tcp":true}));
+    let current = state(&data);
+    data.streams[0]["name"] = json!("Renamed");
+    data.streams[0]["persist_access_log"] = json!(false);
+    assert_eq!(current.streams, state(&data).streams);
+    data.streams[0]["connection_mode"] = json!("unrestricted");
+    assert_ne!(current.streams, state(&data).streams);
+    assert_eq!(current.common, state(&data).common);
+    data.streams[0]["enabled"] = json!(false);
+    assert!(relay_signature(&data, 1024, false)?.is_none());
+    assert!(state(&data).streams.is_empty());
+    assert_eq!(current.common, state(&data).common);
+    data.streams[0]["enabled"] = json!(true);
+    data.streams[0]["incoming_port"] = json!(500);
+    assert_ne!(current.common, state(&data).common);
+    assert_eq!(
+        current.common,
+        relay_signature(&data, 0, true)?.unwrap().common
+    );
+    data.streams[0]["incoming_port"] = json!(5555);
+    data.locks.push(json!({"scope":"streams:8"}));
+    assert_ne!(current.common, state(&data).common);
+    data.locks.clear();
+    data.members.push(json!({"id":2,"enabled":false}));
+    assert_ne!(current.common, state(&data).common);
     Ok(())
 }

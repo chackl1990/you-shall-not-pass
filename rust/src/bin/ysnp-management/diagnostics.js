@@ -185,9 +185,16 @@
           add(card, 'div', 'Issuer: '+cert.issuer);
           add(card, 'div', 'Valid: '+new Date(cert.from).toLocaleString()+' – '+new Date(cert.until).toLocaleString());
           add(card, 'div', 'SHA-256: '+cert.fingerprint, 'font-monospace small');
+          if (index === 0) {
+            add(card, 'div', cert.self_signed
+              ? 'Self-signed. This certificate can be trusted directly for the expected name.'
+              : 'Issued by a CA. Also add the trusted CA chain. This server certificate alone cannot establish trust.',
+              'mt-1 fw-semibold');
+            if (cert.is_ca) add(card, 'div', 'This certificate is also a CA and can issue other certificates.');
+          }
           if (!cert.pem) continue;
           if (existing.includes(normalize(cert.pem))) {
-            add(card, 'div', 'Already in private CA bundle');
+            add(card, 'div', 'Already in private trust bundle');
             continue;
           }
           const label = add(card, 'label', '', 'form-check mt-1 mb-0');
@@ -197,12 +204,12 @@
           add(label, 'span', 'Select '+cert.role, 'form-check-label');
           choices.push({box, cert});
         }
-        if (!chain.some(cert => cert.role === 'Root CA')) {
+        if (!chain[0]?.self_signed && !chain.some(cert => cert.role === 'Root CA')) {
           add(result, 'div', 'No root CA available. Obtain the root from the operator if required. An intermediate alone may not establish trust.');
         }
         if (!choices.length) return;
-        add(result, 'div', 'Verify each SHA-256 fingerprint independently before adding a CA. A private bundle replaces system trust for this host and all its locations.', 'mt-2');
-        const apply = add(result, 'button', 'Add selected CAs', 'btn btn-outline-primary mt-2');
+        add(result, 'div', 'Verify each SHA-256 fingerprint independently before adding a certificate. A private bundle replaces system trust for this host and all its locations.', 'mt-2');
+        const apply = add(result, 'button', 'Add selected certificates', 'btn btn-outline-primary mt-2');
         apply.type = 'button';
         apply.disabled = true;
         for (const {box} of choices) box.addEventListener('change', () => {
@@ -213,16 +220,16 @@
           if (!selected.length || current !== revision) return;
           const next = [before.trim(), ...selected.map(cert => cert.pem.trim())].filter(Boolean).join('\n')+'\n';
           if (next.length > 65536 || (next.match(/-----BEGIN CERTIFICATE-----/g) || []).length > 16) {
-            add(result, 'div', 'Maximum 16 CA certificates and 64 KiB. Review your existing bundle.');
+            add(result, 'div', 'Maximum 16 certificates and 64 KiB. Review your existing bundle.');
             apply.disabled = true;
             return;
           }
-          const ok = await askAction('Have you verified the SHA-256 fingerprints of all '+selected.length+' selected CAs through a trusted channel? A malicious CA can impersonate your backend. This edits the unsaved form only.', 'Add selected CAs', true);
+          const ok = await askAction('Have you verified the SHA-256 fingerprints of all '+selected.length+' selected certificates through a trusted channel? An untrusted certificate can impersonate your backend. This edits the unsaved form only.', 'Add selected certificates', true);
           if (!ok || current !== revision || bundle.value !== before) return;
           bundle.value = next;
           bundle.dispatchEvent(new Event('input', {bubbles:true}));
           result.className = 'alert mt-2 text-break alert-info';
-          result.textContent = 'CA bundle updated in this form. Enable verification and test again before saving.';
+          result.textContent = 'Trust bundle updated in this form. Enable verification and test again before saving.';
           result.hidden = false;
           bundle.focus();
         });

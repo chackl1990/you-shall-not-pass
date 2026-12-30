@@ -16,6 +16,7 @@
     const content = document.createElement('div');
     content.className = 'tab-content';
     sections[0].before(nav, content);
+    let loginTab;
     for (const [index, section] of sections.entries()) {
       const tab = document.createElement('button');
       const panel = document.createElement('section');
@@ -33,27 +34,23 @@
       tab.setAttribute('aria-selected', String(index === 0));
       panel.setAttribute('aria-labelledby', tab.id);
       nav.append(tab);
+      if (section.dataset.panel === 'Login') loginTab = tab;
       panel.append(section.querySelector(':scope > div'));
       content.append(panel);
       section.remove();
     }
     const protection = document.getElementById('panel-protection');
-    if (protection) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.id = 'tab-protection';
-      button.className = 'nav-link';
-      button.textContent = 'Sign-in protection';
-      button.dataset.bsToggle = 'tab';
-      button.dataset.bsTarget = '#panel-protection';
-      button.setAttribute('role', 'tab');
-      button.setAttribute('aria-controls', protection.id);
-      nav.append(button);
-      nav.addEventListener('shown.bs.tab', event => {
-        const footer = form.querySelector(':scope > .card-footer');
-        if (footer) footer.hidden = event.target === button;
-      });
-      if (location.hash === '#panel-protection') button.click();
+    if (protection && loginTab) {
+      // The rule forms are siblings of the editor and keep their own CSRF,
+      // confirmation and submission. Only their visibility follows Login.
+      loginTab.setAttribute('aria-controls', loginTab.getAttribute('aria-controls') + ' ' + protection.id);
+      const syncProtection = () => { protection.hidden = !loginTab.classList.contains('active'); };
+      nav.addEventListener('shown.bs.tab', syncProtection);
+      syncProtection();
+      if (location.hash === '#panel-protection') {
+        loginTab.click();
+        requestAnimationFrame(() => protection.scrollIntoView({block: 'nearest'}));
+      }
     }
     activate = element => {
       const panel = element.closest('.tab-pane');

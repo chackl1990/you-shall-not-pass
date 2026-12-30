@@ -222,6 +222,8 @@ struct Monitor {
     cache: Mutex<Option<Arc<Sample>>>,
 }
 
+const SAMPLE_SECONDS: u64 = 3;
+
 impl Monitor {
     fn read(scrape: bool) -> Result<Option<Self>> {
         let dir = Path::new("/data");
@@ -263,7 +265,7 @@ impl Monitor {
                     if TELEMETRY.get().is_none() || v.dashboard.contains("unavailable") {
                         1
                     } else {
-                        5
+                        SAMPLE_SECONDS
                     },
                 )
         }) {
@@ -424,7 +426,7 @@ pub(super) fn serve(scrape: bool) -> Result<()> {
     }
     // Do not sample before PID 1 has finished starting all services. Poll
     // the local listener and the next probe deadline on the same thread.
-    let mut due = Instant::now() + Duration::from_secs(5);
+    let mut due = Instant::now() + Duration::from_secs(SAMPLE_SECONDS);
     let mut poll = libc::pollfd {
         fd: local.as_raw_fd(),
         events: libc::POLLIN,
@@ -438,7 +440,7 @@ pub(super) fn serve(scrape: bool) -> Result<()> {
                     .sample()
                     .is_ok_and(|s| !s.dashboard.contains("unavailable"))
                 {
-                    5
+                    SAMPLE_SECONDS
                 } else {
                     1
                 };

@@ -503,8 +503,16 @@ mod tests {
     }
 }
 
-/// A trust bundle must contain only CA certificates. In particular we never
-/// interpret a persisted value as a local path in the Angie filesystem.
+/// The same PEM field can hold issuing CAs and server certificates. Never
+/// interpret a persisted value as a path or accept keys in a public bundle.
+pub(crate) fn server_usage(cert: &x509_parser::prelude::X509Certificate<'_>) -> bool {
+    cert.extended_key_usage()
+        .is_ok_and(|usage| usage.is_none_or(|ext| ext.value.any || ext.value.server_auth))
+        && cert.key_usage().is_ok_and(|usage| {
+            usage.is_none_or(|ext| ext.value.digital_signature() || ext.value.key_encipherment())
+        })
+}
+
 pub fn ca_bundle(data: &[u8]) -> Result<String> {
     if data.len() > 65536 {
         return Err(INVALID.into());
@@ -517,11 +525,12 @@ pub fn ca_bundle(data: &[u8]) -> Result<String> {
     for der in CertificateDer::pem_slice_iter(data) {
         let der = der.map_err(|_| INVALID)?;
         let (rest, cert) = parse_x509_certificate(der.as_ref()).map_err(|_| INVALID)?;
+        let ca = cert
+            .basic_constraints()
+            .map_err(|_| INVALID)?
+            .is_some_and(|ext| ext.value.ca);
         if !rest.is_empty()
-            || !cert
-                .basic_constraints()
-                .map_err(|_| INVALID)?
-                .is_some_and(|ext| ext.value.ca)
+            || (!ca && (!server_usage(&cert) || ParsedCertificate::try_from(&der).is_err()))
         {
             return Err(INVALID.into());
         }
@@ -534,7 +543,7 @@ pub fn ca_bundle(data: &[u8]) -> Result<String> {
 }
 
 #[test]
-fn trust_bundles_are_ca_only_and_never_paths() -> Result<()> {
+fn trust_bundles_accept_server_certificates_but_never_keys_or_paths() -> Result<()> {
     use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair};
     let mut params = CertificateParams::new(vec!["ca.test".into()])?;
     let key = KeyPair::generate()?;
@@ -542,13 +551,19 @@ fn trust_bundles_are_ca_only_and_never_paths() -> Result<()> {
         "CERTIFICATE",
         params.clone().self_signed(&key)?.der(),
     ))?;
+    let mut client = params.clone();
+    client
+        .extended_key_usages
+        .push(rcgen::ExtendedKeyUsagePurpose::ClientAuth);
+    let client = String::from_utf8(tests::pem("CERTIFICATE", client.self_signed(&key)?.der()))?;
     params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     let ca = String::from_utf8(tests::pem("CERTIFICATE", params.self_signed(&key)?.der()))?;
     assert!(ca_bundle(ca.repeat(2).as_bytes())?.starts_with("ca-"));
+    ca_bundle(leaf.as_bytes())?;
+    ca_bundle(format!("{leaf}{ca}").as_bytes())?;
     for invalid in [
         ca.repeat(17),
-        leaf.clone(),
-        ca.clone() + &leaf,
+        client,
         ca.clone() + &String::from_utf8(tests::pem("PRIVATE KEY", &key.serialize_der()))?,
         "/run/config/ca-example.pem".into(),
         "X".repeat(65537),

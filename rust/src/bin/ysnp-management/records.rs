@@ -570,12 +570,17 @@ fn render_field(
     } else {
         ""
     };
-    write!(out, r#"<div class="{size}" data-field="{k}" {marker}>"#)?;
-    if fields::BOOL.contains(&k) {
+    let toggle = fields::BOOL.contains(&k);
+    let extra = if toggle { " switch-field" } else { "" };
+    write!(
+        out,
+        r#"<div class="{size}{extra}" data-field="{k}" {marker}>"#
+    )?;
+    if toggle {
         let checked = if v == true { "checked" } else { "" };
         write!(
             out,
-            r#"<label class="form-check form-switch mt-4"><input type="hidden" name="{k}" value="0"><input type="checkbox" class="form-check-input" id="f-{k}" name="{k}" value="1" {checked}><span class="form-check-label">{label}</span></label>"#
+            r#"<label class="form-check form-switch mb-0"><input type="hidden" name="{k}" value="0"><input type="checkbox" class="form-check-input" id="f-{k}" name="{k}" value="1" {checked}><span class="form-check-label">{label}</span></label>"#
         )?;
     } else {
         write!(
@@ -1033,8 +1038,8 @@ fn list(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
     Ok(heading(e, kind, view, &html))
 }
 
-// Forms in the sign-in tab have their own operation binding and revision.
-// They never submit partially edited host or stream settings.
+// The Login tab also reveals this section. Keep its separately signed rule
+// forms outside the editor so they cannot submit host or stream fields.
 fn protection(
     html: &mut String,
     e: &Editor<'_>,
@@ -1042,7 +1047,7 @@ fn protection(
     view: &Value,
     id: Option<i64>,
 ) -> Result<()> {
-    html.push_str(r#"<div class="tab-content"><section class="card-body tab-pane" id="panel-protection" role="tabpanel" aria-labelledby="tab-protection">"#);
+    html.push_str(r#"<section id="panel-protection" aria-labelledby="protection-title"><h3 id="protection-title" class="mb-2">Sign-in protection</h3>"#);
     if let Some(n) = id {
         let form = e.secondary.as_deref().ok_or("missing security binding")?;
         let signed = format!(
@@ -1058,11 +1063,11 @@ fn protection(
         if writable && e.admin {
             write!(
                 html,
-                r#"<form method="post" action="/security" class="row g-2 align-items-end mb-3" data-sealed>{signed}
+                r#"<form method="post" action="/security" class="login-rule" data-sealed>{signed}
 <input type="hidden" name="action" value="save">
-<label class="form-label col-lg-5">Address, network, range or DNS name<input required class="form-control" name="rule" maxlength="255"></label>
-<label class="form-label col-lg-4">Action<select name="type" class="form-select"><option value="hard">Hard lock</option><option value="soft">Soft lock</option><option value="white">Security whitelist</option></select></label>
-{confirm}<div class="col-auto mb-2"><button type="submit" class="btn btn-primary">Add rule</button></div>
+<label class="form-label">Address, network, range or DNS name<input required class="form-control mt-1" name="rule" maxlength="255"></label>
+<label class="form-label">Action<select name="type" class="form-select mt-1"><option value="hard">Hard lock</option><option value="soft">Soft lock</option><option value="white">Security whitelist</option></select></label>
+{confirm}<button type="submit" class="btn btn-primary">Add rule</button>
 </form>"#
             )?;
         }
@@ -1098,7 +1103,7 @@ fn protection(
     } else {
         html.push_str("<p>Save this service first. Then open it to manage sign-in locks and whitelist entries.</p>");
     }
-    html.push_str("</section></div>");
+    html.push_str("</section>");
     Ok(())
 }
 
@@ -1353,7 +1358,7 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
         let open = if general { "open" } else { "" };
         write!(
             html,
-            r#"<details class="card-body" data-panel {open}><summary class="h3">{name}</summary><div class="row g-3 mt-1">{body}</div></details>"#
+            r#"<details class="card-body" data-panel="{name}" {open}><summary class="h3">{name}</summary><div class="row g-3">{body}</div></details>"#
         )?;
     }
     let confirm = format!(r#"<div data-confirmation>{}</div>"#, e.confirm());
@@ -1388,7 +1393,7 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
             };
             write!(
                 html,
-                r#"<details class="card card-body mt-3"><summary>{label}</summary><form method="post" action="{base}" data-sealed>{versioned}<input type="hidden" name="action" value="{action}">{fields}{auth}<button class="btn {class}">{label}</button></form></details>"#
+                r#"<details class="record-action"><summary>{label}</summary><form method="post" action="{base}" data-sealed>{versioned}<input type="hidden" name="action" value="{action}">{fields}{auth}<button class="btn {class}">{label}</button></form></details>"#
             )?;
             Ok(())
         };
@@ -1436,7 +1441,7 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
                 let time = rev["at"].as_i64().ok_or("missing snapshot time")?;
                 write!(
                     html,
-                    r#"<details class="revision-row card mt-3"><summary class="card-body">Previous version · <time data-time="{time}">{time}</time></summary>
+                    r#"<details class="revision-row"><summary>Previous version · <time data-time="{time}">{time}</time></summary>
 <div class="table-responsive"><table class="table mb-0"><thead><tr><th>Setting</th><th>Previous</th><th>Current</th></tr></thead><tbody>"#
                 )?;
                 let previous = rev["previous"]
@@ -1456,7 +1461,7 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
                 }
                 write!(
                     html,
-                    r#"</tbody></table></div><form class="card-body" method="post" action="{base}" data-sealed>{versioned}
+                    r#"</tbody></table></div><form method="post" action="{base}" data-sealed>{versioned}
 <input type="hidden" name="action" value="restore"><input type="hidden" name="snapshot" value="{snapshot}">
 {confirm}<button class="btn btn-outline-warning">Restore version</button></form></details>"#
                 )?;

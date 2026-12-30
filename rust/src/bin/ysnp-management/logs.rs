@@ -386,9 +386,6 @@ impl Console {
                 ("management", "Management"),
                 ("public", "Public login"),
                 ("relay", "Stream relay"),
-                ("ruby_management", "Previous management logs"),
-                ("ruby_public", "Previous public login logs"),
-                ("ruby_relay", "Previous relay logs"),
             ]);
         }
         let mut html = String::from(

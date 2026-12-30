@@ -361,7 +361,7 @@ pub fn label(key: &str) -> String {
         "tuning" => "Proxy settings".into(),
         "type" => "Host type".into(),
         "udp" => "UDP".into(),
-        "upstream_ca_pem" => "Private upstream CA certificates (PEM, optional)".into(),
+        "upstream_ca_pem" => "Private upstream trust bundle (PEM, optional)".into(),
         "upstream_host" => "Upstream Host override (optional)".into(),
         "upstream_http_version" => "Upstream HTTP version".into(),
         "upstream_keepalive" => "Reuse HTTP/1.1 upstream connections".into(),

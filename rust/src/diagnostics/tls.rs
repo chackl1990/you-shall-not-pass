@@ -20,7 +20,8 @@ type Der = CertificateDer<'static>;
 
 #[derive(Debug)]
 pub(super) struct Trust {
-    verifier: Arc<WebPkiServerVerifier>,
+    verifier: Option<Arc<WebPkiServerVerifier>>,
+    devices: Vec<Der>,
     local: Vec<Der>,
     label: &'static str,
     allow_invalid: bool,
@@ -45,20 +46,36 @@ impl Trust {
             return Err("invalid trust bundle".into());
         }
         let local = Der::pem_slice_iter(&raw).collect::<std::result::Result<Vec<_>, _>>()?;
-        let (added, skipped) = roots.add_parsable_certificates(local.iter().cloned());
-        if private && (skipped != 0 || added == 0) {
-            return Err("invalid trust anchor".into());
+        let mut devices = Vec::new();
+        if private {
+            for der in &local {
+                let (_, cert) = parse_x509_certificate(der).map_err(|_| "invalid trust anchor")?;
+                // Never promote an end-entity certificate to an issuing CA.
+                // An issued leaf is displayable but needs its trusted issuer.
+                if cert.is_ca() {
+                    roots.add(der.clone())?;
+                }
+                if self_signed(&cert) && crate::live_certs::server_usage(&cert) {
+                    devices.push(der.clone());
+                }
+            }
+        } else {
+            roots.add_parsable_certificates(local.iter().cloned());
+            if roots.is_empty() {
+                roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            }
         }
-        if !private && added == 0 {
-            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        }
-        let verifier =
-            WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider()).build()?;
+        let verifier = if roots.is_empty() {
+            None
+        } else {
+            Some(WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider()).build()?)
+        };
         Ok(Arc::new(Self {
             verifier,
+            devices,
             local,
             label: if private {
-                "Private CA bundle"
+                "Private trust bundle"
             } else {
                 "System trust"
             },
@@ -93,10 +110,15 @@ impl ServerCertVerifier for Capture {
         ocsp: &[u8],
         now: UnixTime,
     ) -> std::result::Result<ServerCertVerified, Error> {
-        let result = self
-            .trust
-            .verifier
-            .verify_server_cert(leaf, sent, name, ocsp, now);
+        let result = if self.trust.devices.iter().any(|device| device == leaf) {
+            // The configured, self-signed device must match byte for byte.
+            // TLS handshake signatures are still checked by the provider.
+            verify_device(leaf, name, now)
+        } else if let Some(verifier) = &self.trust.verifier {
+            verifier.verify_server_cert(leaf, sent, name, ocsp, now)
+        } else {
+            Err(Error::InvalidCertificate(CertificateError::UnknownIssuer))
+        };
         if let Some(report) = &self.report
             && let Ok(mut view) = report.lock()
         {
@@ -144,9 +166,12 @@ impl ServerCertVerifier for Capture {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> std::result::Result<HandshakeSignatureValid, Error> {
-        self.trust
-            .verifier
-            .verify_tls12_signature(message, cert, dss)
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &provider().signature_verification_algorithms,
+        )
     }
     fn verify_tls13_signature(
         &self,
@@ -154,13 +179,38 @@ impl ServerCertVerifier for Capture {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> std::result::Result<HandshakeSignatureValid, Error> {
-        self.trust
-            .verifier
-            .verify_tls13_signature(message, cert, dss)
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &provider().signature_verification_algorithms,
+        )
     }
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.trust.verifier.supported_verify_schemes()
+        provider()
+            .signature_verification_algorithms
+            .supported_schemes()
     }
+}
+fn self_signed(cert: &X509Certificate<'_>) -> bool {
+    cert.subject() == cert.issuer() && cert.verify_signature(None).is_ok()
+}
+fn verify_device(
+    leaf: &CertificateDer<'_>,
+    name: &ServerName<'_>,
+    now: UnixTime,
+) -> std::result::Result<ServerCertVerified, Error> {
+    let (_, cert) = parse_x509_certificate(leaf)
+        .map_err(|_| Error::InvalidCertificate(CertificateError::BadEncoding))?;
+    let at = now.as_secs() as i64;
+    if at < cert.validity().not_before.timestamp() {
+        return Err(Error::InvalidCertificate(CertificateError::NotValidYet));
+    }
+    if at >= cert.validity().not_after.timestamp() {
+        return Err(Error::InvalidCertificate(CertificateError::Expired));
+    }
+    verify_server_name(&ParsedCertificate::try_from(leaf)?, name)?;
+    Ok(ServerCertVerified::assertion())
 }
 fn issuer(c: &X509Certificate<'_>, parent: &X509Certificate<'_>) -> bool {
     c.issuer() == parent.subject()
@@ -183,7 +233,7 @@ fn describe(
     for _ in 0..15 {
         let (_, child) =
             parse_x509_certificate(ordered.last().unwrap()).map_err(|_| "invalid certificate")?;
-        if child.issuer() == child.subject() && child.verify_signature(None).is_ok() {
+        if self_signed(&child) {
             break;
         }
         let candidate = peers
@@ -214,7 +264,7 @@ fn describe(
             "Server certificate"
         } else if i >= linked || !cert.is_ca() {
             "Additional certificate"
-        } else if cert.subject() == cert.issuer() && cert.verify_signature(None).is_ok() {
+        } else if self_signed(&cert) {
             "Root CA"
         } else {
             "Intermediate CA"
@@ -240,7 +290,14 @@ fn describe(
             "subject":clean(cert.subject().to_string(),256),"issuer":clean(cert.issuer().to_string(),256),
             "names":clean(names,512),"from":cert.validity().not_before.to_datetime().format(&Rfc3339)?,
             "until":cert.validity().not_after.to_datetime().format(&Rfc3339)?,"fingerprint":format!("{:x}",Sha256::digest(der))});
-        if i > 0 && i < linked && cert.is_ca() && cert.validity().is_valid() {
+        if i == 0 {
+            row["self_signed"] = json!(self_signed(&cert));
+            row["is_ca"] = json!(cert.is_ca());
+        }
+        if i < linked
+            && (cert.is_ca() || (i == 0 && crate::live_certs::server_usage(&cert)))
+            && cert.validity().is_valid()
+        {
             let encoded = ::pem::encode(&::pem::Pem::new("CERTIFICATE", der));
             if let Some(left) = budget.checked_sub(encoded.len()) {
                 budget = left;
@@ -250,4 +307,49 @@ fn describe(
         rows.push(row);
     }
     Ok(Value::Array(rows))
+}
+
+#[test]
+fn first_certificate_can_be_selected_without_trusting_an_issued_leaf_as_a_ca() -> Result<()> {
+    use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
+    let params = CertificateParams::new(vec!["device.test".into()])?;
+    let key = KeyPair::generate()?;
+    let device = params.self_signed(&key)?;
+    let probe = |pem: &str| -> Result<Capture> {
+        Ok(Capture {
+            trust: Trust::new(pem, false)?,
+            report: None,
+        })
+    };
+    let check = |capture: &Capture, leaf: &CertificateDer<'_>, name: &'static str| {
+        capture.verify_server_cert(
+            leaf,
+            &[],
+            &ServerName::try_from(name).unwrap(),
+            &[],
+            UnixTime::now(),
+        )
+    };
+    let first = &describe(device.der(), &[], &[], "Private trust bundle")?[0];
+    assert_eq!(first["self_signed"], true);
+    let known = probe(first["pem"].as_str().unwrap())?;
+    check(&known, device.der(), "device.test")?;
+    assert!(check(&known, device.der(), "other.test").is_err());
+    let other = params.self_signed(&KeyPair::generate()?)?;
+    assert!(check(&known, other.der(), "device.test").is_err());
+    let mut ca_params = CertificateParams::new(vec![])?;
+    ca_params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, "Test CA");
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let signer = KeyPair::generate()?;
+    let ca = ca_params.self_signed(&signer)?;
+    let issued = params.signed_by(&key, &Issuer::new(ca_params, signer))?;
+    let chain = describe(issued.der(), &[ca.der().clone()], &[], "System trust")?;
+    assert_eq!(chain[0]["self_signed"], false);
+    let saved = chain[0]["pem"].as_str().unwrap();
+    assert!(check(&probe(saved)?, issued.der(), "device.test").is_err());
+    let bundle = format!("{saved}{}", chain[1]["pem"].as_str().unwrap());
+    check(&probe(&bundle)?, issued.der(), "device.test")?;
+    Ok(())
 }

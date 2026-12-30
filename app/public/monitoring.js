@@ -16,7 +16,7 @@
   const compact = new Intl.NumberFormat(undefined, {notation: 'compact', maximumFractionDigits: 1});
   const clock = new Intl.DateTimeFormat(undefined, {timeStyle: 'medium'});
   const connectionNames = ['active', 'reading', 'writing', 'waiting'];
-  const interval = 10000;
+  const interval = 3000;
   const requests = {points: [], trend, fill, end};
   let timer;
   let pending;
@@ -257,7 +257,7 @@
       clearTraffic('stale', 'Traffic unavailable · Retrying');
       return;
     }
-    status('live', 'Live · 10s');
+    status('live', 'Live · ' + interval / 1000 + 's');
     updateHosts(data.hosts, traffic.window_seconds);
     metric('rate', traffic.requests_per_second);
     metric('window', traffic.window_seconds);

@@ -15,7 +15,7 @@ Administrators can switch off **Operations → Monitoring → Enable monitoring*
 
 Authentication, security records, stream authorization checks and startup checks keep working. Re-enabling monitoring starts a new measurement window. Requests during the pause are never replayed. Angie's own server-wide counters can still include traffic during the pause.
 
-**Overview → Angie · HTTP traffic** is available after sign-in. The panel refreshes every ten seconds while the overview is visible. The 60-second chart builds up in the browser. The server saves hourly totals about once a minute. Reload the page or select a period to read the latest saved history. Neither view needs a running Prometheus server.
+**Overview → Angie · HTTP traffic** is available after sign-in. The panel refreshes every three seconds while the overview is visible. The 60-second chart builds up in the browser. The server saves hourly totals about once a minute. Reload the page or select a period to read the latest saved history. Neither view needs a running Prometheus server.
 
 **Angie · Responses by host** lists the response count, all five HTTP classes and body bytes for each visible host in the current sampled window. The aggregate rate includes stream sign-in pages. Both views exclude console traffic on port 81 and on the optional [management console hostname](proxy.md#local-management-console). Angie connection states include all listeners.
 
@@ -35,7 +35,7 @@ Managers see HTTP data only for currently assigned hosts and stream authorizatio
 
 ## RAM collector and resource usage
 
-Under **Settings → Angie**, configure the access log read interval from 1 to 60 seconds. The default is 30. Existing settings, including a saved 15-second interval, are preserved. Saving takes effect on the next sampler cycle. The HTTP window spans the last complete seconds at read time, with a minimum of 10 seconds and at least one read interval. The dashboard continues polling every ten seconds between batches. Angie status, CPU, RSS and TCP/UDP sampling remain independent.
+Under **Settings → Angie**, configure the access log read interval from 1 to 60 seconds. The default is 30. Existing settings, including a saved 15-second interval, are preserved. Saving takes effect on the next sampler cycle. The HTTP window spans the last complete seconds at read time, with a minimum of 10 seconds and at least one read interval. The dashboard continues polling every three seconds between batches. Angie status, CPU, RSS and TCP/UDP sampling remain independent.
 
 The runtime batches Angie events into a private directory on the container's `/tmp` tmpfs. Startup refuses a disk-backed /tmp. Each worker buffers 32 KiB for up to 500 ms. The sampler reopens the input after 2 MiB or 60 seconds and unlinks the previous name. Short-lived open descriptors catch late writes. Temporary proxy and request body buffers share the 128 MiB limit. Increase the mount size for large buffered requests. A full mount can cause missing measurements and failed requests. No disk fallback is used.
 
@@ -61,7 +61,7 @@ Hover over a segment or tap it to see that host’s values. Focus a bar with the
 
 ## Native Angie metrics
 
-**Settings → Angie → Native Angie monitoring counters** is on by default. The monitoring service reads the private Angie status API every five seconds with a timeout and response size limit. Dashboard refreshes and protected Prometheus scrapes share the sample. The raw API stays private.
+**Settings → Angie → Native Angie monitoring counters** is on by default. The monitoring service reads the private Angie status API every three seconds with a timeout and response size limit. Dashboard refreshes and protected Prometheus scrapes share the sample. The raw API stays private.
 
 | Angie series | What it measures |
 | --- | --- |
@@ -381,7 +381,7 @@ Use `rate(youshallnotpass_http_requests_total[5m])` for traffic and `increase(yo
 
 For availability alerts, monitor `up{job="youshallnotpass"} == 0` as well as both health gauges. When Angie itself stops, the HTTPS endpoint also becomes unreachable.
 
-The management process samples Angie status, CPU, RSS and TCP/UDP counters every five seconds. A failed status check is retried the next second. Samples older than six seconds expire. The dashboard refreshes every ten seconds. The access log reader follows the separate interval in Settings (30 seconds by default) and can retry a backlog every second.
+The management process samples Angie status, CPU, RSS and TCP/UDP counters every three seconds. A failed status check is retried the next second. Samples older than six seconds expire. The dashboard refreshes every three seconds. The access log reader follows the separate interval in Settings (30 seconds by default) and can retry a backlog every second.
 
 The stream relay loads its listeners at startup and after committed stream changes. Without enabled streams the relay process stops and its management supervisor sleeps until a committed change or shutdown. Idle listeners wait for socket events or configuration changes. Active flows keep their half-second housekeeping interval. The TCP/UDP permission check interval in **Settings → Angie** defaults to 3 seconds and accepts fractional values from 0.1 to 60 seconds. Committed access changes and explicit revocations trigger an additional check of active clients, even when monitoring is off. Failed listener binds are retried even if the configuration stays unchanged.
 

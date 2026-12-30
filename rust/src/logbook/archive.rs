@@ -22,9 +22,6 @@ pub fn source(kind: &str) -> Option<&'static str> {
         "management" => "management/management",
         "public" => "public/public",
         "relay" => "relay/relay",
-        "ruby_management" => "ruby-management/ruby-management",
-        "ruby_public" => "ruby-public/ruby-public",
-        "ruby_relay" => "ruby-relay/ruby-relay",
         _ => return None,
     })
 }
@@ -529,9 +526,6 @@ pub fn maintain(at: i64, retention: i64) -> Result<()> {
         "management",
         "public",
         "relay",
-        "ruby_management",
-        "ruby_public",
-        "ruby_relay",
     ] {
         let (folder, stem) = source(kind).unwrap().split_once('/').unwrap();
         let p = root.join(folder);

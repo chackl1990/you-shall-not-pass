@@ -31,7 +31,7 @@ The Rust supervisor starts the services and their maintenance jobs in one contai
 | Host or policy edit | Management validates the change and coordinates [configuration activation](proxy.md#applying-a-change) with the supervisor. |
 | TCP or UDP admission | The relay checks the source and stream policy. Active flows remain subject to rechecks, expiry and revocation. |
 | Stream authorization tab | [The page](../app/public/stream.js) schedules a pulse at the smaller of 10 seconds and 30% of the timeout. The default 30-second timeout gives 9 seconds. |
-| Visible dashboard | [The browser](../app/public/monitoring.js) polls every 10 seconds while visible. A new viewer uses the shared sample. |
+| Visible dashboard | [The browser](../app/public/monitoring.js) polls every 3 seconds while visible. A new viewer uses the shared sample. |
 | Log viewer | Live views use the interval supplied by management. Loading older entries pauses automatic refresh. |
 | Diagnostics and update progress | Active pages request fresh state while a task is running. A refresh does not submit another job. |
 | Prometheus | The external scraper sets the interval. Each request must pass the configured source and bearer checks. |

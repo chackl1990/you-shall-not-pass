@@ -59,7 +59,7 @@ The [HTTP-01 exception](access.md#evaluation-order) is shown below the deny list
 
 For example, to allow an office network without a password and require everyone else to sign in, set **Default deny**, select the office list under **Allow lists**, choose **OR** and enable a login method. To restrict access to signed-in office users, keep the same network settings and choose **AND** without exemptions.
 
-**Sign-in protection** shows locks and whitelist entries for a saved host or stream. Save a new service first so it has its own scope. Administrators manage the rules. Assigned managers can release soft locks for that service. Rules are submitted separately from the service editor. Save other edits before changing a lock.
+In the **Login** tab, **Sign-in protection** below the save controls shows locks and whitelist entries for the selected host or stream. Save a new service first so it has its own scope. Administrators manage the rules. Assigned managers can release soft locks for that service. Rules are submitted separately from the service editor. Save other edits before changing a lock.
 
 ## User lists and access lists
 

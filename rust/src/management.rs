@@ -3,6 +3,7 @@
 pub mod account;
 pub mod fields;
 mod validation;
+pub(crate) use validation::acl_policy;
 mod view;
 use crate::{
     Result, basic, certificates, identity, live_certs,
@@ -17,7 +18,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 pub use validation::{
-    address_entry, allowed_path, feed_url, name as valid_host, normalize_list, validate_network,
+    address_entry, allowed_path, feed_url, https_enabled, name as valid_host, normalize_list,
+    requires_https, validate_network,
 };
 pub use view::{defaults, public, view};
 pub const KINDS: &[&str] = &[
@@ -131,7 +133,7 @@ pub fn sensitive(old: &Value, changes: &Value) -> bool {
         })
 }
 
-fn revoke(db: &Connection, uid: i64) -> Result<()> {
+pub(crate) fn revoke(db: &Connection, uid: i64) -> Result<()> {
     db.execute("DELETE FROM identities WHERE uid=?", [uid])?;
     db.execute("DELETE FROM api_tokens WHERE uid=?", [uid])?;
     Ok(())

@@ -5,6 +5,10 @@ services:
     image: ${YSNP_RUST_IMAGE:-ysnp-rust-dev-angie:local}
     pull_policy: never
     environment:
+      NPM_API: "${NPM_API:-1}"
+      GATE_MANAGER_PREVIEW: "${GATE_MANAGER_PREVIEW:-0}"
+      GATE_REVISION: "${GATE_REVISION:-unknown}"
+      GATE_LATEST_REVISION: "${GATE_LATEST_REVISION:-unknown}"
       YSNP_RUST_METRICS: "${YSNP_RUST_METRICS:-0}"
       YSNP_RUST_ROUTING: "${YSNP_RUST_ROUTING:-0}"
       NRG_POWERDNS_HOST: "${NRG_POWERDNS_HOST:-}"
@@ -29,7 +33,7 @@ services:
     pids_limit: 64
     tmpfs:
       - /run/ysnp:rw,noexec,nosuid,nodev,size=1m,uid=112,gid=0,mode=2710
-      - /run/ysnp-jobs:rw,noexec,nosuid,nodev,size=1m,uid=0,gid=0,mode=0700
+      - /run/ysnp-jobs:rw,noexec,nosuid,nodev,size=6m,uid=0,gid=0,mode=0700
       - /opt/angie/run/config:rw,noexec,nosuid,nodev,size=16m,uid=0,gid=101,mode=2750
       - /opt/angie/run/gateway:rw,noexec,nosuid,nodev,size=1m,uid=111,gid=101,mode=2750
       - /opt/angie/run/certificates:rw,noexec,nosuid,nodev,size=1m,uid=112,gid=101,mode=2750

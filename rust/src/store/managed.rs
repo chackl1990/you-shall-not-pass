@@ -373,3 +373,11 @@ pub fn random_hex<const N: usize>() -> Result<String> {
 pub fn now() -> i64 {
     time::OffsetDateTime::now_utc().unix_timestamp()
 }
+
+pub fn recent(db:&Connection,kind:&str,limit:i64)->Result<Vec<Value>>{
+    let mut q=db.prepare_cached("SELECT id,payload FROM records WHERE kind=? ORDER BY id DESC LIMIT ?")?;
+    let mut cursor=q.query((kind,limit.clamp(1,10000)))?;
+    let mut rows=Vec::new();
+    while let Some(row)=cursor.next()?{rows.push(record(row)?.1);}
+    Ok(rows)
+}

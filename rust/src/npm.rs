@@ -125,7 +125,7 @@ fn interval(cidr: &str) -> Result<(bool, u128, u128)> {
 }
 
 // NPM is first-match. Exclude mapped peers before subtracting preceding ranges.
-fn rules(input: &[&V]) -> Result<V> {
+pub(crate) fn rules(input: &[&V]) -> Result<V> {
     let mut used = vec![interval("::ffff:0:0/96")?];
     let mut out = json!({"allow":[],"deny":[]});
     for row in input {

@@ -31,12 +31,10 @@ pub(crate) fn hash_imported(password: &str) -> Result<String> {
     )
 }
 
-pub struct Verifier(String);
+pub struct Verifier;
 impl Verifier {
     pub fn new() -> Result<Self> {
-        Ok(Self(hash_password(
-            SaltString::generate(&mut OsRng).as_str(),
-        )?))
+        Ok(Self)
     }
     // Caller must pass None for disabled, unknown or out-of-scope accounts.
     pub fn matches(&self, hash: Option<&str>, password: &str) -> bool {
@@ -57,7 +55,16 @@ impl Verifier {
                 return result;
             }
         }
-        let _ = Argon2::default().verify_password(b"invalid", &PasswordHash::new(&self.0).unwrap());
+        // Matching an unknown account always incurs the same Argon2 work.
+        // No real password or reusable credential is stored for that purpose.
+        let mut discarded = [0; 32];
+        if let Ok(params) = Params::new(32768, 3, 1, None) {
+            let _ = Argon2::new(Algorithm::Argon2id, Version::V0x13, params).hash_password_into(
+                b"invalid",
+                b"no matching user",
+                &mut discarded,
+            );
+        }
         false
     }
 }
@@ -201,19 +208,23 @@ pub fn new_factor() -> Result<String> {
     Ok(out)
 }
 
-pub fn enrollment_qr(label: &str, secret: &str, issuer: &str) -> Result<String> {
-    use std::fmt::Write;
+pub fn enrollment_uri(label: &str, secret: &str, issuer: &str) -> String {
     let encode = |s: &str| {
         form_urlencoded::byte_serialize(s.as_bytes())
             .collect::<String>()
             .replace('+', "%20")
     };
     let issuer = encode(issuer);
-    let uri = format!(
+    format!(
         "otpauth://totp/{issuer}:{}?secret={}&issuer={issuer}",
         encode(label),
         encode(secret)
-    );
+    )
+}
+
+pub fn enrollment_qr(label: &str, secret: &str, issuer: &str) -> Result<String> {
+    use std::fmt::Write;
+    let uri = enrollment_uri(label, secret, issuer);
     let qr = qrcode::QrCode::new(uri.as_bytes())?;
     let n = qr.width();
     let mut svg = format!(

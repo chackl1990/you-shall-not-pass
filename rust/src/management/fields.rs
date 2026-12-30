@@ -208,6 +208,7 @@ pub fn keys(kind: &str) -> &'static [&'static str] {
         ],
         "users" => &[
             "username",
+            "nickname",
             "name",
             "enabled",
             "admin",

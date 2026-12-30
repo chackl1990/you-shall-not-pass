@@ -26,6 +26,9 @@ pub(super) struct Request {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields, tag = "action", rename_all = "snake_case")]
 pub(super) enum Operation {
+    Api {
+        request: ysnp::api::Request,
+    },
     Profile,
     Account {
         stamp: String,
@@ -76,6 +79,12 @@ impl Request {
     fn perform(self, data: &Path, source: &Path, lease: Option<&Lease>) -> Result<Value> {
         use Operation::*;
         let writer = || lease.ok_or("installation is read-only");
+        if let Api { request } = self.operation {
+            if !self.actor.is_empty() {
+                return Err("unexpected session".into());
+            }
+            return Ok(ysnp::api::execute(data, writer()?, request));
+        }
         if let Setup {
             totp,
             username,
@@ -172,7 +181,7 @@ impl Request {
                 summary["writable"] = json!(lease.is_some());
                 Ok(summary)
             }
-            Setup { .. } | Profile => unreachable!(),
+            Api { .. } | Setup { .. } | Profile => unreachable!(),
         }
     }
 }
@@ -219,7 +228,8 @@ pub(super) fn command() -> Result<()> {
     bytes.fill(0);
     let writes = matches!(
         request.operation,
-        Operation::Setup { .. }
+        Operation::Api { .. }
+            | Operation::Setup { .. }
             | Operation::Account { .. }
             | Operation::Change { .. }
             | Operation::Certificate { .. }
@@ -248,9 +258,12 @@ pub(super) fn command() -> Result<()> {
     }
     if matches!(
         request.operation,
-        Operation::Certificate { .. } | Operation::Change { .. }
+        Operation::Api { .. } | Operation::Certificate { .. } | Operation::Change { .. }
     ) {
         files.push(("/data/certificates", ysnp::certificates::renewal::FILES));
+    }
+    if matches!(request.operation, Operation::Api { .. }) {
+        files.push(("/run/ysnp-jobs", 4));
     }
     if matches!(request.operation, Operation::Profile) {
         files.push(("/data/certificates/live", 4));

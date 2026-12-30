@@ -757,6 +757,15 @@ fn issue(
 }
 
 pub fn execute(dir: &Path, lease: &Lease, actor: &str, cmd: Command) -> Result<Value> {
+    execute_checked(dir, lease, actor, cmd, |_| Ok(()))
+}
+pub(crate) fn execute_checked(
+    dir: &Path,
+    lease: &Lease,
+    actor: &str,
+    cmd: Command,
+    check: impl FnOnce(&Connection) -> Result<()>,
+) -> Result<Value> {
     use Command::*;
     let mut changes = Changes::default();
     let mut wake = false;
@@ -764,6 +773,7 @@ pub fn execute(dir: &Path, lease: &Lease, actor: &str, cmd: Command) -> Result<V
     let mut manual = false;
     let value=lease.publish(dir,|db,key|{
         managed::admin(db,actor)?;
+        check(db)?;
         let mut reply=json!({});
         let mut scope="certificates".to_string();
         let mut event="Certificate settings";
@@ -884,4 +894,15 @@ pub fn prepare_management(dir: &Path, settings: &Value, key: &Secrets) -> Result
     let mut changes = Changes::default();
     management(dir, settings, key, &mut changes)?;
     Ok(ManagementChange(changes))
+}
+
+pub fn local_probe(domain: &str) -> Result<&'static str> {
+    if !dns::domain(domain) {
+        return Err("invalid probe domain".into());
+    }
+    Ok(if acme::probe(domain).is_ok() {
+        "ok"
+    } else {
+        "other:Invalid response"
+    })
 }

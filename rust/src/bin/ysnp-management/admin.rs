@@ -463,6 +463,26 @@ impl Profile {
         self.users.get(name).is_some_and(|u| u.factor.is_some())
     }
 
+    pub(super) fn api_access(
+        &self,
+        host: &str,
+        ip: IpAddr,
+        now: i64,
+    ) -> Result<Option<(bool, bool, u64)>> {
+        let exact = ip.to_string();
+        if !self.managed
+            || !self.hostname.is_empty() && !self.hostname.eq_ignore_ascii_case(host)
+            || self.policy.check(&exact, now) != Decision::Allow
+        {
+            return Ok(None);
+        }
+        let white = self.policy.lock(&exact, now)? == Some(Lock::White);
+        Ok(Some((
+            white,
+            self.policy.credentials_allowed(&exact, now),
+            self.delay,
+        )))
+    }
     pub(super) fn may_setup(&self, ip: IpAddr, now: i64) -> bool {
         self.users.is_empty()
             && self.policy.check(&ip.to_string(), now) == Decision::Allow
@@ -1011,6 +1031,7 @@ mod tests {
     }
     fn req(path: &str, post: bool, id: &str, csrf: &str) -> Request {
         let mut r = Request {
+            api: None,
             hostname: "localhost".into(),
             parent: None,
             path: path.into(),

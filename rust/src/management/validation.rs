@@ -39,6 +39,8 @@ pub(super) fn field(k: &str, v: &Value) -> Result<()> {
             .is_some_and(|list| list.len() <= 256 && list.iter().all(Value::is_object))
     } else if k == "tuning" {
         v.is_object()
+    } else if k == "column" && v.is_u64() {
+        true
     } else if k == "stream_check_interval" {
         v.is_number() || v.is_string()
     } else if k == "totp_secret" && v.is_null() {
@@ -232,6 +234,27 @@ pub(super) fn lock(db: &Connection, row: &Value) -> Result<()> {
     Ok(())
 }
 
+pub fn requires_https(row: &Value) -> bool {
+    row["type"] == "management"
+        || row["force_ssl"] == true
+        || row["login"]
+            .as_str()
+            .is_some_and(|s| !matches!(s, "" | "none"))
+        || row["type"] == "proxy"
+            && row["locations"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|r| r["access"]["login"] == "basic"))
+}
+pub fn https_enabled(row: &Value) -> bool {
+    !row["certificate_id"].is_null() || requires_https(row)
+}
+fn upstream_tls(row: &Value) -> bool {
+    https_enabled(row)
+        && row["scheme"] == "https"
+        && row["locations"]
+            .as_array()
+            .is_none_or(|a| a.iter().all(|loc| loc["scheme"] == "https"))
+}
 pub(super) fn normalize_host(row: &mut Value, input: &Value, old: &Value) -> Result<()> {
     if input["http2"] == false && input.get("http3").is_none() {
         row["http3"] = json!(false);
@@ -244,6 +267,7 @@ pub(super) fn normalize_host(row: &mut Value, input: &Value, old: &Value) -> Res
     }
     let proxy = row["type"] == "proxy";
     let tls = row["scheme"] == "https";
+    let upstream_tls = upstream_tls(row);
     let management = row["type"] == "management";
     let cleanup = row["upstream_verify"] == true || !tls;
     let fields = row.as_object_mut().ok_or("invalid host")?;
@@ -255,7 +279,7 @@ pub(super) fn normalize_host(row: &mut Value, input: &Value, old: &Value) -> Res
             fields.remove(*k);
         }
     } else if input.get("upstream_http_version").is_none()
-        && !tls
+        && !upstream_tls
         && fields.contains_key("upstream_http_version")
     {
         fields.insert("upstream_http_version".into(), json!("1.1"));
@@ -297,15 +321,14 @@ fn policy_options(row: &Value) -> Result<()> {
     }
     Ok(())
 }
-fn acl_match(acl: &Value, access: &Value) -> bool {
+pub(crate) fn acl_policy(acl: &Value) -> Value {
     let auth = acl["has_items"] == true;
     let net = acl["clients"].as_array().is_some_and(|v| !v.is_empty());
     let array = |v: &Value| if v.is_null() { json!([]) } else { json!([v]) };
-    let expected = json!({"api_acl_id":acl["id"],"login":if auth{"basic"}else{"none"},
+    json!({"api_acl_id":acl["id"],"login":if auth{"basic"}else{"none"},
         "forward_auth":!auth||acl["pass_auth"]==true,"user_list_ids":if auth{array(&acl["list_id"])}else{json!([])},
         "bypass_ids":[],"otp_bypass_ids":[],"allow_ids":array(&acl["networks"]["allow"]),"deny_ids":array(&acl["networks"]["deny"]),
-        "default_rule":if net{"deny"}else{"allow"},"conflict":"deny","logic":if auth&&net&&acl["satisfy_any"]==true{"or"}else{"and"}});
-    &expected == access
+        "default_rule":if net{"deny"}else{"allow"},"conflict":"deny","logic":if auth&&net&&acl["satisfy_any"]==true{"or"}else{"and"}})
 }
 
 pub fn name(raw: &str, wild: bool) -> bool {
@@ -421,7 +444,7 @@ impl Context<'_> {
             }
             self.validate_refs(access)?;
             if let Some(n) = access["api_acl_id"].as_i64()
-                && !acl_match(&get(self.db, "api_acls", n)?, access)
+                && acl_policy(&get(self.db, "api_acls", n)?) != *access
             {
                 return Err("location ACL changed".into());
             }
@@ -584,11 +607,7 @@ impl Context<'_> {
             choice(row, "scheme", &["http", "https"])?;
             choice(row, "upstream_http_version", &["1.1", "2", "3"])?;
             if matches!(row["upstream_http_version"].as_str(), Some("2" | "3"))
-                && (row["scheme"] != "https"
-                    || row["locations"].as_array().is_some_and(|a| {
-                        a.iter()
-                            .any(|v| v["scheme"] != "https" && v.get("scheme").is_some())
-                    }))
+                && !upstream_tls(row)
             {
                 return Err("upstream HTTP/2 or HTTP/3 requires TLS".into());
             }
@@ -612,6 +631,18 @@ impl Context<'_> {
             {
                 return Err("explicit TLS verification policy required".into());
             }
+            if row["maintenance_enabled"] == true
+                && std::iter::once(row)
+                    .chain(row["locations"].as_array().into_iter().flatten())
+                    .any(|loc| {
+                        loc["advanced"].as_str().is_some_and(|raw| {
+                            raw.lines()
+                                .any(|line| !line.split('#').next().unwrap_or("").trim().is_empty())
+                        })
+                    })
+            {
+                return Err("remove custom directives before enabling maintenance".into());
+            }
             for mode in ["maintenance", "offline"] {
                 let action = &row[format!("{mode}_action")];
                 choice(
@@ -621,6 +652,24 @@ impl Context<'_> {
                 )?;
                 if action == "target" {
                     range(row, &format!("{mode}_port"), 1, 65535)?;
+                    let port = row[format!("{mode}_port")]
+                        .as_i64()
+                        .ok_or("alternative port required")?;
+                    let target = row[format!("{mode}_target")]
+                        .as_str()
+                        .ok_or("missing alternative")?;
+                    if std::iter::once(row)
+                        .chain(row["locations"].as_array().into_iter().flatten())
+                        .any(|dest| {
+                            dest["port"] == port
+                                && dest["target"]
+                                    .as_str()
+                                    .and_then(|s| s.split('/').next())
+                                    .is_some_and(|s| s.eq_ignore_ascii_case(target))
+                        })
+                    {
+                        return Err("select a different alternative destination".into());
+                    }
                     choice(row, &format!("{mode}_scheme"), &["http", "https"])?;
                     if !row[format!("{mode}_target")]
                         .as_str()

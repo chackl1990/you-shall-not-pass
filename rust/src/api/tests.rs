@@ -1,0 +1,329 @@
+//! Same user-facing round trips as app/test/api_test.rb, with an isolated
+//! installation instead of an external server, DNS service or ACME account.
+use super::*;
+use std::{fs, os::unix::fs::DirBuilderExt, path::PathBuf};
+
+struct Site {
+    dir: PathBuf,
+    lease: Lease,
+    token: String,
+}
+impl Drop for Site {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+impl Site {
+    fn new() -> Result<Self> {
+        let dir = std::env::temp_dir().join(format!("ysnp-api-{}", managed::random_hex::<12>()?));
+        fs::DirBuilder::new().mode(0o700).create(&dir)?;
+        let lease = Lease::acquire(&dir)?;
+        let mut site = Self {
+            dir,
+            lease,
+            token: String::new(),
+        };
+        site.lease.initialize(&site.dir)?;
+        site.lease.write(&site.dir, |db, _| {
+            save(
+                db,
+                "users",
+                &mut json!({"username":"alice","name":"Alice","admin":true,"enabled":true,
+                "password_hash":identity::hash_password("demo-test-password")?}),
+            )?;
+            Ok(())
+        })?;
+        site.token = site.login("alice", "demo-test-password");
+        Ok(site)
+    }
+    fn login(&self, name: &str, password: &str) -> String {
+        self.call(
+            "POST",
+            "tokens",
+            json!({"identity":name,"secret":password}),
+            200,
+        )["token"]
+            .as_str()
+            .unwrap()
+            .into()
+    }
+    fn request(&self, method: &str, url: &str, body: Value) -> Request {
+        let (path, query) = url.split_once('?').unwrap_or((url, ""));
+        Request {
+            method: method.into(),
+            path: format!("/api/{path}"),
+            ip: "192.0.2.1".parse().unwrap(),
+            query: form_urlencoded::parse(query.as_bytes())
+                .into_owned()
+                .collect(),
+            payload: Some(body),
+            bearer: self.token.clone(),
+            password: None,
+            code: String::new(),
+            soft: false,
+            limited: false,
+        }
+    }
+    fn send(&self, request: Request, status: u16) -> Value {
+        let path = request.path.clone();
+        let reply = execute(&self.dir, &self.lease, request);
+        assert_eq!(reply["status"], status, "status for {path}");
+        reply
+    }
+    fn call(&self, method: &str, url: &str, body: Value, status: u16) -> Value {
+        self.send(self.request(method, url, body), status)["body"].clone()
+    }
+    fn get(&self, url: &str) -> Value {
+        self.call("GET", url, Value::Null, 200)
+    }
+    fn create(&self, url: &str, v: Value) -> Value {
+        self.call("POST", url, v, 201)
+    }
+    fn put(&self, url: &str, v: Value) -> Value {
+        self.call("PUT", url, v, 200)
+    }
+    fn delete(&self, url: &str) {
+        self.call("DELETE", url, Value::Null, 200);
+    }
+}
+
+#[test]
+fn management_bearer_only_and_recent_confirmation() -> Result<()> {
+    let mut site = Site::new()?;
+    for path in [
+        "schema",
+        "settings",
+        "logs/sources",
+        "version/check",
+        "nginx/access-lists",
+        "nginx/certificates/dns-providers",
+    ] {
+        let mut unauth = site.request("GET", path, Value::Null);
+        unauth.bearer.clear();
+        site.send(unauth, 401);
+    }
+    let rotated = site.get("tokens");
+    site.call("GET", "schema", Value::Null, 401);
+    site.token = text(&rotated, "token")?.into();
+    assert_eq!(site.get("")["status"], "OK");
+    assert!(site.get("schema")["paths"]["/nginx/access-lists"].is_object());
+    assert_eq!(site.get("settings")[0]["value"], "444");
+    assert_eq!(
+        site.put("settings/default-site", json!({"value":"404"}))["value"],
+        "404"
+    );
+    site.call("PUT", "settings/default-site", json!({"value":"500"}), 422);
+    let host=site.create("v1/hosts",json!({"type":"proxy","domains":["demo.test"],"scheme":"http","port":80,"target":"old.test"}));
+    let path = format!("v1/hosts/{}", id(&host)?);
+    site.lease.write(&site.dir, |db, _| {
+        db.execute("UPDATE api_tokens SET confirmed_until=0", [])?;
+        Ok(())
+    })?;
+    site.put(&path, json!({"name":"Demo"}));
+    site.call("PUT", &path, json!({"target":"new.test"}), 403);
+    site.call("POST", &format!("{path}/enable"), json!({}), 403);
+    site.call("DELETE", &path, Value::Null, 403);
+    assert_eq!(site.get(&path)["target"], "old.test");
+    let mut confirmed = site.request("PUT", &path, json!({"target":"new.test"}));
+    confirmed.password = Some("demo-test-password".into());
+    site.send(confirmed, 200);
+    site.delete(&path);
+    site.delete("tokens");
+    site.call("GET", "users/me", Value::Null, 401);
+    Ok(())
+}
+
+#[test]
+fn nginx_aliases_native_versions_availability_and_streams() -> Result<()> {
+    let site = Site::new()?;
+    let loc =
+        json!({"forward_host":"foo","forward_port":443,"forward_scheme":"https","path":"/foo"});
+    let h=site.create("nginx/proxy-hosts",json!({"domain_names":["example.test"],"forward_scheme":"http","forward_host":"backend","forward_port":80,"locations":[loc]}));
+    assert_eq!(h["locations"][0], loc);
+    assert_eq!(site.get("reports/hosts")["proxy"], 1);
+    let path = format!("v1/hosts/{}", id(&h)?);
+    assert_eq!(site.get(&path)["upstream_http_version"], "1.1");
+    assert_eq!(site.get(&path)["http3"], false);
+    assert_eq!(site.put(&path, json!({"force_ssl":true}))["http2"], true);
+    for value in [
+        json!({"advanced":"invalid"}),
+        json!({"http3":"false"}),
+        json!({"enabled":"false"}),
+        json!({"upstream_http_version":"3"}),
+    ] {
+        site.call("PUT", &path, value, 422);
+    }
+    site.put(&path, json!({"scheme":"https","upstream_http_version":"3"}));
+    assert_eq!(
+        site.put(&path, json!({"force_ssl":false}))["upstream_http_version"],
+        "1.1"
+    );
+    site.put(&path,json!({"maintenance_enabled":true,"maintenance_action":"html","maintenance_html":"<p>Closed</p>",
+        "offline_action":"target","offline_target":"backup.test","offline_port":443,"error_page_mode":"html","error_html":"<p>Failed</p>"}));
+    for v in [
+        json!({"maintenance_html":""}),
+        json!({"offline_target":"backend","offline_port":80}),
+        json!({"offline_port":65536}),
+        json!({"error_html":""}),
+    ] {
+        site.call("PUT", &path, v, 422);
+    }
+    site.delete(&path);
+    let stream = site.create(
+        "v1/streams",
+        json!({"name":"FTP","incoming_port":8821,"tcp":true,"target":"example.net","port":21}),
+    );
+    assert_eq!(stream["connection_mode"], "restricted");
+    assert_eq!(stream["enabled"], false);
+    assert_eq!(
+        site.get(&format!("nginx/streams/{}", id(&stream)?))["forwarding_host"],
+        "example.net"
+    );
+    Ok(())
+}
+
+#[test]
+fn list_policy_first_match_members_and_location_updates() -> Result<()> {
+    let site = Site::new()?;
+    let path = "nginx/access-lists";
+    let acl=site.create(path,json!({"name":"Visitors","items":[{"username":"service","password":"service-secret-password"}],"satisfy_any":true,
+        "clients":[{"directive":"deny","address":"192.0.2.20"},{"directive":"allow","address":"192.0.2.0/24"}]}));
+    assert!(!acl.to_string().contains("password"));
+    assert_eq!(site.get(path), json!([acl]));
+    let url = format!("{path}/{}", id(&acl)?);
+    let loc = json!({"forward_host":"backend","forward_port":8080,"forward_scheme":"http","path":"/staff/","access_list_id":acl["id"]});
+    let h=site.create("nginx/proxy-hosts",json!({"domain_names":["private.test"],"forward_host":"app","forward_port":80,"locations":[loc],"access_list_id":acl["id"]}));
+    let host = format!("nginx/proxy-hosts/{}", id(&h)?);
+    assert_eq!(h["locations"][0], loc);
+    assert_eq!(h["access_list_id"], acl["id"]);
+    site.call("DELETE", &url, Value::Null, 422);
+    site.call("PUT", &host, json!({"locations":[]}), 422);
+    site.put(
+        &url,
+        json!({"satisfy_any":false,"items":[{"username":"service"}]}),
+    );
+    site.call("PUT", &url, json!({"items":[],"clients":[]}), 422);
+    assert_eq!(
+        site.get(&format!("{url}?expand=proxy_hosts"))["proxy_host_count"],
+        1
+    );
+    site.lease.read(&site.dir, |db, _| {
+        let row = get(db, "hosts", id(&h)?)?;
+        assert_eq!(row["logic"], "and");
+        assert_eq!(row["locations"][0]["access"]["logic"], "and");
+        let account = &all(db, "members")?[0];
+        assert!(
+            identity::Verifier::new()?
+                .matches(account["password_hash"].as_str(), "service-secret-password")
+        );
+        Ok(())
+    })?;
+    site.delete(&host);
+    site.delete(&url);
+    assert!(site.get("v1/lists").as_array().unwrap().is_empty());
+    Ok(())
+}
+
+#[test]
+fn assign_and_limit_manager_to_one_service() -> Result<()> {
+    let mut site = Site::new()?;
+    let member=site.create("users",json!({"email":"member@example.org","roles":[],"nickname":"member","auth":{"type":"password","secret":"new-member-password"}}));
+    assert!(!member.to_string().contains("password"));
+    let user = format!("users/{}", id(&member)?);
+    site.put(&user, json!({"nickname":"edited"}));
+    let host = |name: &str| {
+        site.create(
+            "v1/hosts",
+            json!({"type":"proxy","domains":[name],"target":"backend","port":80}),
+        )
+    };
+    let visible = host("example.test");
+    let private = host("hidden.test");
+    let permissions = format!("{user}/permissions");
+    site.put(
+        &permissions,
+        json!({"proxy_hosts":"manage","meta":{"proxy_host_ids":[visible["id"]]}}),
+    );
+    let admin = site.token.clone();
+    site.token = site.login("member@example.org", "new-member-password");
+    assert_eq!(
+        site.get("logs/sources")["hosts"]["proxy"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(site.get("v1/hosts").as_array().unwrap().len(), 1);
+    for path in [
+        "settings",
+        "schema",
+        "nginx/access-lists",
+        "v1/users",
+        "v1/lists",
+        "audit-log",
+        "nginx/certificates",
+        "logs/tail?type=system",
+    ] {
+        site.call("GET", path, Value::Null, 403);
+    }
+    site.call(
+        "GET",
+        &format!("v1/hosts/{}", id(&private)?),
+        Value::Null,
+        404,
+    );
+    site.call("PUT", "users/me", json!({"roles":["admin"]}), 403);
+    site.call(
+        "PUT",
+        &format!("v1/hosts/{}", id(&visible)?),
+        json!({"manager_ids":[]}),
+        403,
+    );
+    site.call(
+        "PUT",
+        "users/me/auth",
+        json!({"type":"password","secret":"replacement-password"}),
+        403,
+    );
+    site.put(
+        "users/me/auth",
+        json!({"type":"password","current":"new-member-password","secret":"replacement-password"}),
+    );
+    site.call("GET", "users/me", Value::Null, 401);
+    site.token = admin;
+    site.put(&permissions, json!({"proxy_hosts":"hidden"}));
+    site.delete(&user);
+    Ok(())
+}
+
+#[test]
+fn certificate_validation_placeholder_and_explicit_private_export() -> Result<()> {
+    let site = Site::new()?;
+    crate::certificates::initialize(&site.dir, &site.lease)?;
+    let path = "nginx/certificates";
+    let pair = rcgen::generate_simple_self_signed(vec!["test.example".into()])?;
+    let files =
+        json!({"certificate":pair.cert.pem(),"certificate_key":pair.signing_key.serialize_pem()});
+    assert_eq!(
+        site.call("POST", &format!("{path}/validate"), files.clone(), 200)["certificate_key"],
+        true
+    );
+    let other = site.create(path, json!({"provider":"other","nice_name":"Example"}));
+    let url = format!("{path}/{}", id(&other)?);
+    let result = site.call("POST", &format!("{url}/upload"), files, 200);
+    assert_eq!(result["domain_names"], json!(["test.example"]));
+    assert!(!result.to_string().contains("PRIVATE KEY"));
+    site.call(
+        "GET",
+        &format!("{url}/download?include_private_key=true"),
+        Value::Null,
+        403,
+    );
+    let download = site.send(
+        site.request("GET", &format!("{url}/download"), Value::Null),
+        200,
+    );
+    assert!(download["archive"].is_string());
+    site.delete(&url);
+    Ok(())
+}

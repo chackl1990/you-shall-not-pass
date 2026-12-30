@@ -2,6 +2,8 @@
 // sessions or filesystem access outside the private console lock database.
 #[path = "admin.rs"]
 pub(crate) mod admin;
+#[path = "api.rs"]
+mod api;
 #[path = "certificate.rs"]
 mod certificate;
 #[path = "editor.rs"]
@@ -119,6 +121,7 @@ fn tokens(listener: UnixListener, state: Arc<Mutex<Access>>) {
 }
 
 struct Request {
+    api: Option<ysnp::api::Request>,
     hostname: String,
     parent: Option<i64>,
     path: String,
@@ -216,8 +219,11 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
         "/_gate/logout" => "/logout",
         p => p,
     };
+    let is_api = managed && api::path(raw_path);
     let mut parent = None;
-    let (path, before) = if req.method == Some("GET")
+    let (path, before) = if is_api {
+        (raw_path.to_owned(), i64::MAX)
+    } else if req.method == Some("GET")
         && let Some((base, id, list)) = records::parse(raw_path)?
     {
         parent = list;
@@ -239,6 +245,7 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
         }
     };
     let post = match (req.method, path.as_str()) {
+        (Some(method @ ("GET" | "POST" | "PUT" | "DELETE")), _) if is_api => method != "GET",
         (Some("GET"), "/account") => false,
         (Some("POST"), "/account") => true,
         (
@@ -296,7 +303,9 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
         || content_type.eq_ignore_ascii_case("application/x-www-form-urlencoded;charset=UTF-8")
         || content_type.eq_ignore_ascii_case("application/x-www-form-urlencoded; charset=UTF-8");
     if length
-        > (if path == "/dns-providers" {
+        > (if is_api {
+            1048576
+        } else if path == "/dns-providers" {
             3 * ysnp::dns::MAX_DEFINITION + 8192
         } else if path == "/certificates" || records::kind(&path).is_some() {
             ysnp::OPERATION_LIMIT
@@ -307,13 +316,17 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
         })
         || used - header_end > length
         || (!post && length != 0)
+        || (is_api
+            && h.get("origin")
+                .is_some_and(|s| *s != format!("https://{host}")))
         || (post
+            && !is_api
             && (h.get("origin").copied() != Some(format!("https://{host}").as_str()) || !form_type))
     {
         return Err("invalid request origin or length".into());
     }
     let mut cookies = BTreeMap::new();
-    if let Some(cookie) = h.get("cookie") {
+    if !is_api && let Some(cookie) = h.get("cookie") {
         for pair in cookie.split(';') {
             let (name, value) = pair.trim().split_once('=').ok_or("cookie")?;
             if matches!(name, COOKIE | CSRF)
@@ -327,6 +340,20 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
     body[..used - header_end].copy_from_slice(&bytes[header_end..used]);
     input.read_exact(&mut body[used - header_end..])?;
     let mut form = BTreeMap::new();
+    if is_api {
+        let api = api::parse(raw_path, req.method.ok_or("missing method")?, &h, &body)?;
+        body.fill(0);
+        return Ok(Request {
+            api: Some(api),
+            hostname,
+            parent,
+            post,
+            path,
+            before,
+            cookies,
+            form,
+        });
+    }
     if post {
         for field in std::str::from_utf8(&body)?.split('&') {
             let (k, v) = field.split_once('=').ok_or("malformed form")?;
@@ -386,6 +413,7 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
         }
     }
     Ok(Request {
+        api: None,
         hostname,
         parent,
         post,
@@ -494,6 +522,9 @@ impl Console {
             return Err("profile changed".into());
         }
         let peer = peer.to_canonical();
+        if let Some(req) = r.api {
+            return self.api(&r.hostname, req, peer, attachment);
+        }
         let get = |name: &str| r.form.get(name).map(String::as_str).unwrap_or("");
         let id = r.cookies.get(COOKIE).map(String::as_str).unwrap_or("");
         let csrf = r.cookies.get(CSRF).map(String::as_str).unwrap_or("");

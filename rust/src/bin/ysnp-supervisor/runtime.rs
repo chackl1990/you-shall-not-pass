@@ -282,7 +282,19 @@ fn broker(
     client: &UnixStream,
     lease: Option<&ysnp::store::managed::Lease>,
 ) -> Result<i32> {
-    let endpoints = ysnp::dns::endpoints();
+    let mut endpoints = ysnp::dns::endpoints();
+    for k in [
+        "NPM_API",
+        "GATE_MANAGER_PREVIEW",
+        "GATE_REVISION",
+        "GATE_LATEST_REVISION",
+    ] {
+        if let Ok(value) = std::env::var(k)
+            && value.len() <= 128
+        {
+            endpoints.insert(k.to_owned(), value);
+        }
+    }
     let pid = unsafe { libc::fork() };
     check(pid)?;
     if pid == 0 {

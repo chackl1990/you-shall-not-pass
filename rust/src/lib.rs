@@ -1,5 +1,6 @@
 pub mod access;
 pub mod activation;
+pub mod api;
 pub mod basic;
 pub mod certificates;
 pub mod dns;
@@ -7,6 +8,7 @@ pub mod engine;
 pub mod envelopes;
 pub mod identity;
 pub mod live_certs;
+pub mod logbook;
 pub mod management;
 pub mod routes;
 pub mod store;

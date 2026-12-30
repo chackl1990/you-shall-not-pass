@@ -1,4 +1,4 @@
-use super::{Result, Value, archive, counters, recent_http, search, stamp};
+use super::{Result, Value, archive, recent_http, search, stamp};
 use crate::{
     management::{administrator, assigned, id},
     store::managed::{self, all, get, now},
@@ -8,18 +8,20 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Clone, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields, default)]
 pub struct Query {
     pub log: String,
     pub scope: String,
     pub ip: String,
+    pub result: String,
     pub search: String,
     pub format: String,
     pub window: String,
     pub cursor: String,
     pub page: String,
     pub before: String,
+    pub position: Option<Position>,
 }
 impl Query {
     fn matches(&self, line: &str) -> bool {
@@ -27,7 +29,11 @@ impl Query {
             && (self.search.is_empty() || line.to_lowercase().contains(&self.search.to_lowercase()))
     }
 }
-fn assigned_services(db: &Connection, user: &Value) -> Result<BTreeMap<String, String>> {
+fn assigned_services(
+    db: &Connection,
+    user: &Value,
+    mut visible: impl FnMut(&str, &Value),
+) -> Result<BTreeMap<String, String>> {
     let mut labels = BTreeMap::new();
     for kind in ["hosts", "streams"] {
         for row in all(db, kind)? {
@@ -35,6 +41,7 @@ fn assigned_services(db: &Connection, user: &Value) -> Result<BTreeMap<String, S
                 continue;
             }
             let scope = format!("{kind}:{}", id(&row)?);
+            visible(kind, &row);
             let name = row["name"]
                 .as_str()
                 .filter(|s| !s.is_empty())
@@ -87,97 +94,221 @@ fn format(row: &Value) -> Result<String> {
     }
     Ok(parts.join(" "))
 }
+// A cryptographically random handle is allocated by the console. Only it can
+// supply a saved position. Workers rebuild and authorize the file list for
+// each page. The handle never confers access to either a service or a path.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Position {
+    pub day: String,
+    pub live: bool,
+    pub ends: BTreeMap<String, u64>,
+}
+fn checked_line(
+    q: &Query,
+    scopes: &BTreeSet<String>,
+    actor: &str,
+    admin: bool,
+    file: &archive::LogFile,
+    filter: &search::Search,
+    line: String,
+) -> Option<String> {
+    if line.chars().any(|c| c.is_control() && c != '\t') {
+        return None;
+    }
+    if matches!(q.log.as_str(), "access" | "saved_access" | "default") {
+        let row = search::Fields::parse(&line)?;
+        let label = file
+            .path
+            .parent()
+            .and_then(|v| v.file_name())
+            .and_then(|s| s.to_str())
+            .and_then(|s| s.rsplit_once("-#"))
+            .map(|(s, _)| s);
+        if q.log != "default"
+            && !row.authorized(scopes, &file.scope, label, admin && q.scope.is_empty())
+            || !q.ip.is_empty() && !row.ip.contains(&q.ip)
+            || !filter.matches(&row, &line)
+        {
+            return None;
+        }
+        Some(line)
+    } else if q.log == "audit" {
+        search::audit(&line, admin, actor, scopes, &q.scope).filter(|s| q.matches(s))
+    } else {
+        q.matches(&line).then_some(line)
+    }
+}
+struct Candidates {
+    key: String,
+    rows: std::collections::VecDeque<(u64, String)>,
+    next: u64,
+}
+
+fn merge_page(
+    files: Vec<archive::LogFile>,
+    page: &mut Position,
+    lines: &mut Vec<String>,
+    mut checked: impl FnMut(&archive::LogFile, String) -> Option<String>,
+) -> Result<()> {
+    // At most a single bounded window of data across all sources. Merge
+    // only the head of each source, so ties and late writes cannot cause a
+    // skipped line when the reader continues on the next page.
+    let mut budget = super::MAX_BYTES as usize;
+    let previous = std::mem::take(&mut page.ends);
+    let mut sources = Vec::new();
+    let mut newest = std::collections::BinaryHeap::new();
+    let timestamp = |s: &str| s.get(..20).unwrap_or_default().to_owned();
+    for file in files {
+        let key = file.key();
+        let end = if previous.is_empty() {
+            u64::MAX
+        } else if let Some(end) = previous.get(&key) {
+            *end
+        } else {
+            continue;
+        };
+        if budget < 16384 {
+            let end = if end == u64::MAX && file.path.extension().is_none_or(|ext| ext != "gz") {
+                file.path.symlink_metadata()?.len()
+            } else {
+                end
+            };
+            if end > 0 {
+                page.ends.insert(key, end);
+            }
+            continue;
+        }
+        let scanned = archive::tail(&file.path, end, budget)?;
+        budget = budget.saturating_sub((scanned.end - scanned.next) as usize);
+        let mut next = scanned.next;
+        let mut rows = std::collections::VecDeque::new();
+        for (at, line) in scanned.rows {
+            if rows.len() == 500 {
+                next = rows.back().map(|(n, _)| *n).unwrap_or(0);
+                break;
+            }
+            if let Some(line) = checked(&file, line) {
+                rows.push_back((at, line));
+            }
+        }
+        if let Some((_, line)) = rows.front() {
+            page.ends.insert(key.clone(), scanned.end);
+            newest.push((timestamp(line), sources.len()));
+            sources.push(Candidates { key, rows, next });
+        } else if next > 0 {
+            page.ends.insert(key, next);
+        }
+    }
+    while lines.len() < 500 {
+        let Some((_, i)) = newest.pop() else {
+            break;
+        };
+        let row = &mut sources[i];
+        let (offset, line) = row.rows.pop_front().ok_or("missing log position")?;
+        lines.push(line);
+        let end = if let Some((_, next)) = row.rows.front() {
+            newest.push((timestamp(next), i));
+            offset
+        } else {
+            row.next
+        };
+        if end > 0 {
+            page.ends.insert(row.key.clone(), end);
+        } else {
+            page.ends.remove(&row.key);
+        }
+    }
+    if page.ends.len() > 16384 {
+        return Err("too many log files".into());
+    }
+    Ok(())
+}
+
 fn paginate_files(
     q: &Query,
     scopes: &BTreeSet<String>,
     lines: &mut Vec<String>,
     actor: &str,
     admin: bool,
-) -> Result<Option<String>> {
+    cutoff: &str,
+) -> Result<(Value, String)> {
     let kind = if q.log == "saved_access" {
         "access"
     } else {
         q.log.as_str()
     };
-    let files = archive::files(kind, scopes)?;
-    let access = matches!(kind, "access" | "default");
-    let filter = search::Search::parse(if access { &q.search } else { "" })?;
-    let mut end = u64::MAX;
-    let mut start = 0;
+    let access = kind == "access";
+    let filter = search::Search::parse(if matches!(kind, "access" | "default") {
+        &q.search
+    } else {
+        ""
+    })?;
     let today = super::day(now())?;
-    if !q.cursor.is_empty() {
-        let (key, pos) = q.cursor.split_once('.').ok_or("invalid log cursor")?;
-        end = pos.parse()?;
-        start = files
+    let mut files = archive::files(kind, scopes, admin && q.scope.is_empty())?;
+    files.retain(|f| f.day.as_str() >= cutoff);
+    let mut page = if let Some(pos) = &q.position {
+        if pos.day.as_str() < cutoff || pos.ends.is_empty() {
+            return Err("log position expired".into());
+        }
+        if !files
             .iter()
-            .position(|(_, _, p)| {
-                crate::management::account::hash(p.to_string_lossy().as_ref()) == key
-            })
-            .ok_or("log rotated")?;
-    }
-    let mut budget = 4 * 1024 * 1024;
-    for (_, scope, path) in files.into_iter().skip(start) {
-        if q.log != "saved_access"
-            && q.format != "history"
-            && q.cursor.is_empty()
-            && !(path.file_name().unwrap().to_string_lossy().contains(&today)
-                || archive::source(kind).is_some_and(|s| path.ends_with(format!("{s}.log"))))
+            .any(|f| f.day == pos.day && pos.ends.contains_key(&f.key()))
         {
-            continue;
+            return Err("log rotated".into());
         }
-        let token = crate::management::account::hash(path.to_string_lossy().as_ref());
-        if budget < 4096 || lines.len() >= 500 {
-            return Ok(Some(format!("{token}.{end}")));
+        pos.clone()
+    } else if q.format == "history" {
+        let before = if q.cursor.is_empty() {
+            &today
+        } else {
+            q.cursor
+                .strip_prefix("archives:")
+                .filter(|d| d.len() == 10 && *d <= today.as_str())
+                .ok_or("invalid cursor")?
+        };
+        files.retain(|f| !f.current && f.day.as_str() < before);
+        let Some(first) = files.first() else {
+            return Ok((Value::Null, String::new()));
+        };
+        Position {
+            day: first.day.clone(),
+            live: false,
+            ends: BTreeMap::new(),
         }
-        let (begin, rows) = archive::tail(&path, end, budget)?;
-        let label = path
-            .parent()
-            .and_then(|v| v.file_name())
-            .and_then(|s| s.to_str())
-            .and_then(|s| s.rsplit_once("-#"))
-            .map(|(s, _)| s);
-        let mut last = begin;
-        for (at, line) in rows {
-            if lines.len() >= 500 {
-                return Ok(Some(format!("{token}.{last}")));
-            }
-            last = at;
-            budget = budget.saturating_sub(line.len() + 1);
-            if line.chars().any(|c| c.is_control() && c != '\t') {
-                continue;
-            }
-            if access {
-                let Some(row) = search::Fields::parse(&line) else {
-                    continue;
-                };
-                if kind == "access" && !row.allowed(scopes, &scope, label)
-                    || !q.ip.is_empty() && q.ip != row.ip
-                    || !filter.matches(&row, &line)
-                {
-                    continue;
-                }
-                lines.push(line);
-            } else if kind == "audit" {
-                if let Some(safe) = search::audit(&line, admin, actor, scopes, &q.scope)
-                    && q.matches(&safe)
-                {
-                    lines.push(safe)
-                }
-            } else if q.matches(&line) {
-                lines.push(line)
-            }
+    } else {
+        files.retain(|f| if access { f.day == today } else { f.current });
+        let day = files
+            .first()
+            .map_or_else(|| today.clone(), |f| f.day.clone());
+        Position {
+            day,
+            live: true,
+            ends: BTreeMap::new(),
         }
-        if begin > 0 {
-            return Ok(Some(format!("{token}.{last}")));
-        }
-        end = u64::MAX;
-    }
-    Ok(None)
+    };
+    let more = !page.live && files.iter().any(|f| !f.current && f.day < page.day);
+    files.retain(|f| f.day == page.day);
+    merge_page(files, &mut page, lines, |file, line| {
+        checked_line(q, scopes, actor, admin, file, &filter, line)
+    })?;
+    let cursor = if !page.ends.is_empty() {
+        serde_json::to_value(&page)?
+    } else if page.live || more {
+        json!(format!("archives:{}", page.day))
+    } else {
+        Value::Null
+    };
+    Ok((cursor, page.day))
 }
 pub fn activity(db: &Connection, actor: &str, q: &Query) -> Result<Value> {
     let user = managed::actor(db, actor)?;
     let admin = administrator(&user);
-    let scope_labels = assigned_services(db, &user)?;
+    let mut scope_labels = assigned_services(db, &user, |_, _| {})?;
+    if admin {
+        scope_labels.insert("admin".into(), "Administration".into());
+        scope_labels.insert("global".into(), "Global".into());
+    }
     let mut allowed: BTreeSet<_> = scope_labels.keys().cloned().collect();
     if !q.scope.is_empty() {
         if !allowed.contains(&q.scope)
@@ -193,15 +324,26 @@ pub fn activity(db: &Connection, actor: &str, q: &Query) -> Result<Value> {
         }
     }
     if q.search.chars().count() > 256
-        || !q.ip.is_empty() && crate::access::address(&q.ip).is_err()
+        || q.ip.len() > 64
+        || !q
+            .ip
+            .bytes()
+            .all(|c| c.is_ascii_hexdigit() || matches!(c, b'.' | b':'))
+        || !matches!(q.result.as_str(), "" | "success" | "failed")
         || !matches!(q.format.as_str(), "" | "lines" | "history")
         || q.cursor.len() > 100
     {
         return Err("invalid log filter".into());
     }
     let mut lines = vec![];
-    let mut cursor = None;
-    let enabled = get(db, "settings", 1)?["monitoring_enabled"] != false;
+    let mut logins = vec![];
+    let mut cursor = Value::Null;
+    let mut date = super::day(now())?;
+    let settings = get(db, "settings", 1)?;
+    let enabled = settings["monitoring_enabled"] != false;
+    let cutoff =
+        super::day(now() - 86400 * settings["retention"].as_i64().unwrap_or(30).clamp(1, 365))?;
+    let interval = settings["log_interval"].as_u64().unwrap_or(30).clamp(1, 60);
     let kind = q.log.as_str();
     let visible = |v: &Value| {
         v["scope"].as_str().is_some_and(|s| {
@@ -214,7 +356,7 @@ pub fn activity(db: &Connection, actor: &str, q: &Query) -> Result<Value> {
     };
     match kind {
         "audit" => {
-            cursor = paginate_files(q, &allowed, &mut lines, actor, admin)?;
+            (cursor, date) = paginate_files(q, &allowed, &mut lines, actor, admin, &cutoff)?;
         }
         "login" | "logins" | "login_logs" => {
             let records = "login_logs";
@@ -230,24 +372,32 @@ pub fn activity(db: &Connection, actor: &str, q: &Query) -> Result<Value> {
             let mut position = end;
             while let Some(row) = rows.next()? {
                 if lines.len() >= 500 {
-                    cursor = Some(position.to_string());
+                    cursor = Value::String(position.to_string());
                     break;
                 }
                 position = row.get(0)?;
                 let record: Value = serde_json::from_str(row.get_ref(1)?.as_str()?)?;
-                if !visible(&record) {
+                if !visible(&record)
+                    || !record["ip"].as_str().is_some_and(|ip| ip.contains(&q.ip))
+                    || !q.result.is_empty() && record["success"] != (q.result == "success")
+                {
                     continue;
                 }
-                let line = format(&record)?;
-                if q.matches(&line) {
-                    lines.push(line);
-                }
+                // Do not forward submitted names, identities or challenge data.
+                logins.push(
+                    json!({"at":record["at"],"scope":record["scope"],"ip":record["ip"],
+                    "success":record["success"]==true,"setup":record["setup"]==true}),
+                );
+                lines.push(format(&record)?);
             }
         }
         "access" | "saved_access"
-            if kind == "saved_access" || q.format == "history" || q.window == "1" =>
+            if kind == "saved_access"
+                || q.format == "history"
+                || q.window == "1"
+                || q.format == "lines" =>
         {
-            cursor = paginate_files(q, &allowed, &mut lines, actor, admin)?;
+            (cursor, date) = paginate_files(q, &allowed, &mut lines, actor, admin, &cutoff)?;
         }
         "" | "access" => {
             let filter = search::Search::parse(&q.search)?;
@@ -280,19 +430,47 @@ pub fn activity(db: &Connection, actor: &str, q: &Query) -> Result<Value> {
             }
         }
         kind if admin && archive::source(kind).is_some() => {
-            cursor = paginate_files(q, &allowed, &mut lines, actor, admin)?;
+            (cursor, date) = paginate_files(q, &allowed, &mut lines, actor, admin, &cutoff)?;
         }
         _ => return Err("access denied".into()),
     }
     lines.reverse();
     Ok(
-        json!({"lines":lines,"cursor":cursor,"day":super::day(now())?,"scopes":scope_labels,"enabled":enabled}),
+        json!({"lines":lines,"logins":logins,"cursor":cursor,"day":date,"scopes":scope_labels,"enabled":enabled,"interval":interval}),
     )
 }
 pub fn history(db: &Connection, actor: &str, days: i64) -> Result<Value> {
     let user = managed::actor(db, actor)?;
     let mut series = BTreeMap::new();
-    let labels = assigned_services(db, &user)?;
+    let mut counts = json!({"hosts":0,"streams":0,"active":0,"locks":0});
+    let mut recent = std::collections::VecDeque::with_capacity(10);
+    let labels = assigned_services(db, &user, |kind, row| {
+        counts[kind] = json!(counts[kind].as_u64().unwrap_or_default() + 1);
+        if row["enabled"] != false {
+            counts["active"] = json!(counts["active"].as_u64().unwrap_or_default() + 1)
+        }
+        if recent.len() == 10 {
+            recent.pop_back();
+        }
+        recent.push_front(json!({"kind":kind,"id":row["id"],"name":row["name"],
+            "active":row["enabled"]!=false,"port":row["incoming_port"],
+            "domains":row["domains"],"login":row["login"]}));
+    })?;
+    let admin = administrator(&user);
+    let mut attempts = vec![];
+    let mut events = db.prepare(
+        "SELECT payload FROM records WHERE kind='login_logs' ORDER BY id DESC LIMIT 20000",
+    )?;
+    let mut logins = events.query([])?;
+    while let Some(row) = logins.next()? {
+        let v: Value = serde_json::from_str(row.get_ref(0)?.as_str()?)?;
+        if admin || v["scope"].as_str().is_some_and(|s| labels.contains_key(s)) {
+            attempts.push(json!({"at":v["at"],"ip":v["ip"],"success":v["success"]==true}));
+            if attempts.len() == 6 {
+                break;
+            }
+        }
+    }
     let (size, count) = if days == 7 { (86400, 7) } else { (3600, 24) };
     let start = (now() / size - count + 1) * size;
     let mut totals = vec![[0i64; 5]; count as usize];
@@ -317,18 +495,6 @@ pub fn history(db: &Connection, actor: &str, days: i64) -> Result<Value> {
             table[i][j] = table[i][j].saturating_add(value);
         }
     }
-    let mut metrics = counters();
-    let mut counts = json!({"hosts":0,"streams":0,"active":0,"locks":0});
-    for kind in ["hosts", "streams"] {
-        for row in all(db, kind)? {
-            if labels.contains_key(&format!("{kind}:{}", id(&row)?)) {
-                counts[kind] = json!(counts[kind].as_i64().unwrap_or_default() + 1);
-                if row["enabled"] != false {
-                    counts["active"] = json!(counts["active"].as_i64().unwrap_or_default() + 1)
-                }
-            }
-        }
-    }
     counts["locks"] = json!(
         all(db, "locks")?
             .iter()
@@ -338,11 +504,80 @@ pub fn history(db: &Connection, actor: &str, days: i64) -> Result<Value> {
                 && l["expires_at"].as_i64().is_none_or(|t| t > now()))
             .count()
     );
-    let enabled = get(db, "settings", 1)?["monitoring_enabled"] != false;
-    if !administrator(&user) {
-        metrics = Value::Null;
-    }
+    let settings = get(db, "settings", 1)?;
+    let enabled = settings["monitoring_enabled"] != false;
+
     Ok(
-        json!({"enabled":enabled,"counts":counts,"start":start,"step":size,"totals":totals,"services":series,"names":labels,"metrics":metrics}),
+        json!({"enabled":enabled,"native":administrator(&user) && settings["native_metrics"]!=false,
+            "window":settings["log_interval"],"counts":counts,"start":start,"step":size,"totals":totals,"services":series,"names":labels,"recent":recent,"attempts":attempts}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs::{File, OpenOptions};
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    // Port of the shared live-window and filtering cases in logbook_test.
+    #[test]
+    fn merged_live_offsets_survive_appends_and_keep_each_scoped_line_once() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("log-{}", managed::random_hex::<12>()?));
+        archive::directory(&root, true)?;
+        let mut expected = Vec::new();
+        let mut files = Vec::new();
+        let mut scopes = BTreeSet::new();
+        for host in 1..=2 {
+            let path = root.join(format!("{host}.log"));
+            let scope = format!("hosts:{host}");
+            scopes.insert(scope.clone());
+            let mut out = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&path)?;
+            for i in 0..620 {
+                let t = stamp(1800000000 + 2 * i + host)?;
+                writeln!(out, "{t} {scope} 192.0.2.1 GET 200 0")?;
+                let line = format!("{t} {scope} 192.0.2.1 GET 502 {i}");
+                writeln!(out, "{line}")?;
+                expected.push(line);
+            }
+            files.push(archive::LogFile {
+                day: super::super::day(1800000000)?,
+                scope,
+                path,
+                current: false,
+            });
+        }
+        let query = Query {
+            log: "access".into(),
+            ip: "192.0.2.1".into(),
+            search: "5xx".into(),
+            ..Default::default()
+        };
+        let filter = search::Search::parse(&query.search)?;
+        let mut pos = Position {
+            day: files[0].day.clone(),
+            live: true,
+            ends: BTreeMap::new(),
+        };
+        let mut result = vec![];
+        for size in [500, 500, 240] {
+            let mut lines = vec![];
+            merge_page(files.clone(), &mut pos, &mut lines, |file, line| {
+                checked_line(&query, &scopes, "operator", false, file, &filter, line)
+            })?;
+            assert_eq!(lines.len(), size);
+            result.extend(lines);
+            let mut out = File::options().append(true).open(&files[0].path)?;
+            writeln!(out, "2027-01-15T10:00:00Z hosts:1 192.0.2.1 GET 502 9000")?;
+        }
+        assert!(pos.ends.is_empty());
+        expected.sort_unstable_by(|a, b| b.cmp(a));
+        assert_eq!(result, expected);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
 }

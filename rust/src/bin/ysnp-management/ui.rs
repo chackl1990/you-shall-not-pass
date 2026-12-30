@@ -99,11 +99,48 @@ pub(super) fn login(csrf: &str, message: &str) -> String {
     )
 }
 
+#[derive(Default, Deserialize)]
+pub(super) struct Software {
+    current: Option<String>,
+    angie: Option<String>,
+    restart: bool,
+}
+impl Software {
+    fn labels(&self) -> String {
+        let version = self
+            .current
+            .as_deref()
+            .filter(|v| v.len() == 40 && v.bytes().all(|c| c.is_ascii_hexdigit()))
+            .map_or(env!("CARGO_PKG_VERSION"), |v| &v[..12]);
+        let angie = self
+            .angie
+            .as_deref()
+            .filter(|v| !v.is_empty())
+            .unwrap_or("—");
+        let rust = env!("YSNP_RUST_VERSION");
+        format!(
+            "<dt>YouShallNotPass</dt><dd>{version}</dd><dt>Rust</dt><dd>{rust}</dd><dt>Angie</dt><dd>{}</dd>",
+            escape(angie)
+        )
+    }
+}
+// The projection belongs to the current authenticated request. Empty is
+// used for preview pages and when the supervisor has no published version.
+thread_local! {
+    static VERSIONS: std::cell::RefCell<Software> = std::cell::RefCell::default();
+}
+pub(super) fn software(value: Software) {
+    VERSIONS.replace(value);
+}
+
 fn nav_link(current: &str, path: &str, label: &str, icon: &str) -> String {
     let badge = if path == "/updates" && MANAGED.get().is_some() {
-        r#"<span id="restart-dot" class="ms-2 status-dot bg-orange" role="status" title="Restart required" aria-label="Restart required" hidden></span>"#
+        let visibility = VERSIONS.with_borrow(|v| if v.restart { "" } else { " hidden" });
+        format!(
+            r#"<span id="restart-dot" class="ms-2 status-dot bg-orange" role="status" title="Restart required" aria-label="Restart required"{visibility}></span>"#
+        )
     } else {
-        ""
+        String::new()
     };
     let active = if current == path {
         r#" selected" aria-current="page"#
@@ -266,7 +303,7 @@ pub(super) fn workspace(
     } else {
         String::new()
     };
-    let version = env!("CARGO_PKG_VERSION");
+    let versions = VERSIONS.with_borrow(Software::labels);
     let banner = if managed {
         ""
     } else {
@@ -276,11 +313,6 @@ pub(super) fn workspace(
         "Rust · Angie OSS"
     } else {
         "Private testing only"
-    };
-    let live = if managed && current == "/" {
-        r#"<script src="/_gate/live.js" defer></script>"#
-    } else {
-        ""
     };
     format!(
         r##"<!doctype html>
@@ -295,7 +327,6 @@ pub(super) fn workspace(
   <link rel="stylesheet" href="/_gate/gate.css">
   <script src="/_gate/tabler.min.js" defer></script>
   <script src="/_gate/gate.js" defer></script>
-  {live}
   <script src="/_gate/diagnostics.js" defer></script>
   <script src="/_gate/forms.js" defer></script>
   <script src="/login/auth.js" defer></script>
@@ -323,7 +354,7 @@ pub(super) fn workspace(
           {maintenance}
         </ul>
         <dl class="sidebar-versions" aria-label="Software versions">
-          <dt>YouShallNotPass</dt><dd>{version}</dd>
+          {versions}
         </dl>
       </nav>
     </div>

@@ -234,6 +234,14 @@ pub(crate) fn project(access: &Value, sample: &Value, now: i64) -> Value {
         ] {
             out[field] = sample[field].clone();
         }
+        // Keep the dashboard's legacy field names while exposing Angie metrics.
+        if let Some(system) = out["system"].as_object_mut() {
+            for suffix in ["cpu_percent", "rss_bytes"] {
+                if let Some(value) = system.get(&format!("angie_{suffix}")).cloned() {
+                    system.insert(format!("nginx_{suffix}"), value);
+                }
+            }
+        }
     }
     out
 }

@@ -2,6 +2,7 @@
 !LICENSE
 !rust/Cargo.toml
 !rust/Cargo.lock
+!rust/build.rs
 !rust/src/**/*.rs
 !dockerbuild/update-signing.pub
 !dockerbuild/rust/ysnp.conf
@@ -28,3 +29,6 @@
 !app/public/locations.js
 !app/public/locations.css
 !app/catalog/feeds.json
+
+!app/public/monitoring.css
+!app/public/monitoring.js

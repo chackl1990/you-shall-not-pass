@@ -178,11 +178,17 @@ impl<'a> Fields<'a> {
         }
         Some(fields)
     }
-    pub fn allowed(&self, scopes: &BTreeSet<String>, folder: &str, label: Option<&str>) -> bool {
+    pub fn authorized(
+        &self,
+        scopes: &BTreeSet<String>,
+        folder: &str,
+        label: Option<&str>,
+        all: bool,
+    ) -> bool {
         if service(self.label) {
-            (folder.is_empty() || folder == self.label) && scopes.contains(self.label)
+            (folder.is_empty() || folder == self.label) && (all || scopes.contains(self.label))
         } else {
-            label == Some(self.label) && scopes.contains(folder)
+            label == Some(self.label) && (all || scopes.contains(folder))
         }
     }
 }
@@ -361,8 +367,8 @@ mod tests {
             let mut selected = String::new();
             for (i, line) in lines.iter().enumerate() {
                 let row = Fields::parse(line).ok_or("invalid log")?;
-                assert!(row.allowed(&allowed, "hosts:7", Some("Managed")));
-                assert!(!row.allowed(&allowed, "hosts:8", Some("Managed")));
+                assert!(row.authorized(&allowed, "hosts:7", Some("Managed"), false));
+                assert!(!row.authorized(&allowed, "hosts:8", Some("Managed"), false));
                 if filter.matches(&row, line) {
                     selected.push_str(&(i + 1).to_string())
                 }

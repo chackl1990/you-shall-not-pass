@@ -3,11 +3,11 @@
 FROM rust:1.101.0-alpine3.24@sha256:35e1d77c3d3b5ba76e45a220f399bb331f6fdec5542b902bbbf76f4cd5c925ac AS build
 RUN apk add --no-cache build-base
 WORKDIR /src/rust
-COPY rust/Cargo.toml rust/Cargo.lock ./
+COPY rust/Cargo.toml rust/Cargo.lock rust/build.rs ./
 COPY rust/src/ src/
 COPY app/catalog/feeds.json /src/app/catalog/
 COPY app/public/access.js app/public/locations.js app/public/locations.css app/public/auth.js app/public/certificates.js app/public/form.css app/public/form.js app/public/stream.js /src/app/public/
-COPY app/public/mark.svg app/public/icon.svg app/public/tabler.min.css app/public/tabler.min.js app/public/gate.css /src/app/public/
+COPY app/public/mark.svg app/public/icon.svg app/public/tabler.min.css app/public/tabler.min.js app/public/gate.css app/public/monitoring.css app/public/monitoring.js /src/app/public/
 COPY dockerbuild/update-signing.pub /src/dockerbuild/update-signing.pub
 # Initial build only. No compiler, source or scripts go into the runtime.
 ARG CARGO_BUILD_JOBS

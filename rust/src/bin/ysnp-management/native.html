@@ -1,0 +1,57 @@
+      <section id="angie-native" class="border-top p-3" aria-label="Angie metrics">
+        <h3 class="card-title mb-1">Angie OSS · Traffic and TLS</h3>
+        <p class="small text-secondary mb-3">Latency in milliseconds since counters started excludes successful WebSockets and recognized streaming responses. Upstream time covers the last attempt. A dash indicates missing data or a percentile above 60 seconds.</p>
+        <div class="row g-3">
+            <div class="col-6 col-xl-3"><h4 class="mb-2">Request latency</h4>
+              <dl class="mb-0">
+                  <div class="d-flex justify-content-between gap-2"><dt class="text-secondary fw-normal">MEAN</dt><dd class="mb-1 fw-semibold" data-native="request_mean">—</dd></div>
+                  <div class="d-flex justify-content-between gap-2"><dt class="text-secondary fw-normal">P50</dt><dd class="mb-1 fw-semibold" data-native="request_p50">—</dd></div>
+                  <div class="d-flex justify-content-between gap-2"><dt class="text-secondary fw-normal">P95</dt><dd class="mb-1 fw-semibold" data-native="request_p95">—</dd></div>
+                  <div class="d-flex justify-content-between gap-2"><dt class="text-secondary fw-normal">P99</dt><dd class="mb-1 fw-semibold" data-native="request_p99">—</dd></div>
+              </dl>
+            </div>
+            <div class="col-6 col-xl-3"><h4 class="mb-2">Upstream latency</h4>
+              <dl class="mb-0">
+                  <div class="d-flex justify-content-between gap-2"><dt class="text-secondary fw-normal">MEAN</dt><dd class="mb-1 fw-semibold" data-native="upstream_mean">—</dd></div>
+                  <div class="d-flex justify-content-between gap-2"><dt class="text-secondary fw-normal">P50</dt><dd class="mb-1 fw-semibold" data-native="upstream_p50">—</dd></div>
+                  <div class="d-flex justify-content-between gap-2"><dt class="text-secondary fw-normal">P95</dt><dd class="mb-1 fw-semibold" data-native="upstream_p95">—</dd></div>
+                  <div class="d-flex justify-content-between gap-2"><dt class="text-secondary fw-normal">P99</dt><dd class="mb-1 fw-semibold" data-native="upstream_p99">—</dd></div>
+              </dl>
+            </div>
+            <div class="col-6 col-xl-3"><h4 class="mb-2">TLS handshakes</h4>
+              <dl class="mb-0">
+                  <div class="d-flex justify-content-between gap-2"><dt class="text-secondary fw-normal">Successful</dt><dd class="mb-1 fw-semibold" data-native="handshaked">—</dd></div>
+                  <div class="d-flex justify-content-between gap-2"><dt class="text-secondary fw-normal">Resumed</dt><dd class="mb-1 fw-semibold" data-native="reuses">—</dd></div>
+                  <div class="d-flex justify-content-between gap-2"><dt class="text-secondary fw-normal">Failed</dt><dd class="mb-1 fw-semibold" data-native="failed">—</dd></div>
+                  <div class="d-flex justify-content-between gap-2"><dt class="text-secondary fw-normal">Timed out</dt><dd class="mb-1 fw-semibold" data-native="timedout">—</dd></div>
+              </dl>
+            </div>
+            <div class="col-6 col-xl-3"><h4 class="mb-2">Server activity</h4>
+              <dl class="mb-0">
+                  <div class="d-flex justify-content-between gap-2"><dt class="text-secondary fw-normal">In flight</dt><dd class="mb-1 fw-semibold" data-native="processing">—</dd></div>
+                  <div class="d-flex justify-content-between gap-2"><dt class="text-secondary fw-normal">Upstream failures</dt><dd class="mb-1 fw-semibold" data-native="failures">—</dd></div>
+                  <div class="d-flex justify-content-between gap-2"><dt class="text-secondary fw-normal">Slab pages used</dt><dd class="mb-1 fw-semibold" data-native="pages">—</dd></div>
+                  <div class="d-flex justify-content-between gap-2"><dt class="text-secondary fw-normal">Total slab pages</dt><dd class="mb-1 fw-semibold" data-native="capacity">—</dd></div>
+              </dl>
+            </div>
+        </div>
+        <h4 class="mt-3 mb-2">Standing connections</h4>
+        <div class="table-responsive">
+          <table class="table table-sm mb-0" aria-label="Standing connections">
+            <thead><tr><th>Type</th><th class="text-end">Open now</th><th class="text-end">Opened total</th><th class="text-end">Closed total</th></tr></thead>
+            <tbody>
+                <tr><td>WebSockets</td>
+                    <td class="text-end fw-semibold" data-native="standing_websocket_active">—</td>
+                    <td class="text-end fw-semibold" data-native="standing_websocket_opened">—</td>
+                    <td class="text-end fw-semibold" data-native="standing_websocket_closed">—</td>
+                </tr>
+                <tr><td>Other HTTP streams</td>
+                    <td class="text-end fw-semibold" data-native="standing_stream_active">—</td>
+                    <td class="text-end fw-semibold" data-native="standing_stream_opened">—</td>
+                    <td class="text-end fw-semibold" data-native="standing_stream_closed">—</td>
+                </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="small text-secondary mt-2 mb-0">Open counts are estimated from successful opens and closes since collection started. TCP/UDP relay connections are shown separately.</p>
+      </section>

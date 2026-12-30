@@ -121,90 +121,247 @@ fn settings(e: &Editor<'_>, view: &Value) -> Result<String> {
 fn number(v: &Value) -> u64 {
     v.as_u64().unwrap_or(0)
 }
-fn traffic_row(out: &mut String, scope: &str, name: &str) -> Result<()> {
-    let path = if scope == "default" {
-        "/logs?log=default".to_string()
-    } else {
-        format!("/logs?log=saved_access&amp;scope={}", escape(scope))
-    };
+// Dashboard data uses the existing counter names for Prometheus and
+// browser compatibility. Display names follow the Rust service roles.
+fn chart(
+    out: &mut String,
+    key: &str,
+    label: &str,
+    kind: &str,
+    field: &str,
+    unit: &str,
+    transfer: bool,
+) -> Result<()> {
     write!(
         out,
-        r#"<tr data-traffic-host="{}"><td><a href="{path}">{}</a></td>"#,
-        escape(scope),
-        escape(name)
+        include_str!("chart.html"),
+        protocol = if transfer {
+            format!(r#"data-protocol="{key}""#)
+        } else {
+            String::new()
+        },
+        marker = if kind == "cpu" {
+            format!(r#"data-resource="{key}""#)
+        } else {
+            String::new()
+        },
+        label = label,
+        kind = kind,
+        field = field,
+        series = format_args!("{key}-{kind}"),
+        unit = unit
     )?;
-    for (field, term) in [
-        ("requests", ""),
-        ("info", "1xx"),
-        ("success", "2xx"),
-        ("redirect", "3xx"),
-        ("client_errors", "4xx"),
-        ("server_errors", "5xx"),
-        ("received", ""),
-        ("bytes", ""),
-    ] {
-        write!(
-            out,
-            r#"<td><a href="{path}&amp;search={term}" data-host-field="{field}">—</a></td>"#
-        )?;
-    }
-    out.push_str("</tr>");
     Ok(())
 }
-fn history(view: &Value) -> Result<String> {
-    if view["enabled"] != true {
-        return Ok(r#"<p class="alert alert-warning">Monitoring is off. New access events are paused.</p>"#.into());
-    }
-    let mut html = String::from(
-        r#"<section class="card mt-4" id="http-history"><div class="card-header"><h2 class="card-title me-auto">HTTP history</h2><a href="/monitoring/history" class="btn btn-sm">24 hours</a><a href="/monitoring/history?days=7" class="btn btn-sm ms-1">7 days</a></div>"#,
-    );
-    let step = number(&view["step"]);
-    let start = number(&view["start"]);
-    let rows = view["totals"].as_array().ok_or("missing history")?;
-    let max = rows.iter().map(|v| number(&v[0])).max().unwrap_or(0).max(1);
-    html.push_str(r#"<div class="card-body"><svg viewBox="0 0 720 112" width="100%" height="112" preserveAspectRatio="none" aria-label="HTTP requests by time period" role="img" class="text-azure">"#);
-    let width = 720 / rows.len().max(1);
-    for (i, v) in rows.iter().enumerate() {
-        let count = number(&v[0]);
-        let h = (count as f64 / max as f64 * 105.0) as usize;
+fn system_charts(native: bool) -> Result<String> {
+    let mut system = String::new();
+    for (key, label) in [
+        ("container", "Container"),
+        ("nginx", "Angie"),
+        ("ruby_management", "Management"),
+        ("ruby_public", "Public"),
+        ("ruby_relay", "Relay"),
+    ] {
+        let marker = if key == "ruby_relay" {
+            "hidden data-relay"
+        } else {
+            ""
+        };
         write!(
-            html,
-            r#"<rect x="{}" y="{}" width="{}" height="{h}" fill="currentColor"><title>{count} requests</title></rect>"#,
-            i * width + 2,
-            110 - h,
-            width.saturating_sub(4)
+            system,
+            r#"<section class="resource-series" {marker} aria-label="{label} resources"><h4>{label}</h4>"#
         )?;
+        chart(
+            &mut system,
+            key,
+            label,
+            "cpu",
+            &format!("{key}_cpu_percent"),
+            "CPU",
+            false,
+        )?;
+        let (field, unit) = if key == "container" {
+            ("container_memory_bytes".to_string(), "RAM")
+        } else {
+            (format!("{key}_rss_bytes"), "RSS")
+        };
+        chart(&mut system, key, label, "memory", &field, unit, false)?;
+        system.push_str("</section>");
     }
-    html.push_str(r#"</svg></div><div class="table-responsive"><table class="table table-vcenter"><thead><tr><th>Starting at</th><th>Requests</th><th>4xx</th><th>5xx</th><th>Sent</th><th>Received</th></tr></thead><tbody>"#);
-    for (i, v) in rows.iter().enumerate().rev() {
-        let at = start + step * i as u64;
+    let mut transfer = String::new();
+    for (key, label) in [("tcp", "TCP"), ("udp", "UDP")] {
         write!(
-            html,
-            r#"<tr><td><time data-time="{at}">{at}</time></td><td>{}</td><td>{}</td><td>{}</td><td>{} B</td><td>{} B</td></tr>"#,
-            number(&v[0]),
-            number(&v[1]),
-            number(&v[2]),
-            number(&v[3]),
-            number(&v[4])
+            transfer,
+            r#"<section class="resource-series" aria-label="{label} transfer"><h4>{label} <span data-resource="{key}">—</span></h4>"#
         )?;
-    }
-    html.push_str(r#"</tbody></table></div></section><section class="card mt-3"><div class="card-header"><h2 class="card-title">Service totals</h2></div><div class="table-responsive"><table class="table"><thead><tr><th>Service</th><th>Requests</th><th>4xx</th><th>5xx</th><th>Sent</th><th>Received</th></tr></thead><tbody>"#);
-    for (scope, values) in view["services"].as_object().into_iter().flatten() {
-        let mut totals = [0u64; 5];
-        for v in values.as_array().into_iter().flatten() {
-            for (i, item) in totals.iter_mut().enumerate() {
-                *item = item.saturating_add(number(&v[i]));
-            }
+        for (dir, unit) in [("upstream", "↑ To backend"), ("downstream", "↓ To client")] {
+            chart(
+                &mut transfer,
+                key,
+                label,
+                dir,
+                &format!("{dir}_bytes_total"),
+                unit,
+                true,
+            )?;
         }
-        let [total, client, server, sent, received] = totals;
+        transfer.push_str("</section>");
+    }
+    let mut html = format!(
+        include_str!("resources.html"),
+        system = system,
+        transfer = transfer
+    );
+    if native {
+        html.push_str(include_str!("native.html"));
+    }
+    Ok(html)
+}
+fn dashboard(view: &Value, admin: bool) -> Result<String> {
+    let mut rows = String::new();
+    let mut cells = String::new();
+    for field in [
+        "requests",
+        "info",
+        "success",
+        "redirect",
+        "client_errors",
+        "server_errors",
+        "received",
+        "bytes",
+    ] {
+        write!(cells, r#"<td data-field="{field}">—</td>"#)?;
+    }
+    if admin {
         write!(
-            html,
-            r#"<tr><td><a href="/logs?scope={}">{}</a></td><td>{total}</td><td>{client}</td><td>{server}</td><td>{sent} B</td><td>{received} B</td></tr>"#,
-            escape(scope),
-            escape(view["names"][scope].as_str().unwrap_or(""))
+            rows,
+            r#"<tr data-sort-fixed data-host-scope="default" class="table-secondary"><td class="record-id">—</td><td class="text-start"><strong>Unassigned</strong><div class="small text-secondary">Default site · excluded from service totals</div><a href="/logs?log=default">View logs</a></td>{cells}</tr>"#
         )?;
     }
-    html.push_str("</tbody></table></div></section>");
+    for (scope, name) in view["names"].as_object().into_iter().flatten() {
+        let Some(n) = scope.strip_prefix("hosts:") else {
+            continue;
+        };
+        let id = record_id(n)?;
+        let name = escape(
+            name.as_str()
+                .unwrap_or_default()
+                .trim_end_matches(&format!(" · {scope}")),
+        );
+        write!(
+            rows,
+            r#"<tr data-edit="/hosts/{id}" data-host-scope="hosts:{id}"><td class="record-id">{id}</td>
+<td class="text-start text-break"><a href="/hosts/{id}">{name}</a><br><a class="small" href="/logs?log=access&amp;scope=hosts:{id}">View logs</a></td>{cells}</tr>"#
+        )?;
+    }
+    let hosts = if rows.is_empty() {
+        String::new()
+    } else {
+        format!(include_str!("traffic.html"), rows = rows)
+    };
+    Ok(format!(
+        include_str!("dashboard.html"),
+        scope = if admin {
+            "All services"
+        } else {
+            "Assigned services"
+        },
+        window = view["window"].as_u64().unwrap_or(30).clamp(10, 60),
+        prometheus = if admin {
+            r#"<a href="/monitoring" class="monitor-setup">Prometheus ↗</a>"#
+        } else {
+            ""
+        },
+        resources = if admin {
+            system_charts(view["native"] == true)?
+        } else {
+            String::new()
+        },
+        hosts = hosts,
+        countries = if admin {
+            include_str!("countries.html")
+        } else {
+            ""
+        }
+    ))
+}
+
+#[path = "report/history.rs"]
+mod history;
+fn services(view: &Value, admin: bool) -> Result<String> {
+    let mut html = String::from(
+        r#"<div class="row row-cards">
+<div class="col-xl-8"><div class="card"><div class="card-header"><h2 class="card-title">Services</h2>"#,
+    );
+    if admin {
+        html.push_str(
+            r#"<a class="ms-auto btn btn-primary btn-sm" href="/hosts/new">+ Add host</a>"#,
+        );
+    }
+    html.push_str("</div>");
+    let recent = view["recent"].as_array().ok_or("missing services")?;
+    if recent.is_empty() {
+        html.push_str(r#"<div class="empty py-5"><h3>No services yet</h3>"#);
+        if admin {
+            html.push_str(r#"<p class="text-secondary">Route a domain to a service or review an existing NPM installation.</p><a class="btn" href="/migration">Preview NPM import</a>"#);
+        }
+    } else {
+        html.push_str(r#"<div class="list-group list-group-flush">"#);
+        for service in recent {
+            let stream = service["kind"] == "streams";
+            let kind = if stream { "streams" } else { "hosts" };
+            let id = number(&service["id"]);
+            let name = escape(service["name"].as_str().unwrap_or_default());
+            let login = escape(service["login"].as_str().unwrap_or_default());
+            let status = if service["active"] == true {
+                "green"
+            } else {
+                "secondary"
+            };
+            let description = if stream {
+                number(&service["port"]).to_string()
+            } else {
+                escape(
+                    &service["domains"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                )
+            };
+            write!(
+                html,
+                r#"<a class="list-group-item list-group-item-action d-flex align-items-center gap-3" href="/{kind}/{id}">
+<span class="status-dot bg-{status}"></span><div class="flex-fill text-break"><strong>{name}</strong><div class="text-secondary small">{description}</div></div><span class="badge bg-blue-lt">{login}</span></a>"#
+            )?;
+        }
+    }
+    html.push_str(r#"</div></div></div><div class="col-xl-4"><div class="card">
+<div class="card-header"><h2 class="card-title">Management · Sign-ins</h2><a href="/logs?log=login" class="ms-auto">View log</a></div>"#);
+    let attempts = view["attempts"].as_array().ok_or("missing sign-ins")?;
+    if attempts.is_empty() {
+        html.push_str(
+            r#"<div class="card-body text-secondary">No sign-in attempts recorded.</div>"#,
+        );
+    }
+    for event in attempts {
+        let ip = escape(event["ip"].as_str().unwrap_or_default());
+        let at = number(&event["at"]);
+        let (color, state) = if event["success"] == true {
+            ("green", "Success")
+        } else {
+            ("red", "Failed")
+        };
+        write!(
+            html,
+            r#"<div class="card-body py-3 d-flex align-items-center justify-content-between">
+<div class="text-break">{ip}<br><time class="small text-secondary" data-time="{at}"></time></div>
+<span class="badge bg-{color}-lt">{state}</span></div>"#
+        )?;
+    }
+    html.push_str("</div></div></div>");
     Ok(html)
 }
 impl Console {
@@ -273,26 +430,35 @@ impl Console {
         actor: &admin::Administrator,
         csrf: &str,
         path: &str,
+        period: Option<&str>,
     ) -> Result<String> {
         let view = self.perform(
             &actor.name,
             Operation::History {
-                days: if path.ends_with("days=7") { 7 } else { 1 },
+                days: if period == Some("week") || path.ends_with("days=7") {
+                    7
+                } else {
+                    1
+                },
             },
         )?;
         if view.get("error").is_some() {
             return Ok(response("503 Service Unavailable", "", ""));
+        }
+        let history = history::render(&view)?;
+        if path == "/monitoring/history" && period.is_some() {
+            return Ok(response("200 OK", "", &history));
         }
         let mut html = String::new();
         if path == "/" {
             if actor.admin {
                 html.push_str(&self.latest_diagnostic());
             }
-            html.push_str(r#"<div class="row row-cards">"#);
+            html.push_str(r#"<div class="row row-cards mb-4">"#);
             for (name, k, url) in [
                 ("Hosts", "hosts", "/hosts"),
                 ("Streams", "streams", "/streams"),
-                ("Active services", "active", "/logs"),
+                ("Active services", "active", "/hosts"),
                 ("Sign-in locks", "locks", "/security"),
             ] {
                 write!(
@@ -303,89 +469,23 @@ impl Console {
             }
             html.push_str("</div>");
             if view["enabled"] == true {
-                html.push_str(r#"<section id="live-traffic" class="card mt-4" aria-labelledby="traffic-heading">
-<div class="card-header gap-2"><h2 id="traffic-heading" class="card-title me-auto">Service traffic</h2><span class="text-secondary" id="traffic-window" role="status">Connecting…</span></div>
-<div class="card-body row g-3">"#);
-                for (field, label) in [
-                    ("requests_per_second", "Requests/s"),
-                    ("received_per_second", "Received/s"),
-                    ("bytes_per_second", "Sent/s"),
-                    ("average_ms", "Mean response time"),
-                    ("client_errors", "4xx"),
-                    ("server_errors", "5xx"),
-                ] {
-                    write!(
-                        html,
-                        r#"<div class="col-6 col-md-4 col-xl-2"><div class="subheader">{label}</div><div class="h2 mt-1 mb-0" data-traffic="{field}">—</div></div>"#
-                    )?;
-                }
-                html.push_str(r#"</div><div class="table-responsive"><table class="table table-vcenter mb-0"><thead><tr><th>Host</th><th>Requests</th><th>1xx</th><th>2xx</th><th>3xx</th><th>4xx</th><th>5xx</th><th>Received</th><th>Sent</th></tr></thead><tbody>"#);
-                for (scope, name) in view["names"]
-                    .as_object()
-                    .into_iter()
-                    .flatten()
-                    .filter(|(k, _)| k.starts_with("hosts:"))
-                {
-                    traffic_row(&mut html, scope, name.as_str().unwrap_or_default())?;
-                }
-                if actor.admin {
-                    traffic_row(&mut html, "default", "Unassigned HTTP")?;
-                }
-                html.push_str("</tbody></table></div></section>");
-            }
-            if actor.admin && view["enabled"] == true {
-                html.push_str(r#"<details class="card mt-3"><summary class="card-header"><span class="card-title me-auto">Countries</span>Rejected TLS handshakes <span class="ms-2" id="rejected-tls">—</span></summary><div class="table-responsive"><table class="table table-vcenter"><thead><tr><th>Country</th><th>Rejected TLS</th><th>Unassigned HTTP</th><th>Host 4xx</th><th>Host 5xx</th></tr></thead><tbody id="traffic-countries"></tbody></table></div></details>"#);
-                ui::live_monitoring(&mut html);
-                html.push_str(r#"<div class="row row-cards mt-1">"#);
-                for (key, name, labels) in [
-                    (
-                        "system",
-                        "Container",
-                        vec![
-                            ("container_cpu_percent", "CPU (%)"),
-                            ("container_memory_bytes", "Memory"),
-                            ("container_memory_limit_bytes", "Memory limit"),
-                        ],
-                    ),
-                    (
-                        "tcp",
-                        "TCP",
-                        vec![
-                            ("0", "Active"),
-                            ("1", "Opened"),
-                            ("2", "Rejected"),
-                            ("3", "Sent"),
-                            ("4", "Received"),
-                        ],
-                    ),
-                    (
-                        "udp",
-                        "UDP",
-                        vec![
-                            ("0", "Active"),
-                            ("1", "Opened"),
-                            ("2", "Rejected"),
-                            ("3", "Sent"),
-                            ("4", "Received"),
-                        ],
-                    ),
-                ] {
-                    write!(
-                        html,
-                        r#"<div class="col-lg-4"><div class="card card-body h-100"><h3>{name}</h3>"#
-                    )?;
-                    for (field, title) in labels {
-                        write!(
-                            html,
-                            r#"<div class="d-flex justify-content-between"><span>{title}</span><strong data-extra="{key}.{field}">—</strong></div>"#
-                        )?;
-                    }
-                    html.push_str("</div></div>");
-                }
-                html.push_str("</div>");
+                html.push_str(&dashboard(&view, actor.admin)?);
             }
         }
-        html.push_str(&history(&view)?);
+        if view["enabled"] == true {
+            if path != "/" {
+                html.push_str(r#"<link rel="stylesheet" href="/_gate/monitoring.css">"#);
+            }
+            write!(
+                html,
+                r#"<section id="http-history" class="card mb-4" aria-labelledby="usage-heading">{history}</section><script defer src="/_gate/access.js"></script>"#
+            )?;
+        } else {
+            html.push_str(&history);
+        }
+        if path == "/" {
+            html.push_str(&services(&view, actor.admin)?);
+        }
         Ok(response(
             "200 OK",
             "",

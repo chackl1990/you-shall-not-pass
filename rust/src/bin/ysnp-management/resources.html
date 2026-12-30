@@ -1,0 +1,26 @@
+    <p class="small text-secondary px-3 mb-2">Angie OSS counts requests for hosts and stream sign-in pages. Management requests are excluded.</p>
+    <div class="resource-heading">
+      <h3 class="card-title mb-0">CPU and memory</h3>
+      <span>Last 60 seconds · Each graph scales to its peak</span>
+    </div>
+    <div class="resource-history">
+{system}
+    </div>
+    <div class="resource-heading">
+      <h3 class="card-title mb-0">Relay · TCP and UDP traffic</h3>
+      <span>Last 60 seconds · Bytes per second and total transferred</span>
+    </div>
+    <div class="monitor-resources">
+{transfer}
+    </div>
+    <p class="small text-secondary px-3 mb-2">Management runs the console and access checks. Relay forwards TCP and UDP only when streams are enabled. Public renders public sign-in pages. Angie connections below include all listeners.</p>
+    <div class="monitor-engine">
+      <span id="monitor-nginx" data-up="unknown" role="status" aria-atomic="true">Angie · Checking</span>
+      <span class="small text-secondary" title="Default HTTPS server · unknown or missing SNI · since Management started">TLS handshakes rejected <strong data-metric="tls-rejected">—</strong></span>
+      <dl class="monitor-connections" aria-label="Angie connections">
+          <div><dt>Active</dt><dd data-metric="active">—</dd></div>
+          <div><dt>Reading</dt><dd data-metric="reading">—</dd></div>
+          <div><dt>Writing</dt><dd data-metric="writing">—</dd></div>
+          <div><dt>Waiting</dt><dd data-metric="waiting">—</dd></div>
+      </dl>
+    </div>

@@ -14,7 +14,7 @@ fn allowed(args: &[String]) -> bool {
     match args {
         [op] => matches!(
             op.as_str(),
-            "status" | "details" | "check" | "stage" | "inventory" | "compatibility"
+            "status" | "details" | "display" | "check" | "stage" | "inventory" | "compatibility"
         ),
         [op, src] => match op.as_str() {
             "channel" => matches!(src.as_str(), "release" | "prerelease" | "main"),
@@ -122,6 +122,18 @@ pub(super) fn serve(
             let error = b"Invalid update operation.";
             channel.write_all(&(error.len() as u32).to_be_bytes())?;
             channel.write_all(error)?;
+            continue;
+        }
+        if args[0] == "display" {
+            // Return the same small public projection used by the sampler,
+            // without a subprocess or filesystem access by the web worker.
+            let value = ysnp::activation::version();
+            let body = serde_json::to_vec(&serde_json::json!({
+                "current":value["current"],"angie":value["angie"],
+                "restart":value["restart_required"]==true
+            }))?;
+            channel.write_all(&(body.len() as u32).to_be_bytes())?;
+            channel.write_all(&body)?;
             continue;
         }
         // Keep the trust anchor in the immutable image.

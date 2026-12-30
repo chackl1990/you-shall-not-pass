@@ -868,7 +868,10 @@ impl Profile {
                     ),
                 ));
             }
-            if matches!(path, LOGIN | VERIFY | CHALLENGE | "/_gate/setup") {
+            if matches!(
+                path,
+                LOGIN | VERIFY | CHALLENGE | "/_gate/setup" | "/_gate/login"
+            ) {
                 return Ok(if r.post { denied() } else { redirect("/", "") });
             }
             return Ok(Outcome::Signed(Administrator {
@@ -886,7 +889,7 @@ impl Profile {
         if static_content(path).is_some() {
             return Ok(Outcome::Reply(response("404 Not Found", "", "")));
         }
-        if path == "/api/monitoring" {
+        if matches!(path, "/api/monitoring" | "/monitoring/live") {
             return Ok(denied());
         }
         let pending = ticket.filter(|t| t.pending && allowed);
@@ -1050,7 +1053,7 @@ impl Profile {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Access, Console, request};
+    use super::super::{Access, Console, request, request_for};
     use super::*;
     use base64::engine::general_purpose::STANDARD;
     use ring::{aead, agreement, hkdf, rand::SystemRandom};
@@ -1082,6 +1085,7 @@ mod tests {
     }
     fn req(path: &str, post: bool, id: &str, csrf: &str) -> Request {
         let mut r = Request {
+            head: false,
             visitor: None,
             forwarded: None,
             real_ip: None,
@@ -1401,6 +1405,13 @@ mod tests {
             access: Arc::new(Mutex::new(state)),
             control: Mutex::new(control),
         };
+        let head = request_for(
+            &mut "HEAD /login HTTP/1.1\r\nHost: localhost:8181\r\n\r\n".as_bytes(),
+            true,
+        )?;
+        let reply = console.handle(head, ip)?;
+        assert!(reply.starts_with("HTTP/1.1 200") && reply.ends_with("\r\n\r\n"));
+        assert!(!reply.contains("Content-Length: 0\r\n"));
         let mut bypass = req(LOGIN, true, "", &csrf);
         bypass.form.insert("token".into(), code.clone());
         assert!(console.handle(bypass, ip)?.starts_with("HTTP/1.1 403"));

@@ -178,6 +178,7 @@ fn tokens(listener: UnixListener, state: Arc<Mutex<Access>>) {
 }
 
 struct Request {
+    head: bool,
     visitor: Option<std::net::IpAddr>,
     forwarded: Option<String>,
     real_ip: Option<String>,
@@ -274,6 +275,10 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
     if !req.parse(&bytes[..header_end])?.is_complete() || req.version != Some(1) {
         return Err("invalid request".into());
     }
+    let head = req.method == Some("HEAD");
+    if head {
+        req.method = Some("GET");
+    }
     let raw_path = req.path.ok_or("path")?;
     let raw_path = match raw_path {
         "/_gate/account" | "/_gate/change" => "/account",
@@ -302,6 +307,13 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
     let mut parent = None;
     let (path, before) = if is_api || managed && diagnostics::path(raw_path) {
         (raw_path.to_owned(), i64::MAX)
+    } else if managed
+        && req.method == Some("GET")
+        && let Some((base @ ("/" | "/monitoring/history"), period @ ("day" | "week"))) =
+            raw_path.split_once("?period=")
+    {
+        filters.insert("period".into(), period.into());
+        (base.to_owned(), i64::MAX)
     } else if managed && req.method == Some("GET") && raw_path == "/certificates?diagnostics=1" {
         ("/certificates".into(), i64::MAX)
     } else if managed
@@ -415,7 +427,7 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
             Some("GET"),
             "/" | "/hosts" | "/streams" | "/certificates" | "/logs" | "/locks" | "/updates"
             | "/inventory" | "/compatibility" | "/dns-providers" | "/migration" | "/_gate/setup"
-            | "/login" | "/_gate/verify" | "/api/monitoring",
+            | "/login" | "/_gate/login" | "/_gate/verify" | "/api/monitoring",
         ) => false,
         (Some("GET"), asset)
             if static_content(asset).is_some() || records::kind(asset).is_some() =>
@@ -516,6 +528,7 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
         let api = api::parse(raw_path, req.method.ok_or("missing method")?, &h, &body)?;
         body.fill(0);
         return Ok(Request {
+            head,
             unchanged: false,
             visitor,
             forwarded,
@@ -642,6 +655,7 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
         && h.get("if-none-match")
             .is_some_and(|tag| static_content(&path).is_some_and(|(_, _, digest)| *tag == digest));
     Ok(Request {
+        head,
         unchanged,
         visitor,
         forwarded,
@@ -690,7 +704,8 @@ fn static_content(path: &str) -> Option<(&'static str, &'static str, &'static st
         "/_gate/gate.css" => asset!("text/css", public!("gate.css")),
         "/_gate/tabler.min.js" => asset!("text/javascript", public!("tabler.min.js")),
         "/_gate/diagnostics.js" => asset!("text/javascript", include_str!("diagnostics.js")),
-        "/_gate/live.js" => asset!("text/javascript", include_str!("live.js")),
+        "/_gate/monitoring.js" => asset!("text/javascript", public!("monitoring.js")),
+        "/_gate/monitoring.css" => asset!("text/css", public!("monitoring.css")),
         "/_gate/forms.js" => asset!("text/javascript", include_str!("forms.js")),
         "/_gate/gate.js" => asset!("text/javascript", include_str!("workspace.js")),
         "/_gate/mark.svg" => asset!("image/svg+xml", public!("mark.svg")),
@@ -822,15 +837,23 @@ impl Console {
         peer: std::net::IpAddr,
         attachment: &mut Vec<u8>,
     ) -> Result<String> {
-        match self.dispatch(r, peer, attachment) {
+        let head = r.head;
+        let mut reply = match self.dispatch(r, peer, attachment) {
             Err(error) => {
                 let denial = error.downcast::<editor::Denied>()?;
                 attachment.fill(0);
                 attachment.clear();
-                Ok(denial.reply())
+                denial.reply()
             }
-            Ok(result) => Ok(result),
+            Ok(result) => result,
+        };
+        if head {
+            let end = reply.find("\r\n\r\n").ok_or("missing response headers")? + 4;
+            reply.truncate(end);
+            attachment.fill(0);
+            attachment.clear();
         }
+        Ok(reply)
     }
 
     fn dispatch(
@@ -863,6 +886,9 @@ impl Console {
         }
         let mut state = self.access.lock().map_err(|_| "session unavailable")?;
         let public_asset = matches!(r.path.as_str(), "/login/form.css" | "/login/auth.js");
+        if state.setup.is_some() && r.path == "/monitoring/live" {
+            return Ok(response("403 Forbidden", "", ""));
+        }
         if state.setup.is_some() && !public_asset {
             return self.initial_setup(&mut state, &r, peer);
         }
@@ -957,6 +983,14 @@ impl Console {
                     drop(state);
                     return self.update_status();
                 }
+                if !matches!(r.path.as_str(), "/monitoring/history" | "/updates/status")
+                    && !diagnostics::path(&r.path)
+                    && !(r.path == "/logs" && r.form.contains_key("format"))
+                {
+                    ui::software(
+                        serde_json::from_str(&self.call(&["display"])?).unwrap_or_default(),
+                    );
+                }
                 if r.path == "/updates" {
                     let e = self.editor(
                         &mut state,
@@ -983,7 +1017,12 @@ impl Console {
                 ) && !r.post
                 {
                     drop(state);
-                    return self.overview(actor, csrf, &r.path);
+                    return self.overview(
+                        actor,
+                        csrf,
+                        &r.path,
+                        r.form.get("period").map(String::as_str),
+                    );
                 }
                 if r.path == "/backups" {
                     let e = self.editor(

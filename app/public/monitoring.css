@@ -121,3 +121,12 @@
   .resource-series h4 {grid-column:1/-1}
   .resource-chart small {width:100%}
 }
+
+#dashboard-hosts{max-height:22rem}
+#dashboard-countries{max-height:18rem}
+
+.usage-chart { height: 145px }
+.usage-bars { min-width: 0 }
+.usage-bars button { min-width: 0; flex: 1 }
+.usage-bars button svg { width: 72%; max-width: 70px; height: 100%; vertical-align: top }
+#http-history output { max-height: 6rem }

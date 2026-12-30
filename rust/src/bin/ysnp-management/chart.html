@@ -1,0 +1,18 @@
+      <figure class="resource-chart" data-series="{field}" {protocol} data-kind="{kind}" data-unit="{unit}" data-label="{label} {unit}">
+        <figcaption>
+          <strong {marker}>— {unit}</strong>
+          <small>Peak —</small>
+        </figcaption>
+        <svg viewBox="0 0 300 48" preserveAspectRatio="none" role="img" aria-label="{label} {unit} · Waiting for data">
+          <defs>
+            <linearGradient id="fade-{series}" x1="0%" y1="0%" x2="0%" y2="100%">
+              <stop offset="0%" stop-color="currentColor" stop-opacity=".25"/>
+              <stop offset="100%" stop-color="currentColor" stop-opacity=".015"/>
+            </linearGradient>
+          </defs>
+          <path d="M0 5H300 M0 25H300 M0 45H300" stroke="currentColor" stroke-opacity=".22" stroke-dasharray="3 4" vector-effect="non-scaling-stroke"/>
+          <path class="area" fill="url(#fade-{series})"/>
+          <path class="trend" stroke="currentColor" stroke-width="2" fill="none" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
+          <circle fill="currentColor" cx="297" cy="45" r="3" visibility="hidden"/>
+        </svg>
+      </figure>

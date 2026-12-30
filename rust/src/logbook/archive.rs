@@ -300,10 +300,31 @@ fn dated(name: &str, legacy: bool) -> Option<&str> {
     }
     Some(date)
 }
-pub fn files(
+#[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd)]
+pub(super) struct LogFile {
+    pub day: String,
+    pub scope: String,
+    pub path: PathBuf,
+    pub current: bool,
+}
+impl LogFile {
+    pub fn key(&self) -> String {
+        // A daily file may be compressed or renamed after the first page.
+        // Never pass user-controlled names or paths to the filesystem.
+        let name = self.path.to_string_lossy();
+        let base = if self.current {
+            format!("{}-{}.log", name.trim_end_matches(".log"), self.day)
+        } else {
+            name.trim_end_matches(".gz").to_owned()
+        };
+        crate::management::account::hash(&base)
+    }
+}
+pub(super) fn files(
     kind: &str,
     allowed: &std::collections::BTreeSet<String>,
-) -> Result<Vec<(i64, String, PathBuf)>> {
+    unrestricted: bool,
+) -> Result<Vec<LogFile>> {
     let root = Path::new(ROOT);
     if !root.try_exists()? {
         return Ok(vec![]);
@@ -312,17 +333,27 @@ pub fn files(
     let mut out = Vec::new();
     let mut collect = |folder: &Path, prefix: &str, scope: &str| -> Result<()> {
         for p in paths(folder)? {
-            if p.file_name()
+            let Some(name) = p
+                .file_name()
                 .and_then(|s| s.to_str())
                 .and_then(|s| s.strip_prefix(prefix))
-                .is_some_and(|s| {
-                    (s == ".log" && source(scope).is_some())
-                        || s.strip_prefix('-').and_then(|v| dated(v, false)).is_some()
-                })
-            {
-                let stamp = p.symlink_metadata()?.mtime();
-                out.push((stamp, scope.to_string(), p));
-            }
+            else {
+                continue;
+            };
+            let current = name == ".log" && source(scope).is_some();
+            let date = if current {
+                day(p.symlink_metadata()?.mtime())?
+            } else if let Some(d) = name.strip_prefix('-').and_then(|v| dated(v, false)) {
+                d.to_owned()
+            } else {
+                continue;
+            };
+            out.push(LogFile {
+                day: date,
+                scope: scope.to_owned(),
+                path: p,
+                current,
+            });
         }
         Ok(())
     };
@@ -352,7 +383,7 @@ pub fn files(
                     continue;
                 }
                 let scope = format!("{kind}:{id}");
-                if allowed.contains(&scope) && entry.file_type()?.is_dir() {
+                if (unrestricted || allowed.contains(&scope)) && entry.file_type()?.is_dir() {
                     collect(&entry.path(), &name, &scope)?;
                 }
             }
@@ -360,12 +391,17 @@ pub fn files(
     }
     if kind == "access" {
         for p in paths(&root.join("legacy"))? {
-            if p.file_name()
+            if let Some(date) = p
+                .file_name()
                 .and_then(|v| v.to_str())
                 .and_then(|v| dated(v, true))
-                .is_some()
             {
-                out.push((p.symlink_metadata()?.mtime(), String::new(), p));
+                out.push(LogFile {
+                    day: date.to_owned(),
+                    scope: String::new(),
+                    path: p,
+                    current: false,
+                });
             }
         }
     }
@@ -374,7 +410,12 @@ pub fn files(
 }
 // Bound both decompression and memory per request. A seekable plain log
 // only reads the requested window. Compressed archives are streamed.
-pub fn tail(path: &Path, end: u64, limit: usize) -> Result<(u64, Vec<(u64, String)>)> {
+pub(super) struct Window {
+    pub end: u64,
+    pub next: u64,
+    pub rows: Vec<(u64, String)>,
+}
+pub(super) fn tail(path: &Path, end: u64, limit: usize) -> Result<Window> {
     let mut file = open(path, false)?;
     let gzip = path.extension().is_some_and(|e| e == "gz");
     let len = file.metadata()?.len();
@@ -404,9 +445,15 @@ pub fn tail(path: &Path, end: u64, limit: usize) -> Result<(u64, Vec<(u64, Strin
     };
     let mut r = BufReader::new(reader.take(end - begin));
     let mut start = begin;
+    let mut next = begin;
     let mut lines = Vec::new();
     let mut raw = Vec::new();
     while r.read_until(b'\n', &mut raw)? > 0 {
+        // Include the partial line in the next window. Do not lose a
+        // complete line straddling a read boundary.
+        if start == begin && begin > 0 && raw.ends_with(b"\n") && raw.len() <= 10000 {
+            next = begin + raw.len() as u64;
+        }
         if (start == 0 || start > begin)
             && raw.len() <= 10000
             && raw.ends_with(b"\n")
@@ -418,7 +465,11 @@ pub fn tail(path: &Path, end: u64, limit: usize) -> Result<(u64, Vec<(u64, Strin
         raw.clear();
     }
     lines.reverse();
-    Ok((begin, lines))
+    Ok(Window {
+        end,
+        next,
+        rows: lines,
+    })
 }
 fn compress(file: &Path) -> Result<()> {
     let mut reader = open(file, false)?;
@@ -673,7 +724,7 @@ mod tests {
             export(&db, &target)?;
             let logs = paths(&target.join("legacy"))?;
             assert_eq!(logs.len(), 1);
-            let (_, lines) = tail(&logs[0], u64::MAX, 5000)?;
+            let lines = tail(&logs[0], u64::MAX, 5000)?.rows;
             assert_eq!(lines.len(), 1);
             assert!(lines[0].1.ends_with(" hosts:3 192.0.2.1 GET 200 42"));
             assert!(dated(logs[0].file_name().unwrap().to_str().unwrap(), true).is_some());

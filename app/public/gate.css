@@ -78,6 +78,10 @@ details>summary{cursor:pointer}
 .resource-editor .form-hint{margin-top:.25rem}
 #panel-protection{padding:.75rem 1rem;border-top:1px solid var(--tblr-border-color)}
 #panel-protection :is(.table,p){margin-bottom:0}
+#panel-protection.rule-deny{background:var(--rule-bg);border-inline-start:3px solid var(--rule-accent)}
+#panel-protection.rule-deny :is(h3,.form-label){color:var(--rule-ink)}
+#panel-protection.rule-deny .table{--tblr-table-bg:transparent}
+#panel-protection.rule-deny+.card-footer{padding:.75rem 1rem;border-top:1px solid var(--tblr-border-color)}
 .login-rule{display:flex;flex-wrap:wrap;align-items:end;gap:.5rem;margin-bottom:.75rem}
 .login-rule>.form-label{flex:1 1 11rem;min-width:0;margin:0}
 .login-rule>.form-label:first-of-type{flex-basis:16rem}
@@ -105,6 +109,8 @@ details>summary{cursor:pointer}
 .rule-pair label:hover,.rule-pair label:has(:checked){background:var(--rule-bg);border-color:var(--rule-accent)}
 .rule-pair label:has(:checked){box-shadow:inset 0 0 0 1px var(--rule-accent)}
 .rule-pair label:focus-within{outline:2px solid var(--rule-ink);outline-offset:2px}
+[data-field]:is(.rule-deny,.rule-allow)>.form-label{color:var(--rule-ink);font-weight:600}
+[data-field]:is(.rule-deny,.rule-allow)>.form-label [aria-hidden]{display:inline-grid;place-items:center;width:1.15rem;height:1.15rem;margin-inline-end:.15rem;background:var(--rule-bg);border:1px solid var(--rule-accent);border-radius:50%;font-weight:700;line-height:1}
 :is(.rule-deny,.rule-allow)>.choices{border-inline-start:3px solid var(--rule-accent)}
 :is(.rule-deny,.rule-allow)>.choices .choice-status,
 :is(.rule-deny,.rule-allow)>.choices label:is(:hover,:has(:checked)){background:var(--rule-bg);color:var(--rule-ink)}
@@ -186,6 +192,7 @@ th[aria-sort=descending] .column-sort::after{content:"↓";opacity:1}
 .certificate-table time{white-space:nowrap}
 .certificate-table time span{display:block}
 .certificate-table tr[hidden]{display:none!important}
+#host-editor .card-header{flex-wrap:nowrap}
 .host-actions{display:flex;align-items:center;justify-content:flex-end;gap:.3rem}
 .host-actions .host-action{--action-hover:#46596c;--action-color:light-dark(#516476,#bfcdd9);width:2rem;height:2rem;min-width:2rem;padding:0;color:var(--action-color);border-color:var(--tblr-border-color);background:var(--tblr-bg-surface)}
 .host-actions [data-operation=enable]{--action-color:light-dark(#14723f,#82e4aa);--action-hover:#14723f}

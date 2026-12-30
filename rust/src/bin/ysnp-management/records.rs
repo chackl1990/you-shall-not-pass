@@ -574,7 +574,8 @@ fn render_field(
     }
     let size = match k {
         "allow_ids" => "col-md-6 rule-allow",
-        "deny_ids" => "col-md-6 rule-deny",
+        "bypass_ids" if kind == "hosts" => "col-md-6 rule-allow",
+        "deny_ids" | "global_ids" => "col-md-6 rule-deny",
         "cloudflare_only" => "col-12",
         _ => size,
     };
@@ -596,9 +597,15 @@ fn render_field(
             r#"<label class="form-check form-switch mb-0"><input type="hidden" name="{k}" value="0"><input type="checkbox" class="form-check-input" id="f-{k}" name="{k}" value="1" {checked}><span class="form-check-label">{label}</span></label>"#
         )?;
     } else {
+        let icon = match k {
+            "deny_ids" | "global_ids" => r#"<span aria-hidden="true">×</span> "#,
+            "bypass_ids" if kind == "hosts" => r#"<span aria-hidden="true">✓</span> "#,
+            "allow_ids" => r#"<span aria-hidden="true">✓</span> "#,
+            _ => "",
+        };
         write!(
             out,
-            r#"<label class="form-label" for="f-{k}">{label}</label>"#
+            r#"<label class="form-label" for="f-{k}">{icon}{label}</label>"#
         )?;
         if collection.is_some() || !options.is_empty() {
             let mult = if multiple {
@@ -880,7 +887,7 @@ fn host_editor_header(
         .unwrap_or_default();
     let label = escape(name);
     let mut html = format!(
-        r#"<div class="host-actions" role="group" aria-label="Host actions" data-host-tools data-id="{id}" data-version="{revision}" data-label="{label}">"#
+        r#"<h2 class="card-title me-auto text-truncate">Edit {label}</h2><div class="host-actions ms-auto" role="group" aria-label="Host actions" data-host-tools data-id="{id}" data-version="{revision}" data-label="{label}">"#
     );
     if writable {
         host_actions(&mut html, row, false)?;
@@ -900,10 +907,7 @@ fn host_editor_header(
         )?;
     }
     link("Close", back, "M6 6l12 12M6 18 18 6", "data-editor-close")?;
-    write!(
-        html,
-        r#"</div><h2 class="card-title text-truncate">Edit {label}</h2>"#
-    )?;
+    html.push_str("</div>");
     Ok(html)
 }
 
@@ -1181,7 +1185,15 @@ fn protection(
     view: &Value,
     id: Option<i64>,
 ) -> Result<()> {
-    html.push_str(r#"<section id="panel-protection" aria-labelledby="protection-title"><h3 id="protection-title" class="mb-2">Sign-in protection</h3>"#);
+    let (tone, button) = if kind == "hosts" {
+        ("rule-deny", "btn-outline-danger")
+    } else {
+        ("", "btn-primary")
+    };
+    write!(
+        html,
+        r#"<section id="panel-protection" class="{tone}" aria-labelledby="protection-title"><h3 id="protection-title" class="mb-2">Sign-in protection</h3>"#
+    )?;
     if let Some(n) = id {
         let form = e.secondary.as_deref().ok_or("missing security binding")?;
         let signed = format!(
@@ -1197,7 +1209,7 @@ fn protection(
 <input type="hidden" name="action" value="save">
 <label class="form-label">Address, network, range or DNS name<input required class="form-control mt-1" name="rule" maxlength="255"></label>
 <label class="form-label">Action<select name="type" class="form-select mt-1"><option value="hard">Hard lock</option><option value="soft">Soft lock</option><option value="white">Security whitelist</option></select></label>
-{confirm}<button type="submit" class="btn btn-primary">Add rule</button>
+{confirm}<button type="submit" class="btn {button}">Add rule</button>
 </form>"#
             )?;
         }
@@ -1328,10 +1340,10 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
     } else {
         base.clone()
     };
-    let form_id = if kind == "lists" {
-        r#"id="list-editor""#
-    } else {
-        ""
+    let form_id = match kind {
+        "lists" => r#"id="list-editor""#,
+        "hosts" => r#"id="host-editor""#,
+        _ => "",
     };
     let selected = if let Some(n) = id {
         format!(r#"<input type="hidden" name="id" value="{n}">"#)
@@ -1503,6 +1515,7 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
         )?;
     }
     let confirm = e.confirm();
+    let mut footer = String::new();
     if writable {
         let logs = id.filter(|_| kind == "streams").map(|n|format!(r#"<a class="btn me-auto" href="/logs?log=access&amp;scope={kind}:{n}">View logs</a>"#)).unwrap_or_default();
         let routine = if resource(kind) && id.is_some() {
@@ -1510,14 +1523,29 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
         } else {
             ""
         };
+        write!(html, r#"<div class="card-body" {routine}>{confirm}</div>"#)?;
+        let owner = if kind == "hosts" {
+            r#"form="host-editor""#
+        } else {
+            ""
+        };
         write!(
-            html,
-            r#"<div class="card-body" {routine}>{confirm}</div><div class="card-footer d-flex gap-2 justify-content-end">{logs}<a href="{back}" class="btn">Cancel</a><button type="submit" class="btn btn-primary">Save changes</button></div>"#
+            footer,
+            r#"<div class="card-footer d-flex gap-2 justify-content-end">{logs}<a href="{back}" class="btn">Cancel</a><button type="submit" {owner} class="btn btn-primary">Save changes</button></div>"#
         )?;
     }
-    html.push_str("</form>");
-    if resource(kind) {
+    if kind == "hosts" {
+        // Keep the separately sealed rule forms outside the host form. Its
+        // submit button can follow them via the native form association.
+        html.push_str("</form>");
         protection(&mut html, e, kind, view, id)?;
+        html.push_str(&footer);
+    } else {
+        html.push_str(&footer);
+        html.push_str("</form>");
+        if kind == "streams" {
+            protection(&mut html, e, kind, view, id)?;
+        }
     }
     if admin
         && kind == "user_lists"

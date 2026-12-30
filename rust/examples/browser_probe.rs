@@ -187,7 +187,8 @@ impl Browser {
             host,
             origin: format!("https://{host}:19443"),
             tls: Arc::new(
-                ClientConfig::builder()
+                ClientConfig::builder_with_provider(ysnp::tls_provider())
+                    .with_safe_default_protocol_versions()?
                     .with_root_certificates(roots)
                     .with_no_client_auth(),
             ),

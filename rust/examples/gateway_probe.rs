@@ -149,7 +149,8 @@ fn tls_client(path: &str) -> Result<Arc<ClientConfig>> {
     let mut roots = RootCertStore::empty();
     roots.add(CertificateDer::from(der))?;
     Ok(Arc::new(
-        ClientConfig::builder()
+        ClientConfig::builder_with_provider(ysnp::tls_provider())
+            .with_safe_default_protocol_versions()?
             .with_root_certificates(roots)
             .with_no_client_auth(),
     ))

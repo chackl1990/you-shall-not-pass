@@ -40,7 +40,7 @@ pub(super) fn recovery(next: Outcome, result: &Value) -> Result<Outcome> {
     let body = format!(
         r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Access</title><link rel="stylesheet" href="/login/form.css">
 <body><main class="container container-tight py-5"><section class="card card-body"><h1 class="h2">Save your recovery codes</h1>
-<p>Store these codes somewhere safe. Each code can be used once. They will not be shown again.</p><ul>{items}</ul><a href="{path}" class="btn btn-primary">Continue</a></section></main></body></html>"#
+<p>Store these codes somewhere safe. Each code can be used once. They will not be shown again.</p><ul id="recovery-codes">{items}</ul><a href="{path}" class="btn btn-primary">Continue</a></section></main></body></html>"#
     );
     Ok(Outcome::Reply(response("200 OK", &headers, &body)))
 }

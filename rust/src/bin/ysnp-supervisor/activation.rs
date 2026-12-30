@@ -147,7 +147,9 @@ impl Runtime<'_> {
             control.set_read_timeout(Some(Duration::from_secs(30)))?;
             control.set_write_timeout(Some(Duration::from_secs(2)))?;
             let mut ack = [0; 3];
-            control.read_exact(&mut ack)?;
+            control
+                .read_exact(&mut ack)
+                .map_err(|_| "gateway stopped before readiness")?;
             if !matches!(ack, [b'G', 0..=1, 0..=1]) {
                 return Err("gateway did not start".into());
             }

@@ -15,10 +15,7 @@ use std::{
     io::{self, Read},
     os::{
         fd::{AsRawFd, FromRawFd},
-        unix::{
-            ffi::OsStrExt,
-            fs::{MetadataExt, OpenOptionsExt},
-        },
+        unix::{ffi::OsStrExt, fs::MetadataExt},
     },
     path::{Component, Path},
 };
@@ -93,10 +90,16 @@ fn child(parent: &File, name: &OsStr, directory: bool) -> Result<File> {
 }
 
 fn directory(dir: &Path, slug: &str) -> Result<(File, u64)> {
-    let mut current = File::options()
-        .read(true)
-        .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open("/")?;
+    let fd = unsafe {
+        libc::open(
+            c"/".as_ptr(),
+            libc::O_CLOEXEC | libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    let mut current = unsafe { File::from_raw_fd(fd) };
     let mut parts = dir.components();
     if parts.next() != Some(Component::RootDir) || dir == Path::new("/") {
         return Err(INVALID.into());

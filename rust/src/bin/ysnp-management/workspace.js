@@ -97,14 +97,6 @@ for (const table of document.querySelectorAll('table[data-sort-by]')) {
     root.dataset.bsTheme = root.dataset.bsTheme === 'dark' ? 'light' : 'dark';
     localStorage.setItem('nrg-mode', root.dataset.bsTheme);
   });
-  document.querySelector('#copy-metrics-key')?.addEventListener('click', async () => {
-    const field = document.querySelector('#metrics-key');
-    const status = document.querySelector('#metrics-copy-status');
-    try {
-      await navigator.clipboard.writeText(field.value);
-      status.textContent = 'Copied. Keep this key private.';
-    } catch { field.select(); status.textContent = 'Copy the selected value using your keyboard.'; }
-  });
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   for (const elem of document.querySelectorAll('time[data-time]')) {
     const date = new Date(Number(elem.dataset.time)*1000);
@@ -134,6 +126,14 @@ for (const table of document.querySelectorAll('table[data-sort-by]')) {
       scroller.scrollBy({top:table.getBoundingClientRect().top - view.top, behavior:'instant'});
     }
   }
+  document.querySelector('#copy-metrics-key')?.addEventListener('click', async () => {
+    const field = document.querySelector('#metrics-key');
+    const status = document.querySelector('#metrics-copy-status');
+    try {
+      await navigator.clipboard.writeText(field.value);
+      status.textContent = 'Copied. Keep this key private.';
+    } catch { field.select(); status.textContent = 'Copy the selected value using your keyboard.'; }
+  });
   const source = document.querySelector('#update-source');
   if (!source) return;
   const syncTag = () => {

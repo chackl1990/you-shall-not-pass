@@ -1,10 +1,9 @@
 // Linux Landlock ABI 3 and seccomp probes. Run each in a fresh process.
 use crate::Result;
 use std::{
-    fs::OpenOptions,
+    ffi::CString,
     io,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
-    os::unix::fs::OpenOptionsExt,
 };
 
 fn checked(value: libc::c_long) -> io::Result<libc::c_long> {
@@ -35,10 +34,13 @@ pub fn landlock(paths: &[(&str, u64)]) -> Result<()> {
         parent: i32,
     }
     for &(path, rights) in paths {
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_PATH)
-            .open(path)?;
+        // A Landlock rule needs a path descriptor, never read access to
+        // directory contents. OpenOptions may strip O_PATH when constructing
+        // a readable File. Keep the handle opaque and close it on exec.
+        let name = CString::new(path)?;
+        let fd =
+            checked(unsafe { libc::open(name.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) as _ })?;
+        let file = unsafe { OwnedFd::from_raw_fd(fd as i32) };
         let rule = PathRule {
             rights,
             parent: file.as_raw_fd(),

@@ -73,7 +73,7 @@ pub(super) fn login(csrf: &str, message: &str) -> String {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="referrer" content="no-referrer">
+  <meta name="referrer" content="same-origin">
   <title>Access</title>
   <link rel="stylesheet" href="/login/form.css">
 </head>
@@ -273,7 +273,7 @@ pub(super) fn workspace(
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="referrer" content="no-referrer">
+  <meta name="referrer" content="same-origin">
   <title>{title} · YouShallNotPass</title>
   <link rel="icon" type="image/svg+xml" href="/_gate/icon.svg">
   <link rel="stylesheet" href="/_gate/tabler.min.css">
@@ -1092,6 +1092,8 @@ mod tests {
             r#"<img src="/_gate/mark.svg" width="44" height="44" alt="">"#,
             r#"<script src="/_gate/tabler.min.js" defer></script>"#,
             r#"<script src="/_gate/gate.js" defer></script>"#,
+            r#"<script src="/_gate/diagnostics.js" defer></script>"#,
+            r#"<script src="/_gate/forms.js" defer></script>"#,
             r#"<script src="/login/auth.js" defer></script>"#,
         ] {
             assert_eq!(rest.matches(element).count(), 1);

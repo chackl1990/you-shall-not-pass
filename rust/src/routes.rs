@@ -71,7 +71,7 @@ pub const HTTP01: &str = concat!(
     "    proxy_set_header X-Gate-Passthrough 0;\n}\n"
 );
 
-fn challenge(host: &Value) -> Result<String> {
+fn challenge(host: &Value, live: bool) -> Result<String> {
     if !flag(host, "acme_passthrough", false)? {
         return Ok("include /run/config/http01.conf;\n".into());
     }
@@ -83,10 +83,8 @@ fn challenge(host: &Value) -> Result<String> {
     if ip.is_unspecified()
         || ip.is_multicast()
         || ip.is_loopback()
-            && matches!(
-                port,
-                80 | 81 | 82 | 443 | 8181 | 8182 | 19080 | 19081 | 19443
-            )
+            && (live && port == 80
+                || matches!(port, 81 | 82 | 443 | 8181 | 8182 | 19080 | 19081 | 19443))
     {
         return Err("invalid or recursive HTTP-01 destination".into());
     }
@@ -660,7 +658,7 @@ if ($uri ~* "/(\.env|\.git|\.svn)(/|$)") { return 403; }
     } else {
         String::new()
     };
-    let http01 = challenge(host)?;
+    let http01 = challenge(host, false)?;
     let wildcards::Guard { map, common, tls } = guard;
     Ok(format!(
         "{pool}{map}server {{
@@ -911,7 +909,10 @@ mod tests {
             }
         }
         h.as_object_mut().unwrap().remove("acme_port");
+        // The preview uses port 19080, so an existing device on 80 is
+        // reachable. The live gateway would route this request to itself.
         assert!(config(&h)?.contains("proxy_pass http://127.0.0.1:80;"));
+        assert!(challenge(&h, true).is_err());
         h["target"] = json!("2001:db8::1");
         assert!(config(&h)?.contains("proxy_pass http://[2001:db8::1]:80;"));
         Ok(())

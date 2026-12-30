@@ -668,7 +668,7 @@ impl Profile {
             (
                 "Set up your authenticator",
                 format!(
-                    r#"<p>Scan the QR code or enter the setup key.</p>{qr}<p><code>{secret}</code></p>{fields}"#
+                    r#"<p>Scan the QR code or enter the setup key.</p>{qr}<details class="mb-3"><summary>Show setup key</summary><code>{secret}</code></details>{fields}"#
                 ),
             )
         } else if verify && self.managed {
@@ -797,7 +797,10 @@ impl Profile {
                 )?;
             }
             self.tickets.remove(&key);
-            return Ok(redirect("/", &(cookie(COOKIE, "") + &cookie(CSRF, ""))));
+            return Ok(redirect(
+                if self.managed { LOGIN } else { "/" },
+                &(cookie(COOKIE, "") + &cookie(CSRF, "")),
+            ));
         }
         if let Some(t) = &ticket
             && !t.pending
@@ -861,7 +864,7 @@ impl Profile {
                     ),
                 ));
             }
-            if matches!(path, LOGIN | VERIFY | CHALLENGE) {
+            if matches!(path, LOGIN | VERIFY | CHALLENGE | "/_gate/setup") {
                 return Ok(if r.post { denied() } else { redirect("/", "") });
             }
             return Ok(Outcome::Signed(Administrator {
@@ -912,6 +915,9 @@ impl Profile {
             }
             if path != VERIFY && pending.is_some() {
                 return Ok(redirect(VERIFY, ""));
+            }
+            if self.managed && path != operation {
+                return Ok(redirect(operation, ""));
             }
             let name = pending.as_ref().map(|t| t.name.as_str());
             return self.prompt(
@@ -1357,6 +1363,8 @@ mod tests {
         let ip = IP.parse()?;
         let (control, _other) = UnixStream::pair()?;
         let console = Console {
+            last_probe: Mutex::new(None),
+            batch: Mutex::new(control.try_clone()?),
             locks: Mutex::new(db),
             access: Arc::new(Mutex::new(state)),
             control: Mutex::new(control),
@@ -1382,6 +1390,8 @@ mod tests {
         let ip = IP.parse()?;
         let (control, _other) = UnixStream::pair()?;
         let console = Console {
+            last_probe: Mutex::new(None),
+            batch: Mutex::new(control.try_clone()?),
             locks: Mutex::new(db),
             access: Arc::new(Mutex::new(state)),
             control: Mutex::new(control),

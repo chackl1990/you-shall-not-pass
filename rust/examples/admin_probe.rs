@@ -146,7 +146,8 @@ fn main() -> Result<()> {
         "/run/ysnp-management/local.der",
     )?))?;
     let browser = Browser(Arc::new(
-        ClientConfig::builder()
+        ClientConfig::builder_with_provider(ysnp::tls_provider())
+            .with_safe_default_protocol_versions()?
             .with_root_certificates(roots)
             .with_no_client_auth(),
     ));

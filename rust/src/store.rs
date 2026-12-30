@@ -1207,7 +1207,7 @@ fn profiles_separate_administrators_and_monitoring_secrets() -> Result<()> {
     }
     let (settings, _, token, certs) = monitoring(&dir)?;
     assert_eq!(token, b"metrics fixture");
-    assert_eq!(settings, json!({"id":1}));
+    assert_eq!(settings, json!({"id":1,"metrics_token_required":true}));
     assert_eq!(certs, vec![json!({"id":4,"name":"test"})]);
     drop(db);
     fs::remove_dir_all(&dir)?;

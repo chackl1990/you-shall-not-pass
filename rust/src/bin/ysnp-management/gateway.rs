@@ -592,21 +592,6 @@ struct Checks {
 }
 
 impl Checks {
-    #[cfg(test)]
-    fn check(&mut self, path: &str, peer: IpAddr, auth: &str, cookies: &str) -> Result<u16> {
-        Ok(self
-            .authorize(&Check {
-                path,
-                peer,
-                auth,
-                cookies,
-                xff: None,
-                real: None,
-                cf: None,
-                redirect: false,
-            })?
-            .0)
-    }
     fn authorize(&mut self, r: &Check<'_>) -> Result<(u16, IpAddr, &'static str)> {
         let now = ysnp::store::managed::now();
         let raw = r.peer.to_string();
@@ -817,13 +802,15 @@ fn refresh(
 }
 
 fn run(dir: &Path, data: Option<GatewayData>, plan: Plan) -> Result<()> {
-    ysnp::isolation::gateway_dir("/opt/angie/run/gateway", 111)?;
+    ysnp::isolation::gateway_dir("/opt/angie/run/gateway", 111)
+        .map_err(|e| format!("authorization directory: {e}"))?;
     // Reserve fd 3 for the control channel during relay execveat.
-    let reserve = File::open(dir)?;
+    let reserve = File::open(dir).map_err(|e| format!("application directory: {e}"))?;
     let relay = File::options()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(dir.join("ysnp-relay"))?;
+        .open(dir.join("ysnp-relay"))
+        .map_err(|e| format!("relay executable: {e}"))?;
     drop(reserve);
     let mut portal = if requires_renderer(&plan) {
         Some(portal::Portal::launch(dir)?)
@@ -875,7 +862,9 @@ fn run(dir: &Path, data: Option<GatewayData>, plan: Plan) -> Result<()> {
         .map(|d| browser::Browser::from_settings(&d.settings))
         .unwrap_or_else(browser::Browser::new)?;
     if plan.live {
-        browser.resume(&plan.hosts)?;
+        browser
+            .resume(&plan.hosts)
+            .map_err(|e| format!("restoring gateway sessions: {e}"))?;
     }
     let replay: Vec<_> = data
         .iter()
@@ -906,7 +895,8 @@ fn run(dir: &Path, data: Option<GatewayData>, plan: Plan) -> Result<()> {
     let mut locks = if plan.live {
         // The authoritative lock and failure counters are in gate.sqlite.
         // Cache newly imposed locks only until the next validated reload.
-        ysnp::isolation::landlock(&[(ysnp::feeds::DIRECTORY, 4)])?;
+        ysnp::isolation::landlock(&[(ysnp::feeds::DIRECTORY, 4)])
+            .map_err(|e| format!("gateway policy: {e}"))?;
         drop(ysnp::isolation::exec_gate()?);
         let db = rusqlite::Connection::open_in_memory()?;
         db.execute_batch("CREATE TABLE records(id INTEGER PRIMARY KEY,kind TEXT,payload TEXT,updated INTEGER);
@@ -1163,11 +1153,12 @@ pub(super) fn command(args: &[String]) -> Result<()> {
     {
         streams::supported(data)?;
     }
-    prepare(&plan, create, data.as_ref())?;
+    prepare(&plan, create, data.as_ref()).map_err(|e| format!("gateway configuration: {e}"))?;
     if create {
         return Ok(());
     }
     run(Path::new(&args[2]), data, plan)
+        .map_err(|e| format!("gateway startup or service failure: {e}").into())
 }
 
 fn scope(raw: &str) -> Result<String> {

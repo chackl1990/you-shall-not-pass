@@ -29,7 +29,7 @@ fn check(rc: i32) -> io::Result<()> {
         Ok(())
     }
 }
-fn jail() -> Result<Slot> {
+pub(super) fn jail() -> Result<Slot> {
     let (slot, baseline) = match std::env::var("YSNP_ENGINE_SLOT") {
         Err(std::env::VarError::NotPresent) => (Slot::Image, Baseline::from_image()?),
         Ok(id) if matches!(id.as_str(), "a" | "b") && unsafe { libc::getppid() } == 1 => {

@@ -37,6 +37,7 @@ fn form(csrf: &str, token: &str, failed: bool) -> String {
 <link rel="stylesheet" href="/login/form.css"><script src="/login/auth.js" defer></script></head>
 <body><div class="page page-center"><main class="container container-tight py-5"><div class="card card-md"><div class="card-body">
 <h1 class="h2 mb-3">Initial setup</h1>{notice}
+<p class="text-secondary">Use the one-time token from the server console. It expires after 10 minutes.</p>
 <form method="post" action="/_gate/setup" data-sealed>
 <input type="hidden" name="_csrf" value="{csrf}"><input type="hidden" name="_form" value="{token}">
 <label class="form-label" for="token">One-time setup token</label>

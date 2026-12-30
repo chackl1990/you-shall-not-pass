@@ -112,6 +112,17 @@ fn setup_value(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 pub(super) fn token(setup: bool) -> Result<()> {
+    // The operator CLI defaults to root in Docker, but the management tmpfs
+    // is private to UID 110. Join that identity instead of granting DAC override.
+    if unsafe { libc::geteuid() } == 0
+        && unsafe {
+            libc::setgroups(0, std::ptr::null()) != 0
+                || libc::setresgid(110, 110, 110) != 0
+                || libc::setresuid(110, 110, 110) != 0
+        }
+    {
+        return Err("cannot select console identity".into());
+    }
     let mut s = UnixStream::connect(SOCKET)?;
     s.write_all(if setup { b"S" } else { b"T" })?;
     s.shutdown(std::net::Shutdown::Write)?;
@@ -674,7 +685,7 @@ fn static_content(path: &str) -> Option<(&'static str, &'static str)> {
 }
 fn response(status: &str, headers: &str, body: &str) -> String {
     format!(
-        "HTTP/1.1 {status}\r\nConnection: close\r\nCache-Control: no-store\r\nContent-Type: text/html; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'\r\n{headers}Content-Length: {}\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\nConnection: close\r\nCache-Control: no-store\r\nContent-Type: text/html; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: same-origin\r\nContent-Security-Policy: default-src 'none'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'\r\n{headers}Content-Length: {}\r\n\r\n{body}",
         body.len()
     )
 }

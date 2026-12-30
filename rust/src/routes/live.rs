@@ -674,7 +674,7 @@ impl Renderer<'_> {
                 upgrade += &format!(
                     "server {{\n{}{common}{}",
                     listen(80, "", self.ipv6),
-                    challenge(row)?
+                    challenge(row, true)?
                 );
                 upgrade += &privacy(&responses, self.status, false)?;
                 upgrade += &responses.locations("")?;
@@ -760,7 +760,7 @@ return 401 'Request failed';
             server += &if force {
                 "include /run/config/http01.conf;\n".to_string()
             } else {
-                challenge(row)?
+                challenge(row, true)?
             };
             if flag(row, "block_exploits", false)? {
                 server += EXPLOITS;

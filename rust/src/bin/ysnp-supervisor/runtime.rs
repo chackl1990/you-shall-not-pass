@@ -676,6 +676,9 @@ pub(super) fn launch(dir: &Path, mode: &str) -> Result<()> {
     if routing == "live" && lease.is_none() {
         return Err("live routing requires a private writable installation".into());
     }
+    // Open before starting the first read-only helper and retain for the
+    // service lifetime. Never pass this SQLite connection to any worker.
+    let _journal = lease.as_ref().map(|lock| lock.journal(data)).transpose()?;
     let mask = block_signals()?;
     let mut directory = dir.to_path_buf();
     let mut guard = 0;
@@ -748,7 +751,8 @@ pub(super) fn launch(dir: &Path, mode: &str) -> Result<()> {
             drop(events);
             reader.set_read_timeout(Some(Duration::from_secs(20)))?;
             let mut ack = [0];
-            std::io::Read::read_exact(&mut reader, &mut ack)?;
+            std::io::Read::read_exact(&mut reader, &mut ack)
+                .map_err(|_| "log service stopped before readiness")?;
             if ack != [b'L'] {
                 return Err("log service did not start".into());
             }
@@ -779,7 +783,8 @@ pub(super) fn launch(dir: &Path, mode: &str) -> Result<()> {
         drop(writer);
         startup.set_read_timeout(Some(Duration::from_secs(30)))?;
         let mut ack = [0u8];
-        std::io::Read::read_exact(&mut startup, &mut ack)?;
+        std::io::Read::read_exact(&mut startup, &mut ack)
+            .map_err(|_| "management stopped before readiness")?;
         if ack != [b'M'] {
             return Err("management did not start".into());
         }

@@ -149,12 +149,21 @@ impl Lease {
         )?;
         bytes.fill(0);
         tx.commit()?;
+        drop(db);
         File::open(dir)?.sync_all()?;
         inspect(dir)?;
         self.schema(dir)
     }
 
     fn schema(&self, dir: &Path) -> Result<()> {
+        // Fresh databases and restored archives can still be in rollback
+        // journal mode. Backups pin a reader while a concurrent writer
+        // commits, which requires WAL just like the original installation.
+        let db = connect(&dir.join("gate.sqlite"))?;
+        let journal: String = db.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
+        if !journal.eq_ignore_ascii_case("wal") {
+            return Err("this installation requires SQLite WAL support".into());
+        }
         self.write(dir,|db,_|{
             db.execute_batch(include_str!("schema.sql"))?;
             // Columns added by the Ruby release on first use of these features.
@@ -170,6 +179,17 @@ impl Lease {
             db.execute_batch("DELETE FROM leases; DELETE FROM form_keys; DELETE FROM identities WHERE boot IS NOT NULL OR expires<=unixepoch(); DELETE FROM api_tokens WHERE expires<=unixepoch();")?;
             Ok(())
         })
+    }
+
+    /// Keep a passive WAL connection for the running service. SQLite otherwise
+    /// removes both sidecars when the last short-lived writer exits. A reader
+    /// sandboxed to the existing inodes cannot and must not recreate them.
+    /// No transaction remains open, so checkpoints and backups can proceed.
+    pub fn journal(&self, dir: &Path) -> Result<Connection> {
+        self.check(dir)?;
+        let db = connect(&dir.join("gate.sqlite"))?;
+        db.execute_batch("PRAGMA query_only=ON; BEGIN; SELECT id FROM records LIMIT 1; COMMIT;")?;
+        Ok(db)
     }
 
     pub fn read<T>(

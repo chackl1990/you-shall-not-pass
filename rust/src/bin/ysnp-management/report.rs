@@ -478,7 +478,9 @@ impl Console {
         let mut html = String::new();
         if path == "/" {
             if actor.admin {
+                html.push_str(r#"<div id="overview-alerts">"#);
                 html.push_str(&self.latest_diagnostic());
+                html.push_str("</div>");
             }
             html.push_str(r#"<div class="row row-cards mb-4">"#);
             for (name, k, url) in [

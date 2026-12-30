@@ -210,7 +210,14 @@ fn content(e: &Editor<'_>, v: &Value, message: &str) -> Result<String> {
         }
     )?;
     if v["angie_failed"] == true {
-        html.push_str(r#"<div class="alert alert-warning">The signed Angie repository could not be checked.</div>"#)
+        let reason = v["angie_issue"]
+            .as_str()
+            .unwrap_or("The previous repository check failed. Check again to see the reason.");
+        write!(
+            html,
+            r#"<div class="alert alert-warning" role="alert">{}</div>"#,
+            escape(reason)
+        )?;
     }
     if !engine && v["angie_available"] == true {
         html.push_str(&confirm(

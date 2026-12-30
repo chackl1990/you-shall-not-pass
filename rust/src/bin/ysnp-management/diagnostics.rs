@@ -3,6 +3,28 @@ use serde_json::json;
 use ui::escape;
 use ysnp::diagnostics::{Command, Input};
 
+const NOTICE_SECONDS: i64 = 5 * 60;
+
+// Only the latest result lives in memory. An older tab must not be able to
+// dismiss a subsequent test, even when both checked the same hostname.
+fn current_notice(slot: &mut Option<Value>, now: i64) -> Option<(&Value, i64)> {
+    let age = slot
+        .as_ref()
+        .and_then(|v| v["at"].as_i64())
+        .and_then(|at| now.checked_sub(at));
+    let Some(age) = age.filter(|n| (0..NOTICE_SECONDS).contains(n)) else {
+        *slot = None;
+        return None;
+    };
+    Some((slot.as_ref()?, NOTICE_SECONDS - age))
+}
+
+fn dismiss(slot: &mut Option<Value>, id: &str) {
+    if slot.as_ref().is_some_and(|v| v["notice_id"] == id) {
+        *slot = None;
+    }
+}
+
 pub(super) fn path(path: &str) -> bool {
     matches!(
         path,
@@ -11,6 +33,7 @@ pub(super) fn path(path: &str) -> bool {
             | "/hosts/certificate"
             | "/lists/check-entries"
             | "/certificates/http-test"
+            | "/certificates/http-test/dismiss"
             | "/certificates/status"
     )
 }
@@ -33,6 +56,7 @@ pub(super) fn allowed(path: &str, k: &str) -> bool {
                 | "allow_invalid"
         ),
         "/certificates/http-test" => matches!(k, "mode" | "consent" | "domain" | "inline"),
+        "/certificates/http-test/dismiss" => k == "notice_id",
         _ => false,
     }
 }
@@ -82,10 +106,11 @@ impl Console {
         ))
     }
     pub(super) fn latest_diagnostic(&self) -> String {
-        let Ok(value) = self.last_probe.lock() else {
+        let Ok(mut value) = self.last_probe.lock() else {
             return String::new();
         };
-        let Some(info) = value.as_ref() else {
+        let Some((info, remaining)) = current_notice(&mut value, ysnp::store::managed::now())
+        else {
             return String::new();
         };
         let kind = if info["external"] == true {
@@ -93,10 +118,13 @@ impl Console {
         } else {
             "Local"
         };
+        let id = escape(info["notice_id"].as_str().unwrap_or(""));
         let domain = escape(info["domain"].as_str().unwrap_or(""));
         let message = escape(info["message"].as_str().unwrap_or(""));
         let mut html = format!(
-            r#"<div id="http-test-result" class="alert alert-info d-block"><strong>{kind} HTTP-01 · {domain}</strong><p>{message}</p>"#
+            r#"<div id="http-test-result" class="alert alert-info alert-dismissible d-block text-break" data-http-notice="{id}" data-remaining="{remaining}">
+<button type="button" class="btn-close" aria-label="Dismiss HTTP-01 result" title="Dismiss HTTP-01 result"></button>
+<strong>{kind} HTTP-01 · {domain}</strong><p class="mb-1">{message}</p>"#
         );
         for item in info["findings"]
             .as_array()
@@ -126,6 +154,21 @@ impl Console {
             ));
         }
         let get = |key: &str| r.form.get(key).map(|s| s.trim()).unwrap_or("");
+        if r.path == "/certificates/http-test/dismiss" {
+            let id = get("notice_id");
+            if !valid(id) {
+                return Ok(json_reply(
+                    "422 Unprocessable Content",
+                    &json!({"ok":false}),
+                ));
+            }
+            let mut slot = self
+                .last_probe
+                .lock()
+                .map_err(|_| "diagnostic unavailable")?;
+            dismiss(&mut slot, id);
+            return Ok(json_reply("200 OK", &json!({"ok":true})));
+        }
         let command = match r.path.as_str() {
             "/lists/check-entries" => Command::List {
                 entries: get("entries").into(),
@@ -174,7 +217,7 @@ impl Console {
             }
             _ => return Err("unknown diagnostic".into()),
         };
-        let report = self.perform(actor, Operation::Diagnostic { command })?;
+        let mut report = self.perform(actor, Operation::Diagnostic { command })?;
         if report.get("error").is_some() {
             return Ok(json_reply(
                 "422 Unprocessable Content",
@@ -182,6 +225,8 @@ impl Console {
             ));
         }
         if r.path == "/certificates/http-test" {
+            report["notice_id"] = json!(random());
+            report["remaining"] = json!(NOTICE_SECONDS);
             *self
                 .last_probe
                 .lock()
@@ -196,4 +241,27 @@ impl Console {
         }
         Ok(json_reply("200 OK", &report))
     }
+}
+
+#[test]
+fn http_notice_expires_and_can_only_dismiss_the_displayed_test() {
+    let mut slot = Some(json!({"at": 500, "notice_id": "new", "external":true}));
+    dismiss(&mut slot, "previous");
+    assert_eq!(current_notice(&mut slot, 500).unwrap().1, NOTICE_SECONDS);
+    assert_eq!(
+        current_notice(&mut slot, 500 + NOTICE_SECONDS - 1)
+            .unwrap()
+            .1,
+        1
+    );
+    assert!(current_notice(&mut slot, 500 + NOTICE_SECONDS).is_none());
+    assert!(slot.is_none());
+    slot = Some(json!({"at": 501, "notice_id":"new"}));
+    dismiss(&mut slot, "new");
+    assert!(slot.is_none());
+    slot = Some(json!({"at": 600}));
+    assert!(current_notice(&mut slot, 599).is_none());
+    assert!(path("/certificates/http-test/dismiss"));
+    assert!(allowed("/certificates/http-test/dismiss", "notice_id"));
+    assert!(!allowed("/certificates/http-test/dismiss", "domain"));
 }

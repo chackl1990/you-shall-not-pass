@@ -44,7 +44,7 @@ Allow outbound HTTPS to `letsdebug.net` on TCP 443. Check public A and AAAA reco
 
 ### Reading the result
 
-The latest summary is visible to administrators under **Certificates** and on the **Overview** dashboard for 15 minutes. Reload an already open dashboard to see a new result. A new test replaces the summary. Restarting management clears it. Completed external reports include a link to the public provider report. Review the listed findings there. A successful diagnostic cannot guarantee issuance.
+Administrators see the latest summary in **Certificates** and **Overview** for five minutes. Click **×** to dismiss it from both pages. A new test replaces the summary. Restarting management clears it. Dismissing an external result clears the local summary only. The public Let’s Debug report remains available from the provider. A successful diagnostic cannot guarantee issuance.
 
 Only one external test runs at a time. Management checks its status every three seconds for up to 40 seconds. No scheduled task or background polling runs afterward. A timeout ends local polling and removes the proof, but the provider may still finish or publish the test. Wait before retrying a rate-limited request. The local test shares its concurrency limit with the local API.
 

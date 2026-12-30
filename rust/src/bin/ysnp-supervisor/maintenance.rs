@@ -28,6 +28,8 @@ pub(super) struct Details {
     failed: bool,
     engine_latest: Option<String>,
     engine_failed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    engine_issue: Option<apk::CheckIssue>,
     engine_selected: Option<String>,
     engine_previous: Option<String>,
     pub(super) application_pending: bool,
@@ -120,7 +122,8 @@ pub(super) fn view(root: &Path, st: &State) -> Result<Value> {
         "checked":st.info.checked,"failed":st.info.failed,"github":st.info.quota,"token":token,
         "active":active,"target":st.info.candidate,"staged":st.info.application_pending,
         "angie_staged":pending,"angie_selected":st.info.engine_selected,"angie_available":next,
-        "angie_failed":st.info.engine_failed,"reverted":st.info.reverted,"busy":busy,"certificate_busy":certificates!=b'I',"restarting":certificates==b'R'}),
+        "angie_failed":st.info.engine_failed,"angie_issue":st.info.engine_issue.map(apk::CheckIssue::message),
+        "reverted":st.info.reverted,"busy":busy,"certificate_busy":certificates!=b'I',"restarting":certificates==b'R'}),
     )
 }
 
@@ -267,6 +270,7 @@ fn probe(st: &mut State, key: &VerifyingKey) -> Result<()> {
     });
     let engine = apk::latest();
     st.info.engine_failed = engine.is_err();
+    st.info.engine_issue = engine.as_ref().err().copied();
     st.info.engine_latest = engine.ok();
     Ok(())
 }

@@ -364,6 +364,51 @@
 
 // Tests are optional. A public lookup requires consent for the exact domain.
 (() => {
+  function attachNotice(notice) {
+    if (!notice || notice.dataset.armed) return;
+    notice.dataset.armed = '1';
+    const button = notice.querySelector('button.btn-close');
+    const deadline = Date.now() + Number(notice.dataset.remaining) * 1000;
+    let timer;
+    const expire = () => {
+      clearTimeout(timer);
+      if (!notice.isConnected || Date.now() >= deadline) {
+        window.removeEventListener('pageshow', expire);
+        document.removeEventListener('visibilitychange', expire);
+        notice.remove();
+      } else {
+        timer = setTimeout(expire, deadline - Date.now() + 10);
+      }
+    };
+    expire();
+    window.addEventListener('pageshow', expire);
+    document.addEventListener('visibilitychange', expire);
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      const body = new URLSearchParams({_csrf: document.querySelector('input[name=_csrf]').value,
+        notice_id: notice.dataset.httpNotice});
+      try {
+        const response = await fetch('/certificates/http-test/dismiss',
+          {method:'POST', body, redirect:'error', cache:'no-store'});
+        if (!response.ok || !(await response.json()).ok) throw new Error();
+        notice.remove();
+        expire();
+      } catch {
+        button.disabled = false;
+        if (!notice.querySelector('[role=alert]')) {
+          const message = document.createElement('div');
+          message.setAttribute('role','alert');
+          message.textContent = 'Could not dismiss this result. Check your session and try again.';
+          notice.append(message);
+        }
+      }
+    });
+  }
+  attachNotice(document.querySelector('[data-http-notice]'));
+  const alerts = document.querySelector('#overview-alerts');
+  if (alerts) new MutationObserver(() => attachNotice(alerts.querySelector('[data-http-notice]')))
+    .observe(alerts,{childList:true});
+
   for (const controls of document.querySelectorAll('[data-http-controls]')) {
     const form = controls.closest('#new-cert');
     const root = form || controls.closest('#http-test');
@@ -458,14 +503,28 @@
         if (report.domain !== domain || !['passed', 'failed', 'warning'].includes(report.outcome)) throw new Error();
         record(domain, mode, report.outcome);
         if (!form) root.querySelector('#http-test-result')?.remove();
-        status.textContent = [domain, report.message, ...(report.findings || [])].join(' · ');
+        const notice = document.createElement('div');
+        notice.textContent = [domain, report.message, ...(report.findings || [])].join(' · ');
+        status.replaceChildren(notice);
         if (typeof report.url === 'string' && report.url.startsWith('https://letsdebug.net/')) {
           const link = document.createElement('a');
           link.href = report.url;
           link.target = '_blank';
           link.rel = 'noopener noreferrer';
           link.textContent = 'Open public report';
-          status.append(' ', link);
+          notice.append(' ', link);
+        }
+        if (report.notice_id && report.remaining > 0) {
+          const close = document.createElement('button');
+          close.type = 'button';
+          close.className = 'btn-close';
+          close.title = 'Dismiss HTTP-01 result';
+          close.setAttribute('aria-label',close.title);
+          notice.className = 'alert alert-info alert-dismissible d-block mb-0';
+          notice.dataset.httpNotice = report.notice_id;
+          notice.dataset.remaining = report.remaining;
+          notice.prepend(close);
+          attachNotice(notice);
         }
       } catch {
         record(domain, mode, 'failed');

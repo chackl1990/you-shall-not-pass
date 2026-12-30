@@ -61,6 +61,87 @@ fn check_key(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+// apk can report an ignored, untrusted or unreachable index as a warning
+// with exit status 0. Keep only a fixed diagnostic, never tool output.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum CheckIssue {
+    Key,
+    Local,
+    Signature,
+    Tls,
+    Dns,
+    Timeout,
+    Access,
+    Repository,
+    Packages,
+    Series,
+}
+
+impl CheckIssue {
+    fn classify(message: &str) -> Self {
+        let s = message.to_ascii_lowercase();
+        if s.contains("signature") || s.contains("untrusted") || s.contains("bad archive") {
+            Self::Signature
+        } else if s.contains("ssl") || s.contains("tls") || s.contains("certificate") {
+            Self::Tls
+        } else if s.contains("dns") || s.contains("name resolution") || s.contains("resolve host") {
+            Self::Dns
+        } else if s.contains("timed out") || s.contains("timeout") {
+            Self::Timeout
+        } else if s.contains("open root")
+            || s.contains("database")
+            || s.contains("read-only file system")
+        {
+            Self::Local
+        } else if s.contains("forbidden") || s.contains("permission denied") || s.contains("403") {
+            Self::Access
+        } else {
+            Self::Repository
+        }
+    }
+    pub(super) fn message(self) -> &'static str {
+        match self {
+            Self::Key => {
+                "The vendor signing key is missing or does not match the pinned key. Rebuild the container image."
+            }
+            Self::Local => {
+                "The local package tools, version file or private /run/ysnp-patch tmpfs are unavailable. Check the image and the tmpfs mount."
+            }
+            Self::Signature => {
+                "The repository signature or archive failed verification. No package was accepted."
+            }
+            Self::Tls => {
+                "TLS verification failed. Check the system clock and the trusted certificates in the image."
+            }
+            Self::Dns => {
+                "DNS lookup failed for download.angie.software. Check the container resolver."
+            }
+            Self::Timeout => {
+                "The download timed out. Check outbound HTTPS to download.angie.software and retry."
+            }
+            Self::Access => {
+                "Access to the package index was denied. Check outbound HTTPS and any network filters."
+            }
+            Self::Repository => {
+                "The package index could not be read. Check access to download.angie.software over HTTPS and retry."
+            }
+            Self::Packages => {
+                "The index has no matching pair of Angie and headers-more packages for this architecture."
+            }
+            Self::Series => {
+                "The signed packages belong to another Angie release series. Check for a newer container image."
+            }
+        }
+    }
+}
+impl std::fmt::Display for CheckIssue {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(self.message())
+    }
+}
+impl std::error::Error for CheckIssue {}
+
 fn apk(work: &Path, online: bool, args: &[&str]) -> Result<Vec<u8>> {
     let mut c = Command::new(APK);
     c.env_clear().current_dir(work).stdin(Stdio::null()).args([
@@ -72,14 +153,24 @@ fn apk(work: &Path, online: bool, args: &[&str]) -> Result<Vec<u8>> {
         "--timeout",
         "30",
     ]);
+    // Do not open the container root. Landlock grants only the supervisor's
+    // private workspace. Absolute --keys-dir still points at the pinned key.
+    c.arg("--root").arg(work);
     if online {
         c.args(["--repository", REPO]);
     } else {
         c.arg("--no-network");
     }
     let out = c.args(args).output()?;
-    if !out.status.success() || out.stdout.len() > 65536 {
-        return Err("Angie package operation failed".into());
+    let warnings = String::from_utf8_lossy(&out.stderr);
+    if !out.status.success()
+        || out.stdout.len() > 65536
+        || (online
+            && warnings
+                .lines()
+                .any(|line| line.starts_with("WARNING:") || line.starts_with("ERROR:")))
+    {
+        return Err(CheckIssue::classify(&warnings).into());
     }
     Ok(out.stdout)
 }
@@ -225,32 +316,62 @@ fn stage_pair(tmp: &Path, version: &str, source: Option<&Path>) -> Result<()> {
 pub(super) fn newer(candidate: &str, current: &str) -> bool {
     matches!((number(candidate),number(current)),(Ok(next),Ok(installed)) if next>installed&&next[..2]==installed[..2])
 }
-pub(super) fn latest() -> Result<String> {
-    check_key(Path::new(KEYS))?;
-    let installed = fs::read_to_string("/etc/ysnp/angie.version")?;
-    let floor = number(installed.trim())?;
-    let index = apk(
-        Path::new("/run/ysnp-patch"),
-        true,
-        &["list", "--available", "angie", "angie-module-headers-more"],
-    )?;
-    let table = std::str::from_utf8(&index)?
-        .lines()
-        .filter_map(|line| line.split_ascii_whitespace().next())
-        .collect::<Vec<_>>();
-    table
-        .iter()
-        .filter_map(|row| row.strip_prefix("angie-"))
-        .filter_map(|v| Some((number(v).ok()?, v)))
-        .filter(|(n, v)| {
-            n[..2] == floor[..2]
-                && table
-                    .iter()
-                    .any(|r| r.strip_prefix("angie-module-headers-more-") == Some(v))
+fn matching_pair(index: &[u8], floor: [u32; 4]) -> std::result::Result<String, CheckIssue> {
+    #[derive(serde::Deserialize)]
+    struct Package {
+        name: String,
+        version: String,
+        arch: String,
+    }
+    // Query picks the same candidate for each exact package name as fetch.
+    let rows: Vec<Package> = serde_json::from_slice(index).map_err(|_| CheckIssue::Packages)?;
+    if rows.len() != FILES.len()
+        || !FILES.iter().all(|(name, _)| {
+            rows.iter().any(|pkg| {
+                pkg.name == *name
+                    && pkg.arch == std::env::consts::ARCH
+                    && pkg.version == rows[0].version
+            })
         })
-        .max_by_key(|(n, _)| *n)
-        .map(|(_, version)| version.to_owned())
-        .ok_or_else(|| "no matching Angie pair".into())
+    {
+        return Err(CheckIssue::Packages);
+    }
+    let version = &rows[0].version;
+    let candidate = number(version).map_err(|_| CheckIssue::Packages)?;
+    if candidate[..2] != floor[..2] {
+        return Err(CheckIssue::Series);
+    }
+    Ok(version.clone())
+}
+
+pub(super) fn latest() -> std::result::Result<String, CheckIssue> {
+    check_key(Path::new(KEYS)).map_err(|_| CheckIssue::Key)?;
+    let installed = fs::read_to_string("/etc/ysnp/angie.version").map_err(|_| CheckIssue::Local)?;
+    let floor = number(installed.trim()).map_err(|_| CheckIssue::Local)?;
+    let temp = Temporary::new().map_err(|_| CheckIssue::Local)?;
+    let index = apk(
+        &temp.0,
+        true,
+        &[
+            "query",
+            "--from",
+            "none",
+            "--available",
+            "--format",
+            "json",
+            "--fields",
+            "name,version,arch",
+            FILES[0].0,
+            FILES[1].0,
+        ],
+    )
+    .map_err(|error| {
+        error
+            .downcast_ref::<CheckIssue>()
+            .copied()
+            .unwrap_or(CheckIssue::Local)
+    })?;
+    matching_pair(&index, floor)
 }
 struct Temporary(std::path::PathBuf);
 impl Temporary {
@@ -265,7 +386,15 @@ impl Temporary {
         }
         let path = dir.join(ysnp::store::managed::random_hex::<12>()?);
         fs::DirBuilder::new().mode(0o700).create(&path)?;
-        Ok(Self(path))
+        let temp = Self(path);
+        // Even a read-only query needs an empty package database. Never
+        // install into it. Drop removes the database along with the job.
+        for file in ["etc/apk/world", "lib/apk/db/installed"] {
+            let file = temp.0.join(file);
+            fs::create_dir_all(file.parent().unwrap())?;
+            fs::File::create_new(file)?;
+        }
+        Ok(temp)
     }
 }
 impl Drop for Temporary {
@@ -371,6 +500,39 @@ mod tests {
         fs::remove_dir_all(&dir)?;
         Ok(())
     }
+    #[test]
+    fn checks_index_pair_and_keeps_repository_errors_private() {
+        let check = |server: &str, module: &str, arch: &str| {
+            let rows = serde_json::json!([
+                {"name": FILES[1].0, "version": module, "arch": arch},
+                {"name": FILES[0].0, "version": server, "arch": std::env::consts::ARCH}
+            ]);
+            matching_pair(rows.to_string().as_bytes(), [1, 12, 8, 0])
+        };
+        let v = "1.12.10-r1";
+        let arch = std::env::consts::ARCH;
+        assert_eq!(check(v, v, arch).as_deref(), Ok(v));
+        assert_eq!(check(v, "1.12.9-r0", arch), Err(CheckIssue::Packages));
+        assert_eq!(check(v, v, "wrong"), Err(CheckIssue::Packages));
+        assert_eq!(
+            check("1.14.0-r0", "1.14.0-r0", arch),
+            Err(CheckIssue::Series)
+        );
+        assert_eq!(
+            matching_pair(b"[]", [1, 12, 8, 0]),
+            Err(CheckIssue::Packages)
+        );
+        let issue = CheckIssue::classify(
+            "WARNING: opening example.invalid/private-data: UNTRUSTED signature",
+        );
+        assert_eq!(issue, CheckIssue::Signature);
+        assert!(!issue.message().contains("private-data"));
+        assert_eq!(
+            CheckIssue::classify("Unable to open root: Permission denied"),
+            CheckIssue::Local
+        );
+    }
+
     #[test]
     fn strict_versions() {
         for value in [

@@ -13,7 +13,7 @@ Open the management hostname or IP over HTTPS on port 81. Compare the certificat
 
 ## After an upgrade
 
-1. Open **Settings → Security**. Confirm that the supervisor reports an enforced Landlock ABI. Review the management, Angie and Public rows and confirm the intended global block behavior.
+1. Open **Settings → Security**. Confirm that the supervisor reports an enforced Landlock ABI. Review the management, Angie and Public rows. Under **Settings → Error pages / codes**, check the responses for blocked connections and unmatched requests.
 2. Check **Hosts**, **Streams**, **Access lists** and **User lists**. Verify an allowed and a denied request. Test an application identity separately from a management account. Managers should see only their assigned resources.
 3. Check active pairs and renewal dates under **Certificates**. Administrator-defined [DNS providers](dns-providers.md#define-a-provider-in-the-console) can be edited directly in the console. Credential values belong on the certificate.
 4. Under **Backups**, verify a known archive before making changes and create a fresh backup. Protect the unencrypted archive outside the host. See [recovery](backup.md).

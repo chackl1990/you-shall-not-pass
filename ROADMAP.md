@@ -1,6 +1,6 @@
 # YouShallNotPass release roadmap
 
-This branch is the Rust port of the [Ruby baseline](https://github.com/chackl1990/you-shall-not-pass/tree/34a0d4532513ea874c7ae46d8f748af41b3e11d4). Use [the installation instructions](docs/rust-migration.md) for a test deployment. The existing NPM comparison and performance notes describe the historical version.
+The `rust-dev` branch contains the Rust gateway. See [installation](docs/rust-migration.md) for a test deployment and [local validation](docs/development.md) for the checks to run before release.
 
 ## Available for evaluation
 
@@ -9,7 +9,7 @@ This branch is the Rust port of the [Ruby baseline](https://github.com/chackl199
 - [Access](docs/access.md) separates management accounts from local application lists. It includes Basic credentials, browser authentication, TOTP, IP and network rules, countries, feeds, global blocks, trusted proxies and locks. Browser-maintained stream grants have a shared-IP risk.
 - [Certificates](docs/certificates.md) include local issuance, PEM handling, HTTP-01, renewals and the [DNS provider catalog and JSON editor](docs/dns-providers.md). Provider credentials are separate from definitions.
 - [NPM import](docs/migration.md) reads an isolated snapshot. Imported services remain disabled until reviewed. The [management API](docs/api.md) includes native and NPM-style handlers. Compatibility with every third-party client has not been established.
-- [Monitoring](docs/monitoring.md), [backups](docs/backup.md), [recovery](docs/recovery.md) and [maintenance](docs/updates.md) use the Rust runtime. Existing Ruby installations can be opened in place after an offline backup. There is no supported in-place downgrade.
+- [Monitoring](docs/monitoring.md), [backups](docs/backup.md), [recovery](docs/recovery.md) and [maintenance](docs/updates.md) use the Rust runtime. Existing installations can be opened in place after an offline backup. There is no supported in-place downgrade.
 
 ## Local verification
 

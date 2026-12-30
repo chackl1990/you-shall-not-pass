@@ -31,7 +31,7 @@ To use a dedicated hostname for this gateway, choose [**Management console**](pr
 
 Click a host name to open the first concrete source address in a new tab. The link keeps the source path and uses HTTPS when the host serves it. Wildcard-only hosts have no single address to open. Click the rest of the row or focus its ID and press Enter to edit the host.
 
-The **Hosts** table shows ID, name and status first, followed by domains or source paths, host type and authentication. Each source has its own line. Administrators can delete the host from the last column. **Host type** identifies a proxy, redirect, 404 response or local management console. **Authentication** shows the host login method. With **No authentication**, Angie still checks network restrictions, locks and global blocks through the management service. A management console host always requires the console's own sign-in.
+The **Hosts** table shows ID, name and status first, followed by domains or source paths, host type and authentication. Each source has its own line. Use the play or pause button in the last column to enable or disable a host. On proxy hosts, the barrier toggles maintenance mode. The status shows **Active**, **Disabled** or **Maintenance**. Only administrators see the trash button. **Host type** identifies a proxy, redirect, 404 response or local management console. **Authentication** shows the host login method. With **No authentication**, Angie still checks network restrictions, locks and global blocks through the management service. A management console host always requires the console's own sign-in.
 
 For a proxy host, enter a hostname or a hostname with a path in **Domains / Sources**. Enter the backend hostname or IP and optional folder in **Destination**. Select the scheme and port separately.
 
@@ -67,7 +67,7 @@ In **User lists**, create a local list and add members with individual passwords
 
 **Access lists** define network criteria. Choose **IP / Networks & Ranges / DNS**, **Countries** or **IP feeds**. Address lists accept mixed entries, one per line. Only lists containing exclusively static IP addresses, CIDR networks or ranges are eligible for OTP exceptions. See [network policies](access.md).
 
-Choose **Save changes** or the specific operation. For [sensitive actions](auth.md#sensitive-actions), confirm in the current page with your management password and a fresh authenticator code if enrolled. Cancel to keep editing. Each approval applies to one submission.
+Choose **Save changes** or the specific operation. For [sensitive actions](auth.md#sensitive-actions), confirm in the dialog with your management password and a fresh authenticator code if enrolled. Cancel to keep editing. Each approval applies to one submission.
 
 ## Security settings
 
@@ -81,9 +81,9 @@ Open **Settings → Security** as an administrator. **Login delay** defaults to 
 
 Setup suggests the browser's time zone. Under **Settings → Management → Server time zone**, select an installed IANA zone and save. The console displays event times in the browser's zone. Stored timestamps remain UTC.
 
-Administrators can open **Operations → Monitoring** to copy the generated key and see the scrape URL for the current address. **Require API key** is on by default. Turning it off lets anyone who can reach the endpoint read metrics and host names. An externally mounted token file takes precedence. See [monitoring setup](monitoring.md).
+Administrators can open **Operations → Monitoring** to copy the generated key and see the scrape URL for the current address. **Require API key** is on by default. Without a key, all clients allowed by the network policy can read metrics, host names and certificate names. An externally mounted token file takes precedence. See [monitoring setup](monitoring.md).
 
-**Operations → Monitoring → Enable monitoring** controls collection independently. Switching it off stops the collectors and live log refresh, hides dashboard measurements and disables `http://SERVER-IP:82/metrics`. Login and authorization records remain available. Under **Prometheus access**, [choose IP allow lists](monitoring.md#restrict-the-source-ip) to limit scraping. Leave all lists unchecked to remove the source IP restriction.
+**Operations → Monitoring → Enable monitoring** controls traffic collection. Switching it off stops the collectors and live log refresh, hides dashboard measurements and disables `http://SERVER-IP:82/metrics`. Login and authorization records remain available. Under **Prometheus access**, [choose IP allow lists](monitoring.md#restrict-the-source-ip) to limit scraping. Leave all lists unchecked to remove the source IP restriction. Select **Save** and confirm in the dialog to apply the collection, IP restrictions and key policy in one change.
 
 ## Text logs
 

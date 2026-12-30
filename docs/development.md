@@ -9,7 +9,7 @@ tags:
 
 [Handbook](README.md) · [Installation](rust-migration.md) · [Component boundaries](rust-components.md)
 
-Use the `rust-dev` checkout. Keep the `main` branch as the Ruby reference. Do all testing locally. The gateway needs Angie OSS and the five Rust programs in [the runtime image](../dockerbuild/rust/Dockerfile). Running individual executables from the host bypasses the intended container layout and supervision.
+Use the `rust-dev` checkout. Do all testing locally. The gateway needs Angie OSS and the five Rust programs in [the runtime image](../dockerbuild/rust/Dockerfile). Running individual executables from the host bypasses the intended container layout and supervision.
 
 ## Build a local image
 
@@ -67,4 +67,4 @@ sh dockerbuild/test/compose_scripts.sh
 
 The script tests use a mock Docker CLI. For a live browser check, build `ysnp:local` locally, install Python Playwright and Chromium, then run `python3 dockerbuild/test/managed.py --run`. It uses a separate Compose project and disposable storage. The optional `sh dockerbuild/test/rust_preview.sh --run` builds and checks the isolated preview. Neither installation nor upgrade invokes these suites.
 
-Review [validation limits](rust-migration.md#validation) before relying on an emulated run for a release. The legacy Ruby workflows belong to the reference branch.
+Review [validation limits](rust-migration.md#validation) before relying on an emulated run for a release.

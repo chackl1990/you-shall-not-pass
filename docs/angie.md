@@ -18,11 +18,11 @@ Angie OSS handles HTTP, HTTPS, QUIC and TCP TLS termination. The Rust services m
 3. For an existing Compose installation run `./upgrade.sh` from the new checkout. The build precedes the restart prompt. A remote signed application update is a separate operation. See [service controls](updates.md#service-controls).
 4. Review the [acceptance checks](#acceptance-checks). Keep access restricted until the saved policy and certificates have been confirmed. Never share writable data between running installations.
 
-The supervisor validates each candidate with `angie -t`. If a custom directive fails, review it against the deployed module set. Changing the generated configuration by hand cannot repair the saved record. If the original installation must be recovered, use its matching offline snapshot and deployment files together. There is no supported in-place downgrade to Ruby.
+The supervisor validates each candidate with `angie -t`. If a custom directive fails, review it against the deployed module set. Changing the generated configuration by hand cannot repair the saved record. If the original installation must be recovered, use its matching offline snapshot and deployment files together. There is no supported in-place downgrade.
 
 ## Compatibility
 
-- Existing [Ruby data](rust-migration.md#use-existing-data) retains its proxy, stream and certificate records. The NPM-style `/api/nginx` paths remain available when compatibility mode is enabled. Import an external NPM snapshot separately under [Migration](migration.md).
+- An [existing installation](rust-migration.md#use-existing-data) retains its proxy, stream and certificate records. The NPM-style `/api/nginx` paths remain available when compatibility mode is enabled. Import an external NPM snapshot separately under [Migration](migration.md).
 - Client HTTP/3 and the [upstream HTTP version](proxy.md#upstream-http-version) are independent. Configure both TCP and UDP listeners for client QUIC. The default upstream protocol version is HTTP/1.1.
 - HTTPS upstream certificates are verified by default, including legacy records with no confirmed exception. Review [the primary name and CA](proxy.md#test-the-primary-destination) if the backend returns a TLS error. An HTTP-01 device fallback has a separate HTTP port, even when the main application uses HTTPS.
 - The [guard](../rust/src/bin/ysnp-supervisor/guard.rs) confines Angie to a private filesystem root with Landlock and seccomp. Configuration, selected key pairs and temporary buffers live on tmpfs. The supervisor replaces the process when a new set of files needs a new access policy. See [applying changes](proxy.md#applying-a-change).

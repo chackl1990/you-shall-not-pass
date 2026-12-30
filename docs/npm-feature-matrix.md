@@ -7,8 +7,6 @@ tags:
 
 # Nginx Proxy Manager compatibility
 
-> This historical comparison concerns the [Ruby version at 34a0d45](https://github.com/chackl1990/you-shall-not-pass/tree/34a0d4532513ea874c7ae46d8f748af41b3e11d4). For current Rust operation, see the [installation guide](rust-migration.md) and [components](rust-components.md).
-
 [Handbook](README.md) · [Moving to Angie OSS](angie.md) · [Migrating Nginx Proxy Manager to YouShallNotPass](migration.md)
 
 Reference [Nginx Proxy Manager v2.17.1](https://github.com/NginxProxyManager/nginx-proxy-manager/tree/v2.17.1).
@@ -16,20 +14,9 @@ This is an acceptance checklist. Check a box only after a corresponding NPM fixt
 
 ## Local comparisons
 
-The following checks use disposable databases and loopback Angie processes. Run them with the same dependencies as the Ruby suite, an unprivileged user and a trusted source checkout. The HTTP comparison uses source templates as executable Angie configuration. Do not point it at an untrusted repository. For an independent reference, set `NPM_REFERENCE_BINARY` to the absolute path of the reference server. See the [Angie validation notes](angie.md) for the comparison environment.
+Start with the [local Rust checks](development.md#local-checks). Use a disposable copy of the source database for import rehearsals. Compare the same requests, network policies, redirects and credentials against both installations in isolation. Keep imported hosts and streams disabled until their rules, upstreams and certificates have been reviewed.
 
-```sh
-cd app
-bundle exec ruby test/compare/access.rb
-NPM_SOURCE=/path/to/nginx-proxy-manager-2.17.1 bundle exec ruby test/compare/http.rb
-```
-
-| Result | Scope | Boundaries |
-| --- | --- | --- |
-| 3,276 matching decisions | 52 synthetic SQLite policies, 21 client addresses and three credential states | Compares imported network and password decisions to Angie directives equivalent to the NPM access template. Includes overlaps, IPv4-mapped IPv6, implicit deny and both satisfy modes. No browser sessions. |
-| 136 matching responses | 34 redirect and 404 hosts over HTTP and HTTPS with two request paths each | Compares status and Location against the NPM templates rendered with a limited Liquid interpreter. Covers force SSL, preserving paths, query strings, percent encoding, schemes and trailing slashes. The harness changes file paths and listeners. |
-
-These are repeatable checks for specific behaviors. A full side-by-side rehearsal using the operator’s deployment and snapshots remains separate acceptance work.
+The [Rust API tests](../rust/src/api/tests.rs) and [DNS tests](../rust/src/dns/tests.rs) use synthetic records. These checks cover specific behaviors. A deployment comparison still needs the operator’s own fixtures and an independent reference instance.
 
 ## Current implementation
 
@@ -67,7 +54,7 @@ These are repeatable checks for specific behaviors. A full side-by-side rehearsa
 
 ### Scope decisions
 
-The management interface uses an HTTPS form on port 81. Managers receive explicit service assignments. Raw Angie changes remain administrator-only. Application user lists are separate from management users. NPM sessions and tokens cannot sign in to the gateway. SQLite is the sole supported migration source. DNS integrations are Ruby provider scripts.
+The management interface uses an HTTPS form on port 81. Managers receive explicit service assignments. Raw Angie changes remain administrator-only. Application user lists are separate from management users. NPM sessions and tokens cannot sign in to the gateway. SQLite is the sole supported migration source. DNS integrations use JSON definitions and Rust adapters.
 
 Anonymous responses omit gateway revision details. Operators must also review upstream content, custom pages and headers for identifying information. The administrator revision check uses locally supplied values. A restricted, opt-in manager preview replaces unrestricted impersonation. Document these intentional differences separately when comparing the installations.
 
@@ -82,7 +69,7 @@ Anonymous responses omit gateway revision details. Operators must also review up
 
 The [OpenAPI document](https://github.com/NginxProxyManager/nginx-proxy-manager/blob/v2.17.1/backend/schema/swagger.json) declares 70 operations under `/api`. The authenticated route index covers all 70 method and path pairs. It also lists `DELETE /tokens` and `POST /nginx/certificates/{certID}/revoke`. The checklist below tracks behavior for each reference route. Its boxes remain open until all listed methods have passed a comparison against the reference installation.
 
-From `app/`, run `bundle exec ruby test/api_test.rb` for isolated tests of token rotation and revocation, TOTP, manager isolation and preview, scoped logs, default settings, host and stream operations, shared access lists and location links, PEM validation and export, HTTP challenge routing and private revision reporting. These tests use synthetic data. They cover selected requests and rejection cases. The schema endpoint supplies an operation index without complete models.
+The [local API tests](../rust/src/api/tests.rs) check token handling, permissions, access lists and resource changes. The schema endpoint supplies an operation index without complete models. Verify the requests used by each client before switching it over.
 
 Review the [API guide](api.md) before connecting automation. Opaque bearer tokens, exact resource assignments, restricted fields, filtered logs, default-site settings, opt-in preview and password confirmation for key export differ from NPM. HTTP validation checks the local listener only. Compare payloads, response fields, status codes, filters, expansions and error handling with the client in use.
 
@@ -137,9 +124,9 @@ Review the [API guide](api.md) before connecting automation. Opaque bearer token
 
 ## DNS integrations (90)
 
-The [upstream plugin registry](https://github.com/NginxProxyManager/nginx-proxy-manager/blob/v2.17.1/backend/certbot/dns-plugins.json) lists 90 integrations. **90 of 90** have bundled Ruby code. This includes a Hetzner Cloud alias and the DNS multi router. Legacy API availability and live interoperability remain unverified. The word “bundled” below identifies files in [providers/dns](https://github.com/chackl1990/you-shall-not-pass/tree/main/app/providers/dns/). Each checkbox tracks live acceptance for that provider.
+The [upstream plugin registry](https://github.com/NginxProxyManager/nginx-proxy-manager/blob/v2.17.1/backend/certbot/dns-plugins.json) lists 90 integrations. All 90 have entries in the [bundled catalog](../rust/src/dns/providers.json), including a Hetzner Cloud alias and the DNS multi router. Each checkbox tracks live acceptance for that provider. An entry alone does not establish that the provider still supports the API.
 
-See [certificate setup](certificates.md) and [DNS adapter configuration](dns-providers.md). Local request tests in `test/dns_adapters_test.rb` and `test/native_dns_test.rb` intercept HTTP and DNS updates. For each provider verify scoped credentials, creation, concurrent challenges, public TXT propagation, cleanup after failure and renewal against an operator-controlled zone.
+See [certificate setup](certificates.md) and [DNS adapter configuration](dns-providers.md). The [local request tests](../rust/src/dns/tests.rs) use synthetic responses. For each provider verify scoped credentials, creation, concurrent challenges, public TXT propagation, cleanup after failure and renewal against an operator-controlled zone.
 
 - [ ] `acmedns` · bundled
 - [ ] `active24` · bundled

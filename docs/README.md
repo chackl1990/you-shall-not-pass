@@ -7,7 +7,7 @@ tags:
 
 # YouShallNotPass handbook
 
-This handbook covers the `rust-dev` checkout. Start with [installation and Ruby data reuse](rust-migration.md) and [the console checklist](rust-gui.md). Open **docs** as a vault in Obsidian or follow the relative links in the checkout.
+This handbook covers the `rust-dev` checkout. Start with [installation and data reuse](rust-migration.md) and [the console checklist](rust-gui.md). Open **docs** as a vault in Obsidian or follow the relative links in the checkout.
 
 ## Find a procedure
 
@@ -25,7 +25,9 @@ This handbook covers the `rust-dev` checkout. Start with [installation and Ruby 
 
 ## Traffic diagrams
 
-See [the current request path](architecture.md#request-path) for the Rust processes and private sockets. These diagrams and some screenshots were created for the Ruby implementation. Their process names and configuration paths are historical.
+[![Angie OSS and the five Rust programs](architecture.svg)](architecture.svg)
+
+Follow [the request path](architecture.md#request-path) to see how Angie and the Rust services communicate over private sockets.
 
 [System architecture](architecture.svg) · [HTTP hosts](host-traffic.svg) · [TCP and UDP streams](stream-traffic.svg) · [HTTP-01 challenge routing](http01-traffic.svg)
 
@@ -37,7 +39,7 @@ See [the current request path](architecture.md#request-path) for the Rust proces
 - [Architecture and data boundaries](architecture.md)
 - [Authentication](auth.md)
 - [Migrating Nginx Proxy Manager to YouShallNotPass](migration.md)
-- [Historical Nginx Proxy Manager comparison](npm-feature-matrix.md)
+- [Nginx Proxy Manager compatibility](npm-feature-matrix.md)
 - [Angie OSS in the Rust gateway](angie.md)
 
 ### Access and recovery
@@ -62,7 +64,7 @@ See [the current request path](architecture.md#request-path) for the Rust proces
 - [Backup and restore](backup.md)
 - [Application updates](updates.md)
 - [Management scheduling](management-timers.md)
-- [Historical CPU and memory measurements](performance.md)
+- [CPU, memory and compiler cache](performance.md)
 
 ### Development
 

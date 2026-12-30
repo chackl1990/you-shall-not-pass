@@ -1,17 +1,17 @@
 # <img src="app/public/mark.svg" width="48" height="48" align="center" alt=""> YouShallNotPass
 
-This branch runs **Angie OSS and five Rust executables in one container**. Management includes the NGINX Proxy Manager importer. Supervisor starts the services and handles updates. Public renders the application sign-in pages. Certificates and Relay handle TLS and TCP/UDP forwarding. There is no Ruby process in the Rust image.
+The Docker service **`ysnp` runs Angie OSS and five Rust executables in one container**. Management serves the console and API and imports NGINX Proxy Manager snapshots. Supervisor manages processes and updates. Public renders sign-in pages. The certificate service issues and renews TLS certificates. Relay forwards TCP and UDP traffic.
 
 > [!WARNING]
 > **Test release.** Start on a dedicated Linux test host. Keep a separate, verified backup before letting this build write to an existing installation. Use an isolated copy for rehearsals. Restrict management and metrics to trusted networks before starting Docker. This revision has not had an independent security audit.
 
-[Install](#installation) · [Reuse a Ruby installation](#reuse-an-existing-data-directory) · [First administrator](#first-administrator) · [Updates](#backups-and-updates) · [Operator commands](#operator-commands) · [NPM import](#migrate-from-npm) · [Guides](#operator-guides) · [License and use restrictions](#license)
+[Install](#installation) · [Reuse existing data](#reuse-an-existing-data-directory) · [First administrator](#first-administrator) · [Updates](#backups-and-updates) · [Operator commands](#operator-commands) · [Architecture](#architecture) · [NPM import](#migrate-from-npm) · [Guides](#operator-guides) · [License and use restrictions](#license)
 
 ## Installation
 
 Use a native Linux AMD64 or ARM64 host, Git, Docker Engine, Compose v2.24.4 or newer and Buildx with the `docker-container` driver. The kernel must provide Landlock ABI 3 or later, seccomp user notification and enforceable cgroup CPU quotas. Linux 6.2 or newer with Landlock enabled is a useful starting point. The installer refuses a build without a verified CPU limit. Some rootless daemons cannot enforce that limit.
 
-The build contacts Docker Hub, the Alpine package mirrors, the Rust package registry, `docker.angie.software` and `download.angie.software`. Use a trusted checkout. The development image is built locally. The previous Ruby images on Docker Hub belong to a different runtime.
+The build contacts Docker Hub, the Alpine package mirrors, the Rust package registry, `docker.angie.software` and `download.angie.software`. Use a trusted checkout. The development image is built locally.
 
 ```sh
 git clone --branch rust-dev --single-branch https://github.com/chackl1990/you-shall-not-pass.git
@@ -48,7 +48,7 @@ Add an explicit publication per TCP or UDP stream. Keep internal proxy ports on 
 
 ### Reuse an existing data directory
 
-This path is for **YouShallNotPass on Ruby**. Keep the complete directory, including hidden files, `gate.sqlite`, the matching `master.key`, certificate material, account data, provider files and backups. Never print or commit these files. Stop the old gateway before taking an offline copy. Copy with ownership, permissions and relative links intact. A live copy of the SQLite file alone can miss WAL changes.
+For an existing **YouShallNotPass** installation, keep the complete directory, including hidden files, `gate.sqlite`, the matching `master.key`, certificate material, account data, provider files and backups. Never print or commit these files. Stop the old gateway before taking an offline copy. Copy with ownership, permissions and relative links intact. A live copy of the SQLite file alone can miss WAL changes.
 
 The host controls its mount ownership, mode and ACLs. The gateway does not require a fixed UID or mode at `/data` and does not change it. Keep the directory on trusted storage with a working write path and SQLite locking. Host-side access to the master key and backups gives access to the installation. Keep those files private. Keep `/data` outside the source tree when possible.
 
@@ -68,7 +68,7 @@ The argument is the absolute directory on the Docker host. It must already exist
 
 The script discovers the previous writable bind or named volume, host network, read-only NPM source, mounted tokens and published ports. It builds first and asks before starting `ysnp`. The first upgrade from `gate` prepares the new container, stops the old one and removes it after Docker starts `ysnp`. Rename the service key in any private Compose override from `gate` to `ysnp` before upgrading. A stopped container is sufficient. Removing it with `docker compose down` loses the mount information used for discovery. See [manual Compose examples](docs/rust-migration.md#manual-compose-commands).
 
-The Rust service takes the same exclusive installation lock as Ruby. It checks the key, updates the schema in place and clears temporary browser grants. **Sign in with the existing administrator.** No setup token or NPM import is required. The Rust service does not execute operator-supplied Ruby code. Recreate any local DNS extensions as [JSON providers](docs/dns-providers.md). Keep a test copy isolated from production upstreams, DNS APIs and certificate issuance.
+The supervisor locks the installation, checks the key, updates the schema in place and clears temporary browser grants. **Sign in with the existing administrator.** No setup token or NPM import is required. The service loads [JSON provider definitions](docs/dns-providers.md) and never executes imported scripts. Keep a test copy isolated from production upstreams, DNS APIs and certificate issuance.
 
 ### First administrator
 
@@ -118,9 +118,13 @@ Over the Christmas holidays, those small decisions became an AI-assisted project
 
 **Host availability:** Per-proxy offline fallback and maintenance mode support a neutral page, custom HTML or an alternative destination, after access checks and required sign-in. [Configuration and limits](docs/proxy.md#availability-and-maintenance).
 
-**Custom error pages:** Set global gateway-error HTML in Settings or inherit, disable or override it per HTTP host. Angie serves the static page directly. [Details](docs/proxy.md#custom-gateway-error-pages).
+**Error pages and codes.** In **Settings → Error pages / codes**, [configure blocked IPs](docs/access.md#blocked-connections) and choose how to handle unknown hostnames. Select **444** to close the connection without an HTTP response. Existing explicit 404 settings persist until changed. Set global gateway-error HTML or inherit, disable or override it per HTTP host. Angie serves the static page directly. [Details](docs/proxy.md#custom-gateway-error-pages).
 
 ## Architecture
+
+[![Angie OSS and five Rust executables in the ysnp Docker container](docs/architecture.svg)](docs/architecture.svg)
+
+[Open the full-size SVG](docs/architecture.svg) · [Follow a request through the container](docs/architecture.md#request-path)
 
 Angie terminates public HTTP, HTTPS and QUIC connections. Management serves HTTPS on port 81 and supplies access decisions over private Unix sockets. A separate metrics role handles port 82. The public renderer receives only the data needed for an application page. The supervisor owns service lifecycle and the exclusive installation lock. Restricted helpers perform individual administrative transactions.
 
@@ -142,7 +146,7 @@ Use **AND** when a local IP denial must stop the request. With **OR**, allowed a
 
 ### Let's Encrypt on TCP port 80
 
-[![HTTP-01 request through Angie to Management or a trusted device](docs/http01-traffic.svg)](docs/http01-traffic.svg)
+[![HTTP-01 request through Angie to the certificate responder or a trusted device](docs/http01-traffic.svg)](docs/http01-traffic.svg)
 
 **IP deny exception.** All source IPs, including blocked addresses, can fetch an active HTTP-01 proof for the matching domain and token. With **Hosts → SSL/TLS → Let's Encrypt port 80 passthrough** enabled, this also applies to valid challenge paths for that host between tests. Only GET and HEAD without a query string qualify. Other paths keep their access rules.
 
@@ -150,7 +154,7 @@ Angie checks with the challenge handler first. A local test or validation takes 
 
 New certificates default to **Let’s Encrypt → HTTP-01**. Run either test directly from **Domain names**. If you enter several names, select one per test. The form displays each domain’s separate local and external test results. Failed, warning and untested domains trigger a warning before submission. You can still continue. Application, Angie and container restart controls are locked during active certificate work.
 
-Under **Certificates → Test HTTP-01 routing**, administrators can use one shared domain field for a local check or an [external test with Let’s Debug](docs/certificates.md#test-http-01-routing). The external test requires explicit consent. **The hostname and results are public.** The latest summary appears on the admin dashboard and under Certificates for 15 minutes.
+Under **Certificates → Test HTTP-01 routing**, administrators can use one shared domain field for a local check or an [external test with Let’s Debug](docs/certificates.md#test-http-01-routing). The external test requires explicit consent. **The hostname and results are public.** The summary appears in **Overview** and **Certificates** for five minutes. Click **×** on either page to dismiss it from both.
 
 With **Persist access logs** enabled, open **Logs → Access → [HTTP-01 source](docs/monitoring.md#http-01-response-sources)**. Filter for `acme-local` (local proof), `acme-passthrough` (device response) or `acme-missing` (no proof and passthrough off). Challenge tokens stay hidden.
 
@@ -171,7 +175,7 @@ Read the privacy notice and confirm before selecting **Run external test**. This
 
 ### Dashboard result
 
-Administrators see the latest result at the top of **Overview** for 15 minutes. A completed external test links to the public report. The screenshot shows the same simulated warning and one minute of sample traffic.
+Administrators see the latest result at the top of **Overview** for up to five minutes. A completed external test links to the public report. The screenshot shows the same simulated warning and one minute of sample traffic.
 
 [![Overview dashboard with the sidebar, latest HTTP-01 result and one minute of sample traffic](docs/screenshots/http01-dashboard.png)](docs/screenshots/http01-dashboard.png)
 
@@ -200,7 +204,7 @@ With **No authentication**, the network rules decide whether Relay forwards traf
 
 The following images illustrate the original workflows. Some labels and layouts have changed in the Rust console.
 
-These screenshots show the development console with fictional services, simulated traffic and a sample SQLite database. The overview shows one minute of simulated activity sampled every ten seconds.
+These screenshots show fictional services, simulated traffic and a sample SQLite database.
 
 ![Overview with HTTP traffic, process resources, relay traffic and Angie latency and TLS metrics](docs/screenshots/angie-overview.png)
 
@@ -298,7 +302,7 @@ See the [SQLite import preview](#preview-and-review) for the migration screen.
 
 ## Security settings
 
-Open **Settings → Security** as an administrator. The [login delay](docs/auth.md) defaults to five seconds and accepts 2–60 seconds. TOTP Only always waits five seconds after a wrong code. Five consecutive failures from one IP on the same service trigger a permanent soft lock until explicitly lifted. Clients sharing a source IP can share the waiting period on the same host. Review the enforced Landlock status here.
+Open **Settings → Security** as an administrator. The [login delay](docs/auth.md) defaults to five seconds and accepts 2–60 seconds. For failed sign-ins, the server holds the entire response for at least five seconds. The button stays disabled during the wait and the form displays no countdown. Five consecutive failures from one IP on the same service trigger a permanent soft lock until explicitly lifted. Clients sharing a source IP can share the waiting period on the same host. Review the enforced Landlock status here.
 
 New access events use **Domain and sanitized path** by default. Choose **Domain only** for applications with sensitive URL formats. Add literal URL redaction terms under Security. [Previously written logs and backups](SECURITY.md) still need review after upgrading.
 
@@ -416,11 +420,11 @@ Keep the service private while recovering access. Stop it and use `ysnp-manageme
 
 ## Monitor Angie
 
-Open **Overview** for HTTP traffic, per-host responses, process CPU and memory, and TCP/UDP throughput. Live charts refresh every ten seconds. **Operations → Monitoring** controls collection, dashboard polling and `/metrics`.
+Open **Overview** for HTTP traffic, per-host responses, process CPU and memory, and TCP/UDP throughput. The visible page refreshes every three seconds. Under **Operations → Monitoring**, choose the collection settings, allowed source IP lists and API key requirement. Select **Save** and confirm once to apply all three sections together.
 
 Under **Angie · HTTP history without Management Console**, choose **24 hours** or **7 days**. The three [per-host charts](docs/monitoring.md#http-history-by-host) show requests, bytes sent and bytes received separately. Each host keeps the same color. Select a bar segment for details or focus the bar to read the interval breakdown.
 
-Prometheus uses `http://SERVER-IP:82/metrics`. If an earlier deployment still publishes only on loopback, follow the [port mapping checks](docs/monitoring.md#configure-the-scraper). A bearer key is required by default. Copy it under **Monitoring** and select an IP allow list for the scraper. An empty selection adds no IP restriction. HTTP carries the key and metrics in clear text, including host display names. Keep port 82 on a trusted network. See [Prometheus configuration and metrics](docs/monitoring.md).
+Prometheus uses `http://SERVER-IP:82/metrics`. If an earlier deployment still publishes only on loopback, follow the [port mapping checks](docs/monitoring.md#configure-the-scraper). A bearer key is required by default. Copy it under **Monitoring** and select an IP allow list for the scraper. An empty selection adds no IP restriction. HTTP carries the key and metrics in clear text, including host and certificate names. Keep port 82 on a trusted network. See [Prometheus configuration and metrics](docs/monitoring.md).
 
 Monitoring is on by default. Angie writes temporary access data in RAM. **Turning off monitoring stops all access logs** and removes the temporary access files. Existing archives and per-service preferences are retained. **Persist access logs** defaults to on for hosts and streams. **Monitoring** also enables persistent logs for unassigned HTTP requests and rejected TLS handshakes by default. Existing explicit choices are preserved. [Review log storage](docs/monitoring.md#saving-access-events) before upgrading. These files contain IP addresses and can include URL paths. Busy services can generate heavy disk writes.
 
@@ -462,7 +466,7 @@ Browse the [handbook](docs/README.md) or open the `docs` folder as an Obsidian v
 | Route subpaths to other upstreams | [Custom locations](docs/locations.md) |
 | Preview a SQLite migration | [Import procedure](docs/migration.md) |
 | Scrape metrics and interpret the dashboard | [Monitoring](docs/monitoring.md) |
-| Read historical performance measurements | [Performance measurements](docs/performance.md) |
+| Check resource usage and build time | [Performance measurements](docs/performance.md) |
 | Automate changes | [Native and NPM-style APIs](docs/api.md) |
 | Back up or restore an installation | [Scheduled snapshots, console restore and offline recovery](docs/backup.md) |
 | Resolve lockout from the Docker host | [Local recovery](docs/recovery.md) |
@@ -474,10 +478,10 @@ See [local development](docs/development.md) for isolated Compose ports and the 
 
 ## Verification
 
-Run the checks separately from installation. Use a disposable environment. These commands do not publish anything.
+Run the checks separately from installation. Use a disposable environment. These commands do not publish anything. The example uses one of two available CPUs. Adapt the affinity to the [local CPU budget](docs/development.md#local-checks).
 
 ```sh
-cargo test --locked --release --all-targets --manifest-path rust/Cargo.toml
+taskset -c 0 nice -n 19 ionice -c 3 chrt --idle 0 cargo test --jobs 1 --locked --release --all-targets --manifest-path rust/Cargo.toml
 sh dockerbuild/test/compose_scripts.sh
 ```
 

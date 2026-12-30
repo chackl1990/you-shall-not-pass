@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1760" height="1688" viewBox="0 0 1760 1688" role="img" aria-labelledby="title description">
-  <title id="title">YouShallNotPass · Angie OSS, upstream protocols, supervision and Landlock</title>
-  <desc id="description">Internet traffic reaches Angie through the firewall on TCP ports 80 and 443 and UDP port 443. Angie terminates HTTP/3 over QUIC for HTTPS hosts and stream sign-in pages. Angie checks access with Ruby-Management over checks.sock and forwards approved requests to each upstream using HTTP/1.1 or HTTP/2 over TCP, or HTTP/3 over QUIC and UDP. The upstream version is independent of the client connection. Only sign-in portals use Ruby-Public, which asks Management to verify credentials. Trusted LAN clients reach the console and API over TCP port 81 and metrics over TCP port 82 through Angie. Ruby-Relay checks new stream admissions and existing-flow permissions with Management, publishes active socket summaries, and sends data to stream targets. For optional TCP TLS termination, Relay sends the encrypted connection to Angie and Angie forwards plain TCP. The trusted supervisor owns the data lock and starts Angie, Ruby-Management and temporary update jobs. Management starts Ruby-Public and the optional relay. The lower diagram describes filesystem permissions when Linux Landlock is enforced.</desc>
+  <title id="title">YouShallNotPass · Angie OSS, five Rust executables and Linux Landlock</title>
+  <desc id="description">In one Docker container, Angie handles public web traffic and checks access through the Rust gateway. Trusted clients reach Management directly on HTTPS port 81 and metrics over HTTP port 82. Public provides sign-in pages. Relay checks stream grants and forwards TCP and UDP traffic. The supervisor starts the services, applies Landlock and verifies updates. The certificate worker handles TLS issuance and an isolated responder serves HTTP-01 proofs.</desc>
   <defs>
     <style>
       text { font-family: "DejaVu Sans", Arial, sans-serif; fill: #113743 }
@@ -45,7 +45,7 @@
       </g>
     </g>
     <text x="122" y="49" class="title" style="fill:#fff" text-anchor="start">YouShallNotPass</text>
-    <text x="123" y="81" class="body" style="fill:#c6e7e6" text-anchor="start">Network, processes and Landlock</text>
+    <text x="123" y="81" class="body" style="fill:#c6e7e6" text-anchor="start">Rust services, Angie OSS and Landlock</text>
     <path d="M744 54h48" stroke="#67ebd4" stroke-width="4"/>
     <text x="804" y="61" class="body" style="fill:#fff" text-anchor="start">Web traffic</text>
     <path d="M963 54h48" stroke="#94c4ff" stroke-width="4"/>
@@ -57,8 +57,8 @@
   </g>
   <g id="zones">
     <rect x="405" y="131" width="996" height="850" rx="23" fill="#edf4f7" stroke="#a1bdc9" stroke-width="2"/>
-    <text x="432" y="168" class="tag" style="fill:#405e6d" text-anchor="start">DOCKER CONTAINER</text>
-    <text x="1373" y="168" class="note" style="fill:#536e7c" text-anchor="end">YouShallNotPass</text>
+    <text x="432" y="168" class="tag" style="fill:#405e6d" text-anchor="start">DOCKER CONTAINER  ·  YSNP</text>
+    <text x="1373" y="168" class="note" style="fill:#536e7c" text-anchor="end">Angie OSS + Rust</text>
     <text x="103" y="168" class="tag" style="fill:#405e6d" text-anchor="middle">CLIENTS</text>
     <text x="294" y="168" class="tag" style="fill:#405e6d" text-anchor="middle">EDGE</text>
     <text x="1618" y="168" class="tag" style="fill:#405e6d" text-anchor="middle">INTERNAL NETWORK</text>
@@ -95,8 +95,8 @@
     <rect x="1150" y="218" width="151" height="35" rx="9" fill="#daf3e7" stroke="none" stroke-width="2"/>
     <path d="M2 9H18V22H2ZM5 9V6a5 5 0 0 1 10 0v3M10 14v3" transform="translate(1162 224)" fill="none" stroke="#126443" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
     <text x="1190" y="242" class="label" style="fill:#126443" text-anchor="start">Landlock</text>
-    <text x="462" y="286" class="body" style="fill:#405e6d" text-anchor="start">Client HTTP/3 terminates here on UDP 443 for HTTPS hosts and sign-in pages.</text>
-    <text x="462" y="319" class="body" style="fill:#405e6d" text-anchor="start">Upstream HTTP/2 and HTTP/3 require HTTPS on the host and all destinations.</text>
+    <text x="462" y="286" class="body" style="fill:#405e6d" text-anchor="start">Angie terminates client TLS and QUIC. Port 80 also serves HTTP-01 proofs.</text>
+    <text x="462" y="319" class="body" style="fill:#405e6d" text-anchor="start">HTTP/2 and HTTP/3 upstreams require HTTPS on every route for the host.</text>
   </g>
   <g id="lan-services">
     <rect x="1497" y="193" width="241" height="172" rx="16" fill="#fff" stroke="#c2d5dd" stroke-width="2"/>
@@ -105,8 +105,10 @@
     <text x="1617" y="289" class="note" style="fill:#405e6d" text-anchor="middle">Console and API</text>
     <text x="1617" y="324" class="label" style="fill:#00796c" text-anchor="middle">HTTP · 82/TCP</text>
     <text x="1617" y="348" class="note" style="fill:#405e6d" text-anchor="middle">Prometheus /metrics</text>
-    <path d="M1497 256H1327" class="wire web" stroke="#00796c" marker-end="url(#arrow-web)"/>
-    <text x="1437" y="241" class="note" style="fill:#00796c" text-anchor="middle">TCP 81 / 82</text>
+    <path d="M1497 236H1464 Q1448 236 1448 220V195 Q1448 180 1433 180H431 Q417 180 417 194V273 Q399 284 417 295V572 Q417 585 431 585" stroke="#eef4f7" fill="none" stroke-width="9"/>
+    <path d="M1497 236H1464 Q1448 236 1448 220V195 Q1448 180 1433 180H431 Q417 180 417 194V273 Q399 284 417 295V572 Q417 585 431 585" class="wire web" stroke="#00796c" marker-end="url(#arrow-web)"/>
+    <text x="1386" y="221" class="note" style="fill:#00796c" text-anchor="middle">Direct</text>
+    <text x="1386" y="247" class="note" style="fill:#00796c" text-anchor="middle">81 / 82</text>
     <g id="upstream-protocols" text-anchor="middle">
       <rect x="1497" y="391" width="241" height="224" rx="16" fill="#fff" stroke="#c2d5dd" stroke-width="2"/>
       <text x="1617" y="429" class="name">Upstreams</text>
@@ -122,17 +124,17 @@
   </g>
   <g id="internal-sockets">
     <path d="M455 489V349" class="wire rpc" stroke="#674498" marker-end="url(#arrow-rpc)"/>
-    <text x="470" y="394" class="socket" style="fill:#674498" text-anchor="start">status.sock</text>
-    <text x="470" y="423" class="note" style="fill:#405e6d" text-anchor="start">Metrics API</text>
-    <text x="470" y="452" class="note" style="fill:#405e6d" text-anchor="start">Revision check</text>
+    <text x="470" y="394" class="socket" style="fill:#674498" text-anchor="start">TCP 19081</text>
+    <text x="470" y="423" class="note" style="fill:#405e6d" text-anchor="start">Loopback</text>
+    <text x="470" y="452" class="note" style="fill:#405e6d" text-anchor="start">Angie counters</text>
     <path d="M616 349V489" class="wire rpc" stroke="#674498" marker-end="url(#arrow-rpc)"/>
     <text x="631" y="394" class="socket" style="fill:#674498" text-anchor="start">checks.sock</text>
-    <text x="631" y="423" class="note" style="fill:#405e6d" text-anchor="start">SCGI · Access check</text>
-    <text x="631" y="452" class="note" style="fill:#405e6d" text-anchor="start">No URL or body</text>
+    <text x="631" y="423" class="note" style="fill:#405e6d" text-anchor="start">HTTP · Access check</text>
+    <text x="631" y="452" class="note" style="fill:#405e6d" text-anchor="start">Policy and identity</text>
     <path d="M841 349V489" class="wire rpc" stroke="#674498" marker-end="url(#arrow-rpc)"/>
-    <text x="856" y="394" class="socket" style="fill:#674498" text-anchor="start">management.sock</text>
-    <text x="856" y="423" class="note" style="fill:#405e6d" text-anchor="start">HTTP · Puma</text>
-    <text x="856" y="452" class="note" style="fill:#405e6d" text-anchor="start">Console, API, metrics</text>
+    <text x="856" y="394" class="socket" style="fill:#674498" text-anchor="start">http.sock</text>
+    <text x="856" y="423" class="note" style="fill:#405e6d" text-anchor="start">Console hostname</text>
+    <text x="856" y="452" class="note" style="fill:#405e6d" text-anchor="start">Optional HTTPS host</text>
     <path d="M1081 349V489" class="wire rpc" stroke="#674498" marker-end="url(#arrow-rpc)"/>
     <text x="1096" y="394" class="socket" style="fill:#674498" text-anchor="start">public.sock</text>
     <text x="1096" y="423" class="note" style="fill:#405e6d" text-anchor="start">SCGI · Sign-in pages</text>
@@ -142,19 +144,19 @@
     <rect x="433" y="491" width="507" height="183" rx="16" fill="#fff" stroke="#c2d5dd" stroke-width="2"/>
     <rect x="434" y="508" width="6" height="149" rx="3" fill="#674498" stroke="none" stroke-width="2"/>
     <path d="M22 2 40 9v12q0 12-18 22Q4 33 4 21V9ZM13 21l6 6 12-13" transform="translate(453 510)" fill="none" stroke="#674498" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
-    <text x="509" y="541" class="name" style="fill:#674498" text-anchor="start">Ruby-Management</text>
+    <text x="509" y="541" class="name" style="fill:#674498" text-anchor="start">ysnp-management</text>
     <rect x="772" y="515" width="151" height="35" rx="9" fill="#daf3e7" stroke="none" stroke-width="2"/>
     <path d="M2 9H18V22H2ZM5 9V6a5 5 0 0 1 10 0v3M10 14v3" transform="translate(784 521)" fill="none" stroke="#126443" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
     <text x="812" y="539" class="label" style="fill:#126443" text-anchor="start">Landlock</text>
-    <text x="460" y="583" class="body" style="fill:#405e6d" text-anchor="start">Checks IP rules, locks and Basic auth.</text>
-    <text x="460" y="616" class="body" style="fill:#405e6d" text-anchor="start">Verifies sessions, passwords and TOTP.</text>
-    <text x="460" y="649" class="body" style="fill:#405e6d" text-anchor="start">Stores sessions and stream grants in SQLite.</text>
+    <text x="460" y="583" class="body" style="fill:#405e6d" text-anchor="start">Management UI, API and metrics</text>
+    <text x="460" y="616" class="body" style="fill:#405e6d" text-anchor="start">Gateway checks IPs, sessions and logins.</text>
+    <text x="460" y="649" class="body" style="fill:#405e6d" text-anchor="start">Import reads a snapshot from /migration.</text>
   </g>
   <g id="public-portal">
     <rect x="1060" y="491" width="265" height="183" rx="16" fill="#fff" stroke="#c2d5dd" stroke-width="2"/>
     <rect x="1061" y="508" width="6" height="149" rx="3" fill="#674498" stroke="none" stroke-width="2"/>
     <path d="M1 5H43V37H1ZM1 15H43M7 10h1m5 0h1M13 25l5 4 11-9" transform="translate(1075 510)" fill="none" stroke="#674498" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
-    <text x="1128" y="540" class="heading" style="fill:#674498" text-anchor="start">Ruby-Public</text>
+    <text x="1128" y="540" class="heading" style="fill:#674498" text-anchor="start">ysnp-public</text>
     <text x="1082" y="583" class="body" style="fill:#405e6d" text-anchor="start">Host and stream UI</text>
     <text x="1082" y="616" class="body" style="fill:#405e6d" text-anchor="start">Cookies and CSRF</text>
     <rect x="1080" y="628" width="151" height="35" rx="9" fill="#daf3e7" stroke="none" stroke-width="2"/>
@@ -174,15 +176,15 @@
     <text x="483" y="776" class="note" style="fill:#405e6d" text-anchor="start">Rechecks, open/close, stats</text>
     <path d="M743 676V804" class="wire rpc" stroke="#674498" marker-end="url(#arrow-rpc)"/>
     <text x="761" y="717" class="label" style="fill:#674498" text-anchor="start">Stream control</text>
-    <text x="761" y="749" class="note" style="fill:#405e6d" text-anchor="start">Socket · Routes and decisions</text>
-    <text x="761" y="776" class="note" style="fill:#405e6d" text-anchor="start">Pipe · Configuration changes</text>
+    <text x="761" y="749" class="note" style="fill:#405e6d" text-anchor="start">Routes and decisions</text>
+    <text x="761" y="776" class="note" style="fill:#405e6d" text-anchor="start">Live configuration changes</text>
   </g>
   <g id="stream-relay">
     <rect x="433" y="806" width="892" height="149" rx="16" fill="#fff" stroke="#c2d5dd" stroke-width="2"/>
     <rect x="434" y="823" width="6" height="115" rx="3" fill="#225fbd" stroke="none" stroke-width="2"/>
     <path d="M2 12H41L32 3M41 12l-9 9M42 32H3l9 9M3 32l9-9" transform="translate(458 827)" fill="none" stroke="#225fbd" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
-    <text x="518" y="858" class="heading" style="fill:#225fbd" text-anchor="start">Ruby-Relay</text>
-    <text x="720" y="857" class="body" style="fill:#405e6d" text-anchor="start">Enabled streams only</text>
+    <text x="518" y="858" class="heading" style="fill:#225fbd" text-anchor="start">ysnp-relay</text>
+    <text x="720" y="857" class="body" style="fill:#405e6d" text-anchor="start">TCP and UDP listeners</text>
     <rect x="1150" y="827" width="151" height="35" rx="9" fill="#daf3e7" stroke="none" stroke-width="2"/>
     <path d="M2 9H18V22H2ZM5 9V6a5 5 0 0 1 10 0v3M10 14v3" transform="translate(1162 833)" fill="none" stroke="#126443" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
     <text x="1190" y="851" class="label" style="fill:#126443" text-anchor="start">Landlock</text>
@@ -196,7 +198,7 @@
   </g>
   <g id="optional-tcp-tls">
     <path d="M1235 806V758Q1235 744 1249 744H1341Q1355 744 1355 730V395Q1355 381 1341 381H1305Q1291 381 1291 367V349" class="wire tls" stroke="#a45307" marker-end="url(#arrow-tls)"/>
-    <text x="0" y="0" class="body" style="fill:#a45307" text-anchor="middle" transform="translate(1385 568) rotate(-90)">TCP with TLS · versioned socket</text>
+    <text x="0" y="0" class="body" style="fill:#a45307" text-anchor="middle" transform="translate(1385 568) rotate(-90)">Encrypted TCP over a Unix socket</text>
     <path d="M1325 326H1413Q1427 326 1427 340V736Q1427 750 1441 750H1603Q1617 750 1617 764V800" class="wire tls" stroke="#a45307" marker-end="url(#arrow-tls)"/>
     <text x="1586" y="671" class="label" style="fill:#a45307" text-anchor="middle">Optional TCP route</text>
     <text x="1586" y="705" class="body" style="fill:#a45307" text-anchor="middle">Angie ends TLS and</text>
@@ -205,8 +207,8 @@
   <g id="access-notes">
     <rect x="20" y="1004" width="1720" height="88" rx="14" fill="#e1eff0" stroke="none" stroke-width="2"/>
     <path d="M8 19H36V42H8ZM13 19V12a9 9 0 0 1 18 0v7M22 28v5" transform="translate(44 1026)" fill="none" stroke="#00796c" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
-    <text x="105" y="1041" class="label" style="fill:#113743" text-anchor="start">Hosts without a portal</text>
-    <text x="105" y="1070" class="body" style="fill:#405e6d" text-anchor="start">IP rules and locks still apply. Ruby-Public is skipped.</text>
+    <text x="105" y="1041" class="label" style="fill:#113743" text-anchor="start">Hosts without a sign-in page</text>
+    <text x="105" y="1070" class="body" style="fill:#405e6d" text-anchor="start">The gateway still applies IP rules and locks.</text>
     <path d="M0 0v57" transform="translate(754 1019)" fill="none" stroke="#accacb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
     <path d="M22 2a20 20 0 1 0 0 40a20 20 0 0 0 0-40M22 10v13l9 5" transform="translate(781 1026)" fill="none" stroke="#00796c" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
     <text x="845" y="1041" class="label" style="fill:#113743" text-anchor="start">Stream access is shared by source IP</text>
@@ -216,59 +218,61 @@
     <rect x="20" y="1115" width="1720" height="552" rx="18" fill="#eaf6ef" stroke="#a5d6be" stroke-width="2"/>
     <path d="M22 2 40 9v12q0 12-18 22Q4 33 4 21V9ZM13 21l6 6 12-13" transform="translate(44 1136)" fill="none" stroke="#126443" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
     <text x="105" y="1167" class="heading" style="fill:#126443" text-anchor="start">Process supervision and Linux Landlock</text>
-    <text x="753" y="1165" class="body" style="fill:#113743" text-anchor="start">File access when profiles are enforced</text>
+    <text x="753" y="1165" class="body" style="fill:#113743" text-anchor="start">Mandatory filesystem rules and process roles</text>
     <text x="1709" y="1165" class="label" style="fill:#126443" text-anchor="end">Settings → Security</text>
     <rect x="42" y="1193" width="478" height="174" rx="16" fill="#fff" stroke="#c2d5dd" stroke-width="2"/>
     <rect x="43" y="1210" width="6" height="140" rx="3" fill="#126443" stroke="none" stroke-width="2"/>
     <text x="65" y="1230" class="name" style="fill:#126443" text-anchor="start">Angie master and workers</text>
-    <text x="65" y="1264" class="body" style="fill:#405e6d" text-anchor="start">Read config, TLS keys, CAs and challenges.</text>
-    <text x="65" y="1293" class="body" style="fill:#405e6d" text-anchor="start">Write PID and private runtime sockets.</text>
-    <text x="65" y="1322" class="body" style="fill:#405e6d" text-anchor="start">Use private tmpfs for logs and buffers.</text>
-    <text x="65" y="1351" class="body" style="fill:#405e6d" text-anchor="start">No database or ACME account access.</text>
+    <text x="65" y="1264" class="body" style="fill:#405e6d" text-anchor="start">Read active routes, TLS keys and CAs.</text>
+    <text x="65" y="1293" class="body" style="fill:#405e6d" text-anchor="start">Ask the responder for HTTP-01 proofs.</text>
+    <text x="65" y="1322" class="body" style="fill:#405e6d" text-anchor="start">Use tmpfs for logs and buffers.</text>
+    <text x="65" y="1351" class="body" style="fill:#405e6d" text-anchor="start">No access to /data or account keys.</text>
     <rect x="620" y="1193" width="520" height="174" rx="16" fill="#103945" stroke="none" stroke-width="2"/>
-    <text x="644" y="1230" class="name" style="fill:#fff" text-anchor="start">Supervisor</text>
-    <text x="1116" y="1229" class="tag" style="fill:#b9dfdc" text-anchor="end">TRUSTED</text>
-    <text x="644" y="1264" class="body" style="fill:#e0f6f3" text-anchor="start">Holds the data lock and tracks Angie.</text>
-    <text x="644" y="1293" class="body" style="fill:#e0f6f3" text-anchor="start">Accepts fixed commands on a private socket.</text>
-    <text x="644" y="1322" class="body" style="fill:#e0f6f3" text-anchor="start">Applies app updates after Management exits.</text>
-    <text x="644" y="1351" class="body" style="fill:#e0f6f3" text-anchor="start">Has write access to /app and no web port.</text>
+    <text x="644" y="1230" class="name" style="fill:#fff" text-anchor="start">ysnp-supervisor</text>
+    <text x="1116" y="1229" class="tag" style="fill:#b9dfdc" text-anchor="end">PID 1</text>
+    <text x="644" y="1264" class="body" style="fill:#e0f6f3" text-anchor="start">Locks the installation and enforces Landlock.</text>
+    <text x="644" y="1293" class="body" style="fill:#e0f6f3" text-anchor="start">Starts workers and supervises Angie.</text>
+    <text x="644" y="1322" class="body" style="fill:#e0f6f3" text-anchor="start">Verifies signed updates and handles rollback.</text>
+    <text x="644" y="1351" class="body" style="fill:#e0f6f3" text-anchor="start">Checks each route change with angie -t.</text>
     <rect x="1240" y="1193" width="478" height="174" rx="16" fill="#fff" stroke="#c2d5dd" stroke-width="2"/>
     <rect x="1241" y="1210" width="6" height="140" rx="3" fill="#126443" stroke="none" stroke-width="2"/>
-    <text x="1263" y="1230" class="name" style="fill:#126443" text-anchor="start">Temporary update jobs</text>
-    <text x="1263" y="1264" class="body" style="fill:#405e6d" text-anchor="start">The gem installer writes to /app/gems.</text>
-    <text x="1263" y="1293" class="body" style="fill:#405e6d" text-anchor="start">App and runtime jobs prepare files in</text>
-    <text x="1263" y="1322" class="body" style="fill:#405e6d" text-anchor="start">separate staging directories.</text>
-    <text x="1263" y="1351" class="body" style="fill:#405e6d" text-anchor="start">These jobs cannot read /data.</text>
+    <text x="1263" y="1230" class="name" style="fill:#126443" text-anchor="start">ysnp-certificates</text>
+    <text x="1263" y="1264" class="body" style="fill:#405e6d" text-anchor="start">Issues and renews TLS certificates.</text>
+    <text x="1263" y="1293" class="body" style="fill:#405e6d" text-anchor="start">Stores keys under /data/certificates.</text>
+    <text x="1263" y="1322" class="body" style="fill:#405e6d" text-anchor="start">An isolated HTTP-01 responder keeps</text>
+    <text x="1263" y="1351" class="body" style="fill:#405e6d" text-anchor="start">temporary proofs in memory.</text>
     <rect x="42" y="1444" width="478" height="153" rx="16" fill="#fff" stroke="#c2d5dd" stroke-width="2"/>
     <rect x="43" y="1461" width="6" height="119" rx="3" fill="#126443" stroke="none" stroke-width="2"/>
-    <text x="65" y="1481" class="name" style="fill:#126443" text-anchor="start">Ruby-Public</text>
-    <text x="65" y="1515" class="body" style="fill:#405e6d" text-anchor="start">Loads templates before confinement.</text>
-    <text x="65" y="1544" class="body" style="fill:#405e6d" text-anchor="start">Cannot open more files after startup.</text>
-    <text x="65" y="1573" class="body" style="fill:#405e6d" text-anchor="start">Seccomp also limits system calls.</text>
+    <text x="65" y="1481" class="name" style="fill:#126443" text-anchor="start">ysnp-public</text>
+    <text x="65" y="1515" class="body" style="fill:#405e6d" text-anchor="start">Serves embedded sign-in pages.</text>
+    <text x="65" y="1544" class="body" style="fill:#405e6d" text-anchor="start">Cannot open data files or new sockets.</text>
+    <text x="65" y="1573" class="body" style="fill:#405e6d" text-anchor="start">Seccomp restricts system calls.</text>
     <rect x="620" y="1444" width="520" height="153" rx="16" fill="#fff" stroke="#c2d5dd" stroke-width="2"/>
     <rect x="621" y="1461" width="6" height="119" rx="3" fill="#126443" stroke="none" stroke-width="2"/>
-    <text x="643" y="1481" class="name" style="fill:#126443" text-anchor="start">Ruby-Management</text>
-    <text x="643" y="1515" class="body" style="fill:#405e6d" text-anchor="start">Read-only access to /app and /migration.</text>
-    <text x="643" y="1544" class="body" style="fill:#405e6d" text-anchor="start">Reads and writes /data, including SQLite.</text>
-    <text x="643" y="1573" class="body" style="fill:#405e6d" text-anchor="start">Joins Angie and OS counters.</text>
+    <text x="643" y="1481" class="name" style="fill:#126443" text-anchor="start">ysnp-management</text>
+    <text x="643" y="1515" class="body" style="fill:#405e6d" text-anchor="start">Separates the console, gateway and metrics.</text>
+    <text x="643" y="1544" class="body" style="fill:#405e6d" text-anchor="start">Private helpers update SQLite in /data.</text>
+    <text x="643" y="1573" class="body" style="fill:#405e6d" text-anchor="start">Imports NPM data from a read-only mount.</text>
     <rect x="1240" y="1444" width="478" height="153" rx="16" fill="#fff" stroke="#c2d5dd" stroke-width="2"/>
     <rect x="1241" y="1461" width="6" height="119" rx="3" fill="#126443" stroke="none" stroke-width="2"/>
-    <text x="1263" y="1481" class="name" style="fill:#126443" text-anchor="start">Ruby-Relay</text>
-    <text x="1263" y="1515" class="body" style="fill:#405e6d" text-anchor="start">Runs only for enabled streams.</text>
-    <text x="1263" y="1544" class="body" style="fill:#405e6d" text-anchor="start">Reads DNS settings and system libraries.</text>
-    <text x="1263" y="1573" class="body" style="fill:#405e6d" text-anchor="start">Receives routes via a private channel.</text>
+    <text x="1263" y="1481" class="name" style="fill:#126443" text-anchor="start">ysnp-relay</text>
+    <text x="1263" y="1515" class="body" style="fill:#405e6d" text-anchor="start">Forwards enabled TCP and UDP streams.</text>
+    <text x="1263" y="1544" class="body" style="fill:#405e6d" text-anchor="start">Checks live grants with the gateway.</text>
+    <text x="1263" y="1573" class="body" style="fill:#405e6d" text-anchor="start">Revoked grants close active connections.</text>
     <path d="M620 1287h-98" class="wire start" stroke="#405e6d" marker-end="url(#arrow-start)"/>
     <text x="571.0" y="1273" class="note" style="fill:#405e6d" text-anchor="middle">Starts</text>
     <path d="M1140 1287h98" class="wire start" stroke="#405e6d" marker-end="url(#arrow-start)"/>
     <text x="1189.0" y="1273" class="note" style="fill:#405e6d" text-anchor="middle">Starts</text>
-    <path d="M620 1525h-98" class="wire start" stroke="#405e6d" marker-end="url(#arrow-start)"/>
-    <text x="571.0" y="1511" class="note" style="fill:#405e6d" text-anchor="middle">Starts</text>
-    <path d="M1140 1525h98" class="wire start" stroke="#405e6d" marker-end="url(#arrow-start)"/>
-    <text x="1189.0" y="1511" class="note" style="fill:#405e6d" text-anchor="middle">Starts</text>
-    <path d="M692 1367V1442" class="wire start" stroke="#405e6d" marker-end="url(#arrow-start)"/>
-    <text x="707" y="1413" class="note" style="fill:#405e6d" text-anchor="start">Starts</text>
-    <path d="M1094 1444V1369" class="wire rpc" stroke="#674498" marker-end="url(#arrow-rpc)"/>
-    <text x="1079" y="1413" class="note" style="fill:#674498" text-anchor="end">Private socket pair</text>
-    <text x="49" y="1640" class="body" style="fill:#113743" text-anchor="start">Installed gems run with the permissions of the process that loads them. The supervisor runs outside the service profiles.</text>
+    <path d="M687 1367V1394Q687 1405 676 1405H295Q281 1405 281 1419V1442" class="wire start" stroke="#405e6d" marker-end="url(#arrow-start)"/>
+    <path d="M1073 1367V1394Q1073 1405 1084 1405H1465Q1479 1405 1479 1419V1442" class="wire start" stroke="#405e6d" marker-end="url(#arrow-start)"/>
+    <path d="M880 1367V1442" class="wire start" stroke="#405e6d" marker-end="url(#arrow-start)"/>
+    <text x="455" y="1392" class="note" style="fill:#405e6d" text-anchor="middle">Starts</text>
+    <text x="897" y="1412" class="note" style="fill:#405e6d">Starts</text>
+    <text x="1305" y="1392" class="note" style="fill:#405e6d" text-anchor="middle">Starts</text>
+    <path d="M520 1525h98" class="wire rpc" stroke="#674498" marker-end="url(#arrow-rpc)"/>
+    <text x="569" y="1511" class="note" style="fill:#674498" text-anchor="middle">Login</text>
+    <path d="M1240 1525h-98" class="wire rpc" stroke="#674498" marker-end="url(#arrow-rpc)"/>
+    <text x="1191" y="1511" class="note" style="fill:#674498" text-anchor="middle">Access</text>
+    <text x="49" y="1640" class="body" style="fill:#113743" text-anchor="start">Five Rust executables share one container. Workers inherit the supervisor’s Landlock rules and further restrict access by role.</text>
   </g>
 </svg>

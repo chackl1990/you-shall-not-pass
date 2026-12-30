@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img" aria-labelledby="title description">
   <title id="title">HTTP-01 validation on TCP port 80</title>
-  <desc id="description">Angie asks Ruby-Management for a matching domain and token. All IPs can fetch active proofs or use enabled passthrough. Without either, global checks apply. Failures never trigger passthrough.</desc>
+  <desc id="description">Angie asks ysnp-certificates for a matching domain and token. All IPs can fetch active proofs or use enabled passthrough. Without either, global checks apply. Failures never trigger passthrough.</desc>
   <defs>
     <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4 0 8Z" fill="#466479"/></marker>
     <style>
@@ -23,7 +23,7 @@
     <text x="286" y="201" class="light">/.well-known/acme-challenge/&lt;token&gt;</text>
     <path d="M536 158H657" class="line"/>
     <text x="600" y="142" style="font:16px monospace">proxy_pass</text>
-    <text x="914" y="122" class="heading light">Ruby-Management · private socket</text>
+    <text x="914" y="122" class="heading light">ysnp-certificates · private socket</text>
     <text x="914" y="165" class="light">Look up the domain and token in RAM</text>
     <text x="914" y="201" class="light">Local tests and orders take priority</text>
     <path d="M914 236V268H212V345" class="line"/>
@@ -48,6 +48,6 @@
     <text x="988" y="435">Deny blocked requests</text>
     <text x="988" y="471">Otherwise return 404</text>
     <path d="M36 542H1164" stroke="#abc2d0"/>
-    <text x="600" y="588">Management errors never trigger passthrough. Other application paths keep their access rules.</text>
+    <text x="600" y="588">Responder errors never trigger passthrough. Other application paths keep their access rules.</text>
   </g>
 </svg>

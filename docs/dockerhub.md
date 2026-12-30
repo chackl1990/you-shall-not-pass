@@ -9,7 +9,7 @@ tags:
 
 [Handbook](README.md) · [Local installation](rust-migration.md) · [Updates](updates.md)
 
-The normal `rust-dev` deployment builds locally with `./install.sh`. No image is published when this branch is pushed. Use the procedure below only if your release operator has supplied a verified Rust image with the required architecture and runtime layout. Older Ruby tags use a different entrypoint and storage layout.
+The normal `rust-dev` deployment builds locally with `./install.sh`. No image is published when this branch is pushed. Use the procedure below only if your release operator has supplied a verified Rust image with the required architecture and runtime layout.
 
 ## Run an image without Git
 
@@ -27,7 +27,7 @@ docker compose exec ysnp /usr/local/bin/ysnp-management healthcheck
 docker compose exec ysnp /usr/local/bin/ysnp-management isolation
 ```
 
-Compare the certificate fingerprint in a trusted terminal. On a new installation only, follow [First administrator](../README.md#first-administrator). For existing Ruby storage follow the [offline preparation](rust-migration.md#use-existing-data) before starting a replacement service.
+Compare the certificate fingerprint in a trusted terminal. On a new installation only, follow [First administrator](../README.md#first-administrator). For existing storage follow the [offline preparation](rust-migration.md#use-existing-data) before starting a replacement service.
 
 ## Storage and upgrades
 

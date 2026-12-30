@@ -18,7 +18,7 @@ Run one of the following from the project directory.
 - `./install.sh` creates a new gateway using `./data` or a previously configured `YSNP_DATA_DIR`.
 - `./install.sh --manage-data /srv/ysnp/data` uses an existing private directory. Replace the example with the host's actual path.
 - `./install.sh --volume` selects a Docker-managed data volume. Set `YSNP_DATA_VOLUME` to preserve a known existing name.
-- Add `--migration /srv/npm-snapshot` to mount a [separate NPM snapshot](migration.md) read-only. You do not need this for a Ruby installation.
+- Add `--migration /srv/npm-snapshot` to mount a [separate NPM snapshot](migration.md) read-only. You do not need this to reuse an existing installation.
 - Add `--host` for Linux host networking. Docker port mappings do not protect listeners in this mode.
 
 Use `docker compose ps ysnp` and `docker compose logs --tail 30 ysnp` privately. Wait for the TLS certificate fingerprint. Compare it with the certificate at `https://SERVER-IP:81`. A cold build may take considerably longer than a restart.
@@ -33,7 +33,7 @@ Enter it and the new account details on the setup screen within ten minutes. A r
 
 ## Use existing data
 
-Keep the independent reference checkout on `main`. Preserve the existing Compose project name and any override files. A separate clone with a different default project name cannot discover a previous service automatically.
+Preserve the existing Compose project name and any override files. A separate clone with a different default project name cannot discover a previous service automatically.
 
 1. In the existing console, create and verify a backup. Keep an encrypted copy outside the host. Save the original Compose files, environment and separately mounted secrets.
 2. In the original project, stop the current service with `docker compose stop ysnp` (or `docker compose stop gate` before the service rename). Keep the stopped container so the upgrade script can inspect its mount. A consistent offline copy must include hidden files, certificate directories and the matching `master.key`. Never point two gateways at the same data.
@@ -70,7 +70,7 @@ After taking the backup, switch the original clean, trusted checkout to the revi
 
 The script reads the previous writable `/data` bind or named volume, preserves the read-only migration source and mounted token files, and reuses the configured port bindings. It builds first and asks for confirmation before replacing the container. A normal rebuild keeps any existing loopback address, TCP/UDP mapping and additional stream port. Use `./upgrade.sh --compose-ports` only to deliberately adopt the new Compose mappings. `./upgrade.sh --restart` keeps the container, mounts and ports. No test suite runs during these operations.
 
-Keep all original mounts if using custom deployment tooling. Only the data directory belongs at `/data`. The image supplies its own application. The console, gateway and update volumes have separate owners. Do not mount them over the installation directory. The old runtime's operator-provided Ruby DNS scripts are never executed. Recreate their behavior with [JSON definitions](dns-providers.md).
+Keep all original mounts if using custom deployment tooling. Only the data directory belongs at `/data`. The image supplies its own application. The console, gateway and update volumes have separate owners. Do not mount them over the installation directory. The gateway never executes operator-provided DNS scripts. Recreate their behavior with [JSON definitions](dns-providers.md).
 
 ## Manual Compose commands
 
@@ -121,7 +121,7 @@ Use `./install.sh --preview --data /absolute/path/to/copy` for a read-only rehea
 
 ## Validation
 
-Local checks use synthetic data and separate Linux guests. An AMD64 Docker container and an emulated ARM64 OCI container opened a stopped Ruby database, retained TLS fingerprints, recognized existing users and scopes, and verified the Ruby ZIP in the console. The application also ran on fresh storage. The checks used Angie OSS 1.12.8 and the matching headers-more module compiled from source. They did not exercise a live public CA, customer DNS accounts or external publication.
+Local checks use synthetic data and separate Linux guests. An AMD64 Docker container and an emulated ARM64 OCI container opened an offline installation, retained TLS fingerprints, recognized existing users and scopes, and verified an existing backup ZIP in the console. The application also ran on fresh storage. The checks used Angie OSS 1.12.8 and the matching headers-more module compiled from source. They did not exercise a live public CA, customer DNS accounts or external publication.
 
 The standard Dockerfile requires the pinned official Angie image and signed Alpine packages. The development environment denied the official download with HTTP 403 and its rootless daemon could not apply the requested build quota. A full vendor-image build on a compatible host remains to be verified. Do not disable package signatures, kernel isolation or CPU limits to accommodate an unsuitable host.
 

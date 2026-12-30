@@ -46,13 +46,13 @@ The [builder](rust-migration.md#build-cpu-limit) limits CPU use to half of the D
 
 ### Pull a published image
 
-If your operator supplies a reviewed, compatible image digest, follow [the image installation guide](dockerhub.md#storage-and-upgrades). The image must contain the Rust supervisor and the same runtime layout. A historical Ruby image cannot be used with this configuration.
+If your operator supplies a reviewed, compatible image digest, follow [the image installation guide](dockerhub.md#storage-and-upgrades). The image must contain the Rust supervisor and the same runtime layout.
 
 ## Prepare and restart
 
 Open **Updates** as an administrator. Review the running revision, the verified target and the selection for the next startup. The source can be **Latest release**, **Latest pre-release**, **Custom release** with a tag, or **Signed build for the current main commit**. The check interval is 1–168 hours and defaults to 6. **Check now** refreshes eligibility. Automatic checks report availability only.
 
-A remote build must be an explicitly published release for the correct repository, commit and CPU architecture. The supervisor checks the signed manifest, the files and the existing successful `rubytest` result for the exact commit on `main`. The main option also requires a published and signed build for that commit. The updater does not start workflows. A source-only revision on `rust-dev` is installed with the local rebuild above.
+A remote build must be an explicitly published release for the correct repository, commit and CPU architecture. The supervisor checks the signed manifest, the files and the required successful verification run for the exact commit on `main`. The main option also requires a published and signed build for that commit. The updater does not start workflows. A source-only revision on `rust-dev` is installed with the local rebuild above.
 
 To stage the verified selection, choose **Prepare application update** and confirm the action. The service rechecks the selection before preparing it. The CLI accepts one of the following alternatives from the running Compose project.
 
@@ -87,7 +87,7 @@ docker compose exec -T --user 0:0 ysnp /usr/local/bin/ysnp-supervisor update rol
 ./upgrade.sh --restart
 ```
 
-Review the previous selection before running the rollback. This changes application selection only. It cannot undo data changes or convert a Rust installation back to Ruby. For storage recovery use the [backup procedure](backup.md).
+Review the previous selection before running the rollback. This changes application selection only. It cannot undo changes to stored data. For storage recovery use the [backup procedure](backup.md).
 
 ## Emergency security patches
 

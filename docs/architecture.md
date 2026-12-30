@@ -11,13 +11,15 @@ tags:
 
 The Compose service `ysnp` runs Angie OSS and five Rust executables in one container. Each executable can serve several roles. A process listing can therefore show more than five entries. The compiler and BuildKit run only while building the image.
 
+[![Network paths, process roles and Landlock boundaries in ysnp](architecture.svg)](architecture.svg)
+
 ## Runtime
 
 ### Startup and supervision
 
 The image entrypoint is `ysnp-supervisor launch run`. PID 1 enforces Landlock, verifies the selected application and Angie version, obtains the installation lock, checks the database and matching master key and prepares the private service sockets. It validates generated routes with `angie -t` before exposing them. It owns the startup and restart sequence, child reaping, signal forwarding and pending restore or update decisions.
 
-The image contains no Ruby interpreter, shell, general-purpose web server for management, writable application mount or Docker socket. Use [the operator commands](../README.md#operator-commands) for initial enrollment, process health, isolation and offline access recovery.
+The image contains no shell, general-purpose web server for management, writable application mount or Docker socket. Use [the operator commands](../README.md#operator-commands) for initial enrollment, process health, isolation and offline access recovery.
 
 ### Filesystem access
 
@@ -33,7 +35,7 @@ The [Compose policy](../compose.yaml) drops all capabilities before adding the s
 
 The writable installation lives at `/data`. Preserve `gate.sqlite`, `master.key`, certificates, backups and hidden files together. The key must match the database. Keep one writer for the entire installation. The existing `.offline.lock` coordinates the running service with recovery, backup and import commands. Never delete that lock to force concurrent access.
 
-The optional `/migration` mount is a **read-only NPM snapshot**. Existing Ruby installations are opened directly at `/data`. No copy to `/migration` is needed for them. The [migration guide](rust-migration.md#use-existing-data) explains how to preserve a bind or named volume.
+The optional `/migration` mount is a **read-only NPM snapshot**. Existing installations are opened directly at `/data`. No copy to `/migration` is needed for them. The [migration guide](rust-migration.md#use-existing-data) explains how to preserve a bind or named volume.
 
 The `updates` volume stores verified release selections separately from application data. The console and gateway volumes hold private service state. A [data backup](backup.md) cannot replace the Docker image, Compose files or external secret files. Keep those deployment details separately.
 

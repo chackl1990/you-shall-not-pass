@@ -31,7 +31,12 @@ printf 'Build CPU limit: 50%% of %s logical CPUs, quota %s/%s us, %s Cargo jobs,
 docker buildx create --name "$builder" --driver docker-container \
     --driver-opt "cpu-period=$period" --driver-opt "cpu-quota=$quota" \
     --driver-opt cpu-shares=2 --driver-opt restart-policy=no >/dev/null
+archive_dir=''
 cleanup() {
+    if [ -n "$archive_dir" ]; then
+        rm -f -- "$archive_dir/image.tar"
+        rmdir -- "$archive_dir"
+    fi
     case "$builder" in
         ysnp-rust-dev-half) docker buildx rm --keep-state "$builder" >/dev/null ;;
         *) docker buildx rm "$builder" >/dev/null ;;
@@ -61,6 +66,25 @@ case "$revision" in
     *[!0-9a-f]*|'') revision=unknown ;;
     *) [ "${#revision}" -eq 40 ] || revision=unknown ;;
 esac
-docker buildx build --builder "$builder" --pull --load --tag "$image" \
-    --build-arg "GATE_REVISION=$revision" \
-    --build-arg "CARGO_BUILD_JOBS=$jobs" --file dockerbuild/rust/Dockerfile .
+ysnp_build_image() {
+    docker buildx build --builder "$builder" "$@" --tag "$image" \
+        --build-arg "GATE_REVISION=$revision" \
+        --build-arg "CARGO_BUILD_JOBS=$jobs" --file dockerbuild/rust/Dockerfile .
+}
+
+# Finish any long-running compilation in the builder's retained cache. Start
+# the exporter with a fresh Buildx session. Docker 29 can select the OCI
+# exporter for --load, tying that session to the daemon's image importer.
+ysnp_build_image --pull --output type=cacheonly
+printf '%s\n' 'Exporting the cached image as a local Docker archive.'
+umask 077
+scratch=${TMPDIR:-/tmp}
+if [ -d /dev/shm ] && [ -w /dev/shm ] &&
+    df -Pk /dev/shm | awk 'NR == 2 && $4 >= 131072 {enough=1} END {exit !enough}'; then
+    scratch=/dev/shm
+fi
+archive_dir=$(mktemp -d "$scratch/ysnp-image.XXXXXXXX")
+# Redirect only the Docker exporter stream. A failed transfer must never
+# reach image load or replace a working gateway with a partial archive.
+ysnp_build_image --output type=docker,dest=- >"$archive_dir/image.tar"
+docker image load --input "$archive_dir/image.tar"

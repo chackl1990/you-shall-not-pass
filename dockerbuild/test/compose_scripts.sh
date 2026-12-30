@@ -69,8 +69,13 @@ if [ "$1" != compose ] && [ "$1" != inspect ]; then
         'exec buildx_buildkit_ysnp-rust-dev-half0 cat /sys/fs/cgroup/cpu.max') [ "${V1:-0}" = 0 ] || exit 1; echo "${EFFECTIVE:-${QUOTA:-400000}} 100000" ;;
         'exec buildx_buildkit_ysnp-rust-dev-half0 cat /sys/fs/cgroup/cpu/cpu.cfs_quota_us') echo "${EFFECTIVE:-${QUOTA:-400000}}" ;;
         'exec buildx_buildkit_ysnp-rust-dev-half0 cat /sys/fs/cgroup/cpu/cpu.cfs_period_us') echo 100000 ;;
-        'buildx build --builder ysnp-rust-dev-half --pull --load --tag ysnp-rust-dev-angie:local --build-arg GATE_REVISION='*' --build-arg CARGO_BUILD_JOBS='*' --file dockerbuild/rust/Dockerfile .') exit "${BUILD:-0}" ;;
-        'buildx build --builder ysnp-rust-dev-half --pull --load --tag ysnp-rust-gate:local --build-arg GATE_REVISION='*' --build-arg CARGO_BUILD_JOBS='*' --file dockerbuild/rust/Dockerfile .') exit "${BUILD:-0}" ;;
+        'buildx build --builder ysnp-rust-dev-half --pull --output type=cacheonly --tag ysnp-rust-'*':local --build-arg GATE_REVISION='*' --build-arg CARGO_BUILD_JOBS='*' --file dockerbuild/rust/Dockerfile .') exit "${BUILD:-0}" ;;
+        'buildx build --builder ysnp-rust-dev-half --output type=docker,dest=- --tag ysnp-rust-'*':local --build-arg GATE_REVISION='*' --build-arg CARGO_BUILD_JOBS='*' --file dockerbuild/rust/Dockerfile .')
+            printf 'standalone-archive'
+            exit "${EXPORT:-0}" ;;
+        'image load --input '*'/ysnp-image.'*'/image.tar')
+            test "$(cat "$4")" = standalone-archive
+            exit "${LOAD:-0}" ;;
         'buildx rm --keep-state ysnp-rust-dev-half') ;;
         *) exit 98 ;;
     esac
@@ -184,6 +189,12 @@ V1=1 run_test ./install.sh
 grep -q 'cpu.cfs_quota_us' calls
 V1=1 EFFECTIVE=-1 reject ./install.sh
 BUILD=1 reject ./install.sh
+if grep -q '^image load' calls; then exit 1; fi
+EXPORT=1 reject ./install.sh
+if grep -q '^image load' calls; then exit 1; fi
+LOAD=1 reject ./install.sh
+grep -q '^image load --input ' calls
+test ! -e "$(sed -n 's/^image load --input //p' calls)"
 grep -qx 'buildx rm --keep-state ysnp-rust-dev-half' calls
 run_test ./install.sh
 grep -F 'https://127.0.0.1:8181' log
@@ -325,6 +336,9 @@ grep -Fxq "$work/fresh" binds
 grep -Fxq "$work/source" binds
 grep -q '^up .*--no-recreate gate$' calls
 grep -q '^buildx create .*cpu-quota=400000 ' calls
+grep -q '^buildx build .*--output type=cacheonly ' calls
+grep -q '^buildx build .*--output type=docker,dest=- ' calls
+grep -q '^image load --input ' calls
 EFFECTIVE=800000 reject ./install.sh
 export CONTAINER=existing
 reject ./install.sh

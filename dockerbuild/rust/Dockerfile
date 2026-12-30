@@ -11,7 +11,6 @@ COPY app/public/mark.svg app/public/icon.svg app/public/tabler.min.css app/publi
 COPY dockerbuild/update-signing.pub /src/dockerbuild/update-signing.pub
 # Initial build only. No compiler, source or scripts go into the runtime.
 ARG CARGO_BUILD_JOBS
-ARG GATE_REVISION=unknown
 # Cache downloaded crates across builds. Intermediate objects and compiler
 # temporary files live on tmpfs with a shared size limit.
 RUN --mount=type=cache,id=ysnp-registry,target=/usr/local/cargo/registry,sharing=locked \
@@ -24,7 +23,10 @@ RUN --mount=type=cache,id=ysnp-registry,target=/usr/local/cargo/registry,sharing
     for task in supervisor management certificates public relay; do \
       if readelf -l "target/$target/release/ysnp-$task" | grep -q INTERP; then exit 1; fi; \
       install -m 0555 "target/$target/release/ysnp-$task" /out/; \
-    done; printf '%s\n' "$GATE_REVISION" > /revision
+    done
+# Updating only the revision or deployment scripts can reuse the binaries.
+ARG GATE_REVISION=unknown
+RUN printf '%s\n' "$GATE_REVISION" > /revision
 
 # The minimal image strips the debug executable. Restore only the matching
 # executable and module from verified APKs, without running package scripts.

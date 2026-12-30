@@ -87,6 +87,12 @@ Cargo uses a maximum of two jobs. The compiler runs with nice 19, `SCHED_IDLE` a
 
 BuildKit uses a 1 GiB tmpfs ceiling for target files and compiler scratch space. This is separate from the running container's memory cap. The temporary builder is removed after the build, retaining cached crates and BuildKit state. An existing builder named `ysnp-rust-dev-half` blocks a second build. Check whether another build is running before removing an interrupted worker.
 
+### Image export and recovery
+
+The first Buildx call fills the local builder cache. A new session exports a Docker archive. Only a completed export reaches `docker image load`. A failed build never starts or recreates the gateway. The script prefers `/dev/shm` with at least 128 MiB free and otherwise uses a private temporary directory under `TMPDIR` or `/tmp`. The archive is removed on exit.
+
+If an older Buildx invocation stopped with `DeadlineExceeded: no active session` during OCI export, keep the builder cache. Check for an existing service with `docker compose ps --all gate`. Update the checkout and repeat the original install command, including the correct data path. If an earlier gateway already exists, use the upgrade command. Review the build output for `exporting to docker image format` followed by `Loaded image`.
+
 ## Loopback preview
 
 This optional preview uses Compose project `ysnp-rust-dev` and service `angie`. It is separate from the full `gate` service. Keep any existing data out of the preview checkout. Use a consistent isolated copy for `--data`. The preview publishes management on `https://127.0.0.1:8181`.

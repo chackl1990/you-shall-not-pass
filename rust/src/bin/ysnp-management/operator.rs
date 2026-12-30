@@ -318,6 +318,7 @@ fn running(all: &[Process], public: bool) -> bool {
         })
 }
 pub(super) fn healthcheck() -> Result<()> {
+    ysnp::isolation::landlock(&[("/proc", 4 | 8)])?;
     let all = Path::new("/proc")
         .read_dir()?
         .flatten()

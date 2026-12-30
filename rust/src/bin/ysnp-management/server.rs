@@ -123,6 +123,8 @@ pub(super) fn token(setup: bool) -> Result<()> {
     {
         return Err("cannot select console identity".into());
     }
+    // This CLI only needs its terminal and the existing Unix socket.
+    ysnp::isolation::landlock(&[])?;
     let mut s = UnixStream::connect(SOCKET)?;
     s.write_all(if setup { b"S" } else { b"T" })?;
     s.shutdown(std::net::Shutdown::Write)?;

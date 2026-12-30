@@ -133,6 +133,69 @@ fn verify(path: &Path, commit: &str, key: &VerifyingKey) -> Result<()> {
     }
     Ok(())
 }
+// An offline Compose invocation starts a new PID namespace and does not
+// inherit the live supervisor's rules. Confine it before the signed CLI runs.
+// File descriptors for the terminal are already open.
+fn operator_policy(binary: &Path, args: &[String]) -> Result<()> {
+    const READ: u64 = 4;
+    const TREE: u64 = READ | 8;
+    let mut paths = vec![(binary.to_str().ok_or("invalid application path")?, READ | 1)];
+    let data = std::env::var("DATA").unwrap_or_else(|_| "/data".into());
+    let directory = |name: &str| -> Result<()> {
+        let path = Path::new(name);
+        if !path.is_absolute()
+            || path.parent().is_none()
+            || path.canonicalize()? != path
+            || !path.is_dir()
+        {
+            return Err("select an absolute directory without links".into());
+        }
+        Ok(())
+    };
+    match args.first().map(String::as_str) {
+        None | Some("help" | "--help" | "-h") => (),
+        Some("healthcheck") => paths.push(("/proc", TREE)),
+        Some("isolation") => {
+            paths.push(("/etc/ysnp/angie.sha256", READ));
+            paths.push(("/etc/ysnp/angie.version", READ));
+        }
+        Some("check-store") => paths.push(("/data", TREE)),
+        Some(op) => {
+            let preview = op == "migrate" && args.get(1).is_some_and(|s| s == "preview");
+            if !preview {
+                directory(&data)?;
+                paths.push((&data, ysnp::backups::RIGHTS));
+            }
+            if matches!(op, "migration" | "migrate") {
+                directory("/migration")?;
+                paths.push(("/migration", TREE));
+            }
+            if let [cmd, action, archive] = args
+                && cmd == "backup"
+            {
+                let path = Path::new(archive);
+                let parent = path
+                    .parent()
+                    .and_then(Path::to_str)
+                    .ok_or("invalid backup path")?;
+                directory(parent)?;
+                match action.as_str() {
+                    "create" => paths.push((parent, ysnp::backups::RIGHTS)),
+                    "verify" | "restore" => {
+                        let st = path.symlink_metadata()?;
+                        if !st.is_file() && !st.is_dir() {
+                            return Err("invalid backup source".into());
+                        }
+                        paths.push((archive, if st.is_dir() { TREE } else { READ }));
+                    }
+                    _ => (),
+                }
+            }
+        }
+    }
+    ysnp::isolation::landlock(&paths)
+}
+
 fn main() -> Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     match args.as_slice() {
@@ -171,11 +234,9 @@ fn main() -> Result<()> {
             }) {
                 return Err("unknown operator command".into());
             }
-            let dir = releases::maintenance::application()?;
-            Err(std::process::Command::new(dir.join("ysnp-management"))
-                .args(rest)
-                .exec()
-                .into())
+            let binary = releases::maintenance::application()?.join("ysnp-management");
+            operator_policy(&binary, rest)?;
+            Err(std::process::Command::new(binary).args(rest).exec().into())
         }
         [op, ops @ ..] if op == "update" => update(ops),
         _ => Err("Usage: ysnp-supervisor launch run|check, run, check or update COMMAND".into()),
@@ -201,7 +262,11 @@ fn update(args: &[String]) -> Result<()> {
             rev,
             &VerifyingKey::from_public_key_pem(KEY)?,
         ),
-        _ => releases::command(args, &VerifyingKey::from_public_key_pem(KEY)?),
+        _ => {
+            // docker compose exec starts outside the running PID 1's domain.
+            ysnp::isolation::supervisor()?;
+            releases::command(args, &VerifyingKey::from_public_key_pem(KEY)?)
+        }
     }
 }
 #[test]

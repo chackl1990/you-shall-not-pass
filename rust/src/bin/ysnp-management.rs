@@ -134,6 +134,7 @@ fn main() -> ysnp::Result<()> {
 // A successful process start alone does not mean either listener is ready.
 // Use the current certificate from the private tmpfs. Never issue a token here.
 fn ready() -> ysnp::Result<()> {
+    ysnp::isolation::landlock(&[("/run/ysnp-management/local.der", 4)])?;
     use rustls::{
         ClientConfig, ClientConnection, RootCertStore, StreamOwned,
         pki_types::{CertificateDer, ServerName},

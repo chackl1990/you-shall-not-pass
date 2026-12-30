@@ -11,11 +11,11 @@ tags:
 
 **Sensitive contents.** Snapshots are unencrypted. Each contains the master
 key, certificate keys, account records, access policies, logs stored in SQLite
-and installed provider scripts. Keep the owner-only permissions and encrypt
-any external copies. Never commit snapshots or attach them to a ticket.
-A checksum detects accidental changes but does not prove a snapshot is
-trustworthy. Restore only your own trusted snapshots. An installed provider
-can execute Ruby code at startup.
+and any local provider files in the backup. The Rust service treats legacy
+provider scripts as inert data. It never runs them. Keep copies private and
+encrypt them before transferring them. Never commit snapshots or attach
+them to a ticket. A checksum detects accidental changes. Restore only
+known, trusted snapshots.
 
 New snapshots exclude `/data/logs`. Protect these files separately if
 you need them. Restoring a snapshot leaves the files in place. Keep files
@@ -29,14 +29,14 @@ snapshot. Keys, file contents and downloads are never served through this
 page. Keep separate encrypted backups outside the data volume. A local
 snapshot cannot recover a lost volume.
 
-The application normalizes the mode of its own backup directory to 0700. It refuses symbolic links and foreign owners. If storage is unavailable, inspect the mount, UID mapping and filesystem permissions. The default container uses UID 0. Keep existing snapshots private and avoid recursive permission changes.
+The service keeps the owner, mode and ACL of an existing `/data` or `/data/backups` mount. It rejects links in place of these directories. Check for a writable filesystem, available space, working file locks and a usable UID mapping if creating a backup fails. Landlock limits the service's filesystem access. Host users with access to this directory can still read or replace files.
 
 The scheduler starts disabled. Select **Hourly**, **Daily** or **Weekly** and
 keep between 1 and 100 scheduled snapshots. Saving starts a fresh interval
 of 1, 24 or 168 hours. The console displays the due time in browser time.
-At startup and 60 minutes after each run, the same worker removes expired database
-history and then immediately checks whether a scheduled snapshot is due.
-If cleanup fails, the worker logs the error and retries the sequence next hour.
+At startup and then hourly a dedicated worker tries to remove expired
+database history and checks the schedule. A retention error is logged
+independently of the backup check.
 A backup can therefore start about an hour after its due time. Only one missed
 run is caught up. Busy jobs wait for the next check. Failed jobs retry on the
 first check at least an hour later. Manual backups remain available on demand.
@@ -58,12 +58,12 @@ changes to provider files or keys during capture.
 
 1. Keep host access available and take an independent encrypted backup. Check that the selected snapshot came from a trusted source. Prepare the management address, administrator credentials and second factor that worked on that date. Check free space for both a staged copy and a new safety snapshot.
 2. Open **Operations → Backups**, choose **Restore** on the exact row and review the timestamp and backup name. Confirm the warning and enter the current signed-in administrator’s password. The secure form sends the password and snapshot identifier together. Only administrators in the supervised container can start a restore. Finish pending updates and certificate work first.
-3. Choose **Restore and restart Docker**. Stop making changes. The service verifies checksums, checks the database, master key and administrator availability and saves a manual safety snapshot. It then exits. The Compose restart policy starts the container again. If automatic restarts are disabled, start the container from the Docker host.
+3. Choose **Restore and restart**. Stop making changes. The service verifies checksums, checks the database, master key and administrator availability and saves a manual safety snapshot. It then exits. The Compose restart policy starts the container again. If automatic restarts are disabled, start the container from the Docker host.
 4. Sign in again with credentials from the selected snapshot. Check **Logs → Changes** for the result and safety snapshot name. Verify policies, certificates, management hostname, DNS providers, backup schedule and application access. Reissue API tokens as required.
 
 The service never opens the restored database alongside the old one. Startup skips the saved Angie configuration, checks the staged files again, moves aside the previous data and regenerates the configuration. If startup stops before confirmation, the next start reinstates the previous files. Check Docker logs if the console stays unavailable. For a restore that starts successfully but has unsuitable settings, restore the manual safety snapshot or follow the offline instructions below.
 
-Restoring replaces the database, master key, certificates, local providers and country data (IPdeny or MMDB). Sessions, stream leases and API tokens expire. Local snapshots and unrelated top-level files remain in place. The service regenerates runtime directories. This requires writable storage under `/data` with same-filesystem renames. Application code, gems, the container image and Compose settings stay unchanged.
+Restoring replaces the database, master key, certificates, local providers and country data (IPdeny or MMDB). Sessions, stream leases and API tokens expire. Local snapshots and unrelated top-level files remain in place. The service regenerates runtime directories. This requires writable storage under `/data` with same-filesystem renames. Application code, the container image and Compose settings stay unchanged.
 
 ### Recover from a console snapshot offline
 
@@ -71,9 +71,10 @@ Use the identifier shown under **Backup file or directory**. With the default bi
 
 ```sh
 docker compose stop gate
-sudo install -d -m 0700 -o 0 -g 0 ./data-recovered
-docker compose run --rm --no-deps -v "$PWD/data:/previous:ro" -v "$PWD/data-recovered:/data" gate \
-  ruby bin/ysnp backup restore /previous/backups/BACKUP_NAME
+umask 077
+mkdir ./data-recovered
+docker compose run --rm --no-deps --pull never -v "$PWD/data:/previous:ro" -v "$PWD/data-recovered:/data" gate \
+  ysnp-management backup restore /previous/backups/BACKUP_NAME
 ```
 
 After successful verification, change the Compose mount to `./data-recovered:/data`, review the providers and access policy and start the service with `docker compose up -d`.
@@ -89,14 +90,16 @@ refuses to proceed while it is running. Use a private, trusted filesystem on
 which only the operator can alter the snapshot or data.
 
 Run in the project directory with the local image already built. Choose a
-fresh filename ending in `.zip` for each backup. A destination without this suffix uses the legacy directory format. On standard Linux Docker the image
-runs as UID and GID 0. Adjust host ownership if using user namespaces.
+fresh filename ending in `.zip` for each backup. A destination without this suffix uses the legacy directory format. Use the same [Compose files, project and data path](rust-migration.md#manual-compose-commands) as the service. Bind the backup directory separately. The offline worker takes its own Landlock rules from these paths.
 
 ```sh
-sudo install -d -m 0700 -o 0 -g 0 "$PWD/backups"
+umask 077
+mkdir -p "$PWD/backups"
 docker compose stop gate
-docker compose run --rm --no-deps -v "$PWD/backups:/backups" gate \
-  ruby bin/ysnp backup create /backups/before-change.zip
+docker compose run --rm --no-deps --pull never -v "$PWD/backups:/backups" gate \
+  ysnp-management backup create /backups/before-change.zip
+docker compose run --rm --no-deps --pull never -v "$PWD/backups:/backups:ro" gate \
+  ysnp-management backup verify /backups/before-change.zip
 docker compose start gate
 ```
 
@@ -105,8 +108,7 @@ sessions, API tokens, pending form challenges and stream grants, and writes a ch
 manifest. It omits generated Angie files, runtime sockets and legacy
 ACME challenge files. Active HTTP-01 proofs exist only in management RAM. Raw Angie access logs are omitted, while database log
 records are preserved. Angie is regenerated on startup. New certificates use regular directories. Older snapshots can contain the
-application's legacy certificate links. Startup converts those links after restore.
-Other symbolic links are rejected.
+application's legacy certificate links. The archive reader accepts only the expected legacy certificate links. Other symbolic links are rejected.
 
 ## Restore an offline snapshot into an empty directory
 
@@ -114,10 +116,11 @@ Use the same image version as the original installation. Keep the previous servi
 
 ```sh
 docker compose stop gate
-sudo install -d -m 0700 -o 0 -g 0 ./data-recovered
-docker compose run --rm --no-deps -v "$PWD/data-recovered:/data" \
+umask 077
+mkdir ./data-recovered
+docker compose run --rm --no-deps --pull never -v "$PWD/data-recovered:/data" \
   -v "$PWD/backups:/backups:ro" gate \
-  ruby bin/ysnp backup restore /backups/before-change.zip
+  ysnp-management backup restore /backups/before-change.zip
 ```
 
 After successful verification, update the Compose mount to `./data-recovered:/data` and start the service. When migrating from a named volume, an empty `./data` can instead be used for both the restore and deployment. Check HTTPS, sign in again and verify access policies, stream port mappings and certificates before switching production traffic. To roll back, stop the recovered service before restoring the original mount.

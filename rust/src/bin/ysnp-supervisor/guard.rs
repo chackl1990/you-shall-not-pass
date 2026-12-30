@@ -81,8 +81,50 @@ fn jail() -> Result<Slot> {
     Ok(slot)
 }
 
+// A hard shutdown may leave a TLS relay socket behind on the shared tmpfs.
+// Never remove a running listener, or alter the directory during angie -t.
+fn clear_sockets() -> Result<()> {
+    use std::{
+        fs,
+        os::unix::{
+            fs::{FileTypeExt, MetadataExt},
+            net::UnixStream,
+        },
+    };
+    for entry in fs::read_dir("/run/ysnp")? {
+        let path = entry?.path();
+        let meta = path.symlink_metadata()?;
+        let valid = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .and_then(|s| s.strip_prefix("tls-"))
+            .and_then(|s| s.strip_suffix(".sock"))
+            .is_some_and(|s| {
+                s.len() == 24
+                    && s.bytes()
+                        .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
+            });
+        if !valid
+            || !meta.file_type().is_socket()
+            || meta.uid() != 100
+            || meta.gid() != 111
+            || meta.nlink() != 1
+        {
+            return Err("unrecognized TLS socket".into());
+        }
+        match UnixStream::connect(&path) {
+            Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => fs::remove_file(path)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            _ => return Err("TLS listener still in use".into()),
+        }
+    }
+    Ok(())
+}
 pub(super) fn run(test: bool) -> Result<()> {
     let slot = jail()?;
+    if !test {
+        clear_sockets()?;
+    }
     let mut cmd = Command::new(slot.paths()[0]);
     cmd.env_clear().args(["-e", "stderr", "-c", slot.config()]);
     if test {

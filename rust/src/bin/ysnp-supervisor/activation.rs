@@ -108,7 +108,29 @@ impl Runtime<'_> {
             "Angie configuration rejected",
         )
     }
-    pub fn start(&self, children: &mut Children, file: File) -> Result<()> {
+    // A successful -t only verifies the candidate. A trial engine must also
+    // bind its sockets and answer on the private status listener.
+    fn start_guard(&self, engine: &crate::apk::Engine) -> Result<i32> {
+        let mut guard = self.guard(self.dir, engine, "run").spawn()?;
+        let pid = guard.id() as i32;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            if guard.try_wait()?.is_some() {
+                stop_group(pid);
+                return Err("Angie stopped during startup".into());
+            }
+            if responsive() {
+                return Ok(pid);
+            }
+            if Instant::now() >= deadline {
+                stop_group(pid);
+                let _ = guard.wait();
+                return Err("Angie startup timed out".into());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    fn start_gateway(&self, children: &mut Children, file: File) -> Result<()> {
         let mut gateway = root_command(self.dir, "ysnp-management", "gateway");
         inherit(gateway.arg(self.routing).arg(self.dir), &file);
         let control = if self.routing == "live" {
@@ -132,11 +154,34 @@ impl Runtime<'_> {
             control.set_read_timeout(Some(Duration::from_secs(8)))?;
             self.grants.replace(Some(control));
         }
+        Ok(())
+    }
+    fn refresh_gateway(&self, mut file: &File) -> Result<bool> {
+        use std::io::Seek;
+        let mut slot = self.grants.borrow_mut();
+        let Some(channel) = slot.as_mut() else {
+            return Ok(false);
+        };
+        file.rewind()?;
+        let size = file.metadata()?.len();
+        if !(1..=ysnp::activation::MAX_SNAPSHOT).contains(&size) {
+            return Err("invalid gateway snapshot".into());
+        }
+        channel.write_all(&[0; 8])?;
+        channel.write_all(&size.to_be_bytes())?;
+        if io::copy(&mut file, channel)? != size {
+            return Err("short gateway snapshot".into());
+        }
+        let mut ack = [0];
+        channel.read_exact(&mut ack)?;
+        Ok(ack == [b'K'])
+    }
+    pub fn start(&self, children: &mut Children, file: File) -> Result<()> {
+        if children.gateway == 0 {
+            self.start_gateway(children, file)?;
+        }
         if children.guard == 0 {
-            children.guard = self
-                .guard(self.dir, &self.engine.borrow(), "run")
-                .spawn()?
-                .id() as i32;
+            children.guard = self.start_guard(&self.engine.borrow())?;
         }
         let mut monitor = root_command(self.dir, "ysnp-management", "monitoring");
         if self.routing == "live" {
@@ -303,8 +348,17 @@ impl Runtime<'_> {
                     let _ = client.write_all(b"X");
                     return Ok(());
                 };
-                retire(&mut children.guard)?;
-                children.guard = self.guard(self.dir, &next, "run").spawn()?.id() as i32;
+                retire_guard(&mut children.guard)?;
+                match self.start_guard(&next) {
+                    Ok(pid) => children.guard = pid,
+                    Err(_) => {
+                        next.remove();
+                        maintenance::engine_rejected()?;
+                        children.guard = self.start_guard(&self.engine.borrow())?;
+                        let _ = client.write_all(b"X");
+                        return Ok(());
+                    }
+                }
                 maintenance::engine_accepted(&next.version)?;
                 self.engine.replace(next).remove();
                 let _ = client.write_all(b"K");
@@ -340,18 +394,29 @@ impl Runtime<'_> {
             [b'A'] => {
                 // The old Landlock rules pin individual files. A signal-only
                 // reload would leave those rules attached to stale inodes.
-                retire(&mut children.guard)?;
-                retire(&mut children.gateway)?;
-                retire(&mut children.monitoring)?;
-                let portal = Path::new(CONFIG).join("public.sock");
-                match portal.symlink_metadata() {
-                    Ok(st) if st.file_type().is_socket() && st.uid() == 0 && st.nlink() == 1 => {
-                        fs::remove_file(portal)?
-                    }
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-                    _ => return Err("invalid public socket".into()),
+                // Retain the exact old inodes when only the application
+                // access policy changed, preserving current HTTP connections.
+                if saved.unchanged()? {
+                    saved.restore()?;
+                } else {
+                    retire_guard(&mut children.guard)?;
+                    saved.discard()?;
                 }
-                saved.discard()?;
+                retire(&mut children.monitoring)?;
+                if !self.refresh_gateway(&routes).unwrap_or(false) {
+                    retire(&mut children.gateway)?;
+                    self.grants.replace(None);
+                    let portal = Path::new(CONFIG).join("public.sock");
+                    match portal.symlink_metadata() {
+                        Ok(st)
+                            if st.file_type().is_socket() && st.uid() == 0 && st.nlink() == 1 =>
+                        {
+                            fs::remove_file(portal)?
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                        _ => return Err("invalid public socket".into()),
+                    }
+                }
                 self.start(children, routes)?;
                 send(children.management, libc::SIGUSR1);
             }
@@ -377,6 +442,52 @@ fn trusted(client: &UnixStream) -> Result<bool> {
     Ok(peer.uid == 0 && peer.pid > 1 && len as usize == std::mem::size_of_val(&peer))
 }
 
+fn responsive() -> bool {
+    use std::net::{SocketAddr, TcpStream};
+    let read = || -> Result<()> {
+        let timeout = Duration::from_millis(300);
+        let mut connection =
+            TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], 19081)), timeout)?;
+        connection.set_write_timeout(Some(timeout))?;
+        connection.set_read_timeout(Some(timeout))?;
+        connection
+            .write_all(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")?;
+        let mut body = Vec::new();
+        connection.take(4096).read_to_end(&mut body)?;
+        if !body.starts_with(b"HTTP/1.1 200 ") || !body.ends_with(b"\r\n\r\nready\n") {
+            return Err("status unavailable".into());
+        }
+        Ok(())
+    };
+    read().is_ok()
+}
+fn retire_guard(pid: &mut i32) -> Result<()> {
+    if *pid <= 0 {
+        return Err("missing Angie guard".into());
+    }
+    send(*pid, libc::SIGQUIT);
+    // Allow normal connections to drain. Long-lived connections cannot hold
+    // a configuration or security-policy change indefinitely.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        let rc = unsafe { libc::waitpid(-*pid, std::ptr::null_mut(), libc::WNOHANG) };
+        if rc > 0 {
+            continue;
+        }
+        if rc < 0 {
+            match io::Error::last_os_error().raw_os_error() {
+                Some(libc::EINTR) => continue,
+                Some(libc::ECHILD) => {
+                    *pid = 0;
+                    return Ok(());
+                }
+                _ => return Err("unable to stop Angie".into()),
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    retire(pid)
+}
 fn retire(pid: &mut i32) -> Result<()> {
     if *pid <= 0 {
         return Err("missing service".into());
@@ -437,6 +548,22 @@ impl Saved {
             fs::rename(p, Path::new(PREVIOUS).join(p.file_name().unwrap()))?;
         }
         Ok(Self(paths))
+    }
+    fn unchanged(&self) -> Result<bool> {
+        if self.0.len() != Self::files()?.len() {
+            return Ok(false);
+        }
+        for path in &self.0 {
+            if !path.try_exists()? {
+                return Ok(false);
+            }
+            let old = Path::new(PREVIOUS).join(path.file_name().ok_or("unnamed asset")?);
+            if path.metadata()?.len() != old.metadata()?.len() || fs::read(path)? != fs::read(old)?
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
     fn restore(&mut self) -> Result<()> {
         for p in Self::files()? {

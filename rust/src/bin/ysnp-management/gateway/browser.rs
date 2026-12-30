@@ -97,6 +97,22 @@ impl Browser {
         })
     }
 
+    // Called only when the relay endpoints, network policies, account
+    // memberships, keys and session settings are byte-for-byte unchanged.
+    pub(super) fn inherit_streams(&mut self, previous: &mut Self) {
+        self.grants = previous.grants.clone();
+        let old = std::mem::take(&mut previous.sessions);
+        for (key, ticket) in old {
+            if ticket.scope.starts_with("streams:")
+                && !self.sessions.contains_key(&key)
+                && self.sessions.len() < MAX_SESSIONS
+            {
+                self.expiry.insert((ticket.expires, key));
+                self.sessions.insert(key, ticket);
+            }
+        }
+    }
+
     pub(super) fn clear_stream(&mut self, id: u64) -> Result<()> {
         let scope = format!("streams:{id}");
         self.sessions.retain(|_, s| s.scope != scope);

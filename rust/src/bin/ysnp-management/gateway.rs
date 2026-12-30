@@ -742,6 +742,84 @@ impl Checks {
     }
 }
 
+fn requires_renderer(plan: &Plan) -> bool {
+    plan.hosts
+        .values()
+        .any(|h| h.gui || plan.live && h.accounts.as_ref().is_some_and(|a| a.login() == "basic"))
+}
+
+/// Restrict policy swaps to snapshots with identical relay inputs. A change
+/// to an address, factor, account or membership needs fresh stream grants.
+fn relay_signature(data: &GatewayData) -> Result<Option<[u8; 32]>> {
+    use sha2::{Digest, Sha256};
+    if !data.streams.iter().any(|s| s["enabled"] == true) {
+        return Ok(None);
+    }
+    let mut hash = Sha256::new();
+    let locks = data
+        .locks
+        .iter()
+        .filter(|l| {
+            l["scope"]
+                .as_str()
+                .is_none_or(|s| !s.starts_with("hosts:") && s != "admin")
+        })
+        .collect::<Vec<_>>();
+    serde_json::to_writer(
+        &mut hash,
+        &(
+            &data.streams,
+            &data.settings,
+            &data.lists,
+            locks,
+            &data.user_lists,
+            &data.members,
+        ),
+    )?;
+    Ok(Some(hash.finalize().into()))
+}
+
+fn refresh(
+    checks: &mut Checks,
+    signature: Option<[u8; 32]>,
+    renderer: bool,
+    channel: &mut UnixStream,
+) -> Result<bool> {
+    let mut raw = [0u8; 8];
+    channel.read_exact(&mut raw)?;
+    let len = u64::from_be_bytes(raw);
+    if !(1..=ysnp::activation::MAX_SNAPSHOT).contains(&len) {
+        return Err("invalid snapshot length".into());
+    }
+    let mut reader = std::io::BufReader::new(channel.take(len));
+    let snapshot: Snapshot = serde_json::from_reader(&mut reader)?;
+    if reader.get_ref().limit() != 0 {
+        return Err("incomplete snapshot".into());
+    }
+    let data = snapshot.data.ok_or("missing gateway data")?;
+    if relay_signature(&data)? != signature {
+        return Ok(false);
+    }
+    let plan = live_plan(&data)?;
+    if requires_renderer(&plan) != renderer {
+        return Ok(false);
+    }
+    let mut browser = browser::Browser::from_settings(&data.settings)?;
+    browser.resume(&plan.hosts)?;
+    if signature.is_some() {
+        browser.inherit_streams(&mut checks.browser);
+    }
+    checks.browser = browser;
+    checks.hosts = plan.hosts;
+    // The persistent policy includes any automatic locks captured by this
+    // transaction. The per-process overlay is for later failures only.
+    checks
+        .locks
+        .0
+        .execute("DELETE FROM records WHERE kind='locks'", [])?;
+    Ok(true)
+}
+
 fn run(dir: &Path, data: Option<GatewayData>, plan: Plan) -> Result<()> {
     ysnp::isolation::gateway_dir("/opt/angie/run/gateway", 111)?;
     // Reserve fd 3 for the control channel during relay execveat.
@@ -751,14 +829,16 @@ fn run(dir: &Path, data: Option<GatewayData>, plan: Plan) -> Result<()> {
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(dir.join("ysnp-relay"))?;
     drop(reserve);
-    let mut portal =
-        if plan.hosts.values().any(|h| {
-            h.gui || plan.live && h.accounts.as_ref().is_some_and(|a| a.login() == "basic")
-        }) {
-            Some(portal::Portal::launch(dir)?)
-        } else {
-            None
-        };
+    let mut portal = if requires_renderer(&plan) {
+        Some(portal::Portal::launch(dir)?)
+    } else {
+        None
+    };
+    let signature = if plan.live {
+        relay_signature(data.as_ref().ok_or("installation required")?)?
+    } else {
+        None
+    };
     let low = data
         .as_ref()
         .filter(|_| plan.live)
@@ -857,7 +937,7 @@ fn run(dir: &Path, data: Option<GatewayData>, plan: Plan) -> Result<()> {
         browser,
     };
     // Only PID 1 holds the other end. This channel is never passed to Angie,
-    // a renderer or a relay. Commands are fixed-size positive stream IDs.
+    // a renderer or a relay. Zero introduces a bounded replacement snapshot.
     let mut control = if plan.live {
         use std::os::fd::FromRawFd;
         let mut channel = unsafe { UnixStream::from_raw_fd(0) };
@@ -901,7 +981,9 @@ fn run(dir: &Path, data: Option<GatewayData>, plan: Plan) -> Result<()> {
             control.read_exact(&mut raw)?;
             let id = u64::from_be_bytes(raw);
             if id == 0 {
-                return Err("invalid stream request".into());
+                let kept = refresh(&mut checks, signature, portal.is_some(), control)?;
+                control.write_all(if kept { b"K" } else { b"R" })?;
+                continue;
             }
             checks.browser.clear_stream(id)?;
             control.write_all(b"K")?;

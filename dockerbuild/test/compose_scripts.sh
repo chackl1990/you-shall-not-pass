@@ -7,7 +7,7 @@ work=$(cd -P -- "$work" && pwd -P)
 trap 'rm -rf "$work"' EXIT
 cp install.sh upgrade.sh update.sh "$work/"
 mkdir -p "$work/dockerbuild/rust"
-cp dockerbuild/rust/build.sh dockerbuild/rust/preview-install.sh dockerbuild/rust/preview-upgrade.sh "$work/dockerbuild/rust/"
+cp dockerbuild/rust/build.sh dockerbuild/rust/deploy.sh dockerbuild/rust/preview-install.sh dockerbuild/rust/preview-upgrade.sh "$work/dockerbuild/rust/"
 export YSNP_PREVIEW=1
 unset YSNP_RUST_ROUTING INSTALLED_ROUTING YSNP_RUST_METRICS INSTALLED_METRICS
 export TEST_ROOT="$work" PATH="$work:$PATH"
@@ -17,9 +17,41 @@ cat >"$work/docker" <<'MOCK'
 #!/bin/sh
 set -eu
 test "$PWD" = "$TEST_ROOT"
-test "${COMPOSE_REMOVE_ORPHANS:-}" = 0
-test "${COMPOSE_DISABLE_ENV_FILE:-}" = 1
-test -z "${COMPOSE_FILE:-}${COMPOSE_PROJECT_NAME:-}"
+if [ "${YSNP_PREVIEW:-}" = 1 ]; then
+    test "${COMPOSE_REMOVE_ORPHANS:-}" = 0
+    test "${COMPOSE_DISABLE_ENV_FILE:-}" = 1
+    test -z "${COMPOSE_FILE:-}${COMPOSE_PROJECT_NAME:-}"
+else
+    test "$COMPOSE_PROJECT_NAME" = production
+    case "$*" in
+        'compose exec -T --user 0:0 gate /usr/local/bin/ysnp-supervisor update stage '*)
+            echo "$*" >>"$TEST_ROOT/calls"
+            exit "${STAGE:-0}" ;;
+    esac
+    test "${COMPOSE_REMOVE_ORPHANS:-}" = 0
+    test "$YSNP_IMAGE" = ysnp-rust-gate:local
+    case "$1" in
+        compose)
+            shift
+            echo "$*" >>"$TEST_ROOT/calls"
+            case "$*" in
+                'ps --all --quiet gate') echo "${CONTAINER:-}" ;;
+                'up -d --no-deps --no-build --pull never --no-recreate gate'|'up -d --no-deps --no-build --pull never --force-recreate gate'|'restart --no-deps gate')
+                    printf '%s\n' "$COMPOSE_FILE" "${YSNP_DATA_DIR:-}" "${YSNP_DATA_VOLUME:-}" "${YSNP_NPM_DIR:-}" >>"$TEST_ROOT/binds" ;;
+                'ps gate') ;;
+                *) exit 88 ;;
+            esac
+            exit 0 ;;
+        inspect)
+            case "$*" in
+                *'/migration'*) echo "${MIGRATION_SOURCE:-}" ;;
+                *'/data'*) echo "${DATA_SOURCE:-}" ;;
+                *'.HostConfig.NetworkMode'*) echo "${NETWORK:-bridge}" ;;
+                *) exit 89 ;;
+            esac
+            exit 0 ;;
+    esac
+fi
 if [ "$1" != compose ] && [ "$1" != inspect ]; then
     printf '%s\n' "$*" >>"$TEST_ROOT/calls"
     case "$*" in
@@ -32,6 +64,7 @@ if [ "$1" != compose ] && [ "$1" != inspect ]; then
         'exec buildx_buildkit_ysnp-rust-dev-half0 cat /sys/fs/cgroup/cpu/cpu.cfs_quota_us') echo "${EFFECTIVE:-${QUOTA:-400000}}" ;;
         'exec buildx_buildkit_ysnp-rust-dev-half0 cat /sys/fs/cgroup/cpu/cpu.cfs_period_us') echo 100000 ;;
         'buildx build --builder ysnp-rust-dev-half --pull --load --tag ysnp-rust-dev-angie:local --build-arg GATE_REVISION='*' --build-arg CARGO_BUILD_JOBS='*' --file dockerbuild/rust/Dockerfile .') exit "${BUILD:-0}" ;;
+        'buildx build --builder ysnp-rust-dev-half --pull --load --tag ysnp-rust-gate:local --build-arg GATE_REVISION='*' --build-arg CARGO_BUILD_JOBS='*' --file dockerbuild/rust/Dockerfile .') exit "${BUILD:-0}" ;;
         'buildx rm --keep-state ysnp-rust-dev-half') ;;
         *) exit 98 ;;
     esac
@@ -268,3 +301,41 @@ grep -Fx "$work/source" binds
 reject ./install.sh --manage-data fresh --migration fresh
 reject ./install.sh --manage-data fresh --data fresh
 reject ./install.sh --migration missing
+
+# Live install, conversion of an existing Ruby bind/volume and restart-only.
+unset YSNP_PREVIEW YSNP_RUST_ROUTING YSNP_RUST_METRICS YSNP_DATA_DIR YSNP_DATA_VOLUME YSNP_NPM_DIR DATA_SOURCE MIGRATION_SOURCE
+reject ./upgrade.sh --yes
+reject ./install.sh --manage-data fresh --migration fresh
+reject ./install.sh --volume --manage-data fresh
+run_test ./install.sh --manage-data fresh --migration source --host
+grep -Fxq 'compose.yaml:compose.host.yaml:compose.migration.yaml' binds
+grep -Fxq "$work/fresh" binds
+grep -Fxq "$work/source" binds
+grep -q '^up .*--no-recreate gate$' calls
+grep -q '^buildx create .*cpu-quota=400000 ' calls
+EFFECTIVE=800000 reject ./install.sh
+export CONTAINER=existing
+reject ./install.sh
+reject ./upgrade.sh --yes
+DATA_SOURCE="bind false $work/fresh" reject ./upgrade.sh --yes
+export DATA_SOURCE="bind true $work/fresh"
+reject ./upgrade.sh --manage-data source --yes
+reject ./upgrade.sh --volume --yes
+MIGRATION_SOURCE="bind true $work/source" reject ./upgrade.sh --yes
+MIGRATION_SOURCE="bind false $work/source" NETWORK=host run_test ./upgrade.sh --yes
+grep -Fxq "$work/fresh" binds
+grep -Fxq "$work/source" binds
+grep -Fxq 'compose.yaml:compose.host.yaml:compose.migration.yaml' binds
+grep -q '^up .*--force-recreate gate$' calls
+export DATA_SOURCE='volume true production_data'
+reject ./upgrade.sh --manage-data fresh --yes
+printf 'yes\n' | run_test ./upgrade.sh
+grep -Fxq 'production_data' binds
+grep -Fxq 'compose.yaml:compose.volume.yaml' binds
+run_test ./upgrade.sh --restart --yes
+grep -Fxq 'restart --no-deps gate' calls
+if grep -Eq '^(buildx|info|up) ' calls; then exit 1; fi
+run_test ./upgrade.sh custom 2.8-rc1
+grep -q 'ysnp-supervisor update stage custom 2.8-rc1$' calls
+reject ./upgrade.sh custom ../bad
+no_build

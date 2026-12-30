@@ -113,6 +113,12 @@ pub(super) fn administration(title: &str, hidden: &str, current: &str, content: 
         "Certificates",
         "M4 4h16v13h-4 M8 17H4V4 M8 8h8 M9 15a3 3 0 1 0 6 0a3 3 0 1 0 -6 0 M10 18v4l2 -1 2 1v-4",
     );
+    let providers = nav_link(
+        current,
+        "/dns-providers",
+        "DNS providers",
+        "M3 12a9 9 0 1 1 18 0a9 9 0 1 1 -18 0 M3 12h18 M12 3q-8 9 0 18q8 -9 0 -18",
+    );
     let security = nav_link(
         current,
         "/locks",
@@ -180,6 +186,7 @@ pub(super) fn administration(title: &str, hidden: &str, current: &str, content: 
           {hosts}
           {streams}
           {certificates}
+          {providers}
           {inventory}
           <li class="nav-label">Operations</li>
           {security}

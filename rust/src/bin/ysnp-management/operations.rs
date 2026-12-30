@@ -31,6 +31,18 @@ pub(super) enum Operation {
         password_hash: String,
         timezone: String,
     },
+    Providers {
+        slug: String,
+    },
+    SaveProvider {
+        slug: String,
+        revision: String,
+        definition: String,
+    },
+    DeleteProvider {
+        slug: String,
+        revision: String,
+    },
     Migrations,
     Preview,
     Import {
@@ -78,6 +90,20 @@ impl Request {
             return Err("authentication required".into());
         }
         match self.operation {
+            Providers { slug } => store::verified_read(data, |db| {
+                managed::admin(db, name)?;
+                super::providers::view(db, &slug, lease.is_some())
+            }),
+            SaveProvider {
+                slug,
+                revision,
+                definition,
+            } => writer()?.write(data, |db, _| {
+                ysnp::dns::catalog::save(db, name, &slug, &revision, &definition)
+            }),
+            DeleteProvider { slug, revision } => writer()?.write(data, |db, _| {
+                ysnp::dns::catalog::delete(db, name, &slug, &revision)
+            }),
             Migrations | Report { .. } => store::verified_read(data, |db| {
                 managed::admin(db, name)?;
                 match self.operation {
@@ -151,7 +177,10 @@ pub(super) fn command() -> Result<()> {
     bytes.fill(0);
     let writes = matches!(
         request.operation,
-        Operation::Setup { .. } | Operation::Import { .. }
+        Operation::Setup { .. }
+            | Operation::Import { .. }
+            | Operation::SaveProvider { .. }
+            | Operation::DeleteProvider { .. }
     );
     let mut files = if writes {
         lease

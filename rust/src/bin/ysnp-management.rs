@@ -8,6 +8,8 @@ mod migration;
 mod monitoring;
 #[path = "ysnp-management/operations.rs"]
 mod operations;
+#[path = "ysnp-management/providers.rs"]
+mod providers;
 #[path = "ysnp-management/server.rs"]
 mod server;
 #[path = "ysnp-management/streams.rs"]

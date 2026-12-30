@@ -1,3 +1,4 @@
+pub mod dns;
 pub mod access;
 pub mod basic;
 pub mod engine;

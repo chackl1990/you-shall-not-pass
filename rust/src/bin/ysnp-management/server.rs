@@ -119,6 +119,31 @@ struct Request {
     cookies: BTreeMap<String, String>,
     form: BTreeMap<String, String>,
 }
+fn textarea(s: &str) -> Result<String> {
+    let mut bytes = Vec::with_capacity(s.len());
+    let mut seq = s.bytes();
+    while let Some(c) = seq.next() {
+        let c = match c {
+            b'%' => {
+                let b = [
+                    seq.next().ok_or("short escape")?,
+                    seq.next().ok_or("short escape")?,
+                ];
+                if !b.iter().all(u8::is_ascii_hexdigit) {
+                    return Err("invalid escape".into());
+                }
+                u8::from_str_radix(std::str::from_utf8(&b)?, 16)?
+            }
+            b'+' => b' ',
+            n => n,
+        };
+        if c.is_ascii_control() && !matches!(c, b'\r' | b'\n' | b'\t') {
+            return Err("invalid text".into());
+        }
+        bytes.push(c);
+    }
+    Ok(String::from_utf8(bytes)?.replace("\r\n", "\n"))
+}
 fn decode(s: &str, credential: bool) -> Result<String> {
     let mut out = Vec::with_capacity(s.len());
     let mut b = s.bytes();
@@ -192,14 +217,14 @@ fn request(input: &mut impl Read) -> Result<Request> {
         (
             Some("GET"),
             "/" | "/hosts" | "/streams" | "/certificates" | "/logs" | "/locks" | "/updates"
-            | "/inventory" | "/compatibility" | "/migration" | "/_gate/setup" | "/login"
-            | "/_gate/verify" | "/api/monitoring",
+            | "/inventory" | "/compatibility" | "/dns-providers" | "/migration" | "/_gate/setup"
+            | "/login" | "/_gate/verify" | "/api/monitoring",
         ) => false,
         (Some("GET"), asset) if static_content(asset).is_some() => false,
         (
             Some("POST"),
             "/login" | "/login/challenge" | "/_gate/verify" | "/_gate/setup" | "/migration"
-            | "/logout" | "/locks" | "/updates",
+            | "/logout" | "/locks" | "/updates" | "/dns-providers",
         ) => true,
         _ => return Err("unknown request".into()),
     };
@@ -228,7 +253,14 @@ fn request(input: &mut impl Read) -> Result<Request> {
     let form_type = content_type.eq_ignore_ascii_case("application/x-www-form-urlencoded")
         || content_type.eq_ignore_ascii_case("application/x-www-form-urlencoded;charset=UTF-8")
         || content_type.eq_ignore_ascii_case("application/x-www-form-urlencoded; charset=UTF-8");
-    if length > (if credentials { 32768 } else { 1024 })
+    if length
+        > (if path == "/dns-providers" {
+            3 * ysnp::dns::MAX_DEFINITION + 1024
+        } else if credentials {
+            32768
+        } else {
+            1024
+        })
         || used - header_end > length
         || (!post && length != 0)
         || (post
@@ -262,12 +294,26 @@ fn request(input: &mut impl Read) -> Result<Request> {
                     "/login/challenge" => matches!(k, "operation" | "_form"),
                     "/_gate/verify" => matches!(k, "_sealed" | "_form"),
                     "/_gate/setup" => matches!(k, "username" | "timezone" | "_sealed" | "_form"),
+                    "/dns-providers" => {
+                        matches!(k, "action" | "slug" | "revision" | "definition" | "confirm")
+                    }
                     "/migration" => matches!(k, "action" | "snapshot" | "confirm"),
                     "/locks" => matches!(k, "lock_id" | "confirm"),
                     "/updates" => matches!(k, "action" | "channel" | "tag" | "confirm"),
                     _ => false,
                 };
-            if !allowed || form.insert(k.into(), decode(v, credentials)?).is_some() {
+            if !allowed
+                || form
+                    .insert(
+                        k.into(),
+                        if k == "definition" {
+                            textarea(v)?
+                        } else {
+                            decode(v, credentials)?
+                        },
+                    )
+                    .is_some()
+            {
                 return Err("unknown or duplicate field".into());
             }
         }
@@ -423,6 +469,7 @@ impl Console {
         let importing = r.post && r.path == "/migration" && get("action") == "import";
         let confirmation = unlocking
             || importing
+            || (r.post && r.path == "/dns-providers" && matches!(get("action"), "save" | "delete"))
             || (r.post && r.path == "/updates" && matches!(get("action"), "stage" | "channel"));
         if login || (confirmation && signed) {
             let stage = if login {
@@ -467,6 +514,8 @@ impl Console {
                     let nonce = random();
                     headers.push_str(&cookie(CSRF, &nonce));
                     ui::login(&nonce, &message)
+                } else if r.path == "/dns-providers" {
+                    super::providers::page(csrf, &json!({"error":"confirmation"}), false)
                 } else if importing {
                     migration::page(csrf, &json!({"error":"confirmation"}))
                 } else if unlocking {
@@ -548,6 +597,61 @@ impl Console {
                 "200 OK",
                 "",
                 &ui::activity(csrf, locks, peer, &rows, ""),
+            ));
+        }
+        if r.path == "/dns-providers" {
+            drop(state);
+            let Some(actor) = administrator else {
+                return Ok(response("403 Forbidden", "", ""));
+            };
+            let slug = get("slug").to_string();
+            let revision = get("revision").to_string();
+            let operation = match (r.post, get("action")) {
+                (false, _) => Operation::Providers {
+                    slug: String::new(),
+                },
+                (true, "new") if r.form.len() == 2 => Operation::Providers {
+                    slug: String::new(),
+                },
+                (true, "edit") if r.form.len() == 3 && ysnp::dns::slug(&slug) => {
+                    Operation::Providers { slug }
+                }
+                (true, "save")
+                    if r.form.len() == 6
+                        && get("definition").len() <= ysnp::dns::MAX_DEFINITION =>
+                {
+                    Operation::SaveProvider {
+                        slug,
+                        revision,
+                        definition: get("definition").into(),
+                    }
+                }
+                (true, "delete")
+                    if r.form.len() == 6
+                        && migration::digest(&revision)
+                        && ysnp::dns::slug(&slug) =>
+                {
+                    Operation::DeleteProvider { slug, revision }
+                }
+                _ => return Err("invalid provider form".into()),
+            };
+            let view = self.perform(&actor.name, operation)?;
+            if view["saved"] == true || view["deleted"] == true {
+                return Ok(response(
+                    "303 See Other",
+                    "Location: /dns-providers\r\n",
+                    "",
+                ));
+            }
+            let status = if view.get("error").is_some() {
+                "409 Conflict"
+            } else {
+                "200 OK"
+            };
+            return Ok(response(
+                status,
+                "",
+                &super::providers::page(csrf, &view, get("action") == "new"),
             ));
         }
         if r.path == "/migration" {

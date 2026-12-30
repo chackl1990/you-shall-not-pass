@@ -20,3 +20,4 @@
 !rust/src/bin/ysnp-management/monitoring/native.conf
 
 !rust/src/bin/ysnp-management/zones.txt
+!rust/src/dns/providers.json

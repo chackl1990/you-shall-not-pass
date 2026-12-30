@@ -1,0 +1,2615 @@
+[
+  {
+    "slug": "acmedns",
+    "label": "ACME-DNS",
+    "host": "",
+    "fields": [
+      "username",
+      "password",
+      "subdomain",
+      "owner"
+    ],
+    "create": [],
+    "delete": [],
+    "protocol": "acmedns"
+  },
+  {
+    "slug": "active24",
+    "label": "Active24",
+    "host": "rest.active24.cz",
+    "fields": [
+      "api_key",
+      "api_secret",
+      "service_id"
+    ],
+    "create": [
+      {
+        "method": "POST",
+        "path": "/v2/service/{credential.service_id}/dns/record",
+        "json": {
+          "type": "TXT",
+          "name": "{relative}",
+          "content": "{value}",
+          "ttl": 300
+        }
+      }
+    ],
+    "delete": [
+      {
+        "method": "GET",
+        "path": "/v2/service/{credential.service_id}/dns/record",
+        "capture": {
+          "id": "/id"
+        },
+        "query": {
+          "filters[content]": "{value}"
+        },
+        "unique": {
+          "pointer": "/data",
+          "matching": {
+            "/type": "TXT",
+            "/name": "{relative}",
+            "/content": "{value}"
+          },
+          "total": "/totalRecords"
+        }
+      },
+      {
+        "method": "DELETE",
+        "path": "/v2/service/{credential.service_id}/dns/record/{result.id}"
+      }
+    ],
+    "protocol": "active24"
+  },
+  {
+    "slug": "aliyun",
+    "label": "Alibaba Cloud DNS",
+    "host": "alidns.aliyuncs.com",
+    "fields": [
+      "access_key_id",
+      "secret_key"
+    ],
+    "create": [],
+    "delete": [],
+    "protocol": "aliyun"
+  },
+  {
+    "slug": "arvan",
+    "label": "ArvanCloud",
+    "host": "napi.arvancloud.ir",
+    "fields": [
+      "api_key"
+    ],
+    "headers": {
+      "Authorization": "Apikey {credential.api_key}"
+    },
+    "create": [
+      {
+        "method": "POST",
+        "path": "/cdn/4.0/domains/{zone}/dns-records",
+        "json": {
+          "type": "txt",
+          "name": "{relative}",
+          "value": {
+            "text": "{value}"
+          },
+          "ttl": 300
+        },
+        "capture": {
+          "id": "/data/id"
+        }
+      }
+    ],
+    "delete": [
+      {
+        "method": "DELETE",
+        "path": "/cdn/4.0/domains/{zone}/dns-records/{result.id}"
+      }
+    ]
+  },
+  {
+    "slug": "azure",
+    "label": "Microsoft Azure DNS",
+    "host": "management.azure.com",
+    "fields": [
+      "tenant_id",
+      "client_id",
+      "client_secret",
+      "subscription",
+      "resource_group",
+      "exclusive"
+    ],
+    "create": [],
+    "delete": [],
+    "protocol": "azure"
+  },
+  {
+    "slug": "baidu",
+    "label": "Baidu Cloud DNS",
+    "host": "dns.baidubce.com",
+    "fields": [
+      "access_key",
+      "secret_key"
+    ],
+    "create": [
+      {
+        "method": "POST",
+        "path": "/v1/dns/zone/{zone}/record",
+        "json": {
+          "rr": "{relative}",
+          "type": "TXT",
+          "value": "{value}",
+          "ttl": 300,
+          "line": "default"
+        },
+        "absent": [
+          "/code"
+        ]
+      }
+    ],
+    "delete": [
+      {
+        "method": "GET",
+        "path": "/v1/dns/zone/{zone}/record",
+        "capture": {
+          "id": "/id"
+        },
+        "unique": {
+          "pointer": "/records",
+          "matching": {
+            "/rr": "{relative}",
+            "/type": "TXT",
+            "/value": "{value}"
+          }
+        },
+        "absent": [
+          "/code"
+        ]
+      },
+      {
+        "method": "DELETE",
+        "path": "/v1/dns/zone/{zone}/record/{result.id}",
+        "absent": [
+          "/code"
+        ]
+      }
+    ],
+    "protocol": "baidu"
+  },
+  {
+    "slug": "beget",
+    "label": "Beget",
+    "host": "api.beget.com",
+    "fields": [
+      "username",
+      "password",
+      "exclusive"
+    ],
+    "create": [],
+    "delete": [],
+    "protocol": "beget"
+  },
+  {
+    "slug": "bunny",
+    "label": "Bunny DNS",
+    "host": "api.bunny.net",
+    "fields": [
+      "api_key",
+      "zone_id"
+    ],
+    "headers": {
+      "AccessKey": "{credential.api_key}"
+    },
+    "create": [
+      {
+        "method": "PUT",
+        "path": "/dnszone/{credential.zone_id}/records",
+        "json": {
+          "Type": 3,
+          "Name": "{relative}",
+          "Value": "{value}",
+          "Ttl": 300
+        },
+        "capture": {
+          "id": "/Id"
+        }
+      }
+    ],
+    "delete": [
+      {
+        "method": "DELETE",
+        "path": "/dnszone/{credential.zone_id}/records/{result.id}"
+      }
+    ]
+  },
+  {
+    "slug": "cdmon",
+    "label": "CDmon",
+    "host": "api-domains.cdmon.services",
+    "fields": [
+      "api_key"
+    ],
+    "headers": {
+      "apikey": "{credential.api_key}"
+    },
+    "create": [
+      {
+        "method": "POST",
+        "path": "/api-domains/dnsrecords/create",
+        "json": {
+          "data": {
+            "type": "TXT",
+            "domain": "{zone}",
+            "value": "{value}",
+            "host": "{relative}",
+            "ttl": 120
+          }
+        },
+        "expect": {
+          "/status": "ok"
+        }
+      }
+    ],
+    "delete": [
+      {
+        "method": "POST",
+        "path": "/api-domains/dnsrecords/delete",
+        "json": {
+          "data": {
+            "type": "TXT",
+            "domain": "{zone}",
+            "value": "{value}",
+            "host": "{relative}"
+          }
+        },
+        "expect": {
+          "/status": "ok"
+        }
+      }
+    ]
+  },
+  {
+    "slug": "cloudflare",
+    "label": "Cloudflare",
+    "host": "api.cloudflare.com",
+    "fields": [
+      "api_token",
+      "zone_id"
+    ],
+    "headers": {
+      "Authorization": "Bearer {credential.api_token}"
+    },
+    "create": [
+      {
+        "method": "POST",
+        "path": "/client/v4/zones/{credential.zone_id}/dns_records",
+        "json": {
+          "type": "TXT",
+          "name": "{name}",
+          "content": "{value}",
+          "ttl": 60
+        },
+        "capture": {
+          "id": "/result/id"
+        },
+        "expect": {
+          "/success": true
+        }
+      }
+    ],
+    "delete": [
+      {
+        "method": "DELETE",
+        "path": "/client/v4/zones/{credential.zone_id}/dns_records/{result.id}",
+        "expect": {
+          "/success": true
+        }
+      }
+    ],
+    "protocol": "cloudflare"
+  },
+  {
+    "slug": "cloudns",
+    "label": "ClouDNS",
+    "host": "api.cloudns.net",
+    "fields": [
+      "auth_type",
+      "auth_id",
+      "auth_password"
+    ],
+    "create": [],
+    "delete": [],
+    "protocol": "cloudns"
+  },
+  {
+    "slug": "cloudxns",
+    "label": "CloudXNS (legacy opt-in)",
+    "host": "",
+    "fields": [
+      "api_key",
+      "secret",
+      "domain_id"
+    ],
+    "create": [],
+    "delete": [],
+    "protocol": "cloudxns"
+  },
+  {
+    "slug": "constellix",
+    "label": "Constellix DNS",
+    "host": "api.dns.constellix.com",
+    "fields": [
+      "api_key",
+      "secret_key",
+      "domain_id"
+    ],
+    "create": [
+      {
+        "method": "POST",
+        "path": "/v1/domains/{credential.domain_id}/records/txt",
+        "json": {
+          "name": "{relative}",
+          "ttl": 300,
+          "roundRobin": [
+            {
+              "value": "{quoted}"
+            }
+          ]
+        },
+        "capture": {
+          "id": "/0/id"
+        },
+        "absent": [
+          "/1"
+        ]
+      }
+    ],
+    "delete": [
+      {
+        "method": "DELETE",
+        "path": "/v1/domains/{credential.domain_id}/records/txt/{result.id}"
+      }
+    ],
+    "protocol": "constellix"
+  },
+  {
+    "slug": "corenetworks",
+    "label": "Core Networks",
+    "host": "beta.api.core-networks.de",
+    "fields": [
+      "username",
+      "password"
+    ],
+    "create": [],
+    "delete": [],
+    "protocol": "corenetworks"
+  },
+  {
+    "slug": "cpanel",
+    "label": "cPanel UAPI",
+    "host": "",
+    "fields": [
+      "username",
+      "api_token"
+    ],
+    "create": [],
+    "delete": [],
+    "protocol": "cpanel"
+  },
+  {
+    "slug": "ddnss",
+    "label": "DDNSS",
+    "host": "ddnss.de",
+    "fields": [
+      "api_token",
+      "exclusive"
+    ],
+    "create": [
+      {
+        "method": "GET",
+        "path": "/upd.php",
+        "query": {
+          "key": "{credential.api_token}",
+          "host": "{name}",
+          "txtm": "1",
+          "txt": "{value}"
+        },
+        "text": {
+          "contains": "Updated 1 hostname."
+        }
+      }
+    ],
+    "delete": [
+      {
+        "method": "GET",
+        "path": "/upd.php",
+        "query": {
+          "key": "{credential.api_token}",
+          "host": "{name}",
+          "txtm": "2"
+        },
+        "text": {
+          "contains": "Updated 1 hostname."
+        }
+      }
+    ]
+  },
+  {
+    "slug": "desec",
+    "label": "deSEC",
+    "host": "desec.io",
+    "fields": [
+      "api_token",
+      "exclusive"
+    ],
+    "headers": {
+      "Authorization": "Token {credential.api_token}"
+    },
+    "create": [
+      {
+        "method": "POST",
+        "path": "/api/v1/domains/{zone}/rrsets/",
+        "json": {
+          "subname": "{relative}",
+          "type": "TXT",
+          "ttl": 3600,
+          "records": [
+            "{quoted}"
+          ]
+        }
+      }
+    ],
+    "delete": [
+      {
+        "method": "GET",
+        "path": "/api/v1/domains/{zone}/rrsets/{relative}/TXT/",
+        "expect": {
+          "/records": [
+            "{quoted}"
+          ]
+        }
+      },
+      {
+        "method": "DELETE",
+        "path": "/api/v1/domains/{zone}/rrsets/{relative}/TXT/"
+      }
+    ]
+  },
+  {
+    "slug": "digitalocean",
+    "label": "DigitalOcean",
+    "host": "api.digitalocean.com",
+    "fields": [
+      "api_token"
+    ],
+    "headers": {
+      "Authorization": "Bearer {credential.api_token}"
+    },
+    "create": [
+      {
+        "method": "POST",
+        "path": "/v2/domains/{zone}/records",
+        "json": {
+          "type": "TXT",
+          "name": "{relative}",
+          "data": "{value}",
+          "ttl": 60
+        },
+        "capture": {
+          "id": "/domain_record/id"
+        }
+      }
+    ],
+    "delete": [
+      {
+        "method": "DELETE",
+        "path": "/v2/domains/{zone}/records/{result.id}"
+      }
+    ]
+  },
+  {
+    "slug": "directadmin",
+    "label": "DirectAdmin",
+    "host": "",
+    "fields": [
+      "username",
+      "password"
+    ],
+    "create": [],
+    "delete": [],
+    "protocol": "directadmin"
+  },
+  {
+    "slug": "dnsimple",
+    "label": "DNSimple",
+    "host": "api.dnsimple.com",
+    "fields": [
+      "api_token",
+      "account_id"
+    ],
+    "headers": {
+      "Authorization": "Bearer {credential.api_token}"
+    },
+    "create": [
+      {
+        "method": "POST",
+        "path": "/v2/{credential.account_id}/zones/{zone}/records",
+        "json": {
+          "type": "TXT",
+          "name": "{relative}",
+          "content": "{value}",
+          "ttl": 60
+        },
+        "capture": {
+          "id": "/data/id"
+        }
+      }
+    ],
+    "delete": [
+      {
+        "method": "DELETE",
+        "path": "/v2/{credential.account_id}/zones/{zone}/records/{result.id}"
+      }
+    ]
+  },
+  {
+    "slug": "dnsmadeeasy",
+    "label": "DNS Made Easy",
+    "host": "api.dnsmadeeasy.com",
+    "fields": [
+      "api_key",
+      "api_secret",
+      "domain_id"
+    ],
+    "create": [
+      {
+        "method": "POST",
+        "path": "/V2.0/dns/managed/{credential.domain_id}/records/",
+        "json": {
+          "type": "TXT",
+          "name": "{relative}",
+          "value": "{value}",
+          "gtdLocation": "DEFAULT",
+          "ttl": 300
+        },
+        "capture": {
+          "id": "/id"
+        }
+      }
+    ],
+    "delete": [
+      {
+        "method": "DELETE",
+        "path": "/V2.0/dns/managed/{credential.domain_id}/records/{result.id}"
+      }
+    ],
+    "protocol": "dnsmadeeasy"
+  },
+  {
+    "slug": "dnsmulti",
+    "label": "DNS multi (native zone routing)",
+    "host": "",
+    "fields": [
+      "routes_json"
+    ],
+    "create": [],
+    "delete": [],
+    "protocol": "dnsmulti"
+  },
+  {
+    "slug": "dnspod",
+    "label": "DNSPod.cn",
+    "host": "dnsapi.cn",
+    "fields": [
+      "login_token"
+    ],
+    "headers": {
+      "User-Agent": "DNS01/1.0"
+    },
+    "create": [
+      {
+        "method": "POST",
+        "path": "/Record.Create",
+        "capture": {
+          "id": "/record/id"
+        },
+        "form": {
+          "login_token": "{credential.login_token}",
+          "format": "json",
+          "domain": "{zone}",
+          "sub_domain": "{relative}",
+          "record_type": "TXT",
+          "record_line": "默认",
+          "value": "{value}",
+          "ttl": "600"
+        },
+        "expect": {
+          "/status/code": "1"
+        }
+      }
+    ],
+    "delete": [
+      {
+        "method": "POST",
+        "path": "/Record.Remove",
+        "form": {
+          "login_token": "{credential.login_token}",
+          "format": "json",
+          "domain": "{zone}",
+          "record_id": "{result.id}"
+        },
+        "expect": {
+          "/status/code": "1"
+        }
+      }
+    ]
+  },
+  {
+    "slug": "domainoffensive",
+    "label": "Domain-Offensive",
+    "host": "my.do.de",
+    "fields": [
+      "api_token",
+      "exclusive"
+    ],
+    "create": [
+      {
+        "method": "GET",
+        "path": "/api/letsencrypt",
+        "query": {
+          "domain": "{name}",
+          "token": "{credential.api_token}",
+          "value": "{value}"
+        },
+        "expect": {
+          "/success": true
+        }
+      }
+    ],
+    "delete": [
+      {
+        "method": "GET",
+        "path": "/api/letsencrypt",
+        "query": {
+          "domain": "{name}",
+          "token": "{credential.api_token}",
+          "action": "delete"
+        },
+        "expect": {
+          "/success": true
+        }
+      }
+    ]
+  },
+  {
+    "slug": "domeneshop",
+    "label": "Domeneshop",
+    "host": "api.domeneshop.no",
+    "fields": [
+      "api_token",
+      "api_secret",
+      "domain_id"
+    ],
+    "basic": [
+      "api_token",
+      "api_secret"
+    ],
+    "create": [
+      {
+        "method": "POST",
+        "path": "/v0/domains/{credential.domain_id}/dns",
+        "json": {
+          "type": "TXT",
+          "host": "{relative}",
+          "data": "{value}",
+          "ttl": 60
+        },
+        "capture": {
+          "id": "/id"
+        }
+      }
+    ],
+    "delete": [
+      {
+        "method": "DELETE",
+        "path": "/v0/domains/{credential.domain_id}/dns/{result.id}"
+      }
+    ]
+  },
+  {
+    "slug": "duckdns",
+    "label": "Duck DNS",
+    "host": "www.duckdns.org",
+    "fields": [
+      "api_token",
+      "exclusive"
+    ],
+    "create": [
+      {
+        "method": "GET",
+        "path": "/update",
+        "query": {
+          "domains": "{zone_label}",
+          "token": "{credential.api_token}",
+          "txt": "{value}"
+        },
+        "text": {
+          "equals": "OK"
+        }
+      }
+    ],
+    "delete": [
+      {
+        "method": "GET",
+        "path": "/update",
+        "query": {
+          "domains": "{zone_label}",
+          "token": "{credential.api_token}",
+          "txt": "",
+          "clear": "true"
+        },
+        "text": {
+          "equals": "OK"
+        }
+      }
+    ],
+    "protocol": "duckdns"
+  },
+  {
+    "slug": "dynu",
+    "label": "Dynu",
+    "host": "api.dynu.com",
+    "fields": [
+      "api_key",
+      "domain_id"
+    ],
+    "headers": {
+      "API-Key": "{credential.api_key}"
+    },
+    "create": [
+      {
+        "method": "POST",
+        "path": "/v2/dns/{credential.domain_id}/record",
+        "json": {
+          "domainId": {
+            "$integer": "{credential.domain_id}"
+          },
+          "nodeName": "{relative}",
+          "textData": "{value}",
+          "recordType": "TXT",
+          "state": true
+        },
+        "capture": {
+          "id": "/id"
+        }
+      }
+    ],
+    "delete": [
+      {
+        "method": "DELETE",
+        "path": "/v2/dns/{credential.domain_id}/record/{result.id}"
+      }
+    ]
+  },
+  {
+    "slug": "easydns",
+    "label": "easyDNS",
+    "host": "rest.easydns.net",
+    "fields": [
+      "api_token",
+      "api_key"
+    ],
+    "basic": [
+      "api_token",
+      "api_key"
+    ],
+    "create": [
+      {
+        "method": "PUT",
+        "path": "/zones/records/add/{zone}/TXT",
+        "json": {
+          "domain": "{zone}",
+          "host": "{relative}",
+          "type": "TXT",
+          "ttl": "300",
+          "prio": "0",
+          "rdata": "{value}"
+        },
+        "capture": {
+          "id": "/data/id"
+        },
+        "query": {
+          "format": "json"
+        },
+        "absent": [
+          "/error"
+        ]
+      }
+    ],
+    "delete": [
+      {
+        "method": "DELETE",
+        "path": "/zones/records/{zone}/{result.id}",
+        "query": {
+          "format": "json"
+        }
+      }
+    ]
+  },
+  {
+    "slug": "edgedns",
+    "label": "Akamai Edge DNS",
+    "host": "",
+    "fields": [
+      "client_token",
+      "access_token",
+      "client_secret",
+      "exclusive"
+    ],
+    "create": [],
+    "delete": [],
+    "protocol": "edgedns"
+  },
+  {
+    "slug": "edgeone",
+    "label": "Tencent EdgeOne",
+    "host": "teo.intl.tencentcloudapi.com",
+    "fields": [
+      "secret_id",
+      "secret_key",
+      "zone_id"
+    ],
+    "create": [],
+    "delete": [],
+    "protocol": "edgeone"
+  },
+  {
+    "slug": "eurodns",
+    "label": "EuroDNS",
+    "host": "rest-api.eurodns.com",
+    "fields": [
+      "app_id",
+      "api_key",
+      "exclusive"
+    ],
+    "create": [],
+    "delete": [],
+    "protocol": "eurodns"
+  },
+  {
+    "slug": "firstdomains",
+    "label": "1st Domains",
+    "host": "www2.1stdomains.nz",
+    "fields": [
+      "username",
+      "password"
+    ],
+    "create": [],
+    "delete": [],
+    "protocol": "firstdomains"
+  },
+  {
+    "slug": "freedns",
+    "label": "FreeDNS (afraid.org)",
+    "host": "freedns.afraid.org",
+    "fields": [
+      "username",
+      "password",
+      "domain_id",
+      "exclusive"
+    ],
+    "create": [],
+    "delete": [],
+    "protocol": "freedns"
+  },
+  {
+    "slug": "gandi",
+    "label": "Gandi LiveDNS",
+    "host": "api.gandi.net",
+    "fields": [
+      "api_token"
+    ],
+    "headers": {
+      "Authorization": "Bearer {credential.api_token}"
+    },
+    "create": [
+      {
+        "method": "PATCH",
+        "path": "/v5/livedns/domains/{zone}/records/{relative}/TXT",
+        "json": {
+          "add_rrset_values": [
+            "{quoted}"
+          ]
+        }
+      }
+    ],
+    "delete": [
+      {
+        "method": "PATCH",
+        "path": "/v5/livedns/domains/{zone}/records/{relative}/TXT",
+        "json": {
+          "remove_rrset_values": [
+            "{quoted}"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "slug": "gcore",
+    "label": "Gcore DNS",
+    "host": "api.gcore.com",
+    "fields": [
+      "api_key",
+      "exclusive"
+    ],
+    "headers": {
+      "Authorization": "APIKey {credential.api_key}"
+    },
+    "create": [
+      {
+        "method": "GET",
+        "path": "/dns/v2/zones/{zone}/{name}/TXT",
+        "missing": true
+      },
+      {
+        "method": "PUT",
+        "path": "/dns/v2/zones/{zone}/{name}/TXT",
+        "json": {
+          "ttl": 120,
+          "resource_records": [
+            {
+              "content": [
+                "{value}"
+              ],
+              "enabled": true
+            }
+          ]
+        }
+      }
+    ],
+    "delete": [
+      {
+        "method": "GET",
+        "path": "/dns/v2/zones/{zone}/{name}/TXT",
+        "expect": {
+          "/resource_records/0/content": [
+            "{value}"
+          ]
+        },
+        "absent": [
+          "/resource_records/1"
+        ]
+      },
+      {
+        "method": "DELETE",
+        "path": "/dns/v2/zones/{zone}/{name}/TXT"
+      }
+    ]
+  },
+  {
+    "slug": "glesys",
+    "label": "GleSYS",
+    "host": "api.glesys.com",
+    "fields": [
+      "account",
+      "api_key"
+    ],
+    "basic": [
+      "account",
+      "api_key"
+    ],
+    "create": [
+      {
+        "method": "POST",
+        "path": "/domain/addrecord",
+        "json": {
+          "domainname": "{zone}",
+          "host": "{relative}",
+          "data": "{value}",
+          "type": "TXT",
+          "ttl": 300
+        },
+        "capture": {
+          "id": "/response/record/recordid"
+        },
+        "expect": {
+          "/response/status/code": 200
+        }
+      }
+    ],
+    "delete": [
+      {
+        "method": "POST",
+        "path": "/domain/deleterecord",
+        "json": {
+          "recordid": {
+            "$integer": "{result.id}"
+          }
+        },
+        "expect": {
+          "/response/status/code": 200
+        }
+      }
+    ]
+  },
+  {
+    "slug": "godaddy",
+    "label": "GoDaddy (v3)",
+    "host": "api.godaddy.com",
+    "fields": [
+      "api_token"
+    ],
+    "headers": {
+      "Authorization": "Bearer {credential.api_token}"
+    },
+    "create": [
+      {
+        "method": "POST",
+        "path": "/v3/domains/zones/{zone}/dns-records",
+        "json": {
+          "type": "TXT",
+          "name": "{relative}",
+          "data": "{value}",
+          "ttl": 600
+        },
+        "capture": {
+          "id": "/recordId"
+        }
+      }
+    ],
+    "delete": [
+      {
+        "method": "DELETE",
+        "path": "/v3/domains/zones/{zone}/dns-records/{result.id}"
+      }
+    ]
+  },
+  {
+    "slug": "google",
+    "label": "Google Cloud DNS",
+    "host": "dns.googleapis.com",
+    "fields": [
+      "project",
+      "managed_zone",
+      "client_email",
+      "private_key_base64",
+      "exclusive"
+    ],
+    "create": [],
+    "delete": [],
+    "protocol": "google"
+  },
+  {
+    "slug": "googledomains",
+    "label": "Google Domains ACME DNS (legacy)",
+    "host": "acmedns.googleapis.com",
+    "fields": [
+      "access_token"
+    ],
+    "create": [],
+    "delete": [],
+    "protocol": "googledomains"
+  },
+  {
+    "slug": "he",
+    "label": "Hurricane Electric DNS",
+    "host": "dns.he.net",
+    "fields": [
+      "username",
+      "password",
+      "zone_id"
+    ],
+    "create": [],
+    "delete": [],
+    "protocol": "he"
+  },
+  {
+    "slug": "he-ddns",
+    "label": "Hurricane Electric DDNS",
+    "host": "dyn.dns.he.net",
+    "fields": [
+      "password",
+      "exclusive"
+    ],
+    "create": [],
+    "delete": [],
+    "protocol": "he-ddns"
+  },
+  {
+    "slug": "hetzner",
+    "label": "Hetzner (Cloud API)",
+    "host": "api.hetzner.cloud",
+    "fields": [
+      "api_token"
+    ],
+    "headers": {
+      "Authorization": "Bearer {credential.api_token}"
+    },
+    "create": [
+      {
+        "method": "POST",
+        "path": "/v1/zones/{zone}/rrsets/{relative}/TXT/actions/add_records",
+        "json": {
+          "records": [
+            {
+              "value": "{quoted}"
+            }
+          ],
+          "ttl": 60
+        },
+        "capture": {
+          "add": "/action/id"
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/v1/actions/{result.add}",
+        "poll": {
+          "pointer": "/action/status",
+          "success": "success",
+          "failure": "error"
+        }
+      }
+    ],
+    "delete": [
+      {
+        "method": "POST",
+        "path": "/v1/zones/{zone}/rrsets/{relative}/TXT/actions/remove_records",
+        "json": {
+          "records": [
+            {
+              "value": "{quoted}"
+            }
+          ]
+        },
+        "capture": {
+          "remove": "/action/id"
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/v1/actions/{result.remove}",
+        "poll": {
+          "pointer": "/action/status",
+          "success": "success",
+          "failure": "error"
+        }
+      }
+    ]
+  },
+  {
+    "slug": "hetzner-cloud",
+    "label": "Hetzner Cloud",
+    "host": "api.hetzner.cloud",
+    "fields": [
+      "api_token"
+    ],
+    "headers": {
+      "Authorization": "Bearer {credential.api_token}"
+    },
+    "create": [
+      {
+        "method": "POST",
+        "path": "/v1/zones/{zone}/rrsets/{relative}/TXT/actions/add_records",
+        "json": {
+          "records": [
+            {
+              "value": "{quoted}"
+            }
+          ],
+          "ttl": 60
+        },
+        "capture": {
+          "add": "/action/id"
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/v1/actions/{result.add}",
+        "poll": {
+          "pointer": "/action/status",
+          "success": "success",
+          "failure": "error"
+        }
+      }
+    ],
+    "delete": [
+      {
+        "method": "POST",
+        "path": "/v1/zones/{zone}/rrsets/{relative}/TXT/actions/remove_records",
+        "json": {
+          "records": [
+            {
+              "value": "{quoted}"
+            }
+          ]
+        },
+        "capture": {
+          "remove": "/action/id"
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/v1/actions/{result.remove}",
+        "poll": {
+          "pointer": "/action/status",
+          "success": "success",
+          "failure": "error"
+        }
+      }
+    ]
+  },
+  {
+    "slug": "hosterby",
+    "label": "hoster.by",
+    "host": "serviceapi.hoster.by",
+    "fields": [
+      "access_key",
+      "secret_key",
+      "order_id",
+      "exclusive"
+    ],
+    "create": [],
+    "delete": [],
+    "protocol": "hosterby"
+  },
+  {
+    "slug": "hostinger",
+    "label": "Hostinger DNS",
+    "host": "developers.hostinger.com",
+    "fields": [
+      "api_token",
+      "exclusive"
+    ],
+    "create": [],
+    "delete": [],
+    "protocol": "hostinger"
+  },
+  {
+    "slug": "hostingnl",
+    "label": "Hosting.nl",
+    "host": "api.hosting.nl",
+    "fields": [
+      "api_key"
+    ],
+    "headers": {
+      "API-TOKEN": "{credential.api_key}"
+    },
+    "create": [
+      {
+        "method": "POST",
+        "path": "/domains/{zone}/dns",
+        "json": [
+          {
+            "name": "{name}",
+            "type": "TXT",
+            "ttl": 120,
+            "content": "{quoted}"
+          }
+        ],
+        "capture": {
+          "id": "/data/0/id"
+        },
+        "expect": {
+          "/success": true
+        },
+        "absent": [
+          "/data/1"
+        ]
+      }
+    ],
+    "delete": [
+      {
+        "method": "DELETE",
+        "path": "/domains/{zone}/dns",
+        "json": [
+          {
+            "id": "{result.id}"
+          }
+        ],
+        "expect": {
+          "/success": true
+        }
+      }
+    ]
+  },
+  {
+    "slug": "hover",
+    "label": "Hover",
+    "host": "www.hover.com",
+    "fields": [
+      "username",
+      "password"
+    ],
+    "create": [],
+    "delete": [],
+    "protocol": "hover"
+  },
+  {
+    "slug": "infomaniak",
+    "label": "Infomaniak",
+    "host": "api.infomaniak.com",
+    "fields": [
+      "api_token"
+    ],
+    "headers": {
+      "Authorization": "Bearer {credential.api_token}"
+    },
+    "create": [
+      {
+        "method": "POST",
+        "path": "/2/zones/{zone}/records",
+        "json": {
+          "type": "TXT",
+          "source": "{relative}",
+          "target": "{value}",
+          "ttl": 300
+        },
+        "capture": {
+          "id": "/data/id"
+        }
+      }
+    ],
+    "delete": [
+      {
+        "method": "DELETE",
+        "path": "/2/zones/{zone}/records/{result.id}"
+      }
+    ]
+  },
+  {
+    "slug": "inwx",
+    "label": "INWX",
+    "host": "api.domrobot.com",
+    "fields": [
+      "username",
+      "password"
+    ],
+    "create": [],
+    "delete": [],
+    "protocol": "inwx"
+  },
+  {
+    "slug": "ionos",
+    "label": "IONOS Hosting",
+    "host": "api.hosting.ionos.com",
+    "fields": [
+      "api_key",
+      "zone_id"
+    ],
+    "headers": {
+      "X-API-Key": "{credential.api_key}"
+    },
+    "create": [
+      {
+        "method": "GET",
+        "path": "/dns/v1/zones/{credential.zone_id}",
+        "query": {
+          "recordName": "{name}"
+        },
+        "expect": {
+          "/name": "{zone}"
+        },
+        "every": {
+          "pointer": "/records",
+          "matching": {
+            "/type": "TXT"
+          }
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/dns/v1/zones/{credential.zone_id}/records",
+        "json": [
+          {
+            "name": "{name}",
+            "type": "TXT",
+            "content": "{value}",
+            "ttl": 300,
+            "prio": 0,
+            "disabled": false
+          }
+        ],
+        "capture": {
+          "id": "/0/id"
+        },
+        "expect": {
+          "/0/name": "{name}",
+          "/0/type": "TXT"
+        },
+        "absent": [
+          "/1"
+        ]
+      }
+    ],
+    "delete": [
+      {
+        "method": "DELETE",
+        "path": "/dns/v1/zones/{credential.zone_id}/records/{result.id}"
+      }
+    ]
+  },
+  {
+    "slug": "ip-projects",
+    "label": "IP-Projects",
+    "host": "api.ip-projects.de",
+    "fields": [
+      "api_key"
+    ],
+    "headers": {
+      "X-API-Key": "{credential.api_key}"
+    },
+    "create": [
+      {
+        "method": "POST",
+        "path": "/v1/dns/acme/add",
+        "json": {
+          "domain": "{domain}",
+          "key": "{name}",
+          "value": "{value}"
+        }
+      }
+    ],
+    "delete": [
+      {
+        "method": "POST",
+        "path": "/v1/dns/acme/remove",
+        "json": {
+          "domain": "{domain}",
+          "key": "{name}",
+          "value": "{value}"
+        }
+      }
+    ]
+  },
+  {
+    "slug": "ispconfig",
+    "label": "ISPConfig",
+    "host": "",
+    "fields": [
+      "username",
+      "password",
+      "server_id",
+      "client_id",
+      "zone_id"
+    ],
+    "create": [],
+    "delete": [],
+    "protocol": "ispconfig"
+  },
+  {
+    "slug": "isset",
+    "label": "Isset",
+    "host": "customer.isset.net",
+    "fields": [
+      "api_token",
+      "domain_id"
+    ],
+    "headers": {
+      "Authorization": "Bearer {credential.api_token}"
+    },
+    "create": [
+      {
+        "method": "POST",
+        "path": "/api/dnsRecord",
+        "json": {
+          "name": "{name}",
+          "type": "TXT",
+          "content": "{value}",
+          "powerDnsDomain": {
+            "$integer": "{credential.domain_id}"
+          },
+          "ttl": 60
+        }
+      }
+    ],
+    "delete": [
+      {
+        "method": "GET",
+        "path": "/api/dnsRecord",
+        "capture": {
+          "id": "/id"
+        },
+        "query": {
+          "name": "{name}",
+          "type": "TXT",
+          "content": "{value}"
+        },
+        "expect": {
+          "/name": "{name}",
+          "/type": "TXT",
+          "/content": "{value}"
+        }
+      },
+      {
+        "method": "DELETE",
+        "path": "/api/dnsRecord/{result.id}"
+      }
+    ]
+  },
+  {
+    "slug": "joker",
+    "label": "Joker.com Dynamic DNS",
+    "host": "svc.joker.com",
+    "fields": [
+      "username",
+      "password",
+      "exclusive"
+    ],
+    "create": [
+      {
+        "method": "POST",
+        "path": "/nic/replace",
+        "form": {
+          "username": "{credential.username}",
+          "password": "{credential.password}",
+          "zone": "{zone}",
+          "label": "{relative}",
+          "type": "TXT",
+          "value": "{value}"
+        },
+        "text": {
+          "prefix": "OK"
+        }
+      }
+    ],
+    "delete": [
+      {
+        "method": "POST",
+        "path": "/nic/replace",
+        "form": {
+          "username": "{credential.username}",
+          "password": "{credential.password}",
+          "zone": "{zone}",
+          "label": "{relative}",
+          "type": "TXT",
+          "value": ""
+        },
+        "text": {
+          "prefix": "OK"
+        }
+      }
+    ]
+  },
+  {
+    "slug": "kas",
+    "label": "ALL-INKL KAS",
+    "host": "kasapi.kasserver.com",
+    "fields": [
+      "username",
+      "password"
+    ],
+    "create": [],
+    "delete": [],
+    "protocol": "kas"
+  },
+  {
+    "slug": "leaseweb",
+    "label": "Leaseweb",
+    "host": "api.leaseweb.com",
+    "fields": [
+      "api_key",
+      "exclusive"
+    ],
+    "headers": {
+      "X-LSW-Auth": "{credential.api_key}"
+    },
+    "create": [
+      {
+        "method": "POST",
+        "path": "/hosting/v2/domains/{zone}/resourceRecordSets",
+        "json": {
+          "name": "{name}.",
+          "type": "TXT",
+          "ttl": 300,
+          "content": [
+            "{value}"
+          ]
+        }
+      }
+    ],
+    "delete": [
+      {
+        "method": "GET",
+        "path": "/hosting/v2/domains/{zone}/resourceRecordSets/{name}./TXT",
+        "expect": {
+          "/content": [
+            "{value}"
+          ]
+        }
+      },
+      {
+        "method": "DELETE",
+        "path": "/hosting/v2/domains/{zone}/resourceRecordSets/{name}./TXT"
+      }
+    ]
+  },
+  {
+    "slug": "linode",
+    "label": "Linode",
+    "host": "api.linode.com",
+    "fields": [
+      "api_token",
+      "domain_id"
+    ],
+    "headers": {
+      "Authorization": "Bearer {credential.api_token}"
+    },
+    "create": [
+      {
+        "method": "POST",
+        "path": "/v4/domains/{credential.domain_id}/records",
+        "json": {
+          "type": "TXT",
+          "name": "{relative}",
+          "target": "{value}",
+          "ttl_sec": 300
+        },
+        "capture": {
+          "id": "/id"
+        }
+      }
+    ],
+    "delete": [
+      {
+        "method": "DELETE",
+        "path": "/v4/domains/{credential.domain_id}/records/{result.id}"
+      }
+    ]
+  },
+  {
+    "slug": "loopia",
+    "label": "Loopia",
+    "host": "api.loopia.se",
+    "fields": [
+      "username",
+      "password"
+    ],
+    "create": [],
+    "delete": [],
+    "protocol": "loopia"
+  },
+  {
+    "slug": "luadns",
+    "label": "LuaDNS",
+    "host": "api.luadns.com",
+    "fields": [
+      "email",
+      "api_key",
+      "zone_id"
+    ],
+    "basic": [
+      "email",
+      "api_key"
+    ],
+    "create": [
+      {
+        "method": "POST",
+        "path": "/v1/zones/{credential.zone_id}/records",
+        "json": {
+          "type": "TXT",
+          "name": "{name}.",
+          "content": "{value}",
+          "ttl": 300
+        },
+        "capture": {
+          "id": "/id"
+        }
+      }
+    ],
+    "delete": [
+      {
+        "method": "DELETE",
+        "path": "/v1/zones/{credential.zone_id}/records/{result.id}"
+      }
+    ]
+  },
+  {
+    "slug": "lws",
+    "label": "LWS",
+    "host": "api.lws.net",
+    "fields": [
+      "username",
+      "api_key"
+    ],
+    "create": [],
+    "delete": [],
+    "protocol": "lws"
+  },
+  {
+    "slug": "mchost24",
+    "label": "MC-Host24",
+    "host": "mc-host24.de",
+    "fields": [
+      "api_token",
+      "domain_id"
+    ],
+    "headers": {
+      "Authorization": "{credential.api_token}"
+    },
+    "create": [
+      {
+        "method": "POST",
+        "path": "/api/v1/domain/{credential.domain_id}/dns",
+        "json": {
+          "sld": "{relative}",
+          "type": "TXT",
+          "target": "{value}"
+        },
+        "expect": {
+          "/status": "SUCCESS"
+        }
+      }
+    ],
+    "delete": [
+      {
+        "method": "GET",
+        "path": "/api/v1/domain/{credential.domain_id}/info",
+        "capture": {
+          "id": "/id"
+        },
+        "unique": {
+          "pointer": "/data/records",
+          "matching": {
+            "/sld": "{relative}",
+            "/type": "TXT",
+            "/target": "{value}"
+          }
+        },
+        "expect": {
+          "/status": "SUCCESS"
+        }
+      },
+      {
+        "method": "DELETE",
+        "path": "/api/v1/domain/{credential.domain_id}/dns/{result.id}",
+        "expect": {
+          "/status": "SUCCESS"
+        }
+      }
+    ]
+  },
+  {
+    "slug": "mijnhost",
+    "label": "my.host (hosting DNS)",
+    "host": "mijn.host",
+    "fields": [
+      "api_key",
+      "service_id"
+    ],
+    "headers": {
+      "API-key": "{credential.api_key}",
+      "User-Agent": "DNS-01"
+    },
+    "create": [
+      {
+        "method": "POST",
+        "path": "/api/v2/hosting/{credential.service_id}/domains/{zone}/dns",
+        "json": {
+          "record": {
+            "type": "TXT",
+            "name": "{relative}",
+            "value": "{value}",
+            "ttl": 300
+          }
+        },
+        "expect": {
+          "/status": 200,
+          "/data/record/type": "TXT",
+          "/data/record/name": "{name}.",
+          "/data/record/value": "{value}"
+        }
+      }
+    ],
+    "delete": [
+      {
+        "method": "DELETE",
+        "path": "/api/v2/hosting/{credential.service_id}/domains/{zone}/dns",
+        "json": {
+          "record": {
+            "type": "TXT",
+            "name": "{name}.",
+            "value": "{value}"
+          }
+        },
+        "expect": {
+          "/status": 200
+        }
+      }
+    ]
+  },
+  {
+    "slug": "namecheap",
+    "label": "Namecheap",
+    "host": "api.namecheap.com",
+    "fields": [
+      "api_user",
+      "api_key",
+      "username",
+      "client_ip",
+      "exclusive"
+    ],
+    "create": [],
+    "delete": [],
+    "protocol": "namecheap"
+  },
+  {
+    "slug": "namecom",
+    "label": "Name.com (Core)",
+    "host": "api.name.com",
+    "fields": [
+      "username",
+      "api_token"
+    ],
+    "basic": [
+      "username",
+      "api_token"
+    ],
+    "create": [
+      {
+        "method": "POST",
+        "path": "/core/v1/domains/{zone}/records",
+        "json": {
+          "type": "TXT",
+          "host": "{relative}",
+          "answer": "{value}",
+          "ttl": 300
+        },
+        "capture": {
+          "id": "/id"
+        }
+      }
+    ],
+    "delete": [
+      {
+        "method": "DELETE",
+        "path": "/core/v1/domains/{zone}/records/{result.id}"
+      }
+    ]
+  },
+  {
+    "slug": "netcup",
+    "label": "netcup",
+    "host": "ccp.netcup.net",
+    "fields": [
+      "customer_number",
+      "api_key",
+      "api_password"
+    ],
+    "create": [],
+    "delete": [],
+    "protocol": "netcup"
+  },
+  {
+    "slug": "nicru",
+    "label": "RU-CENTER",
+    "host": "api.nic.ru",
+    "fields": [
+      "client_id",
+      "client_secret",
+      "username",
+      "password",
+      "scope",
+      "service"
+    ],
+    "create": [],
+    "delete": [],
+    "protocol": "nicru"
+  },
+  {
+    "slug": "njalla",
+    "label": "Njalla",
+    "host": "njal.la",
+    "fields": [
+      "api_token"
+    ],
+    "headers": {
+      "Authorization": "Njalla {credential.api_token}"
+    },
+    "create": [
+      {
+        "method": "POST",
+        "path": "/api/1/",
+        "json": {
+          "method": "add-record",
+          "params": {
+            "name": "{relative}",
+            "content": "{value}",
+            "type": "TXT",
+            "ttl": 300,
+            "domain": "{zone}"
+          }
+        },
+        "capture": {
+          "id": "/result/id"
+        },
+        "absent": [
+          "/error"
+        ]
+      }
+    ],
+    "delete": [
+      {
+        "method": "POST",
+        "path": "/api/1/",
+        "json": {
+          "method": "remove-record",
+          "params": {
+            "id": "{result.id}",
+            "domain": "{zone}"
+          }
+        },
+        "absent": [
+          "/error"
+        ],
+        "present": [
+          "/result"
+        ]
+      }
+    ]
+  },
+  {
+    "slug": "nsone",
+    "label": "NS1",
+    "host": "api.nsone.net",
+    "fields": [
+      "api_key",
+      "exclusive"
+    ],
+    "headers": {
+      "X-NSONE-Key": "{credential.api_key}"
+    },
+    "create": [
+      {
+        "method": "PUT",
+        "path": "/v1/zones/{zone}/{name}/TXT",
+        "json": {
+          "zone": "{zone}",
+          "domain": "{name}",
+          "type": "TXT",
+          "ttl": 60,
+          "answers": [
+            {
+              "answer": [
+                "{value}"
+              ]
+            }
+          ]
+        }
+      }
+    ],
+    "delete": [
+      {
+        "method": "GET",
+        "path": "/v1/zones/{zone}/{name}/TXT",
+        "expect": {
+          "/answers/0/answer": [
+            "{value}"
+          ]
+        },
+        "absent": [
+          "/answers/1"
+        ]
+      },
+      {
+        "method": "DELETE",
+        "path": "/v1/zones/{zone}/{name}/TXT"
+      }
+    ]
+  },
+  {
+    "slug": "oci",
+    "label": "Oracle Cloud DNS",
+    "host": "oraclecloud.com",
+    "fields": [
+      "region",
+      "zone_id",
+      "tenancy",
+      "user_id",
+      "fingerprint",
+      "private_key_base64"
+    ],
+    "create": [],
+    "delete": [],
+    "protocol": "oci"
+  },
+  {
+    "slug": "ovh",
+    "label": "OVHcloud (EU)",
+    "host": "api.eu.ovhcloud.com",
+    "fields": [
+      "application_key",
+      "application_secret",
+      "consumer_key"
+    ],
+    "create": [
+      {
+        "method": "POST",
+        "path": "/1.0/domain/zone/{zone}/record",
+        "json": {
+          "fieldType": "TXT",
+          "subDomain": "{relative}",
+          "target": "{value}",
+          "ttl": 300
+        },
+        "capture": {
+          "id": "/id"
+        }
+      }
+    ],
+    "verify": [
+      {
+        "method": "POST",
+        "path": "/1.0/domain/zone/{zone}/refresh"
+      }
+    ],
+    "delete": [
+      {
+        "method": "DELETE",
+        "path": "/1.0/domain/zone/{zone}/record/{result.id}"
+      },
+      {
+        "method": "POST",
+        "path": "/1.0/domain/zone/{zone}/refresh"
+      }
+    ],
+    "protocol": "ovh"
+  },
+  {
+    "slug": "plesk",
+    "label": "Plesk XML API",
+    "host": "",
+    "fields": [
+      "username",
+      "password",
+      "site_id"
+    ],
+    "create": [],
+    "delete": [],
+    "protocol": "plesk"
+  },
+  {
+    "slug": "porkbun",
+    "label": "Porkbun",
+    "host": "api.porkbun.com",
+    "fields": [
+      "api_key",
+      "secret_api_key"
+    ],
+    "create": [
+      {
+        "method": "POST",
+        "path": "/api/json/v3/dns/create/{zone}",
+        "json": {
+          "apikey": "{credential.api_key}",
+          "secretapikey": "{credential.secret_api_key}",
+          "type": "TXT",
+          "name": "{relative}",
+          "content": "{value}",
+          "ttl": "300"
+        },
+        "capture": {
+          "id": "/id"
+        },
+        "expect": {
+          "/status": "SUCCESS"
+        }
+      }
+    ],
+    "delete": [
+      {
+        "method": "POST",
+        "path": "/api/json/v3/dns/delete/{zone}/{result.id}",
+        "json": {
+          "apikey": "{credential.api_key}",
+          "secretapikey": "{credential.secret_api_key}"
+        },
+        "expect": {
+          "/status": "SUCCESS"
+        }
+      }
+    ]
+  },
+  {
+    "slug": "powerdns",
+    "label": "PowerDNS Authoritative",
+    "host": "",
+    "fields": [
+      "api_key",
+      "server_id"
+    ],
+    "headers": {
+      "X-API-Key": "{credential.api_key}"
+    },
+    "create": [
+      {
+        "method": "PATCH",
+        "path": "/api/v1/servers/{credential.server_id}/zones/{zone}.",
+        "json": {
+          "rrsets": [
+            {
+              "name": "{name}.",
+              "type": "TXT",
+              "records": [
+                {
+                  "content": "{quoted}",
+                  "disabled": false
+                }
+              ],
+              "changetype": "EXTEND",
+              "ttl": 300
+            }
+          ]
+        }
+      }
+    ],
+    "delete": [
+      {
+        "method": "PATCH",
+        "path": "/api/v1/servers/{credential.server_id}/zones/{zone}.",
+        "json": {
+          "rrsets": [
+            {
+              "name": "{name}.",
+              "type": "TXT",
+              "records": [
+                {
+                  "content": "{quoted}",
+                  "disabled": false
+                }
+              ],
+              "changetype": "PRUNE"
+            }
+          ]
+        }
+      }
+    ],
+    "protocol": "powerdns"
+  },
+  {
+    "slug": "rcode0",
+    "label": "RcodeZero DNS",
+    "host": "my.rcodezero.at",
+    "fields": [
+      "api_token",
+      "exclusive"
+    ],
+    "headers": {
+      "Authorization": "Bearer {credential.api_token}"
+    },
+    "create": [
+      {
+        "method": "PATCH",
+        "path": "/api/v1/acme/zones/{zone}/rrsets",
+        "json": [
+          {
+            "name": "{name}.",
+            "type": "TXT",
+            "changetype": "update",
+            "ttl": 120,
+            "records": [
+              {
+                "content": "{quoted}",
+                "disabled": false
+              }
+            ]
+          }
+        ],
+        "expect": {
+          "/status": "ok"
+        }
+      }
+    ],
+    "delete": [
+      {
+        "method": "PATCH",
+        "path": "/api/v1/acme/zones/{zone}/rrsets",
+        "json": [
+          {
+            "name": "{name}.",
+            "type": "TXT",
+            "changetype": "delete",
+            "ttl": 120,
+            "records": []
+          }
+        ],
+        "expect": {
+          "/status": "ok"
+        }
+      }
+    ]
+  },
+  {
+    "slug": "regru",
+    "label": "REG.RU",
+    "host": "api.reg.ru",
+    "fields": [
+      "username",
+      "password"
+    ],
+    "create": [],
+    "delete": [],
+    "protocol": "regru"
+  },
+  {
+    "slug": "rfc2136",
+    "label": "RFC 2136 (TCP, TSIG SHA256)",
+    "host": "",
+    "fields": [
+      "key_name",
+      "secret"
+    ],
+    "create": [],
+    "delete": [],
+    "protocol": "rfc2136"
+  },
+  {
+    "slug": "rockenstein",
+    "label": "rockenstein",
+    "host": "api.rox.net",
+    "fields": [
+      "api_token",
+      "exclusive"
+    ],
+    "create": [],
+    "delete": [],
+    "protocol": "rockenstein"
+  },
+  {
+    "slug": "route53",
+    "label": "AWS Route 53",
+    "host": "route53.amazonaws.com",
+    "fields": [
+      "access_key_id",
+      "secret_access_key",
+      "zone_id",
+      "exclusive"
+    ],
+    "create": [],
+    "delete": [],
+    "protocol": "route53"
+  },
+  {
+    "slug": "scaleway",
+    "label": "Scaleway",
+    "host": "api.scaleway.com",
+    "fields": [
+      "secret_key"
+    ],
+    "headers": {
+      "X-Auth-Token": "{credential.secret_key}"
+    },
+    "create": [
+      {
+        "method": "PATCH",
+        "path": "/domain/v2beta1/dns-zones/{zone}/records",
+        "json": {
+          "changes": [
+            {
+              "add": {
+                "records": [
+                  {
+                    "type": "TXT",
+                    "name": "{relative}",
+                    "data": "{quoted}",
+                    "ttl": 300
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "delete": [
+      {
+        "method": "PATCH",
+        "path": "/domain/v2beta1/dns-zones/{zone}/records",
+        "json": {
+          "changes": [
+            {
+              "delete": {
+                "id_fields": {
+                  "type": "TXT",
+                  "name": "{relative}",
+                  "data": "{quoted}"
+                }
+              }
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "slug": "selectelv2",
+    "label": "Selectel v2",
+    "host": "api.selectel.ru",
+    "fields": [
+      "username",
+      "password",
+      "account_id",
+      "project_name",
+      "zone_id",
+      "exclusive"
+    ],
+    "create": [],
+    "delete": [],
+    "protocol": "selectelv2"
+  },
+  {
+    "slug": "simply",
+    "label": "Simply.com (v3)",
+    "host": "api.simply.com",
+    "fields": [
+      "api_token"
+    ],
+    "headers": {
+      "Authorization": "Bearer {credential.api_token}"
+    },
+    "create": [
+      {
+        "method": "POST",
+        "path": "/3/products/{zone}/dns/records/",
+        "json": {
+          "type": "TXT",
+          "name": "{relative}",
+          "data": "{value}",
+          "ttl": 300
+        },
+        "capture": {
+          "id": "/record/id"
+        }
+      }
+    ],
+    "delete": [
+      {
+        "method": "DELETE",
+        "path": "/3/products/{zone}/dns/records/{result.id}/"
+      }
+    ]
+  },
+  {
+    "slug": "spaceship",
+    "label": "Spaceship",
+    "host": "spaceship.dev",
+    "fields": [
+      "api_key",
+      "api_secret"
+    ],
+    "headers": {
+      "X-API-Key": "{credential.api_key}",
+      "X-API-Secret": "{credential.api_secret}"
+    },
+    "create": [
+      {
+        "method": "PUT",
+        "path": "/api/v1/dns/records/{zone}",
+        "json": {
+          "force": false,
+          "items": [
+            {
+              "type": "TXT",
+              "name": "{relative}",
+              "value": "{value}",
+              "ttl": 600
+            }
+          ]
+        }
+      }
+    ],
+    "delete": [
+      {
+        "method": "DELETE",
+        "path": "/api/v1/dns/records/{zone}",
+        "json": [
+          {
+            "type": "TXT",
+            "name": "{relative}",
+            "value": "{value}"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "slug": "strato",
+    "label": "STRATO",
+    "host": "www.strato.de",
+    "fields": [
+      "username",
+      "password",
+      "package_id",
+      "exclusive"
+    ],
+    "create": [],
+    "delete": [],
+    "protocol": "strato"
+  },
+  {
+    "slug": "tencentcloud",
+    "label": "Tencent Cloud DNSPod",
+    "host": "dnspod.tencentcloudapi.com",
+    "fields": [
+      "secret_id",
+      "secret_key"
+    ],
+    "create": [],
+    "delete": [],
+    "protocol": "tencentcloud"
+  },
+  {
+    "slug": "timeweb",
+    "label": "Timeweb Cloud",
+    "host": "api.timeweb.cloud",
+    "fields": [
+      "api_token"
+    ],
+    "headers": {
+      "Authorization": "Bearer {credential.api_token}"
+    },
+    "create": [
+      {
+        "method": "POST",
+        "path": "/api/v2/domains/{name}/dns-records",
+        "json": {
+          "type": "TXT",
+          "value": "{value}"
+        },
+        "capture": {
+          "id": "/dns_record/id"
+        }
+      }
+    ],
+    "delete": [
+      {
+        "method": "DELETE",
+        "path": "/api/v2/domains/{name}/dns-records/{result.id}"
+      }
+    ]
+  },
+  {
+    "slug": "transip",
+    "label": "TransIP",
+    "host": "api.transip.nl",
+    "fields": [
+      "username",
+      "private_key_base64"
+    ],
+    "create": [],
+    "delete": [],
+    "protocol": "transip"
+  },
+  {
+    "slug": "vultr",
+    "label": "Vultr",
+    "host": "api.vultr.com",
+    "fields": [
+      "api_token"
+    ],
+    "headers": {
+      "Authorization": "Bearer {credential.api_token}"
+    },
+    "create": [
+      {
+        "method": "POST",
+        "path": "/v2/domains/{zone}/records",
+        "json": {
+          "type": "TXT",
+          "name": "{relative}",
+          "data": "{value}",
+          "ttl": 300
+        },
+        "capture": {
+          "id": "/record/id"
+        }
+      }
+    ],
+    "delete": [
+      {
+        "method": "DELETE",
+        "path": "/v2/domains/{zone}/records/{result.id}"
+      }
+    ]
+  },
+  {
+    "slug": "websupport",
+    "label": "Websupport (v2)",
+    "host": "rest.websupport.sk",
+    "fields": [
+      "api_key",
+      "api_secret",
+      "service_id"
+    ],
+    "create": [
+      {
+        "method": "POST",
+        "path": "/v2/service/{credential.service_id}/dns/record",
+        "json": {
+          "type": "TXT",
+          "name": "{relative}",
+          "content": "{value}",
+          "ttl": 600
+        }
+      }
+    ],
+    "delete": [
+      {
+        "method": "GET",
+        "path": "/v2/service/{credential.service_id}/dns/record",
+        "capture": {
+          "id": "/id"
+        },
+        "query": {
+          "filters[content]": "{value}"
+        },
+        "unique": {
+          "pointer": "/data",
+          "matching": {
+            "/type": "TXT",
+            "/name": "{relative}",
+            "/content": "{value}"
+          },
+          "total": "/totalRecords"
+        }
+      },
+      {
+        "method": "DELETE",
+        "path": "/v2/service/{credential.service_id}/dns/record/{result.id}"
+      }
+    ],
+    "protocol": "websupport"
+  },
+  {
+    "slug": "wedos",
+    "label": "WEDOS",
+    "host": "api.wedos.com",
+    "fields": [
+      "username",
+      "password"
+    ],
+    "create": [],
+    "delete": [],
+    "protocol": "wedos"
+  },
+  {
+    "slug": "zoneedit",
+    "label": "ZoneEdit",
+    "host": "dynamic.zoneedit.com",
+    "fields": [
+      "username",
+      "api_token"
+    ],
+    "basic": [
+      "username",
+      "api_token"
+    ],
+    "create": [
+      {
+        "method": "GET",
+        "path": "/txt-create.php",
+        "query": {
+          "host": "{name}",
+          "rdata": "{value}"
+        },
+        "text": {
+          "contains": "<SUCCESS CODE=\"200\""
+        }
+      }
+    ],
+    "delete": [
+      {
+        "method": "GET",
+        "path": "/txt-delete.php",
+        "query": {
+          "host": "{name}",
+          "rdata": "{value}"
+        },
+        "text": {
+          "contains": "<SUCCESS CODE=\"200\""
+        }
+      }
+    ]
+  }
+]

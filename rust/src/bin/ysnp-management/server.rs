@@ -854,7 +854,7 @@ impl Console {
             }
             Ok(result) => result,
         };
-        if head {
+        if head && !reply.is_empty() {
             let end = reply.find("\r\n\r\n").ok_or("missing response headers")? + 4;
             reply.truncate(end);
             attachment.fill(0);
@@ -878,10 +878,13 @@ impl Console {
         }
         let connected = peer.to_canonical();
         let mut peer = connected;
-        if (r.forwarded.is_some() || r.real_ip.is_some())
-            && let Some(profile) = &self.access.lock().map_err(|_| "session unavailable")?.admin
-        {
-            peer = profile.client_ip(peer, r.forwarded.as_deref(), r.real_ip.as_deref())?;
+        if let Some(profile) = &self.access.lock().map_err(|_| "session unavailable")?.admin {
+            if r.forwarded.is_some() || r.real_ip.is_some() {
+                peer = profile.client_ip(peer, r.forwarded.as_deref(), r.real_ip.as_deref())?;
+            }
+            if let Some(reply) = profile.network_response(peer)? {
+                return Ok(reply);
+            }
         }
         if let Some(req) = r.api {
             return self.api(&r.hostname, req, peer, attachment);
@@ -1056,7 +1059,7 @@ impl Console {
                         &r,
                         actor,
                         peer,
-                        r.post && get("action") == "access",
+                        r.post && matches!(get("action"), "access" | "key"),
                     )?;
                     drop(state);
                     return self.monitoring_settings(&e, r.post);
@@ -1636,6 +1639,12 @@ pub(super) fn serve() -> Result<()> {
     batch.set_read_timeout(Some(Duration::from_secs(1250)))?;
     let tcp = match std::env::args().nth(2).as_deref() {
         Some("81") if managed && unsafe { libc::fcntl(6, libc::F_GETFD) } >= 0 => {
+            if unsafe { libc::fcntl(7, libc::F_GETFD) } < 0 {
+                return Err("missing listener event channel".into());
+            }
+            ysnp::logbook::report_denials(unsafe {
+                std::os::unix::net::UnixDatagram::from_raw_fd(7)
+            })?;
             let listener = unsafe { TcpListener::from_raw_fd(6) };
             if listener.local_addr()?.port() != 81 {
                 return Err("invalid management listener".into());

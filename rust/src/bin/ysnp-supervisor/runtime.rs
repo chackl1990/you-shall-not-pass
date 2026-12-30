@@ -216,26 +216,23 @@ fn worker(dir: &Path, role: Worker<'_>) -> Result<i32> {
         return Err("unsafe worker executable".into());
     }
     let program = CString::new(binary.as_os_str().as_bytes())?;
-    let descriptor = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 7) };
+    let descriptor = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 8) };
     check(descriptor)?;
     let executable = unsafe { File::from_raw_fd(descriptor) };
     let exe = executable.as_raw_fd();
-    if exe < 3 || (exe == 3 && channel.is_some()) {
-        return Err("conflicting service descriptors".into());
-    }
     let mut command = Command::new(&binary);
     command
         .env_clear()
         .arg("serve")
         .stdin(startup)
         .process_group(0);
-    // Only async-signal-safe operations between fork and exec. The certificate
-    // service inherits no private descriptors. Its ELF may itself be FD 3 and
-    // must remain open until execveat succeeds, hence CLOSE_RANGE_CLOEXEC.
+    // Reserve 3–7 for the management channels and listeners. Keep the ELF
+    // above them until execveat succeeds, then close it with CLOEXEC.
+    // The certificate service inherits no private management descriptors.
     // Bind privileged ports before changing UID. The HTTPS worker inherits
     // this socket and no network capability.
     let live = std::env::var("YSNP_RUST_ROUTING").as_deref() == Ok("live");
-    // execveat below uses its own empty environment. Build only the
+    // execveat below uses its own environment. Build only the
     // public link ports, before fork, without inheriting operator secrets.
     let mut published = Vec::new();
     let listener = if channel.is_some() && live {
@@ -257,7 +254,18 @@ fn worker(dir: &Path, role: Worker<'_>) -> Result<i32> {
     } else {
         None
     };
-    let console = listener.as_ref().map(AsRawFd::as_raw_fd);
+    let events = if listener.is_some() {
+        let socket = ysnp::logbook::denial_channel(ysnp::logbook::ADMIN_DENIALS)?;
+        let fd = unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 10) };
+        check(fd)?;
+        Some(unsafe { File::from_raw_fd(fd) })
+    } else {
+        None
+    };
+    let console = listener
+        .as_ref()
+        .zip(events.as_ref())
+        .map(|(tcp, sender)| (tcp.as_raw_fd(), sender.as_raw_fd()));
     let port = if channel.is_none() {
         Some(
             if std::env::var("YSNP_RUST_ROUTING").as_deref() == Ok("live") {
@@ -280,10 +288,12 @@ fn worker(dir: &Path, role: Worker<'_>) -> Result<i32> {
                 check(libc::fcntl(4, libc::F_SETFD, 0))?;
                 check(libc::dup2(batch, 5))?;
                 check(libc::fcntl(5, libc::F_SETFD, 0))?;
-                if let Some(fd) = console {
+                if let Some((fd, sender)) = console {
                     check(libc::dup2(fd, 6))?;
                     check(libc::fcntl(6, libc::F_SETFD, 0))?;
-                    7u32
+                    check(libc::dup2(sender, 7))?;
+                    check(libc::fcntl(7, libc::F_SETFD, 0))?;
+                    8u32
                 } else {
                     6u32
                 }
@@ -928,6 +938,8 @@ fn clear_sockets() -> Result<()> {
                 "/run/ysnp-jobs/apply",
                 ysnp::public::PRIVATE,
                 "/run/ysnp-jobs/flush",
+                ysnp::logbook::ADMIN_DENIALS,
+                ysnp::logbook::METRICS_DENIALS,
                 "/run/ysnp-jobs/renew",
                 "/run/ysnp-jobs/sources",
                 "/run/ysnp-jobs/updates",

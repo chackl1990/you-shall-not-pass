@@ -125,7 +125,7 @@ fn window(html: &mut String, data: &Value, q: &ysnp::logbook::Query) -> Result<(
         String::new()
     };
     if !on {
-        html.push_str(r#"<div class="alert alert-warning mx-3">Monitoring is off. New access events are paused.</div>"#);
+        html.push_str(r#"<div class="alert alert-warning mx-3">Access logs are paused while monitoring is off.</div>"#);
     }
     let lines = data["lines"].as_array().ok_or("missing log lines")?;
     html.push_str(r#"<div class="card-body pt-0"><div class="d-flex flex-wrap gap-2 mb-2 align-items-center">"#);

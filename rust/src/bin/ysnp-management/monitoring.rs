@@ -116,6 +116,7 @@ struct Auth {
     expected: [u8; 32],
     managed: bool,
     required: bool,
+    forbidden: bool,
 }
 impl Auth {
     fn new(settings: &Value, policy: Policy, mut token: Vec<u8>, scrape: bool) -> Option<Self> {
@@ -141,6 +142,7 @@ impl Auth {
             expected,
             managed,
             required,
+            forbidden: settings["blocked_response"] == "403",
         })
     }
 
@@ -285,7 +287,8 @@ impl Monitor {
         let auth = self.auth.as_ref().ok_or("metrics disabled")?;
         let ip = socket.peer_addr()?.ip().to_canonical().to_string();
         socket.set_write_timeout(Some(Duration::from_secs(2)))?;
-        if auth.policy.check_metrics(&ip, now()?) != Decision::Allow {
+        let decision = auth.policy.check_metrics(&ip, now()?);
+        if !auth.managed && decision != Decision::Allow {
             return Ok(());
         }
         let until = Instant::now() + Duration::from_secs(1);
@@ -314,10 +317,17 @@ impl Monitor {
             && buf[..n].split(|c| *c == b' ').nth(1).is_some_and(|path| {
                 path.starts_with(b"/") && path != b"/metrics" && !path.starts_with(b"/metrics?")
             });
-        let valid = auth.accepts(&buf[..n]);
+        let scrape = buf[..n].starts_with(b"GET /metrics HTTP/");
+        let valid = decision == Decision::Allow && auth.accepts(&buf[..n]);
         buf[..n].fill(0);
         if other_path {
             socket.write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\nCache-Control: no-store\r\n\r\n")?;
+            return Ok(());
+        }
+        if scrape
+            && decision != Decision::Allow
+            && ysnp::logbook::close_blocked(decision, auth.forbidden)
+        {
             return Ok(());
         }
         if !valid {
@@ -360,6 +370,9 @@ fn isolate() -> Result<()> {
 pub(super) fn serve(scrape: bool) -> Result<()> {
     let live = std::env::var("YSNP_LIVE").as_deref() == Ok("1");
     if live {
+        ysnp::logbook::report_denials(ysnp::logbook::denial_channel(
+            ysnp::logbook::METRICS_DENIALS,
+        )?)?;
         let channel = unsafe { UnixStream::from_raw_fd(0) };
         channel.set_read_timeout(Some(Duration::from_secs(2)))?;
         channel.set_write_timeout(Some(Duration::from_secs(1)))?;

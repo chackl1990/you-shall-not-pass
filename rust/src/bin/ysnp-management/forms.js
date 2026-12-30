@@ -368,6 +368,10 @@
       }
       try {
         const label = event.submitter?.textContent.trim() || 'Confirm changes';
+        const key = form.querySelector('#metrics-key-required');
+        if (key?.defaultChecked && !key.checked && !await askAction(
+          'Allow access without an API key? When monitoring is on, anyone allowed by the network rules can read metrics, host names and certificate names.',
+          label, true)) return;
         if (required && !await askCredentials(credentials, label)) return;
         pending = false;
         send = true;

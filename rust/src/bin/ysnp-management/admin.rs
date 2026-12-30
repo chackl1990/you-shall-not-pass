@@ -89,6 +89,7 @@ pub(super) struct Profile {
     pub(super) managed: bool,
     pub(super) timezone: &'static str,
     hostname: String,
+    forbidden: bool,
     policy: Policy,
     users: HashMap<String, User>,
     forms: Forms,
@@ -376,6 +377,7 @@ impl Profile {
                 .as_str()
                 .and_then(|s| super::operations::ZONES.lines().find(|zone| *zone == s))
                 .unwrap_or("Europe/Vienna"),
+            forbidden: settings["blocked_response"] == "403",
             hostname: settings["management_domain"]
                 .as_str()
                 .filter(|_| managed)
@@ -505,6 +507,28 @@ impl Profile {
         real: Option<&str>,
     ) -> Result<IpAddr> {
         self.policy.client_ip(&peer.to_string(), xff, real)
+    }
+    /// Apply built-in listener policy before dispatching assets, API or
+    /// interactive requests. Empty output means close without an HTTP reply.
+    pub(super) fn network_response(&self, ip: IpAddr) -> Result<Option<String>> {
+        if !self.managed {
+            return Ok(None);
+        }
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)?
+            .as_secs()
+            .try_into()?;
+        let decision = self.policy.check(&ip.to_string(), now);
+        if decision == Decision::Allow {
+            return Ok(None);
+        }
+        Ok(Some(
+            if ysnp::logbook::close_blocked(decision, self.forbidden) {
+                String::new()
+            } else {
+                response("403 Forbidden", "", "")
+            },
+        ))
     }
     pub(super) fn api_access(
         &self,

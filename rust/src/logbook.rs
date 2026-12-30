@@ -38,7 +38,6 @@ pub fn recent_http() -> Result<Vec<Value>> {
 // Events go to an isolated local consumer. Sending cannot stall admission
 // when monitoring is busy or disabled. Only projected stream data is sent.
 pub fn stream(msg: &Value) {
-    use std::os::unix::net::UnixDatagram;
     if let Ok(data) = serde_json::to_vec(msg)
         && data.len() <= 2048
         && let Ok(sender) = UnixDatagram::unbound()
@@ -50,6 +49,40 @@ pub fn stream(msg: &Value) {
 const STREAM_SOCKET: &str = "/run/ysnp-members/streams.sock";
 const HTTP_SOCKET: &str = "/opt/angie/run/config/events.sock";
 const SIGNAL: &str = "/run/ysnp-jobs/flush";
+pub const ADMIN_DENIALS: &str = "/run/ysnp-jobs/admin-denials";
+pub const METRICS_DENIALS: &str = "/run/ysnp-jobs/metrics-denials";
+use std::os::unix::net::UnixDatagram;
+static DENIALS: std::sync::OnceLock<UnixDatagram> = std::sync::OnceLock::new();
+
+/// Only the launcher can reach the private directory. After dropping
+/// privileges the listener retains a connected, nonblocking sender.
+pub fn denial_channel(path: &str) -> Result<UnixDatagram> {
+    let socket = UnixDatagram::unbound()?;
+    socket.connect(path)?;
+    socket.set_nonblocking(true)?;
+    Ok(socket)
+}
+pub fn report_denials(socket: UnixDatagram) -> Result<()> {
+    socket.peer_addr()?;
+    DENIALS
+        .set(socket)
+        .map_err(|_| "duplicate event channel".into())
+}
+
+/// Only policy blocks use the configured 444/403 response. A missing
+/// credential or metrics allow-list miss is an ordinary 403.
+pub fn close_blocked(decision: crate::access::Decision, forbidden: bool) -> bool {
+    use crate::access::{Decision::Deny, Reason};
+    let reason = match decision {
+        Deny(Reason::GlobalBlock) => b'G',
+        Deny(Reason::HardLock) => b'H',
+        _ => return false,
+    };
+    if let Some(socket) = DENIALS.get() {
+        let _ = socket.send(&[u8::from(forbidden), reason]);
+    }
+    !forbidden
+}
 pub const METRICS: &str = "/run/ysnp-jobs/counters.json";
 mod archive;
 mod config;

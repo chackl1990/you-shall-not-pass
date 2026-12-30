@@ -385,6 +385,27 @@ impl State {
             self.pending.push(row)
         }
     }
+    // The scope is bound to the receiving socket and the kernel UID.
+    // These built-in listeners do not contribute to host response totals.
+    fn denied(&mut self, scope: &str, data: &[u8]) {
+        let [status @ 0..=1, reason] = data else {
+            return;
+        };
+        let reason = match reason {
+            b'G' => "global_block",
+            b'H' => "hard_lock",
+            _ => return,
+        };
+        let status = if *status == 1 { 403 } else { 444 };
+        let count = self
+            .blocks
+            .entry(scope.into())
+            .or_default()
+            .entry(format!("{status}:{reason}"))
+            .or_default();
+        *count = count.saturating_add(1);
+        self.dirty = true;
+    }
     fn observe(&mut self, mut row: Event, at: i64, p: &Policy, stream: bool) {
         let key = &row.scope;
         let service = p.scopes.get(key);
@@ -768,8 +789,9 @@ impl State {
                 self.since.entry(name.clone()).or_insert(at);
             }
         }
-        self.blocks
-            .retain(|name, _| p.scopes.contains_key(name) || name == "admin" || name == "default");
+        self.blocks.retain(|name, _| {
+            p.scopes.contains_key(name) || matches!(name.as_str(), "admin" | "metrics" | "default")
+        });
 
         self.responses.retain(|name, _| p.scopes.contains_key(name));
         self.services
@@ -848,6 +870,8 @@ pub fn serve(fd: i32) -> Result<()> {
         (socket(SIGNAL, 0)?, 0),
         (socket(HTTP_SOCKET, 101)?, 100),
         (socket(STREAM_SOCKET, 111)?, 111),
+        (socket(super::ADMIN_DENIALS, 0)?, 110),
+        (socket(super::METRICS_DENIALS, 0)?, 114),
     ];
     let rules = 2 | 4 | 8 | 32 | 256 | 16384;
     crate::isolation::landlock(&[
@@ -926,10 +950,12 @@ pub fn serve(fd: i32) -> Result<()> {
                     }
                     state.notice(&buf[..n], at, &policy);
                 } else if policy.enabled {
-                    if i == 1 {
-                        state.angie(&buf[..n], at, &policy)
-                    } else {
-                        state.stream(&buf[..n], at, &policy)
+                    match i {
+                        1 => state.angie(&buf[..n], at, &policy),
+                        2 => state.stream(&buf[..n], at, &policy),
+                        3 => state.denied("admin", &buf[..n]),
+                        4 => state.denied("metrics", &buf[..n]),
+                        _ => unreachable!(),
                     }
                 }
                 buf[..n].fill(0);
@@ -963,6 +989,41 @@ pub fn serve(fd: i32) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn management_and_metrics_count_only_policy_blocks() {
+        use crate::access::{Decision::Deny, Reason::*};
+        let mut state = State::default();
+        for forbidden in [true, false] {
+            assert_eq!(
+                super::super::close_blocked(Deny(GlobalBlock), forbidden),
+                !forbidden
+            );
+            assert_eq!(
+                super::super::close_blocked(Deny(HardLock), forbidden),
+                !forbidden
+            );
+            assert!(!super::super::close_blocked(
+                Deny(MetricsNetwork),
+                forbidden
+            ));
+            for scope in ["admin", "metrics"] {
+                state.denied(scope, &[u8::from(forbidden), b'G']);
+                state.denied(scope, &[u8::from(forbidden), b'H']);
+            }
+        }
+        state.denied("admin", &[1, b'X']);
+        state.denied("metrics", &[0, b'G', b'H']);
+        for scope in ["admin", "metrics"] {
+            let counts = &state.blocks[scope];
+            assert_eq!(counts.len(), 4);
+            for status in ["403", "444"] {
+                for reason in ["hard_lock", "global_block"] {
+                    assert_eq!(counts[&format!("{status}:{reason}")], 1);
+                }
+            }
+        }
+        assert!(state.recent.is_empty() && state.pending.is_empty());
+    }
     fn policy() -> Policy {
         Policy {
             enabled: true,

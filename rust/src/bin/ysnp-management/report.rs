@@ -2,10 +2,10 @@ use super::{editor::Editor, ui::escape, *};
 use std::fmt::Write as _;
 use ysnp::management::metrics::Change;
 fn checkbox(name: &str, title: &str, checked: bool) -> String {
-    let id = if name == "require_key" {
-        "metrics-key-required"
-    } else {
-        name
+    let id = match name {
+        "require_key" => "metrics-key-required",
+        "monitoring_enabled" => "monitoring-enabled",
+        _ => name,
     };
     let flag = if checked { " checked" } else { "" };
     format!(
@@ -23,7 +23,6 @@ pub(super) fn allowed(key: &str) -> bool {
             | "persist_unassigned_http"
             | "persist_tls_rejected"
             | "require_key"
-            | "access_policy"
     )
 }
 fn settings(e: &Editor<'_>, view: &Value) -> Result<String> {
@@ -55,7 +54,7 @@ fn settings(e: &Editor<'_>, view: &Value) -> Result<String> {
 {}    static_configs:
       - targets: ["proxy.example.test:{port}"]</code></pre></div></div></section>
         <section class="col-lg-7"><div class="card"><div class="card-header"><h2 class="card-title">Prometheus access</h2></div>
-        <form id="metrics-key-form" method="post" action="/monitoring" class="card-body" data-sealed>{}{hidden}<input type="hidden" name="action" value="access">
+        <form id="metrics-allow-form" method="post" action="/monitoring" class="card-body rule-allow border-bottom" data-sealed>{}{hidden}<input type="hidden" name="action" value="access">
         <label class="form-label" for="metrics-allow">Allowed source IP lists</label>
         <select id="metrics-allow" class="form-select" name="metrics_allow_ids" multiple size="5">"#,
         e.plain(),
@@ -103,15 +102,29 @@ fn settings(e: &Editor<'_>, view: &Value) -> Result<String> {
         )?;
     }
     html.push_str(r#"</select><p class="form-hint mb-3">Only static IP, network and range lists are available. An empty selection allows any source IP. Global blocks and the API key policy still apply. <a href="/lists">Manage lists</a></p>"#);
+    write!(
+        html,
+        r#"<div data-confirmation>{}</div><button type="submit" class="btn btn-primary btn-sm">Save IP access</button></form>"#,
+        e.confirm()
+    )?;
     if view["external"] == true {
         html.push_str(r#"<div class="alert alert-info">Token configured. A mounted secret controls access. A missing or invalid secret blocks every scrape.</div>"#)
     } else {
-        html.push_str(r#"<input type="hidden" name="access_policy" value="1">"#);
+        write!(
+            html,
+            r#"<form id="metrics-key-form" method="post" action="/monitoring" class="card-body" data-sealed>{}{hidden}<input type="hidden" name="action" value="key">"#,
+            e.signed()
+        )?;
         html.push_str(&checkbox(
             "require_key",
             "Require API key",
             view["required"] == true,
         ));
+        write!(
+            html,
+            r#"<div data-confirmation>{}</div><button type="submit" class="btn btn-primary btn-sm">Save changes</button></form><div class="card-body pt-0">"#,
+            e.confirm()
+        )?;
         if let Some(key) = view["key"].as_str() {
             write!(
                 html,
@@ -123,13 +136,10 @@ fn settings(e: &Editor<'_>, view: &Value) -> Result<String> {
                 r#"<p class="text-danger">The stored key cannot be read. Access is blocked.</p>"#,
             );
         }
-        html.push_str(r#"<p class="text-warning-emphasis">Without an API key every allowed source can read host and certificate names.</p>"#);
+        html.push_str(r#"<p class="text-warning-emphasis">Without an API key every allowed source can read host and certificate names.</p></div>"#);
     }
-    write!(
-        html,
-        r#"{}<button class="btn btn-primary">Save access policy</button></form></div></section></div>"#,
-        e.confirm()
-    )?;
+    html.push_str("</div></section></div>");
+    html.push_str(include_str!("approval.html"));
     Ok(html)
 }
 fn number(v: &Value) -> u64 {
@@ -400,11 +410,10 @@ impl Console {
                     .filter(|s| !s.is_empty())
                     .map(record_id)
                     .collect::<Result<Vec<_>>>()?,
-                required: if e.checkbox("access_policy")? {
-                    Some(e.checkbox("require_key")?)
-                } else {
-                    None
-                },
+            },
+            (true, "key") => Change::Key {
+                revision,
+                required: e.checkbox("require_key")?,
             },
             _ => return Err("invalid monitoring form".into()),
         };
@@ -424,7 +433,11 @@ impl Console {
             ));
         }
         if post {
-            return Ok(response("303 See Other", "Location: /monitoring\r\n", ""));
+            return Ok(response(
+                "303 See Other",
+                "Location: /monitoring?saved=1\r\n",
+                "",
+            ));
         }
         Ok(response(
             "200 OK",

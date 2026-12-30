@@ -14,7 +14,10 @@ pub enum Change {
     Access {
         revision: String,
         allow: Vec<i64>,
-        required: Option<bool>,
+    },
+    Key {
+        revision: String,
+        required: bool,
     },
 }
 fn required(db: &Connection) -> Result<bool> {
@@ -78,7 +81,9 @@ pub fn apply(data: &Path, lease: &Lease, name: &str, command: Change) -> Result<
         let mut settings = get(db, "settings", 1)?;
         let previous = selected(db, &settings)?;
         let revision = match &command {
-            Change::Access { revision, .. } | Change::Collection { revision, .. } => revision,
+            Change::Access { revision, .. }
+            | Change::Key { revision, .. }
+            | Change::Collection { revision, .. } => revision,
             _ => unreachable!(),
         };
         if *revision != digest(&previous) {
@@ -106,9 +111,25 @@ pub fn apply(data: &Path, lease: &Lease, name: &str, command: Change) -> Result<
                     "admin",
                 )?;
             }
-            Change::Access {
-                allow, required, ..
-            } => {
+            Change::Key { required: flag, .. } => {
+                if previous["external"] == true
+                    || db.execute("UPDATE metrics_auth SET required=? WHERE id=1", [flag])? != 1
+                {
+                    return Err("external token is mandatory".into());
+                }
+                audit(
+                    db,
+                    name,
+                    if flag {
+                        "Required metrics API key"
+                    } else {
+                        "Allowed metrics without an API key"
+                    },
+                    "admin",
+                )?;
+            }
+
+            Change::Access { allow, .. } => {
                 if allow.len() > 4096 {
                     return Err("too many networks".into());
                 }
@@ -126,23 +147,6 @@ pub fn apply(data: &Path, lease: &Lease, name: &str, command: Change) -> Result<
                     validate_network(db, &row)?;
                 }
                 settings["metrics_allow_ids"] = json!(ids);
-                if let Some(flag) = required {
-                    if previous["external"] == true
-                        || db.execute("UPDATE metrics_auth SET required=? WHERE id=1", [flag])? != 1
-                    {
-                        return Err("external token is mandatory".into());
-                    }
-                    audit(
-                        db,
-                        name,
-                        if flag {
-                            "Required metrics API key"
-                        } else {
-                            "Allowed metrics without an API key"
-                        },
-                        "admin",
-                    )?;
-                }
                 audit(
                     db,
                     name,

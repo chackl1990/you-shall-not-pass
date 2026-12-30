@@ -1,0 +1,246 @@
+#!/usr/bin/env python3
+"""Run the console smoke cases against a disposable, offline local image."""
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[2]
+IMAGE = "ysnp-rust-gate:local"
+
+
+def port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+class Site:
+    def __init__(self):
+        self.project = "ysnp-check-" + secrets.token_hex(12)
+        self.admin, self.metrics = port(), port()
+        while self.admin == self.metrics:
+            self.metrics = port()
+        # Compose must not load a production .env, source mount, published
+        # service port, project or credentials. All test state is anonymous.
+        self.env = {k: v for k, v in os.environ.items()
+                    if not k.startswith(("YSNP_", "GATE_", "NRG_", "COMPOSE_"))}
+        self.env["COMPOSE_DISABLE_ENV_FILE"] = "1"
+        self.override = f"""services:
+  gate:
+    restart: "no"
+    environment:
+      YSNP_PORTAL_WORKERS: "2"
+      YSNP_METRICS_PUBLIC_PORT: "{self.metrics}"
+    ports: !override
+      - "127.0.0.1:{self.admin}:81"
+      - "127.0.0.1:{self.metrics}:82"
+    volumes: !reset []
+    tmpfs:
+      - /data:rw,noexec,nosuid,nodev,size=64m,mode=0700
+      - /var/lib/ysnp-console:rw,noexec,nosuid,nodev,size=4m,uid=110,gid=110,mode=0700
+      - /var/lib/ysnp-gateway:rw,noexec,nosuid,nodev,size=4m,uid=111,gid=111,mode=0700
+      - /var/lib/ysnp-updates:rw,noexec,nosuid,nodev,size=4m,mode=0700
+networks:
+  default:
+    internal: true
+"""
+
+    def compose(self, *args, check=True):
+        return subprocess.run(
+            ["docker", "compose", "--env-file", "/dev/null", "-p", self.project,
+             "-f", "compose.yaml", "-f", "-", *args],
+            cwd=ROOT, env=self.env, input=self.override, text=True, timeout=120,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=check)
+
+    def verify(self):
+        cfg = json.loads(self.compose("config", "--format", "json").stdout)
+        gate = cfg["services"]["gate"]
+        mounts = {x.split(":", 1)[0] for x in gate["tmpfs"]}
+        ports = {(p.get("host_ip"), p["target"], int(p["published"])) for p in gate["ports"]}
+        if (cfg["name"] != self.project or set(cfg["services"]) != {"gate"}
+                or set(cfg["networks"]) != {"default"}
+                or cfg["networks"]["default"].get("name") != self.project + "_default"
+                or cfg["networks"]["default"].get("internal") is not True
+                or cfg["networks"]["default"].get("external")
+                or gate.get("image") != IMAGE or not gate.get("read_only")
+                or any(gate.get(k) for k in ("volumes", "volumes_from", "build", "secrets", "configs",
+                                             "privileged", "network_mode", "devices", "container_name"))
+                or not {"/data", "/run/ysnp-jobs", "/var/lib/ysnp-updates"} <= mounts
+                or ports != {("127.0.0.1", 81, self.admin), ("127.0.0.1", 82, self.metrics)}):
+            raise RuntimeError("Unexpected local test configuration")
+
+    def ready(self):
+        cmd = ["exec", "-T", "gate", "/usr/local/bin/ysnp-management"]
+        end = time.monotonic() + 120
+        while self.compose(*cmd, "healthcheck", check=False).returncode:
+            if time.monotonic() >= end:
+                raise RuntimeError("Gateway did not start")
+            time.sleep(2)
+        token = self.compose(*cmd, "setup-token").stdout.strip()
+        if not re.fullmatch(r"[a-zA-Z0-9_-]{43,64}", token):
+            raise RuntimeError("No disposable setup token")
+        return token
+
+
+def accept(page, selector, password):
+    page.locator(selector).click()
+    if selector.startswith("#metrics-key-form") and not page.is_checked("#metrics-key-required"):
+        page.locator("#action-dialog [value=accept]").click()
+    dialog = page.locator("#credential-dialog")
+    dialog.locator("#credential-password").fill(password)
+    with page.expect_navigation(wait_until="domcontentloaded",timeout=90000):
+        dialog.locator('[value=accept]').click()
+
+
+def metrics_policy(page, base, endpoint, password):
+    def scrape(headers=None):
+        response = page.context.request.get(endpoint, headers=headers or {}, max_redirects=0, timeout=30000)
+        return response.status
+
+    page.goto(base + "/monitoring")
+    page.get_by_text("Prometheus access", exact=True).wait_for()
+    assert page.inner_text("[data-metrics-url]") == endpoint
+    key = page.input_value("#metrics-key")
+    assert len(key) >= 32 and page.is_checked("#metrics-key-required")
+    assert scrape() == 403
+    assert scrape({"Authorization": "Bearer " + key}) == 200
+    page.uncheck("#metrics-key-required")
+    accept(page, "#metrics-key-form button", password)
+    assert page.url == base + "/monitoring?saved=1"
+    assert key not in page.content() and scrape() == 200
+    page.goto(base + "/lists/new")
+    page.fill("#list-editor [name=name]", "Monitoring clients")
+    page.fill("#entries", "192.0.2.0/24")
+    page.click("#add-entries")
+    page.wait_for_selector("#selected-entries button")
+    accept(page, "#list-editor button[type=submit]", password)
+    assert page.url == base + "/lists?saved=1"
+    page.goto(base + "/monitoring")
+    allow = page.locator("#metrics-allow-form")
+    allow.get_by_role("searchbox").fill("Monitoring")
+    box = allow.get_by_role("checkbox", name="Monitoring clients")
+    box.check()
+    accept(page, "#metrics-allow-form button[type=submit]", password)
+    assert page.url == base + "/monitoring?saved=1" and box.is_checked()
+    spoof = {"X-Forwarded-For": "192.0.2.1", "X-Real-IP": "192.0.2.1", "X-Gate-IP": "192.0.2.1"}
+    assert scrape(spoof) == 403
+    box.uncheck()
+    accept(page, "#metrics-allow-form button[type=submit]", password)
+    assert not box.is_checked() and scrape() == 200
+    page.check("#metrics-key-required")
+    accept(page, "#metrics-key-form button", password)
+    assert page.input_value("#metrics-key") == key and scrape() == 403
+    print("PASS metrics key, client address restrictions and spoofed headers")
+
+
+def monitor_pause(page, base, endpoint):
+    page.goto(base + "/monitoring")
+    enabled = page.locator("#monitoring-enabled")
+    assert enabled.is_checked()
+    key = page.input_value("#metrics-key")
+    form = page.locator("#monitoring-collection")
+    dialog = page.locator("#action-dialog")
+    enabled.uncheck()
+    form.locator("button").click()
+    assert "stops all access logs" in dialog.inner_text()
+    dialog.locator("[value=cancel]").click()
+    page.locator("#monitoring-enabled:checked").wait_for(state="attached")
+    enabled.uncheck()
+    form.locator("button").click()
+    with page.expect_navigation(wait_until="domcontentloaded", timeout=90000):
+        dialog.locator("[value=accept]").click()
+    assert not enabled.is_checked()
+    http = page.context.request
+    assert http.get(endpoint, headers={"Authorization":"Bearer "+key}).status == 404
+    assert http.get(base+"/monitoring/live", max_redirects=0).status == 404
+    assert http.get(base+"/logs?log=access&format=lines", max_redirects=0).status == 204
+    page.goto(base+"/logs?log=access")
+    assert "Access logs are paused" in page.inner_text("body")
+    page.goto(base+"/")
+    assert not page.locator("#monitoring").count()
+    page.goto(base + "/monitoring")
+    enabled.check()
+    with page.expect_navigation(wait_until="domcontentloaded", timeout=90000):
+        form.locator("button").click()
+    assert enabled.is_checked()
+    assert http.get(endpoint, headers={"Authorization":"Bearer "+key}).status == 200
+    print("PASS pause, resume and private exporter")
+
+
+def browser_checks(page, base, endpoint, code):
+    password = secrets.token_urlsafe(27)
+    exposed = []
+    errors = []
+
+    def sent(request):
+        if request.method == "POST":
+            body = request.post_data or ""
+            exposed.append(password in body or code in body)
+
+    def private(request_error):
+        errors.append(type(request_error).__name__)
+
+    page.set_default_timeout(60000)
+    page.set_default_navigation_timeout(90000)
+    page.on("pageerror", private)
+    page.on("request", sent)
+    page.goto(base + "/")
+    assert page.url == base + "/_gate/setup"
+    assert code not in page.content() and "docker compose" not in page.content()
+    page.fill("#token", code)
+    page.fill("#username", "test-admin")
+    page.fill("#password", password)
+    page.fill("#confirm", password)
+    page.click("button[type=submit]")
+    page.wait_for_url(base + "/")
+    assert page.locator("#monitoring").count()
+    for path in ("/hosts", "/streams", "/lists", "/users", "/user_lists", "/certificates",
+                 "/dns-providers", "/config", "/logs", "/locks", "/settings", "/updates", "/backups"):
+        response = page.goto(base + path)
+        assert response.status == 200 and page.locator("#navigation").count(), path
+        assert code not in page.content()
+    print("PASS first administrator and authenticated navigation")
+    metrics_policy(page, base, endpoint, password)
+    monitor_pause(page, base, endpoint)
+    assert exposed and not any(exposed) and not errors
+    page.remove_listener("pageerror", private)
+    page.remove_listener("request", sent)
+
+
+def main():
+    if sys.argv[1:] != ["--run"] or not __debug__:
+        raise SystemExit("Usage: python3 dockerbuild/test/managed.py --run")
+    from playwright.sync_api import sync_playwright
+
+    site = Site()
+    site.verify()
+    if site.compose("ps", "--all", "--quiet").stdout.strip():
+        raise SystemExit("Refusing to reuse a test installation")
+    try:
+        site.compose("up", "--detach", "--no-build", "--pull", "never", "gate")
+        token = site.ready()
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=shutil.which("chromium"),
+                                         args=["--no-proxy-server", "--disable-background-networking"])
+            try:
+                page = browser.new_page(ignore_https_errors=True, accept_downloads=False)
+                browser_checks(page, f"https://127.0.0.1:{site.admin}",
+                               f"http://127.0.0.1:{site.metrics}/metrics", token)
+            finally:
+                browser.close()
+    except Exception as error:
+        # Playwright exceptions can include entered text and response bodies.
+        raise SystemExit(f"Local console check failed ({type(error).__name__})") from None
+    finally:
+        site.compose("down", "--timeout", "30")
+
+
+if __name__ == "__main__":
+    main()

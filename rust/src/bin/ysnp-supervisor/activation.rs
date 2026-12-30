@@ -383,7 +383,7 @@ impl Runtime<'_> {
                     let _ = client.write_all(b"X");
                     return Ok(());
                 };
-                retire_guard(&mut children.guard)?;
+                retire_guard(children)?;
                 match self.start_guard(&next) {
                     Ok(pid) => children.guard = pid,
                     Err(_) => {
@@ -452,7 +452,7 @@ impl Runtime<'_> {
                 if unchanged {
                     saved.restore()?;
                 } else {
-                    retire_guard(&mut children.guard)?;
+                    retire_guard(children)?;
                     saved.discard()?;
                 }
                 if !services_only {
@@ -509,7 +509,13 @@ fn responsive() -> bool {
     };
     read().is_ok()
 }
-fn retire_guard(pid: &mut i32) -> Result<()> {
+fn retire_guard(children: &mut Children) -> Result<()> {
+    // At most one previous generation may finish requests. Its workers
+    // have a shutdown timeout, and the supervisor reaps its guard as usual.
+    if children.draining > 0 {
+        retire(&mut children.draining)?;
+    }
+    let pid = &mut children.guard;
     if *pid <= 0 {
         return Err("missing Angie guard".into());
     }
@@ -531,6 +537,18 @@ fn retire_guard(pid: &mut i32) -> Result<()> {
                 }
                 _ => return Err("unable to stop Angie".into()),
             }
+        }
+        // The request saving these settings runs through this very guard.
+        // Wait for the old listeners to close, not for the saving response,
+        // which needs the replacement to be ready before it can return.
+        if std::net::TcpStream::connect_timeout(
+            &([127, 0, 0, 1], 19081).into(),
+            Duration::from_millis(50),
+        )
+        .is_err_and(|e| e.kind() == io::ErrorKind::ConnectionRefused)
+        {
+            children.draining = std::mem::take(pid);
+            return Ok(());
         }
         std::thread::sleep(Duration::from_millis(10));
     }

@@ -178,6 +178,10 @@ def browser_checks(page, base, endpoint, code):
     exposed = []
     errors = []
 
+    def headers(response):
+        if {"x-ysnp-key", "x-ysnp-deny"} & response.headers.keys():
+            errors.append("private console header")
+
     def sent(request):
         if request.method == "POST":
             body = request.post_data or ""
@@ -189,7 +193,15 @@ def browser_checks(page, base, endpoint, code):
     page.set_default_timeout(60000)
     page.set_default_navigation_timeout(90000)
     page.on("pageerror", private)
+    page.on("response", headers)
     page.on("request", sent)
+    # Client-supplied proxy headers must never authorize setup or console data.
+    spoof = {"X-Ysnp-Key": "1" * 64, "X-Ysnp-Entry": "host", "X-Gate-Visitor": "192.0.2.17"}
+    for path, status in (("/api/v1/tokens", 404), ("/monitoring/live", 403)):
+        response = page.request.get(base + path, headers=spoof, max_redirects=0)
+        assert response.status == status and response.body() == b""
+    response = page.request.get(base + "/hosts", headers=spoof, max_redirects=0)
+    assert response.status == 303 and response.headers["location"] == "/_gate/setup"
     page.goto(base + "/")
     assert page.url == base + "/_gate/setup"
     assert code not in page.content() and "docker compose" not in page.content()
@@ -209,6 +221,7 @@ def browser_checks(page, base, endpoint, code):
     metrics_policy(page, base, endpoint, password)
     monitor_pause(page, base, endpoint, password)
     assert exposed and not any(exposed) and not errors
+    page.remove_listener("response", headers)
     page.remove_listener("pageerror", private)
     page.remove_listener("request", sent)
 

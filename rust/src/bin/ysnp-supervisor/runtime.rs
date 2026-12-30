@@ -259,7 +259,7 @@ fn worker(dir: &Path, role: Worker<'_>) -> Result<i32> {
         .stdin(startup)
         .process_group(0);
     // Management receives the two broker channels, a sealed profile, the
-    // private Public links and a denial sender. It inherits no listener.
+    // private Public links, a denial sender and the Angie-only Unix listener.
     let live = std::env::var("YSNP_RUST_ROUTING").as_deref() == Ok("live");
     // execveat below uses its own environment. Build only the
     // public link ports, before fork, without inheriting operator secrets.
@@ -276,6 +276,14 @@ fn worker(dir: &Path, role: Worker<'_>) -> Result<i32> {
             ))?);
         }
         let socket = ysnp::logbook::denial_channel(ysnp::logbook::ADMIN_DENIALS)?;
+        let fd = unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 16) };
+        check(fd)?;
+        Some(unsafe { File::from_raw_fd(fd) })
+    } else {
+        None
+    };
+    let http = if channel.is_some() && live {
+        let socket = ysnp::public::console_listener("http.sock")?;
         let fd = unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 16) };
         check(fd)?;
         Some(unsafe { File::from_raw_fd(fd) })
@@ -303,7 +311,7 @@ fn worker(dir: &Path, role: Worker<'_>) -> Result<i32> {
                 check(libc::dup2(batch, 5))?;
                 check(libc::fcntl(5, libc::F_SETFD, 0))?;
                 let mut next = ysnp::console::PRIVATE_BASE;
-                for link in connections.iter().chain(events.iter()) {
+                for link in connections.iter().chain(events.iter()).chain(http.iter()) {
                     check(libc::dup2(link.as_raw_fd(), next))?;
                     next += 1;
                 }
@@ -411,6 +419,7 @@ fn broker(
 #[derive(Default)]
 struct Children {
     guard: i32,
+    draining: i32,
     management: i32,
     console: i32,
     broker: i32,
@@ -486,6 +495,11 @@ impl Children {
     }
     fn remove(&mut self, pid: i32) -> bool {
         if pid <= 0 {
+            return false;
+        }
+        // A retiring guard finishing active responses is an expected exit.
+        if self.draining == pid {
+            self.draining = 0;
             return false;
         }
         for entry in [
@@ -644,6 +658,7 @@ fn terminate(pids: &[i32]) {
 }
 impl Drop for Children {
     fn drop(&mut self) {
+        terminate(&[self.draining]);
         terminate(&self.ids());
     }
 }
@@ -910,6 +925,7 @@ fn tracks_only_owned_service_processes() {
     // Synthetic IDs must never run the real shutdown handler.
     let mut children = std::mem::ManuallyDrop::new(Children {
         guard: 10,
+        draining: 25,
         management: 11,
         console: 24,
         broker: 12,
@@ -925,6 +941,8 @@ fn tracks_only_owned_service_processes() {
         updates: 22,
     });
     assert!(!children.remove(15));
+    assert!(!children.remove(25));
+    assert_eq!(children.draining, 0);
     assert_eq!(
         children.ids(),
         [10, 11, 24, 12, 13, 23, 14, 16, 17, 18, 19, 20, 21, 22]
@@ -983,6 +1001,7 @@ fn clear_sockets() -> Result<()> {
                 "/opt/angie/run/config/events.sock",
                 "/opt/angie/run/config/public.sock",
                 "/opt/angie/run/console/http.sock",
+                "/opt/angie/run/console/auth.sock",
             ][..],
         ),
         (SERVICE, &["/run/ysnp-management/token.sock"][..]),

@@ -126,7 +126,7 @@ Over the Christmas holidays, those small decisions became an AI-assisted project
 
 [Open the full-size SVG](docs/architecture.svg) · [Follow a request through the container](docs/architecture.md#request-path)
 
-Angie terminates public HTTP, HTTPS and QUIC connections. A dedicated `ysnp-public` process serves HTTPS on port 81. Sign in once with your management account and complete any required second factor. Only then can Public forward requests to the private console. The [management API](docs/api.md) also requires this browser session and its own credentials. Port 82 keeps its separate monitoring policy. A second Public instance serves application logins in isolation when needed.
+Angie accepts HTTPS on port 81 and on any [management console hostname](docs/proxy.md#local-management-console). Public serves the sign-in form. Sign in with your management account and complete any required second factor. For each protected request, Angie checks the session with Public and forwards the request directly to Management with a single-use key. The key stays inside the container. The [management API](docs/api.md) also requires this browser session and its own credentials. Port 82 keeps its separate monitoring policy. A second Public instance serves application logins in isolation when needed.
 
 PID 1 installs a mandatory Landlock policy before starting services. Workers inherit it and apply additional role-specific Landlock and seccomp restrictions. Angie runs in a restricted filesystem. It sees generated routes and the live certificates for those routes. Management users never grant application access. Assign application user lists explicitly.
 

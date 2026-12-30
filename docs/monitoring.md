@@ -19,7 +19,7 @@ Administrators can switch off **Operations → Monitoring → Enable monitoring*
 
 Authentication, security records, stream authorization checks and startup checks keep working. Re-enabling monitoring starts a new measurement window. Requests during the pause are never replayed. Angie's own server-wide counters can still include traffic during the pause.
 
-**Overview** refreshes every three seconds while the page is visible. This includes the service and lock counts, the live charts, the host table, recent services, sign-ins and any HTTP-01 result. The 60-second chart builds up in the browser. The server saves hourly totals about once a minute. History updates when new totals are available, keeping the selected period and the sort order in the live table. These views work independently of Prometheus.
+**Overview** refreshes every three seconds while the page is visible. Angie asks Public to check the session on each refresh. Management serves `/monitoring/live` directly through Angie. This includes the service and lock counts, the live charts, the host table, recent services, sign-ins and any HTTP-01 result. The 60-second chart builds up in the browser. The server saves hourly totals about once a minute. History updates when new totals are available, keeping the selected period and the sort order in the live table. These views work independently of Prometheus.
 
 **Angie · Responses by host** lists the response count, all five HTTP classes and body bytes for each visible host in the current sampled window. The aggregate rate includes stream sign-in pages. Both views exclude console traffic on port 81 and on the optional [management console hostname](proxy.md#local-management-console). Angie connection states include all listeners.
 

@@ -1,5 +1,5 @@
 //! Separate application and management renderers. Only the dedicated
-//! console instance inherits port 81. Neither process can open a socket.
+//! console instance inherits only the Angie auth listener in live mode. Neither process can open a socket.
 #[path = "ysnp-public/console.rs"]
 mod console;
 #[path = "ysnp-public/render.rs"]
@@ -281,8 +281,8 @@ fn sandbox() -> Result<()> {
 fn main() -> Result<()> {
     match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
         [] => (),
-        [role, port] if role == "console" && matches!(port.as_str(), "81" | "8181") => {
-            return console::serve(port == "81");
+        [role, port] if role == "console" && matches!(port.as_str(), "auth" | "8181") => {
+            return console::serve(port == "auth");
         }
         _ => return Err("invalid Public service".into()),
     }

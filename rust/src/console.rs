@@ -9,6 +9,10 @@ use std::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
+#[path = "console/http.rs"]
+mod http;
+pub use http::{Head, angie_peer};
+
 pub const UID: u32 = 115;
 pub const PRIVATE_BASE: i32 = 6;
 pub const DIRECT: usize = 4;
@@ -47,7 +51,28 @@ pub enum State {
     WrongHost,
 }
 
-// TLS for port 81 only. Neither an account profile nor a signing authority
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Grant {
+    pub id: [u8; 32],
+    pub scope: [u8; 32],
+}
+
+impl Grant {
+    pub fn bind(key: &str, proof: &Proof, via_host: bool, method: &str, uri: &str) -> Result<Self> {
+        use sha2::{Digest, Sha256};
+        if key.len() != 64 || !key.bytes().all(|c| c.is_ascii_hexdigit()) || !uri.starts_with('/') {
+            return Err("invalid grant".into());
+        }
+        let context = Zeroizing::new(serde_json::to_vec(&(via_host, method, uri, proof))?);
+        Ok(Self {
+            id: Sha256::digest(key.as_bytes()).into(),
+            scope: Sha256::digest(context.as_slice()).into(),
+        })
+    }
+}
+
+// TLS for the isolated preview only. Neither an account profile nor a signing authority
 // is ever transferred. Cache snapshots use a process-local generation.
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -152,24 +177,77 @@ pub fn cookie(name: &str, value: &str) -> String {
     )
 }
 
+pub enum Denial {
+    Hidden,
+    Forbidden,
+    WrongHost,
+    Close,
+    Login,
+    Verify,
+    Setup,
+    Account,
+}
+impl Denial {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Hidden => "hidden",
+            Self::Forbidden => "forbidden",
+            Self::WrongHost => "wrong",
+            Self::Close => "close",
+            Self::Login => "login",
+            Self::Verify => "verify",
+            Self::Setup => "setup",
+            Self::Account => "account",
+        }
+    }
+    fn reply(self) -> String {
+        let redirect = |path| response("303 See Other", &format!("Location: {path}\r\n"), "");
+        match self {
+            Self::Hidden => response("404 Not Found", "", ""),
+            Self::Forbidden => response("403 Forbidden", "", ""),
+            Self::WrongHost => response("421 Misdirected Request", "", ""),
+            Self::Close => String::new(),
+            Self::Login => redirect("/login"),
+            Self::Verify => redirect("/_gate/verify"),
+            Self::Setup => redirect("/_gate/setup"),
+            Self::Account => redirect("/account"),
+        }
+    }
+}
+pub fn admission(state: State, raw: &str, read: bool, via_host: bool) -> Option<String> {
+    denial(state, raw, read, via_host).map(Denial::reply)
+}
+
+// Also enforced by the session authority on the private form channel.
+// Only credential forms and their assets may take this route.
+pub fn public_form(state: State, raw: &str, read: bool) -> bool {
+    if read && matches!(raw, "/login/form.css" | "/login/auth.js") {
+        return true;
+    }
+    match state {
+        State::Setup => {
+            matches!(raw, "/_gate/setup" | "/login/challenge")
+                || read && matches!(raw, "/_gate/choices.css" | "/_gate/choices.js")
+        }
+        State::Guest | State::Factor => matches!(
+            raw,
+            "/login" | "/_gate/verify" | "/login/challenge" | "/logout" | "/_gate/logout"
+        ),
+        _ => false,
+    }
+}
+
 /// A complete browser login is mandatory even for token issuance. On an
 /// Angie management host the API and first-run setup are always hidden.
-pub fn admission(state: State, raw: &str, read: bool, via_host: bool) -> Option<String> {
+pub fn denial(state: State, raw: &str, read: bool, via_host: bool) -> Option<Denial> {
     use State::*;
     let path = raw.split('?').next().unwrap_or_default();
-    let hidden = || Some(response("404 Not Found", "", ""));
-    let forbidden = || Some(response("403 Forbidden", "", ""));
-    let redirect = |to: &str| {
-        Some(response(
-            "303 See Other",
-            &format!("Location: {to}\r\n"),
-            "",
-        ))
-    };
+    let hidden = || Some(Denial::Hidden);
+    let forbidden = || Some(Denial::Forbidden);
     match state {
-        Close => return Some(String::new()),
+        Close => return Some(Denial::Close),
         Blocked => return forbidden(),
-        WrongHost => return Some(response("421 Misdirected Request", "", "")),
+        WrongHost => return Some(Denial::WrongHost),
         _ => (),
     }
     if matches!(path, "/metrics" | "/favicon.ico" | "/robots.txt")
@@ -195,7 +273,7 @@ pub fn admission(state: State, raw: &str, read: bool, via_host: bool) -> Option<
             "/_gate/setup" | "/login/challenge" => None,
             "/_gate/choices.css" | "/_gate/choices.js" if read => None,
             "/monitoring/live" => forbidden(),
-            _ if read => redirect("/_gate/setup"),
+            _ if read => Some(Denial::Setup),
             _ => forbidden(),
         };
     }
@@ -211,7 +289,7 @@ pub fn admission(state: State, raw: &str, read: bool, via_host: bool) -> Option<
         {
             None
         } else if read {
-            redirect("/account")
+            Some(Denial::Account)
         } else {
             forbidden()
         };
@@ -225,10 +303,10 @@ pub fn admission(state: State, raw: &str, read: bool, via_host: bool) -> Option<
     if !read {
         return forbidden();
     }
-    redirect(if state == Factor {
-        "/_gate/verify"
+    Some(if state == Factor {
+        Denial::Verify
     } else {
-        "/login"
+        Denial::Login
     })
 }
 
@@ -296,4 +374,80 @@ fn management_requires_a_completed_public_sign_in() {
             .unwrap()
             .is_empty()
     );
+}
+
+#[test]
+fn setup_and_login_never_open_the_private_channel_for_other_operations() {
+    for state in [
+        State::Guest,
+        State::Setup,
+        State::Factor,
+        State::ChangePassword,
+        State::Signed,
+    ] {
+        for target in [
+            "/",
+            "/hosts",
+            "/monitoring/live",
+            "/api/tokens",
+            "/_gate/change",
+            "/login?next=/hosts",
+        ] {
+            assert!(!public_form(state, target, true));
+            assert!(!public_form(state, target, false));
+        }
+    }
+    for target in [
+        "/login/challenge",
+        "/_gate/setup",
+        "/_gate/choices.js",
+        "/_gate/choices.css",
+    ] {
+        assert!(public_form(State::Setup, target, true));
+        assert!(denial(State::Setup, target, true, false).is_none());
+        assert!(matches!(
+            denial(State::Setup, target, true, true),
+            Some(Denial::Hidden)
+        ));
+    }
+    assert!(public_form(State::Factor, "/_gate/verify", false));
+    assert!(public_form(State::Guest, "/login", false));
+    assert!(!public_form(State::Signed, "/login/challenge", false));
+    assert!(!public_form(State::Guest, "/_gate/setup", false));
+}
+
+#[test]
+fn a_grant_is_bound_to_the_actual_request() -> Result<()> {
+    let mut proof = Proof {
+        peer: "192.0.2.1".parse()?,
+        hostname: "console.example.org".into(),
+        forwarded: None,
+        real: None,
+        ticket: "a".repeat(64),
+        csrf: "b".repeat(64),
+    };
+    let key = "f".repeat(64);
+    let bind = |proof: &Proof| Grant::bind(&key, proof, false, "GET", "/hosts?q=1");
+    assert!(Grant::bind("", &proof, false, "GET", "/").is_err());
+    let original = bind(&proof)?;
+    for (entry, method, path) in [
+        (true, "GET", "/hosts?q=1"),
+        (false, "POST", "/hosts?q=1"),
+        (false, "GET", "/hosts?q=2"),
+        (false, "GET", "/hosts"),
+    ] {
+        assert!(original.scope != Grant::bind(&key, &proof, entry, method, path)?.scope);
+    }
+    proof.peer = "192.0.2.2".parse()?;
+    let other = bind(&proof)?;
+    assert!(original.scope != other.scope);
+    proof.hostname = "other.example.org".into();
+    let host = bind(&proof)?;
+    assert!(other.scope != host.scope);
+    proof.ticket = "d".repeat(64);
+    let session = bind(&proof)?;
+    assert!(host.scope != session.scope);
+    proof.csrf = "e".repeat(64);
+    assert!(session.scope != bind(&proof)?.scope);
+    Ok(())
 }

@@ -9,9 +9,9 @@ tags:
 
 [Handbook](README.md) · [Test a checkout with the published image](development.md) · [Architecture and data boundaries](architecture.md)
 
-The API is available only through the dedicated Public HTTPS listener on port 81. First sign in to the console in the same browser and complete any required second factor or password change. Send API requests from the same origin with the browser session cookies. Use the certificate's hostname and trust its CA. Keep cookies, credentials and bearer tokens out of URLs and logs.
+The API is available only through Angie on HTTPS port 81. First sign in to the console in the same browser and complete any required second factor or password change. Send API requests from the same origin with the browser session cookies. Use the certificate's hostname and trust its CA. Keep cookies, credentials and bearer tokens out of URLs and logs.
 
-Public returns an empty 404 before browser authentication, including for token issuance. The optional Angie console hostname always returns 404 for API paths. A valid browser session alone cannot authorize an API operation. The token must belong to the same management account. Signing out or letting the browser session expire blocks further use until a new interactive sign-in. Standalone token-only clients cannot connect.
+Angie returns an empty 404 before browser authentication, including for token issuance. The optional Angie console hostname always returns 404 for API paths. A valid browser session alone cannot authorize an API operation. The token must belong to the same management account. Signing out or letting the browser session expire blocks further use until a new interactive sign-in. Standalone token-only clients cannot connect.
 
 ## Tokens
 

@@ -460,6 +460,9 @@ pub fn management_pair(dir: &Path, db: &Connection) -> Result<(Vec<u8>, Vec<u8>)
             .to_owned();
         return live_certs::pair(dir, &get(db, KIND, id)?, &[domain]);
     }
+    default_management_pair(dir)
+}
+pub fn default_management_pair(dir: &Path) -> Result<(Vec<u8>, Vec<u8>)> {
     let item = files::pair(dir, "management")?;
     inspect(&item.fullchain, Some(&item.private_key), false)?;
     Ok((item.fullchain.into_bytes(), item.private_key.into_bytes()))

@@ -342,7 +342,10 @@ fn prepare(plan: &Plan, create: bool, data: Option<&GatewayData>, pins: &[u8]) -
         Ok(())
     };
     account(plan.config.len())?;
-    let mut workers = format!("worker_processes {};\n", plan.workers);
+    let mut workers = format!(
+        "worker_processes {};\nworker_shutdown_timeout 5s;\n",
+        plan.workers
+    );
     let logged = plan.live && data.is_some_and(|s| s.settings["monitoring_enabled"] != false);
     workers.push_str(if logged {
         "error_log syslog:server=unix:/run/config/events.sock,nohostname,tag=ysnp_error warn;\n"
@@ -413,6 +416,23 @@ fn prepare(plan: &Plan, create: bool, data: Option<&GatewayData>, pins: &[u8]) -
         let (chain, key) = ysnp::certificates::fallback_pair(Path::new("/data"))?;
         file("gateway.pem", chain)?;
         file("gateway.key", key)?;
+        let data = data.ok_or("no management TLS configuration")?;
+        let (chain, key) = match &data.settings["management_certificate_id"] {
+            Value::Null => ysnp::certificates::default_management_pair(Path::new("/data"))?,
+            id => {
+                let domain = data.settings["management_domain"]
+                    .as_str()
+                    .ok_or("missing management domain")?
+                    .to_owned();
+                certificate(
+                    data,
+                    id.as_u64().ok_or("invalid management TLS certificate")?,
+                    &[domain],
+                )?
+            }
+        };
+        file("management.pem", chain)?;
+        file("management.key", key)?;
     } else {
         let tls = rcgen::generate_simple_self_signed(plan.names.clone())?;
         file(
@@ -1425,5 +1445,39 @@ fn isolated_stream_changes_preserve_only_compatible_relay_state() -> Result<()> 
     data.locks.clear();
     data.members.push(json!({"id":2,"enabled":false}));
     assert_ne!(current.common, state(&data).common);
+    Ok(())
+}
+
+#[test]
+fn switching_an_existing_proxy_enforces_both_console_checks() -> Result<()> {
+    let mut data: GatewayData = serde_json::from_value(json!({
+        "settings": {}, "hosts":[{"id":7,"type":"proxy","domains":["console.example.org"],"enabled":true,
+        "scheme":"http","target":"192.0.2.90","port":8080,"certificate_id":2,"force_ssl":true}],
+        "streams": [], "lists": [],"locks": [], "members": [], "user_lists": [], "certificates": []
+    }))?;
+    let before = routes::live::render(&data, true)?.config;
+    assert!(before.contains("listen 0.0.0.0:81 ssl;") && before.contains("listen [::]:81 ssl;"));
+    assert_eq!(
+        before.matches("auth_request /_nrg/console-auth;").count(),
+        1
+    );
+    data.hosts[0]["type"] = json!("management");
+    let after = routes::live::render(&data, true)?.config;
+    assert!(!after.contains("192.0.2.90"));
+    for line in [
+        "auth_request /_nrg/console-auth;",
+        "proxy_set_header X-Ysnp-Key $ysnp_console_key;",
+        "proxy_set_header X-CSRF-Token $http_x_csrf_token;",
+        "proxy_pass http://unix:/run/console/http.sock;",
+        "proxy_pass http://unix:/run/console/auth.sock:/check;",
+    ] {
+        assert_eq!(after.matches(line).count(), 2, "{line}");
+    }
+    assert!(after.contains("try_files /_ysnp_absent @ysnp_console;"));
+    assert!(after.contains("location = /_gate/setup { return 404; }"));
+    assert!(after.contains("location ^~ /api/ { return 404; }"));
+    assert!(after.contains("proxy_set_header X-Ysnp-Entry host;"));
+    assert!(after.contains("proxy_set_header X-Ysnp-Entry port;"));
+    assert!(after.contains("proxy_set_header X-Gate-Visitor $ysnp_visitor;"));
     Ok(())
 }

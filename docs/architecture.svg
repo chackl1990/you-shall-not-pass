@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1760" height="1688" viewBox="0 0 1760 1688" role="img" aria-labelledby="title description">
   <title id="title">YouShallNotPass · Angie OSS, five Rust executables and Linux Landlock</title>
-  <desc id="description">In one Docker container, Angie handles public web traffic and checks access through the Rust gateway. Public accepts console sign-in over HTTPS port 81 or the configured management hostname. Management validates each session before serving the console. Metrics use HTTP port 82. Relay checks stream grants and forwards TCP and UDP traffic. The supervisor starts the services, applies Landlock and verifies updates. The certificate worker handles TLS issuance and an isolated responder serves HTTP-01 proofs.</desc>
+  <desc id="description">In one Docker container, Angie handles public web traffic and checks access through the Rust gateway. Angie accepts HTTPS on port 81 and the management hostname. Public handles sign-in and issues a single-use key for each authorized request. Management verifies the key and serves the console through Angie. Metrics use HTTP port 82. Relay checks stream grants and forwards TCP and UDP traffic. The supervisor starts the services, applies Landlock and verifies updates. The certificate worker handles TLS issuance and an isolated responder serves HTTP-01 proofs.</desc>
   <defs>
     <style>
       text { font-family: "DejaVu Sans", Arial, sans-serif; fill: #113743 }
@@ -104,7 +104,7 @@
     <text x="1617" y="264" class="label" style="fill:#00796c" text-anchor="middle">HTTP · 82/TCP</text>
     <text x="1617" y="289" class="note" style="fill:#405e6d" text-anchor="middle">Prometheus /metrics</text>
     <text x="1617" y="324" class="label" style="fill:#00796c" text-anchor="middle">HTTPS · 81/TCP</text>
-    <text x="1617" y="348" class="note" style="fill:#405e6d" text-anchor="middle">Public sign-in</text>
+    <text x="1617" y="348" class="note" style="fill:#405e6d" text-anchor="middle">Console via Angie</text>
     <path d="M1497 260H1464 Q1448 260 1448 244V195 Q1448 180 1433 180H431 Q417 180 417 194V273 Q399 284 417 295V572 Q417 585 431 585" stroke="#eef4f7" fill="none" stroke-width="9"/>
     <path d="M1497 260H1464 Q1448 260 1448 244V195 Q1448 180 1433 180H431 Q417 180 417 194V273 Q399 284 417 295V572 Q417 585 431 585" class="wire web" stroke="#00796c" marker-end="url(#arrow-web)"/>
     <g id="upstream-protocols" text-anchor="middle">
@@ -124,15 +124,19 @@
     <path d="M455 489V349" class="wire rpc" stroke="#674498" marker-end="url(#arrow-rpc)"/>
     <text x="470" y="394" class="socket" style="fill:#674498" text-anchor="start">TCP 19081</text>
     <text x="470" y="423" class="note" style="fill:#405e6d" text-anchor="start">Loopback</text>
-    <text x="470" y="452" class="note" style="fill:#405e6d" text-anchor="start">Angie counters</text>
-    <path d="M616 349V489" class="wire rpc" stroke="#674498" marker-end="url(#arrow-rpc)"/>
-    <text x="631" y="394" class="socket" style="fill:#674498" text-anchor="start">checks.sock</text>
-    <text x="631" y="423" class="note" style="fill:#405e6d" text-anchor="start">HTTP · Access check</text>
-    <text x="631" y="452" class="note" style="fill:#405e6d" text-anchor="start">Policy and identity</text>
+    <text x="470" y="452" class="note" style="fill:#405e6d" text-anchor="start">Counters</text>
+    <path d="M611 349V489" class="wire rpc" stroke="#674498" marker-end="url(#arrow-rpc)"/>
+    <text x="627" y="394" class="socket" style="fill:#674498">checks.sock</text>
+    <text x="627" y="423" class="note" style="fill:#405e6d">Host policy</text>
+    <text x="627" y="452" class="note" style="fill:#405e6d">Client IP</text>
+    <path d="M777 349V489" class="wire rpc" stroke="#674498" marker-end="url(#arrow-rpc)"/>
+    <text x="791" y="394" class="socket" style="fill:#674498">http.sock</text>
+    <text x="791" y="423" class="note" style="fill:#405e6d">Console &amp; API</text>
+    <text x="791" y="452" class="note" style="fill:#405e6d">One-time key</text>
     <path d="M1086 349V489" class="wire rpc" stroke="#674498" marker-end="url(#arrow-rpc)"/>
-    <text x="1070" y="394" class="socket" style="fill:#674498" text-anchor="end">http.sock</text>
-    <text x="1070" y="423" class="note" style="fill:#405e6d" text-anchor="end">Console hostname</text>
-    <text x="1070" y="452" class="note" style="fill:#405e6d" text-anchor="end">Optional HTTPS host</text>
+    <text x="1070" y="394" class="socket" style="fill:#674498" text-anchor="end">auth.sock</text>
+    <text x="1070" y="423" class="note" style="fill:#405e6d" text-anchor="end">auth_request</text>
+    <text x="1070" y="452" class="note" style="fill:#405e6d" text-anchor="end">Console login</text>
     <path d="M1280 349V489" class="wire rpc" stroke="#674498" marker-end="url(#arrow-rpc)"/>
     <text x="1269" y="394" class="socket" style="fill:#674498" text-anchor="end">public.sock</text>
     <text x="1269" y="423" class="note" style="fill:#405e6d" text-anchor="end">SCGI · Sign-in</text>
@@ -155,7 +159,7 @@
     <rect x="1061" y="508" width="6" height="149" rx="3" fill="#674498" stroke="none" stroke-width="2"/>
     <path d="M1 5H43V37H1ZM1 15H43M7 10h1m5 0h1M13 25l5 4 11-9" transform="translate(1075 510)" fill="none" stroke="#674498" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
     <text x="1128" y="540" class="heading" style="fill:#674498" text-anchor="start">ysnp-public</text>
-    <text x="1082" y="583" class="body" style="fill:#405e6d" text-anchor="start">Console sign-in · 81</text>
+    <text x="1082" y="583" class="body" style="fill:#405e6d" text-anchor="start">Sign-in &amp; session keys</text>
     <text x="1082" y="616" class="body" style="fill:#405e6d" text-anchor="start">Host and stream UI</text>
     <rect x="1080" y="628" width="151" height="35" rx="9" fill="#daf3e7" stroke="none" stroke-width="2"/>
     <path d="M2 9H18V22H2ZM5 9V6a5 5 0 0 1 10 0v3M10 14v3" transform="translate(1092 634)" fill="none" stroke="#126443" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
@@ -198,8 +202,8 @@
     <path d="M1235 806V758Q1235 744 1249 744H1341Q1355 744 1355 730V395Q1355 381 1341 381H1320Q1306 381 1306 367V349" class="wire tls" stroke="#a45307" marker-end="url(#arrow-tls)"/>
     <text x="0" y="0" class="body" style="fill:#a45307" text-anchor="middle" transform="translate(1386 627) rotate(-90)">TLS over Unix socket</text>
     <path d="M1325 319H1413Q1427 319 1427 333V736Q1427 750 1441 750H1603Q1617 750 1617 764V800" class="wire tls" stroke="#a45307" marker-end="url(#arrow-tls)"/>
-    <path d="M1497 345H1475Q1464 327 1453 345H1438Q1427 327 1416 345H1410Q1396 345 1396 359V492Q1396 506 1382 506H1366Q1355 488 1344 506H1329" stroke="#eef4f7" fill="none" stroke-width="9"/>
-    <path d="M1497 345H1475Q1464 327 1453 345H1438Q1427 327 1416 345H1410Q1396 345 1396 359V492Q1396 506 1382 506H1366Q1355 488 1344 506H1329" class="wire web" stroke="#00796c" marker-end="url(#arrow-web)"/>
+    <path d="M1497 338H1475Q1464 320 1453 338H1438Q1427 320 1416 338H1326" stroke="#edf4f7" fill="none" stroke-width="9"/>
+    <path d="M1497 338H1475Q1464 320 1453 338H1438Q1427 320 1416 338H1326" class="wire web" stroke="#00796c" marker-end="url(#arrow-web)"/>
     <text x="1586" y="671" class="label" style="fill:#a45307" text-anchor="middle">Optional TCP route</text>
     <text x="1586" y="705" class="body" style="fill:#a45307" text-anchor="middle">Angie ends TLS and</text>
     <text x="1586" y="730" class="body" style="fill:#a45307" text-anchor="middle">forwards plain TCP.</text>

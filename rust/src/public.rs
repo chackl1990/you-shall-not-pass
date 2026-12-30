@@ -107,36 +107,17 @@ pub fn spawn(
     launch(dir, inputs, own_group, None)
 }
 
-/// Only the dedicated console front end receives HTTPS and the Angie socket.
 pub fn spawn_console(dir: &Path, channels: &[UnixStream], live: bool) -> Result<Child> {
     use std::net::TcpListener;
     if channels.len() != crate::console::workers(live) {
         return Err("invalid console worker count".into());
     }
-    let address = match (live, std::env::var("NRG_IPV6").as_deref() == Ok("0")) {
-        (false, _) => "0.0.0.0:8181",
-        (true, true) => "0.0.0.0:81",
-        (true, false) => "[::]:81",
+    let listener = if live {
+        high_fd(&console_listener("auth.sock")?)?
+    } else {
+        high_fd(&TcpListener::bind("0.0.0.0:8181")?)?
     };
-    let tcp = TcpListener::bind(address)?;
-    let mut inputs = vec![high_fd(&tcp)?];
-    if live {
-        let dir = "/opt/angie/run/console";
-        let device = crate::isolation::gateway_dir(dir, 110)?;
-        let path = Path::new(dir).join("http.sock");
-        let proxy = UnixListener::bind(&path)?;
-        let meta = fs::symlink_metadata(&path)?;
-        if !meta.file_type().is_socket()
-            || meta.dev() != device
-            || meta.nlink() != 1
-            || meta.uid() != 0
-            || meta.gid() != 101
-        {
-            return Err("untrusted management host socket".into());
-        }
-        fs::set_permissions(path, Permissions::from_mode(0o660))?;
-        inputs.push(high_fd(&proxy)?);
-    }
+    let mut inputs = vec![listener];
     inputs.extend(
         channels
             .iter()
@@ -144,6 +125,29 @@ pub fn spawn_console(dir: &Path, channels: &[UnixStream], live: bool) -> Result<
             .collect::<io::Result<Vec<_>>>()?,
     );
     launch(dir, inputs, true, Some(live))
+}
+
+/// Supervisor creates both endpoints on the private console tmpfs. Each
+/// service inherits its own descriptor and cannot replace either socket.
+pub fn console_listener(name: &str) -> Result<UnixListener> {
+    if !matches!(name, "auth.sock" | "http.sock") {
+        return Err("invalid console listener".into());
+    }
+    let dir = "/opt/angie/run/console";
+    let device = crate::isolation::gateway_dir(dir, 110)?;
+    let path = Path::new(dir).join(name);
+    let proxy = UnixListener::bind(&path)?;
+    let meta = fs::symlink_metadata(&path)?;
+    if !meta.file_type().is_socket()
+        || meta.dev() != device
+        || meta.nlink() != 1
+        || meta.uid() != 0
+        || meta.gid() != 101
+    {
+        return Err("untrusted management host socket".into());
+    }
+    fs::set_permissions(path, Permissions::from_mode(0o660))?;
+    Ok(proxy)
 }
 
 fn launch(
@@ -229,7 +233,7 @@ fn launch(
             let mut env = [std::ptr::null(); 2];
             if let Some(live) = console {
                 argv[1] = c"console".as_ptr();
-                argv[2] = if live { c"81" } else { c"8181" }.as_ptr();
+                argv[2] = if live { c"auth" } else { c"8181" }.as_ptr();
             } else {
                 env[0] = count.as_ptr();
             }

@@ -251,8 +251,12 @@ map $http_cookie $outer_csrf_{n} {{
 "#
     )
 }
-const MANAGEMENT: &str = r#"client_max_body_size 100m;
-location = /api { return 404; }
+// Pass no body, bearer credential or application cookie to the session
+// check. A 401 hands just the sign-in flow to Public. Every protected
+// operation goes from Angie to Management with a single-use grant.
+fn console_locations(via_host: bool) -> String {
+    let outer = if via_host {
+        r#"location = /api { return 404; }
 location ^~ /api/ { return 404; }
 location = /metrics { return 404; }
 location = /_gate/setup { return 404; }
@@ -260,19 +264,144 @@ location / {
     auth_request /_nrg/check/0;
     recursive_error_pages on;
     auth_request_set $ysnp_visitor $upstream_http_x_gate_visitor;
-    proxy_pass http://unix:/run/console/http.sock;
-    proxy_http_version 1.1;
-    proxy_set_header Host $http_host;
-    proxy_set_header X-Gate-Visitor $ysnp_visitor;
-    proxy_set_header Authorization "";
+    root /;
+    try_files /_ysnp_absent @ysnp_console;
+}
+location @ysnp_console"#
+    } else {
+        "location /"
+    };
+    let (entry, visitor, forwarded, real, authorization) = if via_host {
+        ("host", "$ysnp_visitor", "\"\"", "\"\"", "\"\"")
+    } else {
+        (
+            "port",
+            "$remote_addr",
+            "$http_x_forwarded_for",
+            "$http_x_real_ip",
+            "$http_authorization",
+        )
+    };
+    let identity = format!(
+        r#"proxy_http_version 1.1;
     proxy_set_header Connection close;
+    proxy_buffer_size 16k;
+    proxy_buffers 4 16k;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Gate-Visitor {visitor};
+    proxy_set_header X-Ysnp-Entry {entry};
+    proxy_set_header X-Forwarded-For {forwarded};
+    proxy_set_header X-Real-IP {real};
     proxy_ignore_headers X-Accel-Redirect;
+    proxy_hide_header X-Ysnp-Key;
+    proxy_hide_header X-Ysnp-Deny;
     proxy_cache off;
     proxy_next_upstream off;
     proxy_redirect off;
+    proxy_intercept_errors off;"#
+    );
+    format!(
+        r#"client_max_body_size 100m;
+location = /_nrg/console-auth {{
+    internal;
+    {identity}
+    proxy_pass_request_headers off;
+    proxy_pass_request_body off;
+    proxy_method GET;
+    proxy_set_header Content-Length "";
+    proxy_set_header X-Ysnp-Method $ysnp_console_method;
+    proxy_set_header X-Ysnp-Uri $request_uri;
+    proxy_set_header Cookie "$ysnp_console_ticket; $ysnp_console_csrf";
+    proxy_pass http://unix:/run/console/auth.sock:/check;
+}}
+{outer} {{
+    set $ysnp_console_method $request_method;
+    auth_request /_nrg/console-auth;
+    auth_request_set $ysnp_console_key $upstream_http_x_ysnp_key;
+    auth_request_set $ysnp_console_denial $upstream_http_x_ysnp_deny;
+    recursive_error_pages on;
+    error_page 401 = @ysnp_signin;
+    error_page 403 = @ysnp_console_denied;
+    error_page 500 502 503 504 = @ysnp_console_unavailable;
+    {identity}
+    proxy_set_header X-Ysnp-Method "";
+    proxy_set_header X-Ysnp-Uri "";
+    proxy_set_header X-Ysnp-Key $ysnp_console_key;
+    proxy_set_header Authorization {authorization};
     proxy_read_timeout 1250s;
+    proxy_pass http://unix:/run/console/http.sock;
+}}
+location @ysnp_signin {{
+    {identity}
+    proxy_pass_request_headers off;
+    proxy_set_header Content-Type $http_content_type;
+    proxy_set_header Origin $http_origin;
+    proxy_set_header X-CSRF-Token $http_x_csrf_token;
+    proxy_set_header Cookie $http_cookie;
+    error_page 500 502 503 504 = @ysnp_console_unavailable;
+    proxy_set_header X-Ysnp-Method "";
+    proxy_set_header X-Ysnp-Uri "";
+    proxy_set_header X-Ysnp-Key "";
+    proxy_set_header Authorization "";
+    proxy_pass http://unix:/run/console/auth.sock;
+}}
+location @ysnp_console_redirect {{
+    add_header Cache-Control no-store always;
+    return 200 "";
+}}
+location @ysnp_console_denied {{
+    default_type text/plain;
+    set $ysnp_empty "";
+    error_page 303 @ysnp_console_redirect;
+    add_header Cache-Control no-store always;
+    if ($ysnp_console_denial = login) {{ return 303 /login; }}
+    if ($ysnp_console_denial = verify) {{ return 303 /_gate/verify; }}
+    if ($ysnp_console_denial = setup) {{ return 303 /_gate/setup; }}
+    if ($ysnp_console_denial = account) {{ return 303 /account; }}
+    if ($ysnp_console_denial = hidden) {{ return 404 $ysnp_empty; }}
+    if ($ysnp_console_denial = wrong) {{ return 421 $ysnp_empty; }}
+    if ($ysnp_console_denial = close) {{ return 444; }}
+    return 403 $ysnp_empty;
+}}
+location @ysnp_console_unavailable {{
+    default_type text/plain;
+    return 503 'Request failed';
+}}
+"#
+    )
+}
+
+const CONSOLE_COOKIES: &str = r#"map $http_cookie $ysnp_console_ticket {
+    default "";
+    "~(?:^|;[ ]*)(__Host-ysnp_updates=[0-9A-Fa-f]{64})(?:;|$)" $1;
+}
+map $http_cookie $ysnp_console_csrf {
+    default "";
+    "~(?:^|;[ ]*)(__Host-ysnp_csrf=[0-9A-Fa-f]{64})(?:;|$)" $1;
 }
 "#;
+
+fn management_port(ipv6: bool) -> String {
+    let bind = listen(81, "ssl", ipv6);
+    let locations = console_locations(false);
+    format!(
+        r#"{CONSOLE_COOKIES}
+server {{
+{bind}
+server_name _;
+absolute_redirect off;
+access_log off;
+error_log stderr emerg;
+ssl_protocols TLSv1.2 TLSv1.3;
+ssl_certificate /run/config/management.pem;
+ssl_certificate_key /run/config/management.key;
+error_page 400 403 404 405 408 413 414 421 429 494 495 496 497 500 501 502 503 504 505 @ysnp_console_error;
+location @ysnp_console_error {{ default_type text/plain; return 200 'Request failed'; }}
+{locations}
+}}
+"#
+    )
+}
 
 // Angie records only server-selected numeric IDs. Never derive a metric
 // name from an SNI field, a request header or a path.
@@ -789,7 +918,7 @@ return 401 'Request failed';
                 server +=
                     "location @ysnp_stream { absolute_redirect off; return 303 /_gate/stream; }\n";
             } else if console {
-                server += MANAGEMENT;
+                server += &console_locations(true);
             } else {
                 if row["type"] == "proxy" && !inactive(row, "target") {
                     let host =
@@ -975,6 +1104,7 @@ pub fn render(data: &GatewayData, ipv6: bool) -> Result<Routes> {
         result.config += "quic_gso on;\n";
     }
     result.config += &custom.text;
+    result.config += &management_port(ipv6);
     result.config += &defaults(s, status, quic, native, ipv6, &mut result.files)?;
     let mut renderer = Renderer {
         settings: s,

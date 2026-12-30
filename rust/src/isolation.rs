@@ -332,7 +332,7 @@ pub fn angie(slot: crate::engine::Slot) -> Result<()> {
                 return Err("invalid certificate path".into());
             }
             inputs.push(format!("/run/config/{name}"));
-        } else if asset(name) {
+        } else if matches!(name, "management.pem" | "management.key") || asset(name) {
             if inputs.len() >= 2564 {
                 return Err("generated asset limit".into());
             }

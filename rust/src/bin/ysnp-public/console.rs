@@ -1,13 +1,11 @@
-//! Public sign-in for the console. This instance is isolated from the
-//! application renderer. It can accept on two inherited listeners and ask
-//! the private authority about a session. It cannot open files or sockets.
+//! Public renders sign-in and setup forms and authorizes Angie subrequests.
+//! Only the isolated preview owns a TCP listener.
 use super::{inherited, sandbox, signin};
 use std::{
-    collections::BTreeMap,
     io::{self, Read, Write},
     net::{IpAddr, TcpListener, TcpStream},
     os::{
-        fd::{AsRawFd, FromRawFd},
+        fd::FromRawFd,
         unix::net::{UnixListener, UnixStream},
     },
     sync::{Arc, Barrier, Mutex},
@@ -17,124 +15,6 @@ use ysnp::{Result, console::*, isolation, throttle::FailureReplies};
 use zeroize::Zeroizing;
 type Data = Zeroizing<Vec<u8>>;
 
-struct Head {
-    proof: Proof,
-    path: String,
-    read: bool,
-    head: bool,
-    length: usize,
-    used: usize,
-    bytes: Data,
-}
-impl Head {
-    fn read(stream: &mut impl Read, peer: Option<IpAddr>) -> Result<Option<Self>> {
-        let mut bytes = Zeroizing::new(vec![0; HEAD]);
-        let mut used = 0;
-        let end = loop {
-            // Browsers can open an extra TLS connection before they have a
-            // request for it. Never queue a 403 on a completely idle socket:
-            // a later navigation could receive it as its own response.
-            let n = match stream.read(&mut bytes[used..]) {
-                Ok(0) | Err(_) if used == 0 => return Ok(None),
-                result => result?,
-            };
-            if n == 0 {
-                return Err("incomplete header".into());
-            }
-            let start = used.saturating_sub(3);
-            used += n;
-            if let Some(at) = bytes[start..used].windows(4).position(|w| w == b"\r\n\r\n") {
-                break start + at + 4;
-            }
-        };
-        let mut headers = [httparse::EMPTY_HEADER; 32];
-        let mut r = httparse::Request::new(&mut headers);
-        if r.parse(&bytes[..end])? != httparse::Status::Complete(end) || r.version != Some(1) {
-            return Err("unsupported HTTP request".into());
-        }
-        let path = r.path.ok_or("missing path")?.to_owned();
-        let head = r.method == Some("HEAD");
-        let read = head || r.method == Some("GET");
-        let mut values = BTreeMap::new();
-        for field in r.headers.iter() {
-            let name = field.name.to_ascii_lowercase();
-            if name == "transfer-encoding"
-                || values
-                    .insert(name, std::str::from_utf8(field.value)?)
-                    .is_some()
-            {
-                return Err("ambiguous request".into());
-            }
-        }
-        let raw = values.get("content-length").copied().unwrap_or("0");
-        if !raw.bytes().all(|b| b.is_ascii_digit()) {
-            return Err("invalid length".into());
-        }
-        let length = raw.parse::<usize>()?;
-        if length > ysnp::OPERATION_LIMIT || (read && length != 0) || used > end + length {
-            return Err("invalid request size".into());
-        }
-        let host = *values.get("host").ok_or("missing host")?;
-        let authority = host.parse::<ureq::http::uri::Authority>()?;
-        let hostname = authority
-            .host()
-            .trim_start_matches('[')
-            .trim_end_matches(']')
-            .to_ascii_lowercase();
-        if host.contains('@')
-            || !ysnp::management::valid_host(&hostname, false)
-            || authority.port().is_some() && authority.port_u16().is_none_or(|p| p == 0)
-        {
-            return Err("invalid host".into());
-        }
-        let mut cookies = BTreeMap::new();
-        if let Some(header) = values.get("cookie") {
-            for part in header.split(';') {
-                let (name, value) = part.trim().split_once('=').ok_or("malformed cookie")?;
-                if matches!(name, COOKIE | CSRF | LOGIN_CSRF)
-                    && (value.len() != 64
-                        || !value.bytes().all(|c| c.is_ascii_hexdigit())
-                        || cookies.insert(name, value).is_some())
-                {
-                    return Err("ambiguous cookie".into());
-                }
-            }
-        }
-        let (peer, forwarded, real) = match peer {
-            Some(address) => (
-                address,
-                values.get("x-forwarded-for").map(|v| v.to_string()),
-                values.get("x-real-ip").map(|v| v.to_string()),
-            ),
-            None => (
-                ysnp::access::address(
-                    values
-                        .get("x-gate-visitor")
-                        .ok_or("missing Angie visitor")?,
-                )?,
-                None,
-                None,
-            ),
-        };
-        let proof = Proof {
-            peer,
-            hostname,
-            forwarded,
-            real,
-            ticket: cookies.get(COOKIE).copied().unwrap_or_default().into(),
-            csrf: cookies.get(CSRF).copied().unwrap_or_default().into(),
-        };
-        Ok(Some(Self {
-            proof,
-            path,
-            read,
-            head,
-            length: end + length,
-            used,
-            bytes,
-        }))
-    }
-}
 struct Reply {
     body: Data,
     attachment: Data,
@@ -193,6 +73,47 @@ fn asset(path: &str, state: State) -> Option<String> {
         content.len()
     ))
 }
+// A failed check can only choose a fixed denial or one of the local
+// sign-in views. Never echo a browser-provided value in a control header.
+fn authorize(link: &mut UnixStream, check: &Head, state: State) -> Result<Reply> {
+    let (method, uri) = check.probe.as_ref().ok_or("missing auth request")?;
+    let read = matches!(method.as_str(), "GET" | "HEAD");
+    if let Some(deny) = denial(state, uri, read, check.via_host) {
+        let header = format!("X-Ysnp-Deny: {}\r\n", deny.name());
+        return Ok(Reply::local(response("403 Forbidden", &header, ""), false));
+    }
+    if public_form(state, uri, read) {
+        return Ok(Reply::local(response("401 Unauthorized", "", ""), false));
+    }
+    let reject = || Reply::local(response("403 Forbidden", "", ""), false);
+    if !matches!(state, State::Signed | State::ChangePassword) {
+        return Ok(reject());
+    }
+    let mut random = Zeroizing::new([0u8; 32]);
+    if ysnp::tls_provider()
+        .secure_random
+        .fill(&mut *random)
+        .is_err()
+    {
+        return Ok(reject());
+    }
+    let mut key = Zeroizing::new(String::with_capacity(64));
+    for byte in random.iter() {
+        use std::fmt::Write as _;
+        write!(&mut *key, "{byte:02x}")?;
+    }
+    let grant = Grant::bind(&key, &check.proof, check.via_host, method, uri)?;
+    link.write_all(b"K")?;
+    json(link, &grant)?;
+    let mut ready = [0];
+    link.read_exact(&mut ready)?;
+    if ready != [b'K'] {
+        return Ok(reject());
+    }
+    let header = Zeroizing::new(format!("X-Ysnp-Key: {}\r\n", key.as_str()));
+    Ok(Reply::local(response("200 OK", &header, ""), false))
+}
+
 fn transact(link: &mut UnixStream, stream: &mut impl Read, peer: Option<IpAddr>) -> Result<Reply> {
     let invalid = || Reply::local(response("403 Forbidden", "", ""), false);
     let mut req = match Head::read(stream, peer) {
@@ -200,11 +121,20 @@ fn transact(link: &mut UnixStream, stream: &mut impl Read, peer: Option<IpAddr>)
         Ok(None) => return Ok(Reply::local(String::new(), false)),
         Err(_) => return Ok(invalid()),
     };
+    if peer.is_none() && req.key.is_some() {
+        return Ok(invalid());
+    }
     link.write_all(b"P")?;
-    json(link, &req.proof)?;
+    json(link, &(req.via_host, &req.proof))?;
     let state: State = serde_json::from_slice(&frame(link, 128)?)?;
-    if let Some(reply) = admission(state, &req.path, req.read, peer.is_none()) {
+    if req.probe.is_some() {
+        return authorize(link, &req, state);
+    }
+    if let Some(reply) = admission(state, &req.path, req.read, req.via_host) {
         return Ok(Reply::local(reply, req.head));
+    }
+    if peer.is_none() && (!public_form(state, &req.path, req.read) || req.length > HEAD + 32768) {
+        return Ok(invalid());
     }
     if req.read
         && state != State::Preview
@@ -212,8 +142,7 @@ fn transact(link: &mut UnixStream, stream: &mut impl Read, peer: Option<IpAddr>)
     {
         return Ok(Reply::local(data, req.head));
     }
-    // No API bearer, authorization header or request body crosses the
-    // private link until Public has checked the authority's decision.
+    // In production only the admitted login and setup forms use this channel.
     req.bytes.resize(req.length, 0);
     if stream.read_exact(&mut req.bytes[req.used..]).is_err() {
         return Ok(invalid());
@@ -296,33 +225,18 @@ impl Cache {
 }
 
 struct Front {
-    tcp: TcpListener,
+    tcp: Option<TcpListener>,
     proxy: Option<UnixListener>,
     tls: Mutex<Cache>,
     failures: FailureReplies,
 }
 
 impl Front {
-    fn worker(&self, mut link: UnixStream, index: usize) -> Result<()> {
+    fn worker(&self, mut link: UnixStream) -> Result<()> {
         link.write_all(b"P")?;
-        if index >= DIRECT {
-            let proxy = self.proxy.as_ref().ok_or("missing Angie listener")?;
+        if let Some(proxy) = &self.proxy {
             for socket in proxy.incoming().flatten() {
-                let mut peer: libc::ucred = unsafe { std::mem::zeroed() };
-                let mut len = size_of::<libc::ucred>() as libc::socklen_t;
-                if unsafe {
-                    libc::getsockopt(
-                        socket.as_raw_fd(),
-                        libc::SOL_SOCKET,
-                        libc::SO_PEERCRED,
-                        (&mut peer as *mut libc::ucred).cast(),
-                        &mut len,
-                    )
-                } != 0
-                    || len as usize != size_of::<libc::ucred>()
-                    || peer.uid != 100
-                    || peer.gid != 101
-                {
+                if !angie_peer(&socket) {
                     continue;
                 }
                 let wait = Some(Duration::from_secs(8));
@@ -335,7 +249,12 @@ impl Front {
             return Err("Angie listener stopped".into());
         }
         loop {
-            let (socket, addr) = match self.tcp.accept() {
+            let (socket, addr) = match self
+                .tcp
+                .as_ref()
+                .ok_or("missing preview listener")?
+                .accept()
+            {
                 Ok(value) => value,
                 Err(e)
                     if matches!(
@@ -379,18 +298,18 @@ pub(super) fn serve(live: bool) -> Result<()> {
     {
         return Err("private Public service required".into());
     }
-    let tcp = unsafe { TcpListener::from_raw_fd(3) };
-    if tcp.local_addr()?.port() != if live { 81 } else { 8181 } {
-        return Err("unexpected Public listener".into());
-    }
-    let proxy = if live {
-        inherited(4, true)?;
-        Some(unsafe { UnixListener::from_raw_fd(4) })
+    let (tcp, proxy) = if live {
+        inherited(3, true)?;
+        (None, Some(unsafe { UnixListener::from_raw_fd(3) }))
     } else {
-        None
+        let tcp = unsafe { TcpListener::from_raw_fd(3) };
+        if tcp.local_addr()?.port() != 8181 {
+            return Err("unexpected preview listener".into());
+        }
+        (Some(tcp), None)
     };
     let count = workers(live);
-    let base = if live { 5 } else { 4 };
+    let base = 4;
     let mut links = Vec::with_capacity(count);
     for fd in base..base + count as i32 {
         inherited(fd, false)?;
@@ -420,7 +339,7 @@ pub(super) fn serve(live: bool) -> Result<()> {
     });
     let barrier = Arc::new(Barrier::new(count));
     let first = links.remove(0);
-    for (i, link) in links.into_iter().enumerate() {
+    for link in links {
         let server = server.clone();
         let barrier = barrier.clone();
         std::thread::Builder::new()
@@ -429,7 +348,7 @@ pub(super) fn serve(live: bool) -> Result<()> {
             .spawn(move || {
                 barrier.wait();
                 barrier.wait();
-                if server.worker(link, i + 1).is_err() {
+                if server.worker(link).is_err() {
                     unsafe { libc::_exit(1) }
                 }
             })?;
@@ -437,7 +356,7 @@ pub(super) fn serve(live: bool) -> Result<()> {
     barrier.wait();
     sandbox()?;
     barrier.wait();
-    server.worker(first, 0)
+    server.worker(first)
 }
 
 #[test]
@@ -458,7 +377,7 @@ fn public_withholds_anonymous_api_headers_and_bodies() -> Result<()> {
         ] {
             assert!(!data.contains(input));
         }
-        let proof: Proof = serde_json::from_slice(&fields).unwrap();
+        let (_, proof): (bool, Proof) = serde_json::from_slice(&fields).unwrap();
         assert_eq!(proof.peer.to_string(), "192.0.2.3");
         json(&mut authority, &State::Guest).unwrap();
         assert_eq!(authority.read(&mut tag).unwrap(), 0);
@@ -504,5 +423,51 @@ fn an_unused_preconnection_sends_no_http_reply() -> Result<()> {
             .body
             .starts_with(b"HTTP/1.1 403")
     );
+    Ok(())
+}
+
+#[test]
+fn public_issues_a_key_only_after_private_session_approval() -> Result<()> {
+    for state in [State::Guest, State::Factor, State::Signed] {
+        let (mut link, mut authority) = UnixStream::pair()?;
+        let worker = std::thread::spawn(move || {
+            let mut tag = [0];
+            authority.read_exact(&mut tag).unwrap();
+            assert_eq!(tag, [b'P']);
+            let fields = frame(&mut authority, 8192).unwrap();
+            let (via, proof): (bool, Proof) = serde_json::from_slice(&fields).unwrap();
+            assert!(via);
+            json(&mut authority, &state).unwrap();
+            if state != State::Signed {
+                assert_eq!(authority.read(&mut tag).unwrap(), 0);
+                return None;
+            }
+            authority.read_exact(&mut tag).unwrap();
+            assert_eq!(tag, [b'K']);
+            let grant: Grant =
+                serde_json::from_slice(&frame(&mut authority, 512).unwrap()).unwrap();
+            authority.write_all(b"K").unwrap();
+            Some((proof, grant))
+        });
+        let mut wire=b"GET /check HTTP/1.1\r\nHost: console.example.org\r\nX-Gate-Visitor: 192.0.2.3\r\nX-Ysnp-Entry: host\r\nX-Ysnp-Method: GET\r\nX-Ysnp-Uri: /monitoring/live\r\n\r\n".as_slice();
+        let reply = transact(&mut link, &mut wire, None)?;
+        drop(link);
+        let value = std::str::from_utf8(&reply.body)?;
+        let key = value
+            .lines()
+            .find_map(|line| line.strip_prefix("X-Ysnp-Key: "));
+        if let Some((proof, grant)) = worker.join().unwrap() {
+            let check = Grant::bind(
+                key.ok_or("missing key")?,
+                &proof,
+                true,
+                "GET",
+                "/monitoring/live",
+            )?;
+            assert!(check.id == grant.id && check.scope == grant.scope);
+        } else {
+            assert!(key.is_none() && value.starts_with("HTTP/1.1 403 "));
+        }
+    }
     Ok(())
 }

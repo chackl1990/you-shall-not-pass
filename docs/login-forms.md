@@ -22,7 +22,7 @@ Start with the [operator guide](auth.md) for enrollment and account settings. Th
 
 The outer gate maps its routes to the internal gateway handlers and uses separate cookies including `__Host-nrg_access`. Passing it confers no console rights. Derive the service from the validated route and configuration. Never accept a service ID or role from a hidden field as proof of access.
 
-[Public](../rust/src/bin/ysnp-public.rs) handles console sign-in, setup and second-factor pages. Its console process accepts HTTPS on port 81 and requests on Angie's private console socket. It asks [Management](../rust/src/bin/ysnp-management/ingress.rs) for permission before forwarding protected requests over inherited socket pairs. Management checks each ticket again and keeps the password verifiers and session store private.
+[Public](../rust/src/bin/ysnp-public.rs) handles console sign-in, setup and second-factor pages. On both port 81 and the management hostname, Angie asks Public to check the session with [Management](../rust/src/bin/ysnp-management/ingress.rs) over a private socket pair. Public grants a single-use key for each authorized request. Angie sends the request body to Management and returns the response directly. Management keeps the password verifiers and session store private.
 
 Application and stream sign-in use a separate Public process. The [gateway](../rust/src/bin/ysnp-management/gateway.rs) validates application credentials and scoped sessions independently.
 

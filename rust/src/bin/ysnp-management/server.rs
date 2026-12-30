@@ -1531,14 +1531,26 @@ pub(super) fn serve() -> Result<()> {
         link.peer_addr()?;
         links.push(link);
     }
-    if live {
+    let http = if live {
+        if unsafe { libc::fcntl(last + 1, libc::F_GETFD) } < 0 {
+            return Err("missing Angie console socket".into());
+        }
+        let listener = unsafe { UnixListener::from_raw_fd(last + 1) };
+        if listener.local_addr()?.as_pathname()
+            != Some(std::path::Path::new("/opt/angie/run/console/http.sock"))
+        {
+            return Err("invalid Angie listener".into());
+        }
         if unsafe { libc::fcntl(last, libc::F_GETFD) } < 0 {
             return Err("missing listener event channel".into());
         }
         ysnp::logbook::report_denials(unsafe {
             std::os::unix::net::UnixDatagram::from_raw_fd(last)
         })?;
-    }
+        Some(listener)
+    } else {
+        None
+    };
     let tls = Arc::new(Mutex::new(ingress::identity(&mut snapshot, 1)?));
     let listener = UnixListener::bind(SOCKET)?;
     let mut store = super::console_store()?;
@@ -1562,7 +1574,7 @@ pub(super) fn serve() -> Result<()> {
         .name("console-tokens".into())
         .spawn(move || tokens(listener, state))?;
     // Never mark an update or a restore ready until every Public worker
-    // has entered its sandbox. No TCP or Angie listener is open here.
+    // has entered its sandbox. No management TCP listener is open here.
     for link in &mut links {
         link.set_read_timeout(Some(Duration::from_secs(25)))?;
         link.set_write_timeout(Some(Duration::from_secs(15)))?;
@@ -1573,14 +1585,21 @@ pub(super) fn serve() -> Result<()> {
         }
         link.set_read_timeout(None)?;
     }
+    let grants = if let Some(listener) = http {
+        let grants = Arc::new(ingress::Grants::default());
+        ingress::listen(listener, console.clone(), tls.clone(), grants.clone())?;
+        Some(grants)
+    } else {
+        None
+    };
     let first = links.remove(0);
-    for (i, link) in links.into_iter().enumerate() {
-        let via_host = i + 1 >= console::DIRECT;
+    for link in links {
+        let grants = grants.clone();
         let (console, cache) = (console.clone(), tls.clone());
         std::thread::Builder::new()
             .name("console-private".into())
             .spawn(move || {
-                if ingress::serve(link, console, cache, managed, via_host).is_err() {
+                if ingress::serve(link, console, cache, managed, grants).is_err() {
                     eprintln!("Public console channel closed.");
                     unsafe { libc::_exit(1) }
                 }
@@ -1589,7 +1608,7 @@ pub(super) fn serve() -> Result<()> {
     let mut startup = unsafe { UnixStream::from_raw_fd(0) };
     startup.write_all(b"M")?;
     drop(startup);
-    ingress::serve(first, console, tls, managed, false)
+    ingress::serve(first, console, tls, managed, grants)
 }
 
 #[cfg(test)]

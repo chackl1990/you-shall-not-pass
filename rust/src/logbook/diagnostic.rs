@@ -275,7 +275,9 @@ const HINTS: &[(&str, &str)] = &[
 
 fn category(head: &str) -> &'static str {
     if head.starts_with("connect() to unix:") && head.contains("while connecting to upstream") {
-        if head.starts_with("connect() to unix:/run/config/public.sock ") {
+        if head.starts_with("connect() to unix:/run/config/public.sock ")
+            || head.starts_with("connect() to unix:/run/console/auth.sock ")
+        {
             return "Public unavailable";
         }
         if ["/run/gateway/checks.sock", "/run/console/http.sock"]

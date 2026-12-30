@@ -161,6 +161,11 @@ case "$revision" in
     *) [ "${#revision}" -eq 40 ] || revision=unknown ;;
 esac
 ysnp_build_image() {
+    if [ -n "${YSNP_RELEASE_TAG:-}" ]; then
+        set -- "$@" --label "org.opencontainers.image.revision=$revision" \
+            --label "org.opencontainers.image.version=$YSNP_RELEASE_TAG" \
+            --label "org.opencontainers.image.source=https://github.com/chackl1990/you-shall-not-pass"
+    fi
     docker buildx build --builder "$builder" "$@" --tag "$image" \
         --build-arg "GATE_REVISION=$revision" \
         --file dockerbuild/rust/Dockerfile .

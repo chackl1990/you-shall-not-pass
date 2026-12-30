@@ -60,7 +60,7 @@ The [builder](rust-migration.md#build-cpu-limit) limits CPU use to half of the D
 
 ### Pull a published image
 
-If your operator supplies a reviewed, compatible image digest, follow [the image installation guide](dockerhub.md#storage-and-upgrades). The image must contain the Rust supervisor and the same runtime layout.
+Use the [Docker Hub image or the architecture-specific Docker archive](dockerhub.md) from the published release. The release workflow packages the binaries and the runtime images. These downloads do not fulfill the separate signature and verification requirements of the in-app updater.
 
 ## Prepare and restart
 

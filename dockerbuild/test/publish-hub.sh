@@ -14,8 +14,8 @@ echo "$*" >>"$RUNNER_TEMP/log"
 case "$*" in
   'load '*|'tag '*|'push '*|'buildx imagetools create '*) ;;
   'login '*) test "$(cat)" = fixture ;;
-  'image inspect gate:'*)
-    arch=${3#gate:}
+  'image inspect chackl/you-shall-not-pass:'*)
+    arch=${3##*-}
     id=$AMD_ID
     if [[ $arch == arm64 ]]; then id=$ARM_ID; arch=${OVERRIDE:-arm64}; fi
     jq -n --arg id "$id" --arg arch "$arch" '[{Os:"linux",Id:$id,Architecture:$arch,Config:{Labels:{"org.opencontainers.image.revision":env.GITHUB_SHA,"org.opencontainers.image.version":env.GITHUB_REF_NAME}}}]' ;;
@@ -32,12 +32,16 @@ esac
 export -f docker
 printf '0.0.1\nprerelease\n' > "$work/tags"
 if OVERRIDE=amd64 bash dockerbuild/publish-hub.sh; then exit 1; fi
-grep -q '^image inspect gate:arm64' "$work/log"
+grep -q '^image inspect chackl/you-shall-not-pass:0.0.1-arm64' "$work/log"
 if grep -q '^login' "$work/log"; then exit 1; fi
 if BROKEN=1 bash dockerbuild/publish-hub.sh; then exit 1; fi
 grep -q 'create -t chackl/you-shall-not-pass:0.0.1 ' "$work/log"
 if grep -q ':prerelease' "$work/log"; then exit 1; fi
 bash dockerbuild/publish-hub.sh
+for arch in amd64 arm64; do
+  grep -Fxq "load -i $work/images/ysnp-$GITHUB_REF_NAME-linux-$arch-docker.tar.gz" "$work/log"
+  grep -Fxq "push --platform linux/$arch chackl/you-shall-not-pass:0.0.1-$arch" "$work/log"
+done
 grep -q 'create -t chackl/you-shall-not-pass:prerelease ' "$work/log"
 if grep -Eq ':latest|fixture' "$work/log"; then exit 1; fi
 printf '0.0.1\n0.0\n0\nlatest\n' > "$work/tags"

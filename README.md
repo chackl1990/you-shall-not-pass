@@ -9,6 +9,8 @@ The Docker service **`ysnp` runs Angie OSS and five Rust executables in one cont
 
 ## Installation
 
+Linux AMD64 and ARM64 images are available from [Docker Hub](https://hub.docker.com/r/chackl/you-shall-not-pass) and as downloads on [GitHub Releases](https://github.com/chackl1990/you-shall-not-pass/releases). For a prebuilt image, follow the [image installation guide](docs/dockerhub.md). To compile from source, follow the steps below.
+
 Use a native Linux AMD64 or ARM64 host, Git, Docker Engine, Compose v2.24.4 or newer and Buildx with the `docker-container` driver. The kernel must provide Landlock ABI 3 or later, seccomp user notification and enforceable cgroup CPU quotas. Linux 6.2 or newer with Landlock enabled is a useful starting point. The installer refuses a build without a verified CPU limit. Some rootless daemons cannot enforce that limit.
 
 The build contacts Docker Hub, the Alpine package mirrors, the Rust package registry, `docker.angie.software` and `download.angie.software`. Use a trusted checkout. The image is built locally from `main`.

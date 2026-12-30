@@ -10,10 +10,10 @@ token=$DOCKERHUB_TOKEN
 unset DOCKERHUB_TOKEN
 declare -A ids digests
 for arch in amd64 arm64; do
-  docker load -i "$RUNNER_TEMP/images/$arch.tar.gz"
+  docker load -i "$RUNNER_TEMP/images/ysnp-$GITHUB_REF_NAME-linux-$arch-docker.tar.gz"
 done
 for arch in amd64 arm64; do
-  ids[$arch]=$(docker image inspect "gate:$arch" | jq -er --arg arch "$arch" --arg sha "$GITHUB_SHA" --arg tag "$GITHUB_REF_NAME" '
+  ids[$arch]=$(docker image inspect "$image:${tags[0]}-$arch" | jq -er --arg arch "$arch" --arg sha "$GITHUB_SHA" --arg tag "$GITHUB_REF_NAME" '
     .[0] | select(.Os == "linux" and .Architecture == $arch and
       .Config.Labels["org.opencontainers.image.revision"] == $sha and
       .Config.Labels["org.opencontainers.image.version"] == $tag) | .Id | select(test("^sha256:[0-9a-f]{64}$"))')
@@ -24,8 +24,7 @@ trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
 printf '%s' "$token" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin
 unset token
 for arch in amd64 arm64; do
-  ref="$image:sha-$GITHUB_SHA-$arch"
-  docker tag "gate:$arch" "$ref"
+  ref="$image:${tags[0]}-$arch"
   docker push --platform "linux/$arch" "$ref"
   digest=$(docker buildx imagetools inspect "$ref" | awk '$1=="Digest:" {print $2}')
   [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]

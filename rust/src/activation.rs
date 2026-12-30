@@ -72,15 +72,38 @@ impl Prepared {
 /// A one-byte request on the private root socket never contains an executable
 /// or a path. The supervisor independently checks the pending operation.
 pub fn restart(operation: u8) -> Result<()> {
+    if !matches!(operation, b'D' | b'R' | b'U' | b'N') {
+        return Err("unsupported restart".into());
+    }
+    request(&[operation])
+}
+pub fn refresh_profile(dir: &Path) -> Result<()> {
+    if dir == Path::new("/data") {
+        request(b"P")?;
+    }
+    Ok(())
+}
+pub fn clear_leases(dir: &Path, id: i64) -> Result<()> {
+    if id <= 0 {
+        return Err("invalid stream".into());
+    }
+    if dir == Path::new("/data") {
+        let mut command = [b'G'; 9];
+        command[1..].copy_from_slice(&id.to_be_bytes());
+        request(&command)?;
+    }
+    Ok(())
+}
+fn request(command: &[u8]) -> Result<()> {
     let mut channel = UnixStream::connect(APPLY)?;
     channel.set_read_timeout(Some(Duration::from_secs(90)))?;
     channel.set_write_timeout(Some(Duration::from_secs(2)))?;
-    channel.write_all(&[operation])?;
+    channel.write_all(command)?;
     channel.shutdown(Shutdown::Write)?;
     let mut answer = [0];
     channel.read_exact(&mut answer)?;
     if answer != [b'K'] {
-        return Err("restart refused".into());
+        return Err("supervisor declined the request".into());
     }
     Ok(())
 }

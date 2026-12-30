@@ -97,6 +97,20 @@ impl Browser {
         })
     }
 
+    pub(super) fn clear_stream(&mut self, id: u64) -> Result<()> {
+        let scope = format!("streams:{id}");
+        self.sessions.retain(|_, s| s.scope != scope);
+        self.expiry
+            .retain(|(_, key)| self.sessions.contains_key(key));
+        self.pending.retain(|_, p| p.identity.scope != scope);
+        self.deadlines
+            .retain(|(_, key)| self.pending.contains_key(key));
+        self.grants
+            .lock()
+            .map_err(|_| "grants unavailable")?
+            .clear(id);
+        Ok(())
+    }
     fn expire(&mut self, now: i64) {
         while let Some(&(expires, key)) = self.expiry.first() {
             if expires > now {

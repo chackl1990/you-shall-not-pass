@@ -268,6 +268,23 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
         "/_gate/logout" => "/logout",
         p => p,
     };
+    // Preserve bookmarks emitted by the management dashboard and the import review.
+    let raw_path = if managed && req.method == Some("GET") {
+        raw_path
+            .strip_suffix("?saved=1")
+            .or_else(|| raw_path.strip_suffix("?log=1"))
+            .filter(|p| {
+                matches!(
+                    *p,
+                    "/certificates" | "/monitoring" | "/backups" | "/settings"
+                ) || p
+                    .strip_prefix("/certificates/")
+                    .is_some_and(|id| record_id(id).is_ok())
+            })
+            .unwrap_or(raw_path)
+    } else {
+        raw_path
+    };
     let is_api = managed && api::path(raw_path);
     let mut filters = BTreeMap::new();
     let mut parent = None;
@@ -275,12 +292,56 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
         (raw_path.to_owned(), i64::MAX)
     } else if managed && req.method == Some("GET") && raw_path == "/certificates?diagnostics=1" {
         ("/certificates".into(), i64::MAX)
-    } else if managed && req.method == Some("GET") && raw_path.starts_with("/certificates?plan=") {
-        let key = record_id(
-            raw_path
-                .strip_prefix("/certificates?plan=")
-                .ok_or("missing plan")?,
-        )?;
+    } else if managed
+        && req.method == Some("GET")
+        && let Some(s) = raw_path
+            .strip_prefix("/certificates/")
+            .filter(|s| !s.starts_with("new?plan="))
+    {
+        match s {
+            "new" => {
+                filters.insert("action".into(), "new".into());
+            }
+            "ca.pem" => {
+                filters.insert("action".into(), "ca".into());
+            }
+            _ => {
+                filters.insert("id".into(), record_id(s)?.to_string());
+            }
+        }
+        ("/certificates".into(), i64::MAX)
+    } else if managed
+        && req.method == Some("POST")
+        && let Some(action) = match raw_path {
+            "/certificates/requests" => Some("requests"),
+            "/certificates/check" => Some("check"),
+            "/certificates/threshold" => Some("divisor"),
+            _ => None,
+        }
+    {
+        filters.insert("action".into(), action.into());
+        ("/certificates".into(), i64::MAX)
+    } else if managed
+        && req.method == Some("POST")
+        && matches!(raw_path, "/monitoring/allow" | "/monitoring/collection")
+    {
+        filters.insert(
+            "action".into(),
+            if raw_path.ends_with("/allow") {
+                "access"
+            } else {
+                "collection"
+            }
+            .into(),
+        );
+        ("/monitoring".into(), i64::MAX)
+    } else if managed
+        && req.method == Some("GET")
+        && let Some(plan) = raw_path
+            .strip_prefix("/certificates?plan=")
+            .or_else(|| raw_path.strip_prefix("/certificates/new?plan="))
+    {
+        let key = record_id(plan)?;
         filters.insert("plan".into(), key.to_string());
         filters.insert("action".into(), "new".into());
         ("/certificates".into(), i64::MAX)
@@ -333,7 +394,7 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
         }
         (Some(m @ ("GET" | "POST")), route) if managed && diagnostics::path(route) => m == "POST",
         (Some("GET"), "/backups" | "/updates/status") if managed => false,
-        (Some("POST"), "/monitoring" | "/backups") if managed => true,
+        (Some("POST"), "/monitoring" | "/backups" | "/resource-confirmation") if managed => true,
         (Some("GET"), "/account") => false,
         (Some("POST"), "/account") => true,
         (
@@ -396,7 +457,7 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
         } else if path == "/dns-providers" {
             3 * ysnp::dns::MAX_DEFINITION + 8192
         } else if ysnp::envelopes::editor(&path) && managed
-            || managed && diagnostics::path(&path)
+            || managed && (diagnostics::path(&path) || path == "/resource-confirmation")
             || path == "/certificates"
             || records::kind(&path).is_some()
         {
@@ -457,6 +518,13 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
     if post {
         for field in std::str::from_utf8(&body)?.split('&') {
             let (k, v) = field.split_once('=').ok_or("malformed form")?;
+            let k = match (raw_path, k) {
+                ("/certificates/threshold", "renewal_divisor") => "fraction",
+                ("/monitoring/allow", "metrics_allow_ids[]" | "metrics_allow_ids%5B%5D") => {
+                    "metrics_allow_ids"
+                }
+                _ => k,
+            };
             if managed && diagnostics::path(&path) && k != "_csrf" {
                 if !diagnostics::allowed(&path, k) || form.insert(k.into(), textarea(v)?).is_some()
                 {
@@ -468,7 +536,8 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
                 records::insert(&mut form, k, decode(v, false)?)?;
                 continue;
             }
-            if records::kind(&path).is_some() && k != "_csrf" {
+            if (records::kind(&path).is_some() || path == "/resource-confirmation") && k != "_csrf"
+            {
                 if !records::allowed(&path, k) {
                     return Err("unknown input".into());
                 }
@@ -585,12 +654,15 @@ fn static_content(path: &str) -> Option<(&'static str, &'static str)> {
     }
     match path {
         "/login/form.css" => Some(("text/css", public!("form.css"))),
+        "/_gate/locations.js" => Some(("text/javascript", public!("locations.js"))),
+        "/_gate/locations.css" => Some(("text/css", public!("locations.css"))),
         "/_gate/certificates.js" => Some(("text/javascript", public!("certificates.js"))),
         "/login/auth.js" => Some(("text/javascript", public!("auth.js"))),
         "/_gate/tabler.min.css" => Some(("text/css", public!("tabler.min.css"))),
         "/_gate/gate.css" => Some(("text/css", public!("gate.css"))),
         "/_gate/tabler.min.js" => Some(("text/javascript", public!("tabler.min.js"))),
         "/_gate/diagnostics.js" => Some(("text/javascript", include_str!("diagnostics.js"))),
+        "/_gate/forms.js" => Some(("text/javascript", include_str!("forms.js"))),
         "/_gate/gate.js" => Some(("text/javascript", include_str!("workspace.js"))),
         "/_gate/mark.svg" => Some(("image/svg+xml", public!("mark.svg"))),
         "/_gate/icon.svg" => Some(("image/svg+xml", public!("icon.svg"))),
@@ -769,6 +841,7 @@ impl Console {
                         | "/streams"
                         | "/locks"
                         | "/security"
+                        | "/resource-confirmation"
                         | "/logs"
                         | "/account"
                         | "/monitoring/history"
@@ -778,6 +851,10 @@ impl Console {
                 return Ok(response("403 Forbidden", "", ""));
             }
             if actor.managed {
+                if r.path == "/resource-confirmation" {
+                    drop(state);
+                    return self.resource_confirmation(&actor.name, &r);
+                }
                 if r.path == "/updates/status" {
                     drop(state);
                     return self.update_status();
@@ -861,7 +938,9 @@ impl Console {
                         &r,
                         actor,
                         peer,
-                        r.post && records::confirm(get("action")),
+                        r.post
+                            && records::confirm(get("action"))
+                            && !(manager && kind == "locks" && get("action") == "delete"),
                     )?;
                     drop(state);
                     return self.records(&editor, &r, kind);

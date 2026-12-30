@@ -324,12 +324,39 @@ impl Context<'_> {
             }
             _ => return Err("invalid record kind".into()),
         }
+        let reset_stream = kind == "streams"
+            && !creating
+            && [
+                "target",
+                "port",
+                "incoming_port",
+                "tcp",
+                "udp",
+                "stream_tls",
+                "certificate_id",
+                "login",
+                "auth_domain",
+                "timeout",
+                "totp_keys",
+                "user_list_ids",
+                "connection_mode",
+                "enabled",
+            ]
+            .iter()
+            .any(|k| row[*k] != old[*k]);
+        if reset_stream {
+            row["grant_revision"] = json!(managed::random_hex::<16>()?);
+        }
         let n = save(self.db, kind, &mut row)?;
         if kind == "users" {
             active_admin(self.db)?;
         }
-        if kind == "streams" && !creating && sensitive(&old, &attrs) {
+        if reset_stream {
             self.db.execute("DELETE FROM leases WHERE stream=?", [n])?;
+            self.db.execute(
+                "DELETE FROM identities WHERE scope=?",
+                [format!("streams:{n}")],
+            )?;
         }
         self.audit(
             if creating { "Created" } else { "Updated" },
@@ -479,6 +506,10 @@ pub enum Change {
         revision: String,
         snapshot: i64,
     },
+    Revoke {
+        id: i64,
+        revision: String,
+    },
     Duplicate {
         id: i64,
         revision: String,
@@ -487,6 +518,7 @@ pub enum Change {
 pub fn execute(dir: &Path, lease: &Lease, name: &str, kind: &str, change: Change) -> Result<Value> {
     use Change::*;
     let mut tls = None;
+    let mut clear = None;
     let result = lease.publish(dir, |db, key| {
         let user = managed::actor(db, name)?;
         let ctx = Context {
@@ -536,6 +568,9 @@ pub fn execute(dir: &Path, lease: &Lease, name: &str, kind: &str, change: Change
                     }
                 }
                 if resource(kind) && (!new_key.trim().is_empty() || !remove_keys.is_empty()) {
+                    if !confirmed {
+                        return Err("confirmation required".into());
+                    }
                     let mut keys = old["totp_keys"].as_array().cloned().unwrap_or_default();
                     remove_keys.sort_unstable();
                     remove_keys.dedup();
@@ -618,9 +653,46 @@ pub fn execute(dir: &Path, lease: &Lease, name: &str, kind: &str, change: Change
                 old.as_object_mut().ok_or("bad revision")?.retain(|k, _| {
                     k == "id" || k == "totp_keys" || fields::keys(kind).contains(&k.as_str())
                 });
+                if kind == "hosts" && old["type"] == "proxy" {
+                    if old.get("upstream_http_version").is_none() {
+                        old["upstream_http_version"] = json!("1.1");
+                    }
+                    if old.get("upstream_verify").is_none() {
+                        old["upstream_verify"] = json!(false);
+                        old["upstream_tls_name"] = json!("");
+                        old["upstream_ca_pem"] = json!("");
+                    }
+                    if old["upstream_insecure"].is_null() {
+                        old["upstream_insecure"] = json!(false);
+                    }
+                    if old["upstream_host"].is_null() {
+                        old["upstream_host"] = json!("");
+                    }
+                }
                 let row = ctx.put(kind, old, false, true)?;
                 ctx.audit("Restored revision", &format!("{kind}:{id}"))?;
                 row
+            }
+            Revoke {
+                id,
+                revision: version,
+            } => {
+                ctx.admin()?;
+                if kind != "streams" {
+                    return Err("invalid resource type".into());
+                }
+                let mut row = ctx.require(kind, id)?;
+                revision(&row, &version)?;
+                row["grant_revision"] = json!(managed::random_hex::<16>()?);
+                save(db, kind, &mut row)?;
+                db.execute("DELETE FROM leases WHERE stream=?", [id])?;
+                db.execute(
+                    "DELETE FROM identities WHERE scope=?",
+                    [format!("streams:{id}")],
+                )?;
+                ctx.audit("Revoked stream access", &format!("streams:{id}"))?;
+                clear = Some(id);
+                return Ok((json!({"id":id}), false));
             }
             Duplicate {
                 id,
@@ -650,8 +722,14 @@ pub fn execute(dir: &Path, lease: &Lease, name: &str, kind: &str, change: Change
         if kind == "settings" {
             tls = Some(certificates::prepare_management(dir, &row, key)?);
         }
-        Ok((reply, true))
+        Ok((reply, kind != "users"))
     })?;
+    if let Some(id) = clear {
+        crate::activation::clear_leases(dir, id)?;
+    }
+    if kind == "users" {
+        crate::activation::refresh_profile(dir)?;
+    }
     if let Some(changes) = tls {
         changes.commit();
     }

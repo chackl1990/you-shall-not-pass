@@ -1,0 +1,131 @@
+<link rel="stylesheet" href="/_gate/locations.css">
+<div class="col-12" id="custom-locations">
+  <div class="d-flex gap-2 flex-wrap align-items-center">
+    <h3 class="mb-0 me-auto">Custom locations</h3>
+    <div class="btn-group" id="location-modes" hidden>
+      <button class="btn btn-sm" type="button" data-mode="visual">Editor</button>
+      <button class="btn btn-sm" type="button" data-mode="json">JSON</button>
+    </div>
+    <button class="btn btn-sm btn-primary" type="button" id="location-add" hidden>+ Add location</button>
+  </div>
+  <p class="form-hint mb-3">The longest matching prefix wins. Use a trailing slash to match a directory. A custom root <code>/</code> replaces the main upstream.</p>
+  <div role="alert" class="alert alert-warning" id="location-issue" hidden></div>
+  <div id="location-visual" hidden>
+    <div id="location-empty" class="py-4 text-secondary text-center border rounded">No custom locations. Requests use the host settings.</div>
+    <div id="location-rows"></div>
+  </div>
+  <div id="location-source">
+    <label class="form-label" for="f-locations">Location JSON array</label>
+    <textarea id="f-locations" name="locations" rows="10" class="form-control font-monospace" spellcheck="false">{locations}</textarea>
+    <p class="form-hint">Changes here are saved with the host. Return to the editor to review supported fields.</p>
+  </div>
+  <template id="location-template">
+    <details class="loc-item border rounded mb-2">
+      <summary class="px-3 py-3">
+        <span class="loc-title fw-semibold font-monospace"></span>
+        <span class="loc-target text-secondary ms-2"></span>
+        <span class="loc-state badge bg-blue-lt ms-2"></span>
+      </summary>
+      <div class="p-3 border-top">
+        <div class="row g-2">
+          <label class="col-12 col-sm-6 col-xl-3">
+            <span class="form-label required">Path prefix</span>
+            <input type="text" data-loc="path" class="form-control font-monospace" placeholder="/api/" spellcheck="false">
+          </label>
+          <label class="col-6 col-sm-3 col-xl-2">
+            <span class="form-label">Scheme</span>
+            <select class="form-select" data-loc="scheme"><option value="http">HTTP</option><option value="https">HTTPS</option></select>
+          </label>
+          <label class="col-6 col-sm-3 col-xl-2 order-xl-1">
+            <span class="form-label required">Port</span>
+            <input type="text" inputmode="numeric" data-loc="port" class="form-control" placeholder="8080">
+          </label>
+          <label class="col-12 col-xl-5">
+            <span class="form-label required">Destination</span>
+            <input type="text" data-loc="target" class="form-control" placeholder="api.internal/v1/" spellcheck="false">
+          </label>
+        </div>
+        <div class="row g-2 mt-2">
+          <label class="col-md-5">
+            <span class="form-label">Access policy</span>
+            <select data-loc="mode" class="form-select">
+              <option value="inherit">Inherit from host</option>
+              <option value="blocked">Block all</option>
+              <option value="none">Network rules only</option>
+              <option value="basic">Basic authentication</option>
+            </select>
+          </label>
+          <div class="col-md-7 d-flex align-items-end"><p class="form-hint loc-advice mb-2"></p></div>
+        </div>
+        <div class="loc-override mt-3" hidden>
+          <div class="row g-3">
+            <div class="col-12">
+              <fieldset class="rule-pair">
+                <legend class="form-label">Default rule</legend>
+                <label class="rule-deny">
+                  <input type="radio" data-policy="default_rule" value="deny">
+                  Deny
+                </label>
+                <label class="rule-allow">
+                  <input type="radio" data-policy="default_rule" value="allow">
+                  Allow
+                </label>
+              </fieldset>
+            </div>
+            <div class="col-12">
+              <fieldset class="rule-pair">
+                <legend class="form-label">If conflict</legend>
+                <label class="rule-deny">
+                  <input type="radio" data-policy="conflict" value="deny">
+                  Deny wins
+                </label>
+                <label class="rule-allow">
+                  <input type="radio" data-policy="conflict" value="allow">
+                  Allow wins
+                </label>
+              </fieldset>
+            </div>
+            <label class="col-12 loc-basic">
+              <span class="form-label">Network and login</span>
+              <select data-policy="logic" class="form-select"><option value="and">AND · Network and login</option><option value="or">OR · Network or login</option></select>
+              <span class="form-hint"><strong>AND</strong> requires a permitted IP and a login. <strong>OR</strong> lets permitted IPs in directly. Other clients can sign in, even on this path’s Deny list.</span>
+            </label>
+            <div class="col-12 rule-deny">
+              <span class="form-label">Deny lists</span>
+              <select aria-label="Deny lists" multiple size="4" class="form-select" data-policy="deny_ids">{lists}</select>
+            </div>
+            <div class="col-12 rule-allow">
+              <span class="form-label">Allow lists</span>
+              <select aria-label="Allow lists" multiple size="4" class="form-select" data-policy="allow_ids">{lists}</select>
+            </div>
+            <div class="col-12 loc-basic">
+              <span class="form-label">Application user lists</span>
+              <select aria-label="Application user lists" multiple size="4" class="form-select" data-policy="user_list_ids">{accounts}</select>
+            </div>
+            <div class="col-12">
+              <label class="form-check">
+                <input type="checkbox" class="form-check-input" data-policy="forward_auth">
+                <span class="form-check-label">Pass the Authorization header to this upstream</span>
+              </label>
+              <div class="form-hint">Enable header forwarding only for a trusted upstream.</div>
+            </div>
+          </div>
+          <div class="alert alert-warning mt-3 mb-0 loc-public" hidden><div>Default Allow with OR lets unmatched IPs access this path without signing in.</div></div>
+        </div>
+        <div class="mt-3 form-hint loc-origin" hidden></div>
+        <details class="mt-3 loc-directives">
+          <summary class="text-secondary">Location directives</summary>
+          <label class="mt-2 d-block">
+            <span class="form-label">Additional Angie directives</span>
+            <textarea class="form-control font-monospace" data-loc="advanced" rows="4" spellcheck="false"></textarea>
+          </label>
+          <div class="form-hint">Review custom directives carefully. They can override the access policy.</div>
+        </details>
+        <div class="d-flex gap-2 justify-content-end mt-3">
+          <button type="button" class="btn btn-sm btn-outline-danger" data-location-remove>Remove location</button>
+        </div>
+      </div>
+    </details>
+  </template>
+</div>
+<script defer src="/_gate/locations.js"></script>

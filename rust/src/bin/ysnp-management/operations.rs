@@ -78,6 +78,12 @@ pub(super) enum Operation {
         slug: String,
         revision: String,
     },
+    Confirmation {
+        kind: String,
+        attrs: Value,
+        revision: String,
+        extra: bool,
+    },
     Records {
         kind: String,
         selected: Option<i64>,
@@ -234,6 +240,25 @@ impl Request {
             History { days } => {
                 store::verified_read(data, |db| ysnp::logbook::history(db, name, days))
             }
+            Confirmation {
+                kind,
+                attrs,
+                revision,
+                extra,
+            } => store::verified_read(data, |db| {
+                use ysnp::management::{digest, id, permitted, resource, sensitive};
+                let actor = managed::actor(db, name)?;
+                if !resource(&kind) {
+                    return Err("invalid resource".into());
+                }
+                let old = managed::get(db, &kind, id(&attrs)?)?;
+                if !permitted(db, &actor, &kind, &old)
+                    || !revision.is_empty() && digest(&old) != revision
+                {
+                    return Err("resource unavailable".into());
+                }
+                Ok(json!({"required":extra || sensitive(&old,&attrs)}))
+            }),
             Records {
                 kind,
                 selected,

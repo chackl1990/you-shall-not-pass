@@ -21,6 +21,7 @@ pub(super) struct Runtime<'a> {
     pub routing: &'a str,
     pub scrape: bool,
     pub telemetry: telemetry::Link,
+    pub grants: std::cell::RefCell<Option<UnixStream>>,
     pub restart_at: std::cell::Cell<Option<Instant>>,
     pub app_restart: std::cell::Cell<bool>,
     pub reserved: std::cell::RefCell<Option<(UnixStream, File)>>,
@@ -110,8 +111,27 @@ impl Runtime<'_> {
     pub fn start(&self, children: &mut Children, file: File) -> Result<()> {
         let mut gateway = root_command(self.dir, "ysnp-management", "gateway");
         inherit(gateway.arg(self.routing).arg(self.dir), &file);
+        let control = if self.routing == "live" {
+            let (control, worker) = UnixStream::pair()?;
+            gateway.stdin(Stdio::from(OwnedFd::from(worker)));
+            Some(control)
+        } else {
+            None
+        };
         children.gateway = gateway.spawn()?.id() as i32;
+        drop(gateway);
         drop(file);
+        if let Some(mut control) = control {
+            control.set_read_timeout(Some(Duration::from_secs(30)))?;
+            control.set_write_timeout(Some(Duration::from_secs(2)))?;
+            let mut ack = [0];
+            control.read_exact(&mut ack)?;
+            if ack != [b'G'] {
+                return Err("gateway did not start".into());
+            }
+            control.set_read_timeout(Some(Duration::from_secs(8)))?;
+            self.grants.replace(Some(control));
+        }
         if children.guard == 0 {
             children.guard = self
                 .guard(self.dir, &self.engine.borrow(), "run")
@@ -221,6 +241,28 @@ impl Runtime<'_> {
         }
         if self.restart_at.get().is_some() {
             let _ = client.write_all(b"X");
+            return Ok(());
+        }
+        if first == [b'P'] {
+            client.read_exact(&mut first)?;
+            send(children.management, libc::SIGUSR1);
+            let _ = client.write_all(b"K");
+            return Ok(());
+        }
+        if first == [b'G'] {
+            let mut request = [0; 9];
+            if client.read_exact(&mut request).is_err() || request[1..] == [0u8; 8] {
+                return Ok(());
+            }
+            if let Some(control) = self.grants.borrow_mut().as_mut() {
+                control.write_all(&request[1..])?;
+                let mut ack = [0];
+                control.read_exact(&mut ack)?;
+                if ack != [b'K'] {
+                    return Err("gateway refused revocation".into());
+                }
+            }
+            let _ = client.write_all(b"K");
             return Ok(());
         }
         if matches!(first[0], b'R' | b'D' | b'U' | b'N') {

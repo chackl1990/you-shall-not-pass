@@ -213,6 +213,9 @@ fn redirect(host: &Value) -> Result<String> {
     Ok(format!("return {code} {url}{suffix};"))
 }
 
+pub(crate) fn validate_tuning(row: &Value) -> Result<()> {
+    tuning(row, &mut String::new(), false)
+}
 fn tuning(host: &Value, out: &mut String, ws: bool) -> Result<()> {
     let Some(tuning) = host.get("tuning") else {
         writeln!(out, "proxy_read_timeout {}s;", if ws { 3600 } else { 60 })?;

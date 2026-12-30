@@ -856,10 +856,23 @@ fn run(dir: &Path, data: Option<GatewayData>, plan: Plan) -> Result<()> {
         verifier: None,
         browser,
     };
+    // Only PID 1 holds the other end. This channel is never passed to Angie,
+    // a renderer or a relay. Commands are fixed-size positive stream IDs.
+    let mut control = if plan.live {
+        use std::os::fd::FromRawFd;
+        let mut channel = unsafe { UnixStream::from_raw_fd(0) };
+        channel.set_read_timeout(Some(Duration::from_secs(3)))?;
+        channel.set_write_timeout(Some(Duration::from_secs(3)))?;
+        channel.write_all(b"G")?;
+        Some(channel)
+    } else {
+        None
+    };
     eprintln!("Active authorization policies: {}", checks.hosts.len());
     let mut fds = [
         socket.as_raw_fd(),
         portal.as_ref().map_or(-1, portal::Portal::fd),
+        control.as_ref().map_or(-1, AsRawFd::as_raw_fd),
     ]
     .map(|fd| libc::pollfd {
         fd,
@@ -871,7 +884,7 @@ fn run(dir: &Path, data: Option<GatewayData>, plan: Plan) -> Result<()> {
             return Err("relay stopped".into());
         }
         let millis = if handler.is_some() { 1000 } else { -1 };
-        if unsafe { libc::poll(fds.as_mut_ptr(), 2, millis) } < 0 {
+        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, millis) } < 0 {
             let error = io::Error::last_os_error();
             if error.kind() == io::ErrorKind::Interrupted {
                 continue;
@@ -880,6 +893,18 @@ fn run(dir: &Path, data: Option<GatewayData>, plan: Plan) -> Result<()> {
         }
         if fds.iter().any(|p| p.revents & !libc::POLLIN != 0) {
             return Err("gateway channel disconnected".into());
+        }
+        if fds[2].revents != 0
+            && let Some(control) = &mut control
+        {
+            let mut raw = [0; 8];
+            control.read_exact(&mut raw)?;
+            let id = u64::from_be_bytes(raw);
+            if id == 0 {
+                return Err("invalid stream request".into());
+            }
+            checks.browser.clear_stream(id)?;
+            control.write_all(b"K")?;
         }
         if fds[1].revents != 0
             && let Some(worker) = &mut portal

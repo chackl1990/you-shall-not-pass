@@ -419,13 +419,35 @@ impl Profile {
             csrf: r.cookies.get(CSRF).ok_or("nonce")?,
             login: None,
         };
-        self.forms.open(
+        let mut fields = self.forms.open(
             &binding,
             r.form.get("_form").ok_or("missing form")?,
             r.form.get("_sealed").ok_or("missing credentials")?,
             Stage::Administration,
             ysnp::store::managed::now(),
-        )
+        )?;
+        // Bind a single-use encrypted confirmation to its action and target,
+        // including the exact revision the user saw. Keep in sync with forms.js.
+        let intent = [
+            "action",
+            "id",
+            "revision",
+            "snapshot",
+            "report",
+            "plan",
+            "certificate",
+            "slug",
+            "sha",
+            "version",
+            "reason",
+            "tag",
+            "source",
+        ]
+        .map(|k| r.form.get(k).map(String::as_str).unwrap_or(""));
+        if fields.remove("intent").as_deref() != Some(&serde_json::to_string(&intent)?) {
+            return Err("action does not match encrypted form".into());
+        }
+        Ok(fields)
     }
     pub(super) fn confirm(
         &mut self,

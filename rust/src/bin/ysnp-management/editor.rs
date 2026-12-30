@@ -5,6 +5,7 @@ use std::net::IpAddr;
 
 pub(super) struct Editor<'a> {
     pub admin: bool,
+    pub confirmed: bool,
     pub name: &'a str,
     pub csrf: &'a str,
     pub factor: bool,
@@ -33,7 +34,7 @@ impl<'a> Editor<'a> {
     }
     pub fn checkbox(&self, field: &str) -> Result<bool> {
         match self.input.get(field).map(String::as_str) {
-            None => Ok(false),
+            None | Some("0") => Ok(false),
             Some("1") => Ok(true),
             _ => Err("invalid checkbox".into()),
         }
@@ -58,7 +59,14 @@ impl Console {
         } else {
             BTreeMap::new()
         };
-        if require {
+        // A label or log preference can be changed without reauthentication.
+        // The writer repeats that decision against the locked, current row.
+        let optional = matches!(r.path.as_str(), "/hosts" | "/streams")
+            && r.form.get("action").is_some_and(|s| s == "save")
+            && r.form.get("id").is_some_and(|s| !s.is_empty())
+            && secrets.get("admin_password").is_none_or(String::is_empty);
+        let confirmed = require && !optional;
+        if confirmed {
             let password = secrets
                 .remove("admin_password")
                 .ok_or("password required")?;
@@ -89,6 +97,7 @@ impl Console {
             state.limits.remember_success("admin", ip, name);
         }
         Ok(Editor {
+            confirmed,
             admin: actor.admin,
             name,
             csrf: r.cookies.get(CSRF).ok_or("missing nonce")?,

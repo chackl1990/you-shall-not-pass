@@ -69,6 +69,12 @@ pub(super) fn parse(path: &str) -> Result<Option<(String, i64, Option<i64>)>> {
     }
 }
 pub(super) fn allowed(path: &str, field: &str) -> bool {
+    if path == "/resource-confirmation" {
+        return !matches!(field, "_sealed" | "_form")
+            && (field == "resource_path"
+                || allowed("/hosts", field)
+                || allowed("/streams", field));
+    }
     let Some(k) = kind(path) else {
         return false;
     };
@@ -141,13 +147,13 @@ fn selections(raw: &str) -> Result<Vec<i64>> {
     }
     Ok(ids)
 }
-fn input(e: &Editor<'_>, kind: &str) -> Result<Value> {
+fn input(form: &BTreeMap<String, String>, kind: &str) -> Result<Value> {
     let mut result = json!({});
-    if !e.get("id").is_empty() {
-        result["id"] = json!(e.id()?);
+    if let Some(raw) = form.get("id").filter(|s| !s.is_empty()) {
+        result["id"] = json!(record_id(raw)?);
     }
     for &k in fields::keys(kind) {
-        let Some(raw) = e.input.get(k) else {
+        let Some(raw) = form.get(k) else {
             continue;
         };
         let s = raw.trim();
@@ -370,6 +376,42 @@ fn section(kind: &str, k: &str) -> &'static str {
     }
 }
 
+fn locations(out: &mut String, row: &Value, view: &Value) -> Result<()> {
+    let choices = |collection: &str| -> Result<String> {
+        let mut html = String::new();
+        for list in view[collection].as_array().into_iter().flatten() {
+            if collection == "user_lists" && list["type"] != "local" {
+                continue;
+            }
+            let (flag, comment) = if list["enabled"] == true {
+                ("", "")
+            } else {
+                ("disabled", " · Disabled")
+            };
+            write!(
+                html,
+                r#"<option value="{}" {flag}>{}{comment}</option>"#,
+                management::id(list)?,
+                text_value(&list["name"])
+            )?;
+        }
+        Ok(html)
+    };
+    let raw = row
+        .get("locations")
+        .map(serde_json::to_string_pretty)
+        .transpose()?
+        .unwrap_or_else(|| "[]".into());
+    write!(
+        out,
+        include_str!("locations.html"),
+        locations = escape(&raw),
+        lists = choices("lists")?,
+        accounts = choices("user_lists")?
+    )?;
+    Ok(())
+}
+
 fn render_field(
     out: &mut String,
     kind: &str,
@@ -378,6 +420,9 @@ fn render_field(
     view: &Value,
     admin: bool,
 ) -> Result<()> {
+    if admin && kind == "hosts" && k == "locations" {
+        return locations(out, row, view);
+    }
     let v = &row[k];
     let label = match (kind, k) {
         ("hosts" | "streams", "name") => "Service name".to_string(),
@@ -399,7 +444,7 @@ fn render_field(
         ("lists", "url") => "HTTPS feed URL".to_string(),
         ("members", "list_id") => "User list".to_string(),
         ("users" | "members", "email") => "Email".to_string(),
-        ("hosts", "tuning") => "Proxy settings · JSON".to_string(),
+        ("hosts", "tuning") => "Proxy settings".to_string(),
         ("hosts", "error_page_mode") => "Gateway error page".to_string(),
         _ => fields::label(k),
     };
@@ -581,6 +626,7 @@ fn render_field(
         out.push_str(r#"<button type="button" class="btn btn-sm mt-2" id="suggest-certificate">Find a matching certificate</button><div class="mt-1" role="status" id="match-result"></div>"#);
     }
     match k{
+        "logic"=>out.push_str(r#"<div class="alert alert-warning mt-2" id="or-warning" hidden>With the default rule set to Allow, OR lets visitors from unmatched addresses in without signing in.</div>"#),
         "otp_bypass_ids"=>out.push_str(r#"<span class="form-hint">Only static IP and network lists can skip the second factor. Management sign-in always requires its own factors.</span>"#),
         "domains"=>out.push_str(r#"<span class="form-hint">Enter one domain or domain/folder per line. Use *.example.org for a wildcard.</span>"#),
         "access_log_paths"=>out.push_str(r#"<span class="form-hint">Use one literal path per line. Credentials and query strings are never logged.</span>"#),
@@ -770,6 +816,7 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
     if row["npm_reset_required"] == true {
         html.push_str(r#"<div class="alert alert-warning">Reset the imported password before enabling this account.</div>"#);
     }
+    let service_type = text_value(&row["type"]);
     let heading_text = if kind == "settings" {
         "Configuration"
     } else if id.is_some() {
@@ -779,7 +826,7 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
     };
     write!(
         html,
-        r#"<form class="card resource-editor" autocomplete="off" data-kind="{kind}" method="post" action="{base}" data-sealed>{versioned}
+        r#"<form class="card resource-editor" autocomplete="off" data-kind="{kind}" data-type="{service_type}" method="post" action="{base}" data-sealed>{versioned}
 <input type="hidden" name="action" value="save"><div class="card-header"><h2 class="card-title me-auto">{heading_text}</h2><a href="{back}" class="btn-close" aria-label="Close"></a></div>"#
     )?;
     for (field, title) in [
@@ -883,7 +930,7 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
                     text_value(key)
                 )?;
             }
-            body.push_str(r#"<div class="col-md-6"><label class="form-label">Create a named TOTP-only key<input class="form-control" name="new_key" maxlength="128"></label></div>"#);
+            body.push_str(r#"<div class="col-md-6" data-field="new_key"><label class="form-label">Create a named TOTP-only key<input class="form-control" name="new_key" maxlength="128"></label></div>"#);
         }
         if name == "Account" && matches!(kind, "users" | "members") {
             let required = if id.is_none() { "required" } else { "" };
@@ -908,17 +955,27 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
     }
     let confirm = e.confirm();
     if writable {
+        let routine = if resource(kind) && id.is_some() {
+            "data-routine"
+        } else {
+            ""
+        };
         write!(
             html,
-            r#"<div class="card-body">{confirm}</div><div class="card-footer d-flex gap-2 justify-content-end"><a href="{back}" class="btn">Cancel</a><button type="submit" class="btn btn-primary">Save</button></div>"#
+            r#"<div class="card-body" {routine}>{confirm}</div><div class="card-footer d-flex gap-2 justify-content-end"><a href="{back}" class="btn">Cancel</a><button type="submit" class="btn btn-primary">Save</button></div>"#
         )?;
     }
     html.push_str("</form>");
     if id.is_some() && kind != "settings" && view["writable"] == true {
         let mut extra = |action: &str, label: &str, class: &str, fields: &str| -> Result<()> {
+            let auth = if kind == "locks" && !admin || matches!(action, "refresh" | "revoke") {
+                ""
+            } else {
+                &confirm
+            };
             write!(
                 html,
-                r#"<details class="card card-body mt-3"><summary>{label}</summary><form method="post" action="{base}" data-sealed>{versioned}<input type="hidden" name="action" value="{action}">{fields}{confirm}<button class="btn {class}">{label}</button></form></details>"#
+                r#"<details class="card card-body mt-3"><summary>{label}</summary><form method="post" action="{base}" data-sealed>{versioned}<input type="hidden" name="action" value="{action}">{fields}{auth}<button class="btn {class}">{label}</button></form></details>"#
             )?;
             Ok(())
         };
@@ -931,6 +988,14 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
             } else {
                 extra("enable", "Enable", "btn-outline-success", "")?;
             }
+        }
+        if admin && kind == "streams" && row["login"] != "none" {
+            extra(
+                "revoke",
+                "Revoke all active browser grants",
+                "btn-outline-danger",
+                "",
+            )?;
         }
         if resource(kind) && admin {
             extra(
@@ -982,6 +1047,46 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
 }
 
 impl Console {
+    pub(super) fn resource_confirmation(&self, actor: &str, r: &Request) -> Result<String> {
+        let target = r.form.get("resource_path").ok_or("missing path")?;
+        let (base, raw) = target.rsplit_once('/').ok_or("invalid path")?;
+        let n = record_id(raw)?;
+        let kind = kind(base)
+            .filter(|k| resource(k))
+            .ok_or("unknown resource")?;
+        if r.form
+            .keys()
+            .any(|k| k != "_csrf" && k != "resource_path" && !allowed(base, k))
+        {
+            return Err("unsupported field".into());
+        }
+        let mut attrs = input(&r.form, kind)?;
+        if attrs.get("id").is_some_and(|id| id != n) {
+            return Err("resource mismatch".into());
+        }
+        attrs["id"] = json!(n);
+        let extra = ["new_key", "remove_keys", "review_import"]
+            .iter()
+            .any(|k| r.form.get(*k).is_some_and(|s| !s.trim().is_empty()));
+        let version = r.form.get("revision").cloned().unwrap_or_default();
+        let reply = self.perform(
+            actor,
+            Operation::Confirmation {
+                kind: kind.into(),
+                attrs,
+                revision: version,
+                extra,
+            },
+        )?;
+        if let Some(required) = reply["required"].as_bool() {
+            Ok(diagnostics::json_reply(
+                "200 OK",
+                &json!({"required":required}),
+            ))
+        } else {
+            Ok(response("403 Forbidden", "", ""))
+        }
+    }
     pub(super) fn records(&self, e: &Editor<'_>, r: &Request, kind: &str) -> Result<String> {
         let base = uri(kind);
         let failure = || {
@@ -1032,7 +1137,7 @@ impl Console {
         }
         let change = match action {
             "save" => {
-                let attrs = input(e, kind)?;
+                let attrs = input(e.input, kind)?;
                 if e.secret("password") != e.secret("confirm") {
                     return Ok(failure());
                 }
@@ -1045,7 +1150,7 @@ impl Console {
                 Change::Save {
                     attrs,
                     revision,
-                    confirmed: true,
+                    confirmed: e.confirmed,
                     password: e.secret("password").into(),
                     reset_totp: e.checkbox("reset_totp")?,
                     review: e.checkbox("review_import")?,
@@ -1055,6 +1160,10 @@ impl Console {
                 }
             }
             "delete" => Change::Delete {
+                id: e.id()?,
+                revision,
+            },
+            "revoke" if kind == "streams" && e.admin => Change::Revoke {
                 id: e.id()?,
                 revision,
             },

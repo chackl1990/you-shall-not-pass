@@ -419,6 +419,7 @@ impl Fields {
                         name.as_str(),
                         "private_key"
                             | "dns_credentials"
+                            | "intent"
                             | "admin_password"
                             | "admin_code"
                             | "password"

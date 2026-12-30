@@ -36,7 +36,7 @@ pub(super) fn allowed(path: &str, k: &str) -> bool {
         _ => false,
     }
 }
-fn json_reply(status: &str, value: &Value) -> String {
+pub(super) fn json_reply(status: &str, value: &Value) -> String {
     response(status, "", &value.to_string()).replacen("text/html;", "application/json;", 1)
 }
 

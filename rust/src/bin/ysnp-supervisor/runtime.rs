@@ -685,6 +685,7 @@ pub(super) fn launch(dir: &Path, mode: &str) -> Result<()> {
             routing,
             scrape,
             telemetry: telemetry::Link::default(),
+            grants: std::cell::RefCell::new(None),
             restart_at: std::cell::Cell::new(None),
             app_restart: std::cell::Cell::new(false),
             reserved: std::cell::RefCell::new(None),

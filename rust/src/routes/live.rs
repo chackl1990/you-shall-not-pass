@@ -389,22 +389,7 @@ fn check_settings(row: &Value, settings: &Value) -> Result<()> {
     {
         return Err("invalid active policy".into());
     }
-    if flag(row, "upstream_keepalive", false)?
-        && (row["type"] != "proxy"
-            || field(row, "scheme", "http")? != "http"
-            || field(row, "upstream_http_version", "1.1")? != "1.1"
-            || row["proxy_redirect"] != false
-            || flag(row, "forward_auth", false)?
-            || !Snippet::parse(field(settings, "advanced_http", "")?)?
-                .text
-                .is_empty()
-            || routes
-                .into_iter()
-                .flatten()
-                .any(|v| v["scheme"] != "http" || v["access"]["forward_auth"] == true))
-    {
-        return Err("invalid upstream keepalive settings".into());
-    }
+    check_keepalive(row, settings)?;
     if row["type"] == "management"
         && (!inactive(row, "manager_ids")
             || !inactive(row, "advanced")
@@ -414,6 +399,33 @@ fn check_settings(row: &Value, settings: &Value) -> Result<()> {
             }))
     {
         return Err("invalid console host".into());
+    }
+    Ok(())
+}
+pub(crate) fn check_keepalive(row: &Value, settings: &Value) -> Result<()> {
+    let routes = row["locations"].as_array();
+    if flag(row, "upstream_keepalive", false)?
+        && (row["type"] != "proxy"
+            || field(row, "scheme", "http")? != "http"
+            || field(row, "upstream_http_version", "1.1")? != "1.1"
+            || row["proxy_redirect"] != false
+            || flag(row, "forward_auth", false)?
+            || !Snippet::parse(field(settings, "advanced_http", "")?)?
+                .text
+                .is_empty()
+            || std::iter::once(row)
+                .chain(routes.into_iter().flatten())
+                .any(|loc| {
+                    !field(loc, "advanced", "")
+                        .and_then(Snippet::parse)
+                        .is_ok_and(|s| s.text.is_empty())
+                })
+            || routes
+                .into_iter()
+                .flatten()
+                .any(|v| v["scheme"] != "http" || v["access"]["forward_auth"] == true))
+    {
+        return Err("invalid upstream keepalive settings".into());
     }
     if row["type"] == "proxy"
         && matches!(field(row, "upstream_http_version", "1.1")?, "2" | "3")

@@ -121,6 +121,15 @@ impl Grants {
             !group.tabs.is_empty()
         });
     }
+    /// Close all active windows for one service without invalidating tabs
+    /// on unrelated streams. Every already-open flow rechecks its cohort.
+    pub fn clear(&mut self, stream: u64) {
+        let size = self.groups.len();
+        self.groups.retain(|(id, _), _| *id != stream);
+        if self.groups.len() != size {
+            self.notify()
+        }
+    }
     pub fn revoke(&mut self, session: Key, uid: Option<i64>) {
         let mut changed = false;
         self.groups.retain(|_, group| {

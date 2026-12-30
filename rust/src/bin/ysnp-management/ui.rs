@@ -257,6 +257,7 @@ pub(super) fn workspace(
   <script src="/_gate/tabler.min.js" defer></script>
   <script src="/_gate/gate.js" defer></script>
   <script src="/_gate/diagnostics.js" defer></script>
+  <script src="/_gate/forms.js" defer></script>
   <script src="/login/auth.js" defer></script>
 </head>
 <body>

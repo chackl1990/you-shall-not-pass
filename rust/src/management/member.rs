@@ -117,7 +117,7 @@ fn fingerprint(db: &Connection, ticket: &Ticket) -> Result<String> {
     {
         return Err("inactive login".into());
     }
-    Ok(digest(&json!([
+    let mut state = json!([
         ticket.scope,
         [
             ticket.skip_otp,
@@ -138,7 +138,14 @@ fn fingerprint(db: &Connection, ticket: &Ticket) -> Result<String> {
             user["force_change"],
             user["admin"]
         ]
-    ])))
+    ]);
+    if ticket.scope.starts_with("streams:") {
+        state
+            .as_array_mut()
+            .unwrap()
+            .push(resource["grant_revision"].clone());
+    }
+    Ok(digest(&state))
 }
 fn credential(
     db: &Connection,

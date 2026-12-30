@@ -30,17 +30,7 @@ pub(super) fn allowed(key: &str) -> bool {
     )
 }
 pub(super) fn confirm(action: &str) -> bool {
-    matches!(
-        action,
-        "issue"
-            | "replace"
-            | "export"
-            | "delete"
-            | "revoke"
-            | "requests"
-            | "divisor"
-            | "propagation"
-    )
+    matches!(action, "replace" | "export" | "delete" | "revoke")
 }
 fn create(e: &Editor<'_>, view: &Value) -> String {
     let mut options = String::new();
@@ -109,11 +99,10 @@ fn create(e: &Editor<'_>, view: &Value) -> String {
     } else {
         "Let’s Encrypt requests are paused. This order will be queued until you switch them on under Certificates."
     };
-    let (sealed, confirmation) = (e.signed(), e.confirm());
+    let sealed = e.signed();
     format!(
         include_str!("certificate.html"),
         sealed = sealed,
-        confirmation = confirmation,
         options = options,
         fields = fields,
         plan_name = escape(view["plan"]["name"].as_str().unwrap_or_default()),
@@ -133,6 +122,8 @@ fn create(e: &Editor<'_>, view: &Value) -> String {
 fn action(e: &Editor<'_>, id: i64, op: &str, title: &str, fields: &str) -> String {
     let (wrapper, hidden, confirmation) = if confirm(op) {
         ("data-sealed", e.signed(), e.confirm())
+    } else if op == "inspect" {
+        ("data-sealed", e.signed(), String::new())
     } else {
         ("", e.plain(), String::new())
     };
@@ -149,7 +140,7 @@ fn action(e: &Editor<'_>, id: i64, op: &str, title: &str, fields: &str) -> Strin
     let form = format!(
         r#"<form class="my-2" method="post" action="/certificates" {wrapper}>{hidden}{record}<input type="hidden" name="action" value="{op}">{fields}{confirmation}<button class="btn btn-sm {class}">{title}</button></form>"#
     );
-    if confirm(op) {
+    if confirm(op) || op == "inspect" {
         format!(r#"<details class="my-2"><summary>{title}</summary>{form}</details>"#)
     } else {
         form
@@ -171,8 +162,41 @@ fn page(e: &Editor<'_>, view: &Value, notice: &str, latest: &str) -> String {
     } else if e.get("action") == "new" && writable {
         html.push_str(&create(e, view));
     } else {
+        let detail = e.get("id").parse::<i64>().ok();
         let enabled = view["requests"] == true;
-        if writable {
+        if detail.is_some() {
+            html.push_str(r#"<a class="btn mb-3" href="/certificates">All certificates</a>"#);
+        }
+        if let Some(info) = view.get("inspection") {
+            let _ = write!(
+                html,
+                r#"<section class="card card-body mb-3"><h2 class="card-title">Certificate inspection</h2><p>No files were changed.</p>
+<dl class="row"><dt class="col-sm-3">Subject</dt><dd class="col-sm-9">{}</dd><dt class="col-sm-3">Issuer</dt><dd class="col-sm-9">{}</dd>
+<dt class="col-sm-3">Domain names</dt><dd class="col-sm-9">{}</dd><dt class="col-sm-3">Valid from</dt><dd class="col-sm-9"><time data-time="{}"></time></dd>
+<dt class="col-sm-3">Expires</dt><dd class="col-sm-9"><time data-time="{}"></time></dd><dt class="col-sm-3">SHA-256</dt><dd class="col-sm-9 text-break"><code>{}</code></dd>
+<dt class="col-sm-3">Private key</dt><dd class="col-sm-9">{}</dd></dl></section>"#,
+                escape(info["cn"].as_str().unwrap_or("")),
+                escape(info["issuer"].as_str().unwrap_or("")),
+                escape(
+                    &info["domains"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                info["dates"]["from"].as_i64().unwrap_or(0),
+                info["dates"]["to"].as_i64().unwrap_or(0),
+                escape(info["sha256"].as_str().unwrap_or("")),
+                if e.secret("private_key").is_empty() {
+                    "Not provided"
+                } else {
+                    "Matches certificate"
+                }
+            );
+        }
+        if writable && detail.is_none() {
             html.push_str(
                 r#"<section class="card card-body mb-3"><div class="d-flex flex-wrap gap-2">"#,
             );
@@ -231,6 +255,9 @@ fn page(e: &Editor<'_>, view: &Value, notice: &str, latest: &str) -> String {
             let Some(id) = row["id"].as_i64() else {
                 continue;
             };
+            if detail.is_some_and(|n| n != id) {
+                continue;
+            }
             let kind = row["type"].as_str().unwrap_or("");
             let status = if row["deferred"] == true {
                 "Queued"
@@ -252,7 +279,7 @@ fn page(e: &Editor<'_>, view: &Value, notice: &str, latest: &str) -> String {
             };
             let _ = write!(
                 html,
-                r#"<tr data-row><td>{id}</td><td class="text-wrap"><strong>{}</strong><div>{names}</div></td><td>{}{}</td><td data-status-id="{id}">{}</td><td>{}</td><td>{}</td><td>"#,
+                r#"<tr data-row><td>{id}</td><td class="text-wrap"><a href="/certificates/{id}"><strong>{}</strong></a><div>{names}</div></td><td>{}{}</td><td data-status-id="{id}">{}</td><td>{}</td><td>{}</td><td>"#,
                 escape(row["name"].as_str().unwrap_or("")),
                 escape(kind),
                 if row["staging"] == true {
@@ -279,6 +306,8 @@ fn page(e: &Editor<'_>, view: &Value, notice: &str, latest: &str) -> String {
                     }
                 }
                 if kind == "import" {
+                    html.push_str(&action(e,id,"inspect","Inspect PEM",r#"<label class="form-label">Certificate chain (PEM)<textarea name="fullchain" required class="form-control" spellcheck="false"></textarea></label>
+<label class="form-label">Private key (optional)<textarea name="private_key" data-secret disabled class="form-control" spellcheck="false"></textarea></label>"#));
                     html.push_str(&action(e,id,"replace","Replace certificate",r#"<label class="form-label">Full chain<textarea name="fullchain" required class="form-control" spellcheck="false"></textarea></label>
 <label class="form-label">Private key (leave empty to keep it)<textarea name="private_key" data-secret disabled class="form-control" spellcheck="false"></textarea></label>"#));
                 }
@@ -299,6 +328,9 @@ fn page(e: &Editor<'_>, view: &Value, notice: &str, latest: &str) -> String {
         }
         html.push_str(r#"</tbody></table></div></section><section class="card card-body"><h2 class="card-title">ACME and DNS request log</h2>"#);
         for event in view["events"].as_array().into_iter().flatten() {
+            if detail.is_some_and(|n| event["certificate_id"] != n) {
+                continue;
+            }
             let _ = write!(
                 html,
                 r#"<div><time data-time="{}"></time> · {} · {}</div>"#,
@@ -324,7 +356,7 @@ impl Console {
     ) -> Result<String> {
         let action = e.get("action");
         let mut notice = "";
-        if post && action != "new" {
+        if (post && !matches!(action, "new" | "inspect")) || action == "ca" {
             let command = match action {
                 "issue" => {
                     let kind = e.get("type");
@@ -421,7 +453,7 @@ impl Console {
                 _ => return Ok(response("303 See Other", "Location: /certificates\r\n", "")),
             }
         }
-        let view = self.perform(
+        let mut view = self.perform(
             e.name,
             if !post && !e.get("plan").is_empty() {
                 Operation::Plan {
@@ -431,6 +463,34 @@ impl Console {
                 Operation::Certificates
             },
         )?;
+        if !e.get("id").is_empty() {
+            let id = e.id()?;
+            let Some(row) = view["records"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|r| r["id"] == id)
+            else {
+                return Ok(response("404 Not Found", "", ""));
+            };
+            if action == "inspect" {
+                if !post || row["type"] != "import" || !e.admin {
+                    return Ok(response("403 Forbidden", "", ""));
+                }
+                let private_key = e.secret("private_key");
+                let info = ysnp::certificates::inspect(
+                    e.get("fullchain"),
+                    (!private_key.is_empty()).then_some(private_key),
+                    false,
+                );
+                match info {
+                    Ok(info) => view["inspection"] = info,
+                    Err(_) => {
+                        notice = "Check the PEM chain, certificate validity and key. No files were changed."
+                    }
+                }
+            }
+        }
         Ok(response(
             "200 OK",
             "",

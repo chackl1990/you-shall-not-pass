@@ -398,6 +398,23 @@ impl Context<'_> {
             {
                 return Err("invalid, reserved or duplicate location".into());
             }
+            if let Some(raw) = route.get("advanced") {
+                field("advanced", raw)?;
+            }
+            choice(route, "scheme", &["http", "https"])?;
+            if row["type"] == "proxy" && row["enabled"] == true {
+                let raw = route["target"].as_str().ok_or("missing location target")?;
+                let (host, path) = raw.split_at(raw.find('/').unwrap_or(raw.len()));
+                if !name(host, false)
+                    || !path.is_empty() && !allowed_path(path)
+                    || !route["port"]
+                        .as_u64()
+                        .or_else(|| route["port"].as_str()?.parse().ok())
+                        .is_some_and(|p| (1..=65535).contains(&p))
+                {
+                    return Err("invalid location destination".into());
+                }
+            }
             let access = &route["access"];
             if access.is_null() {
                 if ["npm_access_list_id", "access_list_id"]
@@ -443,6 +460,12 @@ impl Context<'_> {
                 return Err("invalid location authentication".into());
             }
             self.validate_refs(access)?;
+            if access
+                .get("api_acl_id")
+                .is_some_and(|v| v.as_i64().is_none_or(|n| n < 1))
+            {
+                return Err("invalid location ACL reference".into());
+            }
             if let Some(n) = access["api_acl_id"].as_i64()
                 && acl_policy(&get(self.db, "api_acls", n)?) != *access
             {
@@ -599,7 +622,10 @@ impl Context<'_> {
             return Err("invalid management console host".into());
         }
         self.locations(row)?;
-        crate::routes::pages(row, &get(self.db, "settings", 1)?)?;
+        let settings = get(self.db, "settings", 1)?;
+        crate::routes::validate_tuning(row)?;
+        crate::routes::live::check_keepalive(row, &settings)?;
+        crate::routes::pages(row, &settings)?;
         if row["acme_passthrough"] == true {
             range(row, "acme_port", 1, 65535)?;
         }

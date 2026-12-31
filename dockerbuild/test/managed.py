@@ -290,6 +290,16 @@ def browser_checks(page, base, endpoint, code):
         response = page.goto(base + path)
         assert response.status == 200 and page.locator("#navigation").count(), path
         assert code not in page.content()
+        if path == "/updates":
+            for title in ("Application updates", "Angie OSS Update"):
+                heading = page.get_by_role("heading", name=title, exact=True)
+                section = page.locator("section").filter(has=heading).last
+                assert heading.is_visible()
+                assert section.locator(".badge.bg-danger").inner_text() == "Emergency Update"
+                note = section.locator(".alert-danger").inner_text()
+                assert "Back up all data" in note and "critical security vulnerability" in note
+                assert "temporary" in note and "Docker host" in note and "recreate the container" in note
+            print("PASS emergency update notices and Docker host instructions")
     print("PASS first administrator and authenticated navigation")
     metrics_policy(page, base, endpoint, password)
     monitor_pause(page, base, endpoint, password)

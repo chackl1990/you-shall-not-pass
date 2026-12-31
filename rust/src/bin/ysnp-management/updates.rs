@@ -3,6 +3,8 @@
 use super::{editor::Editor, ui::escape, *};
 use std::fmt::Write as _;
 
+const EMERGENCY_CONFIRMATION: &str = "Back up all data first. This emergency fix is temporary. You must still recreate the container with the patched image on the Docker host.";
+
 fn text(v: &Value) -> String {
     v.as_str().map(escape).unwrap_or_else(|| "—".into())
 }
@@ -32,8 +34,12 @@ fn confirm(
         "btn-outline-primary"
     };
     let disabled = if disabled { "disabled" } else { "" };
+    let note = match action {
+        "stage" | "patch" => EMERGENCY_CONFIRMATION,
+        _ => detail,
+    };
     format!(
-        r#"<form class="d-flex flex-column align-items-start h-100 gap-2 pb-2" action="/updates" method="post" data-sealed data-confirm-note="{detail}">{}<input type="hidden" name="action" value="{action}">{fields}{}
+        r#"<form class="d-flex flex-column align-items-start h-100 gap-2 pb-2" action="/updates" method="post" data-sealed data-confirm-note="{note}">{}<input type="hidden" name="action" value="{action}">{fields}{}
 <button class="btn {class}" type="submit" {disabled}>{title}</button><p class="form-hint m-0">{detail}</p></form>"#,
         e.signed(),
         e.confirm()
@@ -138,7 +144,7 @@ fn content(e: &Editor<'_>, v: &Value, message: &str) -> Result<String> {
         .unwrap_or_else(|| format!("Bundled build · {}", env!("CARGO_PKG_VERSION")));
     write!(
         html,
-        r#"<section class="card card-body mb-3"><h2 class="card-title">Application updates</h2>
+        r#"<section class="card card-body mb-3">{}
 <dl class="row"><dt class="col-sm-3">Running</dt><dd class="col-sm-9 text-break">{current}</dd>
 <dt class="col-sm-3">Last check</dt><dd class="col-sm-9">{}</dd>
 <dt class="col-sm-3">Verified target</dt><dd class="col-sm-9 text-break">{} · {}</dd>
@@ -149,6 +155,7 @@ fn content(e: &Editor<'_>, v: &Value, message: &str) -> Result<String> {
 <div class="col-md-3"><label class="form-label">Check interval (hours)<input type="number" class="form-control" min="1" max="168" name="interval_hours" required value="{}"></label></div>
 <div class="col-md-2 mb-2"><button class="btn btn-primary" type="submit" {disabled}>Check now</button></div></form>
 <p class="text-secondary">Automatic checks report availability only. Updates require a signed manifest matching this architecture, the published tag and its commit. The supervisor verifies all five programs before activation.</p>"#,
+        ui::emergency_update("Application updates", "the application"),
         stamp(&v["checked"]),
         text(&v["target"]["tag"]),
         text(&v["target"]["commit"]),
@@ -192,15 +199,26 @@ fn content(e: &Editor<'_>, v: &Value, message: &str) -> Result<String> {
         && active["update_available"] == true
         && let Some(commit) = v["target"]["commit"].as_str()
     {
-        html.push_str(&confirm(e,"stage","Prepare application update","Back up the installation first. The signed target will be checked again before downloading.",
-            &format!(r#"<input type="hidden" name="sha" value="{}">"#,escape(commit)),false,blocked));
+        html.push_str(&confirm(
+            e,
+            "stage",
+            "Prepare application update",
+            "The signed target will be checked again before downloading.",
+            &format!(
+                r#"<input type="hidden" name="sha" value="{}">"#,
+                escape(commit)
+            ),
+            true,
+            blocked,
+        ));
     }
     html.push_str("</section>");
     write!(
         html,
-        r#"<section class="card card-body"><h2 class="card-title">Angie OSS</h2>
+        r#"<section class="card card-body">{}
 <p>Running {} · Available {} · Prepared {}</p>
 <p class="text-secondary">The server and the headers-more module must have the same version and vendor signature. A new release series requires a container image update.</p>"#,
+        ui::emergency_update("Angie OSS Update", "Angie OSS"),
         text(&active["angie"]),
         text(&active["angie_latest"]),
         if engine {
@@ -229,7 +247,7 @@ fn content(e: &Editor<'_>, v: &Value, message: &str) -> Result<String> {
                 r#"<input type="hidden" name="version" value="{}">"#,
                 text(&active["angie_latest"])
             ),
-            false,
+            true,
             blocked,
         ));
     }
@@ -328,4 +346,46 @@ impl Console {
             &ui::workspace("Updates", &e.plain(), "/updates", &body, e.admin, e.name),
         ))
     }
+}
+
+#[test]
+fn emergency_updates_warn_before_both_confirmation_forms() -> Result<()> {
+    let editor = Editor {
+        admin: true,
+        confirmed: false,
+        name: "test",
+        csrf: "test",
+        factor: false,
+        form: String::new(),
+        secondary: None,
+        input: &BTreeMap::new(),
+        secrets: BTreeMap::new(),
+    };
+    let status = serde_json::json!({"channel":"release","active":{"update_available":true,"angie_latest":"1.12.8"},
+        "target":{"commit":"b".repeat(40)}, "angie_available":true});
+    let html = content(&editor, &status, "")?;
+    assert_eq!(html.matches(">Emergency Update</span>").count(), 2);
+    for (title, action) in [
+        ("Application updates", "stage"),
+        ("Angie OSS Update", "patch"),
+    ] {
+        let section = html
+            .split_once(&format!(">{title}</h2>"))
+            .unwrap()
+            .1
+            .split_once("</section>")
+            .unwrap()
+            .0;
+        let (before, _) = section
+            .split_once(&format!(r#"name="action" value="{action}""#))
+            .unwrap();
+        assert!(before.contains("badge bg-danger text-white"));
+        assert!(before.contains("alert alert-danger"));
+        assert!(before.contains("Back up all data"));
+        assert!(before.contains("critical security vulnerability"));
+        assert!(before.contains("This fix is temporary"));
+        assert!(before.contains("Docker host") && before.contains("recreate the container"));
+        assert!(before.contains(EMERGENCY_CONFIRMATION));
+    }
+    Ok(())
 }

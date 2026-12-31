@@ -575,6 +575,22 @@ fn revision(id: Option<&str>, fallback: &str) -> String {
     }
 }
 
+pub(super) fn emergency_update(title: &str, component: &str) -> String {
+    format!(
+        r#"<div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+<h2 class="card-title text-danger mb-0">{}</h2>
+<span class="badge bg-danger text-white">Emergency Update</span>
+</div>
+<div class="alert alert-danger d-block" role="note">
+<strong>Back up all data before applying this update.</strong>
+<p class="my-1">Use this option only for a critical security vulnerability in {} when a patch is available and you are waiting for a new Docker image.</p>
+<p class="mb-0"><strong>This fix is temporary.</strong> On the Docker host, build or pull the patched image as soon as it is available and recreate the container. A restart alone is not enough.</p>
+</div>"#,
+        escape(title),
+        escape(component)
+    )
+}
+
 fn controls(hidden: &str, state: Status) -> String {
     let (active, tag, label) = match state.channel {
         Channel::Release => ("release", String::new(), "Release".to_owned()),
@@ -602,15 +618,14 @@ fn controls(hidden: &str, state: Status) -> String {
         )
         .unwrap();
     }
+    let notice = emergency_update("Signed application updates", "the application");
     format!(
         r#"<section class="card">
-  <div class="card-header flex-wrap gap-2">
-    <h2 class="card-title">Signed application updates</h2>
-    <form method="post" action="/updates" class="ms-auto">
+  <div class="card-body">
+    {notice}
+    <form method="post" action="/updates" class="mb-3">
       {hidden}<button class="btn btn-sm" type="submit" name="action" value="check">Check for updates</button>
     </form>
-  </div>
-  <div class="card-body">
     <dl class="row mb-0">
       <dt class="col-4">Saved channel</dt><dd class="col-8 text-break">{label}</dd>
       <dt class="col-4">Selected for next restart</dt><dd class="col-8 text-break">{next}</dd>
@@ -655,7 +670,7 @@ fn controls(hidden: &str, state: Status) -> String {
         <label class="form-label" for="confirm-stage">One-time code for staging</label>
         <input id="confirm-stage" class="form-control" type="password" name="confirm" required autocomplete="off" spellcheck="false">
       </div>
-      <div class="col-sm-auto"><button type="submit" class="btn btn-warning w-100" name="action" value="stage">Stage update</button></div>
+      <div class="col-sm-auto"><button type="submit" class="btn btn-danger w-100" name="action" value="stage">Stage update</button></div>
     </div>
   </form>
 </section>"#
@@ -1487,6 +1502,9 @@ mod tests {
                 html.contains(r#"name="tag" value="v2.1.0-beta.3""#),
                 active == "custom"
             );
+            assert!(html.contains("Emergency Update"));
+            assert!(html.contains("Back up all data"));
+            assert!(html.contains("recreate the container"));
             assert_eq!(html.matches(r#"action="/updates""#).count(), 3);
             assert_eq!(html.matches(r#"action="/logout""#).count(), 1);
             let mut forms = 0;

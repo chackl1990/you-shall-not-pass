@@ -66,6 +66,11 @@ Use the [Docker Hub image or the architecture-specific Docker archive](dockerhub
 
 ## Prepare and restart
 
+> [!WARNING]
+> **Back up all data and verify the backup before applying an emergency update.** Use **Application updates** or **Angie OSS Update** only when a critical security vulnerability has a released fix and you are waiting for the next Docker image.
+>
+> The patch is temporary. On the Docker host, [build or pull the patched image and recreate the container](#replace-the-container-image) as soon as possible. Restarting the existing container alone leaves the old image in place. Check the running version and the selected update after replacement.
+
 Open **Updates** as an administrator. Review the running revision, the verified target and the selection for the next startup. The source can be **Latest release**, **Latest pre-release**, **Custom release** with a tag, or **Signed build for the current main commit**. The check interval is 1–168 hours and defaults to 6. **Check now** refreshes eligibility. Automatic checks report availability only.
 
 A remote build must be an explicitly published release for the correct repository, commit and CPU architecture. The supervisor requires all seven uploaded assets for the local architecture. It verifies the Ed25519 signature and checks that the signed tag, commit and prerelease flag match the GitHub release and its Git reference. It checks the ELF architecture and SHA-256 of every program before activation. It never needs access to Actions runs or jobs. The main option also requires a published and signed build for that commit. The updater does not start workflows. A source-only revision on `main` is installed with the local rebuild above.

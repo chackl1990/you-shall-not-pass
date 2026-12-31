@@ -13,7 +13,7 @@ tags:
 
 The [release workflow](../.github/workflows/dockerhub.yml) runs when a GitHub release or prerelease is published for a `vMAJOR.MINOR.PATCH` tag on `main`. Pushing a branch, pushing a tag and saving a draft do not start a build. Run tests locally before publishing. The workflow builds natively on Linux AMD64 and ARM64 and publishes both architectures under one [Docker Hub](https://hub.docker.com/r/chackl/you-shall-not-pass) version.
 
-For the first Rust prerelease, pull the version and record its digest.
+The first Rust prerelease, `v0.1.0`, predates signing. For this version, pull the image and record its digest.
 
 ```sh
 docker pull chackl/you-shall-not-pass:0.1.0
@@ -21,6 +21,38 @@ docker image inspect --format '{{index .RepoDigests 0}}' chackl/you-shall-not-pa
 ```
 
 The version tag omits the initial `v`. The newest prerelease also gets `prerelease`. Stable versions can update their minor and major channels and `latest`. Each channel tracks the highest eligible version. Pin the verified digest for deployment.
+
+## Verify a signed build
+
+For releases and prereleases built by the signing workflow, use Cosign 3 and a current GitHub CLI with `gh attestation verify`. Replace the example tag below with the published tag. The version and both architecture images are signed by digest using GitHub Actions OIDC. The moving tags use the same signed index.
+
+```sh
+set -eu
+tag=v1.2.3
+repo=chackl1990/you-shall-not-pass
+image=docker.io/chackl/you-shall-not-pass
+identity="https://github.com/$repo/.github/workflows/dockerhub.yml@refs/tags/$tag"
+issuer=https://token.actions.githubusercontent.com
+digest=$(docker buildx imagetools inspect "$image:${tag#v}" | awk '$1=="Digest:" {print $2}')
+test -n "$digest"
+cosign verify --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$image@$digest"
+gh attestation verify "oci://$image@$digest" --repo "$repo" --cert-identity "$identity"
+printf 'YSNP_IMAGE=%s@%s\n' "$image" "$digest"
+```
+
+Only after both checks succeed, copy the printed setting into the Compose project's `.env`. To verify a single platform, resolve `${tag#v}-amd64` or `${tag#v}-arm64` in the same way.
+
+The four archives and `SHA256SUMS` each have a matching `.sigstore.json` bundle on GitHub. To verify a download in the same shell, choose the architecture and replace `bin` with `docker` for the Docker archive.
+
+```sh
+archive="ysnp-$tag-linux-amd64-bin.tar.gz"
+gh release download "$tag" --repo "$repo" --pattern "$archive" --pattern "$archive.sigstore.json"
+cosign verify-blob --bundle "$archive.sigstore.json" --certificate-identity "$identity" \
+  --certificate-oidc-issuer "$issuer" "$archive"
+gh attestation verify "$archive" --repo "$repo" --cert-identity "$identity"
+```
+
+The [in-app updater](updates.md#prepare-and-restart) uses the separate Ed25519 manifest and the five individual programs for the host architecture. An operator can verify the GitHub provenance of each of these files with the same `gh attestation verify` command.
 
 ## Download an archive
 

@@ -63,6 +63,8 @@ Use Rust 1.101.0, the locked dependency set and a C toolchain for SQLite. Run Ca
 taskset -c 0 nice -n 19 ionice -c 3 chrt --idle 0 cargo test \
   --jobs 1 --locked --release --all-targets --manifest-path rust/Cargo.toml
 sh dockerbuild/test/compose_scripts.sh
+bash dockerbuild/test/release.sh
+bash dockerbuild/test/publish-hub.sh
 ```
 
 The script tests use a mock Docker CLI. For a live browser check, build `ysnp:local` locally, install Python Playwright and Chromium, then run `python3 dockerbuild/test/managed.py --run`. It uses a separate Compose project and disposable storage. The optional `sh dockerbuild/test/rust_preview.sh --run` builds and checks the isolated preview. Neither installation nor upgrade invokes these suites.

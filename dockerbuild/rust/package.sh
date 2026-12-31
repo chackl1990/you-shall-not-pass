@@ -19,3 +19,20 @@ tar --owner=0 --group=0 --numeric-owner --mtime="@$(git log -1 --format=%ct)" \
   --mode='u+rwX,go+rX,go-w' -cf - LICENSE -C app Tabler-LICENSE -C ../rust/build \
   ysnp-supervisor ysnp-management ysnp-certificates ysnp-public ysnp-relay \
   | gzip -n -1 > "$out/$base-bin.tar.gz"
+
+# Use the native supervisor to validate the image's ELF files and describe
+# their exact bytes. Only this unprivileged build job runs the image.
+case "$PRERELEASE" in
+  true) kind=prerelease ;;
+  false) kind=release ;;
+  *) exit 1 ;;
+esac
+files=$(mktemp -d "$RUNNER_TEMP/binaries.XXXXXXXX")
+container=$(docker create --network none "$ref")
+trap 'docker rm -v "$container" >/dev/null; rm -rf -- "$files"' EXIT
+docker cp "$container:/usr/local/bin/." "$files/"
+chmod 0755 "$files"
+docker run --rm --network none --read-only --cap-drop ALL \
+  --security-opt no-new-privileges:true --entrypoint /usr/local/bin/ysnp-supervisor \
+  --mount "type=bind,src=$files,dst=/release,readonly" "$ref" \
+  update manifest "$GITHUB_SHA" "$GITHUB_REF_NAME" "$kind" > "$out/$base-manifest.json"

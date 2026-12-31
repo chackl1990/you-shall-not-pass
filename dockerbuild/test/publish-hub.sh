@@ -4,9 +4,12 @@ set -euo pipefail
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 export RUNNER_TEMP="$work" DOCKERHUB_USERNAME=example DOCKERHUB_TOKEN=fixture
-export GITHUB_REF_NAME=v0.0.1 GITHUB_SHA=$(printf '%040d' 1)
-export AMD=sha256:$(printf '%064d' 1) ARM=sha256:$(printf '%064d' 2)
-export AMD_ID=sha256:$(printf '%064d' 3) ARM_ID=sha256:$(printf '%064d' 4)
+export GITHUB_REF_NAME=v0.0.1 GITHUB_OUTPUT="$work/output" COSIGN_IDENTITY=release-identity
+export GITHUB_SHA AMD ARM AMD_ID ARM_ID INDEX
+GITHUB_SHA=$(printf '%040d' 1)
+INDEX=sha256:$(printf '%064d' 5)
+AMD=sha256:$(printf '%064d' 1) ARM=sha256:$(printf '%064d' 2)
+AMD_ID=sha256:$(printf '%064d' 3) ARM_ID=sha256:$(printf '%064d' 4)
 # CI mounts /tmp with noexec. Keep the mock in Bash and isolate each call.
 docker() (
 set -eu
@@ -26,18 +29,35 @@ case "$*" in
     jq -n '{manifests:[{platform:{os:"linux",architecture:"amd64"},digest:env.AMD},{platform:{os:"linux",architecture:"arm64"},digest:env.ARM}]}' ;;
   'buildx imagetools inspect '*-amd64) echo "Digest: $AMD" ;;
   'buildx imagetools inspect '*-arm64) echo "Digest: $ARM" ;;
+  'buildx imagetools inspect '*) echo "Digest: $INDEX" ;;
   *) exit 99 ;;
 esac
 )
-export -f docker
+cosign() {
+  echo "$*" >>"$RUNNER_TEMP/log"
+  case "$*" in
+    "sign --yes --oidc-provider github-actions docker.io/chackl/you-shall-not-pass@sha256:"*) ;;
+    "verify --certificate-identity $COSIGN_IDENTITY "*"--certificate-oidc-issuer https://token.actions.githubusercontent.com "*)
+      [[ -z ${BAD_SIGNATURE:-} ]] ;;
+    *) return 1 ;;
+  esac
+}
+export -f docker cosign
 printf '0.0.1\nprerelease\n' > "$work/tags"
 if OVERRIDE=amd64 bash dockerbuild/publish-hub.sh; then exit 1; fi
 grep -q '^image inspect chackl/you-shall-not-pass:0.0.1-arm64' "$work/log"
 if grep -q '^login' "$work/log"; then exit 1; fi
 if BROKEN=1 bash dockerbuild/publish-hub.sh; then exit 1; fi
 grep -q 'create -t chackl/you-shall-not-pass:0.0.1 ' "$work/log"
+if BAD_SIGNATURE=1 bash dockerbuild/publish-hub.sh; then exit 1; fi
 if grep -q ':prerelease' "$work/log"; then exit 1; fi
+: > "$work/log"
 bash dockerbuild/publish-hub.sh
+for digest in "$AMD" "$ARM" "$INDEX"; do
+  grep -Fxq "sign --yes --oidc-provider github-actions docker.io/chackl/you-shall-not-pass@$digest" "$work/log"
+  grep -q "^verify .*@$digest$" "$work/log"
+done
+diff -u <(printf 'amd64=%s\narm64=%s\nindex=%s\n' "$AMD" "$ARM" "$INDEX") "$GITHUB_OUTPUT"
 for arch in amd64 arm64; do
   grep -Fxq "load -i $work/images/ysnp-$GITHUB_REF_NAME-linux-$arch-docker.tar.gz" "$work/log"
   grep -Fxq "push --platform linux/$arch chackl/you-shall-not-pass:0.0.1-$arch" "$work/log"

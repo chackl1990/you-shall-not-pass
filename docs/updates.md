@@ -9,7 +9,7 @@ tags:
 
 [Handbook](README.md) · [Installation](rust-migration.md) · [Backup and restore](backup.md) · [Angie](angie.md)
 
-Use **a local rebuild** to deploy changes from `main`. The **Updates** page manages signed application assets, vendor-signed Angie packages and restarts. A push to this branch does not publish an application bundle or a container image. The gateway runs in one container without a source mount or a Docker socket.
+Use [Docker Hub](dockerhub.md) for a published image or a local rebuild for unpublished changes from `main`. The **Updates** page manages signed application assets, vendor-signed Angie packages and restarts. A push to this branch does not publish an application bundle or a container image. The gateway runs in one container without a source mount or a Docker socket.
 
 ## Replace the container image
 
@@ -60,15 +60,24 @@ The [builder](rust-migration.md#build-cpu-limit) limits CPU use to half of the D
 
 ### Pull a published image
 
-Use the [Docker Hub image or the architecture-specific Docker archive](dockerhub.md) from the published release. The release workflow packages the binaries and the runtime images. These downloads do not fulfill the separate signature and verification requirements of the in-app updater.
+Use the [Docker Hub image or the architecture-specific Docker archive](dockerhub.md) from the published release. [Verify the image or archive](dockerhub.md#verify-a-signed-build) before installation. The workflow also publishes the individual programs and signed manifests used by the supervisor.
+
+**If you run `v0.1.0`, replace the image once** with a signed build containing the new supervisor, or rebuild from the updated source. Keep the existing data and update volumes. The old supervisor still checks for a successful Ruby test run, so the Updates page cannot perform this first upgrade.
 
 ## Prepare and restart
 
 Open **Updates** as an administrator. Review the running revision, the verified target and the selection for the next startup. The source can be **Latest release**, **Latest pre-release**, **Custom release** with a tag, or **Signed build for the current main commit**. The check interval is 1–168 hours and defaults to 6. **Check now** refreshes eligibility. Automatic checks report availability only.
 
-A remote build must be an explicitly published release for the correct repository, commit and CPU architecture. The supervisor checks the signed manifest, the files and the required successful verification run for the exact commit on `main`. The main option also requires a published and signed build for that commit. The updater does not start workflows. A source-only revision on `main` is installed with the local rebuild above.
+A remote build must be an explicitly published release for the correct repository, commit and CPU architecture. The supervisor requires all seven uploaded assets for the local architecture. It verifies the Ed25519 signature and checks that the signed tag, commit and prerelease flag match the GitHub release and its Git reference. It checks the ELF architecture and SHA-256 of every program before activation. It never needs access to Actions runs or jobs. The main option also requires a published and signed build for that commit. The updater does not start workflows. A source-only revision on `main` is installed with the local rebuild above.
 
-To stage the verified selection, choose **Prepare application update** and confirm the action. The service rechecks the selection before preparing it. The CLI accepts one of the following alternatives from the running Compose project.
+To stage the verified selection, choose **Prepare application update** and confirm the action. The service rechecks the selection before preparing it. For a Docker Hub installation, use the Updates page or choose the release channel directly in the running Compose project. Substitute `prerelease` for `release` to stage a preview.
+
+```sh
+docker compose exec -T --user 0:0 ysnp /usr/local/bin/ysnp-supervisor update stage release
+docker compose exec -T --user 0:0 ysnp /usr/local/bin/ysnp-supervisor update status
+```
+
+With a source checkout, use one of the following alternatives.
 
 ```sh
 ./upgrade.sh release
@@ -77,7 +86,7 @@ To stage the verified selection, choose **Prepare application update** and confi
 ./upgrade.sh main
 ```
 
-These commands stage a release. Activation is a separate decision. Verify the proposed version first. Run `./upgrade.sh --restart` to restart the existing container without building a new image. This also works for a previously prepared release. Restarting alone cannot deploy local source changes.
+These commands stage a release. Activation is a separate decision. Verify the proposed version first. Run `docker compose restart ysnp` for a Docker Hub installation or `./upgrade.sh --restart` from the checkout to restart the existing container without building a new image. This also works for a previously prepared release. Restarting alone cannot deploy local source changes.
 
 ## Service controls
 
@@ -115,7 +124,7 @@ Check network access, repository permissions and the available release assets if
 
 ### Optional GitHub token
 
-Use a dedicated read-only token with the narrow permissions required to read repository metadata, commits, releases and existing workflow runs and jobs. Keep it in a protected file outside the checkout. The [Compose overlay](../compose.github.yaml) mounts it read-only at `/run/secrets/ysnp_github_token`. Add the overlay to the same set of Compose files used for the installation and keep it for later recreation.
+Use a dedicated read-only token with the narrow permissions required to read repository metadata, Git references, commits, releases and assets. Keep it in a protected file outside the checkout. The [Compose overlay](../compose.github.yaml) mounts it read-only at `/run/secrets/ysnp_github_token`. Add the overlay to the same set of Compose files used for the installation and keep it for later recreation.
 
 ```sh
 export YSNP_GITHUB_TOKEN_PATH=/etc/ysnp/github_token
@@ -123,6 +132,14 @@ export COMPOSE_FILE="${COMPOSE_FILE:-compose.yaml}:compose.github.yaml"
 ```
 
 Use these exports before installation or recreation. If you already use custom files or overrides, include them in `COMPOSE_FILE` too. Never pass the token value in an argument, commit it or put it into the compiler cache. Revoke a suspected leaked token and replace the mounted file.
+
+## Release signing
+
+Publishing a release or prerelease on a `vMAJOR.MINOR.PATCH` tag runs the [release workflow](../.github/workflows/dockerhub.yml). Both native builds must finish before signing. The workflow checks that the tag resolves to the checked-out commit on `main` and that the live release still matches the event. The signing job compares the manifest produced by each image's supervisor with the files in the matching binary archive.
+
+The `production-signing` environment uses the existing `YSNP_SIGNING_PRIVATE_KEY` secret from the Ruby releases. The unencrypted Ed25519 PEM must match [the embedded public key](../dockerbuild/update-signing.pub). A missing or mismatched key stops publication. The signing step sends the key to OpenSSL on standard input. Docker and the publication job receive only public material.
+
+The `dockerhub-production` job uses GitHub OIDC for Cosign and GitHub artifact attestations. It verifies the signatures on the archives, checksums and Docker digests before attaching the signed files to the release. Use the [verification commands](dockerhub.md#verify-a-signed-build) for these artifacts.
 
 ## Offline application signing
 
@@ -134,4 +151,4 @@ Release operators use [scripts/sign-app.sh](../scripts/sign-app.sh) on a clean c
 
 The operator-owned Ed25519 key must have mode 0400 or 0600 and match [the trusted public key](../dockerbuild/update-signing.pub). Keep the key and output outside the checkout. Only public material is used in Docker. The script checks the image revision, extracts the five executables, verifies the generated manifest against the files, signs it outside Docker and verifies the signature.
 
-The output has seven assets per architecture, prefixed with `x86_64-` or `aarch64-`. These are the five executables, `manifest.json` and `manifest.sig`. Repeat with the corresponding image on each supported architecture. The script does not create Git tags, publish assets or trigger any checks. Release publication and the exact-commit check are separate requirements.
+The output has seven assets per architecture, prefixed with `x86_64-` or `aarch64-`. These are the five executables, `manifest.json` and `manifest.sig`. Repeat with the corresponding image on each supported architecture. The script does not create Git tags, publish assets or trigger any checks. The corresponding release must be published and its tag must resolve to the signed commit.

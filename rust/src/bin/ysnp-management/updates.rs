@@ -148,7 +148,7 @@ fn content(e: &Editor<'_>, v: &Value, message: &str) -> Result<String> {
 <div class="col-md-3" id="release-tag"><label class="form-label">Custom tag<input id="update-tag" type="text" class="form-control" name="tag" placeholder="v1.2.3" maxlength="128" value="{}"></label></div>
 <div class="col-md-3"><label class="form-label">Check interval (hours)<input type="number" class="form-control" min="1" max="168" name="interval_hours" required value="{}"></label></div>
 <div class="col-md-2 mb-2"><button class="btn btn-primary" type="submit" {disabled}>Check now</button></div></form>
-<p class="text-secondary">Automatic checks report availability only. A matching signed build for this architecture and an existing successful check for the exact commit are required.</p>"#,
+<p class="text-secondary">Automatic checks report availability only. Updates require a signed manifest matching this architecture, the published tag and its commit. The supervisor verifies all five programs before activation.</p>"#,
         stamp(&v["checked"]),
         text(&v["target"]["tag"]),
         text(&v["target"]["commit"]),

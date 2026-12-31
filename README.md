@@ -17,7 +17,7 @@ Restrict [ports 81 and 82](#ports) to trusted networks before starting. If you a
 
 ### 1. Docker Hub (recommended)
 
-The prebuilt image includes Angie and all five Rust executables. Docker selects the correct architecture automatically. This example pins the [v0.1.0 prerelease](https://github.com/chackl1990/you-shall-not-pass/releases/tag/v0.1.0) by its multi-platform digest.
+The prebuilt image includes Angie and all five Rust executables. Docker selects the correct architecture automatically. This example pins the [v0.1.0 prerelease](https://github.com/chackl1990/you-shall-not-pass/releases/tag/v0.1.0) by its multi-platform digest. It predates release signing. For newer signed builds, [verify the Docker Hub image](docs/dockerhub.md#verify-a-signed-build) and use its digest and matching Compose file.
 
 In a new, empty private directory, use `curl` to download the matching [Compose file](https://github.com/chackl1990/you-shall-not-pass/blob/v0.1.0/compose.dockerhub.yaml) and save the image reference in `.env`.
 
@@ -455,7 +455,9 @@ git pull --ff-only origin main
 
 Use `./upgrade.sh --restart` to restart the existing container without building. Use `--compose-ports` on a rebuild only when you intend to replace existing port bindings with the current Compose configuration. `update.sh` remains a compatibility entry point.
 
-The **Updates** page controls signed application updates, signed Angie patches, restart operations and the update schedule. The signature and exact-commit verification requirements still apply. Publishing an image or signed application bundle is a separate release step. Read [update policy and activation](docs/updates.md) before staging a release.
+The **Updates** page controls signed application updates, signed Angie patches, restart operations and the update schedule. The release workflow signs the update files for both Linux architectures on published releases and prereleases. The supervisor checks the manifest signature, tag, commit, channel and program hashes. [Verify images and archives](docs/dockerhub.md#verify-a-signed-build) before installation.
+
+**Upgrading from `v0.1.0`** requires a one-time switch to an image with the new supervisor or a self-build from this revision. The old supervisor still requires the retired Ruby workflow. After replacing the image, use [Prepare and restart](docs/updates.md#prepare-and-restart) for signed application updates.
 
 ## Recover console access
 
@@ -528,6 +530,8 @@ Run the checks separately from installation. Use a disposable environment. These
 ```sh
 taskset -c 0 nice -n 19 ionice -c 3 chrt --idle 0 cargo test --jobs 1 --locked --release --all-targets --manifest-path rust/Cargo.toml
 sh dockerbuild/test/compose_scripts.sh
+bash dockerbuild/test/release.sh
+bash dockerbuild/test/publish-hub.sh
 ```
 
 The optional [browser smoke check](dockerbuild/test/managed.py) uses a locally built image, Docker Compose, Python 3, Playwright and Chromium. Run `python3 dockerbuild/test/managed.py --run` on a compatible Linux test machine. It uses a separate project, temporary storage and loopback ports. See [validation limits](docs/rust-migration.md#validation) for the distinction between local fixtures and external services.

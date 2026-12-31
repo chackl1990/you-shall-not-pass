@@ -118,38 +118,6 @@ fn token() -> Result<Option<Zeroizing<String>>> {
     Ok(Some(secret))
 }
 
-fn run_id(sha: &str, data: &Value) -> Result<u64> {
-    let run = &data["workflow_runs"][0];
-    if run["head_sha"] != sha
-        || run["head_branch"] != "main"
-        || run["event"] != "push"
-        || run["path"] != ".github/workflows/rubytest.yml"
-        || run["status"] != "completed"
-        || run["conclusion"] != "success"
-        || run["head_repository"]["full_name"] != REPO
-    {
-        return Err("release verification is missing".into());
-    }
-    run["id"]
-        .as_u64()
-        .filter(|n| *n > 0)
-        .ok_or_else(|| "invalid run".into())
-}
-fn accepted(sha: &str, jobs: &Value) -> bool {
-    jobs["jobs"].as_array().is_some_and(|jobs| {
-        jobs.iter().any(|job| {
-            job["name"] == "rubytest"
-                && job["head_sha"] == sha
-                && job["conclusion"] == "success"
-                && job["steps"].as_array().is_some_and(|steps| {
-                    steps.iter().any(|step| {
-                        step["name"] == "Run Ruby tests" && step["conclusion"] == "success"
-                    })
-                })
-        })
-    })
-}
-
 pub(super) use ysnp::valid_tag;
 
 #[derive(Deserialize)]
@@ -158,8 +126,35 @@ struct Release {
     draft: bool,
     prerelease: bool,
     published_at: Option<String>,
+    #[serde(default)]
+    assets: Vec<Value>,
 }
 impl Release {
+    fn update_assets(&self) -> Result<BTreeMap<String, u64>> {
+        let prefix = format!("{}-", std::env::consts::ARCH);
+        let mut assets = BTreeMap::new();
+        for row in &self.assets {
+            if let Some(file) = row["name"].as_str().and_then(|s| s.strip_prefix(&prefix)) {
+                if !matches!(file, "manifest.sig" | "manifest.json")
+                    && !super::FILES.contains(&file)
+                {
+                    continue;
+                }
+                let id = row["id"]
+                    .as_u64()
+                    .filter(|n| *n > 0)
+                    .ok_or("missing asset id")?;
+                if row["state"] != "uploaded" || assets.insert(file.to_owned(), id).is_some() {
+                    return Err("ambiguous release asset".into());
+                }
+            }
+        }
+        if assets.len() != super::FILES.len() + 2 {
+            return Err("missing release assets".into());
+        }
+        Ok(assets)
+    }
+
     fn published(&self) -> bool {
         // GitHub API timestamps are UTC YYYY-MM-DDTHH:MM:SSZ and sort lexically.
         !self.draft
@@ -186,7 +181,7 @@ fn endpoint(channel: &str, custom: Option<&str>) -> Result<String> {
     Ok(format!("https://api.github.com/repos/{REPO}/{suffix}"))
 }
 
-fn select(channel: &str, custom: Option<&str>, body: &[u8]) -> Result<(String, bool)> {
+fn select(channel: &str, custom: Option<&str>, body: &[u8]) -> Result<Release> {
     const NONE: &str = "no matching published release";
     let release = if channel == "prerelease" {
         let releases: Vec<Release> = serde_json::from_slice(body)?;
@@ -209,7 +204,7 @@ fn select(channel: &str, custom: Option<&str>, body: &[u8]) -> Result<(String, b
     {
         return Err(NONE.into());
     }
-    Ok((release.tag_name, release.prerelease))
+    Ok(release)
 }
 
 fn cdn_url(location: &str) -> Result<Uri> {
@@ -339,23 +334,6 @@ impl Github {
             .ok_or("missing commit")?;
         Ok(sha.to_owned())
     }
-    fn tested(&self, sha: &str) -> Result<()> {
-        if !super::releases::commit_id(sha) {
-            return Err("invalid commit".into());
-        }
-        let runs = self.api(&format!(
-            "actions/workflows/rubytest.yml/runs?branch=main&event=push&head_sha={sha}&per_page=1"
-        ))?;
-        let id = run_id(sha, &runs)?;
-        if !accepted(
-            sha,
-            &self.api(&format!("actions/runs/{id}/jobs?filter=latest"))?,
-        ) {
-            return Err("unconfirmed release".into());
-        }
-        Ok(())
-    }
-
     pub(super) fn resolve(
         &self,
         channel: &str,
@@ -376,53 +354,24 @@ impl Github {
             (channel, custom)
         };
         let body = self.body(&endpoint(source, tag)?)?;
-        let (tag, pre) = select(source, tag, &body)?;
-        let release: Value = serde_json::from_slice(&body)?;
-        let entry = if source == "prerelease" {
-            release
-                .as_array()
-                .and_then(|list| {
-                    list.iter()
-                        .find(|r| r["tag_name"] == tag && !r["draft"].as_bool().unwrap_or(true))
-                })
-                .ok_or("missing release")?
-        } else {
-            &release
-        };
+        let release = select(source, tag, &body)?;
+        let tag = &release.tag_name;
         let sha = self.commit(&format!("tags/{tag}"))?;
         if tip.is_some_and(|id| id != sha) {
             return Err("main release has moved".into());
         }
-        let prefix = format!("{}-", std::env::consts::ARCH);
-        let mut assets = self.assets.borrow_mut();
-        assets.clear();
-        for row in entry["assets"].as_array().into_iter().flatten() {
-            if let Some(file) = row["name"].as_str().and_then(|s| s.strip_prefix(&prefix)) {
-                if !matches!(file, "manifest.sig" | "manifest.json")
-                    && !super::FILES.contains(&file)
-                {
-                    continue;
-                }
-                let id = row["id"]
-                    .as_u64()
-                    .filter(|n| *n > 0)
-                    .ok_or("missing asset id")?;
-                if row["state"] != "uploaded" || assets.insert(file.to_owned(), id).is_some() {
-                    return Err("ambiguous release asset".into());
-                }
-            }
-        }
-        if assets.len() != super::FILES.len() + 2 {
-            return Err("missing release assets".into());
-        }
-        drop(assets);
-        self.tested(&sha)?;
+        // A release carries its own signed commit and file hashes. No Actions
+        // history or workflow permissions are required on the installation.
+        self.assets.replace(release.update_assets()?);
         let mut metadata = Vec::new();
         let mut sig = Vec::new();
-        self.asset(&tag, "manifest.json", &mut metadata, 65536)?;
-        self.asset(&tag, "manifest.sig", &mut sig, 64)?;
+        self.asset(tag, "manifest.json", &mut metadata, 65536)?;
+        self.asset(tag, "manifest.sig", &mut sig, 64)?;
         let manifest = super::signed_bytes(&metadata, &sig, key)?;
-        if manifest.commit != sha || manifest.tag != tag || manifest.prerelease != pre {
+        if manifest.commit != sha
+            || manifest.tag != release.tag_name
+            || manifest.prerelease != release.prerelease
+        {
             return Err("release identity does not match".into());
         }
         Ok(manifest)
@@ -478,6 +427,9 @@ mod tests {
     use serde_json::json;
     #[test]
     fn published_channels_and_exact_tag() -> Result<()> {
+        let select = |channel, custom, body: &[u8]| {
+            super::select(channel, custom, body).map(|r| (r.tag_name, r.prerelease))
+        };
         let stable = json!({"tag_name":"v1.0.0","draft":false,"prerelease":false,"published_at":"2026-03-01T10:00:00Z"});
         let preview = json!({"tag_name":"v1.1.0-rc.2","draft":false,"prerelease":true,"published_at":"2026-02-01T10:00:00Z"});
         let old = json!({"tag_name":"v1.1.0-rc.1","draft":false,"prerelease":true,"published_at":"2026-01-01T10:00:00Z"});
@@ -526,6 +478,43 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn only_a_complete_unambiguous_platform_can_be_staged() -> Result<()> {
+        let arch = std::env::consts::ARCH;
+        let mut release = Release {
+            tag_name: "v1.0.0".into(),
+            draft: false,
+            prerelease: false,
+            published_at: Some("2026-03-01T10:00:00Z".into()),
+            assets: vec![
+                json!({"name":"ysnp-v1.0.0-linux-amd64-bin.tar.gz"}),
+                json!({"name":"SHA256SUMS.sigstore.json"}),
+                json!({"name":"other-manifest.sig"}),
+            ],
+        };
+        for (i, name) in super::super::FILES
+            .iter()
+            .copied()
+            .chain(["manifest.json", "manifest.sig"])
+            .enumerate()
+        {
+            assert!(release.update_assets().is_err());
+            release
+                .assets
+                .push(json!({"name":format!("{arch}-{name}"),"id":i+1,"state":"uploaded"}));
+        }
+        let assets = release.update_assets()?;
+        assert_eq!(assets.len(), 7);
+        assert_eq!(assets["manifest.sig"], 7);
+        let last = release.assets.last().unwrap().clone();
+        release.assets.push(last);
+        assert!(release.update_assets().is_err());
+        release.assets.pop();
+        release.assets.last_mut().unwrap()["state"] = json!("new");
+        assert!(release.update_assets().is_err());
+        Ok(())
+    }
+
+    #[test]
     fn strict_redirects_and_limits() -> Result<()> {
         let host = "release-assets.githubusercontent.com";
         let url = format!("https://{host}{ASSET_PATH}123a-bc?token=redacted");
@@ -553,22 +542,6 @@ mod tests {
     }
 }
 
-#[test]
-fn existing_workflow_must_match_exact_repository_event_job_and_step() -> Result<()> {
-    use serde_json::json;
-    let sha = "f".repeat(40);
-    let mut runs = json!({"workflow_runs":[{"id":11,"event":"push","head_sha":sha,"head_branch":"main",
-        "path":".github/workflows/rubytest.yml","status":"completed","conclusion":"success","head_repository":{"full_name":REPO}}]});
-    assert_eq!(run_id(&sha, &runs)?, 11);
-    assert!(run_id(&"e".repeat(40), &runs).is_err());
-    runs["workflow_runs"][0]["event"] = json!("workflow_dispatch");
-    assert!(run_id(&sha, &runs).is_err());
-    let mut jobs = json!({"jobs":[{"name":"rubytest","head_sha":sha,"conclusion":"success","steps":[{"name":"Run Ruby tests","conclusion":"success"}]}]});
-    assert!(accepted(&sha, &jobs));
-    jobs["jobs"][0]["steps"][0]["conclusion"] = json!("skipped");
-    assert!(!accepted(&sha, &jobs));
-    Ok(())
-}
 #[test]
 fn respect_quota_reset_and_retry_headers() {
     let mut headers = http::HeaderMap::new();

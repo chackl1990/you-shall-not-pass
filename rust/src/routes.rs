@@ -589,6 +589,43 @@ fn form_delay(service: &str) -> String {
     )
 }
 
+fn basic_delay(settings: &Value) -> Result<u64> {
+    let delay = settings
+        .get("login_delay")
+        .map(number)
+        .transpose()?
+        .unwrap_or(5);
+    if !(2..=60).contains(&delay) {
+        return Err("invalid login delay".into());
+    }
+    Ok(u64::from(delay).max(crate::throttle::FAILURE_SECONDS))
+}
+
+// Only an actual 401 from the policy check reaches this named location.
+// The initial challenge ends in the rewrite phase. Submitted credentials
+// take the delayed access phase without another password verification.
+fn basic_challenge(settings: &Value, redirect: &str) -> Result<String> {
+    let delay = basic_delay(settings)?;
+    let challenge = r#"add_header WWW-Authenticate 'Basic realm="Restricted", charset="UTF-8"' always;
+default_type text/plain;"#;
+    Ok(format!(
+        r#"location = /_nrg/basic-denied {{ internal; access_log off; return 401 'Denied'; }}
+location @ysnp_basic {{
+{redirect}{challenge}
+if ($http_authorization = "") {{ return 401 'Request failed'; }}
+auth_request /_nrg/basic-denied;
+auth_delay {delay}s;
+error_page 401 = @ysnp_basic_reply;
+error_page 500 @ysnp_failure;
+}}
+location @ysnp_basic_reply {{
+{challenge}
+return 401 'Request failed';
+}}
+"#
+    ))
+}
+
 pub fn render(host: &Value, settings: &Value, lists: &[Value], locks: &[Value]) -> Result<String> {
     let id = host["id"]
         .as_i64()
@@ -635,18 +672,31 @@ pub fn render(host: &Value, settings: &Value, lists: &[Value], locks: &[Value]) 
     let local = LocalAddresses::read()?;
     let responses = responses::Responses::new(host, settings, false, &local)?;
     let close = forbidden == "return 444;";
-    let errors = responses.errors(gui, close, false);
+    let errors = |recover| {
+        let pages = responses.errors(gui, close, recover);
+        if basic {
+            live::basic_errors(&pages)
+        } else {
+            pages
+        }
+    };
+    let normal_errors = errors(false);
+    let challenge_location = if basic {
+        basic_challenge(settings, "")?
+    } else {
+        String::new()
+    };
     let mut pool = String::new();
     let mut body = format!(
         r#"server_name {names};
 server_tokens off;
-{errors}
+{normal_errors}
 location = /_ysnp_failure {{ internal; default_type text/plain; return 200 'Request failed'; }}
 location @ysnp_redirect {{ default_type text/plain; return 200 'Redirect'; }}
 location @ysnp_failure {{ default_type text/plain; return 200 'Request failed'; }}
 location @ysnp_denied {{ default_type text/plain; {forbidden} }}
 {portal}
-location ^~ /_nrg/ {{ return 404; }}
+{challenge_location}location ^~ /_nrg/ {{ return 404; }}
 location = /_ysnp_check {{
     internal;
     client_max_body_size 0;
@@ -668,21 +718,6 @@ location / {{
     recursive_error_pages on;
 "#
     );
-    if basic {
-        let delay = settings
-            .get("login_delay")
-            .map(number)
-            .transpose()?
-            .unwrap_or(5);
-        if !(2..=60).contains(&delay) {
-            return Err("invalid login delay".into());
-        }
-        writeln!(
-            body,
-            "auth_delay {}s;",
-            u64::from(delay).max(crate::throttle::FAILURE_SECONDS)
-        )?;
-    }
     if flag(host, "block_exploits", false)? {
         body.push_str(r#"if ($args ~* "(union.+select|base64_decode|proc/self/environ|(%3c|<)script|=\.\./|=https?://)") { return 403; }
 if ($uri ~* "/(\.env|\.git|\.svn)(/|$)") { return 403; }
@@ -696,11 +731,7 @@ if ($uri ~* "/(\.env|\.git|\.svn)(/|$)") { return 403; }
         }
         "proxy" => {
             if responses.recover() {
-                writeln!(
-                    body,
-                    "{}\nproxy_intercept_errors off;",
-                    responses.errors(gui, close, true)
-                )?;
+                writeln!(body, "{}\nproxy_intercept_errors off;", errors(true))?;
             }
             proxy_location(host, &mut body, &mut pool, (id, 0), None, &local, None)?;
         }

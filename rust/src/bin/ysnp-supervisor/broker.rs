@@ -10,6 +10,22 @@ use std::{
 };
 use ysnp::Result;
 
+fn failure_message(args: &[String]) -> &'static str {
+    if args == ["restart", "app"] {
+        "Application restart failed. Check the container log. If the gateway is incompatible with the running configuration, back up all data and use Restart Docker to activate the staged update."
+    } else {
+        "Update failed. Check the container log. No unverified package was activated."
+    }
+}
+
+#[test]
+fn only_application_restart_failure_suggests_checking_for_configuration_changes() {
+    assert!(failure_message(&["restart".into(), "app".into()]).contains("Restart Docker"));
+    for args in [vec!["stage".into()], vec!["restart".into(), "angie".into()]] {
+        assert!(!failure_message(&args).contains("Restart Docker"));
+    }
+}
+
 fn allowed(args: &[String]) -> bool {
     match args {
         [op] => matches!(
@@ -295,8 +311,9 @@ pub(super) fn serve(
             // Never forward database diagnostics or secrets to logs or the UI.
             "Unavailable".to_owned()
         } else {
-            eprintln!("Update command failed. No unverified package was activated.");
-            "Update failed. Check the container log. No unverified package was activated.".into()
+            let message = failure_message(&args);
+            eprintln!("{message}");
+            message.into()
         };
         channel.write_all(&(text.len() as u32).to_be_bytes())?;
         channel.write_all(text.as_bytes())?;

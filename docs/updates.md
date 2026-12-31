@@ -106,9 +106,15 @@ These commands stage a release. Activation is a separate decision. Verify the pr
 
 | Control | Effect |
 | --- | --- |
-| Restart application | Restarts the Rust application services, ends application sessions and closes relayed streams. Angie stays up. Use a container restart if the generated configuration also changes. |
+| Restart application | Restarts the Rust application services, ends application sessions and closes relayed streams. Angie stays up with its current configuration. Compatible engine tuning can be deferred. |
 | Restart Angie | Checks configuration and replaces the engine and workers. HTTP connections and TLS streams can close. |
 | Restart Docker | Stops the processes in `ysnp`. The Docker restart policy is responsible for bringing that container back. Keep terminal access for `docker compose restart ysnp`. |
+
+For an emergency application update, back up all data, stage the verified release and choose **Restart application**. The supervisor tests the running Angie configuration and keeps the master, workers and files in place. A change to the worker count or numeric proxy header, server name or variable hash sizes can wait. The gateway checks the active configuration against the sealed snapshot. A change to routing, authorization, upstreams, streams, certificates or other required configuration still blocks this handoff.
+
+Check the active application version after signing in again. Deferred settings take effect the next time a configuration change replaces Angie or the container starts. Until then, an Angie-side fix in those settings is **not active**. Schedule a rebuild or replacement with the patched image on the Docker host. A later routing edit may close connections when it applies the pending settings.
+
+Older releases can report `snapshot configuration changed, recreate the preview` during an application restart. No migration preview is needed. A patch in a later release cannot change an already staged package. Plan a maintenance window for that version if the application restart is refused.
 
 Respect the busy indication during certificate jobs, restores and maintenance. Wait for the service to become ready and sign in again when required. An external host restart or process failure can interrupt a job.
 

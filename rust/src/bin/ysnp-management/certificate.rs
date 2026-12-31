@@ -182,7 +182,8 @@ fn action(e: &Editor<'_>, id: i64, op: &str, title: &str, fields: &str) -> Strin
     format!(
         r#"{control}<dialog id="cert-{op}-{id}" class="certificate-dialog" aria-labelledby="cert-title-{op}-{id}">
 <form method="post" action="/certificates" {sealed} autocomplete="off">{inputs}
-<div class="card-body"><h2 class="card-title" id="cert-title-{op}-{id}">{title}</h2>
+<div class="card-header"><h2 class="card-title" id="cert-title-{op}-{id}">{title}</h2></div>
+<div class="card-body">
 <p class="text-break text-secondary" data-certificate-name></p>{fields}{credential}</div>
 <div class="card-footer d-flex gap-2 justify-content-end">
 <button type="button" class="btn" data-cancel>Cancel</button><button type="submit" class="btn {submit}">{title}</button>

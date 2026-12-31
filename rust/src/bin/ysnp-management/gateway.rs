@@ -325,7 +325,61 @@ fn file(name: &str, value: impl AsRef<[u8]>) -> Result<()> {
     Ok(())
 }
 
-fn prepare(plan: &Plan, create: bool, data: Option<&GatewayData>, pins: &[u8]) -> Result<()> {
+// A live application restart keeps Angie's files and its open inodes. Bind
+// the sealed gateway snapshot to the generation checked by the supervisor.
+fn generation(process: &str, routes: &str, proof: &str) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for file in [process, routes, proof] {
+        hash.update((file.len() as u64).to_be_bytes());
+        hash.update(file.as_bytes());
+    }
+    hash.finalize().into()
+}
+
+// Only defer engine settings. Keep the routing, policy and upstream contract
+// byte-identical, including ordering and all custom directives outside this set.
+fn routing_contract(config: &str) -> impl Iterator<Item = &str> {
+    config.split_inclusive('\n').filter(|line| {
+        let Some((name, value)) = line.trim().split_once(' ') else {
+            return true;
+        };
+        !matches!(
+            name,
+            "worker_processes"
+                | "proxy_headers_hash_max_size"
+                | "proxy_headers_hash_bucket_size"
+                | "server_names_hash_max_size"
+                | "server_names_hash_bucket_size"
+                | "variables_hash_max_size"
+                | "variables_hash_bucket_size"
+        ) || !value
+            .strip_suffix(';')
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+
+fn compatible_config(
+    active: &str,
+    proposed: &str,
+    pinned: Option<[u8; 32]>,
+    actual: [u8; 32],
+) -> bool {
+    match pinned {
+        None => active == proposed,
+        Some(expected) => {
+            expected == actual && routing_contract(active).eq(routing_contract(proposed))
+        }
+    }
+}
+
+fn prepare(
+    plan: &Plan,
+    create: bool,
+    data: Option<&GatewayData>,
+    pins: &[u8],
+    pinned: Option<[u8; 32]>,
+) -> Result<()> {
     let root = Path::new(CONFIG);
     ysnp::isolation::gateway_dir(CONFIG, 0)?;
     let existing = root.join("routes.conf").try_exists()?;
@@ -396,11 +450,30 @@ fn prepare(plan: &Plan, create: bool, data: Option<&GatewayData>, pins: &[u8]) -
     }
     // A live validation must not replace the current certificate or routes.
     if existing || !create {
-        if fs::read_to_string(root.join("process.conf"))? != workers
-            || fs::read_to_string(root.join("routes.conf"))? != plan.config
-            || fs::read_to_string(root.join("http01.conf"))? != proof
+        let process = fs::read_to_string(root.join("process.conf"))?;
+        let active = fs::read_to_string(root.join("routes.conf"))?;
+        let http01 = fs::read_to_string(root.join("http01.conf"))?;
+        let actual = generation(&process, &active, &http01);
+        let routes_match = compatible_config(&active, &plan.config, pinned, actual)
+            || (pinned == Some(actual)
+                && active.contains("location @ysnp_basic {")
+                && !active.contains("location @ysnp_basic_reply {")
+                && compatible_config(
+                    &active,
+                    &routes::live::previous_basic_config(data.ok_or("missing gateway data")?)?,
+                    pinned,
+                    actual,
+                ));
+        if !compatible_config(&process, &workers, pinned, actual)
+            || http01 != proof
+            || !routes_match
         {
-            return Err("snapshot configuration changed, recreate the preview".into());
+            return Err(if plan.live {
+                "incompatible gateway configuration, restart the container"
+            } else {
+                "snapshot configuration changed, recreate the preview"
+            }
+            .into());
         }
         return Ok(());
     }
@@ -1198,6 +1271,8 @@ fn probe(domain: &str) -> Result<()> {
 // between Angie validation and installation of the matching policies.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Snapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pinned: Option<[u8; 32]>,
     #[serde(skip)]
     pins: Vec<u8>,
     data: Option<GatewayData>,
@@ -1280,7 +1355,30 @@ fn snapshot(args: &[String]) -> Result<Snapshot> {
         .map(|data| destinations::prepare(data, &mut pins))
         .transpose()?
         .unwrap_or_default();
-    let snapshot = Snapshot { data, ca, pins };
+    // A cold boot and a staged edit both start with an empty config directory.
+    // The existing supervisor also uses prepare-routes for both restart checks.
+    let pinned = if cmd == "prepare-routes"
+        && args[1] == "live"
+        && args.len() == 3
+        && std::env::var_os(ysnp::store::recovery::PROBE).is_none()
+        && Path::new(CONFIG).join("routes.conf").try_exists()?
+    {
+        ysnp::isolation::gateway_dir(CONFIG, 0)?;
+        let read = |name| fs::read_to_string(Path::new(CONFIG).join(name));
+        Some(generation(
+            &read("process.conf")?,
+            &read("routes.conf")?,
+            &read("http01.conf")?,
+        ))
+    } else {
+        None
+    };
+    let snapshot = Snapshot {
+        data,
+        ca,
+        pins,
+        pinned,
+    };
     if cmd != "gateway"
         && let Some(arg) = args.get(2)
     {
@@ -1328,7 +1426,12 @@ pub(super) fn command(args: &[String]) -> Result<()> {
     if !matches!(args[1].as_str(), "0" | "1" | "test" | "live") {
         return Err("invalid routing mode".into());
     }
-    let Snapshot { data, ca, pins } = snapshot(args)?;
+    let Snapshot {
+        data,
+        ca,
+        pins,
+        pinned,
+    } = snapshot(args)?;
     let mut plan = if args[1] == "live" {
         let data = data.as_ref().ok_or("installation required")?;
         let plan = live_plan(data)?;
@@ -1354,7 +1457,7 @@ pub(super) fn command(args: &[String]) -> Result<()> {
     {
         streams::supported(data)?;
     }
-    prepare(&plan, create, data.as_ref(), &pins)
+    prepare(&plan, create, data.as_ref(), &pins, pinned)
         .map_err(|e| format!("gateway configuration: {e}"))?;
     if create {
         return Ok(());
@@ -1531,5 +1634,72 @@ fn switching_an_existing_proxy_enforces_both_console_checks() -> Result<()> {
     assert!(after.contains("proxy_set_header X-Ysnp-Entry host;"));
     assert!(after.contains("proxy_set_header X-Ysnp-Entry port;"));
     assert!(after.contains("proxy_set_header X-Gate-Visitor $ysnp_visitor;"));
+    Ok(())
+}
+
+#[test]
+fn application_restart_defers_engine_tuning_only_for_the_checked_generation() {
+    let old = "server {\nauth_request /_nrg/check/0;\n}\n";
+    let next =
+        format!("proxy_headers_hash_max_size 1024;\nproxy_headers_hash_bucket_size 128;\n{old}");
+    let id = generation("process", old, "proof");
+    assert!(compatible_config(old, &next, Some(id), id));
+    assert!(compatible_config(
+        &next,
+        old,
+        Some(generation("process", &next, "proof")),
+        generation("process", &next, "proof")
+    ));
+    assert!(!compatible_config(old, &next, None, id));
+    assert!(!compatible_config(
+        old,
+        &next,
+        Some(id),
+        generation("other", old, "proof")
+    ));
+    assert!(!compatible_config(
+        old,
+        &next.replace("/0", "/1"),
+        Some(id),
+        id
+    ));
+    assert!(!compatible_config(
+        old,
+        &next.replace("128;", "128; return 200;"),
+        Some(id),
+        id
+    ));
+}
+
+#[test]
+fn live_restart_keeps_pre_hash_routes_but_rejects_a_different_destination() -> Result<()> {
+    let mut data: GatewayData = serde_json::from_value(json!({
+        "settings": {}, "hosts":[{"id":7,"type":"proxy","domains":["proxy.example.org"],"enabled":true,
+        "scheme":"http","target":"192.0.2.90","port":8080}],
+        "streams": [], "lists": [],"locks": [], "members": [], "user_lists": [], "certificates": []
+    }))?;
+    let new = routes::live::render(&data, true)?.config;
+    let active = new
+        .replace("proxy_headers_hash_max_size 1024;\n", "")
+        .replace("proxy_headers_hash_bucket_size 128;\n", "");
+    assert_ne!(active, new);
+    let id = generation("worker_processes 1;", &active, "proof");
+    let snapshot = Snapshot {
+        pinned: Some(id),
+        data: None,
+        ca: HashMap::new(),
+        pins: Vec::new(),
+    };
+    let sealed: Snapshot = serde_json::from_slice(&serde_json::to_vec(&snapshot)?)?;
+    assert!(compatible_config(&active, &new, sealed.pinned, id));
+    assert!(compatible_config(
+        "worker_processes 1;",
+        "worker_processes 2;",
+        sealed.pinned,
+        id
+    ));
+    data.hosts[0]["target"] = json!("192.0.2.91");
+    let changed = routes::live::render(&data, true)?.config;
+    assert!(!compatible_config(&active, &changed, sealed.pinned, id));
     Ok(())
 }

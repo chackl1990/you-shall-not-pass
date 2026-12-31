@@ -93,7 +93,7 @@ fn content(e: &Editor<'_>, v: &Value, message: &str) -> Result<String> {
             e,
             "restart_app",
             "Restart application",
-            "End application sessions and close relayed streams. Angie keeps listening. Use a container restart if the generated configuration also changes.",
+            "End application sessions and close relayed streams. Angie keeps listening with its current configuration until the next routing change or container restart.",
             "",
             app,
             busy

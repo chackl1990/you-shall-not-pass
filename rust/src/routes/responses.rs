@@ -395,7 +395,8 @@ mod tests {
             let text = config(&h)?;
             let (primary, alt) = text.split_once("location @ysnp_alternative {").unwrap();
             assert!(primary.contains("auth_request /_ysnp_check;"));
-            assert!(primary.contains("error_page 401 @ysnp_failure;"));
+            assert!(primary.contains("error_page 401 = @ysnp_basic;"));
+            assert!(!primary.contains("error_page 401 = @ysnp_alternative;"));
             assert_eq!(primary.contains("proxy_ssl_verify off;"), mode == "offline");
             assert_eq!(
                 primary.contains("error_page 502 504 = @ysnp_alternative;"),

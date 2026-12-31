@@ -111,7 +111,7 @@ fn header(status: &str) -> Result<String> {
     }
     .into())
 }
-fn basic_errors(errors: &str) -> String {
+pub(super) fn basic_errors(errors: &str) -> String {
     errors
         .lines()
         .map(|line| {
@@ -735,6 +735,7 @@ fn location_effective(row: &Value, route: &Value, policy: &Value, index: usize) 
 }
 
 struct Renderer<'a> {
+    legacy_basic: bool,
     local: LocalAddresses,
     settings: &'a Value,
     status: &'a str,
@@ -940,16 +941,21 @@ impl Renderer<'_> {
                     .any(|(_, _, policy, _)| policy.as_ref().is_some_and(|p| p["login"] == "basic"))
             {
                 let prefix = if console { "/_access" } else { "/_gate" };
-                writeln!(
-                    server,
-                    r#"location @ysnp_basic {{
-absolute_redirect off;
-if ($ysnp_change = change) {{ return 303 {prefix}/login; }}
-add_header WWW-Authenticate 'Basic realm="Restricted", charset="UTF-8"' always;
+                let redirect = format!(
+                    "absolute_redirect off;\nif ($ysnp_change = change) {{ return 303 {prefix}/login; }}\n"
+                );
+                if self.legacy_basic {
+                    writeln!(
+                        server,
+                        r#"location @ysnp_basic {{
+{redirect}add_header WWW-Authenticate 'Basic realm="Restricted", charset="UTF-8"' always;
 default_type text/plain;
 return 401 'Request failed';
 }}"#
-                )?;
+                    )?;
+                } else {
+                    server += &basic_challenge(self.settings, &redirect)?;
+                }
             }
             server += &responses.locations(&headers)?;
             server += &if force {
@@ -1011,16 +1017,8 @@ return 401 'Request failed';
                         }
                         for (matched, uri) in mappings(route, &prefixes)? {
                             writeln!(server, "location {matched} {{\n{}", auth(*i))?;
-                            if basic {
-                                let delay = self.settings["login_delay"].as_u64().unwrap_or(5);
-                                if !(2..=60).contains(&delay) {
-                                    return Err("invalid authentication delay".into());
-                                }
-                                writeln!(
-                                    server,
-                                    "auth_delay {}s;",
-                                    delay.max(crate::throttle::FAILURE_SECONDS)
-                                )?;
+                            if basic && self.legacy_basic {
+                                writeln!(server, "auth_delay {}s;", basic_delay(self.settings)?)?;
                             }
                             if responses.recover() || own.is_some() {
                                 let error = responses.errors(
@@ -1121,6 +1119,16 @@ pub(crate) fn stream_portal(row: &Value) -> bool {
 }
 
 pub fn render(data: &GatewayData, ipv6: bool) -> Result<Routes> {
+    render_config(data, ipv6, false)
+}
+
+// Comparison only. An application-only restart can keep the previously
+// validated Basic prompt behavior until Angie takes a new configuration.
+pub fn previous_basic_config(data: &GatewayData) -> Result<String> {
+    Ok(render_config(data, data.settings["ysnp_ipv6"] != false, true)?.config)
+}
+
+fn render_config(data: &GatewayData, ipv6: bool, legacy_basic: bool) -> Result<Routes> {
     let s = &data.settings;
     let status = field(s, "blocked_response", "444")?;
     let native = flag(s, "monitoring_enabled", true)? && flag(s, "native_metrics", true)?;
@@ -1175,6 +1183,7 @@ pub fn render(data: &GatewayData, ipv6: bool) -> Result<Routes> {
     let local = LocalAddresses::read()?;
     result.config += &defaults(&local, s, status, quic, native, ipv6, &mut result.files)?;
     let mut renderer = Renderer {
+        legacy_basic,
         local,
         settings: s,
         status,
@@ -1376,5 +1385,39 @@ fn public_limits_share_peer_zones_and_hsts_respects_host_preferences() -> Result
         enabled += usize::from(header);
     }
     assert_eq!(enabled, 2);
+    Ok(())
+}
+
+#[test]
+fn basic_challenge_runs_after_policy_and_only_delays_submitted_credentials() -> Result<()> {
+    let mut data: GatewayData = serde_json::from_value(json!({
+        "settings":{"login_delay":12,"ysnp_ipv6":false},
+        "hosts":[{"id":7,"type":"proxy","domains":["proxy.example.org"],"enabled":true,
+        "scheme":"http","target":"192.0.2.90","port":8080,"certificate_id":2,
+        "login":"basic","user_list_ids":[1],"force_ssl":true}],
+        "streams": [], "lists": [],"locks": [], "members": [], "user_lists": [], "certificates": []
+    }))?;
+    for index in 0..=1 {
+        if index == 1 {
+            data.hosts[0]["login"] = json!("none");
+            data.hosts[0]["user_list_ids"] = json!([]);
+            data.hosts[0]["locations"] = json!([{"path":"/private","scheme":"http","target":"192.0.2.90","port":8080,
+                "access":{"login":"basic","user_list_ids":[1]}}]);
+        }
+        let config = render(&data, false)?.config;
+        assert!(config.contains(&auth(index)));
+        assert!(config.contains("error_page 401 = @ysnp_basic;"));
+        let (_, block) = config.split_once("location @ysnp_basic {").unwrap();
+        let (block, _) = block.split_once("location @ysnp_basic_reply {").unwrap();
+        assert!(block.contains(
+            r#"if ($http_authorization = "") { return 401 'Request failed'; }
+auth_request /_nrg/basic-denied;
+auth_delay 12s;"#
+        ));
+        assert_eq!(config.matches("auth_delay 12s;").count(), 1);
+        let old = previous_basic_config(&data)?;
+        assert!(!old.contains("@ysnp_basic_reply"));
+        assert!(old.contains("auth_delay 12s;"));
+    }
     Ok(())
 }

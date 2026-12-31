@@ -1013,7 +1013,8 @@ fn action_dialog(e: &Editor<'_>, kind: &str, view: &Value) -> String {
         r#"<dialog id="credential-dialog" aria-labelledby="confirm-title">
 <form action="{}" method="post" data-sealed autocomplete="off">
 {}{parent}<input type="hidden" name="action"><input type="hidden" name="id"><input type="hidden" name="revision">
-<div class="card-body"><h2 class="h3" id="confirm-title">Confirm action</h2>
+<div class="card-header"><h2 class="card-title" id="confirm-title">Confirm action</h2></div>
+<div class="card-body">
 <p id="confirm-message" class="text-break"></p><div data-credentials>{auth}</div></div>
 <div class="card-footer d-flex gap-2 justify-content-end">
 <button type="button" class="btn" data-cancel>Cancel</button><button type="submit" class="btn btn-danger">Confirm</button>
@@ -1478,10 +1479,18 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
             r#"<h2 class="card-title me-auto">{heading_text}</h2><a href="{back}" class="btn-close" aria-label="Close" data-editor-close></a>"#
         )
     };
+    // Keep the dialog header above the entire scroll area, including
+    // member lists and revision history outside the edit form.
+    let header = format!(r#"<div class="card-header">{header}</div>"#);
+    let inline_header = if kind == "settings" {
+        header.as_str()
+    } else {
+        ""
+    };
     write!(
         html,
         r#"<form class="card resource-editor" {form_id} autocomplete="off" data-kind="{kind}" data-type="{service_type}" data-location-tls="{locations_tls}" data-location-basic="{locations_basic}" data-custom-http="{custom_http}" data-certificate="{has_certificate}" method="post" action="{base}" data-sealed>{versioned}
-<input type="hidden" name="action" value="save"><div class="card-header">{header}</div>"#
+<input type="hidden" name="action" value="save">{inline_header}"#
     )?;
     for (field, title) in [
         ("source", "Feed"),
@@ -1764,7 +1773,7 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
     }
     if kind != "settings" {
         html = format!(
-            r#"<dialog id="record-editor" aria-label="{} · {heading_text}">{html}</dialog>"#,
+            r#"<dialog id="record-editor" aria-label="{} · {heading_text}">{header}{html}</dialog>"#,
             title(kind)
         );
     }

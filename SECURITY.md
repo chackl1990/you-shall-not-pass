@@ -33,7 +33,7 @@ The [optional preview](docs/rust-migration.md#loopback-preview) is for loopback 
 - Review the [URL saved for each service](docs/monitoring.md#choosing-how-much-of-a-url-to-save). The default masks recognized sensitive paths and omits query strings. Applications can put secrets in unexpected paths. Choose **Domain only**, **Disabled URL** or an exact path allowlist for those services. Administrators can add literal redaction terms in Settings. Changes leave previously saved log entries intact.
 - Unauthenticated private application requests must be blocked before reaching upstreams. Re-test this after migration, custom location changes, certificate changes, restarts and upgrades. The administrator-only Advanced fields accept raw Angie configuration. Treat it as privileged code. The directive scanner detects duplicate proxy settings and `angie -t` validates configuration syntax. Neither enforces the intended access policy. Review imported directives before enabling an imported host. Review [declarative DNS definitions](docs/dns-providers.md) and their destinations before supplying credentials.
 - Use only trusted immutable SQLite snapshots. Never send live backups, passwords, bearer tokens, private keys or authenticator secrets in issue reports. Contact the repository owner privately for security issues.
-- Apply log rotation and retention at the host. Test the proxy's behavior under load before allowing internet traffic. There has been no independent security audit.
+- Apply log rotation and retention at the host. Test the proxy's behavior under load before allowing internet traffic. An independent human security audit is still outstanding.
 
 ## First administrator and sign-in limits
 
@@ -72,6 +72,8 @@ Treat panel endpoint variables and editable provider definitions as privileged c
 A provider timeout, interrupted order or changed panel can leave records behind. Check the exact TXT owner and value before manual removal. Whole-zone APIs can lose concurrent changes even with a pre-write comparison. Avoid shared zones for these integrations. Test creation, renewal and cleanup in staging before deploying. Local simulated responses do not establish live service availability.
 
 ## AI-assisted development and security
+
+The [anonymized security audit for v0.1.0](docs/security-audit-v0.1.0.md) documents the December 31, 2026 review of the public login forms and Angie OSS. The report distinguishes observations confirmed against the source or build from those based on code inspection alone.
 
 Three AI-assisted repository security scans with OpenAI Codex Security were completed on December 23, 2026, on earlier development revisions. Multiple AI systems and manual checks have also informed ongoing hardening, particularly of the public application and stream authorization forms and the management login forms.
 

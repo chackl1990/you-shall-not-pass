@@ -3,7 +3,7 @@
 The Docker service **`ysnp` runs Angie OSS and five Rust executables in one container**. Public handles browser sign-in. Management serves the private console and API and imports NGINX Proxy Manager snapshots. The supervisor manages processes, backups and updates. The certificate service issues and renews TLS certificates. Relay forwards TCP and UDP traffic.
 
 > [!WARNING]
-> **[Prerelease v0.1.0](https://github.com/chackl1990/you-shall-not-pass/releases/tag/v0.1.0)** is for testing. Start on a dedicated Linux test host. Keep a separate, verified backup before letting this build write to an existing installation. Use an isolated copy for rehearsals. Restrict management and metrics to trusted networks before starting Docker. This revision has not had an independent security audit.
+> **[Prerelease v0.1.0](https://github.com/chackl1990/you-shall-not-pass/releases/tag/v0.1.0)** is for testing. Start on a dedicated Linux test host. Keep a separate, verified backup before letting this build write to an existing installation. Use an isolated copy for rehearsals. Restrict management and metrics to trusted networks before starting Docker. Read the [anonymized security audit](docs/security-audit-v0.1.0.md). An independent human audit is still outstanding.
 
 [Install](#installation) · [Reuse existing data](#reuse-an-existing-data-directory) · [First administrator](#first-administrator) · [Updates](#backups-and-updates) · [Operator commands](#operator-commands) · [Architecture](#architecture) · [NPM import](#migrate-from-npm) · [Guides](#operator-guides) · [License and use restrictions](#license)
 
@@ -567,6 +567,10 @@ Read [Sections 2 and 3](LICENSE) for the full scope and conditions. The containe
 - Verified Ed25519 application releases, signed Angie APKs and separate activation checks.
 
 See [security policy](SECURITY.md), [authentication](docs/auth.md), [proxy](docs/proxy.md), [updates](docs/updates.md) and [security validation](docs/security-hardening.md).
+
+### Security audit for [v0.1.0](https://github.com/chackl1990/you-shall-not-pass/releases/tag/v0.1.0)
+
+The [anonymized report from December 31, 2026](docs/security-audit-v0.1.0.md) focuses on the public login forms and the Angie OSS reverse proxy. The review found no critical or high-severity issues. It highlights a risk for operators who rely on external IP lists or DNS to block traffic. If a source becomes unavailable, affected blocks may stop applying while sign-in requirements remain in effect.
 
 ### AI-assisted development and security
 

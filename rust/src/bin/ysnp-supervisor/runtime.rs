@@ -744,6 +744,17 @@ impl Drop for Children {
     }
 }
 
+// A rejected candidate can be retried. Signals, timeouts and process
+// creation errors must never be treated as evidence against a service.
+#[derive(Debug)]
+struct Rejected(&'static str);
+impl std::fmt::Display for Rejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for Rejected {}
+
 fn preflight(command: &mut Command, mask: &libc::sigset_t, reason: &'static str) -> Result<()> {
     let mut child = command.spawn()?;
     let pid = child.id() as i32;
@@ -756,6 +767,9 @@ fn preflight(command: &mut Command, mask: &libc::sigset_t, reason: &'static str)
                 }
                 // The leader was already reaped. Only signal its remaining group.
                 stop_group(pid);
+                if status.code() == Some(1) {
+                    return Err(Rejected(reason).into());
+                }
                 return Err(reason.into());
             }
             Ok(None) => (),
@@ -852,7 +866,7 @@ pub(super) fn launch(dir: &Path, mode: &str) -> Result<()> {
         } else {
             None
         };
-        let runtime = activation::Runtime {
+        let mut runtime = activation::Runtime {
             dir,
             routing,
             scrape,
@@ -865,7 +879,13 @@ pub(super) fn launch(dir: &Path, mode: &str) -> Result<()> {
             engine: std::cell::RefCell::new(engine),
             socket,
         };
-        let view = runtime.render(&mask)?;
+        // A restore or upgrade trial must still roll back on a failed check.
+        let cold = mode == "run"
+            && routing == "live"
+            && guard == 0
+            && trial.is_none()
+            && !maintenance::trial_pending()?;
+        let view = runtime.render(&mask, lease.as_ref().filter(|_| cold))?;
         if mode == "check" {
             return Ok(());
         }
@@ -890,7 +910,7 @@ pub(super) fn launch(dir: &Path, mode: &str) -> Result<()> {
             children.sources = source.command.spawn()?.id() as i32;
             children.source_worker = Some(source);
             let mut events = root_command(dir, "ysnp-management", "events");
-            events.arg(fd.to_string());
+            events.arg(fd.to_string()).env("YSNP_TRAFFIC_WAKE", "1");
             unsafe {
                 events.pre_exec(move || check(libc::fcntl(fd, libc::F_SETFD, 0)));
             }
@@ -902,8 +922,15 @@ pub(super) fn launch(dir: &Path, mode: &str) -> Result<()> {
             let mut ack = [0];
             std::io::Read::read_exact(&mut reader, &mut ack)
                 .map_err(|_| "log service stopped before readiness")?;
-            if ack != [b'L'] {
-                return Err("log service did not start".into());
+            match ack {
+                // Older application slots close the socket after readiness.
+                [b'L'] => {}
+                [b'T'] => {
+                    reader.shutdown(std::net::Shutdown::Write)?;
+                    reader.set_nonblocking(true)?;
+                    runtime.telemetry.activity = Some(reader);
+                }
+                _ => return Err("log service did not start".into()),
             }
         }
         runtime.start(&mut children, view)?;

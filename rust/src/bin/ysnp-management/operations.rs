@@ -276,7 +276,7 @@ impl Request {
                 let action = match task.as_str() {
                     "check" => {
                         if !(1..=168).contains(&hours)
-                            || !matches!(source.as_str(), "latest" | "preview" | "main" | "custom")
+                            || !matches!(source.as_str(), "latest" | "preview" | "custom")
                             || (if source == "custom" {
                                 !ysnp::valid_tag(&tag)
                             } else {

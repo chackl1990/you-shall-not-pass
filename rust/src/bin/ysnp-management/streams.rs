@@ -14,7 +14,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use ysnp::{
     Result,
-    access::{Decision, Policy},
+    access::{Decision, Policy, PolicyCompiler},
 };
 
 const REV: [u64; 2] = [1, 1];
@@ -71,6 +71,7 @@ impl Snapshot {
         grants: Option<Shared>,
     ) -> Result<Self> {
         let live = grants.is_some();
+        let compiler = std::cell::OnceCell::new();
         let local = ysnp::routes::LocalAddresses::read()?;
         let mut routes = Vec::new();
         let mut policies = HashMap::new();
@@ -139,12 +140,10 @@ impl Snapshot {
             {
                 continue;
             }
-            let Ok(policy) =
-                (if live {
-                    Policy::current
-                } else {
-                    Policy::compile
-                })(settings, Some(row), &format!("streams:{id}"), lists, locks)
+            let Some(policy) = compiler
+                .get_or_init(|| PolicyCompiler::new(settings, lists, locks, live).ok())
+                .as_ref()
+                .and_then(|c| c.policy(Some(row), &format!("streams:{id}")).ok())
             else {
                 continue;
             };
@@ -561,6 +560,29 @@ mod tests {
     }
 
     #[test]
+    fn startup_detects_busy_tcp_and_udp_ports_only_for_active_listeners() -> Result<()> {
+        let tcp = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let udp = std::net::UdpSocket::bind("127.0.0.1:0")?;
+        let mut data: ysnp::store::GatewayData = serde_json::from_value(json!({
+            "settings":{"ysnp_ipv6":false}, "streams":[row()], "hosts":[],
+            "lists":lists(), "locks":[], "members":[], "user_lists":[], "certificates":[]
+        }))?;
+        for (port, is_tcp) in [
+            (tcp.local_addr()?.port(), true),
+            (udp.local_addr()?.port(), false),
+        ] {
+            data.streams[0]["incoming_port"] = json!(port);
+            data.streams[0]["tcp"] = json!(is_tcp);
+            data.streams[0]["udp"] = json!(!is_tcp);
+            data.streams[0]["enabled"] = json!(true);
+            assert!(check_ports(&data).is_err());
+            data.streams[0]["enabled"] = json!(false);
+            check_ports(&data)?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn exact_scope_revision_ip_and_protocol() -> Result<()> {
         let rules = policy(row())?;
         assert_eq!(rules.routes.len(), 1);
@@ -786,6 +808,36 @@ fn tls_name(row: &Value) -> String {
     ]);
     let hash = format!("{:x}", Sha256::digest(route.to_string()));
     format!("tls-{}.sock", &hash[..24])
+}
+
+// The relay binds after route validation. Check for occupied ports during
+// cold startup, while no relay is running. Nothing listens or accepts traffic.
+pub(super) fn check_ports(data: &ysnp::store::GatewayData) -> Result<()> {
+    use socket2::{SockAddr, Socket, Type};
+    use std::net::SocketAddr;
+    for row in data.streams.iter().filter(|row| row["enabled"] == true) {
+        let incoming = port(&row["incoming_port"])?;
+        for (protocol, kind) in [("tcp", Type::STREAM), ("udp", Type::DGRAM)] {
+            if row[protocol] != true {
+                continue;
+            }
+            for ip in [IpAddr::from([0; 4]), IpAddr::from([0; 16])] {
+                if ip.is_ipv6() && data.settings["ysnp_ipv6"] == false {
+                    continue;
+                }
+                let address = SockAddr::from(SocketAddr::new(ip, incoming));
+                let socket = Socket::new(address.domain(), kind, None)?;
+                if kind == Type::STREAM {
+                    socket.set_reuse_address(true)?;
+                }
+                if ip.is_ipv6() {
+                    socket.set_only_v6(true)?;
+                }
+                socket.bind(&address)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn live(

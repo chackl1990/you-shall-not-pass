@@ -17,7 +17,7 @@ fn allowed(args: &[String]) -> bool {
             "status" | "details" | "display" | "check" | "stage" | "inventory" | "compatibility"
         ),
         [op, src] => match op.as_str() {
-            "channel" => matches!(src.as_str(), "release" | "prerelease" | "main"),
+            "channel" => matches!(src.as_str(), "release" | "prerelease"),
             "restart" => matches!(src.as_str(), "app" | "angie" | "docker"),
             "stage" => super::releases::commit_id(src),
             "angie" => super::apk::number(src).is_ok(),
@@ -26,7 +26,7 @@ fn allowed(args: &[String]) -> bool {
         [op, hours, source, tail @ ..] if op == "configure" => {
             hours.parse::<u16>().is_ok_and(|n| (1..=168).contains(&n))
                 && match source.as_str() {
-                    "release" | "prerelease" | "main" => tail.is_empty(),
+                    "release" | "prerelease" => tail.is_empty(),
                     "custom" => matches!(tail,[tag] if github::valid_tag(tag)),
                     _ => false,
                 }
@@ -317,6 +317,8 @@ fn narrow_admin_protocol() {
     }
     assert!(!allowed(&["channel".into(), "custom".into(), "../".into()]));
     assert!(allowed(&["channel".into(), "custom".into(), "v1.0".into()]));
+    assert!(!allowed(&["channel".into(), "main".into()]));
+    assert!(!allowed(&["configure".into(), "6".into(), "main".into()]));
 }
 
 #[test]

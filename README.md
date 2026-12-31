@@ -109,6 +109,8 @@ The script discovers the previous writable bind or named volume, host network, r
 
 The supervisor locks the installation, checks the key, updates the schema in place and clears temporary browser grants. **Sign in with the existing administrator.** No setup token or NPM import is required. The service loads [JSON provider definitions](docs/dns-providers.md) and never executes imported scripts. Keep a test copy isolated from production upstreams, DNS APIs and certificate issuance.
 
+If a saved route fails on startup, the supervisor retries the affected host without custom directives and disables any host or stream that still fails validation. Check **Hosts**, **Streams** and **Settings** for [startup recovery warnings](docs/recovery.md#automatic-recovery-at-startup). Administrators can review the previous configuration before re-enabling a service.
+
 ### First administrator
 
 Check startup in a private terminal.

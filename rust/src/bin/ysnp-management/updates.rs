@@ -118,7 +118,9 @@ fn content(e: &Editor<'_>, v: &Value, message: &str) -> Result<String> {
         )
     )?;
     let source = match v["channel"].as_str() {
-        Some("main") => "main",
+        // An older supervisor may still report a retired channel. Let the
+        // operator select a release and require a fresh check before staging.
+        Some("main") => "latest",
         Some("prerelease") => "preview",
         Some("release") => "latest",
         _ if v["channel"]["custom"].is_string() => "custom",
@@ -129,7 +131,6 @@ fn content(e: &Editor<'_>, v: &Value, message: &str) -> Result<String> {
         ("latest", "Latest release"),
         ("preview", "Latest pre-release"),
         ("custom", "Custom release"),
-        ("main", "Signed build for the current main commit"),
     ] {
         write!(
             options,
@@ -138,6 +139,11 @@ fn content(e: &Editor<'_>, v: &Value, message: &str) -> Result<String> {
         )?;
     }
     let disabled = if blocked || app { "disabled" } else { "" };
+    let target = if v["channel"] == "main" {
+        &Value::Null
+    } else {
+        &v["target"]
+    };
     let current = active["current"]
         .as_str()
         .map(escape)
@@ -157,8 +163,8 @@ fn content(e: &Editor<'_>, v: &Value, message: &str) -> Result<String> {
 <p class="text-secondary">Automatic checks report availability only. Updates require a signed manifest matching this architecture, the published tag and its commit. The supervisor verifies all five programs before activation.</p>"#,
         ui::emergency_update("Application updates", "the application"),
         stamp(&v["checked"]),
-        text(&v["target"]["tag"]),
-        text(&v["target"]["commit"]),
+        text(&target["tag"]),
+        text(&target["commit"]),
         if v["selected"].is_null() {
             "Bundled build".into()
         } else {
@@ -197,7 +203,7 @@ fn content(e: &Editor<'_>, v: &Value, message: &str) -> Result<String> {
     )?;
     if !app
         && active["update_available"] == true
-        && let Some(commit) = v["target"]["commit"].as_str()
+        && let Some(commit) = target["commit"].as_str()
     {
         html.push_str(&confirm(
             e,
@@ -291,12 +297,12 @@ impl Console {
                         "latest" => vec!["configure", hours, "release"],
                         "preview" => vec!["configure", hours, "prerelease"],
                         "custom" if ysnp::valid_tag(tag) => vec!["configure", hours, "custom", tag],
-                        "main" => vec!["configure", hours, "main"],
                         _ => return Err("invalid source".into()),
                     }
                 }
                 "stage"
-                    if view["target"]["commit"] == e.get("sha")
+                    if view["channel"] != "main"
+                        && view["target"]["commit"] == e.get("sha")
                         && view["active"]["update_available"] == true
                         && view["staged"] == false =>
                 {
@@ -364,6 +370,13 @@ fn emergency_updates_warn_before_both_confirmation_forms() -> Result<()> {
     let status = serde_json::json!({"channel":"release","active":{"update_available":true,"angie_latest":"1.12.8"},
         "target":{"commit":"b".repeat(40)}, "angie_available":true});
     let html = content(&editor, &status, "")?;
+    assert!(!html.contains(r#"<option value="main""#));
+    let mut legacy = status.clone();
+    legacy["channel"] = serde_json::json!("main");
+    let old = content(&editor, &legacy, "")?;
+    assert!(old.contains(r#"<option value="latest" selected>"#));
+    assert!(!old.contains(r#"name="action" value="stage""#));
+    assert!(!old.contains(&"b".repeat(40)));
     assert_eq!(html.matches(">Emergency Update</span>").count(), 2);
     for (title, action) in [
         ("Application updates", "stage"),

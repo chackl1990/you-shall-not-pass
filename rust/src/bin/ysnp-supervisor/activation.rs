@@ -10,6 +10,7 @@ use std::{
     },
     path::PathBuf,
 };
+use ysnp::store::{managed::Lease, recovery};
 #[path = "renderer.rs"]
 mod renderer;
 const CONFIG: &str = "/opt/angie/run/config";
@@ -39,12 +40,52 @@ fn inherit<'a>(command: &'a mut Command, file: &File) -> &'a mut Command {
 }
 
 impl Runtime<'_> {
-    pub fn render(&self, mask: &libc::sigset_t) -> Result<File> {
-        self.render_for(self.dir, mask)
+    pub fn render(&self, mask: &libc::sigset_t, cold: Option<&Lease>) -> Result<File> {
+        let Some(lock) = cold else {
+            return self.render_for(self.dir, mask);
+        };
+        // Never remove a running generation or an update's stashed files.
+        if Path::new(PREVIOUS).try_exists()? || !Saved::files()?.is_empty() {
+            return self.render_for(self.dir, mask);
+        }
+        let probe = |selection: &recovery::Selection| {
+            // A failed renderer may already have written keys and snippets.
+            // Start each probe with an empty, verified private tmpfs.
+            for path in Saved::files()? {
+                fs::remove_file(path)?;
+            }
+            let attempt = self
+                .prepare_for(self.dir, mask, None, Some(selection))
+                .and_then(|view| {
+                    let mut check = self.guard(self.dir, &self.engine.borrow(), "check");
+                    preflight(
+                        check.stderr(Stdio::null()),
+                        mask,
+                        "Angie configuration rejected",
+                    )?;
+                    Ok(view)
+                });
+            match attempt {
+                Ok(view) => Ok(Some(view)),
+                Err(error) if error.is::<Rejected>() => Ok(None),
+                Err(error) => Err(error),
+            }
+        };
+        if let Some(view) = probe(&recovery::Selection::default())? {
+            return Ok(view);
+        }
+        eprintln!("Initial route check failed. Checking individual services.");
+        let (view, notices) = lock.write(Path::new("/data"), |db, key| {
+            recovery::recover(db, key, probe)
+        })?;
+        for notice in notices {
+            eprintln!("{notice}");
+        }
+        Ok(view)
     }
 
     fn render_for(&self, dir: &Path, mask: &libc::sigset_t) -> Result<File> {
-        let routes = self.prepare_for(dir, mask, None)?;
+        let routes = self.prepare_for(dir, mask, None, None)?;
         self.check_for(dir, &self.engine.borrow(), mask)?;
         Ok(routes)
     }
@@ -54,6 +95,7 @@ impl Runtime<'_> {
         dir: &Path,
         mask: &libc::sigset_t,
         proposal: Option<&UnixStream>,
+        probe: Option<&recovery::Selection>,
     ) -> Result<File> {
         let raw = unsafe {
             libc::memfd_create(
@@ -75,6 +117,11 @@ impl Runtime<'_> {
         let mut command = root_command(dir, "ysnp-management", mode);
         if let Some(client) = proposal {
             command.stdin(Stdio::from(OwnedFd::from(client.try_clone()?)));
+        }
+        if let Some(selection) = probe {
+            command
+                .env(recovery::PROBE, serde_json::to_string(selection)?)
+                .stderr(Stdio::null());
         }
         if std::env::var("NRG_IPV6").as_deref() == Ok("0") {
             command.env("NRG_IPV6", "0");
@@ -423,7 +470,7 @@ impl Runtime<'_> {
         }
         let mut saved = Saved::stash()?;
         let proposal = self
-            .prepare_for(self.dir, mask, Some(&client))
+            .prepare_for(self.dir, mask, Some(&client), None)
             .and_then(|routes| {
                 // Compare all files, including certificates, before starting a
                 // second Angie. Only byte-identical input can keep the validated

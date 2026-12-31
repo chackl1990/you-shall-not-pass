@@ -1229,6 +1229,17 @@ fn list(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
             if k == "name" && row["migration_blocked"] == true {
                 value.push_str(r#" <span class="badge bg-warning-lt">Review required</span>"#);
             }
+            if k == "name" && admin {
+                value.push_str(match row["startup_recovery"].as_str() {
+                    Some("advanced") => {
+                        r#" <span class="badge bg-warning-lt">Custom directives disabled</span>"#
+                    }
+                    Some("disabled") => {
+                        r#" <span class="badge bg-danger-lt">Disabled at startup</span>"#
+                    }
+                    _ => "",
+                });
+            }
             if k == "expires_at"
                 && let Some(n) = row[k].as_i64()
             {
@@ -1527,6 +1538,23 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
             )?;
         }
         html.push_str("</select></div>");
+    }
+    if admin
+        && kind == "settings"
+        && let Some(previous) = view["startup_http"].as_str()
+    {
+        write!(
+            html,
+            r#"<div class="alert alert-warning m-3 d-block" role="alert"><strong>Custom HTTP directives disabled at startup.</strong> Review the saved text before adding corrected HTTP directives under Angie.<details><summary>Previous version</summary><pre>{}</pre></details></div>"#,
+            escape(previous)
+        )?;
+    }
+    if admin && resource(kind) {
+        html.push_str(match view["startup_recovery"].as_str() {
+            Some("advanced") => r#"<div class="alert alert-warning m-3 d-block" role="alert"><strong>Custom directives disabled at startup.</strong> The host passed validation without its custom server and location directives. Review access rules and the saved text under Previous version before adding corrected directives in Advanced.</div>"#,
+            Some("disabled") => r#"<div class="alert alert-danger m-3 d-block" role="alert"><strong>Disabled at startup.</strong> This service failed route validation. Check its destinations, certificates and access settings before enabling it again.</div>"#,
+            _ => "",
+        });
     }
     if row["migration_blocked"] == true {
         html.push_str(r#"<div class="alert alert-warning m-3 d-block">This service was imported from NPM. Review its access rules, TLS settings, destinations and custom directives before enabling it."#);

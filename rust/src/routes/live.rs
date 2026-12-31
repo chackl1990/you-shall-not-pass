@@ -745,6 +745,7 @@ struct Renderer<'a> {
     result: Routes,
     pools: BTreeSet<String>,
     names: HashSet<String>,
+    paused: BTreeSet<String>,
 }
 impl Renderer<'_> {
     fn add(&mut self, row: &Value, stream: bool) -> Result<()> {
@@ -846,7 +847,7 @@ impl Renderer<'_> {
                 }
             }
             self.serial += 1;
-            let guard = wildcards::guard_for(row, self.serial, &names, true)?;
+            let guard = wildcards::guard_for(row, self.serial, &names, Some(&self.paused))?;
             let names = names.iter().cloned().collect::<Vec<_>>().join(" ");
             self.result.config += &guard.map;
             let mut common = format!(
@@ -1176,6 +1177,7 @@ pub fn render(data: &GatewayData, ipv6: bool) -> Result<Routes> {
         result,
         pools: BTreeSet::new(),
         names: HashSet::new(),
+        paused: wildcards::paused(data),
     };
     for stream in portals {
         let mut row = stream.clone();

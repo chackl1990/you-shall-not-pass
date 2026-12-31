@@ -238,6 +238,14 @@ impl Context<'_> {
         row.as_object_mut()
             .unwrap()
             .extend(attrs.as_object().unwrap().clone());
+        if resource(kind)
+            && (row["startup_recovery"] == "disabled" && row["enabled"] == true
+                || row["startup_recovery"] == "advanced"
+                    && admin
+                    && (attrs.get("advanced").is_some() || attrs.get("locations").is_some()))
+        {
+            row.as_object_mut().unwrap().remove("startup_recovery");
+        }
         if kind == "hosts" {
             if row["type"] == "management" {
                 self.admin()?;
@@ -362,6 +370,9 @@ impl Context<'_> {
             "settings" => {
                 if creating || id(&old)? != 1 {
                     return Err("no settings record".into());
+                }
+                if attrs.get("advanced_http").is_some() {
+                    row.as_object_mut().unwrap().remove("startup_recovery");
                 }
                 self.validate_settings(&mut row)?;
                 if old["geoip_source"] != row["geoip_source"]

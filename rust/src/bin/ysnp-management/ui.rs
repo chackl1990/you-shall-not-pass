@@ -13,7 +13,8 @@ pub(super) fn managed() {
 enum Channel {
     Release,
     Prerelease,
-    Main,
+    #[serde(rename = "main")]
+    Retired,
     Custom(String),
 }
 
@@ -591,11 +592,24 @@ pub(super) fn emergency_update(title: &str, component: &str) -> String {
     )
 }
 
+pub(super) fn usable_channel(status: &str) -> bool {
+    serde_json::from_str::<Status>(status).is_ok_and(|s| !matches!(s.channel, Channel::Retired))
+}
+
 fn controls(hidden: &str, state: Status) -> String {
+    let disabled = if matches!(state.channel, Channel::Retired) {
+        " disabled"
+    } else {
+        ""
+    };
     let (active, tag, label) = match state.channel {
         Channel::Release => ("release", String::new(), "Release".to_owned()),
         Channel::Prerelease => ("prerelease", String::new(), "Prerelease".to_owned()),
-        Channel::Main => ("main", String::new(), "Signed main build".to_owned()),
+        Channel::Retired => (
+            "release",
+            String::new(),
+            "Save a new release channel first".to_owned(),
+        ),
         Channel::Custom(raw) => {
             let tag = escape(&raw);
             let name = format!("Custom Release · {tag}");
@@ -608,7 +622,6 @@ fn controls(hidden: &str, state: Status) -> String {
     for (value, name) in [
         ("release", "Release"),
         ("prerelease", "Prerelease"),
-        ("main", "Signed main build"),
         ("custom", "Custom Release"),
     ] {
         let selected = if active == value { " selected" } else { "" };
@@ -624,7 +637,7 @@ fn controls(hidden: &str, state: Status) -> String {
   <div class="card-body">
     {notice}
     <form method="post" action="/updates" class="mb-3">
-      {hidden}<button class="btn btn-sm" type="submit" name="action" value="check">Check for updates</button>
+      {hidden}<button class="btn btn-sm" type="submit" name="action" value="check"{disabled}>Check for updates</button>
     </form>
     <dl class="row mb-0">
       <dt class="col-4">Saved channel</dt><dd class="col-8 text-break">{label}</dd>
@@ -670,7 +683,7 @@ fn controls(hidden: &str, state: Status) -> String {
         <label class="form-label" for="confirm-stage">One-time code for staging</label>
         <input id="confirm-stage" class="form-control" type="password" name="confirm" required autocomplete="off" spellcheck="false">
       </div>
-      <div class="col-sm-auto"><button type="submit" class="btn btn-danger w-100" name="action" value="stage">Stage update</button></div>
+      <div class="col-sm-auto"><button type="submit" class="btn btn-danger w-100" name="action" value="stage"{disabled}>Stage update</button></div>
     </div>
   </form>
 </section>"#
@@ -1486,6 +1499,17 @@ mod tests {
     }
 
     #[test]
+    fn retired_channel_requires_a_new_selection_on_an_older_supervisor() {
+        let status = r#"{"channel":"main","selected":null,"previous":null}"#;
+        assert!(!usable_channel(status));
+        let html = page("sample", status, "");
+        assert!(html.contains(r#"<option value="release" selected>"#));
+        assert!(!html.contains(r#"<option value="main""#));
+        assert!(html.contains(r#"value="stage" disabled"#));
+        assert!(html.contains(r#"value="check" disabled"#));
+    }
+
+    #[test]
     fn forms_use_separate_confirmations_for_changes() {
         for (channel, active) in [
             (json!("release"), "release"),
@@ -1495,6 +1519,8 @@ mod tests {
             let state =
                 json!({"channel":channel, "selected":"a".repeat(40),"previous":"b".repeat(40)});
             let html = page("sample", &state.to_string(), "");
+            assert!(usable_channel(&state.to_string()));
+            assert!(!html.contains(r#"<option value="main""#));
             assert!(html.contains(&format!(r#"<option value="{active}" selected>"#)));
             assert_eq!(html.matches(" selected>").count(), 1);
             assert!(html.contains(&"a".repeat(40)) && html.contains(&"b".repeat(40)));

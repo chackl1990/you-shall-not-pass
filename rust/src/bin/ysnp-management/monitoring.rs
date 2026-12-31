@@ -329,20 +329,22 @@ impl Monitor {
         Ok(value)
     }
 
-    fn tick(&self) -> Result<()> {
+    fn tick(&self, listening: bool) -> Result<bool> {
         let mut cache = self.sampler.lock().map_err(|_| "monitor unavailable")?;
         if cache
             .latest
             .as_ref()
             .is_some_and(|v| v.at.elapsed() < Duration::from_secs(SAMPLE_SECONDS))
         {
-            return Ok(());
+            // The notification may be newer than the cached response.
+            return Ok(false);
         }
         // Release potentially large summaries as soon as they expire.
         cache.latest = None;
         let at = now()?;
-        cache.rolling.record(at, sample::idle(self.native));
-        Ok(())
+        Ok(cache
+            .rolling
+            .baseline(at, sample::idle(self.native), listening))
     }
 
     fn scrape(&self, mut socket: TcpStream) -> Result<()> {
@@ -429,9 +431,32 @@ fn isolate() -> Result<()> {
     Ok(())
 }
 
+// The supervisor retains a read-only copy across monitor restarts. Coalesce
+// accumulated hints before probing, leaving later arrivals for the next tick.
+fn drain_activity(activity: &mut Option<UnixStream>) {
+    if let Some(socket) = activity {
+        match socket.read(&mut [0; 4096]) {
+            Ok(0) => *activity = None,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => *activity = None,
+            Ok(_) => {}
+        }
+    }
+}
+
 pub(super) fn serve(scrape: bool) -> Result<()> {
     let live = std::env::var("YSNP_LIVE").as_deref() == Ok("1");
+    let mut activity = None;
     if live {
+        if let Ok(value) = std::env::var("YSNP_TRAFFIC_FD")
+            && let Ok(fd) = value.parse::<i32>()
+            && fd > 2
+            && unsafe { libc::fcntl(fd, libc::F_GETFD) } >= 0
+        {
+            // Only the supervisor supplies this inherited nonblocking socket.
+            activity = Some(unsafe { UnixStream::from_raw_fd(fd) });
+        }
         ysnp::logbook::report_denials(ysnp::logbook::denial_channel(
             ysnp::logbook::METRICS_DENIALS,
         )?)?;
@@ -487,24 +512,33 @@ pub(super) fn serve(scrape: bool) -> Result<()> {
             "Metrics listener disabled: monitoring, key and explicit network restrictions required"
         );
     }
-    // Do not sample before PID 1 has finished starting all services. Poll
-    // the local listener and the next probe deadline on the same thread.
+    // Establish a baseline after startup. Once current, sleep until the
+    // collector reports traffic or the console asks for a full sample.
+    // A legacy or disconnected collector keeps the timed polling path.
     let mut due = Instant::now() + Duration::from_secs(SAMPLE_SECONDS);
-    let mut poll = libc::pollfd {
-        fd: local.as_raw_fd(),
-        events: libc::POLLIN,
-        revents: 0,
-    };
+    let mut pending = true;
     loop {
         let mut timeout = -1;
+        let mut wake = -1;
         if live && let Some(m) = &monitor {
-            if due <= Instant::now() {
-                let _ = m.tick();
+            if pending && due <= Instant::now() {
+                drain_activity(&mut activity);
+                let sampled = m.tick(activity.is_some()).unwrap_or(false);
+                pending = !sampled || activity.is_none();
                 due = Instant::now() + Duration::from_secs(SAMPLE_SECONDS);
             }
-            timeout = due.saturating_duration_since(Instant::now()).as_millis() as i32 + 1;
+            if pending {
+                timeout = due.saturating_duration_since(Instant::now()).as_millis() as i32 + 1;
+            } else if let Some(socket) = &activity {
+                wake = socket.as_raw_fd();
+            }
         }
-        let count = unsafe { libc::poll(&mut poll, 1, timeout) };
+        let mut poll = [local.as_raw_fd(), wake].map(|fd| libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        });
+        let count = unsafe { libc::poll(poll.as_mut_ptr(), poll.len() as _, timeout) };
         if count < 0 {
             let error = io::Error::last_os_error();
             if error.kind() == io::ErrorKind::Interrupted {
@@ -512,7 +546,10 @@ pub(super) fn serve(scrape: bool) -> Result<()> {
             }
             return Err(error.into());
         }
-        if count == 0 {
+        if poll[1].revents != 0 {
+            pending = true;
+        }
+        if poll[0].revents == 0 {
             continue;
         }
         let (mut socket, _) = local.accept()?;
@@ -537,6 +574,29 @@ pub(super) fn serve(scrape: bool) -> Result<()> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn traffic_hints_are_coalesced_and_disconnect_restores_polling() -> Result<()> {
+        let (reader, mut writer) = UnixStream::pair()?;
+        reader.set_nonblocking(true)?;
+        let mut activity = Some(reader);
+        drain_activity(&mut activity);
+        writer.write_all(b"TTTT")?;
+        drain_activity(&mut activity);
+        assert_eq!(
+            activity
+                .as_mut()
+                .unwrap()
+                .read(&mut [0])
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::WouldBlock
+        );
+        drop(writer);
+        drain_activity(&mut activity);
+        assert!(activity.is_none());
+        Ok(())
+    }
 
     #[test]
     fn delayed_telemetry_never_becomes_a_later_token_reply() -> Result<()> {

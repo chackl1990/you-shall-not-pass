@@ -1449,7 +1449,7 @@ impl Console {
                     let channel = get("channel");
                     args.extend(["channel", channel]);
                     match channel {
-                        "release" | "prerelease" | "main" => (),
+                        "release" | "prerelease" => (),
                         "custom" if ysnp::valid_tag(get("tag")) => args.push(get("tag")),
                         _ => {
                             drop(state);
@@ -1470,6 +1470,16 @@ impl Console {
             }
         }
         drop(state);
+        if matches!(args.as_slice(), ["check"] | ["stage"]) {
+            let status = self.call(&["status"])?;
+            if !ui::usable_channel(&status) {
+                return Ok(response(
+                    "409 Conflict",
+                    "",
+                    &ui::page(csrf, &status, "Save a valid release channel first."),
+                ));
+            }
+        }
         let message = if args.is_empty() {
             String::new()
         } else {

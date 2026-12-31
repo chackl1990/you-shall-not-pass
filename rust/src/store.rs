@@ -1,4 +1,5 @@
 pub mod managed;
+pub mod recovery;
 use crate::Result;
 use aes_gcm::{
     Aes256Gcm, KeyInit,
@@ -882,6 +883,14 @@ pub fn gateway(dir: &Path) -> Result<GatewayData> {
 }
 
 pub fn gateway_from(db: &Connection, secrets: &Secrets) -> Result<GatewayData> {
+    gateway_projected(db, secrets, |_| {})
+}
+
+fn gateway_projected(
+    db: &Connection,
+    secrets: &Secrets,
+    mut project: impl FnMut(&mut Value),
+) -> Result<GatewayData> {
     let mut budget = 32 * 1024 * 1024usize;
     let mut query = db.prepare("SELECT id,payload FROM records WHERE kind=? ORDER BY id")?;
     let mut collect = |kind: &str, limit: usize| -> Result<Vec<Value>> {
@@ -898,13 +907,15 @@ pub fn gateway_from(db: &Connection, secrets: &Secrets) -> Result<GatewayData> {
         }
         Ok(values)
     };
-    let settings = collect("settings", 1)?
+    let mut settings = collect("settings", 1)?
         .pop()
         .filter(|v| v["id"] == 1)
         .ok_or("missing gateway settings")?;
+    project(&mut settings);
     let mut hosts = collect("hosts", 512)?;
     let mut streams = collect("streams", 512)?;
     for item in hosts.iter_mut().chain(streams.iter_mut()) {
+        project(item);
         if item.get("enabled").is_none() {
             item["enabled"] = json!(true);
         }

@@ -77,18 +77,37 @@ pub(super) struct Guard {
 }
 
 pub(super) fn guard(host: &Value, id: i64, names: &BTreeSet<String>) -> Result<Guard> {
-    guard_for(host, id, names, false)
+    guard_for(host, id, names, None)
+}
+
+// An exact host or stream portal that failed its preflight must not
+// silently become part of a different application's wildcard route.
+pub(super) fn paused(data: &crate::store::GatewayData) -> BTreeSet<String> {
+    let paused = |r: &&Value| r["enabled"] == false && r["startup_recovery"] == "disabled";
+    data.hosts
+        .iter()
+        .filter(paused)
+        .flat_map(|r| r["domains"].as_array().into_iter().flatten())
+        .chain(
+            data.streams
+                .iter()
+                .filter(paused)
+                .map(|r| &r["auth_domain"]),
+        )
+        .filter_map(Value::as_str)
+        .filter_map(|raw| super::name(&authority(raw), false).ok())
+        .collect()
 }
 pub(super) fn guard_for(
     host: &Value,
     id: i64,
     names: &BTreeSet<String>,
-    live: bool,
+    live: Option<&BTreeSet<String>>,
 ) -> Result<Guard> {
     if !names.iter().any(|s| s.starts_with("*.")) {
         return Ok(Guard::default());
     }
-    if !live
+    if live.is_none()
         && (super::field(host, "login", "none")? != "none"
             || super::flag(host, "forward_auth", false)?)
     {
@@ -97,6 +116,17 @@ pub(super) fn guard_for(
     // Angie wildcard server names can match multiple labels. Match the TLS
     // certificate's single-label semantics on the normalized request host.
     let mut map = format!("map $host $ysnp_authority_{id} {{\n    default 0;\n");
+    if let Some(paused) = live {
+        for name in paused {
+            if let Some((_, suffix)) = name.split_once('.')
+                && names.contains(&format!("*.{suffix}"))
+                && !names.contains(name)
+            {
+                // Literal map entries have precedence over regular expressions.
+                writeln!(map, "    {name} 0;")?;
+            }
+        }
+    }
     for name in names {
         let pattern = if let Some(suffix) = name.strip_prefix("*.") {
             if !suffix.contains('.') {

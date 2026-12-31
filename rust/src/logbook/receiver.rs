@@ -350,6 +350,7 @@ struct State {
     pending: Vec<Value>,
     bytes: usize,
     dirty: bool,
+    traffic: bool,
     recent_dirty: bool,
     totals: BTreeMap<(i64, String), [u64; 5]>,
     errors: BTreeMap<(i64, &'static str, &'static str), u64>,
@@ -428,6 +429,7 @@ impl State {
         let timed =
             row.status != 101 && !(row.method == "CONNECT" && row.status == 200) && !row.long_lived;
         if !stream && key != "admin" {
+            self.traffic = true;
             let item = self.services.entry(key.clone()).or_default();
             item[status] = item[status].saturating_add(1);
             item[5] = item[5].saturating_add(row.bytes);
@@ -793,18 +795,26 @@ impl State {
         if self.totals.is_empty() && self.errors.is_empty() {
             return Ok(());
         }
-        lease.write(Path::new(DATA),|db,_|{
-            for ((at,scope),v) in &self.totals{
-                db.execute("INSERT INTO http_hours(at,scope,requests,client_errors,server_errors,bytes,received)
-                VALUES(?,?,?,?,?,?,?) ON CONFLICT(at,scope) DO UPDATE SET requests=requests+excluded.requests,
-                client_errors=client_errors+excluded.client_errors,server_errors=server_errors+excluded.server_errors,
-                bytes=bytes+excluded.bytes,received=received+excluded.received",
-                 (at,scope,v[0],v[1],v[2],v[3],v[4]))?;
+        lease.write(Path::new(DATA), |db, _| {
+            if !self.totals.is_empty() {
+                let mut hours = db.prepare(
+                    "INSERT INTO http_hours(at,scope,requests,client_errors,server_errors,bytes,received)
+                     VALUES(?,?,?,?,?,?,?) ON CONFLICT(at,scope) DO UPDATE SET requests=requests+excluded.requests,
+                     client_errors=client_errors+excluded.client_errors,server_errors=server_errors+excluded.server_errors,
+                     bytes=bytes+excluded.bytes,received=received+excluded.received",
+                )?;
+                for ((at, scope), v) in &self.totals {
+                    hours.execute((at, scope, v[0], v[1], v[2], v[3], v[4]))?;
+                }
             }
-            for ((at,severity,category),n) in &self.errors{
-                db.execute("INSERT INTO nginx_errors(at,severity,category,occurrences) VALUES(?,?,?,?)
-                    ON CONFLICT(at,severity,category) DO UPDATE SET occurrences=occurrences+excluded.occurrences",
-                    (at,severity,category,n))?;
+            if !self.errors.is_empty() {
+                let mut errors = db.prepare(
+                    "INSERT INTO nginx_errors(at,severity,category,occurrences) VALUES(?,?,?,?)
+                     ON CONFLICT(at,severity,category) DO UPDATE SET occurrences=occurrences+excluded.occurrences",
+                )?;
+                for ((at, severity, category), n) in &self.errors {
+                    errors.execute((at, severity, category, n))?;
+                }
             }
             Ok(())
         })?;
@@ -830,6 +840,7 @@ impl State {
         self.hellos.clear();
         self.denials.clear();
         if !p.enabled {
+            self.traffic = false;
             self.recent.clear();
             self.bytes = 0;
             self.pending.clear();
@@ -933,8 +944,16 @@ pub fn serve(fd: i32) -> Result<()> {
         )
     })?;
     let mut control = unsafe { std::os::unix::net::UnixStream::from_raw_fd(0) };
-    control.write_all(b"L")?;
-    drop(control);
+    // Reuse the private readiness socket only with a matching supervisor.
+    let mut activity = if std::env::var("YSNP_TRAFFIC_WAKE").as_deref() == Ok("1") {
+        control.write_all(b"T")?;
+        control.set_nonblocking(true)?;
+        Some(control)
+    } else {
+        control.write_all(b"L")?;
+        drop(control);
+        None
+    };
     let mut descriptors = inputs.each_ref().map(|(s, _)| libc::pollfd {
         fd: s.as_raw_fd(),
         events: libc::POLLIN,
@@ -1003,6 +1022,12 @@ pub fn serve(fd: i32) -> Result<()> {
         if last_snapshot.elapsed() >= Duration::from_secs(1) {
             if state.snapshot(&policy).is_err() {
                 eprintln!("In-memory log buffer unavailable.")
+            } else if std::mem::take(&mut state.traffic)
+                && let Some(channel) = &mut activity
+            {
+                // At most once per published batch. A full socket already
+                // has a pending wakeup and must never stall the collector.
+                let _ = channel.write(b"T");
             }
             last_snapshot = Instant::now();
         }
@@ -1089,7 +1114,13 @@ mod tests {
         let mut state = State::default();
         state.refresh(&p, 0);
         let mut event = json!({"ip":"","method":"","bytes":66,"received":10,"duration":0.2,"status":502,"scope":"hosts:1","source":"angie"});
+        assert!(!state.traffic);
+        event["scope"] = json!("admin");
         observe(&mut state, &p, "access", &event.to_string());
+        assert!(!state.traffic);
+        event["scope"] = json!("hosts:1");
+        observe(&mut state, &p, "access", &event.to_string());
+        assert!(state.traffic);
         assert_eq!(state.http, [1, 0, 1, 66, 10, 200000, 1]);
         assert_eq!(state.totals[&(3600, "hosts:1".into())], [1, 0, 1, 66, 10]);
         assert!(state.recent.is_empty() && state.pending.is_empty());

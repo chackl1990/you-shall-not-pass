@@ -237,7 +237,16 @@ impl Grants {
         }
         let key: Key = Sha256::digest(token).into();
         let session: Key = Sha256::digest(session).into();
-        self.prune(now);
+        // Only admission needs global tab counts. Heartbeats and controls
+        // must still reject expired tabs, even in a shared client group.
+        if action == "start" {
+            self.prune(now);
+        } else if let Some(group) = self.groups.get_mut(&client) {
+            group.tabs.retain(|_, tab| tab.expires > now);
+            if group.tabs.is_empty() {
+                self.groups.remove(&client);
+            }
+        }
         let service = self.services.get(&client.0).ok_or("missing stream")?;
         let expires = (now + service.timeout).min(expires);
         if expires <= now {
@@ -424,6 +433,32 @@ pub(super) struct Browser<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pulse_cannot_revive_an_expired_tab_in_a_live_group() -> Result<()> {
+        let (notice, _rx) = UnixStream::pair()?;
+        let mut grants = Grants::default();
+        grants.register(
+            &[json!({"id":4,"login":"gui","enabled":true,"tcp":true,"incoming_port":4434})],
+            notice,
+        )?;
+        let client = (4, "192.0.2.1".parse()?);
+        let browser = || Browser {
+            client,
+            session: "one",
+            uid: 1,
+            expires: 1000,
+            network: false,
+        };
+        let old = "a".repeat(64);
+        let new = "b".repeat(64);
+        grants.touch(browser(), "start", &old, 100)?;
+        grants.touch(browser(), "start", &new, 115)?;
+        assert!(grants.touch(browser(), "pulse", &old, 130).is_err());
+        grants.touch(browser(), "pulse", &new, 130)?;
+        assert_eq!(grants.groups[&client].tabs.len(), 1);
+        Ok(())
+    }
+
     #[test]
     fn grant_limits_span_streams_without_blocking_heartbeats_or_other_clients() -> Result<()> {
         let (notice, _rx) = UnixStream::pair()?;

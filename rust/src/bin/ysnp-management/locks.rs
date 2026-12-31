@@ -153,7 +153,8 @@ impl Locks {
                id INTEGER PRIMARY KEY, kind TEXT NOT NULL, payload TEXT NOT NULL, updated INTEGER NOT NULL
              );
              CREATE INDEX IF NOT EXISTS records_by_kind ON records(kind,id);
-             CREATE INDEX IF NOT EXISTS locks_by_scope ON records(kind,json_extract(payload,'$.scope'))
+             CREATE INDEX IF NOT EXISTS locks_by_scope_rule ON records(
+                kind,json_extract(payload,'$.scope'),json_extract(payload,'$.rule'))
                 WHERE kind='locks';
              CREATE TABLE IF NOT EXISTS failed_attempts(
                scope TEXT NOT NULL, ip TEXT NOT NULL, attempts INTEGER NOT NULL CHECK(attempts BETWEEN 1 AND 4),

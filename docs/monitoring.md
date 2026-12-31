@@ -390,7 +390,11 @@ Use `rate(youshallnotpass_http_requests_total[5m])` for traffic and `increase(yo
 
 For availability alerts, monitor `up{job="youshallnotpass"} == 0` as well as both health gauges. When Angie itself stops, the HTTPS endpoint also becomes unreachable.
 
-The visible dashboard refreshes every three seconds. An authorized dashboard request or scrape collects Angie status, CPU, RSS and TCP/UDP counters when the previous sample has expired. If Angie is unavailable, the next request can retry after one second. When there are no readers, a smaller three-second sample maintains recent traffic rates. The access log reader follows the separate interval in Settings (30 seconds by default).
+The visible dashboard refreshes every three seconds. An authorized dashboard request or scrape collects Angie status, CPU, RSS and TCP/UDP counters when the previous sample has expired. If Angie is unavailable, the next request can retry after one second.
+
+After the initial counter sample, the monitor sleeps while there is no HTTP traffic and no dashboard or metrics reader. The event collector signals completed service requests in batches, even when access log persistence is off. During traffic the monitor refreshes the rolling counters at most once every three seconds. The first request after a quiet period counts against the last baseline. Older requests age out of the window as usual.
+
+This optimization requires a container with the updated supervisor. Older supervisors and disconnected event channels use the previous three-second polling interval. The access log interval in Settings (30 seconds by default) and active stream authorization checks are independent.
 
 The first enabled stream starts the relay. The relay can wait with all listeners closed after you disable the last active stream. Idle listeners wait for socket events or configuration changes. Active flows keep their half-second housekeeping interval. The TCP/UDP permission check interval in **Settings → Angie** defaults to 3 seconds and accepts fractional values from 0.1 to 60 seconds. Committed access changes and explicit revocations trigger an additional check of active clients, even when monitoring is off.
 
@@ -421,6 +425,8 @@ With monitoring enabled, correlate the host and time under **Logs → Access** w
 An HTTP 403 can also originate in an Angie directive or in the application behind the proxy. The access log's response size alone cannot distinguish the source. When both the HTTP redirect and HTTPS application are denied for several hosts, check the global entries first.
 
 ## Interpreting Angie warnings
+
+With monitoring enabled, check **Logs → Angie errors** for upstream TLS failures. Angie keeps raw request diagnostics out of the container log. An expired upstream certificate still fails verification. Renew the backend certificate and check its chain and expected DNS name.
 
 **Proxy header hash** means Angie could not build an optimal lookup table for proxy headers. The generated HTTP configuration uses `proxy_headers_hash_max_size 1024` and `proxy_headers_hash_bucket_size 128`. Explicit HTTP overrides take precedence for each setting separately.
 

@@ -182,7 +182,7 @@ fn endpoint(channel: &str, custom: Option<&str>) -> Result<String> {
 }
 
 // Tags may omit trailing zero components (v2, 2.8-rc1). Build metadata
-// never establishes a newer version. Branch builds are ordered by ancestry.
+// never establishes a newer version. Non-version tags use commit ancestry.
 pub(super) fn version(tag: &str) -> Option<semver::Version> {
     let tag = tag.strip_prefix(['v', 'V']).unwrap_or(tag);
     let (core, suffix) = tag.split_at(tag.find(['-', '+']).unwrap_or(tag.len()));
@@ -388,26 +388,10 @@ impl Github {
         custom: Option<&str>,
         key: &ed25519_dalek::VerifyingKey,
     ) -> Result<super::Manifest> {
-        // A main channel can select only an explicitly published and signed
-        // build of that exact tip. A branch archive is not executable code.
-        let tip = if channel == "main" && custom.is_none() {
-            Some(self.commit("heads/main")?)
-        } else {
-            None
-        };
-        let main_tag = tip.as_ref().map(|sha| format!("main-{sha}"));
-        let (source, tag) = if let Some(tag) = main_tag.as_deref() {
-            ("custom", Some(tag))
-        } else {
-            (channel, custom)
-        };
-        let body = self.body(&endpoint(source, tag)?)?;
-        let release = select(source, tag, &body)?;
+        let body = self.body(&endpoint(channel, custom)?)?;
+        let release = select(channel, custom, &body)?;
         let tag = &release.tag_name;
         let sha = self.commit(&format!("tags/{tag}"))?;
-        if tip.is_some_and(|id| id != sha) {
-            return Err("main release has moved".into());
-        }
         // A release carries its own signed commit and file hashes. No Actions
         // history or workflow permissions are required on the installation.
         self.assets.replace(release.update_assets()?);

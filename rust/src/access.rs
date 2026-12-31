@@ -8,6 +8,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::Arc;
 
 const MAX_LISTS: usize = 4096;
 const MAX_DEPTH: usize = 32; // edges below each assigned list
@@ -331,8 +332,17 @@ struct Locks {
     soft: Ranges,
     hard: Ranges,
     white: Ranges,
-    timed: Vec<(i64, Lock, Range)>,
+    timed: Vec<TimedLock>,
+    last_expiry: i64,
     hosts: Vec<(i64, Lock, String)>,
+}
+
+struct TimedLock {
+    range: Range,
+    kind: Lock,
+    expires: i64,
+    // Largest end address at or before this entry in start-address order.
+    max_end: IpAddr,
 }
 
 fn lock_fields(row: &Value) -> Result<(Lock, i64, &str)> {
@@ -351,17 +361,9 @@ fn lock_fields(row: &Value) -> Result<(Lock, i64, &str)> {
 }
 
 impl Locks {
-    fn compile(scope: &str, rows: &[Value], sources: bool) -> Result<Self> {
-        if rows.len() > MAX_LOCKS {
-            return Err("lock count limit exceeded".into());
-        }
+    fn compile(rows: &[&Value], sources: bool) -> Result<Self> {
         let mut result = Self::default();
         for row in rows {
-            let target = row["scope"].as_str().ok_or("missing lock scope")?;
-            scope_id(target)?;
-            if target != "global" && target != scope {
-                continue;
-            }
             let (kind, expires, rule) = lock_fields(row)?;
             if sources && feeds::name(rule) {
                 result
@@ -378,13 +380,23 @@ impl Locks {
                 if result.timed.len() >= MAX_EXPIRING {
                     return Err("expiring lock count limit exceeded".into());
                 }
-                result.timed.push((expires, kind, Range::parse(rule)?));
+                let range = Range::parse(rule)?;
+                result.last_expiry = result.last_expiry.max(expires);
+                result.timed.push(TimedLock {
+                    range,
+                    kind,
+                    expires,
+                    max_end: range.1,
+                });
             }
         }
         result.soft = result.soft.compact();
         result.hard = result.hard.compact();
         result.white = result.white.compact();
-        result.timed.sort_unstable();
+        result.timed.sort_unstable_by_key(|entry| entry.range);
+        for i in 1..result.timed.len() {
+            result.timed[i].max_end = result.timed[i].range.1.max(result.timed[i - 1].max_end);
+        }
         Ok(result)
     }
 
@@ -406,11 +418,16 @@ impl Locks {
             .map(|(_, k, _)| *k)
             .max()
             .max(fixed);
-        let start = self.timed.partition_point(|&(end, _, _)| end <= now);
-        self.timed[start..]
+        if self.last_expiry <= now || fixed == Some(Lock::White) {
+            return fixed;
+        }
+        let end = self.timed.partition_point(|entry| entry.range.0 <= ip);
+        self.timed[..end]
             .iter()
-            .filter(|(_, _, r)| r.contains(ip))
-            .map(|(_, k, _)| *k)
+            .rev()
+            .take_while(|entry| entry.max_end >= ip)
+            .filter(|entry| entry.expires > now && entry.range.1 >= ip)
+            .map(|entry| entry.kind)
             .max()
             .max(fixed)
     }
@@ -679,44 +696,35 @@ pub struct Authorization {
     pub skip_otp: bool,
 }
 
-pub struct Policy {
+struct Common {
     sources: bool,
     global_filter: bool,
     trusted: Ranges,
     global: Ranges,
     metrics: Option<Ranges>,
-    locks: Locks,
+    locks: Option<Box<Locks>>,
+}
+
+pub struct Policy {
+    common: Arc<Common>,
+    scoped: Option<Box<Locks>>,
     resource: Option<Resource>,
 }
 
-impl Policy {
-    /// Scope is admin/global without a resource, hosts:ID or streams:ID
-    /// with a resource. Pass all list records and at least global and scope
-    /// lock records. The caller must handle Err as an access refusal.
-    pub fn compile(
+/// Build multiple policies from one immutable snapshot. The index borrows
+/// records only during compilation. Each policy owns its resource rules
+/// and shares the same parsed global lists, proxies and locks.
+pub struct PolicyCompiler<'a> {
+    common: Arc<Common>,
+    lists: Lists<'a>,
+    scoped: HashMap<&'a str, Vec<&'a Value>>,
+}
+
+impl<'a> PolicyCompiler<'a> {
+    pub fn new(
         settings: &Value,
-        resource: Option<&Value>,
-        scope: &str,
-        lists: &[Value],
-        locks: &[Value],
-    ) -> Result<Self> {
-        Self::build(settings, resource, scope, lists, locks, false)
-    }
-    pub fn current(
-        settings: &Value,
-        resource: Option<&Value>,
-        scope: &str,
-        lists: &[Value],
-        locks: &[Value],
-    ) -> Result<Self> {
-        Self::build(settings, resource, scope, lists, locks, true)
-    }
-    fn build(
-        settings: &Value,
-        resource: Option<&Value>,
-        scope: &str,
-        lists: &[Value],
-        locks: &[Value],
+        lists: &'a [Value],
+        locks: &'a [Value],
         sources: bool,
     ) -> Result<Self> {
         if !settings.is_object() {
@@ -724,11 +732,16 @@ impl Policy {
         }
         let mut lists = Lists::new(lists)?;
         lists.1 = sources;
-        let resource = match (scope_id(scope)?, resource) {
-            (None, None) => None,
-            (Some(id), Some(row)) => Some(Resource::compile(row, id, &lists)?),
-            _ => return Err("missing or unexpected resource for scope".into()),
-        };
+        if locks.len() > MAX_LOCKS {
+            return Err("lock count limit exceeded".into());
+        }
+        let mut scoped = HashMap::<_, Vec<_>>::new();
+        for row in locks {
+            let target = row["scope"].as_str().ok_or("missing lock scope")?;
+            scope_id(target)?;
+            scoped.entry(target).or_default().push(row);
+        }
+        let global = scoped.remove("global").unwrap_or_default();
         let mut trusted = Ranges::default();
         for entry in array(settings, "trusted_proxies")? {
             let rule = entry.as_str().ok_or("invalid trusted proxy")?;
@@ -744,18 +757,79 @@ impl Policy {
             Ok(ids) => Some(lists.select(ids, true).unwrap_or_default()),
             Err(_) => Some(Ranges::default()),
         };
-        Ok(Self {
+        let global_ids = array(settings, "global_ids")?;
+        let common = Arc::new(Common {
             sources,
-            global_filter: !array(settings, "global_ids")?.is_empty()
-                || locks
-                    .iter()
-                    .any(|r| r["scope"] == "global" && r["type"] == "hard"),
+            global_filter: !global_ids.is_empty() || global.iter().any(|r| r["type"] == "hard"),
             trusted: trusted.compact(),
-            global: lists.select(array(settings, "global_ids")?, false)?,
+            global: lists.select(global_ids, false)?,
             metrics,
-            locks: Locks::compile(scope, locks, sources)?,
+            locks: if global.is_empty() {
+                None
+            } else {
+                Some(Box::new(Locks::compile(&global, sources)?))
+            },
+        });
+        Ok(Self {
+            common,
+            lists,
+            scoped,
+        })
+    }
+
+    pub fn policy(&self, resource: Option<&Value>, scope: &str) -> Result<Policy> {
+        let resource = match (scope_id(scope)?, resource) {
+            (None, None) => None,
+            (Some(id), Some(row)) => Some(Resource::compile(row, id, &self.lists)?),
+            _ => return Err("missing or unexpected resource for scope".into()),
+        };
+        let scoped = if let Some(rows) = self.scoped.get(scope) {
+            let locks = Locks::compile(rows, self.common.sources)?;
+            let shared = self.common.locks.as_ref().map_or(0, |l| l.timed.len());
+            if shared + locks.timed.len() > MAX_EXPIRING {
+                return Err("expiring lock count limit exceeded".into());
+            }
+            Some(Box::new(locks))
+        } else {
+            None
+        };
+        Ok(Policy {
+            common: self.common.clone(),
+            scoped,
             resource,
         })
+    }
+}
+
+impl Policy {
+    /// Scope is admin/global without a resource, hosts:ID or streams:ID
+    /// with a resource. Pass all list records and at least global and scope
+    /// lock records. The caller must handle Err as an access refusal.
+    pub fn compile(
+        settings: &Value,
+        resource: Option<&Value>,
+        scope: &str,
+        lists: &[Value],
+        locks: &[Value],
+    ) -> Result<Self> {
+        PolicyCompiler::new(settings, lists, locks, false)?.policy(resource, scope)
+    }
+    pub fn current(
+        settings: &Value,
+        resource: Option<&Value>,
+        scope: &str,
+        lists: &[Value],
+        locks: &[Value],
+    ) -> Result<Self> {
+        PolicyCompiler::new(settings, lists, locks, true)?.policy(resource, scope)
+    }
+
+    fn lock_at(&self, ip: IpAddr, now: i64) -> Option<Lock> {
+        self.common
+            .locks
+            .as_ref()
+            .and_then(|locks| locks.get(ip, now))
+            .max(self.scoped.as_ref().and_then(|locks| locks.get(ip, now)))
     }
 
     /// Headers are untrusted until their immediate sender matches the local
@@ -778,7 +852,7 @@ impl Policy {
         if xff.is_none() && real.is_none() {
             return Ok(current);
         }
-        if !self.trusted.matches(current, now)? {
+        if !self.common.trusted.matches(current, now)? {
             return Ok(current);
         }
         let chain = xff
@@ -790,7 +864,7 @@ impl Policy {
         }
         if !chain.is_empty() {
             for (index, hop) in chain.rsplit(',').enumerate() {
-                if index > 0 && !self.trusted.matches(current, now)? {
+                if index > 0 && !self.common.trusted.matches(current, now)? {
                     break;
                 }
                 if index >= MAX_HOPS {
@@ -833,9 +907,10 @@ impl Policy {
             skip_otp: false,
         };
         let edge_only = self.resource.as_ref().is_some_and(|r| r.cloudflare_only);
-        let global_cf =
-            self.resource.is_none() && self.global_filter && cf.is_some_and(|s| !s.is_empty());
-        let verified = if self.sources && (edge_only || global_cf) {
+        let global_cf = self.resource.is_none()
+            && self.common.global_filter
+            && cf.is_some_and(|s| !s.is_empty());
+        let verified = if self.common.sources && (edge_only || global_cf) {
             match feeds::lookup("cloudflare", edge, now) {
                 Ok(ok) => ok,
                 Err(_) if global_cf => return Ok(unavailable()),
@@ -861,8 +936,8 @@ impl Policy {
             }
         };
         let decision = if verified
-            && (self.global.matches(edge, now).unwrap_or(true)
-                || self.locks.get(edge, now) == Some(Lock::Hard))
+            && (self.common.global.matches(edge, now).unwrap_or(true)
+                || self.lock_at(edge, now) == Some(Lock::Hard))
         {
             Err(Reason::GlobalBlock)
         } else {
@@ -891,7 +966,7 @@ impl Policy {
         if now < 0 {
             return Err("invalid policy time".into());
         }
-        Ok(self.locks.get(address(ip)?, now))
+        Ok(self.lock_at(address(ip)?, now))
     }
 
     /// A soft lock leaves the login challenge visible but rejects even
@@ -963,16 +1038,22 @@ impl Policy {
                 return Err(Reason::Disabled);
             }
         }
-        if self.global.matches(ip, now)? {
+        if self.common.global.matches(ip, now)? {
             return Err(Reason::GlobalBlock);
         }
-        if metrics && self.metrics.as_ref().is_some_and(|m| !m.contains(ip)) {
+        if metrics
+            && self
+                .common
+                .metrics
+                .as_ref()
+                .is_some_and(|m| !m.contains(ip))
+        {
             return Err(Reason::MetricsNetwork);
         }
         if !verified_edge && self.resource.as_ref().is_some_and(|r| r.cloudflare_only) {
             return Err(Reason::CloudflareRequired);
         }
-        let state = self.locks.get(ip, now);
+        let state = self.lock_at(ip, now);
         if state == Some(Lock::Hard) {
             return Err(Reason::HardLock);
         }
@@ -1185,6 +1266,44 @@ mod tests {
             assert!(!policy.credentials_allowed(ip, NOW));
         }
         assert_eq!(policy.check("2001:db8::4", NOW), Allow);
+        Ok(())
+    }
+
+    #[test]
+    fn shared_policies_keep_overlapping_locks_and_expiry_scoped() -> Result<()> {
+        let rows = [
+            json!({"scope":"global","rule":"2001:db8::/32","type":"hard","expires_at":NOW+8}),
+            json!({"scope":"global","rule":"2001:db8::1","type":"soft","expires_at":NOW+12}),
+            json!({"scope":"hosts:2","rule":"2001:db8::2","type":"white","expires_at":NOW+4}),
+            json!({"scope":"hosts:3","rule":"2001:db8::2","type":"soft"}),
+        ];
+        let compiler = PolicyCompiler::new(&json!({}), &[], &rows, true)?;
+        let a = compiler.policy(Some(&json!({})), "hosts:2")?;
+        let b = compiler.policy(Some(&json!({})), "hosts:3")?;
+        let global = compiler.policy(None, "global")?;
+        let ip = "2001:db8::2";
+        assert_eq!(a.lock(ip, NOW)?, Some(Lock::White));
+        assert_eq!(b.lock(ip, NOW)?, Some(Lock::Hard));
+        assert_eq!(global.lock(ip, NOW)?, Some(Lock::Hard));
+        assert_eq!(a.lock(ip, NOW + 4)?, Some(Lock::Hard));
+        assert_eq!(b.lock(ip, NOW + 8)?, Some(Lock::Soft));
+        assert_eq!(a.lock(ip, NOW + 8)?, None);
+        assert_eq!(global.lock(ip, NOW + 8)?, None);
+        assert_eq!(global.lock("2001:db8::1", NOW + 8)?, Some(Lock::Soft));
+        assert_eq!(global.lock("2001:db8::1", NOW + 12)?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn global_and_scoped_expiring_locks_share_one_limit() -> Result<()> {
+        let mut locks = vec![
+            json!({"scope":"global","rule":IP,"type":"hard","expires_at":NOW+10});
+            MAX_EXPIRING
+        ];
+        locks.push(json!({"scope":"hosts:2","rule":IP,"type":"soft","expires_at":NOW+10}));
+        let compiler = PolicyCompiler::new(&json!({}), &[], &locks, true)?;
+        assert!(compiler.policy(Some(&json!({})), "hosts:2").is_err());
+        assert!(compiler.policy(Some(&json!({})), "hosts:3").is_ok());
         Ok(())
     }
 

@@ -91,6 +91,7 @@ pub(super) struct Window {
     span: i64,
     previous: Option<(i64, Totals)>,
     samples: VecDeque<(i64, Totals)>,
+    listening: bool,
 }
 impl Window {
     pub fn new(interval: i64) -> Self {
@@ -98,10 +99,19 @@ impl Window {
             span: interval.clamp(10, 60),
             previous: None,
             samples: VecDeque::new(),
+            listening: false,
         }
+    }
+    // A successful baseline followed by silence on the collector socket
+    // is still usable. A failed probe or a missing socket is a sampling gap.
+    pub fn baseline(&mut self, at: i64, rows: Option<Totals>, listening: bool) -> bool {
+        let valid = self.record(at, rows);
+        self.listening = valid && listening;
+        valid
     }
     pub fn record(&mut self, at: i64, rows: Option<Totals>) -> bool {
         let Some(rows) = rows.filter(|m| m.len() <= 4096 && m.keys().all(|k| service(k))) else {
+            self.listening = false;
             return false;
         };
         // A live request can arrive during an idle tick. Keep the earlier
@@ -111,7 +121,7 @@ impl Window {
         }
         let cutoff = at - self.span;
         if let Some((old, _)) = &self.previous
-            && (*old > at || *old < cutoff)
+            && (*old > at || (*old < cutoff && !self.listening))
         {
             self.previous = None;
             self.samples.clear();
@@ -263,6 +273,25 @@ pub(crate) fn project(access: &Value, sample: &Value, now: i64) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn first_request_after_silence_counts_without_replaying_old_traffic() {
+        let totals = |n| {
+            Some(Totals::from([(
+                "hosts:1".into(),
+                [0, n, 0, 0, 0, 0, 0, 0, 0],
+            )]))
+        };
+        let mut window = Window::new(10);
+        assert!(window.baseline(1, totals(3), true));
+        assert!(window.baseline(4, totals(7), true));
+        let after = window.observe(3600, totals(8));
+        assert_eq!(after["services"]["hosts:1"][1], 1);
+        assert_eq!(window.observe(3900, totals(8))["services"], json!({}));
+        assert!(!window.baseline(3901, None, true));
+        assert_eq!(window.observe(4000, totals(22))["services"], json!({}));
+        assert!(window.baseline(4003, totals(22), false));
+        assert_eq!(window.observe(4200, totals(30))["services"], json!({}));
+    }
     #[test]
     fn only_current_assignments_and_no_unassigned_rates() {
         let mut window = Window::new(30);

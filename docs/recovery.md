@@ -9,6 +9,20 @@ tags:
 
 [Handbook](README.md) · [Security hardening validation](security-hardening.md) · [Login limits and protection against account lockout](login-throttling.md)
 
+## Automatic recovery at startup
+
+On a normal container start, the supervisor checks the stored routes and runs `angie -t` before opening the public listeners. If a check fails, it tests smaller groups of services to isolate the problem. These checks can take extra time on installations with many failing routes.
+
+- **Hosts** get another check with custom server and location directives removed. The proxy keeps the configured locations, access policies, TLS verification and tuning switches. If the check still fails, the host stays disabled with its original settings. The supervisor also leaves the host disabled if it recognizes an access restriction such as `deny all` in the failing directives.
+- **Streams** that fail validation are disabled. The checks include invalid destinations, missing TLS identities and occupied TCP or UDP ports. A disabled stream loses its browser grants.
+- **Settings → Angie** can show a warning about custom HTTP directives. The supervisor only tries removing them if the base configuration fails even with all services excluded. It stops if it recognizes access restrictions in those directives or the base still fails.
+
+The supervisor saves changes together after the complete configuration passes. The container log identifies affected records by ID. Sign in as an administrator on port 81, check the warnings and open **Previous version** to compare the encrypted original with the active settings. Review any access restrictions in custom directives before allowing traffic. The supervisor cannot infer the purpose of arbitrary Angie code. Correct the settings and save, then enable any disabled services you want to bring back.
+
+Normal edits, backup restore trials and update trials still require a valid configuration. A broken installation key, inaccessible database or invalid management TLS configuration can still prevent startup. Keep an [offline backup](backup.md) before upgrading.
+
+## Offline recovery
+
 Use a trusted Docker host with the correct Compose project and the same [Compose files and data mount](rust-migration.md#manual-compose-commands) used for installation. Check the stopped container's actual mount before running a one-off command. The defaults use `./data`. Stop the service,
 restrict access to the management port at the firewall and take an
 [offline snapshot](backup.md). Keep other traffic blocked while changing

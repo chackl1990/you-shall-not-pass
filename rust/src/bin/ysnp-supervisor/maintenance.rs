@@ -155,7 +155,7 @@ pub(super) fn view(root: &Path, st: &State) -> Result<Value> {
 // A failed trial must never be treated as a successful installation on
 // the following boot. Revalidate the previous set before returning to it.
 pub(super) fn startup(root: &Path, key: &VerifyingKey, mode: &str) -> Result<PathBuf> {
-    let mut state = read(root)?;
+    let mut state = load(root, mode == "run")?;
     if mode == "run" {
         let info = &mut state.info;
         if info.application_trial || info.engine_trial {
@@ -183,6 +183,10 @@ pub(super) fn startup(root: &Path, key: &VerifyingKey, mode: &str) -> Result<Pat
 }
 fn info_requires_trial(info: &Details) -> bool {
     info.application_pending || info.engine_pending
+}
+pub(crate) fn trial_pending() -> Result<bool> {
+    let info = read(Path::new(ROOT))?.info;
+    Ok(info.application_trial || info.engine_trial)
 }
 pub(in crate::releases) fn lock(root: &Path) -> Result<fs::File> {
     let file = fs::File::open(root)?;
@@ -236,7 +240,6 @@ pub(crate) fn ready(
         if let Some(v) = legacy {
             st.channel = match v["source"].as_str() {
                 Some("preview") => Channel::Prerelease,
-                Some("main") => Channel::Main,
                 Some("custom") => Channel::Custom(
                     v["tag"]
                         .as_str()

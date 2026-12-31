@@ -307,6 +307,10 @@ for tag in '../main' 'a..b' 'a.lock' 'release tag' '-option' 'tag;exit'; do
     reject ./upgrade.sh custom "$tag"
     test ! -s calls
 done
+reject ./upgrade.sh main
+test ! -s calls
+YSNP_PREVIEW=0 reject ./upgrade.sh main
+test ! -s calls
 reject ./upgrade.sh release extra
 reject ./upgrade.sh custom
 STAGE=1 reject ./upgrade.sh

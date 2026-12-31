@@ -30,7 +30,7 @@ use std::{
 };
 use ysnp::{
     Result,
-    access::{Decision, Policy},
+    access::{Decision, Policy, PolicyCompiler},
     basic::Accounts,
     identity::Verifier,
     routes,
@@ -140,6 +140,7 @@ fn compile(data: &GatewayData, row: &Value) -> Result<(Host, String)> {
 
 fn live_plan(data: &GatewayData) -> Result<Plan> {
     let mut rendered = routes::live::render(data, data.settings["ysnp_ipv6"] != false)?;
+    let compiler = PolicyCompiler::new(&data.settings, &data.lists, &data.locks, true)?;
     let mut hosts = HashMap::new();
     for (path, row) in rendered.checks {
         let is_stream = path.starts_with("/streams/");
@@ -150,13 +151,7 @@ fn live_plan(data: &GatewayData) -> Result<Plan> {
         } else {
             format!("hosts:{}", row["id"])
         };
-        let policy = Policy::current(
-            &data.settings,
-            (!row.is_null()).then_some(&row),
-            &scope,
-            &data.lists,
-            &data.locks,
-        )?;
+        let policy = compiler.policy((!row.is_null()).then_some(&row), &scope)?;
         let gui = is_stream || matches!(row["login"].as_str(), Some("gui" | "gui_totp" | "totp"));
         let mut accounts = match row["login"].as_str() {
             Some("totp") => Some(Accounts::totp(&row)?),
@@ -347,11 +342,13 @@ fn prepare(plan: &Plan, create: bool, data: Option<&GatewayData>, pins: &[u8]) -
         plan.workers
     );
     let logged = plan.live && data.is_some_and(|s| s.settings["monitoring_enabled"] != false);
-    workers.push_str(if logged {
-        "error_log syslog:server=unix:/run/config/events.sock,nohostname,tag=ysnp_error warn;\n"
-    } else {
-        "error_log stderr emerg;\n"
-    });
+    // With only a syslog writer Angie automatically adds a file logger
+    // at error level. Its default file is stderr (-e stderr), duplicating
+    // raw request details into Docker logs. Set the level explicitly.
+    workers.push_str("error_log stderr emerg;\n");
+    if logged {
+        workers.push_str("error_log syslog:server=unix:/run/config/events.sock,nohostname,tag=ysnp_error warn;\n");
+    }
     let proof = if logged {
         routes::live::proof_logs(routes::HTTP01)
     } else {
@@ -1255,7 +1252,19 @@ fn snapshot(args: &[String]) -> Result<Snapshot> {
             "1" | "test" | "live" => {
                 let dir = Path::new("/data");
                 super::snapshot_files(dir)?;
-                Some(ysnp::store::gateway(dir)?)
+                // Only a cold-start preflight may select a reduced projection.
+                // Live proposals and the gateway always use the exact snapshot.
+                Some(
+                    if cmd == "prepare-routes"
+                        && args[1] == "live"
+                        && let Ok(raw) = std::env::var(ysnp::store::recovery::PROBE)
+                    {
+                        serde_json::from_str::<ysnp::store::recovery::Selection>(&raw)?
+                            .gateway(dir)?
+                    } else {
+                        ysnp::store::gateway(dir)?
+                    },
+                )
             }
             _ => return Err("invalid routing flag".into()),
         }
@@ -1321,7 +1330,12 @@ pub(super) fn command(args: &[String]) -> Result<()> {
     }
     let Snapshot { data, ca, pins } = snapshot(args)?;
     let mut plan = if args[1] == "live" {
-        live_plan(data.as_ref().ok_or("installation required")?)?
+        let data = data.as_ref().ok_or("installation required")?;
+        let plan = live_plan(data)?;
+        if args[0] == "prepare-routes" && std::env::var_os(ysnp::store::recovery::PROBE).is_some() {
+            streams::check_ports(data)?;
+        }
+        plan
     } else {
         plan(data.as_ref())?
     };
@@ -1352,6 +1366,44 @@ pub(super) fn command(args: &[String]) -> Result<()> {
 fn scope(raw: &str) -> Result<String> {
     let id = raw.parse::<std::num::NonZeroU64>()?;
     Ok(format!("hosts:{id}"))
+}
+
+#[test]
+fn rejected_stream_is_disabled_on_disk_and_the_next_boot_passes() -> Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    use ysnp::store::{self, managed, recovery};
+    let dir = std::env::temp_dir().join(format!("ysnp-boot-{}", managed::random_hex::<12>()?));
+    fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    let lease = managed::Lease::acquire(&dir)?;
+    lease.initialize(&dir)?;
+    let _wal = lease.journal(&dir)?;
+    lease.write(&dir, |db, _| {
+        for port in [443, 15234] {
+            managed::save(
+                db,
+                "streams",
+                &mut json!({
+                    "enabled":true, "incoming_port":port, "tcp":true, "login":"none",
+                    "target":"192.0.2.1", "port":8080
+                }),
+            )?;
+        }
+        Ok(())
+    })?;
+    assert!(live_plan(&store::gateway(&dir)?).is_err());
+    let (_, notices) = lease.write(&dir, |db, key| {
+        recovery::recover(db, key, |selection| {
+            Ok(live_plan(&selection.gateway(&dir)?).ok())
+        })
+    })?;
+    assert_eq!(notices.len(), 1);
+    let next = store::gateway(&dir)?;
+    assert_eq!(next.streams[0]["enabled"], false);
+    assert_eq!(next.streams[0]["startup_recovery"], "disabled");
+    assert_eq!(next.streams[1]["enabled"], true);
+    live_plan(&next)?;
+    fs::remove_dir_all(dir)?;
+    Ok(())
 }
 
 #[test]

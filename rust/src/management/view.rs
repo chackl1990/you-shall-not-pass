@@ -267,6 +267,10 @@ fn records(
                 view["source"] = crate::feeds::status(db, &crate::feeds::key(&row)?)?;
             }
             if kind == "settings" {
+                if admin && row["startup_recovery"] == "http" {
+                    let history = versions(db, key, kind, &row)?;
+                    view["startup_http"] = history[0]["previous"]["advanced_http"].clone();
+                }
                 if record.get("geoip_source").is_none() {
                     record["geoip_source"] = json!(crate::feeds::source(Path::new("/data"), &row));
                 }
@@ -300,6 +304,7 @@ fn records(
                 );
             }
             if resource(kind) && admin {
+                view["startup_recovery"] = row["startup_recovery"].clone();
                 view["revisions"] = versions(db, key, kind, &row)?;
             }
             record
@@ -341,6 +346,9 @@ fn records(
                 continue;
             }
             let mut summary = item(kind, &row);
+            if admin && resource(kind) && row.get("startup_recovery").is_some() {
+                summary["startup_recovery"] = row["startup_recovery"].clone();
+            }
             if kind == "lists" && row["type"] == "feed" {
                 let state = crate::feeds::status(db, &crate::feeds::key(&row)?)?;
                 summary["count"] = state["count"].clone();

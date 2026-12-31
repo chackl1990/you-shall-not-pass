@@ -172,11 +172,21 @@ impl Usage {
 #[derive(Default)]
 pub(super) struct Link {
     endpoint: RefCell<Option<UnixStream>>,
+    pub activity: Option<UnixStream>,
     external: Cell<bool>,
     usage: RefCell<Usage>,
 }
 impl Link {
     pub fn connect(&self, command: &mut Command) -> Result<()> {
+        // Keep the read end across monitor restarts. The collector sends
+        // only a wakeup byte, never event data or service identifiers.
+        if let Some(activity) = &self.activity {
+            let fd = activity.as_raw_fd();
+            command.env("YSNP_TRAFFIC_FD", fd.to_string());
+            unsafe {
+                command.pre_exec(move || check(libc::fcntl(fd, libc::F_SETFD, 0)));
+            }
+        }
         let (reader, worker) = UnixStream::pair()?;
         reader.set_read_timeout(Some(Duration::from_millis(100)))?;
         reader.set_write_timeout(Some(Duration::from_millis(350)))?;

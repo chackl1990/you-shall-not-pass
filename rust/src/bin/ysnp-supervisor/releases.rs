@@ -67,23 +67,23 @@ enum Channel {
     #[default]
     Release,
     Prerelease,
-    Main,
+    // Read old selection files without accepting this as an update source.
+    #[serde(rename = "main", skip_serializing)]
+    RetiredMain,
     Custom(String),
 }
 
 impl Channel {
     fn parse(args: &[String]) -> Result<Self> {
         match args {
-            [s] if s == "main" => Ok(Self::Main),
             [s] if s == "release" => Ok(Self::Release),
             [s] if s == "prerelease" => Ok(Self::Prerelease),
             [s, t] if s == "custom" && github::valid_tag(t) => Ok(Self::Custom(t.clone())),
-            _ => Err("Choose release, prerelease, main or custom TAG".into()),
+            _ => Err("Choose release, prerelease or custom TAG".into()),
         }
     }
     fn args(&self) -> Result<(&str, Option<&str>)> {
         match self {
-            Self::Main => Ok(("main", None)),
             Self::Release => Ok(("release", None)),
             Self::Prerelease => Ok(("prerelease", None)),
             Self::Custom(tag) if github::valid_tag(tag) => Ok(("custom", Some(tag))),
@@ -92,11 +92,14 @@ impl Channel {
     }
 }
 fn read(root: &Path) -> Result<State> {
+    load(root, false)
+}
+fn load(root: &Path, persist_migration: bool) -> Result<State> {
     let file = root.join("selection.json");
     if !file.try_exists()? {
         return Ok(State::default());
     }
-    let st: State = serde_json::from_reader(open(&file, 16384)?)?;
+    let mut st: State = serde_json::from_reader(open(&file, 16384)?)?;
     for id in [st.selected.as_deref(), st.previous.as_deref(), st.marked()]
         .into_iter()
         .flatten()
@@ -105,8 +108,17 @@ fn read(root: &Path) -> Result<State> {
             return Err("invalid update selection".into());
         }
     }
-    st.channel.args()?;
     st.info.validate()?;
+    if st.channel == Channel::RetiredMain {
+        st.channel = Channel::Release;
+        st.info.clear();
+        // Only a normal launch holds the selection lock and requests a
+        // durable migration. Status and preflight must remain read-only.
+        if persist_migration {
+            save(root, &st)?;
+        }
+    }
+    st.channel.args()?;
     Ok(st)
 }
 fn save(root: &Path, st: &State) -> Result<()> {
@@ -346,6 +358,40 @@ fn only_complete_signed_sets_can_change_selection() -> Result<()> {
 }
 
 #[test]
+fn retired_channel_drops_cached_target_and_preserves_installed_versions() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!("ysnp-retired-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let file = dir.join("selection.json");
+    let old = serde_json::json!({
+        "channel":"main","selected":"a".repeat(40),"previous":"b".repeat(40),
+        "marker":{"commit":"a".repeat(40),"version":"1.0.0"},
+        "info":{"hours":12,"checked":42,"candidate":{
+            "commit":"c".repeat(40),"tag":"v1.1.0","prerelease":false
+        }}
+    });
+    let bytes = serde_json::to_vec(&old)?;
+    fs::File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&file)?
+        .write_all(&bytes)?;
+    assert_eq!(read(&dir)?.channel, Channel::Release);
+    assert_eq!(fs::read(&file)?, bytes);
+    let state = load(&dir, true)?;
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(file)?)?;
+    assert_eq!(saved["channel"], "release");
+    assert_eq!(saved["info"]["hours"], 12);
+    assert!(saved["info"]["candidate"].is_null() && saved["info"]["checked"].is_null());
+    for k in ["selected", "previous", "marker"] {
+        assert_eq!(saved[k], old[k]);
+    }
+    assert_eq!(read(&dir)?.channel, state.channel);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
 fn channels_persist_without_selecting_code() -> Result<()> {
     let dir = std::env::temp_dir().join(format!("ysnp-channel-{}", std::process::id()));
     fs::create_dir(&dir)?;
@@ -365,6 +411,7 @@ fn channels_persist_without_selecting_code() -> Result<()> {
         assert!(read(&dir)?.selected.is_none());
     }
     for parts in [
+        vec!["main".into()],
         vec!["main".into(), "bad".into()],
         vec!["custom".into()],
         vec!["custom".into(), "../branch".into()],

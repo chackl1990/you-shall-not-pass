@@ -31,6 +31,8 @@ pub fn angie_peer(socket: &UnixStream) -> bool {
 
 pub struct Head {
     pub via_host: bool,
+    pub request_id: Option<String>,
+    pub reply_id: Option<String>,
     pub method: String,
     pub key: Option<Zeroizing<String>>,
     pub probe: Option<(String, String)>,
@@ -126,6 +128,27 @@ impl Head {
             }
             _ => return Err("invalid session check".into()),
         };
+        // Only Angie may select a stored denial. Direct preview clients
+        // cannot inject a lookup, even with a valid-looking request ID.
+        let internal_id = |name| -> Result<Option<String>> {
+            if peer.is_some() {
+                return Ok(None);
+            }
+            match values.get(name) {
+                None => Ok(None),
+                Some(id) if id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit()) => {
+                    Ok(Some(id.to_string()))
+                }
+                _ => Err("invalid internal request ID".into()),
+            }
+        };
+        let request_id = internal_id("x-gate-request-id")?;
+        let reply_id = internal_id("x-gate-reply")?;
+        if reply_id.is_some()
+            && (method != "GET" || request_id.is_some() || probe.is_some() || key.is_some())
+        {
+            return Err("invalid reply lookup".into());
+        }
         let mut cookies = BTreeMap::new();
         if let Some(header) = values.get("cookie") {
             for part in header.split(';') {
@@ -165,6 +188,8 @@ impl Head {
         };
         Ok(Some(Self {
             via_host,
+            request_id,
+            reply_id,
             method,
             key,
             probe,

@@ -74,7 +74,6 @@ pub fn check_overlap(hosts: &[Value], streams: &[Value], settings: &Value) -> Re
 pub(super) struct Guard {
     pub(super) map: String,
     pub(super) common: String,
-    pub(super) tls: &'static str,
 }
 
 pub(super) fn guard(host: &Value, id: i64, names: &BTreeSet<String>) -> Result<Guard> {
@@ -96,8 +95,7 @@ pub(super) fn guard_for(
         return Err("wildcard authentication unavailable".into());
     }
     // Angie wildcard server names can match multiple labels. Match the TLS
-    // certificate's single-label semantics on the normalized request host,
-    // and reject a switch of authority on an existing TLS connection.
+    // certificate's single-label semantics on the normalized request host.
     let mut map = format!("map $host $ysnp_authority_{id} {{\n    default 0;\n");
     for name in names {
         let pattern = if let Some(suffix) = name.strip_prefix("*.") {
@@ -116,13 +114,7 @@ pub(super) fn guard_for(
     map.push_str("}\n");
     Ok(Guard {
         map,
-        common: format!(
-            r#"if ($http_host = "") {{ return 444; }}
-if ($request ~* "^[^ ]+ [a-z]+:") {{ return 444; }}
-if ($ysnp_authority_{id} = 0) {{ return 444; }}
-"#
-        ),
-        tls: "if ($ssl_server_name != $host) { return 421 'Request failed'; }\n",
+        common: format!("if ($ysnp_authority_{id} = 0) {{ return 444; }}\n"),
     })
 }
 

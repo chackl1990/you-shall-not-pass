@@ -416,6 +416,71 @@ fn broker(
     Ok(pid)
 }
 
+// A failed refresh must not tear down the policy workers or Angie. The
+// supervisor retains the same lease and command across individual restarts.
+struct SourceWorker {
+    command: Command,
+    started: Instant,
+    retry: Option<Instant>,
+    backoff: u64,
+}
+
+impl SourceWorker {
+    fn new(dir: &Path, fd: i32) -> Self {
+        let mut command = root_command(dir, "ysnp-management", "sources");
+        command.arg(fd.to_string());
+        unsafe {
+            command.pre_exec(move || check(libc::fcntl(fd, libc::F_SETFD, 0)));
+        }
+        Self {
+            command,
+            started: Instant::now(),
+            retry: None,
+            backoff: 1,
+        }
+    }
+
+    fn lost(&mut self, now: Instant) {
+        if now.duration_since(self.started) >= Duration::from_secs(60) {
+            self.backoff = 1;
+        }
+        self.retry = Some(now + Duration::from_secs(self.backoff));
+        self.backoff = (self.backoff * 2).min(60);
+    }
+
+    fn restart(&mut self, now: Instant) -> Option<i32> {
+        if self.retry.is_none_or(|at| now < at) {
+            return None;
+        }
+        self.started = now;
+        let result = remove_source_socket(Path::new(ysnp::feeds::SIGNAL))
+            .and_then(|()| self.command.spawn());
+        match result {
+            Ok(child) => {
+                self.retry = None;
+                Some(child.id() as i32)
+            }
+            Err(_) => {
+                eprintln!("Source worker restart failed. Retrying.");
+                self.lost(now);
+                None
+            }
+        }
+    }
+}
+
+fn remove_source_socket(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::FileTypeExt;
+    match fs::symlink_metadata(path) {
+        Ok(m) if m.uid() == 0 && m.nlink() == 1 && m.file_type().is_socket() => {
+            fs::remove_file(path)
+        }
+        Ok(_) => Err(io::Error::other("unexpected source socket")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 #[derive(Default)]
 struct Children {
     guard: i32,
@@ -430,6 +495,7 @@ struct Children {
     renewal: i32,
     members: i32,
     sources: i32,
+    source_worker: Option<SourceWorker>,
     events: i32,
     snapshots: i32,
     updates: i32,
@@ -472,7 +538,13 @@ impl Children {
     fn check_started(&self) -> Result<()> {
         // Do not accept a trial release or restore if another owned process
         // has already exited while the management service was starting.
-        for pid in self.ids().into_iter().filter(|pid| *pid > 0) {
+        // The source worker is independently recoverable and has no listener
+        // or authorization channel required for readiness.
+        for pid in self
+            .ids()
+            .into_iter()
+            .filter(|pid| *pid > 0 && *pid != self.sources)
+        {
             let mut status: libc::siginfo_t = unsafe { std::mem::zeroed() };
             check(unsafe {
                 libc::waitid(
@@ -561,8 +633,17 @@ impl Children {
                     return Err("Angie stopped during the restart".into());
                 }
                 let public = pid == self.public;
+                let source = pid == self.sources;
                 if self.remove(pid) {
                     stop_group(pid);
+                    if source
+                        && deadline.is_none()
+                        && let Some(worker) = &mut self.source_worker
+                    {
+                        eprintln!("Source worker stopped. Scheduling restart.");
+                        worker.lost(Instant::now());
+                        continue;
+                    }
                     if public && deadline.is_none() {
                         runtime.public.lost();
                         continue;
@@ -791,6 +872,7 @@ pub(super) fn launch(dir: &Path, mode: &str) -> Result<()> {
         private_runtime()?;
         let mut children = Children {
             guard,
+            source_worker: None,
             ..Children::default()
         };
         children.certificates = worker(dir, Worker::Certificates)?;
@@ -804,12 +886,9 @@ pub(super) fn launch(dir: &Path, mode: &str) -> Result<()> {
                 job.pre_exec(move || check(libc::fcntl(fd, libc::F_SETFD, 0)));
             }
             children.members = job.spawn()?.id() as i32;
-            let mut source = root_command(dir, "ysnp-management", "sources");
-            source.arg(fd.to_string());
-            unsafe {
-                source.pre_exec(move || check(libc::fcntl(fd, libc::F_SETFD, 0)));
-            }
-            children.sources = source.spawn()?.id() as i32;
+            let mut source = SourceWorker::new(dir, fd);
+            children.sources = source.command.spawn()?.id() as i32;
+            children.source_worker = Some(source);
             let mut events = root_command(dir, "ysnp-management", "events");
             events.arg(fd.to_string());
             unsafe {
@@ -851,7 +930,7 @@ pub(super) fn launch(dir: &Path, mode: &str) -> Result<()> {
         // Create these after the broker fork. No other child owns either
         // end of a console link. EOF on a link is fatal to the service.
         let live = routing == "live";
-        let (frontend, backend): (Vec<_>, Vec<_>) = (0..ysnp::console::workers(live))
+        let (frontend, backend): (Vec<_>, Vec<_>) = (0..ysnp::console::channels(live))
             .map(|_| UnixStream::pair())
             .collect::<io::Result<Vec<_>>>()?
             .into_iter()
@@ -921,6 +1000,24 @@ pub(super) fn launch(dir: &Path, mode: &str) -> Result<()> {
 }
 
 #[test]
+fn source_retry_is_bounded_and_resets_after_a_stable_minute() {
+    let mut worker = SourceWorker::new(Path::new("/unused"), 3);
+    let mut now = worker.started;
+    for seconds in [1, 2, 4, 8, 16, 32, 60, 60] {
+        worker.started = now;
+        worker.lost(now);
+        assert!(worker.restart(now).is_none());
+        assert_eq!(worker.retry, Some(now + Duration::from_secs(seconds)));
+        now = worker.retry.unwrap();
+    }
+    worker.started = now;
+    now += Duration::from_secs(60);
+    worker.lost(now);
+    assert_eq!(worker.retry, Some(now + Duration::from_secs(1)));
+    assert!(remove_source_socket(Path::new(file!())).is_err());
+}
+
+#[test]
 fn tracks_only_owned_service_processes() {
     // Synthetic IDs must never run the real shutdown handler.
     let mut children = std::mem::ManuallyDrop::new(Children {
@@ -936,6 +1033,7 @@ fn tracks_only_owned_service_processes() {
         renewal: 17,
         members: 18,
         sources: 19,
+        source_worker: None,
         events: 20,
         snapshots: 21,
         updates: 22,
@@ -994,7 +1092,7 @@ fn clear_sockets() -> Result<()> {
                 ysnp::logbook::ADMIN_DENIALS,
                 ysnp::logbook::METRICS_DENIALS,
                 "/run/ysnp-jobs/renew",
-                "/run/ysnp-jobs/sources",
+                ysnp::feeds::SIGNAL,
                 "/run/ysnp-jobs/updates",
                 "/run/ysnp-members/member.sock",
                 "/run/ysnp-members/streams.sock",

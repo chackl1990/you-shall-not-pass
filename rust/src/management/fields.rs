@@ -1,5 +1,7 @@
 //! Shared field allowlists for management forms and the API.
 pub const ADMIN: &[&str] = &[
+    "acme_passthrough",
+    "acme_port",
     "manager_ids",
     "advanced",
     "locations",
@@ -22,6 +24,24 @@ pub const ADMIN: &[&str] = &[
     "upstream_tls_name",
     "upstream_ca_pem",
 ];
+// Managers can see listener and certificate identifiers in the console
+// even when only an administrator may change those fields.
+pub(crate) fn visible(key: &str, admin: bool) -> bool {
+    admin
+        || matches!(
+            key,
+            "type"
+                | "domains"
+                | "certificate_id"
+                | "incoming_port"
+                | "auth_domain"
+                | "tcp"
+                | "udp"
+                | "proxy_request_buffering"
+        )
+        || (!ADMIN.contains(&key) && key != "advanced_http")
+}
+
 pub const ROUTINE: &[&str] = &[
     "id",
     "name",
@@ -78,6 +98,7 @@ pub const NUM: &[&str] = &[
     "auth_certificate_id",
     "management_certificate_id",
     "dns_grace",
+    "proxy_dns_grace",
     "geoip_interval_hours",
     "login_delay",
     "remember_days",
@@ -255,7 +276,9 @@ pub fn keys(kind: &str) -> &'static [&'static str] {
             "log_interval",
             "access_log_redact_terms",
             "stream_check_interval",
+            "dns_servers",
             "dns_grace",
+            "proxy_dns_grace",
             "geoip_source",
             "geoip_interval_hours",
             "geoip_url",
@@ -303,7 +326,9 @@ pub fn label(key: &str) -> String {
         "default_rule" => "Default rule".into(),
         "default_site" => "Unmatched requests".into(),
         "deny_ids" => "Deny lists".into(),
-        "dns_grace" => "DNS failure grace in seconds".into(),
+        "dns_servers" => "DNS servers in lookup order".into(),
+        "dns_grace" => "List DNS grace in seconds".into(),
+        "proxy_dns_grace" => "Trusted proxy DNS grace in seconds".into(),
         "domains" => "Domains / Sources".into(),
         "email" => "Email".into(),
         "enabled" => "Enabled".into(),

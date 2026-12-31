@@ -290,6 +290,51 @@ pub(super) fn record(
     }
     Ok(accepted)
 }
+// A submission that reached Forms::open has already passed admission and
+// the retry check. Charge it once, even when no credential can be decoded.
+pub(super) fn invalid_form(
+    checks: &mut Checks,
+    binding: &Binding<'_>,
+    name: Option<&str>,
+    stage: Limit,
+    now: i64,
+) -> Result<Value> {
+    let (scope, ip) = (binding.scope, binding.ip);
+    let delay = checks.browser.delay;
+    if checks.browser.live {
+        record(
+            scope,
+            ip,
+            name,
+            stage,
+            false,
+            None,
+            now,
+            &checks.locks.0,
+            &mut checks.limits,
+            delay,
+        )?;
+    } else {
+        let path = format!("/{}", scope.replace(':', "/"));
+        let accounts = checks
+            .hosts
+            .get(&path)
+            .and_then(|h| h.accounts.as_ref())
+            .ok_or("unknown service")?;
+        accounts.finish(
+            name,
+            false,
+            stage,
+            &mut checks.limits,
+            &mut checks.locks.0,
+            ip,
+            now,
+            delay,
+        )?;
+    }
+    Ok(denied(None))
+}
+
 fn rehash(
     checks: &mut Checks,
     path: &str,
@@ -463,7 +508,7 @@ pub(super) fn decide(
                 Stage::Password,
                 now,
             ) else {
-                return Ok(denied(None));
+                return invalid_form(checks, b, Some(name), Limit::Password, now);
             };
             let password = &secrets["password"];
             let Some(m) = account(checks, &path)?.select(name, password, skip)? else {
@@ -513,7 +558,8 @@ pub(super) fn decide(
                     .forms
                     .open(b, &fields["_form"], &fields["_sealed"], stage, now)
             else {
-                return Ok(denied(None));
+                let name = ticket.identity.name.clone();
+                return invalid_form(checks, b, Some(&name), Limit::Otp, now);
             };
             let ticket = browser.take_pending(key).ok_or("no verification ticket")?;
             let user = &ticket.identity;
@@ -593,7 +639,7 @@ pub(super) fn decide(
                     .forms
                     .open(b, &fields["_form"], &fields["_sealed"], Stage::Change, now)
             else {
-                return Ok(denied(None));
+                return invalid_form(checks, b, Some(name), Limit::Password, now);
             };
             let password = &secrets["password"];
             let fresh = &secrets["new_password"];

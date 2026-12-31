@@ -6,6 +6,8 @@ publish = false
 
 [dependencies]
 libc = "0.2"
+nix = { version = "0.32", features = ["net"] }
+semver = { version = "1", features = ["serde"] }
 zeroize = "1"
 ed25519-dalek = { version = "2", features = ["pem"] }
 sha2 = "0.10"
@@ -48,8 +50,8 @@ form_urlencoded = "1"
 qrcode = {version = "0.14", default-features = false}
 tar = {version = "0.4", default-features = false}
 flate2 = "1"
-csv = "1"
-maxminddb = "0.28"
+csv-core = "0.1"
+maxminddb = "0.35"
 memmap2 = "0.9"
 
 rcgen = { version = "0.14", default-features = false, features = ["ring", "crypto", "pem", "x509-parser"] }

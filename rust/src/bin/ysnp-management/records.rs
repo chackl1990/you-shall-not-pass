@@ -201,6 +201,7 @@ fn input(form: &BTreeMap<String, String>, kind: &str) -> Result<Value> {
         } else if matches!(
             k,
             "trusted_proxies"
+                | "dns_servers"
                 | "domains"
                 | "entries"
                 | "access_log_redact_terms"
@@ -374,6 +375,8 @@ fn section(kind: &str, k: &str) -> &'static str {
         "advanced" | "locations" | "tuning" | "upstream_keepalive" => "Advanced",
         "global_ids"
         | "trusted_proxies"
+        | "dns_servers"
+        | "proxy_dns_grace"
         | "dns_grace"
         | "geoip_source"
         | "geoip_interval_hours"
@@ -543,6 +546,7 @@ fn render_field(
             | "locations"
             | "tuning"
             | "trusted_proxies"
+            | "dns_servers"
             | "entries"
             | "access_log_paths"
             | "access_log_redact_terms"
@@ -758,6 +762,7 @@ fn render_field(
                 "stream_check_interval" => r#"inputmode="decimal" required"#,
                 "log_interval" => r#"min="1" max="60" required"#,
                 "login_delay" => r#"min="2" max="60" required"#,
+                "dns_grace" | "proxy_dns_grace" => r#"min="0" max="86400" step="1" required"#,
                 "worker_count" => r#"min="1" max="8" required"#,
                 "geoip_interval_hours" => r#"min="1" max="24" step="1" required"#,
                 _ => "",
@@ -792,6 +797,8 @@ fn render_field(
         out.push_str(r#"<span class="form-hint" id="certificate-hint">Automatic selection prefers a matching wildcard certificate.</span><button type="button" class="btn btn-sm mt-2" id="suggest-certificate">Find a matching certificate</button><div class="mt-1" role="status" id="match-result"></div>"#);
     }
     match k{
+        "dns_servers" => out.push_str(r#"<div class="form-hint">Enter up to 16 IP addresses or <code>local</code> (system DNS), one per line. The first server returning addresses wins. Use only internal resolvers for private names.</div>"#),
+        "proxy_dns_grace" => out.push_str(r#"<div class="form-hint">After the DNS record expires, keep the last valid proxy addresses for this long. The default is 300 seconds (5 minutes). Set 0 to stop trusting expired addresses immediately.</div>"#),
         "type" if kind=="hosts" => out.push_str(r#"<div id="console-description" hidden class="form-hint">Public signs you in with a management account over HTTPS. This hostname is reserved for the console.</div><div id="console-conflict" class="alert alert-warning" role="alert" hidden>Remove assigned managers, custom locations and custom directives before changing the host to a management console.</div>"#),
         "login" if kind=="hosts" => out.push_str(r#"<div id="console-login" hidden class="form-hint">Public always requires a management account and its configured second factor. Choose “Management account only” for a single sign-in. Other choices add a separate application login.</div>"#),
         "port" if kind=="hosts" => out.push_str(r#"<div id="console-port-hint" class="form-hint" hidden>To publish this management console on port 81, select Management console for the host type.</div>"#),
@@ -1934,4 +1941,27 @@ impl Console {
             "",
         ))
     }
+}
+
+#[test]
+fn dns_settings_render_defaults_and_keep_resolver_order() -> Result<()> {
+    let row = ysnp::management::defaults("settings");
+    let mut html = String::new();
+    for field in ["dns_servers", "proxy_dns_grace"] {
+        assert_eq!(section("settings", field), "Network");
+        render_field(&mut html, "settings", field, &row, &json!({}), true)?;
+    }
+    assert!(html.contains("1.1.1.1\n8.8.8.8\nlocal"));
+    assert!(html.contains(r#"name="proxy_dns_grace" value="300""#));
+    let form = BTreeMap::from([
+        ("dns_servers".into(), "local\n192.0.2.3\n2001:db8::1".into()),
+        ("proxy_dns_grace".into(), "42".into()),
+    ]);
+    let row = input(&form, "settings")?;
+    assert_eq!(
+        row["dns_servers"],
+        json!(["local", "192.0.2.3", "2001:db8::1"])
+    );
+    assert_eq!(row["proxy_dns_grace"], 42);
+    Ok(())
 }

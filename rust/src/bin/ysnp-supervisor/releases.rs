@@ -20,8 +20,45 @@ struct State {
     channel: Channel,
     selected: Option<String>,
     previous: Option<String>,
+    // Independent of the selected slot. A rollback must not lower this mark.
+    marker: Option<Marker>,
     #[serde(default)]
     info: maintenance::Details,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Marker {
+    commit: String,
+    version: Option<semver::Version>,
+}
+
+impl State {
+    fn marked(&self) -> Option<&str> {
+        self.marker.as_ref().map(|m| m.commit.as_str())
+    }
+
+    fn permits(&self, commit: &str, tag: &str) -> bool {
+        if self.selected.as_deref() == Some(commit) || self.marked() == Some(commit) {
+            return false;
+        }
+        match (
+            self.marker.as_ref().and_then(|m| m.version.as_ref()),
+            github::version(tag),
+        ) {
+            (Some(floor), Some(candidate)) => candidate.cmp_precedence(floor).is_gt(),
+            _ => true,
+        }
+    }
+
+    fn mark(&mut self, manifest: &Manifest) {
+        self.marker = Some(Marker {
+            commit: manifest.commit.clone(),
+            version: github::version(&manifest.tag)
+                .or_else(|| self.marker.as_ref()?.version.clone()),
+        });
+        self.info.clear();
+    }
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, PartialEq, Clone)]
@@ -60,7 +97,10 @@ fn read(root: &Path) -> Result<State> {
         return Ok(State::default());
     }
     let st: State = serde_json::from_reader(open(&file, 16384)?)?;
-    for id in [&st.selected, &st.previous].into_iter().flatten() {
+    for id in [st.selected.as_deref(), st.previous.as_deref(), st.marked()]
+        .into_iter()
+        .flatten()
+    {
         if !commit_id(id) {
             return Err("invalid update selection".into());
         }
@@ -147,10 +187,13 @@ fn prepare_verified(
             return Err("release channel or tag mismatch".into());
         }
         let mut st = read(root)?;
-        let id = signed.commit;
-        let target = root.join(&id);
+        if !st.permits(&signed.commit, &signed.tag) {
+            return Err("a newer application release is required".into());
+        }
+        let id = &signed.commit;
+        let target = root.join(id);
         if target.try_exists()? {
-            selected(root, Some(&id), key)?;
+            selected(root, Some(id), key)?;
             if signed_metadata(&target, key)?.files != signed.files {
                 return Err("conflicting release for commit".into());
             }
@@ -158,18 +201,17 @@ fn prepare_verified(
             for name in FILES {
                 download(name, 64 << 20)?;
             }
-            verify(&stage, &id, key)?;
+            verify(&stage, id, key)?;
             for name in FILES {
                 fs::set_permissions(stage.join(name), fs::Permissions::from_mode(0o555))?;
             }
             fs::File::open(&stage)?.sync_all()?;
             fs::rename(&stage, target)?;
         }
-        if st.selected.as_deref() != Some(&id) {
-            st.previous = st.selected.replace(id.clone());
-            st.info.application_pending = true;
-            save(root, &st)?;
-        }
+        st.previous = st.selected.replace(id.clone());
+        st.mark(&signed);
+        st.info.application_pending = true;
+        save(root, &st)?;
         println!("Verified {tag} ({id}). Activation requires a restart.");
         Ok(())
     })();
@@ -180,8 +222,10 @@ fn rollback(root: &Path, key: &VerifyingKey) -> Result<()> {
     let mut st = read(root)?;
     selected(root, st.previous.as_deref(), key)?;
     std::mem::swap(&mut st.selected, &mut st.previous);
+    st.info.clear();
     st.info.application_pending = true;
-    save(root, &st)
+    save(root, &st)?;
+    maintenance::publish(&st)
 }
 pub(super) fn command(args: &[String], key: &VerifyingKey) -> Result<()> {
     let root = Path::new(ROOT);
@@ -272,9 +316,15 @@ fn only_complete_signed_sets_can_change_selection() -> Result<()> {
         })
     };
     stage(&stable, "v1", false, "")?;
+    for (id, tag) in [(&stable, "v2"), (&next, "v1.0.0+other"), (&next, "v0.9.9")] {
+        assert!(stage(id, tag, false, "").is_err());
+        assert_eq!(read(&root)?.marked(), Some(stable.as_str()));
+        assert!(!root.join(&next).exists());
+    }
     for bad in ["manifest.sig", "ysnp-relay"] {
         assert!(stage(&next, "v2-rc", true, bad).is_err());
         assert_eq!(read(&root)?.selected.as_ref(), Some(&stable));
+        assert_eq!(read(&root)?.marked(), Some(stable.as_str()));
         assert!(!root.join(".downloading").exists());
     }
     stage(&next, "v2-rc", true, "")?;
@@ -282,7 +332,11 @@ fn only_complete_signed_sets_can_change_selection() -> Result<()> {
     assert_eq!(st.selected.as_ref(), Some(&next));
     assert_eq!(st.previous.as_ref(), Some(&stable));
     rollback(&root, &public)?;
-    assert_eq!(read(&root)?.selected.as_ref(), Some(&stable));
+    let st = read(&root)?;
+    assert_eq!(st.selected.as_ref(), Some(&stable));
+    assert_eq!(st.marked(), Some(next.as_str()));
+    assert!(stage(&"d".repeat(40), "v1.9", false, "").is_err());
+    assert!(stage(&next, "v2-rc", true, "").is_err());
     let bin = root.join(&next).join(FILES[0]);
     fs::remove_file(&bin)?;
     assert!(rollback(&root, &public).is_err());

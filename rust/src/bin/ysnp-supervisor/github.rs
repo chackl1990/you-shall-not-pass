@@ -181,14 +181,30 @@ fn endpoint(channel: &str, custom: Option<&str>) -> Result<String> {
     Ok(format!("https://api.github.com/repos/{REPO}/{suffix}"))
 }
 
+// Tags may omit trailing zero components (v2, 2.8-rc1). Build metadata
+// never establishes a newer version. Branch builds are ordered by ancestry.
+pub(super) fn version(tag: &str) -> Option<semver::Version> {
+    let tag = tag.strip_prefix(['v', 'V']).unwrap_or(tag);
+    let (core, suffix) = tag.split_at(tag.find(['-', '+']).unwrap_or(tag.len()));
+    let padding = match core.matches('.').count() {
+        0 => ".0.0",
+        1 => ".0",
+        2 => "",
+        _ => return None,
+    };
+    let mut version = semver::Version::parse(&format!("{core}{padding}{suffix}")).ok()?;
+    version.build = semver::BuildMetadata::EMPTY;
+    Some(version)
+}
+
 fn select(channel: &str, custom: Option<&str>, body: &[u8]) -> Result<Release> {
     const NONE: &str = "no matching published release";
     let release = if channel == "prerelease" {
         let releases: Vec<Release> = serde_json::from_slice(body)?;
         releases
             .into_iter()
-            .filter(|r| r.prerelease && r.published())
-            .max_by(|a, b| a.published_at.cmp(&b.published_at))
+            .filter(|r| r.prerelease && r.published() && valid_tag(&r.tag_name))
+            .max_by_key(|r| (version(&r.tag_name), r.published_at.clone()))
             .ok_or(NONE)?
     } else {
         serde_json::from_slice(body)?
@@ -255,6 +271,25 @@ fn copy_body(
         return Err("incomplete release file".into());
     }
     Ok(())
+}
+
+// Compare immutable commit IDs, never mutable branch names, publication
+// dates or the lexical order of hashes.
+fn ahead(base: &str, comparison: &Value) -> Result<bool> {
+    if comparison["base_commit"]["sha"] != base {
+        return Err("unconfirmed comparison base".into());
+    }
+    match comparison["status"].as_str() {
+        Some("ahead")
+            if comparison["merge_base_commit"]["sha"] == base
+                && comparison["ahead_by"].as_u64().is_some_and(|n| n > 0)
+                && comparison["behind_by"] == 0 =>
+        {
+            Ok(true)
+        }
+        Some("behind" | "identical" | "diverged") => Ok(false),
+        _ => Err("invalid commit comparison".into()),
+    }
 }
 
 impl Github {
@@ -334,6 +369,19 @@ impl Github {
             .ok_or("missing commit")?;
         Ok(sha.to_owned())
     }
+    pub(super) fn newer(&self, base: &str, target: &str) -> Result<bool> {
+        if !super::releases::commit_id(base) || !super::releases::commit_id(target) {
+            return Err("missing update revision".into());
+        }
+        if base == target {
+            return Ok(false);
+        }
+        ahead(
+            base,
+            &self.api(&format!("compare/{base}...{target}?per_page=1"))?,
+        )
+    }
+
     pub(super) fn resolve(
         &self,
         channel: &str,
@@ -425,6 +473,45 @@ impl Github {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn comparison_needs_an_unambiguous_descendant() -> Result<()> {
+        let base = "a".repeat(40);
+        let mut data = json!({"status":"ahead","base_commit":{"sha":base},
+            "merge_base_commit":{"sha":base},"ahead_by":1,"behind_by":0});
+        assert!(ahead(&base, &data)?);
+        assert!(ahead(&"b".repeat(40), &data).is_err());
+        for status in ["identical", "diverged", "behind"] {
+            data["status"] = json!(status);
+            assert!(!ahead(&base, &data)?);
+        }
+        data["status"] = json!("ahead");
+        data["behind_by"] = json!(1);
+        assert!(ahead(&base, &data).is_err());
+        data["behind_by"] = json!(0);
+        data["merge_base_commit"] = Value::Null;
+        assert!(ahead(&base, &data).is_err());
+        assert!(ahead(&base, &json!({})).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn versions_ignore_build_metadata_and_release_publication_order() -> Result<()> {
+        assert_eq!(version("v2"), version("2.0.0+build.5"));
+        assert!(version("2.10") > version("2.8"));
+        assert!(version("2.8-rc.10") > version("v2.8.0-rc.2"));
+        assert!(version("v2.8") > version("v2.8.0-rc.10"));
+        assert!(version("main-0123456789").is_none());
+        let releases = json!([
+            {"tag_name":"v3.0.0-rc.2","draft":false,"prerelease":true,"published_at":"2026-03-01T10:00:00Z"},
+            {"tag_name":"v3.0.0-rc.10","draft":false,"prerelease":true,"published_at":"2026-02-01T10:00:00Z"}
+        ]);
+        assert_eq!(
+            select("prerelease", None, &serde_json::to_vec(&releases)?)?.tag_name,
+            "v3.0.0-rc.10"
+        );
+        Ok(())
+    }
+
     #[test]
     fn published_channels_and_exact_tag() -> Result<()> {
         let select = |channel, custom, body: &[u8]| {

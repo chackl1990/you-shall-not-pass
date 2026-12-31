@@ -289,7 +289,7 @@ fn list_policy_first_match_members_and_location_updates() -> Result<()> {
 }
 
 #[test]
-fn assign_and_limit_manager_to_one_service() -> Result<()> {
+fn manager_only_sees_assigned_resources_and_visible_fields() -> Result<()> {
     let mut site = Site::new()?;
     let member=site.create("users",json!({"email":"member@example.org","roles":[],"nickname":"member","auth":{"type":"password","secret":"new-member-password"}}));
     assert!(!member.to_string().contains("password"));
@@ -303,11 +303,38 @@ fn assign_and_limit_manager_to_one_service() -> Result<()> {
     };
     let visible = host("example.test");
     let private = host("hidden.test");
+    let native = format!("v1/hosts/{}", id(&visible)?);
+    let compat = format!("nginx/proxy-hosts/{}", id(&visible)?);
+    let location = json!({"path":"/private","target":"internal.test","port":8080,"scheme":"http"});
+    let ca = rcgen::generate_simple_self_signed(vec!["internal.test".into()])?
+        .cert
+        .pem();
+    site.put(
+        &native,
+        json!({"locations":[location],"acme_passthrough":true,"acme_port":8081,
+            "upstream_ca_pem":ca,"upstream_tls_name":"internal.test"}),
+    );
     let permissions = format!("{user}/permissions");
     site.put(
         &permissions,
         json!({"proxy_hosts":"manage","meta":{"proxy_host_ids":[visible["id"]]}}),
     );
+    let full = site.get(&native);
+    assert_eq!(full["locations"][0], location);
+    assert_eq!(full["upstream_ca_pem"], ca);
+    assert_eq!(full["upstream_tls_name"], "internal.test");
+    assert_eq!(full["manager_ids"], json!([member["id"]]));
+    assert_eq!(full["acme_port"], 8081);
+    assert_eq!(
+        site.get(&compat)["locations"][0]["forward_host"],
+        "internal.test"
+    );
+    let stream = site.create("v1/streams",
+        json!({"name":"Assigned TCP","incoming_port":8821,"tcp":true,"target":"example.net","port":21,
+            "stream_tls":false,"auth_certificate_id":"auto","manager_ids":[member["id"]]}));
+    // Auto selection without a sign-in domain resolves to an explicit null.
+    assert_eq!(stream.get("auth_certificate_id"), Some(&Value::Null));
+    assert_eq!(stream["stream_tls"], false);
     let admin = site.token.clone();
     site.browser = "member@example.org";
     site.call("GET", "users/me", Value::Null, 403);
@@ -323,6 +350,38 @@ fn assign_and_limit_manager_to_one_service() -> Result<()> {
         1
     );
     assert_eq!(site.get("v1/hosts").as_array().unwrap().len(), 1);
+    for row in [
+        site.get("v1/hosts")[0].clone(),
+        site.get(&native),
+        site.get("nginx/proxy-hosts")[0].clone(),
+        site.get(&compat),
+        site.put(&native, json!({"name":"Assigned"})),
+    ] {
+        assert_eq!(row["id"], visible["id"]);
+        assert!(
+            row["domains"] == json!(["example.test"])
+                || row["domain_names"] == json!(["example.test"])
+        );
+        for key in [
+            "manager_ids",
+            "locations",
+            "upstream_ca_pem",
+            "acme_port",
+            "acme_passthrough",
+            "upstream_verify",
+        ] {
+            assert!(row.get(key).is_none(), "manager received {key}");
+        }
+        assert!(!row.to_string().contains("internal.test"));
+    }
+    for path in ["v1/streams", "nginx/streams"] {
+        let row = &site.get(path)[0];
+        assert_eq!(row["id"], stream["id"]);
+        assert_eq!(row["incoming_port"], 8821);
+        for key in ["manager_ids", "stream_tls", "auth_certificate_id"] {
+            assert!(row.get(key).is_none());
+        }
+    }
     for path in [
         "settings",
         "schema",
@@ -342,12 +401,13 @@ fn assign_and_limit_manager_to_one_service() -> Result<()> {
         404,
     );
     site.call("PUT", "users/me", json!({"roles":["admin"]}), 403);
-    site.call(
-        "PUT",
-        &format!("v1/hosts/{}", id(&visible)?),
+    for reserved in [
         json!({"manager_ids":[]}),
-        403,
-    );
+        json!({"acme_passthrough":false}),
+        json!({"acme_port":8080}),
+    ] {
+        site.call("PUT", &format!("v1/hosts/{}", id(&visible)?), reserved, 403);
+    }
     site.call(
         "PUT",
         "users/me/auth",
@@ -361,7 +421,10 @@ fn assign_and_limit_manager_to_one_service() -> Result<()> {
     site.call("GET", "users/me", Value::Null, 401);
     site.browser = "alice";
     site.token = admin;
-    site.put(&permissions, json!({"proxy_hosts":"hidden"}));
+    site.put(
+        &permissions,
+        json!({"proxy_hosts":"hidden", "streams":"hidden"}),
+    );
     site.delete(&user);
     Ok(())
 }

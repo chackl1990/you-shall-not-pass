@@ -391,6 +391,7 @@ impl Negotiator {
 
 #[test]
 fn ceilings_are_per_destination_and_preserve_tls_and_upgrades() -> Result<()> {
+    let local = super::LocalAddresses::read()?;
     let mut targets = Targets::default();
     let mut row = serde_json::json!({"scheme":"https","target":"192.0.2.1","port":443,
         "upstream_tls_name":"one.test","upstream_verify":true,"websockets":true});
@@ -401,9 +402,9 @@ fn ceilings_are_per_destination_and_preserve_tls_and_upgrades() -> Result<()> {
             &row,
             &mut out,
             &mut String::new(),
-            1,
-            0,
+            (1, 0),
             Some("/"),
+            &local,
             Some(&mut targets),
         )?;
         assert!(out.contains("proxy_pass https://192.0.2.1:443/;"));
@@ -430,9 +431,9 @@ fn ceilings_are_per_destination_and_preserve_tls_and_upgrades() -> Result<()> {
             &row,
             &mut String::new(),
             &mut String::new(),
-            1,
-            1,
+            (1, 1),
             Some("/a"),
+            &local,
             Some(&mut targets),
         )?;
     }
@@ -443,9 +444,9 @@ fn ceilings_are_per_destination_and_preserve_tls_and_upgrades() -> Result<()> {
             &row,
             &mut String::new(),
             &mut String::new(),
-            1,
-            0,
+            (1, 0),
             None,
+            &local,
             Some(&mut targets)
         )
         .is_err()

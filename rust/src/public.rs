@@ -109,7 +109,7 @@ pub fn spawn(
 
 pub fn spawn_console(dir: &Path, channels: &[UnixStream], live: bool) -> Result<Child> {
     use std::net::TcpListener;
-    if channels.len() != crate::console::workers(live) {
+    if channels.len() != crate::console::channels(live) {
         return Err("invalid console worker count".into());
     }
     let listener = if live {

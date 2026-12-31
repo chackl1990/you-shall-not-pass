@@ -570,6 +570,9 @@ pub(super) fn command() -> Result<()> {
     }
     if let Operation::Diagnostic { command } = &request.operation {
         use ysnp::diagnostics::Command;
+        if matches!(command, Command::Country { .. }) {
+            crate::limit_source_memory()?;
+        }
         if matches!(command, Command::Country { source, .. } if source == "paused") {
             files.push((ysnp::feeds::DIRECTORY, 4));
         } else if matches!(

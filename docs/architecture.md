@@ -67,6 +67,12 @@ Angie terminates HTTPS on port 81 and the [management host](proxy.md#local-manag
 3. After sign-in, Public generates a random 256-bit key per request. It registers a digest over the private channel and sends the key to Angie in the internal check response. Angie overwrites any client-supplied key and passes the request directly to Management. Management consumes the grant once, within ten seconds, and verifies the session, client address, entry point, hostname, method and URI including the query. It checks permissions again before acting. A pending second factor grants no console access. A forced password change limits access to the account flow.
 4. The [API](api.md) requires the same browser session on port 81 and matching API credentials. Port 82 remains independent. No management service listens on an alternate HTTP port in live mode.
 
+### Failed sign-ins
+
+Angie uses `auth_delay` for the five-second wait. For host, stream and console forms including port 81, Public saves the failed response under Angie's request ID and immediately closes the upstream connection. Angie intercepts the private status 470, applies the delay and fetches the response once, without the original cookies, headers or form body. Each Public process can hold 64 such responses. If a response is missing or expired, Angie returns HTTP 503 after the delay.
+
+Authenticated API token requests go directly to Management. The isolated preview terminates TLS in Public. Each of these two paths holds up to 64 pending replies and uses a private channel for slot numbers and completion signals. Management makes a fixed request to Angie's loopback listener for each slot. Angie releases the reply after the same delay. No credentials or TLS keys travel over this channel. If all slots are occupied or Angie cannot confirm completion, the service closes the connection.
+
 ### On-demand stream process
 
 `ysnp-relay` handles TCP and UDP forwarding. Authenticated streams require a live browser grant. A tab renews its authorization, and expiry or revocation terminates access. A grant is tied to a source address. Everyone sharing the same public IP may be able to use it while it is active. Review [stream policy](proxy.md#tcp-and-udp) before exposing any listener.

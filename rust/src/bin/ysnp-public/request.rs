@@ -122,7 +122,12 @@ fn post(op: &str, values: &mut Fields, prefix: &str, stream: bool) -> Option<()>
     valid.then_some(())
 }
 
-pub fn parse(input: &mut impl Read) -> Option<Request> {
+pub enum Incoming {
+    Form(Request, String),
+    Reply(String),
+}
+
+pub fn parse(input: &mut impl Read) -> Option<Incoming> {
     let mut n = 0usize;
     for _ in 0..6 {
         let mut b = [0];
@@ -154,6 +159,12 @@ pub fn parse(input: &mut impl Read) -> Option<Request> {
         }
     }
     let f = |name: &str| fields.get(name).copied().unwrap_or("");
+    // Only the internal reply location supplies this parameter. Angie
+    // retains the original CONTENT_LENGTH even with request bodies off.
+    if let Some(id) = fields.get("GATE_REPLY") {
+        return (fields.len() == 3 && f("SCGI") == "1" && hex(id, 32))
+            .then(|| Incoming::Reply((*id).into()));
+    }
     let len = f("CONTENT_LENGTH");
     if len.len() > 19 || !len.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -307,12 +318,15 @@ pub fn parse(input: &mut impl Read) -> Option<Request> {
         }
         data.insert("csrf".into(), csrf);
     }
-    Some(Request {
-        data,
-        asset,
-        prefix,
-        csrf_cookie,
-        head: method == "HEAD",
-        blocks: f("GATE_BLOCKS") == "1",
-    })
+    Some(Incoming::Form(
+        Request {
+            data,
+            asset,
+            prefix,
+            csrf_cookie,
+            head: method == "HEAD",
+            blocks: f("GATE_BLOCKS") == "1",
+        },
+        f("GATE_REQUEST_ID").into(),
+    ))
 }

@@ -71,6 +71,7 @@ impl Snapshot {
         grants: Option<Shared>,
     ) -> Result<Self> {
         let live = grants.is_some();
+        let local = ysnp::routes::LocalAddresses::read()?;
         let mut routes = Vec::new();
         let mut policies = HashMap::new();
         let mut sockets = HashSet::new();
@@ -129,7 +130,7 @@ impl Snapshot {
                 || target.is_multicast()
                 || matches!(target, IpAddr::V4(v) if v.is_broadcast() || v.is_link_local())
                 || matches!(target, IpAddr::V6(v) if v.is_unicast_link_local())
-                || target.is_loopback()
+                || local.contains(target)
                     && if live {
                         ysnp::routes::live_port(destination)
                     } else {
@@ -173,9 +174,9 @@ impl Snapshot {
         }
         for r in &routes {
             let dst = port(&r["port"])?;
-            if r["target"]
-                .as_str()
-                .is_some_and(|s| s.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()))
+            let target =
+                ysnp::access::address(r["target"].as_str().ok_or("invalid stream target")?)?;
+            if local.contains(target)
                 && ["tcp", "udp"]
                     .iter()
                     .any(|&p| r[p] == true && sockets.contains(&(dst, p)))

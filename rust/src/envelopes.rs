@@ -22,6 +22,8 @@ use subtle::ConstantTimeEq;
 const FORM_TTL: i64 = 600;
 const CHALLENGE_TTL: i64 = 90;
 const MAX_PENDING: usize = 4096;
+const PENDING_PER_SESSION: usize = 16;
+const PENDING_PER_NETWORK: usize = 64;
 // Credential requests have the smaller login HTTP limit, including _sealed.
 const MAX_BODY: usize = 32_768;
 const REJECTED: &str = "secure form rejected";
@@ -174,6 +176,8 @@ pub struct Challenge {
 
 type DigestKey = [u8; 32];
 struct Pending {
+    session: DigestKey,
+    network: IpAddr,
     id: String,
     expires: i64,
     private: agreement::EphemeralPrivateKey,
@@ -185,6 +189,8 @@ pub struct Forms {
     signer: hmac::Key,
     pending: HashMap<DigestKey, Pending>,
     expiry: BTreeSet<(i64, DigestKey)>,
+    sessions: HashMap<DigestKey, usize>,
+    networks: HashMap<IpAddr, usize>,
 }
 
 impl Forms {
@@ -194,6 +200,8 @@ impl Forms {
                 .map_err(|_| REJECTED)?,
             pending: HashMap::new(),
             expiry: BTreeSet::new(),
+            sessions: HashMap::new(),
+            networks: HashMap::new(),
         })
     }
 
@@ -231,21 +239,43 @@ impl Forms {
         Ok(Sha256::digest(binding.encoded(Some(form))?).into())
     }
 
+    fn take(&mut self, context: DigestKey) -> Option<Pending> {
+        fn release<K: Eq + std::hash::Hash>(counts: &mut HashMap<K, usize>, key: &K) {
+            if let Some(count) = counts.get_mut(key) {
+                *count -= 1;
+                if *count == 0 {
+                    counts.remove(key);
+                }
+            }
+        }
+        let entry = self.pending.remove(&context)?;
+        self.expiry.remove(&(entry.expires, context));
+        release(&mut self.sessions, &entry.session);
+        release(&mut self.networks, &entry.network);
+        Some(entry)
+    }
+
     fn expire(&mut self, now: i64) {
         while let Some(&(expires, binding)) = self.expiry.first() {
             if expires > now {
                 break;
             }
-            self.expiry.pop_first();
-            self.pending.remove(&binding);
+            self.take(binding);
         }
     }
 
     pub fn challenge(&mut self, binding: &Binding<'_>, form: &str, now: i64) -> Result<Challenge> {
         let context = self.checked(binding, form, now)?;
         self.expire(now);
-        // Keep legitimate pending challenges usable under load.
-        if self.pending.len() >= MAX_PENDING && !self.pending.contains_key(&context) {
+        // Before sign-in the CSRF cookie identifies a browser. Rotating
+        // cookies cannot bypass the independent network limit.
+        let session: DigestKey = Sha256::digest(binding.session.unwrap_or(binding.csrf)).into();
+        let network = crate::throttle::network(binding.ip);
+        if !self.pending.contains_key(&context)
+            && (self.pending.len() >= MAX_PENDING
+                || self.sessions.get(&session).copied().unwrap_or_default() >= PENDING_PER_SESSION
+                || self.networks.get(&network).copied().unwrap_or_default() >= PENDING_PER_NETWORK)
+        {
             return Err(REJECTED.into());
         }
         let rng = SystemRandom::new();
@@ -257,16 +287,20 @@ impl Forms {
         rng.fill(&mut id).map_err(|_| REJECTED)?;
         let id = encode_hex(&id);
         let expires = now + CHALLENGE_TTL;
-        if let Some(old) = self.pending.insert(
+        // Replace only after key generation succeeds, even at capacity.
+        self.take(context);
+        self.pending.insert(
             context,
             Pending {
+                session,
+                network,
                 id: id.clone(),
                 expires,
                 private,
             },
-        ) {
-            self.expiry.remove(&(old.expires, context));
-        }
+        );
+        *self.sessions.entry(session).or_default() += 1;
+        *self.networks.entry(network).or_default() += 1;
         self.expiry.insert((expires, context));
         Ok(Challenge { id, public_key })
     }
@@ -296,8 +330,7 @@ impl Forms {
         }
         // Consume before key agreement, authentication and parsing. A wrong
         // context never burns another tab's pending challenge.
-        let entry = self.pending.remove(&context).ok_or(REJECTED)?;
-        self.expiry.remove(&(entry.expires, context));
+        let entry = self.take(context).ok_or(REJECTED)?;
         let fields = envelope.decrypt(entry.private).ok_or(REJECTED)?;
         if !fields.valid(stage) {
             return Err(REJECTED.into());
@@ -526,6 +559,65 @@ mod tests {
             )
             .unwrap();
         json!({"id":id,"key":key,"iv":STANDARD.encode(iv),"data":STANDARD.encode(data)}).to_string()
+    }
+
+    #[test]
+    fn pending_slots_are_shared_fairly_and_returned_on_use_or_expiry() -> Result<()> {
+        let mut forms = Forms::new()?;
+        let signed_in = Binding {
+            session: Some("abcdefghijklmnopqrstuvwxyz0123456789xxxxxxx"),
+            ..binding()
+        };
+        let request = |forms: &mut Forms, b: &Binding<'_>| {
+            let form = forms.issue(b, NOW)?;
+            forms.challenge(b, &form, NOW).map(|_| form)
+        };
+        let form = request(&mut forms, &signed_in)?;
+        for _ in 1..PENDING_PER_SESSION {
+            request(&mut forms, &signed_in)?;
+        }
+        let other_cookie = Binding {
+            csrf: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            ..signed_in
+        };
+        assert!(request(&mut forms, &other_cookie).is_err());
+        let replacement = forms.challenge(&signed_in, &form, NOW)?;
+        assert_eq!(forms.pending.len(), PENDING_PER_SESSION);
+        forms.open(
+            &signed_in,
+            &form,
+            &submit(&replacement, LOGIN),
+            Stage::Password,
+            NOW,
+        )?;
+        request(&mut forms, &other_cookie)?;
+        for i in PENDING_PER_SESSION..PENDING_PER_NETWORK {
+            let csrf = format!("{i:064x}");
+            request(
+                &mut forms,
+                &Binding {
+                    csrf: &csrf,
+                    ..binding()
+                },
+            )?;
+        }
+        let mapped = Binding {
+            ip: "::ffff:192.0.2.1".parse()?,
+            ..binding()
+        };
+        assert!(request(&mut forms, &mapped).is_err());
+        request(
+            &mut forms,
+            &Binding {
+                ip: "192.0.2.2".parse()?,
+                ..binding()
+            },
+        )?;
+        forms.expire(NOW + CHALLENGE_TTL);
+        assert!(forms.sessions.is_empty() && forms.networks.is_empty());
+        assert!(forms.expiry.is_empty() && forms.pending.is_empty());
+        request(&mut forms, &mapped)?;
+        Ok(())
     }
 
     #[test]

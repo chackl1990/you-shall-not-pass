@@ -331,7 +331,7 @@ See the [SQLite import preview](#preview-and-review) for the migration screen.
 
 ## Security settings
 
-Open **Settings → Security** as an administrator. The [login delay](docs/auth.md) defaults to five seconds and accepts 2–60 seconds. For failed sign-ins, the server holds the entire response for at least five seconds. The button stays disabled during the wait and the form displays no countdown. Five consecutive failures from one IP on the same service trigger a permanent soft lock until explicitly lifted. Clients sharing a source IP can share the waiting period on the same host. Review the enforced Landlock status here.
+Open **Settings → Security** as an administrator. The [login delay](docs/auth.md) defaults to five seconds and accepts 2–60 seconds. After a failed sign-in, Angie delays the entire response for at least five seconds. The button stays disabled during the wait and the form displays no countdown. Five consecutive failures from one IP on the same service trigger a permanent soft lock until explicitly lifted. Clients sharing a source IP can share the waiting period on the same host. Review the enforced Landlock status here.
 
 New access events use **Domain and sanitized path** by default. Choose **Domain only** for applications with sensitive URL formats. Add literal URL redaction terms under Security. [Previously written logs and backups](SECURITY.md) still need review after upgrading.
 
@@ -524,6 +524,8 @@ Browse the [handbook](docs/README.md) or open the `docs` folder as an Obsidian v
 See [local development](docs/development.md) for isolated Compose ports and the optional loopback preview. Build a local image with `YSNP_RUST_IMAGE=ysnp:local sh dockerbuild/rust/build.sh`. Keep the same CPU ceiling on local Cargo builds. On a host with a two-CPU allowance, bind Cargo and its children to one allowed CPU.
 
 ## Verification
+
+The [Rust workflow](.github/workflows/rusttest.yml) builds all service binaries and tests all targets with the locked dependencies on pull requests and pushes to `rust-dev` and `main`.
 
 Run the checks separately from installation. Use a disposable environment. These commands do not publish anything. The example uses one of two available CPUs. Adapt the affinity to the [local CPU budget](docs/development.md#local-checks).
 

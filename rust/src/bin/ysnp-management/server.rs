@@ -8,6 +8,8 @@ mod api;
 mod backups;
 #[path = "certificate.rs"]
 mod certificate;
+#[path = "delay.rs"]
+mod delay;
 #[path = "diagnostics.rs"]
 mod diagnostics;
 #[path = "editor.rs"]
@@ -380,8 +382,12 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
         filters.insert("plan".into(), key.to_string());
         filters.insert("action".into(), "new".into());
         ("/certificates".into(), i64::MAX)
-    } else if managed && req.method == Some("GET") && raw_path.starts_with("/backups?restore=") {
-        let key = raw_path.trim_start_matches("/backups?restore=");
+    } else if managed
+        && req.method == Some("GET")
+        && let Some((action @ ("restore" | "delete"), key)) = raw_path
+            .strip_prefix("/backups?")
+            .and_then(|query| query.split_once('='))
+    {
         if key.is_empty()
             || key.len() > 80
             || !key
@@ -390,7 +396,7 @@ fn request_for(input: &mut impl Read, managed: bool) -> Result<Request> {
         {
             return Err("invalid snapshot".into());
         }
-        filters.insert("restore".into(), key.into());
+        filters.insert(action.into(), key.into());
         ("/backups".into(), i64::MAX)
     } else if managed
         && req.method == Some("GET")
@@ -1053,7 +1059,7 @@ impl Console {
                         &r,
                         actor,
                         peer,
-                        r.post && get("action") == "restore",
+                        r.post && backups::sensitive(get("action")),
                     )?;
                     drop(state);
                     return self.backups(&e, r.post);
@@ -1522,7 +1528,7 @@ pub(super) fn serve() -> Result<()> {
         _ => return Err("private console channels required".into()),
     };
     let mut links = Vec::new();
-    let last = console::PRIVATE_BASE + console::workers(live) as i32;
+    let last = console::PRIVATE_BASE + console::channels(live) as i32;
     for fd in console::PRIVATE_BASE..last {
         if unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0 {
             return Err("missing Public channel".into());
@@ -1549,6 +1555,7 @@ pub(super) fn serve() -> Result<()> {
         })?;
         Some(listener)
     } else {
+        delay::start(links.pop().ok_or("missing delay channel")?)?;
         None
     };
     let tls = Arc::new(Mutex::new(ingress::identity(&mut snapshot, 1)?));

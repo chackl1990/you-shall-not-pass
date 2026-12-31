@@ -17,6 +17,9 @@ type Client = (u64, IpAddr);
 pub(super) type Shared = Arc<Mutex<Grants>>;
 const WINDOW: Duration = Duration::from_secs(60);
 const MAX_TABS: usize = 4096;
+const TABS_PER_SESSION: usize = 16;
+const TABS_PER_USER: usize = 64;
+const TABS_PER_NETWORK: usize = 128;
 const MAX_CONNECTIONS: usize = 384;
 
 struct Service {
@@ -184,6 +187,33 @@ impl Grants {
         Ok(json!([200,{},{"page":"stream","stage":"-","flags":flags,
             "values":{"ip":ip,"name":name.unwrap_or(&service.name),"port":service.port,"timeout":service.timeout}}]))
     }
+    // Called after pruning, under the same lock as insertion. Count across
+    // stream IDs. Network-only and code-only logins have no distinct user ID.
+    fn admit_tab(&self, key: Key, session: Key, uid: i64, ip: IpAddr) -> bool {
+        let network = ysnp::throttle::network(ip);
+        let (mut total, mut browser, mut user, mut peer) = (0, 0, 0, 0);
+        for ((_, addr), group) in &self.groups {
+            if group.tabs.contains_key(&key) {
+                return false;
+            }
+            total += group.tabs.len();
+            if ysnp::throttle::network(*addr) == network {
+                peer += group.tabs.len();
+            }
+            for tab in group.tabs.values() {
+                browser += usize::from(tab.session == session);
+                user += usize::from(uid > 0 && tab.uid == uid);
+            }
+            if total >= MAX_TABS
+                || browser >= TABS_PER_SESSION
+                || user >= TABS_PER_USER
+                || peer >= TABS_PER_NETWORK
+            {
+                return false;
+            }
+        }
+        true
+    }
     pub fn touch(
         &mut self,
         browser: Browser<'_>,
@@ -226,9 +256,7 @@ impl Grants {
             return Ok(json!({"active":false}));
         }
         if action == "start" {
-            if self.groups.values().any(|g| g.tabs.contains_key(&key))
-                || self.groups.values().map(|g| g.tabs.len()).sum::<usize>() >= MAX_TABS
-            {
+            if !self.admit_tab(key, session, uid, client.1) {
                 return Err("duplicate tab or grant limit".into());
             }
             if let std::collections::hash_map::Entry::Vacant(slot) = self.groups.entry(client) {
@@ -396,6 +424,66 @@ pub(super) struct Browser<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn grant_limits_span_streams_without_blocking_heartbeats_or_other_clients() -> Result<()> {
+        let (notice, _rx) = UnixStream::pair()?;
+        let mut grants = Grants::default();
+        grants.register(&[4,5].map(|id|json!({"id":id,"login":"gui","enabled":true,"tcp":true,"incoming_port":4430+id})), notice)?;
+        let ip = "2001:db8::1".parse()?;
+        let peer = "2001:db8::2".parse()?;
+        let other = "2001:db8:0:1::1".parse()?;
+        let tab = |id, ip, session, uid| Browser {
+            client: (id, ip),
+            session,
+            uid,
+            expires: 1000,
+            network: false,
+        };
+        let token = |i: usize| format!("{i:064x}");
+        for i in 0..TABS_PER_SESSION {
+            grants.touch(tab(4, ip, "first", 1), "start", &token(i), 100)?;
+        }
+        let spare = token(TABS_PER_NETWORK);
+        assert!(
+            grants
+                .touch(tab(5, ip, "first", 1), "start", &spare, 100)
+                .is_err()
+        );
+        grants.touch(tab(4, ip, "first", 1), "pulse", &token(0), 100)?;
+        grants.touch(tab(4, ip, "first", 1), "stop", &token(0), 100)?;
+        grants.touch(tab(5, ip, "first", 1), "start", &token(0), 100)?;
+        for i in TABS_PER_SESSION..TABS_PER_NETWORK {
+            if i == TABS_PER_USER {
+                assert!(
+                    grants
+                        .touch(tab(5, other, "another", 1), "start", &spare, 100)
+                        .is_err()
+                );
+            }
+            let session = format!("session-{i}");
+            grants.touch(
+                Browser {
+                    client: (4, ip),
+                    session: &session,
+                    uid: if i < TABS_PER_USER { 1 } else { 2 },
+                    expires: 1000,
+                    network: false,
+                },
+                "start",
+                &token(i),
+                100,
+            )?;
+        }
+        assert!(
+            grants
+                .touch(tab(5, peer, "another", 3), "start", &spare, 100)
+                .is_err()
+        );
+        grants.touch(tab(5, other, "another", 3), "start", &spare, 100)?;
+        grants.touch(tab(5, peer, "first", 1), "start", &token(0), 131)?;
+        assert_eq!(grants.groups.len(), 1);
+        Ok(())
+    }
     #[test]
     fn blocking_new_connections_spans_tabs_and_preserves_live_flows() -> Result<()> {
         for mode in ["restricted", "unrestricted"] {

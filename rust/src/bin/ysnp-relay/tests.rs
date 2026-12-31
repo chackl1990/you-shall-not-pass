@@ -221,7 +221,16 @@ fn quotas_group_ipv6_and_mapped_ipv4_and_reserve_spare_slots() {
     assert!(!q.available(&route, "::ffff:127.0.0.1".parse().unwrap(), 2));
     q.remove(11, v6);
     q.remove(11, ip);
-    assert!(q.client.is_empty());
+    assert!(q.client.is_empty() && q.networks.is_empty());
+    for _ in 0..FLOWS_PER_NETWORK {
+        q.add(12, ip);
+    }
+    assert!(!q.available(&route, ip, FLOWS_PER_NETWORK));
+    assert!(q.available(&route, v6, FLOWS_PER_NETWORK));
+    for _ in 0..FLOWS_PER_NETWORK {
+        q.remove(12, ip);
+    }
+    assert!(q.available(&route, ip, 0));
     assert_eq!(q.reserved, 8);
     route.stream_tls = true;
     route.tls_socket = Some("/opt/angie/run/ysnp/tls-0123456789abcdef01234567.sock".into());

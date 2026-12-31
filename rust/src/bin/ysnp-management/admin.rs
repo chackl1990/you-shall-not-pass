@@ -438,7 +438,7 @@ impl Profile {
         )?;
         // Bind a single-use encrypted confirmation to its action and target,
         // including the exact revision the user saw. Keep in sync with forms.js.
-        let intent = [
+        let mut intent = vec![
             "action",
             "id",
             "revision",
@@ -453,8 +453,14 @@ impl Profile {
             "tag",
             "source",
             "scope",
-        ]
-        .map(|k| r.form.get(k).map(String::as_str).unwrap_or(""));
+        ];
+        if r.path == "/backups" {
+            intent.extend(["interval", "keep", "ack"]);
+        }
+        let intent = intent
+            .into_iter()
+            .map(|k| r.form.get(k).map(String::as_str).unwrap_or(""))
+            .collect::<Vec<_>>();
         if fields.remove("intent").as_deref() != Some(&serde_json::to_string(&intent)?) {
             return Err("action does not match encrypted form".into());
         }

@@ -173,6 +173,78 @@ def monitor_pause(page, base, endpoint, password):
     print("PASS pause, resume and private exporter")
 
 
+def failed_login(browser, base):
+    # A fresh context has neither a session nor the setup cookies.
+    guest = browser.new_page(ignore_https_errors=True, accept_downloads=False)
+    try:
+        guest.goto(base + "/login")
+        guest.fill("#username", "test-admin")
+        guest.fill("#password", secrets.token_urlsafe(27))
+        with guest.expect_navigation(wait_until="domcontentloaded", timeout=90000) as navigation:
+            guest.locator("form[data-login] button[type=submit]").click()
+        response = navigation.value
+        assert response.status == 403 and response.request.method == "POST"
+        timing = response.request.timing
+        assert timing["responseStart"] - timing["requestStart"] >= 5000
+        assert guest.get_by_role("alert").count() == 1
+        assert guest.locator("form[data-login] button[type=submit]").is_enabled()
+        print("PASS failed login waits before headers and offers a fresh form")
+    finally:
+        guest.close()
+
+
+def dns_settings(page, base, password):
+    page.goto(base + "/settings")
+    page.get_by_role("tab", name="Network", exact=True).click()
+    servers = page.locator("#f-dns_servers")
+    grace = page.locator("#f-proxy_dns_grace")
+    assert servers.input_value().splitlines() == ["1.1.1.1", "8.8.8.8", "local"]
+    assert grace.input_value() == "300"
+    servers.fill("local\n192.0.2.1\n2001:db8::1")
+    grace.fill("42")
+    accept(page, 'form[data-kind="settings"] button[type=submit]', password)
+    page.goto(base + "/settings")
+    assert servers.input_value().splitlines() == ["local", "192.0.2.1", "2001:db8::1"]
+    assert grace.input_value() == "42"
+    print("PASS resolver order and trusted proxy grace persist")
+
+
+def backup_confirmation(page, base, password):
+    page.goto(base + "/backups")
+    schedule = 'form:has(#interval)'
+    confirm = page.locator('#credential-dialog')
+    page.select_option("#interval", "weekly")
+    page.fill("#keep", "4")
+    page.click(schedule + " button")
+    assert not confirm.count() and page.locator('[name=ack]:invalid').count()
+    page.check(schedule + " [name=ack]")
+    accept(page, schedule + " button", password)
+    assert page.input_value("#interval") == "weekly" and page.input_value("#keep") == "4"
+
+    delete = page.locator('a[href^="/backups?delete="]')
+    assert delete.count() == 0
+    with page.expect_navigation(wait_until="domcontentloaded"):
+        page.get_by_role("button", name="Create backup").click()
+    assert delete.count() == 1
+    with page.expect_navigation(wait_until="domcontentloaded"):
+        delete.click()
+    page.locator('form[data-sealed] [data-key=backup_id]').wait_for(state="attached")
+    page.check("[name=ack]")
+    page.click("form[data-sealed] button.btn-danger")
+    confirm.locator("[value=cancel]").click()
+    confirm.wait_for(state="detached")
+    page.goto(base + "/backups")
+    assert delete.count() == 1
+    with page.expect_navigation(wait_until="domcontentloaded"):
+        delete.click()
+    page.locator('form[data-sealed] [data-key=backup_id]').wait_for(state="attached")
+    page.check("[name=ack]")
+    accept(page, "form[data-sealed] button.btn-danger", password)
+    assert page.url == base + "/backups" and delete.count() == 0
+    assert page.locator("#interval").count()
+    print("PASS backup schedule, deletion, and cancellation")
+
+
 def browser_checks(page, base, endpoint, code):
     password = secrets.token_urlsafe(27)
     exposed = []
@@ -212,6 +284,7 @@ def browser_checks(page, base, endpoint, code):
     page.click("button[type=submit]")
     page.wait_for_url(base + "/")
     assert page.locator("#monitoring").count()
+    failed_login(page.context.browser, base)
     for path in ("/hosts", "/streams", "/lists", "/users", "/user_lists", "/certificates",
                  "/dns-providers", "/config", "/logs", "/locks", "/settings", "/updates", "/backups"):
         response = page.goto(base + path)
@@ -220,6 +293,8 @@ def browser_checks(page, base, endpoint, code):
     print("PASS first administrator and authenticated navigation")
     metrics_policy(page, base, endpoint, password)
     monitor_pause(page, base, endpoint, password)
+    dns_settings(page, base, password)
+    backup_confirmation(page, base, password)
     assert exposed and not any(exposed) and not errors
     page.remove_listener("response", headers)
     page.remove_listener("pageerror", private)

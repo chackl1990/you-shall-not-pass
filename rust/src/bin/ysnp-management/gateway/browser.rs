@@ -739,7 +739,8 @@ pub(super) fn decide(checks: &mut Checks, fields: Fields, now: i64) -> Result<Va
                 Stage::Otp,
                 now,
             ) else {
-                return Ok(denied(None));
+                let name = name.clone();
+                return member::invalid_form(checks, &binding, Some(&name), Limit::Otp, now);
             };
             let pending = browser
                 .take_pending(key)
@@ -790,7 +791,7 @@ pub(super) fn decide(checks: &mut Checks, fields: Fields, now: i64) -> Result<Va
                 Stage::Otp,
                 now,
             ) else {
-                return Ok(denied(None));
+                return member::invalid_form(checks, &binding, None, Limit::Otp, now);
             };
             let allowed = if browser.live {
                 member::record(
@@ -841,7 +842,7 @@ pub(super) fn decide(checks: &mut Checks, fields: Fields, now: i64) -> Result<Va
         Stage::Password,
         now,
     ) else {
-        return Ok(denied(None));
+        return member::invalid_form(checks, &binding, Some(name), Limit::Password, now);
     };
     if checks.verifier.is_none() {
         checks.verifier = Some(Verifier::new()?);
@@ -1073,6 +1074,8 @@ mod tests {
         }
         let password = sealed(&mut checks, SCOPE, None, json!({"password":"correct"}))?;
         assert_eq!(decide(&mut checks, password, NOW)?[0], 403);
+        assert_eq!(decide(&mut checks, fields.clone(), NOW)?[0], 429);
+        checks.limits = FormLimits::default();
         let reply = decide(&mut checks, fields.clone(), NOW)?;
         assert_eq!(reply[2]["page"], "continue");
         let cookie = reply[1]["set-cookie"].as_str().unwrap();
@@ -1080,6 +1083,7 @@ mod tests {
         let token = session(SCOPE, cookie).unwrap();
         assert!(checks.browser.valid(SCOPE, IP.parse()?, token, NOW));
         assert_eq!(decide(&mut checks, fields, NOW)?[0], 403);
+        checks.limits = FormLimits::default();
         let replay = sealed(&mut checks, SCOPE, None, json!({"code":CODE}))?;
         let reply = decide(&mut checks, replay, NOW)?;
         assert_eq!(reply[2]["flags"], "oe");
@@ -1196,6 +1200,13 @@ mod tests {
             json!({"code":"aa".repeat(16)}),
         )?;
         assert_eq!(decide(&mut checks, recovery, NOW)?[0], 403);
+        assert!(
+            checks
+                .limits
+                .wait(SCOPE, IP.parse()?, Some("alice"), Limit::Otp)
+                .is_some()
+        );
+        checks.limits = FormLimits::default();
         let wrong = sealed(&mut checks, SCOPE, Some(&pending), json!({"code":"000000"}))?;
         let stale = sealed(&mut checks, SCOPE, Some(&pending), json!({"code":CODE}))?;
         let reply = decide(&mut checks, wrong, NOW + 10)?;
@@ -1254,6 +1265,8 @@ mod tests {
             let mut bad = fields.clone();
             bad.insert(key.into(), value);
             assert_eq!(decide(&mut checks, bad, NOW)?[0], 403);
+            // Each invalid binding is a separate trial outside the cooldown.
+            checks.limits = FormLimits::default();
         }
         assert!(checks.verifier.is_none());
         let first = decide(&mut checks, fields.clone(), NOW)?;
@@ -1263,6 +1276,7 @@ mod tests {
         let token = session(SCOPE, cookie).unwrap();
         assert_eq!(decide(&mut checks, fields, NOW)?[0], 403);
         assert!(checks.browser.valid(SCOPE, ip, token, NOW));
+        checks.limits = FormLimits::default();
         assert!(!checks.browser.valid(SCOPE, ip, token, NOW - 1));
         assert!(!checks.browser.valid("hosts:9", ip, token, NOW));
         assert!(
@@ -1305,6 +1319,38 @@ mod tests {
         revoke.insert("session".into(), token.into());
         assert_eq!(decide(&mut checks, revoke, NOW)?[0], 303);
         assert!(checks.browser.sessions.is_empty() && checks.browser.expiry.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_envelopes_count_once_per_admitted_attempt() -> Result<()> {
+        let mut checks = setup()?;
+        let mut bad = login(&mut checks, "correct")?;
+        bad.insert("_sealed".into(), "{}".into());
+        for attempt in 1..=5 {
+            // Simulate an elapsed in-memory cooldown. The persistent counter remains.
+            checks.limits = FormLimits::default();
+            assert_eq!(decide(&mut checks, bad.clone(), NOW)?[0], 403);
+            if attempt < 5 {
+                assert_eq!(decide(&mut checks, bad.clone(), NOW)?[0], 429);
+                let count: i64 = checks.locks.0.query_row(
+                    "SELECT attempts FROM failed_attempts WHERE scope=? AND ip=?",
+                    (SCOPE, IP),
+                    |r| r.get(0),
+                )?;
+                assert_eq!(count, attempt);
+            }
+        }
+        assert!(blocked(&checks.locks.0, SCOPE, IP)?);
+        assert!(checks.verifier.is_none() && checks.browser.sessions.is_empty());
+        assert_eq!(
+            checks.locks.0.query_row(
+                "SELECT count(*) FROM records WHERE kind='login_logs'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )?,
+            5
+        );
         Ok(())
     }
 

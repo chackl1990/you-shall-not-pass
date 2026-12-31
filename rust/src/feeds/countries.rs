@@ -1,17 +1,21 @@
 //! Read the same IPD1 table as the existing deployments. No downloaded
 //! file, path, symbolic link or external command is ever unpacked.
 use super::*;
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    io::{BufRead, BufReader},
+};
 pub const URLS: [&str; 2] = [
     "https://www.ipdeny.com/ipblocks/data/countries/all-zones.tar.gz",
     "https://www.ipdeny.com/ipv6/ipaddresses/blocks/ipv6-all-zones.tar.gz",
 ];
 pub const LIMIT: usize = 32 * 1024 * 1024;
+pub const MAX_DATABASE: usize = 2 * LIMIT;
 const CORE: [&str; 12] = [
     "AT", "AU", "BR", "CA", "CH", "CN", "DE", "FR", "GB", "IN", "JP", "US",
 ];
 pub fn split(bytes: &[u8]) -> Result<usize> {
-    if !(40..=2 * LIMIT).contains(&bytes.len())
+    if !(40..=MAX_DATABASE).contains(&bytes.len())
         || &bytes[..4] != b"IPD1"
         || Sha256::digest(&bytes[36..])[..] != bytes[4..36]
     {
@@ -32,8 +36,9 @@ fn compile<const N: usize>(input: &[u8], out: &mut Vec<u8>) -> Result<()> {
     let mut zones = BTreeSet::new();
     let mut entries: Vec<[u8; N]> = Vec::new();
     let mut archive = tar::Archive::new(input);
-    for item in archive.entries()? {
-        let mut file = item?;
+    let mut remaining = LIMIT as u64;
+    for item in archive.entries()?.raw(true) {
+        let file = item?;
         if !file.header().entry_type().is_file() || file.size() == 0 {
             continue;
         }
@@ -54,15 +59,25 @@ fn compile<const N: usize>(input: &[u8], out: &mut Vec<u8>) -> Result<()> {
         if code == "ZZ" {
             continue;
         }
-        if file.size() > LIMIT as u64 || !zones.insert(code.to_string()) {
+        remaining = remaining.checked_sub(file.size()).ok_or("invalid zone")?;
+        if !zones.insert(code.to_string()) {
             return Err("invalid zone".into());
         }
-        let mut text = String::new();
-        file.read_to_string(&mut text)?;
-        for line in text
-            .lines()
-            .filter(|s| !s.is_empty() && !s.starts_with('#'))
-        {
+        let mut reader = BufReader::new(file);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let n = reader.by_ref().take(4097).read_line(&mut line)?;
+            if n == 0 {
+                break;
+            }
+            if n > 4096 {
+                return Err("invalid zone entry".into());
+            }
+            let line = line.trim_end_matches(['\r', '\n']);
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
             let mut entry = [0; N];
             let (start, mask) = line.split_once('/').ok_or("invalid zone entry")?;
             let n = mask.parse::<u32>()?;
@@ -96,7 +111,7 @@ fn compile<const N: usize>(input: &[u8], out: &mut Vec<u8>) -> Result<()> {
         return Err("incomplete country archive".into());
     }
     entries.sort_unstable();
-    out.reserve(entries.len() * N);
+    out.try_reserve_exact(entries.len() * N)?;
     for (index, row) in entries.into_iter().enumerate() {
         if index > 0 && out[out.len() - width - 2..out.len() - 2] >= row[..width] {
             return Err("overlapping country ranges".into());
@@ -165,12 +180,21 @@ fn build(mut load: impl FnMut(&str, &'static str) -> Result<Vec<u8>>) -> Result<
     split(&out).map_err(|_| invalid("IPdeny", "invalid combined country index"))?;
     Ok((out, version))
 }
-pub fn check_mmdb(bytes: &[u8]) -> Result<()> {
+pub(super) fn mmdb<T: AsRef<[u8]>>(bytes: T) -> Result<maxminddb::Reader<T>> {
+    if bytes.as_ref().len() > MAX_DATABASE {
+        return Err("oversized country database".into());
+    }
     let db = maxminddb::Reader::from_source(bytes)?;
-    let kind = db.metadata.database_type.to_ascii_lowercase();
+    let kind = db.metadata().database_type.to_ascii_lowercase();
     if !kind.contains("country") && !kind.contains("city") {
         return Err("not a country database".into());
     }
+    Ok(db)
+}
+
+pub fn check_mmdb(bytes: &[u8]) -> Result<()> {
+    // Walk the tree once before publishing, never on a request thread.
+    mmdb(bytes)?.verify()?;
     Ok(())
 }
 

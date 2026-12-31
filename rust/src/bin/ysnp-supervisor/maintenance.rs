@@ -17,6 +17,11 @@ struct Candidate {
     commit: String,
     tag: String,
     prerelease: bool,
+    // Older cached candidates have no comparison base and must be rechecked.
+    #[serde(default)]
+    from: Option<String>,
+    #[serde(default)]
+    marker: Option<String>,
 }
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -44,10 +49,12 @@ impl Details {
     }
     pub(super) fn validate(&self) -> Result<()> {
         if !(1..=168).contains(&self.hours())
-            || self
-                .candidate
-                .as_ref()
-                .is_some_and(|c| !commit_id(&c.commit) || !github::valid_tag(&c.tag))
+            || self.candidate.as_ref().is_some_and(|c| {
+                !commit_id(&c.commit)
+                    || !github::valid_tag(&c.tag)
+                    || c.from.as_deref().is_some_and(|id| !commit_id(id))
+                    || c.marker.as_deref().is_some_and(|id| !commit_id(id))
+            })
         {
             return Err("invalid update preferences".into());
         }
@@ -90,19 +97,37 @@ fn active() -> Value {
         .and_then(|f| serde_json::from_reader(f).ok())
         .unwrap_or_else(|| json!({}))
 }
-fn current(st: &State) -> Value {
-    let active = active();
-    let latest = st.info.candidate.as_ref().map(|c| c.commit.as_str());
-    let available = latest.map(|id| active["current"].as_str() != Some(id));
+fn candidate<'a>(st: &'a State, active: &Value) -> Option<&'a Candidate> {
+    let running = active["current"].as_str()?;
+    st.info.candidate.as_ref().filter(|c| {
+        !st.info.application_pending
+            && !st.info.application_trial
+            && !st.info.failed
+            && c.from.as_deref() == Some(running)
+            && c.marker.as_deref() == st.marked()
+            && c.commit != running
+            && st.permits(&c.commit, &c.tag)
+    })
+}
+
+fn current(st: &State, active: &Value) -> Value {
+    let latest = candidate(st, active).map(|c| c.commit.as_str());
+    let available = st
+        .info
+        .checked
+        .filter(|_| !st.info.failed)
+        .map(|_| latest.is_some());
     json!({"current":active["current"],"latest":latest,"update_available":available,
         "angie":active["angie"],"angie_latest":st.info.engine_latest,
         "restart_required":st.info.application_pending||st.info.engine_pending})
 }
 pub(super) fn publish(st: &State) -> Result<()> {
-    temp(VERSION, &current(st))
+    temp(VERSION, &current(st, &active()))
 }
 pub(super) fn view(root: &Path, st: &State) -> Result<Value> {
-    let active = current(st);
+    let running = active();
+    let active = current(st, &running);
+    let target = candidate(st, &running);
     let pending = st.info.engine_pending;
     let busy = fs::File::open(root)?.try_lock().is_err();
     let token = Path::new(github::SECRET).symlink_metadata().is_ok();
@@ -120,7 +145,7 @@ pub(super) fn view(root: &Path, st: &State) -> Result<Value> {
     Ok(
         json!({"channel":st.channel,"interval_hours":st.info.hours(),"selected":st.selected,"previous":st.previous,
         "checked":st.info.checked,"failed":st.info.failed,"github":st.info.quota,"token":token,
-        "active":active,"target":st.info.candidate,"staged":st.info.application_pending,
+        "active":active,"target":target,"staged":st.info.application_pending,
         "angie_staged":pending,"angie_selected":st.info.engine_selected,"angie_available":next,
         "angie_failed":st.info.engine_failed,"angie_issue":st.info.engine_issue.map(apk::CheckIssue::message),
         "reverted":st.info.reverted,"busy":busy,"certificate_busy":certificates!=b'I',"restarting":certificates==b'R'}),
@@ -229,6 +254,16 @@ pub(crate) fn ready(
             changed = true;
         }
     }
+    // Migrate an existing signed installation before accepting new checks.
+    // The bundled image only has a revision, so its order comes from Git.
+    if !bundled && st.marker.is_none() {
+        let signed = signed_metadata(directory, &VerifyingKey::from_public_key_pem(KEY)?)?;
+        if Some(&signed.commit) != commit.as_ref() {
+            return Err("unconfirmed running release".into());
+        }
+        st.mark(&signed);
+        changed = true;
+    }
     temp(
         RUNNING,
         &json!({"current":commit,"angie":version,"bundled":bundled}),
@@ -249,21 +284,63 @@ pub(crate) fn ready(
     publish(&st)
 }
 
+// Both selection paths (the reviewed UI and the CLI) require a strict
+// descendant of the running code and, after rollback, the highest staged
+// commit. A missing comparison is a failed check, never a new release.
+fn newer(
+    st: &State,
+    running: &str,
+    target: &Manifest,
+    mut ahead: impl FnMut(&str, &str) -> Result<bool>,
+) -> Result<bool> {
+    if !commit_id(running) || st.selected.as_deref().is_some_and(|id| id != running) {
+        return Err("running revision is unavailable or has changed".into());
+    }
+    if st.info.application_pending
+        || st.info.application_trial
+        || target.commit == running
+        || !st.permits(&target.commit, &target.tag)
+        || !ahead(running, &target.commit)?
+    {
+        return Ok(false);
+    }
+    if let Some(marker) = st.marked().filter(|id| *id != running) {
+        return ahead(marker, &target.commit);
+    }
+    Ok(true)
+}
+
+fn resolve(
+    st: &State,
+    source: &Channel,
+    repo: &github::Github,
+    key: &VerifyingKey,
+) -> Result<Option<(Manifest, String)>> {
+    let active = active();
+    let running = active["current"]
+        .as_str()
+        .filter(|s| commit_id(s))
+        .ok_or("running revision unavailable")?;
+    let (channel, custom) = source.args()?;
+    let target = repo.resolve(channel, custom, key)?;
+    Ok(newer(st, running, &target, |a, b| repo.newer(a, b))?.then(|| (target, running.to_owned())))
+}
+
 fn probe(st: &mut State, key: &VerifyingKey) -> Result<()> {
     let at = now();
     if st.info.quota.retry.is_some_and(|until| until > at) {
         return Err("GitHub request limit reached. Wait until the retry time.".into());
     }
-    let (source, custom) = st.channel.args()?;
-    let result = (|| -> Result<Manifest> {
-        let repo = github::Github::new()?;
-        let checked = repo.resolve(source, custom, key);
+    let result = github::Github::new().and_then(|repo| {
+        let checked = resolve(st, &st.channel, &repo, key);
         st.info.quota = repo.quota();
         checked
-    })();
+    });
     st.info.checked = Some(now());
     st.info.failed = result.is_err();
-    st.info.candidate = result.ok().map(|m| Candidate {
+    st.info.candidate = result.ok().flatten().map(|(m, running)| Candidate {
+        from: Some(running),
+        marker: st.marked().map(str::to_owned),
         commit: m.commit,
         prerelease: m.prerelease,
         tag: m.tag,
@@ -348,10 +425,7 @@ pub(super) fn change(root: &Path, key: &VerifyingKey, op: &str, args: &[String])
                 && commit_id(sha)
             {
                 Some(
-                    state
-                        .info
-                        .candidate
-                        .as_ref()
+                    candidate(&state, &active())
                         .filter(|v| v.commit == *sha)
                         .ok_or("recheck the update")?,
                 )
@@ -363,10 +437,10 @@ pub(super) fn change(root: &Path, key: &VerifyingKey, op: &str, args: &[String])
             } else {
                 Channel::parse(args)?
             };
-            let (channel, custom) = source.args()?;
             let github = github::Github::new()?;
             let result = (|| -> Result<()> {
-                let target = github.resolve(channel, custom, key)?;
+                let (target, _) = resolve(&state, &source, &github, key)?
+                    .ok_or("a newer application release is required")?;
                 if reviewed.is_some_and(|v| {
                     v.commit != target.commit
                         || v.tag != target.tag
@@ -538,4 +612,78 @@ pub(super) fn restart(service: &str, key: &VerifyingKey) -> Result<()> {
     ysnp::activation::restart(op)?;
     println!("Restart accepted.");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn release(id: &str, tag: &str) -> Manifest {
+        Manifest {
+            repository: REPO.into(),
+            architecture: std::env::consts::ARCH.into(),
+            commit: id.repeat(40),
+            tag: tag.into(),
+            prerelease: false,
+            files: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn check_and_stage_require_both_current_and_highest_revision() -> Result<()> {
+        let running = "a".repeat(40);
+        let mut state = State::default();
+        let same = release("a", "v4");
+        let later = release("d", "v4");
+        assert!(!newer(&state, &running, &same, |_, _| panic!())?);
+        assert!(newer(&state, "unknown", &later, |_, _| panic!()).is_err());
+        assert!(!newer(&state, &running, &later, |_, _| Ok(false))?);
+        assert!(newer(&state, &running, &later, |_, _| Err("unavailable".into())).is_err());
+        assert!(newer(&state, &running, &later, |_, _| Ok(true))?);
+
+        state.mark(&release("b", "v3"));
+        state.mark(&release("c", &format!("main-{}", "c".repeat(40))));
+        // The last version survives a switch to main and a rollback to a.
+        assert!(!newer(
+            &state,
+            &running,
+            &release("d", "v2"),
+            |_, _| panic!()
+        )?);
+        assert!(!newer(&state, &running, &later, |base, _| Ok(
+            base == running
+        ))?);
+        let mut bases = Vec::new();
+        assert!(newer(&state, &running, &later, |base, target| {
+            assert_eq!(target, later.commit);
+            bases.push(base.to_owned());
+            Ok(true)
+        })?);
+        assert_eq!(bases, [running, "c".repeat(40)]);
+        Ok(())
+    }
+
+    #[test]
+    fn old_checks_do_not_survive_a_base_change_or_pending_activation() -> Result<()> {
+        let mut state = State::default();
+        let running = "a".repeat(40);
+        let active = json!({"current":running});
+        state.info.checked = Some(1);
+        state.info.candidate = Some(serde_json::from_value(json!({
+            "commit":"b".repeat(40), "tag":"v3", "prerelease":false
+        }))?);
+        assert_eq!(current(&state, &active)["update_available"], false);
+        state.info.candidate.as_mut().unwrap().from = Some(running);
+        assert_eq!(current(&state, &active)["update_available"], true);
+        assert!(current(&state, &json!({"current":"c".repeat(40)}))["latest"].is_null());
+        state.info.application_pending = true;
+        assert!(current(&state, &active)["latest"].is_null());
+        state.info.application_pending = false;
+        state.marker = Some(Marker {
+            commit: "d".repeat(40),
+            version: github::version("v2"),
+        });
+        assert!(current(&state, &active)["latest"].is_null());
+        Ok(())
+    }
 }

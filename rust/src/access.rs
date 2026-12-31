@@ -138,9 +138,6 @@ impl Ranges {
         }
         Ok(false)
     }
-    fn permitted(&self, ip: IpAddr, now: i64) -> bool {
-        self.matches(ip, now).unwrap_or(false)
-    }
     pub fn contains(&self, ip: IpAddr) -> bool {
         let ip = ip.to_canonical();
         let pos = self.0.partition_point(|r| r.1 < ip);
@@ -736,7 +733,7 @@ impl Policy {
         for entry in array(settings, "trusted_proxies")? {
             let rule = entry.as_str().ok_or("invalid trusted proxy")?;
             if sources && feeds::name(rule) {
-                trusted.dns(rule)
+                trusted.1.push(feeds::proxy_key(rule))
             } else {
                 trusted.push(rule)?
             }
@@ -765,6 +762,10 @@ impl Policy {
     /// trusted-proxy ranges. CF-Connecting-IP is not an alias for X-Real-IP.
     pub fn client_ip(&self, peer: &str, xff: Option<&str>, real: Option<&str>) -> Result<IpAddr> {
         self.client_from(address(peer)?, xff, real, crate::store::managed::now())
+            .map_err(|why| match why {
+                Reason::SourceUnavailable => "trusted proxy source unavailable".into(),
+                _ => "invalid forwarded address".into(),
+            })
     }
 
     fn client_from(
@@ -773,11 +774,11 @@ impl Policy {
         xff: Option<&str>,
         real: Option<&str>,
         now: i64,
-    ) -> Result<IpAddr> {
+    ) -> std::result::Result<IpAddr, Reason> {
         if xff.is_none() && real.is_none() {
             return Ok(current);
         }
-        if !self.trusted.permitted(current, now) {
+        if !self.trusted.matches(current, now)? {
             return Ok(current);
         }
         let chain = xff
@@ -785,17 +786,18 @@ impl Policy {
             .or(real)
             .unwrap_or("");
         if chain.len() > 8192 {
-            return Err("forwarded chain too long".into());
+            return Err(Reason::InvalidRule);
         }
         if !chain.is_empty() {
             for (index, hop) in chain.rsplit(',').enumerate() {
-                if !self.trusted.permitted(current, now) {
+                if index > 0 && !self.trusted.matches(current, now)? {
                     break;
                 }
                 if index >= MAX_HOPS {
-                    return Err("too many forwarded hops".into());
+                    return Err(Reason::InvalidRule);
                 }
-                current = address(hop.trim_matches([' ', '\t']))?;
+                current =
+                    address(hop.trim_matches([' ', '\t'])).map_err(|_| Reason::InvalidRule)?;
             }
         }
         Ok(current)
@@ -823,21 +825,20 @@ impl Policy {
         now: i64,
     ) -> Result<Authorization> {
         let edge = peer.to_canonical();
+        let unavailable = || Authorization {
+            ip: edge,
+            decision: Decision::Deny(Reason::SourceUnavailable),
+            white: false,
+            credentials: false,
+            skip_otp: false,
+        };
         let edge_only = self.resource.as_ref().is_some_and(|r| r.cloudflare_only);
         let global_cf =
             self.resource.is_none() && self.global_filter && cf.is_some_and(|s| !s.is_empty());
         let verified = if self.sources && (edge_only || global_cf) {
             match feeds::lookup("cloudflare", edge, now) {
                 Ok(ok) => ok,
-                Err(_) if global_cf => {
-                    return Ok(Authorization {
-                        ip: edge,
-                        decision: Decision::Deny(Reason::SourceUnavailable),
-                        white: false,
-                        credentials: false,
-                        skip_otp: false,
-                    });
-                }
+                Err(_) if global_cf => return Ok(unavailable()),
                 Err(_) => false,
             }
         } else {
@@ -853,7 +854,11 @@ impl Policy {
                 edge
             }
         } else {
-            self.client_from(edge, xff, real, now)?
+            match self.client_from(edge, xff, real, now) {
+                Ok(ip) => ip,
+                Err(Reason::SourceUnavailable) => return Ok(unavailable()),
+                Err(_) => return Err("invalid forwarded address".into()),
+            }
         };
         let decision = if verified
             && (self.global.matches(edge, now).unwrap_or(true)
@@ -1288,6 +1293,30 @@ mod tests {
             )
             .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn unavailable_trusted_proxy_cannot_turn_into_a_direct_visitor() -> Result<()> {
+        let p = Policy::current(
+            &json!({"trusted_proxies":["10.0.0.0/8","offline.invalid"]}),
+            None,
+            "admin",
+            &[],
+            &[],
+        )?;
+        for (peer, xff, real) in [
+            (IP, Some(OTHER), None),
+            (IP, None, Some(OTHER)),
+            ("10.0.0.1", Some("192.0.2.2, 203.0.113.1"), None),
+        ] {
+            let visitor = p.authorize(peer, xff, real, None, NOW)?;
+            assert_eq!(visitor.decision, Decision::Deny(Reason::SourceUnavailable));
+            assert!(!visitor.credentials && !visitor.skip_otp && !visitor.white);
+            assert!(p.client_ip(peer, xff, real).is_err());
+        }
+        assert_eq!(p.client_ip(IP, None, None)?, address(IP)?);
+        assert_eq!(p.client_ip("10.0.0.1", Some(IP), None)?, address(IP)?);
         Ok(())
     }
 

@@ -199,16 +199,14 @@ impl Control {
     }
 }
 
-fn network(ip: IpAddr) -> IpAddr {
-    match ip.to_canonical() {
-        IpAddr::V6(v) => IpAddr::V6((u128::from(v) & (!0u128 << 64)).into()),
-        v => v,
-    }
-}
+use ysnp::throttle::network;
+// A client cannot consume the relay by spreading flows across services.
+const FLOWS_PER_NETWORK: usize = CAPACITY / 3;
 #[derive(Default)]
 struct Quotas {
     service: HashMap<u64, usize>,
     client: HashMap<(u64, IpAddr), usize>,
+    networks: HashMap<IpAddr, usize>,
     reserved: usize,
 }
 impl Quotas {
@@ -220,6 +218,7 @@ impl Quotas {
             .min(96);
         total < CAPACITY - others
             && used < route.connection_limit
+            && self.networks.get(&network(ip)).copied().unwrap_or_default() < FLOWS_PER_NETWORK
             && self
                 .client
                 .get(&(route.id, network(ip)))
@@ -234,6 +233,7 @@ impl Quotas {
         }
         *used += 1;
         *self.client.entry((id, network(ip))).or_default() += 1;
+        *self.networks.entry(network(ip)).or_default() += 1;
     }
     fn remove(&mut self, id: u64, ip: IpAddr) {
         let used = self.service.get_mut(&id).unwrap();
@@ -242,6 +242,11 @@ impl Quotas {
             self.reserved += 1;
         }
         let key = (id, network(ip));
+        let total = self.networks.get_mut(&key.1).unwrap();
+        *total -= 1;
+        if *total == 0 {
+            self.networks.remove(&key.1);
+        }
         let n = self.client.get_mut(&key).unwrap();
         *n -= 1;
         if *n == 0 {

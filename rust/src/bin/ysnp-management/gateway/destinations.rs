@@ -2,6 +2,7 @@
 //! No request header, path or DNS answer can supply Angie directives.
 use super::{GatewayData, HashMap, IpAddr, Result, Value};
 use std::net::ToSocketAddrs;
+use ysnp::routes::{LocalAddresses, live_port};
 
 fn dns(key: &str) -> bool {
     !key.is_empty()
@@ -64,13 +65,14 @@ fn previous() -> Result<Pins> {
     Ok(table)
 }
 
-fn resolve(name: &str) -> Option<IpAddr> {
+fn resolve(name: &str, local: &LocalAddresses) -> Option<IpAddr> {
     (name, 0)
         .to_socket_addrs()
         .ok()?
         .map(|a| a.ip().to_canonical())
         .filter(valid)
-        .min()
+        // Prefer a remote address if the name also resolves to this gateway.
+        .min_by_key(|&ip| (local.contains(ip), ip))
 }
 
 fn destination(
@@ -78,25 +80,45 @@ fn destination(
     field: &str,
     tls: &str,
     cache: &mut HashMap<String, Option<IpAddr>>,
-) {
+    local: &LocalAddresses,
+) -> Result<()> {
     if field != "target" {
         row.as_object_mut().unwrap().remove(tls);
     }
     let Some(raw) = row[field].as_str() else {
-        return;
+        return Ok(());
     };
     let (source, path) = raw.split_at(raw.find('/').unwrap_or(raw.len()));
     if source.parse::<IpAddr>().is_ok() || !dns(source) {
-        return;
+        return Ok(());
     }
     let name = source.to_ascii_lowercase();
-    let Some(ip) = *cache.entry(name.clone()).or_insert_with(|| resolve(&name)) else {
-        return;
+    let Some(ip) = *cache
+        .entry(name.clone())
+        .or_insert_with(|| resolve(&name, local))
+    else {
+        return Ok(());
     };
+    // Pins from a previous configuration can now belong to this container.
+    // The renderer also checks literal IPs, ACME and stream listeners.
+    let port_key = match field {
+        "offline_target" => "offline_port",
+        "maintenance_target" => "maintenance_port",
+        _ => "port",
+    };
+    if local.contains(ip)
+        && row[port_key]
+            .as_u64()
+            .and_then(|n| u16::try_from(n).ok())
+            .is_some_and(live_port)
+    {
+        return Err("recursive upstream destination".into());
+    }
     row[field] = Value::String(format!("{ip}{path}"));
     if !tls.is_empty() && (row.get(tls).is_none() || row[tls] == "") {
         row[tls] = Value::String(name);
     }
+    Ok(())
 }
 
 pub(super) fn prepare(
@@ -116,6 +138,7 @@ fn project(
     pins: &mut Vec<u8>,
     saved: Pins,
 ) -> Result<HashMap<String, String>> {
+    let local = LocalAddresses::read()?;
     let reuse = !saved.is_empty();
     let mut cache = saved
         .into_iter()
@@ -127,12 +150,12 @@ fn project(
             continue;
         }
         if row["type"] == "proxy" {
-            destination(row, "target", "upstream_tls_name", &mut cache);
+            destination(row, "target", "upstream_tls_name", &mut cache, &local)?;
             if let Some(locations) = row.get_mut("locations").and_then(Value::as_array_mut) {
                 for route in locations {
                     let fields = route.as_object_mut().ok_or("invalid location")?;
                     fields.remove("ysnp_name");
-                    destination(route, "target", "ysnp_name", &mut cache);
+                    destination(route, "target", "ysnp_name", &mut cache, &local)?;
                 }
             }
         }
@@ -142,7 +165,7 @@ fn project(
                 .ok_or("invalid host record")?
                 .remove(&tls);
             if row[format!("{mode}_action")] == "target" {
-                destination(row, &format!("{mode}_target"), &tls, &mut cache);
+                destination(row, &format!("{mode}_target"), &tls, &mut cache, &local)?;
             }
         }
         if let Some(raw) = row
@@ -178,25 +201,52 @@ fn project(
     }
     for row in &mut data.streams {
         if row["enabled"] == true {
-            destination(row, "target", "", &mut cache);
+            destination(row, "target", "", &mut cache, &local)?;
         }
     }
     Ok(ca)
 }
 
 #[test]
-fn pins_the_endpoint_and_preserves_tls_identity_and_path() {
+fn pins_the_endpoint_and_preserves_tls_identity_and_path() -> Result<()> {
     use serde_json::json;
+    let local = LocalAddresses::read()?;
     let mut cache = HashMap::from([("service.test".into(), Some("192.0.2.2".parse().unwrap()))]);
     let mut row = json!({"target":"Service.test/a","offline_target":"service.test","offline_tls_name":"spoof.test"});
-    destination(&mut row, "target", "upstream_tls_name", &mut cache);
-    destination(&mut row, "offline_target", "offline_tls_name", &mut cache);
+    destination(&mut row, "target", "upstream_tls_name", &mut cache, &local)?;
+    destination(
+        &mut row,
+        "offline_target",
+        "offline_tls_name",
+        &mut cache,
+        &local,
+    )?;
     assert_eq!(row["target"], "192.0.2.2/a");
     assert_eq!(row["upstream_tls_name"], "service.test");
     assert_eq!(row["offline_tls_name"], "service.test");
     let mut other = json!({"target":"service.test","upstream_tls_name":"expected.test"});
-    destination(&mut other, "target", "upstream_tls_name", &mut cache);
+    destination(
+        &mut other,
+        "target",
+        "upstream_tls_name",
+        &mut cache,
+        &local,
+    )?;
     assert_eq!(other["upstream_tls_name"], "expected.test");
+    let mut pinned = json!({"target":"origin.test/a","port":443});
+    cache.insert("origin.test".into(), Some("127.0.0.1".parse().unwrap()));
+    assert!(
+        destination(
+            &mut pinned,
+            "target",
+            "upstream_tls_name",
+            &mut cache,
+            &local,
+        )
+        .is_err()
+    );
+    assert_eq!(pinned["target"], "origin.test/a");
+    assert!(pinned.get("upstream_tls_name").is_none());
     for invalid in [
         "",
         "1024.1",
@@ -211,6 +261,7 @@ fn pins_the_endpoint_and_preserves_tls_identity_and_path() {
     ] {
         assert!(!dns(invalid));
     }
+    Ok(())
 }
 
 #[test]

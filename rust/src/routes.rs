@@ -101,10 +101,37 @@ pub fn published_suffix(listener: u16) -> String {
 pub fn live_port(port: u16) -> bool {
     matches!(port, 80 | 81 | 82 | 443 | 19081)
 }
-fn local_listener(port: u16, live: bool) -> bool {
-    live_port(port) || !live && matches!(port, 8181 | 8182 | 19080 | 19443)
+/// Snapshot the current network namespace once per configuration pass.
+/// Re-read it on reload: container addresses can change during a deployment.
+pub struct LocalAddresses(BTreeSet<IpAddr>);
+impl LocalAddresses {
+    pub fn read() -> Result<Self> {
+        let addresses = nix::ifaddrs::getifaddrs()?
+            .filter_map(|interface| interface.address)
+            .filter_map(|addr| {
+                addr.as_sockaddr_in()
+                    .map(|v| IpAddr::V4(v.ip()))
+                    .or_else(|| {
+                        addr.as_sockaddr_in6()
+                            .map(|v| IpAddr::V6(v.ip()).to_canonical())
+                    })
+            })
+            .collect();
+        Ok(Self(addresses))
+    }
+
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        let ip = ip.to_canonical();
+        ip.is_loopback() || self.0.contains(&ip)
+    }
+
+    fn listener(&self, ip: IpAddr, port: u16, live: bool) -> bool {
+        self.contains(ip)
+            && (live_port(port) || !live && matches!(port, 8181 | 8182 | 19080 | 19443))
+    }
 }
-fn challenge(host: &Value, live: bool) -> Result<String> {
+
+fn challenge(host: &Value, live: bool, local: &LocalAddresses) -> Result<String> {
     if !flag(host, "acme_passthrough", false)? {
         return Ok("include /run/config/http01.conf;\n".into());
     }
@@ -120,7 +147,7 @@ fn challenge(host: &Value, live: bool) -> Result<String> {
     let port = host.get("acme_port").map(number).transpose()?.unwrap_or(80);
     if ip.is_unspecified()
         || ip.is_multicast()
-        || ip.is_loopback() && (live || port != 80) && local_listener(port, live)
+        || (live || port != 80) && local.listener(ip, port, live)
     {
         return Err("invalid or recursive HTTP-01 destination".into());
     }
@@ -326,17 +353,13 @@ fn upstream_tls(host: &Value, out: &mut String) -> Result<()> {
     Ok(())
 }
 
-fn proxy(host: &Value, out: &mut String, pool: &mut String, id: i64) -> Result<()> {
-    proxy_location(host, out, pool, id, 0, None, None)
-}
-
 fn proxy_location(
     host: &Value,
     out: &mut String,
     pool: &mut String,
-    id: i64,
-    index: usize,
+    (id, index): (i64, usize),
     uri: Option<&str>,
+    local: &LocalAddresses,
     protocols: Option<&mut protocol::Targets>,
 ) -> Result<()> {
     let live = protocols.is_some();
@@ -345,7 +368,7 @@ fn proxy_location(
     let (ip, folder) = raw.split_once('/').unwrap_or((raw, ""));
     let ip = ip.parse::<IpAddr>()?.to_canonical();
     let port = number(&host["port"])?;
-    if ip.is_unspecified() || ip.is_multicast() || ip.is_loopback() && local_listener(port, live) {
+    if ip.is_unspecified() || ip.is_multicast() || local.listener(ip, port, live) {
         return Err("invalid or recursive destination".into());
     }
     let mut target = std::net::SocketAddr::new(ip, port).to_string();
@@ -539,6 +562,33 @@ fn eligible(host: &Value, settings: &Value) -> Result<()> {
     Ok(())
 }
 
+// Angie may select a virtual server from an absolute request target before
+// it sees Host. Require a host and reject a second authority on every route.
+const REQUEST_GUARD: &str = r#"if ($http_host = "") { return 444; }
+if ($request ~* "^[^ ]+ +[a-z][a-z0-9+.-]*:") { return 444; }
+"#;
+const TLS_GUARD: &str = "if ($ssl_server_name != $host) { return 421 'Request failed'; }\n";
+
+// auth_delay runs in the access phase only. Public returns a private 470
+// after rejecting a form, so only that request enters the delayed location.
+// The final lookup uses Angie's request ID and never resubmits credentials.
+const FORM_DENIAL: &str =
+    "location = /_nrg/form-denied { internal; access_log off; return 401 'Denied'; }\n";
+
+fn form_delay(service: &str) -> String {
+    format!(
+        "location @ysnp_{service}_wait {{
+    access_log off;
+    error_log stderr emerg;
+    auth_request /_nrg/form-denied;
+    auth_delay {}s;
+    error_page 401 = @ysnp_{service}_reply;
+    error_page 500 @ysnp_failure;
+}}\n",
+        crate::throttle::FAILURE_SECONDS
+    )
+}
+
 pub fn render(host: &Value, settings: &Value, lists: &[Value], locks: &[Value]) -> Result<String> {
     let id = host["id"]
         .as_i64()
@@ -565,6 +615,8 @@ pub fn render(host: &Value, settings: &Value, lists: &[Value], locks: &[Value]) 
     let force = flag(host, "force_ssl", false)? || basic || gui;
     let portal = if gui {
         include_str!("portal_location.conf").replace("@ID@", &id.to_string())
+            + FORM_DENIAL
+            + &form_delay("portal")
     } else {
         "location ^~ /_gate/ { return 404; }".to_owned()
     };
@@ -580,7 +632,8 @@ pub fn render(host: &Value, settings: &Value, lists: &[Value], locks: &[Value]) 
         "403" => "return 403 'Request failed';",
         _ => return Err("invalid denial policy".into()),
     };
-    let responses = responses::Responses::new(host, settings, false)?;
+    let local = LocalAddresses::read()?;
+    let responses = responses::Responses::new(host, settings, false, &local)?;
     let close = forbidden == "return 444;";
     let errors = responses.errors(gui, close, false);
     let mut pool = String::new();
@@ -649,7 +702,7 @@ if ($uri ~* "/(\.env|\.git|\.svn)(/|$)") { return 403; }
                     responses.errors(gui, close, true)
                 )?;
             }
-            proxy(host, &mut body, &mut pool, id)?;
+            proxy_location(host, &mut body, &mut pool, (id, 0), None, &local, None)?;
         }
         kind @ ("dead" | "redirect") => {
             // A plain return in the public location precedes auth_request.
@@ -703,16 +756,16 @@ if ($uri ~* "/(\.env|\.git|\.svn)(/|$)") { return 403; }
     } else {
         String::new()
     };
-    let http01 = challenge(host, false)?;
-    let wildcards::Guard { map, common, tls } = guard;
+    let http01 = challenge(host, false, &local)?;
+    let wildcards::Guard { map, common } = guard;
     Ok(format!(
         "{pool}{map}server {{
 listen 127.0.0.1:19080;
-{zone}{common}{http01}{plain}}}
+{zone}{REQUEST_GUARD}{common}{http01}{plain}}}
 server {{
 listen 127.0.0.1:19443 ssl;
 listen 127.0.0.1:19443 quic;
-{zone}{common}{tls}http2 {http2};
+{zone}{REQUEST_GUARD}{common}{TLS_GUARD}http2 {http2};
 {http3}
 {headers}
 location ^~ /.well-known/acme-challenge/ {{ return 404; }}
@@ -734,6 +787,52 @@ mod tests {
 
     fn config(host: &Value) -> Result<String> {
         render(host, &json!({}), &[], &[])
+    }
+
+    #[test]
+    fn interface_addresses_only_block_the_gateways_own_ports() -> Result<()> {
+        let local = LocalAddresses(BTreeSet::from([
+            "172.17.0.5".parse()?,
+            "2001:db8::5".parse()?,
+        ]));
+        for address in [
+            "172.17.0.5",
+            "::ffff:172.17.0.5",
+            "2001:db8::5",
+            "127.0.0.2",
+            "::1",
+        ] {
+            let ip = address.parse()?;
+            for port in [80, 81, 82, 443, 19081] {
+                assert!(local.listener(ip, port, true));
+            }
+            assert!(local.listener(ip, 19443, false));
+            assert!(!local.listener(ip, 19443, true));
+            assert!(!local.listener(ip, 8080, true));
+            let mut row = host();
+            row["target"] = json!(format!("{address}/app"));
+            row["port"] = json!(443);
+            row["acme_passthrough"] = json!(true);
+            assert!(challenge(&row, true, &local).is_err());
+            assert!(
+                proxy_location(
+                    &row,
+                    &mut String::new(),
+                    &mut String::new(),
+                    (1, 0),
+                    None,
+                    &local,
+                    None
+                )
+                .is_err()
+            );
+            row["offline_action"] = json!("target");
+            row["offline_target"] = json!(address);
+            row["offline_port"] = json!(80);
+            assert!(responses::Responses::new(&row, &json!({}), true, &local).is_err());
+        }
+        assert!(!local.listener("172.17.0.6".parse()?, 443, true));
+        Ok(())
     }
 
     #[test]
@@ -841,7 +940,8 @@ mod tests {
             assert!(tls.contains("proxy_http_version 1.1;"));
             if h3 {
                 assert!(tls.contains(r#"add_header Alt-Svc 'h3=":19443"; ma=3600' always;"#));
-                assert!(!tls.contains("return 421"));
+                assert!(tls.contains(TLS_GUARD));
+                assert!(!tls.contains("if ($http3) { return 421"));
             } else {
                 assert!(!tls.contains("add_header Alt-Svc"));
                 let guard = tls
@@ -929,7 +1029,12 @@ mod tests {
         assert!(!local.contains("127.0.0.1:19082"));
         assert!(device.contains("proxy_pass http://127.0.0.1:19082;"));
         assert!(!device.contains("X-Gate-Passthrough"));
-        for location in [HTTP01, local, device] {
+        // The server-level Host check precedes the credential-free proof location.
+        let (_, proof) = local
+            .split_once("location ^~ /.well-known/acme-challenge/")
+            .unwrap();
+        assert!(local.contains(REQUEST_GUARD));
+        for location in [HTTP01, proof, device] {
             for required in [
                 "$request_method !~ ^(GET|HEAD)$",
                 r#"$request_uri !~ "^/[.]well-known/acme-challenge/[A-Za-z0-9_-]{1,256}$""#,
@@ -957,7 +1062,7 @@ mod tests {
         // The preview uses port 19080, so an existing device on 80 is
         // reachable. The live gateway would route this request to itself.
         assert!(config(&h)?.contains("proxy_pass http://127.0.0.1:80;"));
-        assert!(challenge(&h, true).is_err());
+        assert!(challenge(&h, true, &LocalAddresses::read()?).is_err());
         h["target"] = json!("2001:db8::1");
         assert!(config(&h)?.contains("proxy_pass http://[2001:db8::1]:80;"));
         Ok(())
@@ -974,7 +1079,7 @@ mod tests {
             h["port"] = json!(8443);
             h["acme_passthrough"] = json!(true);
             h["acme_port"] = json!(8081);
-            let device = challenge(&h, true)?;
+            let device = challenge(&h, true, &LocalAddresses::read()?)?;
             assert!(device.contains("proxy_pass http://192.0.2.1:8081;"));
             assert!(!device.contains("/app") && !device.contains("8443"));
             assert!(device.contains("error_page 461 = @ysnp_device_proof;"));
@@ -982,7 +1087,10 @@ mod tests {
             assert!(c.contains(&format!("proxy_pass {scheme}://192.0.2.1:8443/app/;")));
             assert_eq!(c.contains("proxy_ssl_verify on;"), scheme == "https");
             h.as_object_mut().unwrap().remove("acme_port");
-            assert!(challenge(&h, true)?.contains("proxy_pass http://192.0.2.1:80;"));
+            assert!(
+                challenge(&h, true, &LocalAddresses::read()?)?
+                    .contains("proxy_pass http://192.0.2.1:80;")
+            );
         }
         Ok(())
     }
@@ -1023,6 +1131,9 @@ mod tests {
         assert!(!http.contains("scgi_pass") && !http.contains("proxy_pass"));
         assert!(https.contains("scgi_param GATE_SCOPE hosts:7;"));
         assert!(https.contains("error_page 401 = @ysnp_login;"));
+        assert!(https.contains("scgi_intercept_errors on;"));
+        assert!(https.contains("error_page 470 = @ysnp_portal_wait;"));
+        assert!(https.contains(FORM_DENIAL) && https.contains(&form_delay("portal")));
         assert!(https.contains("X-Gate-Cookie $ysnp_mixed_cookie"));
         Ok(())
     }

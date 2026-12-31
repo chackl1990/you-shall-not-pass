@@ -16,7 +16,10 @@ fn scgi(method: &str, path: &str, body: &str, extra: &[(&str, &str)]) -> Vec<u8>
     format!("{}:{fields},{body}", fields.len()).into_bytes()
 }
 fn parse(bytes: &[u8]) -> Option<Request> {
-    request::parse(&mut &bytes[..])
+    match request::parse(&mut &bytes[..])? {
+        Incoming::Form(request, _) => Some(request),
+        Incoming::Reply(_) => None,
+    }
 }
 
 #[test]
@@ -29,8 +32,7 @@ fn login_over_private_channel() -> Result<()> {
         "",
         &[("COOKIE", "unrelated=never-forward")],
     ))?;
-    let failures = FailureReplies::start()?;
-    let task = std::thread::spawn(move || serve(worker, &mut channel, &failures).is_ok());
+    let task = std::thread::spawn(move || serve(worker, &mut channel, &Pending::default()).is_ok());
     let mut size = [0; 4];
     policy.read_exact(&mut size)?;
     let mut raw = vec![0; u32::from_be_bytes(size) as usize];
@@ -156,7 +158,7 @@ fn failed_channel_stops_worker() -> Result<()> {
     let (policy, mut channel) = UnixStream::pair()?;
     drop(policy);
     client.write_all(&scgi("GET", "/_gate/login", "", &[]))?;
-    assert!(serve(worker, &mut channel, &FailureReplies::start()?).is_err());
+    assert!(serve(worker, &mut channel, &Pending::default()).is_err());
     let mut text = String::new();
     client.read_to_string(&mut text)?;
     assert!(text.starts_with("Status: 503\r\n") && text.ends_with("\r\n\r\n"));
@@ -185,17 +187,67 @@ fn delayed_login_reply_with_public_filter() -> Result<()> {
         unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) },
         0
     );
-    let replies = FailureReplies::start()?;
+    let (mut timer, link) = UnixStream::pair()?;
+    timer.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let replies = ysnp::throttle::FailureReplies::start(link)?;
     sandbox()?;
-    let start = std::time::Instant::now();
+
     replies.defer(move || {
         let _ = worker.write_all(b"X");
     });
     let mut byte = [0];
-    let delivered = client.read_exact(&mut byte).is_ok()
-        && byte == *b"X"
-        && start.elapsed() >= Duration::from_secs(5);
+    let delivered = timer.read_exact(&mut byte).is_ok()
+        && timer.write_all(&byte).is_ok()
+        && client.read_exact(&mut byte).is_ok()
+        && byte == *b"X";
     // SAFETY: terminate only this filtered child. Its test harness cannot
     // perform normal teardown under the public worker's syscall policy.
     unsafe { libc::_exit(if delivered { RECEIVED } else { 1 }) }
+}
+
+#[test]
+fn failed_portal_submission_returns_to_angie_before_reply_lookup() -> Result<()> {
+    let pending = Pending::default();
+    let id = "a".repeat(32);
+    let csrf = "b".repeat(64);
+    let form = "c".repeat(104);
+    let sealed = json!({"id":"e".repeat(64),"key":STANDARD.encode([1;44]),"iv":STANDARD.encode([2;12]),"data":STANDARD.encode([3;17])});
+    let (mut policy, mut link) = UnixStream::pair()?;
+    let request = scgi(
+        "POST",
+        "/_gate/login",
+        &format!("username=alice&_form={form}&_sealed={sealed}"),
+        &[
+            ("GATE_REQUEST_ID", &id),
+            ("COOKIE", &format!("__Host-csrf={csrf}")),
+            ("CSRF", &csrf),
+        ],
+    );
+    let answer = json!([200,{"retry-after":"3"},{"page":"auth","stage":"login","flags":"ed",
+        "values":{"title":"Sign in","error":"Access denied","form":form,"delay":"3"}}]);
+    ysnp::console::json(&mut policy, &answer)?;
+    let (mut client, worker) = UnixStream::pair()?;
+    client.write_all(&request)?;
+    serve(worker, &mut link, &pending)?;
+    let mut first = String::new();
+    client.read_to_string(&mut first)?;
+    assert!(first.starts_with("Status: 470\r\n") && first.ends_with("\r\n\r\n"));
+    assert!(!first.contains("Access denied"));
+    drop(policy);
+
+    // The second request contains no credentials and needs no gateway channel.
+    for expected in [200, 503] {
+        let fields = format!("CONTENT_LENGTH\0{}\0SCGI\0{}\0GATE_REPLY\0{id}\0", 81, 1);
+        let (mut client, worker) = UnixStream::pair()?;
+        write!(client, "{}:{fields},", fields.len())?;
+        serve(worker, &mut link, &pending)?;
+        let mut reply = String::new();
+        client.read_to_string(&mut reply)?;
+        assert!(reply.starts_with(&format!("Status: {expected}\r\n")));
+        if expected == 200 {
+            assert!(reply.contains("Access denied") && reply.contains("retry-after: 3"));
+            assert!(reply.contains(&form) && !reply.contains("_sealed="));
+        }
+    }
+    Ok(())
 }

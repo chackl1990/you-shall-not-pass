@@ -70,6 +70,8 @@ Open **Updates** as an administrator. Review the running revision, the verified 
 
 A remote build must be an explicitly published release for the correct repository, commit and CPU architecture. The supervisor requires all seven uploaded assets for the local architecture. It verifies the Ed25519 signature and checks that the signed tag, commit and prerelease flag match the GitHub release and its Git reference. It checks the ELF architecture and SHA-256 of every program before activation. It never needs access to Actions runs or jobs. The main option also requires a published and signed build for that commit. The updater does not start workflows. A source-only revision on `main` is installed with the local rebuild above.
 
+Every channel, including a custom tag, requires a commit strictly ahead of the running revision and the highest previously prepared revision. The supervisor checks GitHub's commit comparison when checking and again before staging. Missing revision information or an inconclusive comparison prevents an update. A signed version tag must also exceed the highest recorded version. For example, `v2.0.0-rc.10` follows `v2.0.0-rc.2`, and `v2.0.0` follows both. Build metadata alone never raises the version. A signed build without a version number retains the previous version threshold.
+
 To stage the verified selection, choose **Prepare application update** and confirm the action. The service rechecks the selection before preparing it. For a Docker Hub installation, use the Updates page or choose the release channel directly in the running Compose project. Substitute `prerelease` for `release` to stage a preview.
 
 ```sh
@@ -110,7 +112,7 @@ docker compose exec -T --user 0:0 ysnp /usr/local/bin/ysnp-supervisor update rol
 ./upgrade.sh --restart
 ```
 
-Review the previous selection before running the rollback. This changes application selection only. It cannot undo changes to stored data. For storage recovery use the [backup procedure](backup.md).
+Review the previous selection before running the rollback. This changes application selection only. Both manual and automatic recovery preserve the update threshold in the private `updates` volume. A rollback cannot undo changes to stored data. For storage recovery use the [backup procedure](backup.md).
 
 ## Emergency security patches
 

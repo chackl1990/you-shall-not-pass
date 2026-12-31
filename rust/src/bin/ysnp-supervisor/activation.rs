@@ -255,11 +255,22 @@ impl Runtime<'_> {
             }
             if self.restart_at.get().is_none() {
                 self.recover_public(children)?;
+                if let Some(worker) = &mut children.source_worker
+                    && let Some(pid) = worker.restart(Instant::now())
+                {
+                    children.sources = pid;
+                }
             }
             let wait = self
                 .restart_at
                 .get()
-                .or_else(|| self.public.deadline())
+                .or_else(|| {
+                    let source = children
+                        .source_worker
+                        .as_ref()
+                        .and_then(|worker| worker.retry);
+                    self.public.deadline().into_iter().chain(source).min()
+                })
                 .map_or(-1, |at| {
                     at.saturating_duration_since(Instant::now())
                         .as_millis()

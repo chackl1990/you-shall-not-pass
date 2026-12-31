@@ -86,11 +86,8 @@ fn version() -> Value {
         .as_str()
         .map(str::to_owned)
         .or_else(|| revision("GATE_REVISION"));
-    let latest = stored["latest"]
-        .as_str()
-        .map(str::to_owned)
-        .or_else(|| revision("GATE_LATEST_REVISION"));
-    json!({"current":current,"latest":latest,"update_available":current.as_ref().zip(latest.as_ref()).map(|(a,b)|a!=b)})
+    // Only the supervisor can verify signed release order.
+    json!({"current":current,"latest":stored["latest"],"update_available":stored["update_available"]})
 }
 impl Api<'_> {
     pub(super) fn operations(&self, path: &[&str]) -> Result<Value> {

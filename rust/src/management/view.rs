@@ -9,8 +9,8 @@ pub fn defaults(kind: &str) -> Value {
             "acme_port":80,"redirect_code":301,"login":"none","persist_access_log":true,"access_log_url":"sanitized","error_page_mode":"inherit",
             "offline_action":"neutral","offline_scheme":"http","offline_port":80,"maintenance_action":"neutral","maintenance_scheme":"http","maintenance_port":80,
             "default_rule":"allow","conflict":"deny","logic":"and","locations":[],"tuning":{
-                "proxy_connect_timeout":{"enabled":true,"value":"10s"},"proxy_read_timeout":{"enabled":true,"value":"3600s"},
-                "proxy_send_timeout":{"enabled":true,"value":"120s"},"send_timeout":{"enabled":true,"value":"120s"},
+                "proxy_connect_timeout":{"enabled":true,"value":"5s"},"proxy_read_timeout":{"enabled":true,"value":"3600s"},
+                "proxy_send_timeout":{"enabled":true,"value":"30s"},"send_timeout":{"enabled":true,"value":"30s"},
                 "client_body_buffer_size":{"enabled":true,"value":"128k"},"client_max_body_size":{"enabled":true,"value":"100m"}}})
         }
         "streams" => {
@@ -28,7 +28,8 @@ pub fn defaults(kind: &str) -> Value {
             json!({"timezone":"Europe/Vienna","worker_mode":"balanced","worker_count":2,"quic_gso":false,"tls_session_cache":false,
             "monitoring_enabled":true,"native_metrics":true,"log_interval":30,"stream_check_interval":3,"default_site":"block","error_page_mode":"neutral",
             "blocked_response":"444","login_delay":5,"admin_remember":false,"session_hours":12,"remember_days":30,"api_token_days":7,
-            "retention":30,"dns_grace":300,"geoip_source":"ipdeny","geoip_interval_hours":6})
+            "retention":30,"dns_grace":crate::feeds::DNS_GRACE,"proxy_dns_grace":crate::feeds::DNS_GRACE,
+            "dns_servers":crate::feeds::DNS_SERVERS,"geoip_source":"ipdeny","geoip_interval_hours":6})
         }
         _ => json!({}),
     }
@@ -37,17 +38,7 @@ pub fn defaults(kind: &str) -> Value {
 pub fn public(kind: &str, row: &Value, admin: bool) -> Value {
     let mut result = json!({"id":row["id"]});
     for &k in fields::keys(kind) {
-        if !admin
-            && matches!(
-                k,
-                "advanced"
-                    | "advanced_http"
-                    | "tuning"
-                    | "locations"
-                    | "manager_ids"
-                    | "upstream_ca_pem"
-            )
-        {
+        if !fields::visible(k, admin) {
             continue;
         }
         if let Some(value) = row.get(k) {
@@ -233,6 +224,9 @@ fn records(
             }
             view["revision"] = json!(digest(&row));
             let mut record = public(kind, &row, admin);
+            if kind == "hosts" && row.get("hsts").is_none() {
+                record["hsts"] = json!(default_hsts(&row));
+            }
             if kind == "user_lists" && admin {
                 view["members"] = Value::Array(
                     all(db, "members")?

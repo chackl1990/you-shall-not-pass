@@ -70,7 +70,7 @@
   const checked = key => field(key)?.checked;
   const newHost = kind === 'hosts' && !form.querySelector('input[name=id]');
   let httpsLimit = '3';
-  let priorForce;
+  let priorForce, hstsSelected = false;
   const hasDirectives = text => String(text ?? '').split(/\r?\n/).some(line => !/^\s*(#|$)/.test(line));
   // These conditions mirror the worker's keepalive validation. Never change
   // a destination, protocol or credential policy just to enable pooling.
@@ -149,6 +149,10 @@
     }
     const secure = consoleHost || force?.checked || (proxy && basic) ||
       !['', 'none', undefined].includes(entry('login')) || (field('certificate_id') ? Number(entry('certificate_id')) > 0 : form.dataset.certificate === 'true');
+    if (newHost && !hstsSelected && field('hsts')) {
+      const httpsOnly = consoleHost || force?.checked || (proxy && basic) || !['', 'none', undefined].includes(entry('login'));
+      field('hsts').checked = Boolean(httpsOnly && entry('certificate_id'));
+    }
     for (const toggle of [field('http2'), field('http3')]) {
       if (!toggle || toggle.disabled === !secure) continue;
       if (secure) toggle.checked = toggle.dataset.preference !== 'false';
@@ -251,6 +255,7 @@
   }
   form.addEventListener('change', event => {
     if (kind === 'hosts') {
+      if (event.target === field('hsts')) hstsSelected = true;
       if (event.target === field('http2') && !checked('http2')) field('http3').checked = false;
       if (event.target === field('http3') && checked('http3')) field('http2').checked = true;
       if (newHost && event.target === field('upstream_http_version')) httpsLimit = event.target.value;
@@ -273,10 +278,10 @@
   try { options = JSON.parse(raw.value || '{}'); } catch { return; }
   if (!options || Array.isArray(options) || typeof options !== 'object') return;
   const definitions = [
-    ['proxy_connect_timeout', 'Connect timeout', '10s'],
-    ['proxy_read_timeout', 'Upstream read timeout', checked('websockets') ? '3600s' : '120s'],
-    ['proxy_send_timeout', 'Upstream send timeout', '120s'],
-    ['send_timeout', 'Client send timeout', '120s'],
+    ['proxy_connect_timeout', 'Connect timeout', '5s'],
+    ['proxy_read_timeout', 'Upstream read timeout', checked('websockets') ? '3600s' : '60s'],
+    ['proxy_send_timeout', 'Upstream send timeout', '30s'],
+    ['send_timeout', 'Client send timeout', '30s'],
     ['client_body_buffer_size', 'Request body buffer', '128k'],
     ['client_max_body_size', 'Maximum request size', '100m']
   ];
@@ -439,7 +444,8 @@
         return;
       }
       const data = new FormData(form);
-      intent.value = JSON.stringify(target.map(key => data.get(key) || ''));
+      const keys = form.getAttribute('action') === '/backups' ? [...target, 'interval', 'keep', 'ack'] : target;
+      intent.value = JSON.stringify(keys.map(key => data.get(key) || ''));
       if (!credentials || send) {
         send = false;
         return;

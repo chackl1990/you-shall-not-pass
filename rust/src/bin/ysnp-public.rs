@@ -2,13 +2,16 @@
 //! console instance inherits only the Angie auth listener in live mode. Neither process can open a socket.
 #[path = "ysnp-public/console.rs"]
 mod console;
+#[path = "ysnp-public/pending.rs"]
+mod pending;
 #[path = "ysnp-public/render.rs"]
 mod render;
 #[path = "ysnp-public/request.rs"]
 mod request;
 #[path = "ysnp-public/signin.rs"]
 mod signin;
-use request::Request;
+use pending::Pending;
+use request::{Incoming, Request};
 use serde_json::Value as V;
 use sha2::{Digest, Sha256};
 use std::{
@@ -20,7 +23,8 @@ use std::{
     },
     time::Duration,
 };
-use ysnp::{Result, isolation, throttle::FailureReplies};
+use ysnp::{Result, isolation};
+use zeroize::Zeroizing;
 
 fn session_name(scope: &str) -> String {
     format!(
@@ -148,14 +152,21 @@ fn reject(client: &mut UnixStream, status: u16) {
     );
 }
 
-fn serve(
-    mut client: UnixStream,
-    channel: &mut UnixStream,
-    failures: &FailureReplies,
-) -> Result<()> {
-    let Some(request) = request::parse(&mut client) else {
-        reject(&mut client, 403);
-        return Ok(());
+fn serve(mut client: UnixStream, channel: &mut UnixStream, pending: &Pending) -> Result<()> {
+    let (request, id) = match request::parse(&mut client) {
+        Some(Incoming::Form(request, id)) => (request, id),
+        Some(Incoming::Reply(id)) => {
+            if let Some(answer) = pending.take(&id) {
+                let _ = client.write_all(&answer);
+            } else {
+                reject(&mut client, 503);
+            }
+            return Ok(());
+        }
+        None => {
+            reject(&mut client, 403);
+            return Ok(());
+        }
     };
     let decision = decide(&request, channel).ok();
     let Some(answer) = decision.as_ref().and_then(|d| response(&request, d)) else {
@@ -164,8 +175,7 @@ fn serve(
         return Err("private portal channel failed".into());
     };
     // A public form can return HTTP 200 with a fresh encrypted form on
-    // denial. Delay the entire SCGI response, including the headers, before
-    // Angie can send any of it to the browser.
+    // denial. Tell Angie to delay that form as well as a plain rejection.
     let failed = request.data.contains_key("_sealed")
         && decision.as_ref().is_some_and(|d| {
             d[0] == 403
@@ -175,9 +185,8 @@ fn serve(
                     .is_some_and(|flags| flags.contains('e'))
         });
     if failed {
-        failures.defer(move || {
-            let _ = client.write_all(answer.as_bytes());
-        });
+        pending.insert(&id, Zeroizing::new(answer.into_bytes()));
+        reject(&mut client, 470);
     } else {
         let _ = client.write_all(answer.as_bytes());
     }
@@ -310,19 +319,19 @@ fn main() -> Result<()> {
     // Complete per-thread inheritance before synchronizing the stricter
     // allow-list. No worker can serve a client during initialization.
     isolation::landlock(&[])?;
-    let failures = FailureReplies::start()?;
+    let pending = Arc::new(Pending::default());
     let barrier = Arc::new(Barrier::new(count));
     let first = channels.remove(0);
     for channel in channels {
         let listener = Arc::clone(&listener);
         let barrier = Arc::clone(&barrier);
-        let failures = failures.clone();
+        let pending = Arc::clone(&pending);
         std::thread::Builder::new()
             .stack_size(768 * 1024)
             .spawn(move || {
                 barrier.wait();
                 barrier.wait();
-                if worker(&listener, channel, failures).is_err() {
+                if worker(&listener, channel, &pending).is_err() {
                     // A failed private channel terminates the renderer. The
                     // supervisor detects the hangup and rebuilds the group.
                     unsafe { libc::_exit(1) }
@@ -332,14 +341,10 @@ fn main() -> Result<()> {
     barrier.wait();
     sandbox()?;
     barrier.wait();
-    worker(&listener, first, failures)
+    worker(&listener, first, &pending)
 }
 
-fn worker(
-    listener: &UnixListener,
-    mut channel: UnixStream,
-    failures: FailureReplies,
-) -> Result<()> {
+fn worker(listener: &UnixListener, mut channel: UnixStream, pending: &Pending) -> Result<()> {
     channel.write_all(b"P")?;
     loop {
         let (client, _) = listener.accept()?;
@@ -360,7 +365,7 @@ fn worker(
         }
         let limit = Some(Duration::from_secs(5));
         if client.set_read_timeout(limit).is_ok() && client.set_write_timeout(limit).is_ok() {
-            serve(client, &mut channel, &failures)?;
+            serve(client, &mut channel, pending)?;
         }
     }
 }

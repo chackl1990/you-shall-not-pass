@@ -44,7 +44,19 @@ auth_request_set $ysnp_auth_status $upstream_status;
 map $ysnp_visitor $ysnp_ip { "" $remote_addr; default $ysnp_visitor; }
 ssl_protocols TLSv1.2 TLSv1.3;
 server_tokens off;
+map $https $ysnp_hsts { default ""; on "max-age=31536000"; }
+map $https $ysnp_hsts_subdomains { default ""; on "max-age=31536000; includeSubDomains"; }
+limit_req_zone $binary_remote_addr zone=ysnp_requests:2m rate=60r/s;
+limit_conn_zone $binary_remote_addr zone=ysnp_connections:2m;
+limit_req_status 429;
+limit_conn_status 429;
+limit_req_log_level info;
+limit_conn_log_level info;
 "#;
+// Admission runs before the trusted-header check. Use only the connection
+// peer, share budgets across names and leave the private timer server alone.
+const PUBLIC_LIMITS: &str =
+    "limit_req zone=ysnp_requests burst=120 nodelay;\nlimit_conn ysnp_connections 64;\n";
 const EXPLOITS: &str = r#"if ($args ~* "(union.+select|base64_decode|proc/self/environ|(%3c|<)script|=\.\./|=https?://)") { return 403; }
 if ($uri ~* "/(\.env|\.git|\.svn)(/|$)") { return 403; }
 "#;
@@ -297,8 +309,7 @@ location @ysnp_console"#
     proxy_hide_header X-Ysnp-Deny;
     proxy_cache off;
     proxy_next_upstream off;
-    proxy_redirect off;
-    proxy_intercept_errors off;"#
+    proxy_redirect off;"#
     );
     format!(
         r#"client_max_body_size 100m;
@@ -327,12 +338,19 @@ location = /_nrg/console-auth {{
     proxy_set_header X-Ysnp-Method "";
     proxy_set_header X-Ysnp-Uri "";
     proxy_set_header X-Ysnp-Key $ysnp_console_key;
+    proxy_set_header X-Gate-Request-Id "";
+    proxy_set_header X-Gate-Reply "";
     proxy_set_header Authorization {authorization};
     proxy_read_timeout 1250s;
     proxy_pass http://unix:/run/console/http.sock;
 }}
 location @ysnp_signin {{
     {identity}
+    recursive_error_pages on;
+    proxy_intercept_errors on;
+    error_page 470 = @ysnp_console_wait;
+    proxy_set_header X-Gate-Request-Id $request_id;
+    proxy_set_header X-Gate-Reply "";
     proxy_pass_request_headers off;
     proxy_set_header Content-Type $http_content_type;
     proxy_set_header Origin $http_origin;
@@ -344,6 +362,25 @@ location @ysnp_signin {{
     proxy_set_header X-Ysnp-Key "";
     proxy_set_header Authorization "";
     proxy_pass http://unix:/run/console/auth.sock;
+}}
+location @ysnp_console_reply {{
+    access_log off;
+    error_log stderr emerg;
+    proxy_pass http://unix:/run/console/auth.sock;
+    proxy_http_version 1.1;
+    proxy_method GET;
+    proxy_pass_request_headers off;
+    proxy_pass_request_body off;
+    proxy_set_header Content-Length "";
+    proxy_set_header Host 127.0.0.1;
+    proxy_set_header X-Ysnp-Entry port;
+    proxy_set_header X-Gate-Visitor 127.0.0.1;
+    proxy_set_header X-Gate-Reply $request_id;
+    proxy_set_header Connection close;
+    proxy_ignore_headers X-Accel-Redirect;
+    proxy_cache off;
+    proxy_next_upstream off;
+    proxy_redirect off;
 }}
 location @ysnp_console_redirect {{
     add_header Cache-Control no-store always;
@@ -371,7 +408,18 @@ location @ysnp_console_unavailable {{
     )
 }
 
-const CONSOLE_COOKIES: &str = r#"map $http_cookie $ysnp_console_ticket {
+// An operator can open port 81 by IP during setup. TLS clients normally
+// omit SNI for an IP literal. Named requests must always match the SNI.
+const CONSOLE_COOKIES: &str = r#"map $host $ysnp_console_ip {
+    default "";
+    ~^[0-9.]+$ $host;
+    ~: $host;
+}
+map $ssl_server_name $ysnp_console_sni {
+    default $ssl_server_name;
+    "" $ysnp_console_ip;
+}
+map $http_cookie $ysnp_console_ticket {
     default "";
     "~(?:^|;[ ]*)(__Host-ysnp_updates=[0-9A-Fa-f]{64})(?:;|$)" $1;
 }
@@ -384,6 +432,7 @@ map $http_cookie $ysnp_console_csrf {
 fn management_port(ipv6: bool) -> String {
     let bind = listen(81, "ssl", ipv6);
     let locations = console_locations(false);
+    let delay = form_delay("console");
     format!(
         r#"{CONSOLE_COOKIES}
 server {{
@@ -392,12 +441,12 @@ server_name _;
 absolute_redirect off;
 access_log off;
 error_log stderr emerg;
-ssl_protocols TLSv1.2 TLSv1.3;
+{PUBLIC_LIMITS}{REQUEST_GUARD}if ($ysnp_console_sni != $host) {{ return 421 'Request failed'; }}
 ssl_certificate /run/config/management.pem;
 ssl_certificate_key /run/config/management.key;
-error_page 400 403 404 405 408 413 414 421 429 494 495 496 497 500 501 502 503 504 505 @ysnp_console_error;
-location @ysnp_console_error {{ default_type text/plain; return 200 'Request failed'; }}
-{locations}
+error_page 400 403 404 405 408 413 414 421 429 494 495 496 497 500 501 502 503 504 505 @ysnp_failure;
+location @ysnp_failure {{ default_type text/plain; return 200 'Request failed'; }}
+{FORM_DENIAL}{locations}{delay}
 }}
 "#
     )
@@ -438,6 +487,7 @@ map $ysnp_long_lived $ysnp_timed_seconds { "" $request_time; default 0; }
 }
 
 fn defaults(
+    local: &LocalAddresses,
     settings: &Value,
     status: &str,
     quic: bool,
@@ -446,7 +496,7 @@ fn defaults(
     files: &mut HashMap<String, String>,
 ) -> Result<String> {
     let host = json!({});
-    let r = Responses::new(&host, settings, true)?;
+    let r = Responses::new(&host, settings, true, local)?;
     let body=match field(settings,"default_site","block")?{
         "block"=>header(status)?,
         value@("403"|"444")=>header(value)?,
@@ -500,7 +550,7 @@ fn defaults(
         }
     }
     Ok(format!(
-        "server {{\n{}{zone}include /run/config/http01.conf;\n{content}}}\nserver {{\n{}{udp}{zone}{diagnostics}ssl_reject_handshake on;\n{content}}}\n",
+        "server {{\n{}{zone}{PUBLIC_LIMITS}{REQUEST_GUARD}include /run/config/http01.conf;\n{content}}}\nserver {{\n{}{udp}{zone}{PUBLIC_LIMITS}{diagnostics}ssl_reject_handshake on;\n{REQUEST_GUARD}{TLS_GUARD}{content}}}\n",
         listen(80, "default_server", ipv6),
         listen(443, "ssl default_server", ipv6)
     ))
@@ -641,15 +691,17 @@ fn location_headers(row: &Value, headers: &str, quic: bool) -> Result<(String, S
     if flag(row, "http2", true)? || h3 {
         options.push_str("http2 on;\n");
     }
-    if flag(row, "hsts", false)? {
+    if flag(row, "hsts", crate::management::default_hsts(row))? {
         let suffix = if flag(row, "hsts_subdomains", false)? {
-            "; includeSubDomains"
+            "_subdomains"
         } else {
             ""
         };
+        // One header even when an upstream also supplies HSTS. The filter
+        // covers errors and locations defining their own add_header rules.
         writeln!(
-            headers,
-            "add_header Strict-Transport-Security \"max-age=31536000{suffix}\" always;"
+            options,
+            "more_set_headers 'Strict-Transport-Security: $ysnp_hsts{suffix}';"
         )?;
     }
     Ok((options, headers))
@@ -683,6 +735,7 @@ fn location_effective(row: &Value, route: &Value, policy: &Value, index: usize) 
 }
 
 struct Renderer<'a> {
+    local: LocalAddresses,
     settings: &'a Value,
     status: &'a str,
     native: bool,
@@ -722,7 +775,7 @@ impl Renderer<'_> {
         {
             return Err("duplicate service id".into());
         }
-        let responses = Responses::new(row, self.settings, true)?;
+        let responses = Responses::new(row, self.settings, true, &self.local)?;
         for (name, body) in pages(row, self.settings)? {
             self.result
                 .files
@@ -797,7 +850,7 @@ impl Renderer<'_> {
             let names = names.iter().cloned().collect::<Vec<_>>().join(" ");
             self.result.config += &guard.map;
             let mut common = format!(
-                "server_name {names};\nabsolute_redirect off;\n{}set $gate_log_scope {};\n",
+                "server_name {names};\nabsolute_redirect off;\n{PUBLIC_LIMITS}{REQUEST_GUARD}{}set $gate_log_scope {};\n",
                 guard.common,
                 if console { "admin" } else { &scope }
             );
@@ -814,7 +867,7 @@ impl Renderer<'_> {
                 upgrade += &format!(
                     "server {{\n{}{common}{}",
                     listen(80, "", self.ipv6),
-                    challenge(row, true)?
+                    challenge(row, true, &self.local)?
                 );
                 upgrade += &privacy(&responses, self.status, false)?;
                 upgrade += &responses.locations("")?;
@@ -866,9 +919,9 @@ impl Renderer<'_> {
                 server += &headers;
             }
             server += &common;
-            if secure && !guard.tls.is_empty() {
+            if secure {
                 server += if force {
-                    guard.tls
+                    TLS_GUARD
                 } else {
                     "set $ysnp_mismatch $ssl_server_name;\nif ($scheme = http) { set $ysnp_mismatch $host; }\nif ($ysnp_mismatch != $host) { return 421 'Request failed'; }\n"
                 };
@@ -901,13 +954,17 @@ return 401 'Request failed';
             server += &if force {
                 "include /run/config/http01.conf;\n".to_string()
             } else {
-                challenge(row, true)?
+                challenge(row, true, &self.local)?
             };
             if flag(row, "block_exploits", false)? {
                 server += EXPLOITS;
             }
+            if gui || stream || basic_host || console {
+                server += FORM_DENIAL;
+            }
             if gui || stream || basic_host {
                 server += &portal(row, stream, console)?;
+                server += &form_delay("portal");
                 server.push('\n');
             } else if !console {
                 server += "location ^~ /_gate/ { return 404; }\n";
@@ -919,6 +976,7 @@ return 401 'Request failed';
                     "location @ysnp_stream { absolute_redirect off; return 303 /_gate/stream; }\n";
             } else if console {
                 server += &console_locations(true);
+                server += &form_delay("console");
             } else {
                 if row["type"] == "proxy" && !inactive(row, "target") {
                     let host =
@@ -981,9 +1039,9 @@ return 401 'Request failed';
                                     &effective,
                                     &mut configuration,
                                     &mut pools,
-                                    n,
-                                    *i,
+                                    (n, *i),
                                     Some(&uri),
+                                    &self.local,
                                     Some(&mut self.result.protocols),
                                 )?;
                                 if !pools.is_empty() {
@@ -1105,8 +1163,10 @@ pub fn render(data: &GatewayData, ipv6: bool) -> Result<Routes> {
     }
     result.config += &custom.text;
     result.config += &management_port(ipv6);
-    result.config += &defaults(s, status, quic, native, ipv6, &mut result.files)?;
+    let local = LocalAddresses::read()?;
+    result.config += &defaults(&local, s, status, quic, native, ipv6, &mut result.files)?;
     let mut renderer = Renderer {
+        local,
         settings: s,
         status,
         native,
@@ -1158,4 +1218,126 @@ pub fn proof_logs(config: &str) -> String {
     config.replace("access_log off;\n    if ($scheme != http)","set $ysnp_acme local;\n    if ($scheme != http)")
         .replace("location @ysnp_device_proof {\n    error_log stderr emerg;\n    set $ysnp_acme local;",
             "location @ysnp_device_proof {\n    error_log stderr emerg;\n    set $ysnp_acme device;")
+}
+
+#[test]
+fn login_delays_use_private_access_checks_and_bodyless_lookups() -> Result<()> {
+    let data: GatewayData = serde_json::from_value(json!({
+        "settings":{"login_delay":12},
+        "hosts":[{"id":1,"type":"management","domains":["console.test"],"login":"gui"},
+                 {"id":2,"type":"management","domains":["admin.test"],"login":"none"}],
+        "streams":[{"id":3,"auth_domain":"stream.test","login":"gui"}],
+        "lists":[], "locks":[], "members":[], "user_lists":[], "certificates":[]
+    }))?;
+    let config = render(&data, false)?.config;
+    assert_eq!(config.matches(FORM_DENIAL).count(), 4);
+    for (service, count) in [("console", 3), ("portal", 2)] {
+        assert_eq!(config.matches(&form_delay(service)).count(), count);
+        assert!(config.contains(&format!("error_page 470 = @ysnp_{service}_wait;")));
+        assert!(config.contains(&format!("error_page 401 = @ysnp_{service}_reply;")));
+    }
+    assert!(config.contains("location ^~ /_access/"));
+    assert!(config.contains("proxy_set_header X-Gate-Reply \"\";"));
+    for (location, protocol, id) in [
+        ("portal", "scgi", "scgi_param GATE_REPLY $request_id;"),
+        (
+            "console",
+            "proxy",
+            "proxy_set_header X-Gate-Reply $request_id;",
+        ),
+    ] {
+        let start = format!("location @ysnp_{location}_reply {{");
+        let body = config
+            .split_once(&start)
+            .unwrap()
+            .1
+            .split_once('}')
+            .unwrap()
+            .0;
+        assert!(body.contains(id));
+        assert!(body.contains(&format!("{protocol}_pass_request_body off;")));
+        assert!(body.contains(&format!("{protocol}_pass_request_headers off;")));
+    }
+    Ok(())
+}
+
+#[test]
+fn every_http_host_checks_the_request_and_every_tls_host_checks_sni() -> Result<()> {
+    let data: GatewayData = serde_json::from_value(json!({
+        "settings":{},
+        "hosts":[{"id":1,"type":"management","domains":["admin.test"],"login":"none"},
+                 {"id":2,"type":"proxy","domains":["web.test","alias.test"],"target":"127.0.0.1","port":8080,"certificate_id":10},
+                 {"id":3,"type":"proxy","domains":["*.wild.test"],"target":"127.0.0.1","port":8080,"force_ssl":true},
+                 {"id":4,"type":"proxy","domains":["plain.test"],"target":"127.0.0.1","port":8080}],
+        "streams":[{"id":5,"auth_domain":"stream.test","login":"gui"}],
+        "lists":[], "locks":[], "members":[], "user_lists":[], "certificates":[]
+    }))?;
+    let config = render(&data, false)?.config;
+    let mut listeners = [0; 3];
+    for server in config.split("server {\n").skip(1) {
+        assert_eq!(server.matches(PUBLIC_LIMITS).count(), 1);
+        assert_eq!(server.matches(REQUEST_GUARD).count(), 1);
+        if server.contains("listen 0.0.0.0:81 ssl") {
+            assert!(server.contains("if ($ysnp_console_sni != $host) { return 421"));
+            continue;
+        }
+        let http = server.contains("listen 0.0.0.0:80 ");
+        let tls = server.contains("listen 0.0.0.0:443 ");
+        match (http, tls) {
+            (true, false) => {
+                listeners[0] += 1;
+                assert!(!server.contains("$ssl_server_name"));
+            }
+            (false, true) => {
+                listeners[1] += 1;
+                assert!(server.contains(TLS_GUARD));
+            }
+            (true, true) => {
+                listeners[2] += 1;
+                assert!(server.contains("set $ysnp_mismatch $ssl_server_name;"));
+                assert!(server.contains("if ($scheme = http) { set $ysnp_mismatch $host; }"));
+                assert!(server.contains("if ($ysnp_mismatch != $host) { return 421"));
+            }
+            _ => panic!("missing HTTP listener"),
+        }
+    }
+    assert!(listeners.into_iter().all(|n| n > 0));
+    Ok(())
+}
+
+#[test]
+fn public_limits_share_peer_zones_and_hsts_respects_host_preferences() -> Result<()> {
+    let data: GatewayData = serde_json::from_value(json!({
+        "settings":{"monitoring_enabled":false},
+        "hosts":[{"id":1,"type":"management","domains":["fallback.test"],"login":"none"},
+                 {"id":2,"type":"management","domains":["secure.test"],"certificate_id":10,"login":"none"},
+                 {"id":3,"type":"management","domains":["optout.test"],"certificate_id":11,"hsts":false,"login":"none"},
+                 {"id":4,"type":"proxy","domains":["mixed.test"],"target":"127.0.0.1","port":8080,"certificate_id":10,"hsts":true,"hsts_subdomains":true}],
+        "streams":[], "lists":[], "locks":[], "members":[], "user_lists":[], "certificates":[]
+    }))?;
+    let config = render(&data, true)?.config;
+    for directive in [
+        "limit_req_zone $binary_remote_addr zone=ysnp_requests:2m rate=60r/s;",
+        "limit_conn_zone $binary_remote_addr zone=ysnp_connections:2m;",
+        "limit_req_status 429;",
+        "limit_conn_status 429;",
+        "ssl_protocols TLSv1.2 TLSv1.3;",
+        "map $https $ysnp_hsts { default \"\"; on \"max-age=31536000\"; }",
+    ] {
+        assert_eq!(config.matches(directive).count(), 1);
+    }
+    let mut enabled = 0;
+    for server in config.split("server {\n").skip(1) {
+        let header = server.contains("Strict-Transport-Security:");
+        let secure = server.contains("listen 0.0.0.0:443 ssl");
+        let mixed = server.contains("server_name mixed.test;");
+        assert_eq!(
+            header,
+            secure && (server.contains("server_name secure.test;") || mixed)
+        );
+        assert_eq!(server.contains("$ysnp_hsts_subdomains"), mixed);
+        enabled += usize::from(header);
+    }
+    assert_eq!(enabled, 2);
+    Ok(())
 }

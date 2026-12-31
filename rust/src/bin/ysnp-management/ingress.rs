@@ -260,7 +260,11 @@ pub(super) fn listen(
     grants: Arc<Grants>,
 ) -> Result<()> {
     let listener = Arc::new(listener);
-    let failures = Arc::new(ysnp::throttle::FailureReplies::start()?);
+    // Authenticated API token requests go directly to Management. Use the
+    // same private Angie timer as the preview, without passing a request body.
+    let (notify, relay) = UnixStream::pair()?;
+    super::delay::start(relay)?;
+    let failures = Arc::new(ysnp::throttle::FailureReplies::start(notify)?);
     for _ in 0..console::DIRECT {
         let (listener, console, cache, grants, failures) = (
             listener.clone(),

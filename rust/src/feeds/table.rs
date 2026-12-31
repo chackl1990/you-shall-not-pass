@@ -57,7 +57,7 @@ impl Projection {
             || m.nlink() != 1
             || m.uid() != 0
             || m.mode() & 0o222 != 0
-            || m.len() > 64 * 1024 * 1024
+            || m.len() > countries::MAX_DATABASE as u64
         {
             return Err("untrusted range file".into());
         }
@@ -69,8 +69,7 @@ impl Projection {
                 let split = countries::split(&bytes)?;
                 Self::IpDeny { bytes, split }
             } else {
-                countries::check_mmdb(&bytes)?;
-                Self::Mmdb(Box::new(maxminddb::Reader::from_source(bytes)?))
+                Self::Mmdb(Box::new(countries::mmdb(bytes)?))
             }
         } else {
             if bytes.len() < 16 || &bytes[..4] != b"ACL1" {
@@ -130,6 +129,9 @@ fn with<T>(key: &str, f: impl FnOnce(&Projection) -> Result<T>) -> Result<T> {
     }
     f(&entry.entry.as_ref().ok_or("source unavailable")?.1)
 }
+fn valid_source(key: &str, expires: i64, now: i64) -> bool {
+    expires > now || expires == 0 && key.starts_with("feed:")
+}
 pub fn lookup(key: &str, ip: IpAddr, now: i64) -> Result<bool> {
     let answer = with(key, |db| {
         let Projection::Ranges {
@@ -140,8 +142,8 @@ pub fn lookup(key: &str, ip: IpAddr, now: i64) -> Result<bool> {
         else {
             return Err("range source required".into());
         };
-        if *expires != 0 && *expires <= now {
-            return Err("expired source".into());
+        if !valid_source(key, *expires, now) || bytes.len() == 16 {
+            return Err("empty or expired source".into());
         }
         Ok(search(bytes, 16, *split, ip, 0).is_some())
     });
@@ -162,10 +164,12 @@ pub(super) fn active_country() -> Result<&'static str> {
 pub fn country(ip: IpAddr) -> Result<Option<String>> {
     with("geoip", |db| match db {
         Projection::Mmdb(reader) => {
-            let iso: Option<String> = reader
+            let iso: Option<&str> = reader
                 .lookup(ip.to_canonical())?
                 .decode_path(&maxminddb::path!["country", "iso_code"])?;
-            Ok(iso.filter(|c| c.len() == 2 && c.bytes().all(|b| b.is_ascii_uppercase())))
+            Ok(iso
+                .filter(|c| c.len() == 2 && c.bytes().all(|b| b.is_ascii_uppercase()))
+                .map(str::to_owned))
         }
         Projection::IpDeny { bytes, split } => Ok(search(bytes, 40, *split, ip, 2)
             .and_then(|code| std::str::from_utf8(code).ok())
@@ -210,9 +214,10 @@ pub(super) fn write(dir: &Path, key: &str, bytes: &[u8], persistent: bool) -> Re
 }
 pub(super) fn publish(key: &str, rules: &[String], expires: i64) -> Result<()> {
     let mut ranges = Ranges::default();
-    if rules.len() > 250_000 {
+    if rules.is_empty() || rules.len() > MAX_ENTRIES {
         return Err("range limit".into());
     }
+    ranges.0.try_reserve_exact(rules.len())?;
     for rule in rules {
         ranges.0.push(crate::access::Range::parse(rule)?);
     }
@@ -220,7 +225,9 @@ pub(super) fn publish(key: &str, rules: &[String], expires: i64) -> Result<()> {
     out[..4].copy_from_slice(b"ACL1");
     out[4..12].copy_from_slice(&expires.to_be_bytes());
     let mut n: u32 = 0;
-    for crate::access::Range(a, b) in ranges.compact().0 {
+    let ranges = ranges.compact();
+    out.try_reserve_exact(ranges.0.len() * 32)?;
+    for crate::access::Range(a, b) in ranges.0 {
         match (a, b) {
             (IpAddr::V4(a), IpAddr::V4(b)) => {
                 n += 8;
@@ -237,6 +244,13 @@ pub(super) fn publish(key: &str, rules: &[String], expires: i64) -> Result<()> {
     out[12..16].copy_from_slice(&n.to_be_bytes());
     write(Path::new(DIRECTORY), key, &out, false)
 }
+pub(super) fn discard(key: &str) -> Result<()> {
+    match fs::remove_file(Path::new(DIRECTORY).join(filename(key))) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
 pub(super) fn cleanup(keys: &std::collections::BTreeSet<String>) -> Result<()> {
     let mut names: std::collections::BTreeSet<_> = keys.iter().map(|s| filename(s)).collect();
     names.insert(filename("geoip"));
@@ -250,4 +264,15 @@ pub(super) fn cleanup(keys: &std::collections::BTreeSet<String>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn proxy_trust_expires_at_the_deadline_and_requires_a_snapshot() {
+    let key = proxy_key("edge.example");
+    let due = 10_000;
+    let expires = due + DNS_GRACE;
+    assert!(valid_source(&key, expires, due + 299));
+    assert!(!valid_source(&key, expires, due + 300));
+    assert!(!valid_source(&key, 0, due));
+    assert!(valid_source("feed:123:test", 0, due));
 }

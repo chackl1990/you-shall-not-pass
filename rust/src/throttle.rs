@@ -5,28 +5,36 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap},
     hash::Hash,
+    io::Read,
     net::{IpAddr, Ipv6Addr},
+    os::unix::net::UnixStream,
+    sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
 
-/// Hold a failed sign-in response on the server. No HTTP or SCGI headers,
-/// status or body leave the process before this monotonic deadline.
+/// Angie delays the complete failed sign-in response, including headers.
 pub const FAILURE_SECONDS: u64 = 5;
+pub const DIRECT_SLOTS: usize = 64;
+pub const CANCEL: u8 = 0x80;
 
-type Reply = (Instant, Box<dyn FnOnce() + Send>);
+type Reply = Box<dyn FnOnce() + Send>;
 
-/// One bounded queue per process. A failure retains only the socket and
-/// response, never the request, credentials, database or session lock.
-#[derive(Clone)]
-pub struct FailureReplies(std::sync::mpsc::SyncSender<Reply>);
+/// For preview TLS and token requests, keep only the socket and reply until
+/// Angie completes the corresponding delay. No request or lock is retained.
+pub struct FailureReplies {
+    link: UnixStream,
+    slots: Arc<Mutex<[Option<Reply>; DIRECT_SLOTS]>>,
+}
 
 impl FailureReplies {
-    pub fn start() -> std::io::Result<Self> {
-        let (sender, queue) = std::sync::mpsc::sync_channel::<Reply>(64);
-        // Thread creation can return before the Rust runtime has protected
-        // the new stack. Public installs a process-wide seccomp filter that
-        // denies mprotect. Do not let it race that initialization.
-        let (ready, started) = std::sync::mpsc::sync_channel(0);
+    pub fn start(mut reader: UnixStream) -> std::io::Result<Self> {
+        let replies = Self {
+            link: reader.try_clone()?,
+            slots: Arc::new(Mutex::new(std::array::from_fn(|_| None))),
+        };
+        let slots = replies.slots.clone();
+        // Wait for stack initialization before Public installs its filter.
+        let (ready, started) = mpsc::sync_channel(0);
         std::thread::Builder::new()
             .name("login-reply".into())
             .stack_size(512 * 1024)
@@ -35,24 +43,36 @@ impl FailureReplies {
                     return;
                 }
                 drop(ready);
-                while let Ok((deadline, reply)) = queue.recv() {
-                    // A wakeup can be spurious. Recheck before writing even
-                    // the status line. Parking uses the existing futex policy.
-                    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
-                        std::thread::park_timeout(left);
+                let mut byte = [0];
+                while reader.read_exact(&mut byte).is_ok() {
+                    let slot = (byte[0] & !CANCEL) as usize;
+                    let reply = slots.lock().unwrap().get_mut(slot).and_then(Option::take);
+                    if let Some(reply) = reply
+                        && byte[0] & CANCEL == 0
+                    {
+                        reply();
                     }
-                    reply();
                 }
+                slots.lock().unwrap().fill_with(|| None);
             })?;
         started.recv().map_err(std::io::Error::other)?;
-        Ok(Self(sender))
+        Ok(replies)
     }
 
     pub fn defer(&self, reply: impl FnOnce() + Send + 'static) {
-        let deadline = Instant::now() + Duration::from_secs(FAILURE_SECONDS);
-        // Apply backpressure at capacity. Drop the socket if the worker has
-        // stopped. There is deliberately no immediate fallback response.
-        let _ = self.0.send((deadline, Box::new(reply)));
+        let mut slots = self.slots.lock().unwrap();
+        let Some(slot) = slots.iter().position(Option::is_none) else {
+            return;
+        };
+        // On overload or disconnect close the socket. Never wait for capacity
+        // or run a potentially blocking TLS write on a request worker.
+        let link = socket2::SockRef::from(&self.link);
+        if matches!(
+            link.send_with_flags(&[slot as u8], libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL),
+            Ok(1)
+        ) {
+            slots[slot] = Some(Box::new(reply));
+        }
     }
 }
 
@@ -144,7 +164,8 @@ struct Window {
     count: u8,
 }
 
-fn network(ip: IpAddr) -> IpAddr {
+/// Bucket for resource budgets only. Access decisions still use the exact IP.
+pub fn network(ip: IpAddr) -> IpAddr {
     match ip.to_canonical() {
         IpAddr::V4(v) => v.into(),
         IpAddr::V6(v) => Ipv6Addr::from_bits(v.to_bits() & (u128::MAX << 64)).into(),
@@ -316,6 +337,39 @@ mod tests {
     }
     fn t(start: Instant, seconds: u64) -> Instant {
         start + Duration::from_secs(seconds)
+    }
+
+    #[test]
+    fn full_failure_queue_does_not_block_or_release_replies_early() {
+        let (mut timer, link) = UnixStream::pair().unwrap();
+        timer
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        let replies = FailureReplies::start(link).unwrap();
+        let (sent, received) = mpsc::channel();
+        for n in 1..=200 {
+            let sent = sent.clone();
+            let start = Instant::now();
+            replies.defer(move || {
+                let _ = sent.send(n);
+            });
+            let elapsed = start.elapsed();
+            assert!(
+                elapsed < Duration::from_millis(50),
+                "defer #{n} took {elapsed:?}"
+            );
+        }
+        assert!(received.try_recv().is_err());
+        let mut slots = [0; DIRECT_SLOTS];
+        timer.read_exact(&mut slots).unwrap();
+        // Timers can finish out of order. An unsuccessful one cancels its slot.
+        use std::io::Write;
+        timer
+            .write_all(&[slots[1] | CANCEL, slots[2], slots[0]])
+            .unwrap();
+        assert_eq!(received.recv_timeout(Duration::from_secs(1)).unwrap(), 3);
+        assert_eq!(received.recv_timeout(Duration::from_secs(1)).unwrap(), 1);
+        assert!(received.try_recv().is_err());
     }
 
     #[test]

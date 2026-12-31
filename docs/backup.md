@@ -35,6 +35,8 @@ snapshot cannot recover a lost volume.
 
 The service keeps the owner, mode and ACL of an existing `/data` or `/data/backups` mount. It rejects links in place of these directories. Check for a writable filesystem, available space, working file locks and a usable UID mapping if creating a backup fails. Landlock limits the service's filesystem access. Host users with access to this directory can still read or replace files.
 
+To delete a backup, select **Delete**, check the filename and tick the confirmation box. To change the schedule, including turning it off or changing retention, review the frequency and number to keep, then tick the confirmation box. Both operations require your management password and, if enrolled, a fresh authenticator code. Cancel to leave the existing backups and schedule unchanged. **Create backup** and **Verify** remain available without this extra confirmation.
+
 The scheduler starts disabled. Select **Hourly**, **Daily** or **Weekly** and
 keep between 1 and 100 scheduled snapshots. Saving starts a fresh interval
 of 1, 24 or 168 hours. The console displays the due time in browser time.

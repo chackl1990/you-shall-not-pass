@@ -287,6 +287,8 @@ impl Api<'_> {
         for list in [TEXT, NUM, FLAGS, IDS, OTHER] {
             keys.extend_from_slice(list);
         }
+        let admin = self.admin();
+        keys.retain(|key| management::fields::visible(key, admin));
         let mut output = pick(row, &keys);
         if let Some(locations) = output.get_mut("locations").and_then(Value::as_array_mut) {
             for loc in locations {
@@ -320,6 +322,11 @@ impl Api<'_> {
         }
         if ty == "proxy" {
             result["access_list_id"] = json!(self.acl_id(row));
+            // Compatibility locations use the raw ACL to translate IDs. Check
+            // visibility before accessing the unprojected records.
+            if !management::fields::visible("locations", admin) {
+                return Ok(result);
+            }
             let mut locations = Vec::new();
             for loc in row["locations"].as_array().into_iter().flatten() {
                 let mut item = json!({"path":loc["path"]});
@@ -482,7 +489,7 @@ impl Api<'_> {
                     ],
                 );
                 if attrs["websockets"] == false {
-                    initial["tuning"]["proxy_read_timeout"]["value"] = json!("120s");
+                    initial["tuning"]["proxy_read_timeout"]["value"] = json!("60s");
                 }
                 merge(&mut initial, attrs)?;
                 attrs = initial;

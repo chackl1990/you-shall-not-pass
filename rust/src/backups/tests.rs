@@ -102,7 +102,7 @@ fn restores_checked_data_only_and_rolls_back_an_incomplete_start() -> Result<()>
             .iter()
             .all(|e| e["verified_at"].is_number())
     );
-    assert!(s.run(Command::Delete { name }).is_err());
+    assert!(s.run(Command::Delete { name, ack: true }).is_err());
     s.state("after", 1)?;
     let _trial = activate(&s.0, &s.1)?.ok_or("missing trial")?;
     s.state("before", 0)?;
@@ -137,14 +137,16 @@ fn modified_archives_and_expired_confirmation_are_not_activated() -> Result<()> 
     );
     assert!(
         s.run(Command::Delete {
-            name: "../gate.sqlite".into()
+            name: "../gate.sqlite".into(),
+            ack: true
         })
         .is_err()
     );
     assert!(
         s.run(Command::Schedule {
             interval: "daily".into(),
-            keep: 0
+            keep: 0,
+            ack: true
         })
         .is_err()
     );
@@ -172,12 +174,39 @@ fn verification_distinguishes_a_replaced_file() -> Result<()> {
     Ok(())
 }
 #[test]
+fn deletion_and_schedule_require_acknowledgement_at_the_supervisor() -> Result<()> {
+    let site = Site::new()?;
+    let name = site.make()?;
+    let before = site.run(Command::List {})?;
+    assert!(
+        site.run(Command::Delete {
+            name: name.clone(),
+            ack: false
+        })
+        .is_err()
+    );
+    assert!(
+        site.run(Command::Schedule {
+            interval: "daily".into(),
+            keep: 1,
+            ack: false
+        })
+        .is_err()
+    );
+    assert_eq!(site.run(Command::List {})?, before);
+    site.run(Command::Delete { name, ack: true })?;
+    assert_eq!(site.run(Command::List {})?["entries"], json!([]));
+    Ok(())
+}
+
+#[test]
 fn scheduled_retention_spares_manual_snapshots_and_skips_busy_jobs() -> Result<()> {
     let s = Site::new()?;
     let manual = s.make()?;
     s.run(Command::Schedule {
         interval: "hourly".into(),
         keep: 1,
+        ack: true,
     })?;
     let due = s.run(Command::List {})?["policy"]["next"].as_i64().unwrap();
     mkdir(&s.0.join("certificates"))?;

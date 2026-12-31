@@ -24,6 +24,10 @@ pub use validation::{
     requires_https, stream_interval, validate_network,
 };
 pub use view::{defaults, public, view};
+pub(crate) fn default_hsts(row: &Value) -> bool {
+    row["certificate_id"].as_u64().is_some_and(|id| id > 0)
+        && (requires_https(row) || row["type"] == "stream")
+}
 pub const KINDS: &[&str] = &[
     "hosts",
     "streams",

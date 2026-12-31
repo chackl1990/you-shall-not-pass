@@ -22,28 +22,47 @@ fn page(e: &Editor<'_>, view: &Value) -> Result<String> {
     if view["pending"] == true {
         return Ok(r#"<div class="alert alert-warning">A restore is pending. Changes are locked until the container restarts.</div>"#.into());
     }
-    let selected = e.get("restore");
+    let deleting = !e.get("delete").is_empty();
+    let action = if deleting { "delete" } else { "restore" };
+    let selected = e.get(action);
     if !selected.is_empty() {
         if !entries.iter().any(|entry| entry["name"] == selected) {
             return Err("unknown snapshot".into());
         }
         let name = escape(selected);
+        let (title, warning, ack, button) = if deleting {
+            (
+                "Delete snapshot",
+                "This permanently removes the selected backup from this host. This cannot be undone.",
+                "I want to permanently delete this snapshot.",
+                "Delete snapshot",
+            )
+        } else {
+            (
+                "Restore snapshot",
+                "The supervisor creates and verifies a safety snapshot first. The restore replaces the database, master key, certificates, provider files and country data. Existing sessions and API tokens expire. Local logs and other backups stay in place.",
+                "I can sign in as an administrator from this backup and understand that newer changes will be replaced.",
+                "Restore and restart",
+            )
+        };
         return Ok(format!(
-            r#"<section class="card"><div class="card-header"><h2 class="card-title">Restore snapshot</h2></div>
-        <form class="card-body" method="post" action="/backups" data-sealed>{}
-        <input type="hidden" name="action" value="restore"><input type="hidden" name="backup_id" value="{name}" data-secret disabled>
-        <p>Restore <code>{name}</code> and restart the container. The supervisor creates and verifies a safety snapshot first.</p>
-        <div class="alert alert-warning">This replaces the database, master key, certificates, provider files and country data. Existing sessions and API tokens expire. Local logs and other backups stay in place.</div>
-        <label class="form-check"><input class="form-check-input" type="checkbox" name="ack" value="1" required><span class="form-check-label">I can sign in as an administrator from this backup and understand that newer changes will be replaced.</span></label>
-        {}<div class="d-flex gap-2"><button class="btn btn-danger">Restore and restart</button><a class="btn" href="/backups">Cancel</a></div>
+            r#"<section class="card"><div class="card-header"><h2 class="card-title">{title}</h2></div>
+        <form class="card-body" method="post" action="/backups" data-sealed data-label="{name}">{}
+        <input type="hidden" name="action" value="{action}"><input type="hidden" name="backup_id" value="{name}" data-secret disabled>
+        <p>Selected snapshot <code>{name}</code></p>
+        <div class="alert alert-warning">{warning}</div>
+        <label class="form-check"><input class="form-check-input" type="checkbox" name="ack" value="1" required><span class="form-check-label">{ack}</span></label>
+        {}<div class="d-flex gap-2"><button class="btn btn-danger">{button}</button><a class="btn" href="/backups">Cancel</a></div>
         </form></section>"#,
             e.signed(),
             e.confirm()
         ));
     }
+    let signed = e.signed();
+    let confirm = e.confirm();
     let mut html = format!(
         r#"<div class="alert alert-warning d-block"><strong>Backups contain unencrypted credentials and keys.</strong> Protect <code>/data/backups</code> and keep an encrypted copy off this host. Save logs separately. The backup includes the database, keys, certificates and provider files.</div>
-    <div class="row row-cards mb-3"><section class="col-lg-7"><form method="post" action="/backups" class="card card-body">{csrf}
+    <div class="row row-cards mb-3"><section class="col-lg-7"><form method="post" action="/backups" class="card card-body" data-sealed>{signed}
         <input type="hidden" name="action" value="schedule"><h2 class="card-title">Scheduled backups</h2>
         <div class="row g-2 align-items-end"><div class="col-sm-5"><label class="form-label" for="interval">Frequency</label><select class="form-select" name="interval" id="interval">"#
     );
@@ -66,9 +85,11 @@ fn page(e: &Editor<'_>, view: &Value) -> Result<String> {
     write!(
         html,
         r#"</select></div><div class="col-sm-3"><label class="form-label" for="keep">Keep</label><input id="keep" class="form-control" name="keep" type="number" min="1" max="100" required value="{}"></div>
-        <div class="col-sm-4"><button class="btn btn-primary">Save schedule</button></div></div>
+        </div>
         <p class="form-hint">The supervisor checks the schedule hourly and at startup. It verifies each new backup before removing old scheduled snapshots.</p>
-        <div>Next due · {}</div></form></section>
+        <div>Next due · {}</div>
+        <label class="form-check mt-3"><input class="form-check-input" type="checkbox" name="ack" value="1" required><span class="form-check-label">Apply this schedule and retention limit. Older scheduled backups may be deleted.</span></label>
+        {confirm}<button class="btn btn-primary">Save schedule</button></form></section>
         <section class="col-lg-5"><div class="card card-body h-100"><h2 class="card-title">Manual backup</h2>
         <p>Every new backup is verified immediately. Use Verify to recheck a stored copy at any time.</p>
         <form method="post" action="/backups">{csrf}<button class="btn btn-primary" name="action" value="create">Create backup</button></form></div></section></div>"#,
@@ -109,34 +130,55 @@ fn page(e: &Editor<'_>, view: &Value) -> Result<String> {
             r#"<tr><td>{}</td><td><code>{id}</code></td><td>{size}</td><td>{verified}</td>
         <td><form method="post" action="/backups" class="d-flex flex-wrap gap-2 align-items-center">{csrf}<input type="hidden" name="backup_id" value="{id}">
         <button class="btn btn-sm" name="action" value="verify">Verify</button><a class="btn btn-sm" href="/backups?restore={id}">Restore</a>
-        <button class="btn btn-sm btn-outline-danger" name="action" value="delete" data-ask="Permanently delete this snapshot? This cannot be undone.">Delete</button></form></td></tr>"#,
+        <a class="btn btn-sm btn-outline-danger" href="/backups?delete={id}">Delete</a></form></td></tr>"#,
             time(&entry["created"])
         )?;
     }
     html.push_str("</tbody></table></div></section>");
     Ok(html)
 }
+pub(super) fn sensitive(action: &str) -> bool {
+    matches!(action, "schedule" | "delete" | "restore")
+}
+
+fn command(e: &Editor<'_>, post: bool) -> Result<Command> {
+    if !e.admin {
+        return Err("administrator required".into());
+    }
+    if !post {
+        return Ok(Command::List {});
+    }
+    let action = e.get("action");
+    if sensitive(action) && (!e.confirmed || !e.checkbox("ack")?) {
+        return Err("confirm the backup operation".into());
+    }
+    Ok(match action {
+        "create" => Command::Create {},
+        "verify" => Command::Verify {
+            name: e.get("backup_id").into(),
+        },
+        "schedule" => Command::Schedule {
+            interval: e.get("interval").into(),
+            keep: e.get("keep").parse()?,
+            ack: true,
+        },
+        "delete" | "restore"
+            if !e.input.contains_key("backup_id") && !e.secret("backup_id").is_empty() =>
+        {
+            let name = e.secret("backup_id").into();
+            if action == "delete" {
+                Command::Delete { name, ack: true }
+            } else {
+                Command::Restore { name, ack: true }
+            }
+        }
+        _ => return Err("invalid snapshot action".into()),
+    })
+}
+
 impl Console {
     pub(super) fn backups(&self, e: &Editor<'_>, post: bool) -> Result<String> {
-        if !e.admin {
-            return Err("administrator required".into());
-        }
-        let name = e.get("backup_id").to_owned();
-        let command = match (post, e.get("action")) {
-            (false, _) => Command::List {},
-            (true, "create") => Command::Create {},
-            (true, "schedule") => Command::Schedule {
-                interval: e.get("interval").into(),
-                keep: e.get("keep").parse()?,
-            },
-            (true, "delete") => Command::Delete { name },
-            (true, "verify") => Command::Verify { name },
-            (true, "restore") if name.is_empty() => Command::Restore {
-                name: e.secret("backup_id").into(),
-                ack: e.checkbox("ack")?,
-            },
-            _ => return Err("invalid snapshot action".into()),
-        };
+        let command = command(e, post)?;
         // A distinct supervisor request cannot be decoded by a store worker.
         let mut frame = vec![b'B'];
         serde_json::to_writer(
@@ -170,5 +212,44 @@ impl Console {
             "",
             &ui::workspace("Backups", &e.plain(), "/backups", &html, e.admin, e.name),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn backup_changes_require_an_admin_and_explicit_reauthentication() {
+        for action in ["delete", "schedule", "restore"] {
+            for (admin, confirmed, ack) in [
+                (false, true, "1"),
+                (true, false, "1"),
+                (true, true, "0"),
+                (true, true, "1"),
+            ] {
+                let input = BTreeMap::from([
+                    ("action".into(), action.into()),
+                    ("ack".into(), ack.into()),
+                    ("interval".into(), "weekly".into()),
+                    ("keep".into(), "2".into()),
+                ]);
+                let mut e = Editor {
+                    admin,
+                    confirmed,
+                    name: "admin",
+                    csrf: "",
+                    factor: true,
+                    form: String::new(),
+                    secondary: None,
+                    input: &input,
+                    secrets: BTreeMap::from([("backup_id".into(), "example.zip".into())]),
+                };
+                assert_eq!(command(&e, true).is_ok(), admin && confirmed && ack == "1");
+                if action != "schedule" {
+                    e.secrets.clear();
+                    assert!(command(&e, true).is_err());
+                }
+            }
+        }
     }
 }

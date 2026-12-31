@@ -1,6 +1,6 @@
 //! Saved pages are bytes in the configuration tmpfs. Only generated file
 //! names and validated destinations enter Angie directives.
-use super::{field, flag, name, number};
+use super::{LocalAddresses, field, flag, name, number};
 use crate::Result;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -82,7 +82,7 @@ pub fn pages<'a>(host: &'a Value, settings: &'a Value) -> Result<Vec<(String, &'
     Ok(files)
 }
 
-fn alternate(host: &Value, mode: &str, live: bool) -> Result<String> {
+fn alternate(host: &Value, mode: &str, live: bool, local: &LocalAddresses) -> Result<String> {
     let scheme = field(host, &format!("{mode}_scheme"), "http")?;
     let ip = field(host, &format!("{mode}_target"), "")?
         .parse::<IpAddr>()?
@@ -91,7 +91,7 @@ fn alternate(host: &Value, mode: &str, live: bool) -> Result<String> {
     if !matches!(scheme, "http" | "https")
         || ip.is_unspecified()
         || ip.is_multicast()
-        || ip.is_loopback() && super::local_listener(port, live)
+        || local.listener(ip, port, live)
         || (field(host, "target", "")?
             .split('/')
             .next()
@@ -130,7 +130,12 @@ fn alternate(host: &Value, mode: &str, live: bool) -> Result<String> {
 }
 
 impl<'a> Responses<'a> {
-    pub(super) fn new(host: &'a Value, settings: &'a Value, live: bool) -> Result<Self> {
+    pub(super) fn new(
+        host: &'a Value,
+        settings: &'a Value,
+        live: bool,
+        local: &LocalAddresses,
+    ) -> Result<Self> {
         let maintenance = flag(host, "maintenance_enabled", false)?;
         let mut result = Self {
             error: error(host, settings)?,
@@ -147,7 +152,10 @@ impl<'a> Responses<'a> {
         for mode in ["offline", "maintenance"] {
             let (action, body) = selection(host, mode)?;
             let target = if action == "target" {
-                Some(alternate(host, mode, live).map_err(|_| "invalid alternative destination")?)
+                Some(
+                    alternate(host, mode, live, local)
+                        .map_err(|_| "invalid alternative destination")?,
+                )
             } else {
                 None
             };

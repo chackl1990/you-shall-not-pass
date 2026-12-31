@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     management::{account, id},
-    store::managed::{self, Lease, get, now},
+    store::managed::{Lease, get, now},
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{
@@ -12,9 +12,10 @@ use std::{
         net::UnixDatagram,
     },
     path::Path,
+    sync::Arc,
     time::Duration,
 };
-const SIGNAL: &str = "/run/ysnp-jobs/sources";
+pub const SIGNAL: &str = "/run/ysnp-jobs/sources";
 
 pub fn wake() {
     if let Ok(socket) = UnixDatagram::unbound()
@@ -39,25 +40,39 @@ fn ipdeny_interval(settings: &Value) -> i64 {
         * 3600
 }
 enum Job {
-    Name(String, i64),
+    Name(String, Arc<resolver::Policy>),
     Cloudflare,
     List(Value),
     IpDeny(i64),
     Mmdb(String),
 }
 impl Job {
+    fn dns_policy(&self) -> Option<&Arc<resolver::Policy>> {
+        match self {
+            Self::Name(_, policy) => Some(policy),
+            _ => None,
+        }
+    }
+    fn version(&self, entries: &str) -> String {
+        match self {
+            Self::Name(_, policy) => policy.version(entries),
+            _ => account::hash(entries),
+        }
+    }
     fn fetch(&self, agent: &Https) -> Result<Update> {
         let mut result = Update::default();
         match self {
-            Self::Name(host, grace) => {
-                (result.entries, result.ttl) = resolver::resolve(host)?;
-                result.grace = *grace;
+            Self::Name(host, policy) => {
+                (result.entries, result.ttl) = policy.resolve(host)?;
+                result.grace = policy.grace;
             }
             Self::Cloudflare => {
                 for url in CLOUDFLARE {
-                    result
-                        .entries
-                        .extend(parse(&download(agent, url, MAX)?, &json!({}))?)
+                    let entries = parse(&download(agent, url, MAX)?, &json!({}))?;
+                    if entries.len() > MAX_ENTRIES - result.entries.len() {
+                        return Err("too many edge ranges".into());
+                    }
+                    result.entries.extend(entries);
                 }
                 result.ttl = 21600;
                 result.grace = 86400;
@@ -79,7 +94,7 @@ impl Job {
                 let time = time::OffsetDateTime::now_utc();
                 let date = format!("{}-{:02}", time.year(), u8::from(time.month()));
                 let url = template.replace("{YYYY-MM}", &date);
-                let bytes = countries::get(agent, &url, 64 * 1024 * 1024, "MMDB")?;
+                let bytes = countries::get(agent, &url, countries::MAX_DATABASE, "MMDB")?;
                 countries::check_mmdb(&bytes).map_err(|_| {
                     countries::invalid("MMDB", "expected a valid country or city database")
                 })?;
@@ -115,6 +130,10 @@ impl Job {
     }
     fn current(&self, db: &Connection, data: &Path) -> Result<bool> {
         Ok(match self {
+            Self::Name(_, policy) => {
+                let settings = get(db, "settings", 1)?;
+                resolver::Policy::read(&settings, policy.proxy)? == **policy
+            }
             Self::List(list) => get(db, "lists", id(list)?).is_ok_and(|r| &r == list),
             Self::IpDeny(_) | Self::Mmdb(_) => {
                 let settings = get(db, "settings", 1)?;
@@ -203,24 +222,33 @@ struct Update {
     geo: Option<(&'static str, Vec<u8>, String)>,
 }
 fn current_entries(db: &Connection, k: &str) -> Result<Option<(String, String, i64)>> {
-    Ok(db.query_row("SELECT entries,version,expires_at FROM access_sources WHERE key=? AND version IS NOT NULL AND length(entries)<=16777216",
+    Ok(db.query_row("SELECT entries,version,expires_at FROM access_sources WHERE key=? AND version IS NOT NULL AND length(CAST(entries AS BLOB))<=16777216",
         [k],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?)
 }
+fn cached_entries(text: &str) -> Result<Vec<String>> {
+    let mut entries = Vec::new();
+    if !text.trim_start().starts_with('[') {
+        return Err("invalid cached ranges".into());
+    }
+    rows::json(text, "", &mut entries)?;
+    Ok(entries)
+}
+
 impl Update {
-    fn save(&self, db: &Connection, data: &Path, k: &str) -> Result<bool> {
+    fn save(&self, db: &Connection, data: &Path, k: &str, job: &Job) -> Result<bool> {
         let old = current_entries(db, k)?;
         let time = now();
         let refresh = time + self.ttl;
         let expires = refresh + self.grace;
         let encoded = serde_json::to_string(&self.entries)?;
-        let mut version = account::hash(&encoded);
+        let mut version = job.version(&encoded);
         let mut publish = true;
         if let Some((name, bytes, source)) = &self.geo {
             version = source.clone();
             let store = data.join("geoip");
             let data = store.as_path();
             let identical = old.as_ref().is_some_and(|(_, v, _)| v == source)
-                && read_geo(data, name).is_ok_and(|current| current == *bytes);
+                && same_geo(data, name, bytes).unwrap_or(false);
             if !identical {
                 table::write(data, name, bytes, true)?
             }
@@ -235,17 +263,21 @@ impl Update {
         {
             db.execute("UPDATE access_sources SET status='OK',updated_at=?,refresh_at=?,expires_at=?,added=0,removed=0 WHERE key=?",
                 (time,refresh,expires,k))?;
-            return Ok(k.starts_with("dns:") || k == "cloudflare" || self.geo.is_some() && publish);
+            // Republish even unchanged addresses when a DNS or edge expiry advances.
+            return Ok(if self.geo.is_some() {
+                publish
+            } else {
+                !k.starts_with("feed:")
+            });
         }
-        let old: Vec<String> = old
-            .and_then(|(v, _, _)| serde_json::from_str(&v).ok())
+        let mut old = old
+            .and_then(|(v, _, _)| cached_entries(&v).ok())
             .unwrap_or_default();
-        let mut sorted: Vec<_> = old.iter().collect();
-        sorted.sort_unstable();
+        old.sort_unstable();
         let added = self
             .entries
             .iter()
-            .filter(|s| sorted.binary_search(s).is_err())
+            .filter(|s| old.binary_search(s).is_err())
             .count();
         let removed = old.len().saturating_sub(self.entries.len() - added);
         db.execute("INSERT INTO access_sources(key,entries,status,version,count,updated_at,refresh_at,expires_at,added,removed)
@@ -256,18 +288,44 @@ impl Update {
         Ok(true)
     }
 }
-fn read_geo(data: &Path, name: &str) -> Result<Vec<u8>> {
+fn open_geo(data: &Path, name: &str) -> Result<(File, usize)> {
     let file = File::options()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(data.join(name))?;
     let m = file.metadata()?;
-    if !m.is_file() || m.nlink() != 1 || m.len() > 64 * 1024 * 1024 || m.mode() & 0o022 != 0 {
+    if !m.is_file()
+        || m.nlink() != 1
+        || m.len() > countries::MAX_DATABASE as u64
+        || m.mode() & 0o022 != 0
+    {
         return Err("untrusted country file".into());
     }
-    let mut bytes = Vec::with_capacity(m.len() as usize);
-    file.take(64 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
-    if bytes.len() != m.len() as usize {
+    Ok((file, m.len() as usize))
+}
+
+// The replacement has already been validated. Compare the old file in
+// chunks instead of allocating and verifying a second full database.
+fn same_geo(data: &Path, name: &str, bytes: &[u8]) -> Result<bool> {
+    let (mut file, len) = open_geo(data, name)?;
+    if len != bytes.len() {
+        return Ok(false);
+    }
+    let mut buffer = [0; 16384];
+    for chunk in bytes.chunks(buffer.len()) {
+        file.read_exact(&mut buffer[..chunk.len()])?;
+        if &buffer[..chunk.len()] != chunk {
+            return Ok(false);
+        }
+    }
+    Ok(file.read(&mut buffer[..1])? == 0)
+}
+fn read_geo(data: &Path, name: &str) -> Result<Vec<u8>> {
+    let (file, len) = open_geo(data, name)?;
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(len)?;
+    read_limited(file, &mut bytes, len)?;
+    if bytes.len() != len {
         return Err("country database changed".into());
     }
     if name == "country.mmdb" {
@@ -280,18 +338,24 @@ fn read_geo(data: &Path, name: &str) -> Result<Vec<u8>> {
 fn plan(db: &Connection, data: &Path) -> Result<BTreeMap<String, Job>> {
     let mut plan = BTreeMap::new();
     let settings = get(db, "settings", 1)?;
-    let grace = settings["dns_grace"]
-        .as_i64()
-        .unwrap_or(300)
-        .clamp(0, 86400);
+    let list_dns = Arc::new(resolver::Policy::read(&settings, false)?);
+    let proxy_dns = Arc::new(resolver::Policy::read(&settings, true)?);
     let add = |value: &Value, plan: &mut BTreeMap<String, Job>| {
         if let Some(host) = value.as_str().filter(|s| name(s)) {
             let host = host.to_ascii_lowercase();
-            plan.insert(format!("dns:{host}"), Job::Name(host, grace));
+            plan.insert(format!("dns:{host}"), Job::Name(host, list_dns.clone()));
         }
     };
     for v in settings["trusted_proxies"].as_array().into_iter().flatten() {
-        add(v, &mut plan)
+        if let Some(host) = v.as_str().filter(|s| name(s)) {
+            plan.insert(
+                proxy_key(host),
+                Job::Name(host.to_ascii_lowercase(), proxy_dns.clone()),
+            );
+            if plan.len() > 65536 {
+                return Err("source count limit".into());
+            }
+        }
     }
     let mut cf = settings["global_ids"]
         .as_array()
@@ -315,13 +379,19 @@ fn plan(db: &Connection, data: &Path) -> Result<BTreeMap<String, Job>> {
             return Err("source count limit".into());
         }
     }
-    for lock in managed::all(db, "locks")? {
+    let mut locks = db.prepare("SELECT payload FROM records WHERE kind='locks'")?;
+    let mut rows = locks.query([])?;
+    while let Some(row) = rows.next()? {
+        let lock: Value = serde_json::from_str(row.get_ref(0)?.as_str()?)?;
         cf |= lock["scope"] == "global"
             && lock["type"] == "hard"
             && lock["expires_at"]
                 .as_i64()
                 .is_none_or(|t| t <= 0 || t > now());
-        add(&lock["rule"], &mut plan)
+        add(&lock["rule"], &mut plan);
+        if plan.len() > 65536 {
+            return Err("source count limit".into());
+        }
     }
     if cf||db.query_row("SELECT EXISTS(SELECT 1 FROM records WHERE kind IN ('hosts','streams') AND json_extract(payload,'$.cloudflare_only')=1)",[],|r|r.get::<_,bool>(0))?{
         plan.insert("cloudflare".into(),Job::Cloudflare);
@@ -341,12 +411,12 @@ fn plan(db: &Connection, data: &Path) -> Result<BTreeMap<String, Job>> {
     Ok(plan)
 }
 
-fn restore(db: &Connection, key: &str) -> Result<()> {
+fn restore(db: &Connection, key: &str, job: &Job) -> Result<()> {
     if let Some((text, version, expires)) = current_entries(db, key)? {
-        if account::hash(&text) != version {
+        if job.version(&text) != version {
             return Err("invalid cached ranges".into());
         }
-        let entries: Vec<String> = serde_json::from_str(&text)?;
+        let entries = cached_entries(&text)?;
         if entries.is_empty() {
             return Err("empty cached source".into());
         }
@@ -361,12 +431,12 @@ fn restore(db: &Connection, key: &str) -> Result<()> {
 fn jobs(
     data: &Path,
     lease: &Lease,
-    loaded: &mut BTreeSet<String>,
+    loaded: &mut BTreeMap<String, Option<Arc<resolver::Policy>>>,
 ) -> Result<BTreeMap<String, (i64, Job)>> {
     let plan = lease.read(data, |db, _| plan(db, data))?;
     let keys = plan.keys().cloned().collect::<BTreeSet<_>>();
     table::cleanup(&keys)?;
-    loaded.retain(|k| keys.contains(k));
+    loaded.retain(|k, _| keys.contains(k));
     lease.read(data, |db, _| {
         let mut jobs = BTreeMap::new();
         let mut q = db.prepare("SELECT refresh_at FROM access_sources WHERE key=?")?;
@@ -375,11 +445,15 @@ fn jobs(
                 .query_row([&k], |r| r.get::<_, i64>(0))
                 .optional()?
                 .unwrap_or(0);
-            if k != "geoip" && !loaded.contains(&k) {
-                if restore(db, &k).is_err() {
-                    due = 0
+            let policy = job.dns_policy().cloned();
+            if k != "geoip" && loaded.get(&k) != Some(&policy) {
+                if restore(db, &k, &job).is_err() {
+                    // A previous worker or resolver policy may have published
+                    // a longer-lived snapshot at this same path.
+                    table::discard(&k)?;
+                    due = 0;
                 }
-                loaded.insert(k.clone());
+                loaded.insert(k.clone(), policy);
             }
             if let Job::IpDeny(ttl) = &job
                 && due > now() + ttl
@@ -397,7 +471,7 @@ fn update(data: &Path, lease: &Lease, agent: &Https, key: &str, job: &Job) -> Re
         if !job.current(db, data)? {
             return Ok(false);
         }
-        downloaded.save(db, data, key)
+        downloaded.save(db, data, key, job)
     })?;
     if publish {
         if let Some((_, bytes, _)) = downloaded.geo {
@@ -434,7 +508,7 @@ pub fn run(data: &Path, lease: &Lease, socket: UnixDatagram) -> Result<()> {
         }
     }
     let agent = Https::default();
-    let mut loaded = BTreeSet::new();
+    let mut loaded = BTreeMap::new();
     let mut queue = jobs(data, lease, &mut loaded)?;
     let mut signal = [0];
     loop {
@@ -537,6 +611,57 @@ pub fn serve(fd: i32) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn proxy_expiry_is_independent_of_list_grace_and_survives_retries() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE records(id INTEGER PRIMARY KEY, kind TEXT, payload TEXT, updated INTEGER);")?;
+        db.execute_batch(include_str!("../store/schema.sql"))?;
+        let data = Path::new("/unused");
+        let settings = json!({"id":1,"trusted_proxies":["EDGE.example"],"dns_grace":12,"geoip_source":"paused"});
+        let list = json!({"id":2,"type":"dns","entries":["edge.example"]});
+        db.execute(
+            "INSERT INTO records VALUES (1,'settings',?,0),(2,'lists',?,0)",
+            (settings.to_string(), list.to_string()),
+        )?;
+        let jobs = plan(&db, data)?;
+        assert_eq!(jobs["dns:edge.example"].dns_policy().unwrap().grace, 12);
+        let key = proxy_key("edge.example");
+        let Job::Name(host, policy) = &jobs[&key] else {
+            panic!("missing proxy job")
+        };
+        assert_eq!(host, "edge.example");
+        assert_eq!(policy.grace, 300);
+        let fresh = Update {
+            entries: vec!["192.0.2.5".into()],
+            ttl: 60,
+            grace: policy.grace,
+            geo: None,
+        };
+        assert!(fresh.save(&db, data, &key, &jobs[&key])?);
+        let active = status(&db, &key)?;
+        let expires = active["expires_at"].as_i64().unwrap();
+        assert_eq!(expires - active["refresh_at"].as_i64().unwrap(), 300);
+        db.execute(
+            "UPDATE access_sources SET status='Failed', refresh_at=refresh_at+60",
+            [],
+        )?;
+        assert_eq!(current_entries(&db, &key)?.unwrap().2, expires);
+        assert!(fresh.save(&db, data, &key, &jobs[&key])?);
+        db.execute(
+            "UPDATE records SET payload=json_set(payload,'$.proxy_dns_grace',42) WHERE id=1",
+            [],
+        )?;
+        let changed = plan(&db, data)?;
+        assert_eq!(changed[&key].dns_policy().unwrap().grace, 42);
+        assert!(jobs["dns:edge.example"].current(&db, data)?);
+        assert!(!jobs[&key].current(&db, data)?);
+        assert!(restore(&db, &key, &changed[&key]).is_err());
+        db.execute("UPDATE records SET payload=json_set(payload,'$.dns_servers',json_array('local')) WHERE id=1", [])?;
+        assert!(!changed[&key].current(&db, data)?);
+        assert!(!jobs["dns:edge.example"].current(&db, data)?);
+        Ok(())
+    }
+
     #[test]
     fn ipdeny_intervals_and_safe_diagnostics() {
         for (hours, seconds) in [

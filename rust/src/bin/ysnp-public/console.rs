@@ -1,6 +1,6 @@
 //! Public renders sign-in and setup forms and authorizes Angie subrequests.
 //! Only the isolated preview owns a TCP listener.
-use super::{inherited, sandbox, signin};
+use super::{Pending, inherited, sandbox, signin};
 use std::{
     io::{self, Read, Write},
     net::{IpAddr, TcpListener, TcpStream},
@@ -114,13 +114,29 @@ fn authorize(link: &mut UnixStream, check: &Head, state: State) -> Result<Reply>
     Ok(Reply::local(response("200 OK", &header, ""), false))
 }
 
-fn transact(link: &mut UnixStream, stream: &mut impl Read, peer: Option<IpAddr>) -> Result<Reply> {
+fn transact(
+    link: &mut UnixStream,
+    stream: &mut impl Read,
+    peer: Option<IpAddr>,
+    pending: &Pending,
+) -> Result<Reply> {
     let invalid = || Reply::local(response("403 Forbidden", "", ""), false);
     let mut req = match Head::read(stream, peer) {
         Ok(Some(request)) => request,
         Ok(None) => return Ok(Reply::local(String::new(), false)),
         Err(_) => return Ok(invalid()),
     };
+    if let Some(id) = &req.reply_id {
+        return Ok(match pending.take(id) {
+            Some(body) => Reply {
+                body,
+                attachment: Zeroizing::new(Vec::new()),
+                head: false,
+                delayed: false,
+            },
+            None => Reply::local(response("503 Service Unavailable", "", ""), false),
+        });
+    }
     if peer.is_none() && req.key.is_some() {
         return Ok(invalid());
     }
@@ -158,6 +174,14 @@ fn transact(link: &mut UnixStream, stream: &mut impl Read, peer: Option<IpAddr>)
     };
     let body = frame(link, MAX_RESPONSE)?;
     let attachment = frame(link, MAX_RESPONSE - body.len())?;
+    if delayed && peer.is_none() {
+        if let Some(id) = &req.request_id
+            && attachment.is_empty()
+        {
+            pending.insert(id, body);
+        }
+        return Ok(Reply::local(response("470 Login Failed", "", ""), false));
+    }
     Ok(Reply {
         body,
         attachment,
@@ -170,17 +194,21 @@ fn handle<S: Read + Write + Send + 'static>(
     link: &mut UnixStream,
     mut stream: S,
     peer: Option<IpAddr>,
-    failures: &FailureReplies,
+    front: &Front,
     finish: impl FnOnce(&mut S) + Send + 'static,
 ) -> Result<()> {
-    let reply = transact(link, &mut stream, peer)?;
+    let reply = transact(link, &mut stream, peer, &front.pending)?;
     let delayed = reply.delayed;
     let write = move || {
         let _ = reply.write(&mut stream);
         finish(&mut stream);
     };
     if delayed {
-        failures.defer(write);
+        front
+            .failures
+            .as_ref()
+            .ok_or("missing preview timer")?
+            .defer(write);
     } else {
         write();
     }
@@ -228,7 +256,8 @@ struct Front {
     tcp: Option<TcpListener>,
     proxy: Option<UnixListener>,
     tls: Mutex<Cache>,
-    failures: FailureReplies,
+    failures: Option<FailureReplies>,
+    pending: Pending,
 }
 
 impl Front {
@@ -244,7 +273,7 @@ impl Front {
                 {
                     continue;
                 }
-                handle(&mut link, socket, None, &self.failures, |_| {})?;
+                handle(&mut link, socket, None, self, |_| {})?;
             }
             return Err("Angie listener stopped".into());
         }
@@ -277,16 +306,10 @@ impl Front {
                 .current(&mut link)?;
             let conn = rustls::ServerConnection::new(config)?;
             let stream = rustls::StreamOwned::new(conn, Transport(socket));
-            handle(
-                &mut link,
-                stream,
-                Some(addr.ip()),
-                &self.failures,
-                |stream| {
-                    stream.conn.send_close_notify();
-                    let _ = stream.flush();
-                },
-            )?;
+            handle(&mut link, stream, Some(addr.ip()), self, |stream| {
+                stream.conn.send_close_notify();
+                let _ = stream.flush();
+            })?;
         }
     }
 }
@@ -310,8 +333,8 @@ pub(super) fn serve(live: bool) -> Result<()> {
     };
     let count = workers(live);
     let base = 4;
-    let mut links = Vec::with_capacity(count);
-    for fd in base..base + count as i32 {
+    let mut links = Vec::with_capacity(channels(live));
+    for fd in base..base + channels(live) as i32 {
         inherited(fd, false)?;
         let link = unsafe { UnixStream::from_raw_fd(fd) };
         link.peer_addr()?;
@@ -322,7 +345,7 @@ pub(super) fn serve(live: bool) -> Result<()> {
     if unsafe {
         libc::syscall(
             libc::SYS_close_range,
-            base as u32 + count as u32,
+            base as u32 + channels(live) as u32,
             u32::MAX,
             0u32,
         )
@@ -331,11 +354,19 @@ pub(super) fn serve(live: bool) -> Result<()> {
         return Err("incomplete Public isolation".into());
     }
     isolation::landlock(&[])?;
+    let failures = if live {
+        None
+    } else {
+        let delay = links.pop().ok_or("missing delay channel")?;
+        delay.set_read_timeout(None)?;
+        Some(FailureReplies::start(delay)?)
+    };
     let server = Arc::new(Front {
         tcp,
         proxy,
         tls: Mutex::new(Cache::default()),
-        failures: FailureReplies::start()?,
+        failures,
+        pending: Pending::default(),
     });
     let barrier = Arc::new(Barrier::new(count));
     let first = links.remove(0);
@@ -383,7 +414,12 @@ fn public_withholds_anonymous_api_headers_and_bodies() -> Result<()> {
         assert_eq!(authority.read(&mut tag).unwrap(), 0);
     });
     let wire=b"POST /api/tokens HTTP/1.1\r\nHost: console.test\r\nAuthorization: Bearer demo-bearer\r\nX-Gate-Visitor: 192.0.2.4\r\nCookie: app=demo-member\r\nContent-Length: 11\r\n\r\ndemo-secret";
-    let reply = transact(&mut link, &mut wire.as_slice(), Some("192.0.2.3".parse()?))?;
+    let reply = transact(
+        &mut link,
+        &mut wire.as_slice(),
+        Some("192.0.2.3".parse()?),
+        &Pending::default(),
+    )?;
     assert!(reply.body.starts_with(b"HTTP/1.1 404"));
     assert!(reply.body.ends_with(b"\r\n\r\n"));
     drop(link);
@@ -413,13 +449,13 @@ fn an_unused_preconnection_sends_no_http_reply() -> Result<()> {
     let (mut link, _authority) = UnixStream::pair()?;
     let peer = Some("192.0.2.3".parse()?);
     assert!(
-        transact(&mut link, &mut std::io::empty(), peer)?
+        transact(&mut link, &mut std::io::empty(), peer, &Pending::default())?
             .body
             .is_empty()
     );
     let mut partial = b"GET / HTTP/1.1".as_slice();
     assert!(
-        transact(&mut link, &mut partial, peer)?
+        transact(&mut link, &mut partial, peer, &Pending::default())?
             .body
             .starts_with(b"HTTP/1.1 403")
     );
@@ -450,7 +486,7 @@ fn public_issues_a_key_only_after_private_session_approval() -> Result<()> {
             Some((proof, grant))
         });
         let mut wire=b"GET /check HTTP/1.1\r\nHost: console.example.org\r\nX-Gate-Visitor: 192.0.2.3\r\nX-Ysnp-Entry: host\r\nX-Ysnp-Method: GET\r\nX-Ysnp-Uri: /monitoring/live\r\n\r\n".as_slice();
-        let reply = transact(&mut link, &mut wire, None)?;
+        let reply = transact(&mut link, &mut wire, None, &Pending::default())?;
         drop(link);
         let value = std::str::from_utf8(&reply.body)?;
         let key = value
@@ -469,5 +505,47 @@ fn public_issues_a_key_only_after_private_session_approval() -> Result<()> {
             assert!(key.is_none() && value.starts_with("HTTP/1.1 403 "));
         }
     }
+    Ok(())
+}
+
+#[test]
+fn proxied_failure_is_only_available_to_angies_internal_lookup() -> Result<()> {
+    let pending = Pending::default();
+    let (mut link, mut authority) = UnixStream::pair()?;
+    let id = "d".repeat(32);
+    let page = Page::Login {
+        csrf: "a".repeat(64),
+        form: "b".repeat(104),
+        verify: false,
+        managed: true,
+        remember: false,
+        enrollment: None,
+        failed: true,
+        delay: Some(3),
+    };
+    json(&mut authority, &State::Guest)?;
+    authority.write_all(b"D")?;
+    send(&mut authority, page.message()?.as_bytes())?;
+    send(&mut authority, &[])?;
+    let post = format!(
+        "POST /login HTTP/1.1\r\nHost: console.test\r\nX-Gate-Visitor: 192.0.2.1\r\nX-Ysnp-Entry: host\r\nX-Gate-Request-Id: {id}\r\nContent-Length: 0\r\n\r\n"
+    );
+    let reply = transact(&mut link, &mut post.as_bytes(), None, &pending)?;
+    assert!(!reply.delayed && reply.body.starts_with(b"HTTP/1.1 470 "));
+    let get = format!(
+        "GET /login HTTP/1.1\r\nHost: console.test\r\nX-Ysnp-Entry: host\r\nX-Gate-Visitor: 192.0.2.1\r\nX-Gate-Reply: {id}\r\n\r\n"
+    );
+    let direct = Head::read(&mut get.as_bytes(), Some("192.0.2.1".parse()?))?;
+    assert!(direct.unwrap().reply_id.is_none());
+    drop(authority);
+    let reply = transact(&mut link, &mut get.as_bytes(), None, &pending)?;
+    assert!(!reply.delayed);
+    let mut bytes = vec![];
+    reply.write(&mut bytes)?;
+    let text = String::from_utf8(bytes)?;
+    assert!(text.starts_with("HTTP/1.1 403 ") && text.contains("Retry-After: 3"));
+    assert!(text.contains("Access denied") && text.contains(LOGIN_CSRF));
+    let replay = transact(&mut link, &mut get.as_bytes(), None, &pending)?;
+    assert!(replay.body.starts_with(b"HTTP/1.1 503 "));
     Ok(())
 }

@@ -41,7 +41,9 @@ The native and NPM-compatible endpoints require confirmation for host and stream
 | GET, PUT, DELETE | `/api/v1/{hosts,streams}/{id}` | Read, update supplied fields or delete a resource |
 | POST | `/api/v1/{hosts,streams}/{id}/{enable,disable}` | Change activation state |
 
-Send a JSON object up to 1 MiB. Certificate validation and upload also accept multipart forms. Use numeric IDs, JSON booleans and arrays of integers for references. Administrators may create and delete. Managers can update their assigned resources subject to management restrictions. A native creation defaults to disabled. The response is 201 with the new ID. Use the following body to stage an example host with `POST /api/v1/hosts`.
+Send a JSON object up to 1 MiB. Certificate validation and upload also accept multipart forms. Use numeric IDs, JSON booleans and arrays of integers for references. Administrators may create and delete. Managers can update their assigned resources subject to management restrictions. Native and NPM-compatible responses apply the console's field visibility rules to lists, details and saved records. Managers cannot read manager assignments, custom locations, private CA bundles or ACME passthrough settings.
+
+A native creation defaults to disabled. The response is 201 with the new ID. Use the following body to stage an example host with `POST /api/v1/hosts`.
 
 ```json
 {
@@ -136,7 +138,7 @@ Host logs expose sanitized access summaries. The error channel selects HTTP stat
 
 ### Application revisions and read-only manager preview
 
-An administrator can request `GET /api/version/check`. The response reports the installed revision, the last verified update target and whether application files differ. A failed check returns null for the target and comparison. Before the first check the endpoint uses the operator-supplied GATE_REVISION and GATE_LATEST_REVISION values. The endpoint never starts a download or a new check. See [application updates](updates.md).
+An administrator can request `GET /api/version/check`. The response reports the installed revision and the supervisor's last verified newer target. A successful check with no newer release returns a null target and `update_available: false`. Before the first check and after a failed check both fields are null. The endpoint never starts a download or a new check. See [application updates](updates.md).
 
 Manager preview defaults to disabled. Set `GATE_MANAGER_PREVIEW=1` to enable `POST /api/users/{id}/login` for administrators. Require an authenticated administrative bearer token and send a fresh password using the `X-Confirm-Password` header. Protect this header from logging. The target must be an enabled non-administrator assigned to a service. Issuance is audited. Use the preview in the issuing administrator’s authenticated browser session. The resulting read-only bearer can read the manager's own profile, reports, visible services and scoped logs. It cannot change resources, mint or renew tokens, authenticate to an application or enter the management GUI. It expires within five minutes and depends on the client IP, enabled preview mode, current assignments and a live, unchanged parent token. Rotating or deleting the parent invalidates the preview.
 

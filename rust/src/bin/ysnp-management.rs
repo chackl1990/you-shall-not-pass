@@ -45,6 +45,7 @@ fn main() -> ysnp::Result<()> {
         Some("operation") if std::env::args().len() == 3 => operations::command()?,
         Some("members") if std::env::args().len() == 3 => members::serve()?,
         Some("sources") if std::env::args().len() == 3 => {
+            limit_source_memory()?;
             ysnp::feeds::serve(std::env::args().nth(2).unwrap().parse()?)?
         }
         Some("events") if std::env::args().len() == 3 => {
@@ -253,6 +254,24 @@ fn snapshot_files(dir: &Path) -> ysnp::Result<Vec<(&'static str, u64)>> {
     sources(&mut files);
     Ok(files)
 }
+// Called only in the dedicated scheduler and the one-shot country test.
+// Keep the address space bounded even if a decoder allocates unexpectedly.
+fn limit_source_memory() -> std::io::Result<()> {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    if unsafe { libc::getrlimit(libc::RLIMIT_AS, &mut limit) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    limit.rlim_cur = limit.rlim_cur.min(192 * 1024 * 1024);
+    limit.rlim_max = limit.rlim_cur;
+    if unsafe { libc::setrlimit(libc::RLIMIT_AS, &limit) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 fn sources(files: &mut Vec<(&'static str, u64)>) {
     if Path::new(ysnp::feeds::DIRECTORY).is_dir() {
         files.push((ysnp::feeds::DIRECTORY, 4));

@@ -28,7 +28,12 @@ pub(super) fn field(k: &str, v: &Value) -> Result<()> {
         })
     } else if matches!(
         k,
-        "entries" | "domains" | "trusted_proxies" | "access_log_redact_terms" | "access_log_paths"
+        "entries"
+            | "domains"
+            | "trusted_proxies"
+            | "dns_servers"
+            | "access_log_redact_terms"
+            | "access_log_paths"
     ) {
         v.as_array().is_some_and(|list| {
             list.len() <= 65536
@@ -766,11 +771,13 @@ impl Context<'_> {
             ("retention", 1, 365),
             ("log_interval", 1, 60),
             ("dns_grace", 0, 86400),
+            ("proxy_dns_grace", 0, 86400),
             ("geoip_interval_hours", 1, 24),
             ("worker_count", 1, 8),
         ] {
             range(row, k, min, max)?;
         }
+        crate::feeds::validate_resolvers(row)?;
         choice(row, "worker_mode", &["balanced", "low_memory", "custom"])?;
         choice(row, "blocked_response", &["444", "403"])?;
         choice(

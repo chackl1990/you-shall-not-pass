@@ -303,11 +303,23 @@ fn remove(dir: &Path, name: &str) -> Result<()> {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     List {},
-    Schedule { interval: String, keep: u16 },
+    Schedule {
+        interval: String,
+        keep: u16,
+        ack: bool,
+    },
     Create {},
-    Verify { name: String },
-    Delete { name: String },
-    Restore { name: String, ack: bool },
+    Verify {
+        name: String,
+    },
+    Delete {
+        name: String,
+        ack: bool,
+    },
+    Restore {
+        name: String,
+        ack: bool,
+    },
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -383,7 +395,7 @@ fn perform(data: &Path, lease: &Lease, actor: &str, command: Command) -> Result<
     if blocked {
         return Err("restore pending".into());
     }
-    if let Command::Verify { name } | Command::Delete { name } | Command::Restore { name, .. } =
+    if let Command::Verify { name } | Command::Delete { name, .. } | Command::Restore { name, .. } =
         &command
     {
         if info(name).is_none()
@@ -400,6 +412,7 @@ fn perform(data: &Path, lease: &Lease, actor: &str, command: Command) -> Result<
         Command::Schedule {
             interval: frequency,
             keep,
+            ack: true,
         } => {
             if !(1..=100).contains(&keep) {
                 return Err("keep 1 to 100 scheduled snapshots".into());
@@ -450,7 +463,7 @@ fn perform(data: &Path, lease: &Lease, actor: &str, command: Command) -> Result<
             let message = format!("Verified backup {name}");
             (name, Some(current), message)
         }
-        Command::Delete { name } => {
+        Command::Delete { name, ack: true } => {
             remove(&dir, &name)?;
             let message = format!("Deleted backup {name}");
             (name, None, message)
@@ -465,7 +478,9 @@ fn perform(data: &Path, lease: &Lease, actor: &str, command: Command) -> Result<
             }
             return Ok(json!({"ok":true,"restart":true,"safety":safety}));
         }
-        Command::Restore { .. } => return Err("confirm the restore warning".into()),
+        Command::Restore { .. } | Command::Delete { .. } | Command::Schedule { .. } => {
+            return Err("confirm the backup operation".into());
+        }
     };
     lease.write(data, |db, _| {
         managed::admin(db, actor)?;

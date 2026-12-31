@@ -26,6 +26,11 @@ pub fn workers(live: bool) -> usize {
     DIRECT + if live { 2 } else { 0 }
 }
 
+// Only the direct preview needs an inherited channel for delayed TLS replies.
+pub fn channels(live: bool) -> usize {
+    workers(live) + usize::from(!live)
+}
+
 // A header-only decision. Never include a path, API token, password,
 // authenticator code or an application cookie in this projection.
 #[derive(Deserialize, Serialize)]

@@ -9,9 +9,36 @@ The Docker service **`ysnp` runs Angie OSS and five Rust executables in one cont
 
 ## Installation
 
-Linux AMD64 and ARM64 images are available from [Docker Hub](https://hub.docker.com/r/chackl/you-shall-not-pass) and as downloads on [GitHub Releases](https://github.com/chackl1990/you-shall-not-pass/releases). For a prebuilt image, follow the [image installation guide](docs/dockerhub.md). To compile from source, follow the steps below.
+**Use [Docker Hub](https://hub.docker.com/r/chackl/you-shall-not-pass) for most installations.** Choose a [self-build](#2-self-build-from-source) if you need local changes or a specific commit.
 
-Use a native Linux AMD64 or ARM64 host, Git, Docker Engine, Compose v2.24.4 or newer and Buildx with the `docker-container` driver. The kernel must provide Landlock ABI 3 or later, seccomp user notification and enforceable cgroup CPU quotas. Linux 6.2 or newer with Landlock enabled is a useful starting point. The installer refuses a build without a verified CPU limit. Some rootless daemons cannot enforce that limit.
+Both methods require a Linux AMD64 or ARM64 host with Docker Engine and Compose v2.24.4 or newer. The kernel must support Landlock ABI 3 or later and seccomp user notification. Linux 6.2 or newer with Landlock enabled is a useful starting point.
+
+Restrict [ports 81 and 82](#ports) to trusted networks before starting. If you already have data, read [Reuse an existing data directory](#reuse-an-existing-data-directory) first.
+
+### 1. Docker Hub (recommended)
+
+The prebuilt image includes Angie and all five Rust executables. Docker selects the correct architecture automatically. This example pins the [v0.1.0 prerelease](https://github.com/chackl1990/you-shall-not-pass/releases/tag/v0.1.0) by its multi-platform digest.
+
+In a new, empty private directory, use `curl` to download the matching [Compose file](https://github.com/chackl1990/you-shall-not-pass/blob/v0.1.0/compose.dockerhub.yaml) and save the image reference in `.env`.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/chackl1990/you-shall-not-pass/v0.1.0/compose.dockerhub.yaml -o compose.yaml
+printf '%s\n' 'YSNP_IMAGE=chackl/you-shall-not-pass@sha256:19dcfa4dbc46f57087b28054b0df71bc7eb45da1b6b8d4d62ccdc71f559a95aa' > .env
+```
+
+#### Pull and start the image
+
+```sh
+docker compose config --quiet
+docker compose pull ysnp
+docker compose up -d --no-build ysnp
+```
+
+The default data directory is `./data`. Continue with [First administrator](#first-administrator). For other versions or offline installation from a GitHub release archive, see the [image installation guide](docs/dockerhub.md).
+
+### 2. Self-build from source
+
+For a local build, you also need Git, Buildx with the `docker-container` driver and enforceable cgroup CPU quotas. The installer refuses a build without a verified CPU limit. Some rootless daemons cannot enforce that limit.
 
 The build contacts Docker Hub, the Alpine package mirrors, the Rust package registry, `docker.angie.software` and `download.angie.software`. Use a trusted checkout. The image is built locally from `main`.
 
@@ -20,7 +47,7 @@ git clone --branch main --single-branch https://github.com/chackl1990/you-shall-
 cd you-shall-not-pass
 ```
 
-Choose **one** installation path.
+Choose the installer options for your local build.
 
 - For an empty installation run `./install.sh`. The default bind is `./data`.
 - For an existing directory read [Reuse an existing data directory](#reuse-an-existing-data-directory) before starting.
@@ -32,7 +59,7 @@ The temporary compiler and BuildKit take turns under a **50% Docker CPU limit** 
 
 ### Ports
 
-The default [compose.yaml](compose.yaml) publishes these ports on **all host interfaces**. Restrict access to ports 81 and 82 before starting. Keep the console on a dedicated management hostname or IP.
+Both the [Docker Hub](compose.dockerhub.yaml) and [self-build](compose.yaml) Compose files publish these ports on **all host interfaces** by default. Restrict access to ports 81 and 82 before starting. Keep the console on a dedicated management hostname or IP.
 
 | Host port | Protocol | Purpose |
 | --- | --- | --- |
@@ -54,7 +81,9 @@ For an existing **YouShallNotPass** installation, keep the complete directory, i
 
 The host controls its mount ownership, mode and ACLs. The gateway does not require a fixed UID or mode at `/data` and does not change it. Keep the directory on trusted storage with a working write path and SQLite locking. Host-side access to the master key and backups gives access to the installation. Keep those files private. Keep `/data` outside the source tree when possible.
 
-**On a separate test host**, mount the copied host directory. For example, when the host directory is `/data`, use
+**For Docker Hub installations**, set `YSNP_DATA_DIR` to the absolute path of the copied directory in the same `.env` as `YSNP_IMAGE` before starting the service. Check that the directory exists and contains the expected files. Docker can create an empty directory if you mistype the path. For an existing Compose project, preserve its name, volumes and overrides as described in [Storage and upgrades](docs/dockerhub.md#storage-and-upgrades).
+
+**For a self-build on a separate test host**, mount the copied host directory. For example, when the host directory is `/data`, use
 
 ```sh
 ./install.sh --manage-data /data
@@ -62,7 +91,7 @@ The host controls its mount ownership, mode and ACLs. The gateway does not requi
 
 The argument is the absolute directory on the Docker host. It must already exist. For subsequent manual Compose invocations set `YSNP_DATA_DIR=/data` in the project's private `.env` or export it in the shell. Keep the same Compose project name. The `--data` option belongs to the read-only preview.
 
-**Within an existing Compose project**, keep the original project name and the existing container. Stop it, take the offline backup, and switch the trusted checkout to `main`. Preserve any custom Compose files and review their mounts. Remove any obsolete `/app` bind from private overrides. Then run
+**For a self-build within an existing Compose project**, keep the original project name and the existing container. Stop it, take the offline backup, and switch the trusted checkout to `main`. Preserve any custom Compose files and review their mounts. Remove any obsolete `/app` bind from private overrides. Then run
 
 ```sh
 ./upgrade.sh
@@ -387,11 +416,19 @@ From the same NPM directory, use the `sqlite3` command-line tool to create a con
 
 Continue only if the check prints `ok`. A database alone is enough for preview. To include certificates, copy the corresponding `data/custom_ssl/npm-<id>` and `letsencrypt/live/npm-<id>` directories into the same relative locations in `npm-snapshot`. Include the matching `letsencrypt/archive/npm-<id>` directories for relative symlinks. Keep `keys.json`, Certbot accounts and hooks out of the import directory.
 
-You can now restart the original with `docker compose start` in the NPM directory if the test deployment is isolated. If testing on another machine, transfer the snapshot securely. Place `npm-snapshot` next to the `you-shall-not-pass` checkout, outside the build context.
+You can now restart the original with `docker compose start` in the NPM directory if the test deployment is isolated. If testing on another machine, transfer the snapshot securely. Keep `npm-snapshot` outside the YouShallNotPass project directory.
 
 ### 3. Mount the snapshot read-only
 
-For a fresh gateway, use `./install.sh --migration /absolute/path/to/npm-snapshot`. To add the snapshot during an image rebuild, use `./upgrade.sh --migration /absolute/path/to/npm-snapshot`. The bind appears at `/migration` and must be separate from `/data`. Only a trusted, consistent offline snapshot belongs there. The container never needs the live NPM database.
+**For Docker Hub installations**, save [compose.migration.yaml](compose.migration.yaml) from the matching release alongside `compose.yaml`. Set `YSNP_NPM_DIR` in `.env` to the absolute path of the snapshot and include the overlay when starting the gateway.
+
+```sh
+docker compose -f compose.yaml -f compose.migration.yaml up -d --no-build ysnp
+```
+
+**For self-builds**, use `./install.sh --migration /absolute/path/to/npm-snapshot` for a fresh gateway or `./upgrade.sh --migration /absolute/path/to/npm-snapshot` during a rebuild.
+
+Both methods mount the snapshot read-only at `/migration`. Keep it separate from `/data`. Only a trusted, consistent offline snapshot belongs there. The container never needs the live NPM database.
 
 ### Preview and review
 
@@ -405,7 +442,11 @@ Remove the snapshot after review by recreating the service with the original pro
 
 **Backups** supports manual snapshots, interval and retention settings, verification and staged restoration. Keep a verified encrypted copy off the server. The ZIP itself contains secrets and key material. Configuration, credentials and certificates need the matching database and master key. Archive logs separately. See [backup and restore](docs/backup.md).
 
-Save an offline backup and keep the same Compose project. If your checkout still tracks `rust-dev`, [switch to `main`](docs/updates.md#switch-to-main) first. Then update the checkout and rebuild.
+Save an offline backup and keep the same Compose project.
+
+**For Docker Hub installations**, update `YSNP_IMAGE` in `.env` to the new verified digest, then repeat the [pull and start commands](#pull-and-start-the-image) with your existing Compose files. See [Storage and upgrades](docs/dockerhub.md#storage-and-upgrades).
+
+**For self-builds**, [switch to `main`](docs/updates.md#switch-to-main) first if your checkout still tracks `rust-dev`. Then update the checkout and rebuild.
 
 ```sh
 git pull --ff-only origin main
@@ -414,7 +455,7 @@ git pull --ff-only origin main
 
 Use `./upgrade.sh --restart` to restart the existing container without building. Use `--compose-ports` on a rebuild only when you intend to replace existing port bindings with the current Compose configuration. `update.sh` remains a compatibility entry point.
 
-The **Updates** page controls signed application updates, signed Angie patches, restart operations and the update schedule. The signature and exact-commit verification requirements still apply. Publishing an image or signed application bundle is a separate release step. Use the checkout and image rebuild for this test release. Read [update policy and activation](docs/updates.md) before staging a release.
+The **Updates** page controls signed application updates, signed Angie patches, restart operations and the update schedule. The signature and exact-commit verification requirements still apply. Publishing an image or signed application bundle is a separate release step. Read [update policy and activation](docs/updates.md) before staging a release.
 
 ## Recover console access
 

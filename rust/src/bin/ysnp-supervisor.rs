@@ -371,6 +371,11 @@ fn update(args: &[String]) -> Result<()> {
         [op, rev, tag, kind]
             if op == "manifest" && matches!(kind.as_str(), "release" | "prerelease") =>
         {
+            // Only enforce this while packaging. An installed supervisor
+            // must still verify signed application updates of other versions.
+            if tag != ysnp::APP_VERSION {
+                return Err("release tag does not match the application version".into());
+            }
             std::io::stdout().write_all(&serde_json::to_vec(&manifest(
                 Path::new("/release"),
                 rev,
@@ -432,4 +437,13 @@ fn signed_release() -> Result<()> {
     assert!(check().is_err());
     fs::remove_dir_all(root)?;
     Ok(())
+}
+
+#[test]
+fn packaging_rejects_a_tag_for_a_different_version() {
+    let args = ["manifest", &"a".repeat(40), "v999.999.999", "prerelease"].map(String::from);
+    assert_eq!(
+        update(&args).unwrap_err().to_string(),
+        "release tag does not match the application version"
+    );
 }

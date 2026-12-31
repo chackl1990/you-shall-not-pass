@@ -144,10 +144,11 @@ fn content(e: &Editor<'_>, v: &Value, message: &str) -> Result<String> {
     } else {
         &v["target"]
     };
-    let current = active["current"]
+    let revision = active["current"]
         .as_str()
         .map(escape)
-        .unwrap_or_else(|| format!("Bundled build · {}", env!("CARGO_PKG_VERSION")));
+        .unwrap_or_else(|| "Bundled build".into());
+    let current = format!("{} · {revision}", ysnp::APP_VERSION);
     write!(
         html,
         r#"<section class="card card-body mb-3">{}

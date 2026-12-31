@@ -1,3 +1,6 @@
+/// Version of the running binary, independent of the image and any staged update.
+pub const APP_VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
+
 pub mod access;
 pub mod activation;
 pub mod api;

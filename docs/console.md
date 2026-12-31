@@ -101,7 +101,7 @@ Only trust proxies that sanitize forwarding headers. The gateway walks X-Forward
 
 ## Reviewing access and configuration changes
 
-The signed-in sidebar shows the application tag or short revision, Rust compiler version and Angie version. A local checkout without revision information shows **development**. Public sign-in pages omit the version panel.
+The signed-in sidebar shows the running application’s package version (for example, **v0.1.4**), Rust compiler version and Angie version. **Updates → Running** also shows the full Git revision when available. Local builds use the version in `rust/Cargo.toml`. Staging a release leaves the running version unchanged until activation. Public sign-in pages omit the version panel.
 
 Text log windows have a dedicated vertical scrollbar. **Logs → Sign-ins** shows management and service sign-ins in a table with result filters and lock controls. All other log tabs, including **Changes**, display up to 500 matching entries as text, oldest first. Turn off **Auto-scroll** to read earlier entries while updates continue. The scope filter also applies to configuration changes.
 

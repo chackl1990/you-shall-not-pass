@@ -118,7 +118,6 @@ pub(super) fn login(csrf: &str, message: &str) -> String {
 
 #[derive(Default, Deserialize)]
 pub(super) struct Software {
-    current: Option<String>,
     angie: Option<String>,
     restart: bool,
     #[serde(default)]
@@ -136,11 +135,7 @@ pub(super) struct Software {
 }
 impl Software {
     fn labels(&self) -> String {
-        let version = self
-            .current
-            .as_deref()
-            .filter(|v| v.len() == 40 && v.bytes().all(|c| c.is_ascii_hexdigit()))
-            .map_or(env!("CARGO_PKG_VERSION"), |v| &v[..12]);
+        let version = ysnp::APP_VERSION;
         let angie = self
             .angie
             .as_deref()
@@ -153,6 +148,24 @@ impl Software {
         )
     }
 }
+
+#[test]
+fn sidebar_shows_the_running_binary_version_instead_of_a_revision() {
+    let revision = "a".repeat(40);
+    let software: Software = serde_json::from_value(serde_json::json!({
+        "current": revision, "angie": "1.12.8-r0", "restart": true
+    }))
+    .unwrap();
+    let labels = software.labels();
+    assert!(labels.contains(concat!(
+        "<dt>YouShallNotPass</dt><dd>v",
+        env!("CARGO_PKG_VERSION"),
+        "</dd>"
+    )));
+    assert!(!labels.contains(&revision[..12]));
+    assert!(labels.contains("<dt>Angie</dt><dd>1.12.8-r0</dd>"));
+}
+
 // The projection belongs to the current authenticated request. Empty is
 // used for preview pages and when the supervisor has no published version.
 thread_local! {

@@ -3,7 +3,7 @@
 The Docker service **`ysnp` runs Angie OSS and five Rust executables in one container**. Public handles browser sign-in. Management serves the private console and API and imports NGINX Proxy Manager snapshots. The supervisor manages processes, backups and updates. The certificate service issues and renews TLS certificates. Relay forwards TCP and UDP traffic.
 
 > [!WARNING]
-> **Test release.** Start on a dedicated Linux test host. Keep a separate, verified backup before letting this build write to an existing installation. Use an isolated copy for rehearsals. Restrict management and metrics to trusted networks before starting Docker. This revision has not had an independent security audit.
+> **[Prerelease v0.1.0](https://github.com/chackl1990/you-shall-not-pass/releases/tag/v0.1.0)** is for testing. Start on a dedicated Linux test host. Keep a separate, verified backup before letting this build write to an existing installation. Use an isolated copy for rehearsals. Restrict management and metrics to trusted networks before starting Docker. This revision has not had an independent security audit.
 
 [Install](#installation) · [Reuse existing data](#reuse-an-existing-data-directory) · [First administrator](#first-administrator) · [Updates](#backups-and-updates) · [Operator commands](#operator-commands) · [Architecture](#architecture) · [NPM import](#migrate-from-npm) · [Guides](#operator-guides) · [License and use restrictions](#license)
 
@@ -17,20 +17,28 @@ Restrict [ports 81 and 82](#ports) to trusted networks before starting. If you a
 
 ### 1. Docker Hub (recommended)
 
-The prebuilt image includes Angie and all five Rust executables. Docker selects the correct architecture automatically. This example pins the [v0.1.0 prerelease](https://github.com/chackl1990/you-shall-not-pass/releases/tag/v0.1.0) by its multi-platform digest. It predates release signing. For newer signed builds, [verify the Docker Hub image](docs/dockerhub.md#verify-a-signed-build) and use its digest and matching Compose file.
+Use **`chackl/you-shall-not-pass:prerelease`** for the latest prerelease. Docker selects the AMD64 or ARM64 image with Angie and all five Rust executables.
 
-In a new, empty private directory, use `curl` to download the matching [Compose file](https://github.com/chackl1990/you-shall-not-pass/blob/v0.1.0/compose.dockerhub.yaml) and save the image reference in `.env`.
+In a new, empty private directory, download the [Compose file](https://github.com/chackl1990/you-shall-not-pass/blob/v0.1.0/compose.dockerhub.yaml) for the [v0.1.0 prerelease](https://github.com/chackl1990/you-shall-not-pass/releases/tag/v0.1.0) and save the image reference in `.env`.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/chackl1990/you-shall-not-pass/v0.1.0/compose.dockerhub.yaml -o compose.yaml
-printf '%s\n' 'YSNP_IMAGE=chackl/you-shall-not-pass@sha256:19dcfa4dbc46f57087b28054b0df71bc7eb45da1b6b8d4d62ccdc71f559a95aa' > .env
+printf '%s\n' 'YSNP_IMAGE=chackl/you-shall-not-pass:prerelease' > .env
+```
+
+The `prerelease` tag moves when a newer preview ships. Check the [release notes](https://github.com/chackl1990/you-shall-not-pass/releases) for Compose changes before upgrading. To keep the signed `v0.1.0` build, [verify the image](docs/dockerhub.md#verify-a-signed-build) and use this line in `.env` instead.
+
+```dotenv
+YSNP_IMAGE=chackl/you-shall-not-pass@sha256:d76ebd9a58c2b32c2f09520b14254bddb0ae30681ced1af4dbfc6e04abf31b4b
 ```
 
 #### Pull and start the image
 
+Use `--policy always` so Compose checks Docker Hub even if an older image with the same tag is cached locally.
+
 ```sh
 docker compose config --quiet
-docker compose pull ysnp
+docker compose pull --policy always ysnp
 docker compose up -d --no-build ysnp
 ```
 
@@ -444,7 +452,7 @@ Remove the snapshot after review by recreating the service with the original pro
 
 Save an offline backup and keep the same Compose project.
 
-**For Docker Hub installations**, update `YSNP_IMAGE` in `.env` to the new verified digest, then repeat the [pull and start commands](#pull-and-start-the-image) with your existing Compose files. See [Storage and upgrades](docs/dockerhub.md#storage-and-upgrades).
+**For Docker Hub installations**, repeat the [pull and start commands](#pull-and-start-the-image) with your existing Compose files to follow `:prerelease`. If you pinned a digest, update `YSNP_IMAGE` in `.env` to the new verified digest first. See [Storage and upgrades](docs/dockerhub.md#storage-and-upgrades).
 
 **For self-builds**, [switch to `main`](docs/updates.md#switch-to-main) first if your checkout still tracks `rust-dev`. Then update the checkout and rebuild.
 
@@ -457,7 +465,7 @@ Use `./upgrade.sh --restart` to restart the existing container without building.
 
 The **Updates** page controls signed application updates, signed Angie patches, restart operations and the update schedule. The release workflow signs the update files for both Linux architectures on published releases and prereleases. The supervisor checks the manifest signature, tag, commit, channel and program hashes. [Verify images and archives](docs/dockerhub.md#verify-a-signed-build) before installation.
 
-**Upgrading from `v0.1.0`** requires a one-time switch to an image with the new supervisor or a self-build from this revision. The old supervisor still requires the retired Ruby workflow. After replacing the image, use [Prepare and restart](docs/updates.md#prepare-and-restart) for signed application updates.
+**Already running the original unsigned `v0.1.0`?** [Replace the old image once](docs/updates.md#pull-a-published-image) to install the new supervisor. For subsequent application patches, choose **Latest pre-release** on the [Updates page](docs/updates.md#prepare-and-restart).
 
 ## Recover console access
 

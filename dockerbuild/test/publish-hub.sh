@@ -38,11 +38,17 @@ cosign() {
   case "$*" in
     "sign --yes --oidc-provider github-actions docker.io/chackl/you-shall-not-pass@sha256:"*) ;;
     "verify --certificate-identity $COSIGN_IDENTITY "*"--certificate-oidc-issuer https://token.actions.githubusercontent.com "*)
-      [[ -z ${BAD_SIGNATURE:-} ]] ;;
+      if [[ -n ${BAD_SIGNATURE:-} ]]; then return 12; fi
+      if [[ -n ${MISSING_SIGNATURE:-} ]]; then return 10; fi
+      if [[ -n ${DELAYED_SIGNATURE:-} && ! -f $RUNNER_TEMP/visible ]]; then
+        touch "$RUNNER_TEMP/visible"
+        return 10
+      fi ;;
     *) return 1 ;;
   esac
 }
-export -f docker cosign
+sleep() { echo "sleep $1" >>"$RUNNER_TEMP/log"; }
+export -f docker cosign sleep
 printf '0.0.1\nprerelease\n' > "$work/tags"
 if OVERRIDE=amd64 bash dockerbuild/publish-hub.sh; then exit 1; fi
 grep -q '^image inspect chackl/you-shall-not-pass:0.0.1-arm64' "$work/log"
@@ -50,9 +56,15 @@ if grep -q '^login' "$work/log"; then exit 1; fi
 if BROKEN=1 bash dockerbuild/publish-hub.sh; then exit 1; fi
 grep -q 'create -t chackl/you-shall-not-pass:0.0.1 ' "$work/log"
 if BAD_SIGNATURE=1 bash dockerbuild/publish-hub.sh; then exit 1; fi
+if grep -q '^sleep ' "$work/log"; then exit 1; fi
+if MISSING_SIGNATURE=1 bash dockerbuild/publish-hub.sh 2>"$work/error"; then exit 1; fi
+[[ $(grep -c '^sleep ' "$work/log") == 5 ]]
 if grep -q ':prerelease' "$work/log"; then exit 1; fi
 : > "$work/log"
-bash dockerbuild/publish-hub.sh
+DELAYED_SIGNATURE=1 bash dockerbuild/publish-hub.sh
+[[ $(grep -c '^sleep ' "$work/log") == 1 ]]
+[[ $(grep -c '^sign ' "$work/log") == 3 ]]
+[[ $(grep -c '^verify ' "$work/log") == 4 ]]
 for digest in "$AMD" "$ARM" "$INDEX"; do
   grep -Fxq "sign --yes --oidc-provider github-actions docker.io/chackl/you-shall-not-pass@$digest" "$work/log"
   grep -q "^verify .*@$digest$" "$work/log"
@@ -67,4 +79,4 @@ if grep -Eq ':latest|fixture' "$work/log"; then exit 1; fi
 printf '0.0.1\n0.0\n0\nlatest\n' > "$work/tags"
 bash dockerbuild/publish-hub.sh
 grep -q 'create -t chackl/you-shall-not-pass:latest ' "$work/log"
-echo 'PASS Docker Hub publication, wrong architecture and incomplete index'
+echo 'PASS Docker Hub publication, architecture, index, delayed, missing and invalid signatures'

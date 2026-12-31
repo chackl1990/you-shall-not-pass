@@ -62,7 +62,13 @@ The [builder](rust-migration.md#build-cpu-limit) limits CPU use to half of the D
 
 Use the [Docker Hub image or the architecture-specific Docker archive](dockerhub.md) from the published release. [Verify the image or archive](dockerhub.md#verify-a-signed-build) before installation. The workflow also publishes the individual programs and signed manifests used by the supervisor.
 
-**If you run `v0.1.0`, replace the image once** with a signed build containing the new supervisor, or rebuild from the updated source. Keep the existing data and update volumes. The old supervisor still checks for a successful Ruby test run, so the Updates page cannot perform this first upgrade.
+**If you installed the original unsigned `v0.1.0`**, replace the image once using the [Docker Hub instructions](../README.md#backups-and-updates). Its supervisor still requires the retired Ruby workflow. Keep the existing data and update volumes. The signed [v0.1.0 prerelease](https://github.com/chackl1990/you-shall-not-pass/releases/tag/v0.1.0) contains the updated supervisor.
+
+To distinguish the builds, check the running container's image revision. The original starts with `e96e3fb`. The signed rebuild starts with `9666838`.
+
+```sh
+docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$(docker compose ps -q ysnp)"
+```
 
 ## Prepare and restart
 
@@ -77,10 +83,10 @@ A remote build must be an explicitly published release for the correct repositor
 
 Every channel, including a custom tag, requires a commit strictly ahead of the running revision and the highest previously prepared revision. The supervisor checks GitHub's commit comparison when checking and again before staging. Missing revision information or an inconclusive comparison prevents an update. A signed version tag must also exceed the highest recorded version. For example, `v2.0.0-rc.10` follows `v2.0.0-rc.2`, and `v2.0.0` follows both. Build metadata alone never raises the version. A signed build without a version number retains the previous version threshold.
 
-To stage the verified selection, choose **Prepare application update** and confirm the action. The service rechecks the selection before preparing it. For a Docker Hub installation, use the Updates page or choose the release channel directly in the running Compose project. Substitute `prerelease` for `release` to stage a preview.
+To stage the verified selection, choose **Prepare application update** and confirm the action. The service rechecks the selection before preparing it. The Docker image tag and the application update channel are separate settings. To follow previews, choose **Latest pre-release** in the console or stage a newer prerelease in the running Compose project. For stable releases use `release`.
 
 ```sh
-docker compose exec -T --user 0:0 ysnp /usr/local/bin/ysnp-supervisor update stage release
+docker compose exec -T --user 0:0 ysnp /usr/local/bin/ysnp-supervisor update stage prerelease
 docker compose exec -T --user 0:0 ysnp /usr/local/bin/ysnp-supervisor update status
 ```
 

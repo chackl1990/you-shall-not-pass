@@ -52,13 +52,29 @@ digests[index]=$(hub_digest "$version")
 index="$image@${digests[index]}"
 check_index "$index"
 
+# Docker Hub can take a few seconds to list a new OCI signature. Cosign
+# exits 10 if none are visible. Never retry a failed identity or trust check.
+verify_hub_signature() {
+  local delay rc
+  for delay in 0 2 4 8 16 30; do
+    if (( delay )); then
+      echo "Waiting ${delay}s for Docker Hub to list the signature for $1." >&2
+      sleep "$delay"
+    fi
+    cosign verify --certificate-identity "$COSIGN_IDENTITY" \
+      --certificate-oidc-issuer https://token.actions.githubusercontent.com "$1" >/dev/null && return 0
+    rc=$?
+    [[ $rc == 10 ]] || return "$rc"
+  done
+  return 10
+}
+
 # Sign immutable digests only. Never advance the moving channels until
 # both platform signatures and the index signature verify for this release.
 for target in amd64 arm64 index; do
   ref="docker.io/$image@${digests[$target]}"
   cosign sign --yes --oidc-provider github-actions "$ref"
-  cosign verify --certificate-identity "$COSIGN_IDENTITY" \
-    --certificate-oidc-issuer https://token.actions.githubusercontent.com "$ref" >/dev/null
+  verify_hub_signature "$ref"
   printf '%s=%s\n' "$target" "${digests[$target]}" >> "$GITHUB_OUTPUT"
 done
 for tag in "${tags[@]:1}"; do

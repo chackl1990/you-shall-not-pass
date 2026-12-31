@@ -1156,6 +1156,14 @@ pub fn render(data: &GatewayData, ipv6: bool) -> Result<Routes> {
     }
     result.config += &crate::logbook::directives(data)?;
     let custom = Snippet::parse(field(s, "advanced_http", "")?)?;
+    // The console and gateway forward enough distinct headers to exceed
+    // Angie's default hash buckets. Respect each operator override separately.
+    if !custom.names.contains("proxy_headers_hash_max_size") {
+        result.config += "proxy_headers_hash_max_size 1024;\n";
+    }
+    if !custom.names.contains("proxy_headers_hash_bucket_size") {
+        result.config += "proxy_headers_hash_bucket_size 128;\n";
+    }
     if flag(s, "tls_session_cache", false)? && !custom.names.contains("ssl_session_cache") {
         result.config += "ssl_session_cache shared:ysnp_tls:2m;\n";
     }
@@ -1220,6 +1228,33 @@ pub fn proof_logs(config: &str) -> String {
     config.replace("access_log off;\n    if ($scheme != http)","set $ysnp_acme local;\n    if ($scheme != http)")
         .replace("location @ysnp_device_proof {\n    error_log stderr emerg;\n    set $ysnp_acme local;",
             "location @ysnp_device_proof {\n    error_log stderr emerg;\n    set $ysnp_acme device;")
+}
+
+#[test]
+fn proxy_header_hash_defaults_respect_http_overrides() -> Result<()> {
+    for (custom, max, bucket) in [
+        ("", 1024, 128),
+        ("proxy_headers_hash_max_size 2048;", 2048, 128),
+        ("proxy_headers_hash_bucket_size 256;", 1024, 256),
+        (
+            "proxy_headers_hash_max_size 4096; proxy_headers_hash_bucket_size 512;",
+            4096,
+            512,
+        ),
+    ] {
+        let data: GatewayData = serde_json::from_value(json!({
+            "settings":{"advanced_http":custom},
+            "hosts":[], "streams":[], "lists":[], "locks":[],
+            "members":[], "user_lists":[], "certificates":[]
+        }))?;
+        let config = render(&data, false)?.config;
+        for (name, value) in [("max_size", max), ("bucket_size", bucket)] {
+            let key = format!("proxy_headers_hash_{name}");
+            assert_eq!(config.matches(&key).count(), 1);
+            assert!(config.contains(&format!("{key} {value};")));
+        }
+    }
+    Ok(())
 }
 
 #[test]

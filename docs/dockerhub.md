@@ -13,7 +13,7 @@ tags:
 
 The [release workflow](../.github/workflows/dockerhub.yml) runs when a GitHub release or prerelease is published for a `vMAJOR.MINOR.PATCH` tag on `main`. Branch pushes, tag pushes and draft releases do not publish images. Run tests locally before publishing. The workflow builds natively on Linux AMD64 and ARM64 and publishes both architectures under one [Docker Hub](https://hub.docker.com/r/chackl/you-shall-not-pass) version.
 
-Use `chackl/you-shall-not-pass:prerelease` to follow the latest prerelease. The signed [v0.1.0 prerelease](https://github.com/chackl1990/you-shall-not-pass/releases/tag/v0.1.0) was built from [`9666838`](https://github.com/chackl1990/you-shall-not-pass/commit/9666838e31336c404a3f63eb434196f54ade5908). To keep this build, use the [verified digest in the README](../README.md#1-docker-hub-recommended).
+The [Docker Hub Compose file](../compose.dockerhub.yaml) follows `chackl/you-shall-not-pass:prerelease` by default. To stay on a specific build, [verify its digest](#verify-a-signed-build) and set `YSNP_IMAGE` in the project's `.env`.
 
 ```sh
 docker pull chackl/you-shall-not-pass:prerelease
@@ -68,17 +68,24 @@ archive=ysnp-v0.1.0-linux-amd64-docker.tar.gz
 grep -F "  $archive" SHA256SUMS | sha256sum --check - && docker load --input "$archive"
 ```
 
-Set `YSNP_IMAGE=chackl/you-shall-not-pass:0.1.0-amd64` for this loaded image and skip the pull step below. The checksums detect damaged downloads. The signed in-app updater requires its own [verification and signing process](updates.md#prepare-and-restart).
+Set `YSNP_IMAGE` in the project's `.env` to the tag printed by `docker load`, for example `YSNP_IMAGE=chackl/you-shall-not-pass:0.1.0-amd64`. After preparing the Compose project below, use this command for every offline start to override `pull_policy: always`.
+
+```sh
+docker compose up -d --no-build --pull never ysnp
+```
+
+The checksums detect damaged downloads. The signed in-app updater requires its own [verification and signing process](updates.md#prepare-and-restart).
 
 ## Run an image without Git
 
-Use a private working directory on a supported Linux Docker host. Copy [compose.dockerhub.yaml](../compose.dockerhub.yaml) from the matching revision as `compose.yaml`. In the private project environment, set `YSNP_IMAGE=chackl/you-shall-not-pass:prerelease` to follow the prerelease channel or use the verified digest above to pin a build. Select `YSNP_DATA_DIR` explicitly for existing storage. The default is `./data`. Check the directory before starting, since Docker can create a missing bind path.
+Use a private working directory on a supported Linux Docker host. Follow the [Docker Hub installation instructions](../README.md#1-docker-hub-recommended) to download `compose.yaml` or update an existing copy. Select `YSNP_DATA_DIR` explicitly for existing storage. The default is `./data`. Check the directory before starting, since Docker can create a missing bind path.
 
 Keep ports 81 and 82 on trusted networks. Publish both TCP and UDP for client HTTP/3 and add any stream ports. Confirm Landlock ABI 3 or later and seccomp support. Keep the read-only root, restricted capabilities, no-new-privileges policy and tmpfs configuration.
 
+With `pull_policy: always`, Compose checks Docker Hub on each `up`, even if the image is cached. For a [locally loaded archive](#download-an-archive), add `--pull never` to the `up` command.
+
 ```sh
 docker compose config --quiet
-docker compose pull --policy always ysnp
 docker compose up -d --no-build ysnp
 docker compose ps ysnp
 docker compose logs --tail 30 ysnp
@@ -94,4 +101,4 @@ Retain the Compose project name, verified image digest, storage path, named volu
 
 Before pulling a new prerelease or switching digests, verify a [backup](backup.md) and review any [selected application or Angie patch](updates.md#persistence-and-recovery). Record the old image and the exact Compose settings. Keep the `:prerelease` tag or update the pinned digest in the same project, then pull the image and recreate `ysnp` with the commands above. Recheck TLS, sign-in rules, streams and monitoring before restoring public access.
 
-The source-based `./upgrade.sh` builds the local image from a checkout. For this image-only procedure use the supplied digest and Compose file. A signed application update is a separate operation with its own [verification requirements](updates.md#prepare-and-restart).
+The source-based `./upgrade.sh` builds the local image from a checkout. A signed application update is a separate operation with its own [verification requirements](updates.md#prepare-and-restart).

@@ -3,7 +3,7 @@
 The Docker service **`ysnp` runs Angie OSS and five Rust executables in one container**. Public handles browser sign-in. Management serves the private console and API and imports NGINX Proxy Manager snapshots. The supervisor manages processes, backups and updates. The certificate service issues and renews TLS certificates. Relay forwards TCP and UDP traffic.
 
 > [!WARNING]
-> **[Prerelease v0.1.0](https://github.com/chackl1990/you-shall-not-pass/releases/tag/v0.1.0)** is for testing. Start on a dedicated Linux test host. Keep a separate, verified backup before letting this build write to an existing installation. Use an isolated copy for rehearsals. Restrict management and metrics to trusted networks before starting Docker. Read the [anonymized security audit](docs/security-audit-v0.1.0.md). An independent human audit is still outstanding.
+> **[Prerelease builds](https://github.com/chackl1990/you-shall-not-pass/releases)** are for testing. Start on a dedicated Linux test host. Keep a separate, verified backup before letting a prerelease write to an existing installation. Use an isolated copy for rehearsals. Restrict management and metrics to trusted networks before starting Docker. Read the [anonymized security audit](docs/security-audit-v0.1.0.md). An independent human audit is still outstanding.
 
 [Install](#installation) · [Reuse existing data](#reuse-an-existing-data-directory) · [First administrator](#first-administrator) · [Updates](#backups-and-updates) · [Operator commands](#operator-commands) · [Architecture](#architecture) · [NPM import](#migrate-from-npm) · [Guides](#operator-guides) · [License and use restrictions](#license)
 
@@ -17,32 +17,37 @@ Restrict [ports 81 and 82](#ports) to trusted networks before starting. If you a
 
 ### 1. Docker Hub (recommended)
 
-Use **`chackl/you-shall-not-pass:prerelease`** for the latest prerelease. Docker selects the AMD64 or ARM64 image with Angie and all five Rust executables.
+The [Docker Hub Compose file](compose.dockerhub.yaml) uses **`chackl/you-shall-not-pass:prerelease`** by default. Docker selects the AMD64 or ARM64 image with Angie and all five Rust executables.
 
-In a new, empty private directory, download the [Compose file](https://github.com/chackl1990/you-shall-not-pass/blob/v0.1.0/compose.dockerhub.yaml) for the [v0.1.0 prerelease](https://github.com/chackl1990/you-shall-not-pass/releases/tag/v0.1.0) and save the image reference in `.env`.
+**New installation.** Download the file into an empty private directory, then [start the service](#pull-and-start-the-image).
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/chackl1990/you-shall-not-pass/v0.1.0/compose.dockerhub.yaml -o compose.yaml
-printf '%s\n' 'YSNP_IMAGE=chackl/you-shall-not-pass:prerelease' > .env
+curl -fsSL https://raw.githubusercontent.com/chackl1990/you-shall-not-pass/main/compose.dockerhub.yaml -o compose.yaml
 ```
 
-The `prerelease` tag moves when a newer preview ships. Check the [release notes](https://github.com/chackl1990/you-shall-not-pass/releases) for Compose changes before upgrading. To keep the signed `v0.1.0` build, [verify the image](docs/dockerhub.md#verify-a-signed-build) and use this line in `.env` instead.
+**Existing Docker Hub installation.** Check the [release notes](https://github.com/chackl1990/you-shall-not-pass/releases) and [back up your data](#backups-and-updates). Edit just `image` and `pull_policy` under the existing `ysnp` service in `compose.yaml`. Keep your ports, volumes and other settings.
 
-```dotenv
-YSNP_IMAGE=chackl/you-shall-not-pass@sha256:d76ebd9a58c2b32c2f09520b14254bddb0ae30681ced1af4dbfc6e04abf31b4b
+```yaml
+services:
+  ysnp:
+    image: ${YSNP_IMAGE:-chackl/you-shall-not-pass:prerelease}
+    pull_policy: always
 ```
+
+If your shell or `.env` already sets `YSNP_IMAGE`, it overrides the default. Use `YSNP_IMAGE=chackl/you-shall-not-pass:prerelease` there to follow the latest prerelease, or [pin a verified digest](docs/dockerhub.md#verify-a-signed-build) to stay on one build.
 
 #### Pull and start the image
 
-Use `--policy always` so Compose checks Docker Hub even if an older image with the same tag is cached locally.
+With `pull_policy: always`, each `docker compose up` checks Docker Hub even when the image is already present locally. Run these commands in the Compose project directory.
 
 ```sh
 docker compose config --quiet
-docker compose pull --policy always ysnp
 docker compose up -d --no-build ysnp
 ```
 
-The default data directory is `./data`. Continue with [First administrator](#first-administrator). For other versions or offline installation from a GitHub release archive, see the [image installation guide](docs/dockerhub.md).
+To download the image without changing the running container, use `docker compose pull ysnp`. Run the `up` command above when you are ready to apply it.
+
+The default data directory is `./data`. On a new installation, continue with [First administrator](#first-administrator). For other versions or offline installation from a GitHub release archive, see the [image installation guide](docs/dockerhub.md).
 
 ### 2. Self-build from source
 
@@ -89,7 +94,7 @@ For an existing **YouShallNotPass** installation, keep the complete directory, i
 
 The host controls its mount ownership, mode and ACLs. The gateway does not require a fixed UID or mode at `/data` and does not change it. Keep the directory on trusted storage with a working write path and SQLite locking. Host-side access to the master key and backups gives access to the installation. Keep those files private. Keep `/data` outside the source tree when possible.
 
-**For Docker Hub installations**, set `YSNP_DATA_DIR` to the absolute path of the copied directory in the same `.env` as `YSNP_IMAGE` before starting the service. Check that the directory exists and contains the expected files. Docker can create an empty directory if you mistype the path. For an existing Compose project, preserve its name, volumes and overrides as described in [Storage and upgrades](docs/dockerhub.md#storage-and-upgrades).
+**For Docker Hub installations**, set `YSNP_DATA_DIR` to the absolute path of the copied directory in the project's `.env` before starting the service. Check that the directory exists and contains the expected files. Docker can create an empty directory if you mistype the path. For an existing Compose project, preserve its name, volumes and overrides as described in [Storage and upgrades](docs/dockerhub.md#storage-and-upgrades).
 
 **For a self-build on a separate test host**, mount the copied host directory. For example, when the host directory is `/data`, use
 
@@ -454,7 +459,7 @@ Remove the snapshot after review by recreating the service with the original pro
 
 Save an offline backup and keep the same Compose project.
 
-**For Docker Hub installations**, repeat the [pull and start commands](#pull-and-start-the-image) with your existing Compose files to follow `:prerelease`. If you pinned a digest, update `YSNP_IMAGE` in `.env` to the new verified digest first. See [Storage and upgrades](docs/dockerhub.md#storage-and-upgrades).
+**For Docker Hub installations**, [update the service settings](#1-docker-hub-recommended) once if your Compose file still uses `pull_policy: missing`. Then repeat the [pull and start commands](#pull-and-start-the-image) to follow `:prerelease`. If you pinned a digest, update `YSNP_IMAGE` in `.env` to the new verified digest first. See [Storage and upgrades](docs/dockerhub.md#storage-and-upgrades).
 
 **For self-builds**, [switch to `main`](docs/updates.md#switch-to-main) first if your checkout still tracks `rust-dev`. Then update the checkout and rebuild.
 

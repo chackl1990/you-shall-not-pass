@@ -35,6 +35,7 @@ pub const KINDS: &[&str] = &[
     "user_lists",
     "members",
     "lists",
+    "filters",
     "locks",
     "settings",
 ];
@@ -51,6 +52,7 @@ const REFERENCES: &[(&str, &[&str])] = &[
             "metrics_allow_ids",
         ],
     ),
+    ("filters", &["filter_ids"]),
     ("users", &["manager_ids"]),
     ("user_lists", &["user_list_ids", "list_id"]),
     (
@@ -354,6 +356,10 @@ impl Context<'_> {
                     }
                 }
             }
+            "filters" => {
+                self.admin()?;
+                crate::filters::prepare_set(self.db, &mut row, &old)?;
+            }
             "lists" => {
                 normalize_list(&mut row)?;
                 validate_network(self.db, &row)?;
@@ -518,14 +524,20 @@ impl Context<'_> {
                         })
                     };
                     if referenced(&source)
-                        || source["locations"]
-                            .as_array()
-                            .is_some_and(|a| a.iter().any(|v| referenced(&v["access"])))
+                        || source["locations"].as_array().is_some_and(|a| {
+                            a.iter().any(|v| {
+                                referenced(&v["access"]) || (kind == "filters" && referenced(v))
+                            })
+                        })
                     {
                         return Err("resource still referenced".into());
                     }
                 }
             }
+        }
+        if kind == "filters" {
+            self.db
+                .execute("DELETE FROM filter_hits WHERE filter_id=?", [n])?;
         }
         managed::delete(self.db, kind, n)?;
         self.audit("Deleted", &format!("{kind}:{n}"))?;
@@ -756,6 +768,16 @@ pub fn execute(dir: &Path, lease: &Lease, name: &str, kind: &str, change: Change
                 old.as_object_mut().ok_or("bad revision")?.retain(|k, _| {
                     k == "id" || k == "totp_keys" || fields::keys(kind).contains(&k.as_str())
                 });
+                if kind == "hosts" {
+                    old.as_object_mut()
+                        .unwrap()
+                        .entry("filter_ids")
+                        .or_insert(json!([]));
+                    old.as_object_mut()
+                        .unwrap()
+                        .entry("filter_code")
+                        .or_insert(json!(403));
+                }
                 if kind == "hosts" && old["type"] == "proxy" {
                     if old.get("upstream_http_version").is_none() {
                         old["upstream_http_version"] = json!("1.1");

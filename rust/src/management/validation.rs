@@ -43,7 +43,7 @@ pub(super) fn field(k: &str, v: &Value) -> Result<()> {
                     })
                 })
         })
-    } else if matches!(k, "locations" | "totp_keys") {
+    } else if matches!(k, "locations" | "totp_keys" | "filter_rules") {
         v.as_array()
             .is_some_and(|list| list.len() <= 256 && list.iter().all(Value::is_object))
     } else if k == "tuning" {
@@ -449,6 +449,9 @@ impl Context<'_> {
                     return Err("invalid location destination".into());
                 }
             }
+            for id in crate::filters::ids(route)? {
+                get(self.db, "filters", id)?;
+            }
             let access = &route["access"];
             if access.is_null() {
                 if ["npm_access_list_id", "access_list_id"]
@@ -666,6 +669,10 @@ impl Context<'_> {
                     .is_some_and(|s| !s.trim().is_empty()))
         {
             return Err("invalid management console host".into());
+        }
+        crate::filters::code(row)?;
+        if !crate::filters::ids(row)?.is_empty() && row["type"] == "management" {
+            return Err("cannot filter the management console".into());
         }
         self.locations(row)?;
         let settings = get(self.db, "settings", 1)?;

@@ -117,11 +117,14 @@
     if (addDomain) addDomain.hidden = consoleHost;
     const custom = document.getElementById('custom-locations');
     if (custom) custom.hidden = !proxy;
+    const filtering = form.querySelector('input[name=filter_ids]:not([value=""])');
+    visible('filter_ids filter_code', !consoleHost || Boolean(filtering));
     const hint = id => document.getElementById(id);
     const locations = entry('locations') || '[]';
     const conflict = hint('console-conflict');
     if (conflict) {
-      const blocked = consoleHost && (field('manager_ids')?.selectedOptions.length > 0 ||
+      const blocked = consoleHost && (Boolean(filtering) ||
+        field('manager_ids')?.selectedOptions.length > 0 ||
         Boolean(entry('advanced')?.trim()) || !/^\s*\[\s*\]\s*$/.test(locations));
       conflict.hidden = !blocked;
       const save = form.querySelector('button[type=submit]');

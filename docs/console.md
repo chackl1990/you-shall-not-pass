@@ -48,6 +48,8 @@ Keep each domain in one enabled host record. Disjoint paths on the same domain m
 
 **Managers** assigns management accounts to a service. Management permission does not grant application access.
 
+**Request filters** assigns ordered [path rules](request-filters.md) and a deny response to the host. Administrators maintain reusable sets under **Access → Request filters** in the sidebar. Use **Advanced → Custom locations** for a separate order under a prefix.
+
 **Access** controls the network decision. **Login** selects authentication and eligible application user lists. For hosts, **Skip login for permitted clients on these lists** appears in Login immediately before **Skip OTP only · IP and network lists**. Streams keep the full login exception in Access. **Combine network and login** applies when a login method is active.
 
 | Network decision | AND | OR |

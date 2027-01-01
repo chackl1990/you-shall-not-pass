@@ -118,6 +118,7 @@ fn receive(s: &UnixDatagram, uid: u32, raw: &mut [u8]) -> Result<Option<usize>> 
     ))
 }
 struct Policy {
+    filters: BTreeMap<String, (i64, usize, String, String)>,
     enabled: bool,
     details: bool,
     errors: bool,
@@ -134,6 +135,39 @@ impl Policy {
     fn load(lease: &Lease) -> Result<Self> {
         lease.read(Path::new(DATA), |db, _| {
             let settings = managed::get(db, "settings", 1)?;
+            let mut filters = BTreeMap::new();
+            for row in managed::all(db, "filters")? {
+                let id = id(&row)?;
+                let Ok(epoch) = crate::filters::epoch(&row) else {
+                    continue;
+                };
+                let name = row["name"]
+                    .as_str()
+                    .unwrap_or("")
+                    .chars()
+                    .filter(|c| c.is_alphanumeric() || " ._-".contains(*c))
+                    .take(80)
+                    .collect::<String>();
+                let defaults = (row["filter_default"] == "deny").then_some((0, "deny"));
+                let rules = row["filter_rules"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .take(64)
+                    .enumerate()
+                    .filter_map(|(i, r)| Some((i + 1, r["action"].as_str()?)));
+                for (i, action) in defaults.into_iter().chain(rules) {
+                    if matches!(
+                        action,
+                        "allow" | "deny" | "log" | "not_found" | "redirect" | "drop"
+                    ) {
+                        filters.insert(
+                            format!("{action}_{id}_{i}_{epoch}"),
+                            (id, i, epoch.into(), format!("{name} #{id}/{i} {action}")),
+                        );
+                    }
+                }
+            }
             let mut labels = BTreeMap::new();
             let mut names = BTreeMap::new();
             let mut scopes = BTreeMap::new();
@@ -189,6 +223,7 @@ impl Policy {
             let mut markers: Vec<_> = config::MARKERS.split('|').map(str::to_string).collect();
             markers.extend(config::markers(&settings)?);
             Ok(Self {
+                filters,
                 enabled: settings["monitoring_enabled"] != false,
                 details: settings["access_log"] != false,
                 errors: settings["persist_errors"] != false,
@@ -299,6 +334,8 @@ struct Event {
     #[serde(default)]
     block: String,
     #[serde(default)]
+    filter: String,
+    #[serde(default)]
     url: String,
 }
 pub(super) fn protocol(raw: &str) -> bool {
@@ -352,6 +389,7 @@ struct State {
     dirty: bool,
     traffic: bool,
     recent_dirty: bool,
+    filter_hits: crate::filters::Hits,
     totals: BTreeMap<(i64, String), [u64; 5]>,
     errors: BTreeMap<(i64, &'static str, &'static str), u64>,
     hellos: BTreeMap<u64, (u64, String, i64)>,
@@ -515,6 +553,21 @@ impl State {
                 }
             }
         }
+        let mut filter = None;
+        if !stream
+            && key.starts_with("hosts:")
+            && !row.filter.is_empty()
+            && let Some((id, i, epoch, label)) = p.filters.get(&row.filter)
+        {
+            if self.filter_hits.len() < 32768 {
+                let hits = self
+                    .filter_hits
+                    .entry((*id, *i, epoch.clone()))
+                    .or_default();
+                *hits = hits.saturating_add(1);
+            }
+            filter = Some(label);
+        }
         let Some(ip) = peer else { return };
         let persist = self.since.get(key).is_some_and(|start| *start <= at);
         if !persist && (!p.details || service.is_some_and(|s| s["access_log"] == false)) {
@@ -530,6 +583,9 @@ impl State {
         let code = code.unwrap_or_else(|| country(ip));
 
         let mut out = json!({"at":at,"scope":key,"status":row.status,"ip":ip,"method":method,"bytes":row.bytes,"received":row.received,"country":code});
+        if let Some(label) = filter {
+            out["filter"] = json!(label);
+        }
         if protocol(&row.scheme) {
             out["scheme"] = json!(row.scheme)
         }
@@ -733,6 +789,7 @@ impl State {
                     source: String::new(),
                     scheme: String::new(),
                     block: String::new(),
+                    filter: String::new(),
                     url: String::new(),
                 },
                 at,
@@ -792,10 +849,11 @@ impl State {
                 eprintln!("Could not write access events. Check log storage.")
             }
         }
-        if self.totals.is_empty() && self.errors.is_empty() {
+        if self.totals.is_empty() && self.errors.is_empty() && self.filter_hits.is_empty() {
             return Ok(());
         }
         lease.write(Path::new(DATA), |db, _| {
+            crate::filters::flush(db,&self.filter_hits)?;
             if !self.totals.is_empty() {
                 let mut hours = db.prepare(
                     "INSERT INTO http_hours(at,scope,requests,client_errors,server_errors,bytes,received)
@@ -819,6 +877,7 @@ impl State {
             Ok(())
         })?;
         self.totals.clear();
+        self.filter_hits.clear();
         self.errors.clear();
         Ok(())
     }
@@ -967,7 +1026,11 @@ pub fn serve(fd: i32) -> Result<()> {
             0
         } else if state.dirty {
             1000i32.saturating_sub(last_snapshot.elapsed().as_millis().min(1000) as i32)
-        } else if state.pending.is_empty() && state.totals.is_empty() && state.errors.is_empty() {
+        } else if state.pending.is_empty()
+            && state.totals.is_empty()
+            && state.errors.is_empty()
+            && state.filter_hits.is_empty()
+        {
             60000
         } else {
             (policy.interval as i32 * 1000 - (last_flush.elapsed().as_millis().min(60000) as i32))
@@ -1086,6 +1149,7 @@ mod tests {
     }
     fn policy() -> Policy {
         Policy {
+            filters: BTreeMap::new(),
             enabled: true,
             details: true,
             errors: true,
@@ -1105,6 +1169,28 @@ mod tests {
             3600,
             p,
         );
+    }
+    #[test]
+    fn filter_log_and_anonymous_hits_accept_only_known_tokens() {
+        let mut p = policy();
+        p.filters.insert(
+            "deny_8_1_0123456789abcdef".into(),
+            (8, 1, "0123456789abcdef".into(), "Example #8/1 deny".into()),
+        );
+        let mut state = State::default();
+        state.refresh(&p, 0);
+        let mut event = json!({"ip":"192.0.2.1","method":"GET","bytes":12,"status":410,"scope":"hosts:1","filter":"deny_8_1_0123456789abcdef"});
+        observe(&mut state, &p, "access", &event.to_string());
+        assert_eq!(
+            serde_json::from_slice::<Value>(state.recent.back().unwrap()).unwrap()["filter"],
+            "Example #8/1 deny"
+        );
+        event["ip"] = json!("");
+        observe(&mut state, &p, "access", &event.to_string());
+        event["filter"] = json!("invalid");
+        observe(&mut state, &p, "access", &event.to_string());
+        assert_eq!(state.filter_hits.values().copied().collect::<Vec<_>>(), [2]);
+        assert_eq!(state.recent.len(), 1);
     }
     #[test]
     fn anonymous_count_without_logging_and_no_backfill() {

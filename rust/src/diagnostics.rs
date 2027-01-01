@@ -15,6 +15,9 @@ pub use upstream::Input;
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    FilterTest {
+        input: Value,
+    },
     List {
         entries: String,
     },
@@ -108,6 +111,7 @@ pub fn run(data: &Path, lease: &Lease, actor: &str, command: Command) -> Result<
         .read(data, |db, _| {
             managed::admin(db, actor)?;
             match &command {
+                FilterTest {input} => Ok(Some(crate::filters::test(db,input).unwrap_or_else(|_|json!({"result":"Invalid test. Check the rules, order and normalized path."})))),
                 CertificateStatus => {
                     let mut out = json!({});
                     for row in managed::all(db, "certificates")? {

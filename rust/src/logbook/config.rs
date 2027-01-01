@@ -107,10 +107,10 @@ map "$gate_log_scope:$uri" $event_needed {
   "admin:/metrics" 0;
   "admin:/monitoring/live" 0;
 }
-log_format safe escape=json '{"scope":"$gate_log_scope","ip":"$event_ip","method":"$event_method","bytes":$body_bytes_sent,"duration":$request_time,"long_lived":$log_long_lived,"status":$status,"url":"$event_url","received":$request_length,"source":"$log_source","scheme":"$log_protocol$log_proxy_suffix","block":"$event_block"}';
+log_format safe escape=json '{"scope":"$gate_log_scope","ip":"$event_ip","method":"$event_method","bytes":$body_bytes_sent,"duration":$request_time,"long_lived":$log_long_lived,"status":$status,"url":"$event_url","received":$request_length,"source":"$log_source","scheme":"$log_protocol$log_proxy_suffix","block":"$event_block"@FILTER@}';
 access_log syslog:server=unix:/run/config/events.sock,nohostname,tag=ysnp_access,severity=info safe if=$event_needed;
 "#;
-pub fn directives(data: &GatewayData) -> Result<String> {
+pub fn directives(data: &GatewayData, filtered: bool) -> Result<String> {
     let s = &data.settings;
     if s["monitoring_enabled"] == false {
         return Ok("access_log off;\n".into());
@@ -177,6 +177,14 @@ pub fn directives(data: &GatewayData) -> Result<String> {
         }
     }
     Ok(FORMAT
+        .replace(
+            "@FILTER@",
+            if filtered {
+                r#","filter":"$ysnp_filter""#
+            } else {
+                ""
+            },
+        )
         .replace("@MARKERS@", &format!("{MARKERS}{extra}"))
         .replace("@ALL@", if all { "1" } else { "0" })
         .replace("@MAPS@", &maps)
@@ -196,12 +204,12 @@ fn raw_stream_logging_does_not_change_the_http_configuration() {
         "locks": [], "members": [], "user_lists": [], "certificates": []
     }))
     .unwrap();
-    let original = directives(&data).unwrap();
+    let original = directives(&data, false).unwrap();
     data.streams
         .push(json!({"id":7, "login":"none", "persist_access_log":true}));
-    assert_eq!(directives(&data).unwrap(), original);
+    assert_eq!(directives(&data, false).unwrap(), original);
     data.streams[0]["login"] = json!("gui");
-    assert!(directives(&data).unwrap().contains("streams:7 "));
+    assert!(directives(&data, false).unwrap().contains("streams:7 "));
     data.streams[0]["enabled"] = json!(false);
-    assert_eq!(directives(&data).unwrap(), original);
+    assert_eq!(directives(&data, false).unwrap(), original);
 }

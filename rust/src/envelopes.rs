@@ -60,6 +60,7 @@ pub fn editor(path: &str) -> bool {
             | "/users"
             | "/user-lists"
             | "/user_lists"
+            | "/filters"
             | "/lists"
             | "/config"
             | "/monitoring"

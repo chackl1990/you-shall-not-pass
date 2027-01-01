@@ -1529,6 +1529,7 @@ fn disabled_and_protected_names_never_become_public() -> Result<()> {
     let host = json!({"id":4,"enabled":true,"domains":["test.local"],"type":"proxy","target":"127.0.0.1","scheme":"http","port":8080});
     let mut data = GatewayData {
         stream_edit: false,
+        filters: vec![],
         settings: json!({}),
         hosts: vec![host.clone()],
         streams: vec![],

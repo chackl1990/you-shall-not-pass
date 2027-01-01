@@ -98,8 +98,11 @@ fn auth(index: usize) -> String {
     )
 }
 fn guarded(target: &str, index: usize, location: &str) -> String {
+    guarded_with_filter(target, index, location, "")
+}
+fn guarded_with_filter(target: &str, index: usize, location: &str, filter: &str) -> String {
     format!(
-        "location {location} {{\n{}root /;\ntry_files /_ysnp_absent @{target};\n}}\n",
+        "location {location} {{\n{}{filter}root /;\ntry_files /_ysnp_absent @{target};\n}}\n",
         auth(index)
     )
 }
@@ -734,7 +737,40 @@ fn location_effective(row: &Value, route: &Value, policy: &Value, index: usize) 
     Ok(target)
 }
 
+// Evaluate the original normalized path in the public location. Terminal
+// actions pass through the same auth_request before producing a response.
+fn filter_guard(
+    filters: &crate::filters::Maps,
+    host: &Value,
+    route: &Value,
+    i: usize,
+    errors: &str,
+    internal: &mut String,
+) -> Result<String> {
+    let Some(var) = filters.var(host, route)? else {
+        return Ok(String::new());
+    };
+    if internal.is_empty() {
+        let code = crate::filters::code(host)?;
+        let body = if code == 444 { "" } else { " 'Request failed'" };
+        writeln!(
+            internal,
+            "location @ysnp_filter_result {{\nabsolute_redirect off;\nif ($ysnp_filter ~ ^drop_) {{ return 444; }}\nif ($ysnp_filter ~ ^not_found_) {{ return 404 'Request failed'; }}\n{}return {code}{body};\n}}",
+            filters.redirects
+        )?;
+    }
+    writeln!(
+        internal,
+        "location = /_nrg/filter/{i} {{\ninternal;\n{}{errors}\nroot /;\ntry_files /_ysnp_absent @ysnp_filter_result;\n}}",
+        auth(i)
+    )?;
+    Ok(format!(
+        "set $ysnp_filter {var};\nif ($ysnp_filter ~ ^(deny|not_found|redirect|drop)_) {{ rewrite ^ /_nrg/filter/{i} last; }}\n"
+    ))
+}
+
 struct Renderer<'a> {
+    filters: crate::filters::Maps,
     legacy_basic: bool,
     local: LocalAddresses,
     settings: &'a Value,
@@ -898,6 +934,7 @@ impl Renderer<'_> {
                     super::published_suffix(443)
                 )?;
             }
+            let mut internal = String::new();
             let mut server = String::from("server {\n");
             if !force {
                 server += &listen(80, "", self.ipv6);
@@ -1015,8 +1052,17 @@ return 401 'Request failed';
                         if (responses.maintenance || pool) && !extra.text.is_empty() {
                             return Err("incompatible location directives".into());
                         }
+                        let errors = if own.is_some() {
+                            let errors = responses.errors(false, self.status == "444", false);
+                            if basic { basic_errors(&errors) } else { errors }
+                        } else {
+                            String::new()
+                        };
+                        let filter =
+                            filter_guard(&self.filters, row, route, *i, &errors, &mut internal)?;
                         for (matched, uri) in mappings(route, &prefixes)? {
                             writeln!(server, "location {matched} {{\n{}", auth(*i))?;
+                            server += &filter;
                             if basic && self.legacy_basic {
                                 writeln!(server, "auth_delay {}s;", basic_delay(self.settings)?)?;
                             }
@@ -1091,7 +1137,8 @@ return 401 'Request failed';
                         }
                     }
                 } else {
-                    server += &guarded("ysnp_destination", 0, "/");
+                    let filter = filter_guard(&self.filters, row, row, 0, "", &mut internal)?;
+                    server += &guarded_with_filter("ysnp_destination", 0, "/", &filter);
                     let action = if row["type"] == "dead" {
                         "return 404;".to_string()
                     } else {
@@ -1100,6 +1147,7 @@ return 401 'Request failed';
                     writeln!(server, "location @ysnp_destination {{ {action} }}")?;
                 }
             }
+            server += &internal;
             server += "}\n";
             self.result.config += &upgrade;
             self.result.config += &server;
@@ -1162,7 +1210,9 @@ fn render_config(data: &GatewayData, ipv6: bool, legacy_basic: bool) -> Result<R
         result.config +=
             &native_metrics(data.hosts.iter().filter(active).count() + portals.len() + 1);
     }
-    result.config += &crate::logbook::directives(data)?;
+    let filters = crate::filters::Maps::new(&data.filters, &data.hosts)?;
+    result.config += &filters.config;
+    result.config += &crate::logbook::directives(data, !filters.config.is_empty())?;
     let custom = Snippet::parse(field(s, "advanced_http", "")?)?;
     // The console and gateway forward enough distinct headers to exceed
     // Angie's default hash buckets. Respect each operator override separately.
@@ -1183,6 +1233,7 @@ fn render_config(data: &GatewayData, ipv6: bool, legacy_basic: bool) -> Result<R
     let local = LocalAddresses::read()?;
     result.config += &defaults(&local, s, status, quic, native, ipv6, &mut result.files)?;
     let mut renderer = Renderer {
+        filters,
         legacy_basic,
         local,
         settings: s,
@@ -1419,5 +1470,41 @@ auth_delay 12s;"#
         assert!(!old.contains("@ysnp_basic_reply"));
         assert!(old.contains("auth_delay 12s;"));
     }
+    Ok(())
+}
+
+#[test]
+fn request_filters_share_maps_and_preserve_location_authorization() -> Result<()> {
+    let mut data: GatewayData = serde_json::from_value(json!({
+        "settings":{"monitoring_enabled":true},
+        "hosts":[{"id":1,"type":"proxy","domains":["web.test"],"target":"127.0.0.1","port":27885,
+                  "filter_ids":[10,11],"filter_code":410,"locations":[
+                    {"path":"/custom/","scheme":"http","target":"127.0.0.1","port":27885,
+                     "filter_ids":[11],"access":{"login":"none","default_rule":"deny"}},
+                    {"path":"/inherit/","scheme":"http","target":"127.0.0.1","port":27885}]},
+                 {"id":2,"type":"dead","domains":["gone.test"],"filter_ids":[11]}],
+        "filters":[{"id":10,"filter_default":"allow","filter_epoch":"1234567890abcdef","filter_rules":[
+            {"pattern":"*/safe.php","case_sensitive":true,"action":"allow"},
+            {"pattern":"/safe.php","case_sensitive":true,"action":"allow"},
+            {"pattern":"/one/*","case_sensitive":false,"action":"deny"},
+            {"pattern":"/old/**","case_sensitive":true,"action":"redirect","target":"/new"},
+            {"pattern":"/drop","case_sensitive":true,"action":"drop"},
+            {"pattern":"/watch","case_sensitive":true,"action":"log"}]},
+            {"id":11,"filter_default":"allow","filter_epoch":"abcdef0123456789","filter_rules":[
+            {"pattern":"*.php","case_sensitive":false,"action":"deny"},
+            {"pattern":"~ ^/api/v[0-9]+/","case_sensitive":true,"action":"not_found"}]}],
+        "streams":[], "lists":[], "locks":[], "members":[], "user_lists":[], "certificates":[]
+    }))?;
+    let config = render(&data, false)?.config;
+    assert_eq!(config.matches("map $uri $ysnp_rf_11 ").count(), 1);
+    assert!(config.contains("set $ysnp_filter $ysnp_rf_11;"));
+    assert!(config.contains("location = /_nrg/filter/1 {\ninternal;\nauth_request /_nrg/check/1;"));
+    assert!(config.contains("return 410 'Request failed';"));
+    assert!(config.contains(r#""filter":"$ysnp_filter""#));
+    assert_eq!(config.matches("location @ysnp_filter_result {").count(), 2);
+    data.hosts[0]["filter_ids"] = json!([999]);
+    assert!(render(&data, false).is_err());
+    data.hosts.clear();
+    assert!(!render(&data, false)?.config.contains("$ysnp_filter"));
     Ok(())
 }

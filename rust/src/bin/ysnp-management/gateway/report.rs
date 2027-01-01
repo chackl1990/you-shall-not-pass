@@ -309,6 +309,7 @@ mod tests {
     fn sample() -> GatewayData {
         GatewayData {
             stream_edit: false,
+            filters: vec![],
             settings: json!({}),
             hosts: vec![
                 json!({"id":11,"enabled":true,"domains":["private.test"],"type":"proxy","target":"127.0.0.1","scheme":"http","port":20003}),

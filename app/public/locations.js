@@ -37,6 +37,7 @@
     }
     if (!['http', 'https', undefined].includes(route.scheme)) return false;
     if (route.port !== undefined && !['number', 'string'].includes(typeof route.port)) return false;
+    if ('filter_ids' in route && (!Array.isArray(route.filter_ids) || !route.filter_ids.every(numberId))) return false;
     const a = route.access;
     if (a == null) return !Number(route.npm_access_list_id) && !Number(route.access_list_id);
     if (!object(a)) return false;
@@ -149,6 +150,7 @@
     const group = 'location-' + nextGroup++ + '-';
     const row = template.content.firstElementChild.cloneNode(true);
     row.open = expanded;
+    window.locationFilters?.(row.querySelector('.loc-filters'), route, sync);
     row.querySelector('.loc-directives').open = !!route.advanced;
     for (const input of row.querySelectorAll('[data-loc]')) {
       const key = input.dataset.loc;

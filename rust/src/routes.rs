@@ -512,6 +512,7 @@ fn eligible(host: &Value, settings: &Value) -> Result<()> {
         || [
             "advanced",
             "locations",
+            "filter_ids",
             "certificate_id",
             "access",
             "user_ids",

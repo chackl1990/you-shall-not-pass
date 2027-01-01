@@ -725,7 +725,10 @@ fn static_content(path: &str) -> Option<(&'static str, &'static str, &'static st
         "/_gate/monitoring.css" => asset!("text/css", public!("monitoring.css")),
         "/_gate/choices.css" => asset!("text/css", include_str!("choices.css")),
         "/_gate/choices.js" => asset!("text/javascript", include_str!("choices.js")),
-        "/_gate/forms.js" => asset!("text/javascript", include_str!("forms.js")),
+        "/_gate/forms.js" => asset!(
+            "text/javascript",
+            concat!(include_str!("filters.js"), "\n", include_str!("forms.js"))
+        ),
         "/_gate/gate.js" => asset!("text/javascript", include_str!("workspace.js")),
         "/_gate/mark.svg" => asset!("image/svg+xml", public!("mark.svg")),
         "/_gate/icon.svg" => asset!("image/svg+xml", public!("icon.svg")),

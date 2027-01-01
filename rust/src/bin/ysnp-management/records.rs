@@ -6,6 +6,7 @@ use ysnp::management::{self, Change, fields, resource};
 
 pub(super) fn kind(path: &str) -> Option<&'static str> {
     match path {
+        "/filters" => Some("filters"),
         "/hosts" => Some("hosts"),
         "/streams" => Some("streams"),
         "/users" => Some("users"),
@@ -27,6 +28,7 @@ fn uri(kind: &str) -> String {
 fn title(kind: &str) -> &'static str {
     match kind {
         "hosts" => "Hosts",
+        "filters" => "Request filters",
         "streams" => "Streams",
         "users" => "Management users",
         "user_lists" => "User lists",
@@ -188,7 +190,7 @@ fn input(form: &BTreeMap<String, String>, kind: &str) -> Result<Value> {
             } else {
                 json!(s.parse::<i64>()?)
             }
-        } else if matches!(k, "locations" | "tuning") {
+        } else if matches!(k, "locations" | "tuning" | "filter_rules") {
             if s.is_empty() {
                 if k == "locations" {
                     json!([])
@@ -236,6 +238,20 @@ fn input(form: &BTreeMap<String, String>, kind: &str) -> Result<Value> {
 
 fn options(kind: &str, k: &str) -> Vec<(&'static str, &'static str)> {
     match k {
+        "filter_default" => vec![
+            ("allow", "Continue to the next set"),
+            ("deny", "Deny with host response"),
+        ],
+        "filter_code" => vec![
+            ("403", "403 · Forbidden"),
+            ("404", "404 · Not found"),
+            ("410", "410 · Gone"),
+            ("418", "418"),
+            ("429", "429 · Too many requests"),
+            ("444", "444 · Close connection"),
+            ("451", "451 · Unavailable for legal reasons"),
+            ("503", "503 · Service unavailable"),
+        ],
         "type" if kind == "hosts" => vec![
             ("proxy", "Proxy host"),
             ("redirect", "Redirection"),
@@ -356,6 +372,7 @@ fn section(kind: &str, k: &str) -> &'static str {
         {
             "Error pages / codes"
         }
+        "filter_ids" | "filter_code" => "Request filters",
         "error_page_mode" | "error_html" => "Error pages",
         "auth_certificate_id"
         | "stream_tls"
@@ -452,6 +469,37 @@ fn render_field(
     view: &Value,
     admin: bool,
 ) -> Result<()> {
+    if k == "filter_ids" {
+        write!(
+            out,
+            r#"<section class="col-12" data-field="filter_ids"><h3>Filter sets in evaluation order</h3>
+<p class="text-secondary">The first match wins. Locations with their own sets replace this order. Access checks still apply.</p>
+<div id="filter-order" data-admin="{admin}" data-sets="{}"><input type="hidden" name="filter_ids" value="">"#,
+            escape(&view["filters"].to_string())
+        )?;
+        for id in ysnp::filters::ids(row)? {
+            write!(
+                out,
+                r#"<input type="hidden" name="filter_ids" value="{id}">"#
+            )?;
+        }
+        out.push_str("</div></section>");
+        return Ok(());
+    }
+    if k == "filter_rules" {
+        write!(
+            out,
+            r#"<section class="col-12"><h3>Path rules · {} hits</h3>
+<p>Angie checks the normalized path in order. Use <code>*.php</code> anywhere, <code>/*.php</code> at the root, <code>/admin/*</code> for one level and <code>/admin/**</code> for all levels. Start a regular expression with <code>~</code>.</p>
+<textarea class="form-control" rows="6" name="filter_rules" aria-label="Path rules" data-hits="{}">{}</textarea>
+<div id="filter-rules"></div>
+<p class="form-hint mt-2">Allow and Log only stop filtering. Access checks still apply. Counters reflect the saved rules and reset when rules or the default change. Monitoring is required.</p></section>"#,
+            view["hits"]["total"].as_u64().unwrap_or(0),
+            escape(&view["hits"].to_string()),
+            escape(&row[k].to_string())
+        )?;
+        return Ok(());
+    }
     if admin && kind == "hosts" && k == "locations" {
         return locations(out, row, view);
     }
@@ -461,6 +509,9 @@ fn render_field(
     }
     let v = &row[k];
     let label = match (kind, k) {
+        ("hosts", "filter_code") => "Response for Deny".to_string(),
+        ("filters", "name") => "Filter set name".to_string(),
+        ("filters", "filter_default") => "If no rule matches".to_string(),
         ("hosts" | "streams", "name") => "Service name".to_string(),
         ("hosts", "domains") => "Domains / Sources".to_string(),
         ("hosts", "http3") => "HTTP/3".to_string(),
@@ -774,6 +825,9 @@ fn render_field(
             )?;
         }
     }
+    if k == "filter_code" {
+        out.push_str(r#"<div class="form-hint">Used for Deny in host and location sets. 444 closes the connection without a response.</div>"#);
+    }
     if kind == "settings" && k == "blocked_response" {
         out.push_str(r#"<div class="form-hint">Applies to blocked IP addresses and denied requests. With 444, Angie closes the connection without sending an HTTP response.</div>"#);
     }
@@ -799,7 +853,7 @@ fn render_field(
     match k{
         "dns_servers" => out.push_str(r#"<div class="form-hint">Enter up to 16 IP addresses or <code>local</code> (system DNS), one per line. The first server returning addresses wins. Use only internal resolvers for private names.</div>"#),
         "proxy_dns_grace" => out.push_str(r#"<div class="form-hint">After the DNS record expires, keep the last valid proxy addresses for this long. The default is 300 seconds (5 minutes). Set 0 to stop trusting expired addresses immediately.</div>"#),
-        "type" if kind=="hosts" => out.push_str(r#"<div id="console-description" hidden class="form-hint">Public signs you in with a management account over HTTPS. This hostname is reserved for the console.</div><div id="console-conflict" class="alert alert-warning" role="alert" hidden>Remove assigned managers, custom locations and custom directives before changing the host to a management console.</div>"#),
+        "type" if kind=="hosts" => out.push_str(r#"<div id="console-description" hidden class="form-hint">Public signs you in with a management account over HTTPS. This hostname is reserved for the console.</div><div id="console-conflict" class="alert alert-warning" role="alert" hidden>Remove assigned managers, request filters, custom locations and custom directives before changing the host to a management console.</div>"#),
         "login" if kind=="hosts" => out.push_str(r#"<div id="console-login" hidden class="form-hint">Public always requires a management account and its configured second factor. Choose “Management account only” for a single sign-in. Other choices add a separate application login.</div>"#),
         "port" if kind=="hosts" => out.push_str(r#"<div id="console-port-hint" class="form-hint" hidden>To publish this management console on port 81, select Management console for the host type.</div>"#),
         "acme_port" => out.push_str(r#"<div class="form-hint" id="acme-routing"></div>"#),
@@ -1047,6 +1101,12 @@ fn list(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
         String::new()
     };
     let mut columns = match kind {
+        "filters" => vec![
+            ("name", "Name"),
+            ("count", "Rules"),
+            ("filter_default", "On miss"),
+            ("hits", "Hits"),
+        ],
         "hosts" => vec![
             ("name", "Name"),
             ("enabled", "Status"),
@@ -1086,7 +1146,7 @@ fn list(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
     if kind == "users" {
         columns.push(("admin", "Administrator"));
     }
-    if kind != "locks" && !resource(kind) {
+    if !matches!(kind, "locks" | "filters") && !resource(kind) {
         columns.push(("enabled", "Status"));
     }
     write!(
@@ -1166,7 +1226,7 @@ fn list(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
                         _ => value,
                     };
                 }
-                "type" | "login" | "connection_mode" => {
+                "type" | "login" | "connection_mode" | "filter_default" => {
                     if let Some((_, caption)) =
                         options(kind, k).iter().find(|(key, _)| row[k] == *key)
                     {
@@ -1582,6 +1642,7 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
         "Error pages / codes",
         "SSL/TLS",
         "Access",
+        "Request filters",
         "Login",
         "Managers",
         "Advanced",
@@ -1604,6 +1665,7 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
             "udp",
             "login",
             "cloudflare_only",
+            "filter_code",
             "default_rule",
             "conflict",
             "deny_ids",
@@ -1710,7 +1772,7 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
         if writable && kind == "lists" && row["type"] == "feed" && row["enabled"] != false {
             extra("refresh", "Refresh feed", "btn-outline-primary", "")?;
         }
-        if writable && kind != "locks" && !resource(kind) {
+        if writable && !matches!(kind, "filters" | "locks") && !resource(kind) {
             if row["enabled"] == true {
                 extra("disable", "Disable", "btn-outline-warning", "")?;
             } else {
@@ -1877,6 +1939,11 @@ impl Console {
         let change = match action {
             "save" => {
                 let attrs = input(e.input, kind)?;
+                if kind == "filters"
+                    && let Err(err) = ysnp::filters::validate(&attrs)
+                {
+                    return Ok(failure(Some(&err.to_string())));
+                }
                 if e.secret("password") != e.secret("confirm") {
                     return Ok(failure(None));
                 }
@@ -2000,5 +2067,53 @@ fn dns_settings_render_defaults_and_keep_resolver_order() -> Result<()> {
         json!(["local", "192.0.2.3", "2001:db8::1"])
     );
     assert_eq!(row["proxy_dns_grace"], 42);
+    Ok(())
+}
+
+#[test]
+fn filter_forms_preserve_order_and_offer_the_same_response_codes_as_angie() -> Result<()> {
+    let editor = Editor {
+        admin: true,
+        confirmed: false,
+        name: "test",
+        csrf: "test",
+        factor: false,
+        form: String::new(),
+        secondary: Some("test".into()),
+        input: &BTreeMap::new(),
+        secrets: BTreeMap::new(),
+    };
+    let mut fields = BTreeMap::new();
+    for id in ["", "9", "2"] {
+        insert(&mut fields, "filter_ids", id.into())?;
+    }
+    insert(&mut fields, "filter_code", "410".into())?;
+    assert_eq!(
+        input(&fields, "hosts")?,
+        json!({"filter_ids":[9,2],"filter_code":410})
+    );
+    let codes = options("hosts", "filter_code")
+        .iter()
+        .map(|(v, _)| v.parse::<u16>().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(codes, ysnp::filters::CODES);
+    let mut view =
+        json!({"admin":true,"writable":true,"record":ysnp::management::defaults("filters")});
+    let html = edit(&editor, "filters", &view)?;
+    assert!(html.contains("name=\"filter_rules\""));
+    assert!(html.contains("name=\"filter_default\""));
+    assert_eq!(kind("/filters"), Some("filters"));
+    assert!(html.contains("Filter set name"));
+    view["record"] = ysnp::management::defaults("hosts");
+    view["record"]["filter_ids"] = json!([9, 2]);
+    view["record"]["locations"] =
+        json!([{"path":"/custom/","scheme":"http","port":8080,"target":"example.test"}]);
+    view["filters"] =
+        json!([{"id":2,"name":"Block"},{"id":9,"name":"Public"},{"id":4,"name":"Watch"}]);
+    let html = edit(&editor, "hosts", &view)?;
+    assert!(html.contains("data-panel=\"Request filters\""));
+    assert!(html.contains("class=\"loc-filters\""));
+    assert!(html.contains("name=\"filter_ids\" value=\"9\""));
+
     Ok(())
 }

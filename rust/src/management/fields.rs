@@ -84,6 +84,7 @@ pub const BOOL: &[&str] = &[
     "native_metrics",
 ];
 pub const NUM: &[&str] = &[
+    "filter_code",
     "offline_port",
     "maintenance_port",
     "port",
@@ -133,7 +134,10 @@ pub const PROXY_ONLY: &[&str] = &[
 ];
 pub fn keys(kind: &str) -> &'static [&'static str] {
     match kind {
+        "filters" => &["name", "filter_default", "filter_rules"],
         "hosts" => &[
+            "filter_ids",
+            "filter_code",
             "name",
             "enabled",
             "persist_access_log",

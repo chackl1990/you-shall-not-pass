@@ -584,3 +584,35 @@ fn monitoring_saves_all_sections_with_one_revision_and_rolls_back_together() -> 
     assert!(initial["key"].is_string() && restored["key"] == initial["key"]);
     Ok(())
 }
+
+#[test]
+fn filter_sets_are_admin_owned_and_host_and_location_references_are_checked() -> Result<()> {
+    let site = Site::new()?;
+    site.lease.write(&site.dir,|db,key|{
+        let admin=managed::actor(db,"alice")?;
+        let mut manager=json!({"username":"mark","enabled":true,"admin":false});
+        let uid=save(db,"users",&mut manager)?;
+        let ctx=management::Context{db,key,dir:&site.dir,user:&admin};
+        let limited=management::Context{user:&manager,..ctx};
+        let attrs=json!({"name":"Test","filter_default":"allow","filter_rules":[{"action":"deny","case_sensitive":false,"pattern":"*.php"}]});
+        assert!(limited.put("filters",attrs.clone(),false,true).is_err());
+        let filter=ctx.put("filters",attrs,false,true)?;
+        let fid=management::id(&filter)?;
+        assert!(limited.put("filters",json!({"id":fid,"name":"Other"}),false,true).is_err());
+        let mut host=json!({"domains":["app.test"], "type":"proxy","scheme":"http","enabled":false,
+                        "target":"192.0.2.1","port":8080,"manager_ids":[uid]});
+        let id=save(db,"hosts",&mut host)?;
+        let assign=json!({"id":id,"filter_ids":[fid],"filter_code":404});
+        limited.put("hosts",assign,false,true)?;
+        assert!(ctx.remove("filters",fid,None).is_err());
+        assert!(limited.put("hosts",json!({"id":id,"filter_ids":[uid]}),false,true).is_err());
+        assert!(limited.put("hosts",json!({"id":id,"filter_code":200}),false,true).is_err());
+        let loc=json!({"id":id,"filter_ids":[],"locations":[{"path":"/custom/","filter_ids":[fid]}]});
+        assert!(limited.put("hosts",loc.clone(),false,true).is_err());
+        ctx.put("hosts",loc,false,true)?;
+        assert!(ctx.remove("filters",fid,None).is_err());
+        ctx.put("hosts",json!({"id":id,"locations":[]}),false,true)?;
+        ctx.remove("filters",fid,None)?;
+        Ok(())
+    })
+}

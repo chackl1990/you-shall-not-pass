@@ -320,6 +320,8 @@ The browser panel refreshes every three seconds. In either mode, **Block new con
 
 ![Password confirmation for a single host change](docs/screenshots/security-confirmation.png)
 
+**[Request filters](docs/request-filters.md)** let you apply ordered path rules directly in Angie. Create a set under **Request filters** and assign it under **Hosts → Edit → Request filters**. Use `*.php` at any depth or `/*.php` at the root. Choose case sensitivity per rule and a deny response per host. Custom locations inherit the host order until you assign their own sets. Use **Test path** before saving and check the set and rule hit counts afterwards.
+
 **Hosts → General → Connection and TLS diagnostics → Test upstream connection** checks the unsaved primary destination. [Troubleshoot TLS failures and empty HTTP 200 responses](docs/proxy.md#test-the-primary-destination). The test shows HTTP/1.1, HTTP/2, HTTP/3 and WebSockets separately. Enter a WebSocket path if the application uses a dedicated endpoint. A new host selects the highest confirmed eligible version unless you choose one manually. Existing hosts get a recommendation. WebSocket upgrade defaults to on.
 
 ![Enter the host and destination before testing the backend](docs/screenshots/upstream-general.png)
@@ -520,6 +522,7 @@ Browse the [handbook](docs/README.md) or open the `docs` folder as an Obsidian v
 | Trace Allow, Deny, whitelist and lock decisions | [IP filtering](docs/ip-filtering.md) |
 | Understand throttling and recent successful logins | [Login limits](docs/login-throttling.md) |
 | Remove a management lock or global blocklist assignment | [Shell recovery](docs/recovery.md#unblock-from-the-shell) |
+| Filter paths, choose responses and inspect hits | [Request filters](docs/request-filters.md) |
 | Configure access rules, GeoIP, IP feeds and locks | [Network policies](docs/access.md) |
 | Issue and replace TLS certificates | [Certificate services](docs/certificates.md) |
 | Configure DNS-01 for all 90 catalog entries (built-in adapters and custom JSON) | [DNS providers](docs/dns-providers.md) |

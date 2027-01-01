@@ -55,6 +55,7 @@ maxminddb = "0.35"
 memmap2 = "0.9"
 
 rcgen = { version = "0.14", default-features = false, features = ["ring", "crypto", "pem", "x509-parser"] }
+regex-lite = "0.1.8"
 
 [profile.release]
 strip = true

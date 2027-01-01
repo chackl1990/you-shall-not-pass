@@ -872,6 +872,8 @@ pub struct GatewayData {
     pub hosts: Vec<Value>,
     pub streams: Vec<Value>,
     pub lists: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filters: Vec<Value>,
     pub locks: Vec<Value>,
     pub members: Vec<Value>,
     pub user_lists: Vec<Value>,
@@ -937,6 +939,7 @@ fn gateway_projected(
         hosts,
         streams,
         lists,
+        filters: collect("filters", crate::filters::MAX_SETS)?,
         locks: collect("locks", 65536)?,
         members,
         user_lists: collect("user_lists", 4096)?,

@@ -199,6 +199,7 @@ pub fn append(rows: &[Value], labels: &BTreeMap<String, String>) -> Result<()> {
             ("source", " "),
             ("reason", " reason="),
             ("block", " reason="),
+            ("filter", " filter="),
             ("url", " "),
             ("requested_host", " host="),
         ] {

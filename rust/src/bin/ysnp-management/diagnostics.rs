@@ -32,6 +32,7 @@ pub(super) fn path(path: &str) -> bool {
             | "/hosts/test-upstream"
             | "/settings/test-country"
             | "/hosts/certificate"
+            | "/filters/test"
             | "/lists/check-entries"
             | "/certificates/http-test"
             | "/certificates/http-test/dismiss"
@@ -42,6 +43,7 @@ pub(super) fn path(path: &str) -> bool {
 pub(super) fn allowed(path: &str, k: &str) -> bool {
     match path {
         "/config" => matches!(k, "_form" | "_sealed"),
+        "/filters/test" => k == "input",
         "/lists/check-entries" => k == "entries",
         "/hosts/certificate" => k == "domains",
         "/settings/test-country" => matches!(k, "source" | "url"),
@@ -178,6 +180,9 @@ impl Console {
             return Ok(json_reply("200 OK", &json!({"ok":true})));
         }
         let command = match r.path.as_str() {
+            "/filters/test" => Command::FilterTest {
+                input: serde_json::from_str(get("input"))?,
+            },
             "/lists/check-entries" => Command::List {
                 entries: get("entries").into(),
             },

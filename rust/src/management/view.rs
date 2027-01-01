@@ -2,6 +2,7 @@ use super::*;
 
 pub fn defaults(kind: &str) -> Value {
     match kind {
+        "filters" => json!({"filter_default":"allow","filter_rules":[]}),
         "hosts" => {
             json!({"type":"proxy","enabled":true,"scheme":"http","port":80,"force_ssl":true,"upstream_verify":true,
             "upstream_http_version":"1.1","http2":true,"http3":true,"websockets":true,"block_exploits":true,"certificate_id":"auto",
@@ -309,6 +310,12 @@ fn records(
             }
             record
         };
+        if kind == "hosts" {
+            view["filters"] = choices(db, "filters")?;
+        }
+        if kind == "filters" && n > 0 {
+            view["hits"] = crate::filters::counts(db, n)?;
+        }
         view["record"] = record;
         if resource(kind) || matches!(kind, "lists" | "settings") {
             view["lists"] = choices(db, "lists")?;
@@ -346,6 +353,11 @@ fn records(
                 continue;
             }
             let mut summary = item(kind, &row);
+            if kind == "filters" {
+                summary["count"] = json!(row["filter_rules"].as_array().map_or(0, Vec::len));
+                summary["hits"] = crate::filters::counts(db, id(&row)?)?["total"].take();
+                summary["filter_default"] = row["filter_default"].clone();
+            }
             if admin && resource(kind) && row.get("startup_recovery").is_some() {
                 summary["startup_recovery"] = row["startup_recovery"].clone();
             }

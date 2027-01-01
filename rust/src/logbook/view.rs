@@ -66,6 +66,7 @@ fn format(row: &Value) -> Result<String> {
         "bytes",
         "source",
         "block",
+        "filter",
         "reason",
         "url",
         "requested_host",

@@ -55,6 +55,7 @@ Follow [the request path](architecture.md#request-path) to see how Angie and the
 ### Routing and certificates
 
 - [Angie routing and streams](proxy.md)
+- [Request filters and hit counts](request-filters.md)
 - [Custom proxy locations](locations.md)
 - [TLS certificates](certificates.md)
 - [DNS-01 adapters](dns-providers.md)

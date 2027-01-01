@@ -182,6 +182,10 @@ Enabled sites advertise HTTP/3 through `Alt-Svc` for one hour. Disabling it stop
 - With monitoring enabled, the [RAM collector](monitoring.md) processes events even when access log persistence is off. Saving individual requests to disk after parsing requires **Persist access logs** on that host or stream. This defaults to on and increases disk writes. Explicit opt-outs are preserved. Angie diagnostics are classified separately.
 - Keep [all internal listeners](architecture.md#host-and-stream-portal) private. Calling an internal service directly bypasses trusted header generation. Publish only the configured Angie and stream ports.
 
+## Request filters
+
+Assign ordered [request filter sets](request-filters.md) under **Hosts → Edit → Request filters**. Angie evaluates the original normalized path before upstream prefix replacement. The first match wins. Select a response for **Deny** on the host. A location can replace the host order with its own sets.
+
 ## Custom locations
 
 Use a literal prefix such as `/reports/`. Angie selects the most specific prefix for the normalized request path. Each configured location and the implicit root invoke a dedicated internal authorization check. Angie overwrites the incoming selector and scope, and strips them before contacting the backend. A revision ties the selector to the stored configuration. A stale worker selecting a superseded route receives a denial.

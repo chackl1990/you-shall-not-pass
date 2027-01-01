@@ -23,6 +23,7 @@ const TEXT: &[&str] = &[
     "path",
 ];
 const NUM: &[&str] = &[
+    "filter_code",
     "offline_port",
     "maintenance_port",
     "port",
@@ -58,6 +59,7 @@ const FLAGS: &[&str] = &[
     "cloudflare_only",
 ];
 const IDS: &[&str] = &[
+    "filter_ids",
     "allow_ids",
     "deny_ids",
     "bypass_ids",
@@ -172,7 +174,9 @@ fn validate(attrs: &Value, kind: &str, current: &Value, admin: bool) -> Result<(
     if attrs.get("locations").is_some()
         && current["locations"].as_array().is_some_and(|a| {
             a.iter().any(|r| {
-                !r["access"].is_null() || r["advanced"].as_str().is_some_and(|s| !s.is_empty())
+                !r["access"].is_null()
+                    || r["filter_ids"].as_array().is_some_and(|v| !v.is_empty())
+                    || r["advanced"].as_str().is_some_and(|s| !s.is_empty())
             })
         })
     {

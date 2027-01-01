@@ -1,0 +1,72 @@
+---
+aliases:
+  - "Request filters"
+tags:
+  - ysnp/routing
+---
+
+# Request filters
+
+[Handbook](README.md) · [Hosts](proxy.md) · [Custom locations](locations.md) · [Logs](monitoring.md)
+
+A filter set is a named, ordered list of path rules. Assign the same set to several hosts or combine several sets on one host. There is no global assignment. A new set has no effect until someone assigns it. Editing a shared set changes every assignment on the next successful configuration apply.
+
+## Block PHP files except one endpoint
+
+1. As an administrator, open **Request filters → Add request filter**. Name the set `PHP paths`. Leave **If no rule matches** at **Continue to the next set**.
+2. Enter `/health.php` in the first rule, choose **Allow** and keep **Case sensitive** checked.
+3. Choose **Add rule**, enter `*.php`, choose **Deny** and clear **Case sensitive**.
+4. Use **Test path** with `/health.php`, `/HEALTH.PHP`, `/app/index.php` and `/app/index.html`. Expect Allow, Deny, Deny and no match. Save the set.
+5. Open **Hosts → Edit → Request filters**. Choose **404 · Not found** under **Response for Deny**. Select `PHP paths`, click **Add set** and move it into position with **↑** and **↓**. Test the order and save the host.
+
+To use different filters under `/reports/`, open **Advanced → Custom locations**, expand that location and add its own sets. The first local assignment replaces the complete host order for this location. Removing the last local assignment restores inheritance. The host response code applies in both cases. Location access and sign-in policies are independent of filter inheritance.
+
+Administrators create, edit, test and delete sets and configure custom locations. Managers can assign existing sets, change the order and select a response on their assigned hosts. Remove a set from all hosts and locations, including disabled hosts, before deleting it.
+
+## Path matching
+
+Angie selects the location and evaluates the normalized path (`$uri`) before replacing the upstream prefix. For a location `/reports/`, use `/reports/private/**` to match its private subtree. A source folder also remains part of the path. Query strings, headers, request methods and bodies play no part in the match. Each rule has its own **Case sensitive** switch.
+
+| Pattern | Matches | Outside the match |
+| --- | --- | --- |
+| `/login` | `/login` | `/login/` |
+| `*.php` | `/index.php`, `/app/index.php` | `/file.php.txt` |
+| `/*.php` | `/index.php` | `/app/index.php` |
+| `/*` | `/images` | `/`, `/images/icon.svg` |
+| `/**` | The root and every depth | — |
+| `/admin/*` | `/admin/profile` | `/admin/`, `/admin/users/1` |
+| `/admin/**` | `/admin/`, `/admin/users/1` | `/admin` |
+| `/docs/**/v?.txt` | `/docs/v1.txt`, `/docs/en/v2.txt` | `/docs/v10.txt` |
+| `/api/v[0-9]/users` | `/api/v3/users` | `/api/v12/users` |
+| `~ ^/api/v[0-9]+/` | `/api/v12/users` | `/other/api/v1/items` |
+
+A leading slash anchors a glob at the root. Without one it may start at any directory boundary. A single `*` stays within a segment. A standalone `*` segment needs at least one character. Use `**` across directories, `?` for a single character, `[abc]` for a character class and `[!abc]` for its complement. Add a separate exact rule for a directory without its trailing slash if needed.
+
+A leading `~` selects a limited regular expression syntax shared by the tester and Angie. Use anchors, a dot, character classes, escapes such as `\.` or `\d`, and simple `+`, `*` and `?` quantifiers. Anchor explicitly with `^` and `$` when needed. Groups, alternatives, inline flags, backreferences and arbitrary Angie directives are excluded. Use a separate rule for each alternative.
+
+## First match and responses
+
+Angie evaluates sets and rules from the top down. The **first matching rule ends the filter evaluation**. On a miss, the set either continues to the next set or denies immediately. If all sets continue, ordinary routing applies.
+
+| Action | Result after access checks |
+| --- | --- |
+| Allow | Continue to ordinary host or location handling. Later filters are skipped. |
+| Deny | Use the host's response. Choose 403 (default), 404, 410, 418, 429, 444, 451 or 503. |
+| 404 | Return 404 regardless of the host setting. |
+| Drop (444) | Close the connection without an HTTP response. |
+| Redirect (302) | Send a fixed local path or HTTPS URL. Choose a destination outside the matching rule to avoid a loop. |
+| Log only | Mark the match as a log event and continue ordinary handling. Later filters are skipped. |
+
+The filter decision cannot grant access. Global blocks, host and location network policies, sign-in requirements and other request guards still apply. An access denial can therefore take precedence over a filter response, including a redirect.
+
+Filters run in Angie on application routes for proxy, redirect and dead hosts. The management console, streams, private gateway routes, ACME handling and the initial HTTP-to-HTTPS upgrade keep their existing behavior.
+
+## Testing and monitoring
+
+**Test path** evaluates the current draft in the set editor. The host and location testers use the selected order, saved sets and current host response. Enter a normalized, decoded ASCII path starting with `/`, up to 2,048 characters, without a query string or fragment. The tester checks the selected rules only. It makes no upstream request, performs no login and does not increment counters.
+
+With monitoring enabled, **Request filters** shows total hits per set. Open a set for rule counts and any default-deny hits. A match counts once across all assignments, even if an access check changes the final status. A miss that continues adds no hit. Changes to rules, their order or the default reset the set's counters. Renaming a set or reordering assignments on a host preserves them.
+
+The collector writes counts in batches. Allow one log interval and reopen the page to see updates. Detailed access logs follow the existing host privacy and retention settings. For example, `filter=PHP paths #12/2 deny` identifies set 12, rule 2 and its action. Rule 0 means default deny. The filter label contains no submitted path or query string. Turning monitoring off pauses logging and counting while Angie keeps enforcing the rules.
+
+The editor accepts up to 256 sets, 64 rules per set and 16 distinct sets in each order. Patterns use up to 256 printable ASCII characters and eight repetitions. The generated configuration also has an overall size limit. Angie checks the configuration before activation.

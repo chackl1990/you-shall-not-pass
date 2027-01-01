@@ -351,7 +351,13 @@ pub(super) fn workspace(
     );
     let security = if managed { String::new() } else { security };
     let access = if admin {
-        format!("{users}{accounts}{lists}{certificates}{providers}{security}")
+        let filters = nav_link(
+            current,
+            "/filters",
+            "Request filters",
+            "M3 4h18l-7 9v6l-4 2v-8z",
+        );
+        format!("{users}{accounts}{lists}{filters}{certificates}{providers}{security}")
     } else {
         String::new()
     };

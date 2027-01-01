@@ -60,6 +60,8 @@ A native creation defaults to disabled. The response is 201 with the new ID. Use
 }
 ```
 
+Native hosts accept `filter_ids` as an ordered array of existing [request filter](request-filters.md) IDs and `filter_code` as an integer, for example `{"filter_ids":[12,8],"filter_code":404}`. An empty array removes the host assignment. Use the console to manage sets and location overrides.
+
 Native hosts accept separate boolean `http2` and `http3` fields for client connections. Both default to `true` when the host serves HTTPS, including with HTTP backends. GET reports both as `false` on HTTP-only hosts. Send `{"http2":false}` or `{"http3":false}` in a partial PUT to disable one. Streams accept `http3` for the HTTPS sign-in page. The setting does not affect the TCP or UDP stream itself.
 
 On `POST /api/v1/hosts`, omit `certificate_id` or send `null` to match all source domains automatically. A matching wildcard takes priority over an exact certificate. An explicit certificate ID takes precedence. If there is no match, the ID stays empty. On update, omitting the ID preserves the assignment and sending `null` clears it.
@@ -108,7 +110,7 @@ Use `GET, POST /api/nginx/access-lists` and `GET, PUT, DELETE /api/nginx/access-
 * `items` contains objects with `username` and `password`. Omit the password of an existing username to retain it. Replacing `items` removes omitted accounts. New passwords follow the current minimum length. Responses return usernames only. A single write accepts up to 100 members and 1,000 network entries.
 * Set `satisfy_any` to combine network and credentials with OR. Set `pass_auth` only if a trusted upstream needs the Authorization header. An empty policy is rejected. An omitted or zero access list ID preserves existing host restrictions. Use the administrator editor to deliberately remove protection.
 * Updating a composite policy also updates linked proxy hosts and locations. Use `?expand=proxy_hosts` to inspect links. Remove assignments before deletion. Changes to component networks through the native API are rejected to protect rule order. Keep component lists consistent when editing in the GUI.
-* Supplying a replacement location array is rejected if the old array contains access overrides or advanced directives. Use the host editor in that case. API calls cannot clear the migration review requirement.
+* Supplying a replacement location array is rejected if the old array contains access overrides, request filters or advanced directives. Use the host editor in that case. API calls cannot clear the migration review requirement.
 
 ### Certificates
 

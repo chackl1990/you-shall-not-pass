@@ -489,14 +489,10 @@ fn render_field(
     if k == "filter_rules" {
         write!(
             out,
-            r#"<section class="col-12"><h3>Path rules · {} hits</h3>
-<p>Angie checks the normalized path in order. Use <code>*.php</code> anywhere, <code>/*.php</code> at the root, <code>/admin/*</code> for one level and <code>/admin/**</code> for all levels. Start a regular expression with <code>~</code>.</p>
-<textarea class="form-control" rows="6" name="filter_rules" aria-label="Path rules" data-hits="{}">{}</textarea>
-<div id="filter-rules"></div>
-<p class="form-hint mt-2">Allow and Log only stop filtering. Access checks still apply. Counters reflect the saved rules and reset when rules or the default change. Monitoring is required.</p></section>"#,
-            view["hits"]["total"].as_u64().unwrap_or(0),
-            escape(&view["hits"].to_string()),
-            escape(&row[k].to_string())
+            include_str!("filters.html"),
+            total = view["hits"]["total"].as_u64().unwrap_or(0),
+            hits = escape(&view["hits"].to_string()),
+            rules = escape(&row[k].to_string())
         )?;
         return Ok(());
     }
@@ -809,6 +805,9 @@ fn render_field(
                 "text"
             };
             let extra = match k {
+                "name" if kind == "filters" => {
+                    r#"required maxlength="80" placeholder="e.g. PHP paths""#
+                }
                 "username" if !row["id"].is_null() => "readonly",
                 "stream_check_interval" => r#"inputmode="decimal" required"#,
                 "log_interval" => r#"min="1" max="60" required"#,
@@ -1100,6 +1099,9 @@ fn list(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
     } else {
         String::new()
     };
+    if kind == "filters" {
+        html.push_str(r#"<p>Create reusable lists of request paths, then assign them under <strong>Hosts → Edit → Request filters</strong>. For example, <code>*.php</code> matches PHP files at any depth. Changes to a shared set apply to all hosts and locations using it.</p>"#);
+    }
     let mut columns = match kind {
         "filters" => vec![
             ("name", "Name"),
@@ -1501,6 +1503,7 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
     };
     let form_id = match kind {
         "lists" => r#"id="list-editor""#,
+        "filters" => r#"id="filter-editor""#,
         "hosts" => r#"id="host-editor""#,
         "streams" => r#"id="stream-editor""#,
         _ => "",
@@ -1523,7 +1526,13 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
     let locations_basic = view["location_basic"] == true;
     let custom_http = view["custom_http"] == true;
     let has_certificate = row["certificate_id"].as_i64().is_some_and(|id| id > 0);
-    let heading_text = if kind == "settings" {
+    let heading_text = if kind == "filters" {
+        if id.is_some() {
+            "Edit request filter"
+        } else {
+            "Add request filter"
+        }
+    } else if kind == "settings" {
         "Configuration"
     } else if id.is_some() {
         "Edit"
@@ -2104,6 +2113,37 @@ fn filter_forms_preserve_order_and_offer_the_same_response_codes_as_angie() -> R
     assert!(html.contains("name=\"filter_default\""));
     assert_eq!(kind("/filters"), Some("filters"));
     assert!(html.contains("Filter set name"));
+    assert!(html.contains(r#"<dialog id="record-editor""#));
+    assert!(html.contains("Add request filter"));
+    assert!(html.contains(r#"data-layout="list""#));
+    assert!(html.contains(r#"data-layout="single""#));
+    // Check the examples displayed by the editor against the production parser.
+    let patterns = html
+        .split(r#"data-example=""#)
+        .skip(1)
+        .map(|part| part.split('"').next().unwrap())
+        .collect::<Vec<_>>();
+    for pattern in ["*.php", "/*.php", "/*", "/admin/*", "/admin/**"] {
+        assert!(patterns.contains(&pattern));
+    }
+    let examples = patterns
+        .iter()
+        .map(|pattern| json!({"pattern":pattern,"action":"deny","case_sensitive":true}))
+        .collect::<Vec<_>>();
+    ysnp::filters::validate(
+        &json!({"name":"Examples","filter_default":"allow","filter_rules":examples}),
+    )?;
+    view["record"]["id"] = json!(7);
+    view["hits"] = json!({"1":1,"2":3,"total":4});
+    let existing = edit(&editor, "filters", &view)?;
+    assert!(existing.contains("Edit request filter"));
+    assert!(existing.contains("4 saved hits"));
+    let listing = list(
+        &editor,
+        "filters",
+        &json!({"admin":true,"writable":true,"rows":[]}),
+    )?;
+    assert!(listing.contains("Hosts → Edit → Request filters"));
     view["record"] = ysnp::management::defaults("hosts");
     view["record"]["filter_ids"] = json!([9, 2]);
     view["record"]["locations"] =

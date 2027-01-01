@@ -1,0 +1,38 @@
+<section class="col-12" id="filter-rules">
+  <textarea hidden name="filter_rules" data-hits="{hits}">{rules}</textarea>
+  <div class="d-flex flex-wrap gap-2 align-items-center mb-1">
+    <h3 class="m-0 me-auto">Path rules</h3>
+    <span class="text-secondary">{total} saved hits</span>
+  </div>
+  <p class="mb-2">Angie checks the path without the query string, from top to bottom. <strong>The first match wins.</strong> Deny uses the host’s response code. Allow and Log only end filtering. Access and sign-in checks still apply.</p>
+  <details id="filter-examples" class="mb-3">
+    <summary class="text-primary fw-medium">Example filters · <code>*.php</code>, <code>/*.php</code>, <code>/admin/**</code> and more</summary>
+    <p class="form-hint mb-2">Choose a pattern to append a case-sensitive Deny rule to your draft. You can change the action before saving.</p>
+    <div class="filter-examples">
+      <button type="button" class="btn btn-sm" data-example="*.php">*.php</button><span>PHP files at any depth, including <code>/app/index.php</code>.</span>
+      <button type="button" class="btn btn-sm" data-example="/*.php">/*.php</button><span>PHP files at the root, such as <code>/index.php</code>.</span>
+      <button type="button" class="btn btn-sm" data-example="/*">/*</button><span>One segment at the root, such as <code>/shop</code>. Excludes <code>/</code> and <code>/shop/cart</code>.</span>
+      <button type="button" class="btn btn-sm" data-example="/admin/*">/admin/*</button><span>One level under <code>/admin/</code>, such as <code>/admin/users</code>.</span>
+      <button type="button" class="btn btn-sm" data-example="/admin/**">/admin/**</button><span>The entire <code>/admin/</code> tree. Add <code>/admin</code> separately for the path without a trailing slash.</span>
+      <button type="button" class="btn btn-sm" data-example="/v?/item[0-9]">/v?/item[0-9]</button><span><code>?</code> matches one character and <code>[0-9]</code> matches one digit, as in <code>/v2/item5</code>.</span>
+      <button type="button" class="btn btn-sm" data-example="~ ^/api/v[0-9]+/">~ ^/api/v[0-9]+/</button><span>Start with <code>~</code> for a regular expression. This matches <code>/api/v12/users</code>.</span>
+    </div>
+    <div class="border-top mt-2 pt-2">
+      <strong>PHP with an exception</strong>
+      <p class="mb-2">Allow exactly <code>/health.php</code>, then deny <code>*.php</code> in any letter case. Earlier rules keep priority.</p>
+      <button type="button" class="btn btn-sm btn-outline-primary" id="filter-php-example">Add both rules</button>
+    </div>
+  </details>
+  <div class="d-flex flex-wrap align-items-center gap-2">
+    <div class="btn-group" role="group" aria-label="Rule editor">
+      <button type="button" class="btn btn-sm" data-layout="list" aria-pressed="true">Text list</button>
+      <button type="button" class="btn btn-sm" data-layout="single" aria-pressed="false">Individual rules</button>
+    </div>
+    <span class="ms-auto text-secondary" id="filter-count" aria-live="polite"></span>
+  </div>
+  <p class="form-hint mb-2" id="filter-layout-help"></p>
+  <div id="filter-rows"></div>
+  <div id="filter-feedback" class="text-danger mb-2" role="alert"></div>
+  <button type="button" class="btn btn-sm btn-outline-primary" id="filter-add">Add list</button>
+  <div class="form-hint mt-2">Monitoring counts saved matches. Changing rules, their order or the default resets the counters.</div>
+</section>

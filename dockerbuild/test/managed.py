@@ -193,6 +193,29 @@ def failed_login(browser, base):
         guest.close()
 
 
+def request_filter_editor(page, base):
+    page.goto(base + "/filters/new")
+    editor = page.locator("#record-editor:modal #filter-editor")
+    paths = editor.locator("#filter-rows [data-pattern]")
+    assert paths.count() == 1 and paths.first.is_visible()
+    editor.locator("#filter-examples summary").click()
+    editor.locator("#filter-php-example").click()
+    assert paths.first.input_value() == "/health.php"
+    paths.last.fill("*.php\n\n*.php5")
+    editor.locator('[data-layout="single"]').click()
+    assert paths.count() == 3
+    editor.locator("#filter-rows input[type=checkbox]").last.check()
+    editor.locator('[data-layout="list"]').click()
+    assert paths.count() == 3
+    data = json.loads(editor.locator('[name=filter_rules]').input_value())
+    assert [(r["pattern"], r["action"], r["case_sensitive"]) for r in data] == [
+        ("/health.php", "allow", True), ("*.php", "deny", False), ("*.php5", "deny", True)]
+    paths.last.fill("\n".join(f"/file{i}" for i in range(63)))
+    assert not paths.last.evaluate("field => field.checkValidity()")
+    assert editor.locator("#filter-add").is_disabled()
+    print("PASS request filter overlay, example, per-rule settings and list limit")
+
+
 def dns_settings(page, base, password):
     page.goto(base + "/settings")
     page.get_by_role("tab", name="Network", exact=True).click()
@@ -285,7 +308,7 @@ def browser_checks(page, base, endpoint, code):
     page.wait_for_url(base + "/")
     assert page.locator("#monitoring").count()
     failed_login(page.context.browser, base)
-    for path in ("/hosts", "/streams", "/lists", "/users", "/user_lists", "/certificates",
+    for path in ("/hosts", "/streams", "/filters", "/lists", "/users", "/user_lists", "/certificates",
                  "/dns-providers", "/config", "/logs", "/locks", "/settings", "/updates", "/backups"):
         response = page.goto(base + path)
         assert response.status == 200 and page.locator("#navigation").count(), path
@@ -301,6 +324,7 @@ def browser_checks(page, base, endpoint, code):
                 assert "temporary" in note and "Docker host" in note and "recreate the container" in note
             print("PASS emergency update notices and Docker host instructions")
     print("PASS first administrator and authenticated navigation")
+    request_filter_editor(page, base)
     metrics_policy(page, base, endpoint, password)
     monitor_pause(page, base, endpoint, password)
     dns_settings(page, base, password)

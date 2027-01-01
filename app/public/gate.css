@@ -291,3 +291,21 @@ dialog.certificate-dialog:has(textarea){width:min(700px,96vw)}
  .certificate-table .certificate-actions{margin-top:.25rem}
  .certificate-table .certificate-action{width:2.4rem;height:2.4rem}
 }
+
+/* Request filter editor */
+#record-editor #filter-editor [data-field="name"],
+#record-editor #filter-editor [data-field="filter_default"] {flex:1 1 16rem;min-width:0}
+#filter-rules .filter-examples {display:grid;grid-template-columns:max-content minmax(0,1fr);align-items:center;gap:.45rem .75rem}
+#filter-rules .filter-examples .btn {font-family:var(--tblr-font-monospace);justify-content:flex-start}
+#filter-rules .filter-examples span {overflow-wrap:anywhere}
+#filter-rules .filter-options {display:flex;align-items:center;gap:.5rem 1rem;flex-wrap:wrap}
+#filter-rules .filter-options .form-label {flex:1 1 12rem;min-width:0;margin:0}
+#filter-rules .filter-options .form-check {margin:1.5rem 0 0}
+#filter-rules [data-layout][aria-pressed=true] {background:var(--tblr-primary);border-color:var(--tblr-primary);color:white}
+#filter-rules textarea {resize:vertical;line-height:1.5}
+#filter-rules #filter-feedback:empty {display:none}
+@media (max-width:480px) {
+  #filter-rules .filter-examples {grid-template-columns:minmax(0,1fr)}
+  #filter-rules .filter-examples span {margin-bottom:.4rem}
+  #filter-rules .filter-options .form-check {margin:0}
+}

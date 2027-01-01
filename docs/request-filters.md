@@ -11,11 +11,27 @@ tags:
 
 A filter set is a named, ordered list of path rules. Assign the same set to several hosts or combine several sets on one host. There is no global assignment. A new set has no effect until someone assigns it. Editing a shared set changes every assignment on the next successful configuration apply.
 
+## Edit a filter set
+
+Open **Request filters → Add request filter** or select **Edit** on an existing set. The dialog opens in **Text list** mode. Paste one path pattern per line. For example, these three lines create three rules.
+
+```text
+*.php
+/admin/**
+/v?/item[0-9]
+```
+
+Each nonempty line becomes a separate rule. The lines in a text box share the action, case setting and redirect destination. Choose **Add list** to start a new group with different settings. The arrows move the entire group.
+
+Switch to **Individual rules** to reorder one path, change its action or case setting, or see its own hit count. Switching back groups only adjacent rules with identical settings, preserving the evaluation order. The limit of 64 rules applies to the whole set.
+
+Expand **Example filters** and select a pattern to append a case-sensitive Deny rule. The examples only change the open draft. Use **Test path** to check it, then **Save changes** to apply it or **Cancel** to discard it.
+
 ## Block PHP files except one endpoint
 
 1. As an administrator, open **Request filters → Add request filter**. Name the set `PHP paths`. Leave **If no rule matches** at **Continue to the next set**.
-2. Enter `/health.php` in the first rule, choose **Allow** and keep **Case sensitive** checked.
-3. Choose **Add rule**, enter `*.php`, choose **Deny** and clear **Case sensitive**.
+2. Expand **Example filters**. Under **PHP with an exception**, choose **Add both rules**.
+3. Check the order. The first rule allows exactly `/health.php`. The second denies `*.php` with **Case sensitive** cleared.
 4. Use **Test path** with `/health.php`, `/HEALTH.PHP`, `/app/index.php` and `/app/index.html`. Expect Allow, Deny, Deny and no match. Save the set.
 5. Open **Hosts → Edit → Request filters**. Choose **404 · Not found** under **Response for Deny**. Select `PHP paths`, click **Add set** and move it into position with **↑** and **↓**. Test the order and save the host.
 

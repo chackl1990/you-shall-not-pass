@@ -1083,7 +1083,7 @@ return 401 'Request failed';
                                 local.get(i).map_or("", String::as_str),
                             );
                         }
-                        let effective = location_effective(row, route, policy, *i)?;
+                        let mut effective = location_effective(row, route, policy, *i)?;
                         let extra = if *i > 0 {
                             Snippet::parse(field(route, "advanced", "")?)?
                         } else {
@@ -1091,6 +1091,9 @@ return 401 'Request failed';
                         };
                         if (responses.maintenance || pool) && !extra.text.is_empty() {
                             return Err("incompatible location directives".into());
+                        }
+                        for (key, &value) in custom.buffering.iter().chain(&extra.buffering) {
+                            effective[key] = json!(value);
                         }
                         let errors = if own.is_some() {
                             let errors = responses.errors(false, self.status == "444", false);
@@ -1141,20 +1144,22 @@ return 401 'Request failed';
                                     self.pools.insert(pools);
                                 }
                                 for line in configuration.lines() {
-                                    if line.split_ascii_whitespace().next().is_some_and(|k| {
-                                        extra.names.contains(k)
-                                            && matches!(
-                                                k,
-                                                "proxy_redirect"
-                                                    | "proxy_connect_timeout"
-                                                    | "proxy_send_timeout"
-                                                    | "proxy_read_timeout"
-                                                    | "send_timeout"
-                                                    | "proxy_buffering"
-                                                    | "proxy_request_buffering"
-                                                    | "client_max_body_size"
-                                                    | "client_body_buffer_size"
-                                            )
+                                    if line.split_ascii_whitespace().next().is_some_and(|k| match k
+                                    {
+                                        "proxy_buffering" | "proxy_request_buffering" => {
+                                            custom.buffering.contains_key(k)
+                                                || extra.buffering.contains_key(k)
+                                        }
+                                        "client_body_buffer_size" => {
+                                            custom.body_buffer_size || extra.body_buffer_size
+                                        }
+                                        "proxy_redirect"
+                                        | "proxy_connect_timeout"
+                                        | "proxy_send_timeout"
+                                        | "proxy_read_timeout"
+                                        | "send_timeout"
+                                        | "client_max_body_size" => extra.names.contains(k),
+                                        _ => false,
                                     }) {
                                         continue;
                                     }
@@ -1543,6 +1548,36 @@ auth_delay 12s;"#
         assert!(!old.contains("@ysnp_basic_reply"));
         assert!(old.contains("auth_delay 12s;"));
     }
+    Ok(())
+}
+
+#[test]
+fn host_and_location_buffering_directives_override_only_their_own_scope() -> Result<()> {
+    let mut data: GatewayData = serde_json::from_value(json!({
+        "settings":{},
+        "hosts":[{"id":1,"type":"proxy","domains":["web.test"],"target":"127.0.0.1","port":27885,
+                  "advanced":"# proxy_buffering on;\nproxy_request_buffering on;",
+                  "locations":[{"path":"/custom/","scheme":"http","target":"127.0.0.1","port":27885,
+                                "advanced":"proxy_request_buffering off; proxy_buffering on;"}]}],
+        "streams":[], "lists":[], "locks":[], "members":[], "user_lists":[], "certificates":[]
+    }))?;
+    let config = render(&data, false)?.config;
+    assert_eq!(config.matches("proxy_request_buffering on;").count(), 1);
+    assert_eq!(config.matches("proxy_request_buffering off;").count(), 1);
+    assert_eq!(config.matches("proxy_buffering off;").count(), 1);
+    assert_eq!(config.matches("client_body_buffer_size 128k;").count(), 1);
+    assert!(config.contains("proxy_request_buffering off; proxy_buffering on;"));
+    let view = crate::management::public("hosts", &data.hosts[0], true);
+    assert_eq!(view["proxy_request_buffering"], true);
+    assert_eq!(view["proxy_buffering"], false);
+
+    data.hosts[0]["advanced"] = json!("proxy_request_buffering on; client_body_buffer_size 64k;");
+    let config = render(&data, false)?.config;
+    assert_eq!(config.matches("client_body_buffer_size ").count(), 1);
+    assert!(config.contains("client_body_buffer_size 64k;"));
+    data.hosts[0]["advanced"] = json!("location /nested/ { proxy_request_buffering on; }");
+    let view = crate::management::public("hosts", &data.hosts[0], true);
+    assert_eq!(view["proxy_request_buffering"], false);
     Ok(())
 }
 

@@ -356,6 +356,8 @@ New access events use **Domain and sanitized path** by default. Choose **Domain 
 
 ## Protect a host
 
+Proxy hosts stream uploads and responses by default, including existing and imported hosts without an explicit buffering preference. Change the two [buffering switches](docs/proxy.md#uploads-and-request-buffering) independently under **Hosts → Edit → Advanced**. The maximum request size still applies when streaming.
+
 **Hosts → General → Upstream HTTP version** selects HTTP/1.1, HTTP/2 or HTTP/3 for the connection from Angie to the backend. HTTP/1.1 is the default. HTTP/2 and HTTP/3 require HTTPS on the host and every destination. [Check backend requirements](docs/proxy.md#upstream-http-version) before switching.
 
 **WebSocket upgrade** works with any upstream HTTP version. Angie sends classic WebSocket upgrades over HTTP/1.1 on the same TCP port, including when ordinary requests use HTTP/3 over UDP. The public listener supports HTTP/1.1 alongside HTTP/2 and HTTP/3. [Protocol selection and Extended CONNECT limits](docs/proxy.md#classic-websockets).
@@ -475,6 +477,8 @@ git pull --ff-only origin main
 Use `./upgrade.sh --restart` to restart the existing container without building. Use `--compose-ports` on a rebuild only when you intend to replace existing port bindings with the current Compose configuration. `update.sh` remains a compatibility entry point.
 
 The **Updates** page controls signed application updates, signed Angie patches, restart operations and the update schedule. The release workflow signs the update files for both Linux architectures on published releases and prereleases. The supervisor checks the manifest signature, tag, commit, channel and program hashes. [Verify images and archives](docs/dockerhub.md#verify-a-signed-build) before installation.
+
+Keep the `updates` volume when replacing the container. At startup the supervisor removes emergency packages once the image includes the same or a newer version. It checks the application and Angie separately and preserves newer patches, preferences and the downgrade protection marker. See [update recovery](docs/updates.md#persistence-and-recovery) for version checks and older images.
 
 **Already running the original unsigned `v0.1.0`?** [Replace the old image once](docs/updates.md#pull-a-published-image) to install the new supervisor. For subsequent application patches, choose **Latest pre-release** on the [Updates page](docs/updates.md#prepare-and-restart).
 

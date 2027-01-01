@@ -483,6 +483,29 @@ pub(super) fn stage(version: &str) -> Result<()> {
     result
 }
 
+// Archive directories are named by the APK version, including the -rN
+// revision. Only remove the two files created by stage() in that directory.
+pub(super) fn prune(base: &Path, bundled: [u32; 4]) -> Result<()> {
+    match base.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Ok(meta) if meta.is_dir() => (),
+        _ => return Err("unsafe Angie archive directory".into()),
+    }
+    for item in fs::read_dir(base)? {
+        let item = item?;
+        let name = item.file_name();
+        let Some(version) = name.to_str() else {
+            continue;
+        };
+        if !item.file_type()?.is_dir() || !number(version).is_ok_and(|v| v <= bundled) {
+            continue;
+        }
+        let files = FILES.map(|(package, _)| format!("{package}-{version}.apk"));
+        super::remove_package(&item.path(), files)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -608,14 +631,18 @@ fn slot_dir(slot: Slot) -> &'static Path {
         Path::new("/opt/angie/run/engine/b")
     }
 }
-pub(crate) fn activate(version: Option<&str>, slot: Slot) -> Result<Engine> {
+pub(super) fn bundled_version() -> Result<String> {
     let bundled = fs::read_to_string("/etc/ysnp/angie.version")?
         .trim()
         .to_owned();
-    let floor = number(&bundled)?;
-    if floor < number("1.12.8-r0")? {
+    if number(&bundled)? < number("1.12.8-r0")? {
         return Err("unsupported image baseline".into());
     }
+    Ok(bundled)
+}
+
+pub(crate) fn activate(version: Option<&str>, slot: Slot) -> Result<Engine> {
+    let bundled = bundled_version()?;
     let Some(version) = version.filter(|s| newer(s, &bundled)) else {
         return Ok(Engine {
             version: bundled,

@@ -280,12 +280,68 @@
   let options;
   try { options = JSON.parse(raw.value || '{}'); } catch { return; }
   if (!options || Array.isArray(options) || typeof options !== 'object') return;
+  // Preserve the implicit read timeout on hosts that predate proxy settings.
+  if (!raw.value.trim()) {
+    options.proxy_read_timeout = {enabled: true, value: checked('websockets') ? '3600s' : '60s'};
+  }
+  const request = field('proxy_request_buffering');
+  if (request) {
+    const key = 'client_body_buffer_size';
+    const standard = '128k';
+    const controls = document.createElement('div');
+    controls.className = 'upload-buffer d-flex flex-wrap gap-2 align-items-center mt-2';
+    const label = document.createElement('label');
+    label.className = 'form-label mb-0';
+    label.textContent = 'Request body buffer';
+    const size = document.createElement('input');
+    size.type = 'text';
+    size.id = 'f-' + key;
+    size.className = 'form-control';
+    size.pattern = '[0-9]{1,9}[kKmM]?';
+    label.htmlFor = size.id;
+    request.setAttribute('aria-controls', size.id);
+    controls.append(label, size);
+    const save = () => {
+      // Only numeric sizes belong in the Angie settings. Off is a display value.
+      options[key] = {enabled: request.checked, value: request.checked ? size.value : standard};
+      raw.value = JSON.stringify(options);
+    };
+    for (const [preset, caption, value] of [
+      ['streaming', 'Streaming', null],
+      ['default', 'Standard · 128 KiB', standard],
+      ['upload', 'Upload · 256 KiB', '256k']
+    ]) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'btn btn-sm';
+      button.dataset.uploadPreset = preset;
+      button.textContent = caption;
+      button.addEventListener('click', () => {
+        if (value === null) {
+          request.click();
+        } else {
+          size.value = value;
+          save();
+        }
+      });
+      controls.append(button);
+    }
+    const show = value => {
+      size.disabled = !request.checked;
+      size.required = request.checked;
+      size.value = request.checked ? value : 'Off';
+      controls.querySelectorAll('button').forEach(button => { button.disabled = !request.checked; });
+    };
+    request.addEventListener('change', () => { show(standard); save(); });
+    size.addEventListener('input', save);
+    show(options[key]?.enabled ? options[key].value : standard);
+    request.closest('label').after(controls);
+  }
   const definitions = [
     ['proxy_connect_timeout', 'Connect timeout', '5s'],
     ['proxy_read_timeout', 'Upstream read timeout', checked('websockets') ? '3600s' : '60s'],
     ['proxy_send_timeout', 'Upstream send timeout', '30s'],
     ['send_timeout', 'Client send timeout', '30s'],
-    ['client_body_buffer_size', 'Request body buffer', '128k'],
     ['client_max_body_size', 'Maximum request size', '100m']
   ];
   const box = document.createElement('div');
@@ -307,8 +363,7 @@
     input.value = options[key]?.value ?? example;
     input.placeholder = example;
     input.className = 'form-control';
-    input.pattern = key.endsWith('timeout') ? '[0-9]{1,9}(ms|s|m|h|d)?'
-      : key === 'client_max_body_size' ? '[0-9]{1,9}[kKmMgG]?' : '[0-9]{1,9}[kKmM]?';
+    input.pattern = key.endsWith('timeout') ? '[0-9]{1,9}(ms|s|m|h|d)?' : '[0-9]{1,9}[kKmMgG]?';
     const controls = () => {
       input.readOnly = !enabled.checked;
       input.required = enabled.checked;
@@ -323,22 +378,6 @@
     controls();
     row.append(label, input);
     box.append(row);
-    if (key === 'client_body_buffer_size') {
-      for (const [preset, caption] of [['streaming', 'Streaming'], ['upload', 'Upload · 256 KiB'], ['default', 'Standard · 128 KiB']]) {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.className = 'btn btn-sm me-1 mt-1';
-        button.dataset.uploadPreset = preset;
-        button.textContent = caption;
-        button.addEventListener('click', () => {
-          enabled.checked = true;
-          field('proxy_request_buffering').checked = preset !== 'streaming';
-          input.value = preset === 'upload' ? '256k' : '128k';
-          sync();
-        });
-        row.append(button);
-      }
-    }
   }
   raw.hidden = true;
   raw.after(box);

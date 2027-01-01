@@ -249,26 +249,6 @@ function askAction(message, action = 'Continue', danger = false) {
       if (auto) event.formData.set(cert.name, 'auto');
     });
   }
-  for (const button of document.querySelectorAll('[data-upload-preset]')) {
-    button.addEventListener('click', () => {
-      const form = button.form;
-      const buffer = form.querySelector('#f-client_body_buffer_size');
-      const enabled = form.querySelector('input[name="tuning[client_body_buffer_size][enabled]"]');
-      const buffering = form.querySelector('input[type="checkbox"][name="proxy_request_buffering"]');
-      if (!buffer || !enabled || !buffering) return;
-      enabled.checked = true;
-      enabled.dispatchEvent(new Event('change'));
-      buffer.value = button.dataset.uploadPreset === 'upload' ? '256k' : '128k';
-      buffering.checked = button.dataset.uploadPreset !== 'streaming';
-    });
-  }
-  for (const row of document.querySelectorAll('.proxy-tuning')) {
-    const toggle = row.querySelector('[type=checkbox]');
-    const value = row.querySelector('[type=text]');
-    const sync = () => { value.readOnly = !toggle.checked; };
-    toggle.addEventListener('change', sync);
-    sync();
-  }
   const logic = document.getElementById('f-logic');
   const rule = document.getElementById('f-default_rule');
   if (logic && rule) {

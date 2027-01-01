@@ -133,6 +133,23 @@ fn verify(path: &Path, commit: &str, key: &VerifyingKey) -> Result<()> {
     }
     Ok(())
 }
+
+// Only unlink known package files. Never recursively delete an update
+// directory, which might also contain an operator's backup.
+fn remove_package(dir: &Path, names: impl IntoIterator<Item = impl AsRef<Path>>) -> Result<()> {
+    for name in names {
+        match fs::remove_file(dir.join(name)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            result => result?,
+        }
+    }
+    match fs::remove_dir(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::DirectoryNotEmpty => (),
+        result => result?,
+    }
+    Ok(())
+}
+
 // An offline Compose invocation starts a new PID namespace and does not
 // inherit the live supervisor's rules. Confine it before the signed CLI runs.
 // File descriptors for the terminal are already open.

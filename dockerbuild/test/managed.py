@@ -193,6 +193,40 @@ def failed_login(browser, base):
         guest.close()
 
 
+def buffering_editor(page, base):
+    page.goto(base + "/hosts/new")
+    page.get_by_role("tab", name="Advanced", exact=True).click()
+    request = page.locator("#f-proxy_request_buffering")
+    response = page.locator("#f-proxy_buffering")
+    size = page.locator("#f-client_body_buffer_size")
+    limit = page.locator("#f-client_max_body_size")
+    upload = page.locator('[data-upload-preset="upload"]')
+    assert request.is_visible() and response.is_visible()
+    assert not request.is_checked() and not response.is_checked()
+    assert size.is_disabled() and size.input_value() == "Off" and upload.is_disabled()
+    assert limit.is_editable() and limit.input_value() == "100m"
+    limit.fill("2g")
+    response.check()
+    assert size.is_disabled()
+    request.check()
+    assert size.is_editable() and size.input_value() == "128k"
+    upload.click()
+    assert size.input_value() == "256k"
+    request.uncheck()
+    assert size.is_disabled() and size.input_value() == "Off"
+    assert response.is_checked() and limit.input_value() == "2g"
+    tuning = json.loads(page.locator("#f-tuning").input_value())
+    assert tuning["client_body_buffer_size"] == {"enabled": False, "value": "128k"}
+    assert tuning["client_max_body_size"] == {"enabled": True, "value": "2g"}
+    request.check()
+    assert size.input_value() == "128k"
+    size.fill("512k")
+    assert json.loads(page.locator("#f-tuning").input_value())["client_body_buffer_size"]["value"] == "512k"
+    page.locator('[data-upload-preset="streaming"]').click()
+    assert not request.is_checked() and response.is_checked() and size.is_disabled()
+    print("PASS independent buffering switches, size reset and upload limit")
+
+
 def request_filter_editor(page, base):
     page.goto(base + "/filters/new")
     editor = page.locator("#record-editor:modal #filter-editor")
@@ -324,6 +358,7 @@ def browser_checks(page, base, endpoint, code):
                 assert "temporary" in note and "Docker host" in note and "recreate the container" in note
             print("PASS emergency update notices and Docker host instructions")
     print("PASS first administrator and authenticated navigation")
+    buffering_editor(page, base)
     request_filter_editor(page, base)
     metrics_policy(page, base, endpoint, password)
     monitor_pause(page, base, endpoint, password)

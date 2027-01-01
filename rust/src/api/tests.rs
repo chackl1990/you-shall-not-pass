@@ -303,6 +303,8 @@ fn manager_only_sees_assigned_resources_and_visible_fields() -> Result<()> {
     };
     let visible = host("example.test");
     let private = host("hidden.test");
+    assert_eq!(visible["proxy_request_buffering"], false);
+    assert_eq!(visible["proxy_buffering"], false);
     let native = format!("v1/hosts/{}", id(&visible)?);
     let compat = format!("nginx/proxy-hosts/{}", id(&visible)?);
     let location = json!({"path":"/private","target":"internal.test","port":8080,"scheme":"http"});
@@ -311,7 +313,7 @@ fn manager_only_sees_assigned_resources_and_visible_fields() -> Result<()> {
         .pem();
     site.put(
         &native,
-        json!({"locations":[location],"acme_passthrough":true,"acme_port":8081,
+        json!({"locations":[location],"acme_passthrough":true,"acme_port":8081,"proxy_request_buffering":true,
             "upstream_ca_pem":ca,"upstream_tls_name":"internal.test"}),
     );
     let permissions = format!("{user}/permissions");
@@ -320,6 +322,8 @@ fn manager_only_sees_assigned_resources_and_visible_fields() -> Result<()> {
         json!({"proxy_hosts":"manage","meta":{"proxy_host_ids":[visible["id"]]}}),
     );
     let full = site.get(&native);
+    assert_eq!(full["proxy_request_buffering"], true);
+    assert_eq!(full["proxy_buffering"], false);
     assert_eq!(full["locations"][0], location);
     assert_eq!(full["upstream_ca_pem"], ca);
     assert_eq!(full["upstream_tls_name"], "internal.test");
@@ -403,6 +407,7 @@ fn manager_only_sees_assigned_resources_and_visible_fields() -> Result<()> {
     site.call("PUT", "users/me", json!({"roles":["admin"]}), 403);
     for reserved in [
         json!({"manager_ids":[]}),
+        json!({"proxy_request_buffering":false}),
         json!({"acme_passthrough":false}),
         json!({"acme_port":8080}),
     ] {

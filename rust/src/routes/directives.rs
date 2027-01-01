@@ -2,15 +2,20 @@
 //! comments, braces and semicolons. Never allow a snippet to close its scope
 //! or select logging paths, request buffers, an include file or an executable.
 use crate::Result;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(crate) const BUFFER_FLAGS: [&str; 2] = ["proxy_buffering", "proxy_request_buffering"];
 
 #[derive(Default)]
 pub(super) struct Snippet {
     pub text: String,
     pub names: BTreeSet<String>,
+    // A nested location or a comment must not enable buffering for a host.
+    pub buffering: BTreeMap<String, bool>,
+    pub body_buffer_size: bool,
 }
 impl Snippet {
-    fn directive(&mut self, words: &[String]) -> Result<()> {
+    fn directive(&mut self, words: &[String], depth: usize) -> Result<()> {
         let name = words
             .first()
             .ok_or("missing directive")?
@@ -67,6 +72,17 @@ impl Snippet {
             })
         {
             return Err("reserved Angie directive".into());
+        }
+        if depth == 0
+            && BUFFER_FLAGS.contains(&name.as_str())
+            && let [_, value] = words
+            && matches!(value.to_ascii_lowercase().as_str(), "on" | "off")
+        {
+            self.buffering
+                .insert(name.clone(), value.eq_ignore_ascii_case("on"));
+        }
+        if depth == 0 && name == "client_body_buffer_size" {
+            self.body_buffer_size = true;
         }
         self.names.insert(name);
         Ok(())
@@ -131,7 +147,7 @@ impl Snippet {
                 }
                 match c {
                     ';' | '{' => {
-                        result.directive(&words)?;
+                        result.directive(&words, depth)?;
                         if c == '{' {
                             depth += 1;
                             if depth > 16 {
@@ -161,6 +177,21 @@ impl Snippet {
         }
         Ok(result)
     }
+}
+
+// Show the same effective switches on older records, including imported
+// hosts with explicit server-level directives. Leave the stored row intact.
+pub(crate) fn buffering(host: &serde_json::Value) -> BTreeMap<String, bool> {
+    let mut flags = host["advanced"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .and_then(|s| Snippet::parse(s).ok())
+        .map(|s| s.buffering)
+        .unwrap_or_default();
+    for key in BUFFER_FLAGS {
+        flags.entry(key.to_string()).or_insert(host[key] == true);
+    }
+    flags
 }
 
 pub fn validate(raw: &str) -> Result<()> {

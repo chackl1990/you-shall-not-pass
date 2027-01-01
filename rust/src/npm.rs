@@ -491,7 +491,7 @@ pub fn process(
         for h in rows(
             &src,
             table,
-            "domain_names enabled trust_forwarded_proto owner_user_id forward_host forward_ip forward_port forward_scheme incoming_port forwarding_host forwarding_port tcp_forwarding udp_forwarding access_list_id certificate_id ssl_forced http2_support hsts_enabled hsts_subdomains caching_enabled block_exploits allow_websocket_upgrade forward_domain_name forward_http_code preserve_path advanced_config locations",
+            "domain_names enabled trust_forwarded_proto owner_user_id forward_host forward_ip forward_port forward_scheme incoming_port forwarding_host forwarding_port tcp_forwarding udp_forwarding access_list_id certificate_id ssl_forced http2_support hsts_enabled hsts_subdomains caching_enabled block_exploits allow_websocket_upgrade forward_domain_name forward_http_code preserve_path advanced_config locations proxy_buffering proxy_request_buffering",
         )? {
             let n = id(&h)?;
             let mut rec = json!({
@@ -547,6 +547,14 @@ pub fn process(
                     ));
                     rec["redirect_code"] = json!(h["forward_http_code"].as_u64().unwrap_or(302));
                 } else if kind == "proxy" {
+                    for key in crate::routes::BUFFER_FLAGS {
+                        rec[key] = json!(
+                            flag(&h[key])
+                                || h[key]
+                                    .as_str()
+                                    .is_some_and(|s| s.eq_ignore_ascii_case("on"))
+                        );
+                    }
                     rec["target"] = h["forward_host"].clone();
                     rec["port"] = h["forward_port"].clone();
                     rec["scheme"] = json!(h["forward_scheme"].as_str().unwrap_or("http"));
@@ -687,6 +695,9 @@ mod tests {
         npm.execute_batch(r#"
             ALTER TABLE proxy_host ADD COLUMN locations TEXT;
             ALTER TABLE proxy_host ADD COLUMN certificate_id INTEGER;
+            ALTER TABLE proxy_host ADD COLUMN proxy_buffering INTEGER;
+            ALTER TABLE proxy_host ADD COLUMN advanced_config TEXT;
+            UPDATE proxy_host SET proxy_buffering=1, advanced_config='proxy_request_buffering on;' WHERE id=2;
             UPDATE proxy_host SET locations = '[
                 {"path":"/private","access_list_id":"2","forward_host":"app/internal","forward_port":"443","forward_scheme":"https","advanced_config":"EXCLUDED"},
                 {"path":"/blocked","access_list_id":99,"forward_ip":"::1","forward_port":80},
@@ -759,6 +770,11 @@ mod tests {
             secret.as_bytes()
         );
         let hosts = records("hosts")?;
+        assert_eq!(hosts[0]["proxy_request_buffering"], false);
+        assert_eq!(hosts[0]["proxy_buffering"], false);
+        assert_eq!(hosts[1]["proxy_buffering"], true);
+        let imported = crate::management::public("hosts", &hosts[1], true);
+        assert_eq!(imported["proxy_request_buffering"], true);
         assert_eq!(hosts[0]["manager_ids"], json!([]));
         assert_eq!(
             hosts[0]["certificate_plan_id"],

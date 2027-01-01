@@ -33,6 +33,13 @@ struct Marker {
     version: Option<semver::Version>,
 }
 
+// This supervisor always comes from the read-only image, even while the
+// workers run a patch. Its package version is fixed at build time.
+fn covered_by_image(version: &semver::Version) -> bool {
+    let bundled = semver::Version::parse(env!("CARGO_PKG_VERSION")).expect("Cargo version");
+    !version.cmp_precedence(&bundled).is_gt()
+}
+
 impl State {
     fn marked(&self) -> Option<&str> {
         self.marker.as_ref().map(|m| m.commit.as_str())
@@ -42,13 +49,15 @@ impl State {
         if self.selected.as_deref() == Some(commit) || self.marked() == Some(commit) {
             return false;
         }
-        match (
-            self.marker.as_ref().and_then(|m| m.version.as_ref()),
-            github::version(tag),
-        ) {
-            (Some(floor), Some(candidate)) => candidate.cmp_precedence(floor).is_gt(),
-            _ => true,
-        }
+        let Some(candidate) = github::version(tag) else {
+            return true; // Legacy tags still require a strict Git descendant.
+        };
+        !covered_by_image(&candidate)
+            && self
+                .marker
+                .as_ref()
+                .and_then(|m| m.version.as_ref())
+                .is_none_or(|floor| candidate.cmp_precedence(floor).is_gt())
     }
 
     fn mark(&mut self, manifest: &Manifest) {
@@ -137,10 +146,7 @@ fn save(root: &Path, st: &State) -> Result<()> {
     fs::File::open(root)?.sync_all()?;
     Ok(())
 }
-fn selected(root: &Path, id: Option<&str>, key: &VerifyingKey) -> Result<PathBuf> {
-    let Some(id) = id else {
-        return Ok(STOCK.into());
-    };
+fn release_dir(root: &Path, id: &str) -> Result<PathBuf> {
     if !commit_id(id) {
         return Err("invalid release id".into());
     }
@@ -148,6 +154,50 @@ fn selected(root: &Path, id: Option<&str>, key: &VerifyingKey) -> Result<PathBuf
     if !path.symlink_metadata()?.is_dir() {
         return Err("unsafe release directory".into());
     }
+    Ok(path)
+}
+
+// Only retire a slot on evidence from its own signed manifest. The marker
+// may refer to a different release after rollback. An unreadable slot is
+// still subject to full verification if selected for execution.
+fn superseded(root: &Path, id: Option<&str>, key: &VerifyingKey) -> Option<Manifest> {
+    let id = id?;
+    let signed = signed_metadata(&release_dir(root, id).ok()?, key).ok()?;
+    (signed.commit == id
+        && github::version(&signed.tag)
+            .as_ref()
+            .is_some_and(covered_by_image))
+    .then_some(signed)
+}
+
+// Include unused slots left by older supervisors and manual resets. Never
+// follow links, remove an unrecognized directory or touch a retained slot.
+fn prune_applications(root: &Path, key: &VerifyingKey, state: &State) -> Result<()> {
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(id) = name.to_str().filter(|id| commit_id(id)) else {
+            continue;
+        };
+        if state.selected.as_deref() == Some(id) || state.previous.as_deref() == Some(id) {
+            continue;
+        }
+        if superseded(root, Some(id), key).is_some() {
+            let files = FILES
+                .iter()
+                .copied()
+                .chain(["manifest.sig", "manifest.json"]);
+            remove_package(&entry.path(), files)?;
+        }
+    }
+    Ok(())
+}
+
+fn selected(root: &Path, id: Option<&str>, key: &VerifyingKey) -> Result<PathBuf> {
+    let Some(id) = id else {
+        return Ok(STOCK.into());
+    };
+    let path = release_dir(root, id)?;
     verify(&path, id, key)?;
     Ok(path)
 }
@@ -276,7 +326,7 @@ pub(super) fn command(args: &[String], key: &VerifyingKey) -> Result<()> {
     match args {
         [op] if op == "rollback" => rollback(root, key)?,
         [op, mode] if op == "launch" && matches!(mode.as_str(), "run" | "check") => {
-            let dir = maintenance::startup(root, key, mode)?;
+            let dir = maintenance::startup(root, key, mode, &apk::bundled_version()?)?;
             drop(lock);
             return super::runtime::launch(&dir, mode);
         }

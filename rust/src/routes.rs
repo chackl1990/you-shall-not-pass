@@ -6,7 +6,7 @@ use serde_json::Value;
 use std::{collections::BTreeSet, fmt::Write, net::IpAddr};
 
 mod directives;
-pub(crate) use directives::importable;
+pub(crate) use directives::{BUFFER_FLAGS, buffering, importable};
 pub mod live;
 mod network;
 pub mod protocol;
@@ -275,10 +275,17 @@ fn redirect(host: &Value) -> Result<String> {
     Ok(format!("return {code} {url}{suffix};"))
 }
 
+pub(crate) const DEFAULT_BODY_BUFFER: &str = "128k";
+
 pub(crate) fn validate_tuning(row: &Value) -> Result<()> {
     tuning(row, &mut String::new(), false)
 }
 fn tuning(host: &Value, out: &mut String, ws: bool) -> Result<()> {
+    let request = flag(host, "proxy_request_buffering", false)?;
+    // Older and imported hosts can opt in without a saved size.
+    if request && host["tuning"]["client_body_buffer_size"]["enabled"] != true {
+        writeln!(out, "client_body_buffer_size {DEFAULT_BODY_BUFFER};")?;
+    }
     let Some(tuning) = host.get("tuning") else {
         writeln!(out, "proxy_read_timeout {}s;", if ws { 3600 } else { 60 })?;
         return Ok(());
@@ -300,7 +307,9 @@ fn tuning(host: &Value, out: &mut String, ws: bool) -> Result<()> {
         {
             return Err("unsupported proxy tuning".into());
         }
-        if item["enabled"].as_bool().ok_or("invalid tuning switch")? {
+        if item["enabled"].as_bool().ok_or("invalid tuning switch")?
+            && (key != "client_body_buffer_size" || request)
+        {
             writeln!(out, "{key} {text};")?;
         }
     }
@@ -484,8 +493,8 @@ proxy_ignore_headers X-Accel-Redirect;
         "\"\""
     };
     writeln!(out, "proxy_set_header Authorization {auth};")?;
-    for key in ["proxy_buffering", "proxy_request_buffering"] {
-        let value = if flag(host, key, true)? { "on" } else { "off" };
+    for key in BUFFER_FLAGS {
+        let value = if flag(host, key, false)? { "on" } else { "off" };
         writeln!(out, "{key} {value};")?;
     }
     if !flag(host, "proxy_redirect", true)? {
@@ -820,6 +829,45 @@ mod tests {
 
     fn config(host: &Value) -> Result<String> {
         render(host, &json!({}), &[], &[])
+    }
+
+    #[test]
+    fn legacy_hosts_stream_by_default_and_keep_the_upload_limit() -> Result<()> {
+        let mut h = host();
+        for key in BUFFER_FLAGS {
+            h.as_object_mut().unwrap().remove(key);
+        }
+        h["tuning"] = json!({
+            "client_body_buffer_size":{"enabled":true,"value":"256k"},
+            "client_max_body_size":{"enabled":true,"value":"20g"}
+        });
+        for request in [false, true] {
+            if request {
+                h["proxy_request_buffering"] = json!(true);
+            }
+            for response in [false, true] {
+                if response {
+                    h["proxy_buffering"] = json!(true);
+                }
+                let c = config(&h)?;
+                for (key, enabled) in [
+                    ("proxy_request_buffering", request),
+                    ("proxy_buffering", response),
+                ] {
+                    let value = if enabled { "on" } else { "off" };
+                    assert_eq!(c.matches(&format!("{key} {value};")).count(), 2);
+                }
+                assert_eq!(c.matches("client_max_body_size 20g;").count(), 2);
+                assert_eq!(c.contains("client_body_buffer_size "), request);
+                assert_eq!(c.contains("client_body_buffer_size 256k;"), request);
+                h.as_object_mut().unwrap().remove("proxy_buffering");
+            }
+        }
+        h.as_object_mut().unwrap().remove("tuning");
+        let c = config(&h)?;
+        assert_eq!(c.matches("client_body_buffer_size 128k;").count(), 2);
+        assert!(c.contains("proxy_read_timeout 3600s;"));
+        Ok(())
     }
 
     #[test]

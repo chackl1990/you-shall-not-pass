@@ -1157,8 +1157,7 @@ fn records(data: Inventory, path: &str) -> String {
             };
             let buffering = match (row.kind.as_str(), row.buffering) {
                 ("proxy", Some(true)) => "On",
-                ("proxy", Some(false)) => "Off",
-                ("proxy", None) => "Inherited",
+                ("proxy", _) => "Off",
                 _ => "—",
             };
             let maintenance = if row.enabled && row.kind == "proxy" && row.maintenance {
@@ -1401,7 +1400,6 @@ mod tests {
             "Request buffering",
             ">On<",
             ">Off<",
-            ">Inherited<",
             "TCP / UDP",
             ">4321<",
             "&lt;img src=x&gt;",
@@ -1413,6 +1411,7 @@ mod tests {
             assert!(html.contains(text), "missing {text}");
         }
         assert_eq!(html.matches("<form ").count(), 1);
+        assert!(!html.contains(">Inherited<"));
         assert_admin_assets(&html);
         assert!(!html.contains("DO_NOT_SHOW"));
         assert!(page("csrf", "{}", "").contains(r#"href="/inventory""#));

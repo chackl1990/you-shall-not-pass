@@ -75,6 +75,24 @@ impl Details {
         self.checked = None;
         self.failed = false;
     }
+    fn retire_engine(&mut self, bundled: [u32; 4]) -> bool {
+        let covered = |s: &str| apk::number(s).is_ok_and(|v| v <= bundled);
+        let mut changed = false;
+        if self.engine_previous.as_deref().is_some_and(covered) {
+            self.engine_previous = None;
+            changed = true;
+        }
+        if self.engine_selected.as_deref().is_some_and(covered) {
+            self.engine_selected = None;
+            self.engine_pending = false;
+            self.engine_trial = false;
+            changed = true;
+        }
+        if changed && self.engine_latest.as_deref().is_some_and(covered) {
+            self.engine_latest = None;
+        }
+        changed
+    }
 }
 fn temp(path: &str, view: &Value) -> Result<()> {
     if !Path::new(JOBS).is_dir() {
@@ -152,34 +170,72 @@ pub(super) fn view(root: &Path, st: &State) -> Result<Value> {
     )
 }
 
-// A failed trial must never be treated as a successful installation on
-// the following boot. Revalidate the previous set before returning to it.
-pub(super) fn startup(root: &Path, key: &VerifyingKey, mode: &str) -> Result<PathBuf> {
-    let mut state = load(root, mode == "run")?;
-    if mode == "run" {
-        let info = &mut state.info;
-        if info.application_trial || info.engine_trial {
-            if info.application_trial {
-                selected(root, state.previous.as_deref(), key)?;
-                state.selected = state.previous.take();
-                info.application_pending = false;
-                info.application_trial = false;
-            }
-            if info.engine_trial {
-                info.engine_selected = info.engine_previous.take();
-                info.engine_pending = false;
-                info.engine_trial = false;
-            }
-            info.reverted = true;
-            save(root, &state)?;
+// Called with the update lock held. Check mode must use the same image
+// baseline without changing a selection or removing anything on disk.
+pub(super) fn startup(
+    root: &Path,
+    key: &VerifyingKey,
+    mode: &str,
+    engine_version: &str,
+) -> Result<PathBuf> {
+    let run = mode == "run";
+    let mut state = load(root, run)?;
+    let bundled = apk::number(engine_version)?;
+    let mut changed = false;
+    if run {
+        // Never restore a rollback slot already covered by this image.
+        if superseded(root, state.previous.as_deref(), key).is_some() {
+            state.previous = None;
+            changed = true;
         }
-        if info_requires_trial(&state.info) {
-            state.info.application_trial = state.info.application_pending;
-            state.info.engine_trial = state.info.engine_pending;
-            save(root, &state)?;
+        let info = &mut state.info;
+        if info.application_trial {
+            selected(root, state.previous.as_deref(), key)?;
+            state.selected = state.previous.take();
+            info.application_pending = false;
+            info.application_trial = false;
+            info.reverted = true;
+            changed = true;
+        }
+        if info.engine_trial {
+            info.engine_selected = info.engine_previous.take();
+            info.engine_pending = false;
+            info.engine_trial = false;
+            info.reverted = true;
+            changed = true;
+        }
+        changed |= info.retire_engine(bundled);
+    }
+    if let Some(signed) = superseded(root, state.selected.as_deref(), key) {
+        if state.marker.is_none() {
+            state.mark(&signed);
+        }
+        state.selected = None;
+        state.info.application_pending = false;
+        state.info.application_trial = false;
+        state.info.clear();
+        changed = true;
+    }
+    if run && info_requires_trial(&state.info) {
+        state.info.application_trial = state.info.application_pending;
+        state.info.engine_trial = state.info.engine_pending;
+        changed = true;
+    }
+    if run && changed {
+        save(root, &state)?;
+    }
+    let dir = selected(root, state.selected.as_deref(), key)?;
+    if run {
+        // Commit the new selection before deleting any old package. A
+        // cleanup failure must not stop a healthy image from starting.
+        if prune_applications(root, key, &state).is_err() {
+            eprintln!("Could not finish cleaning up superseded application updates.");
+        }
+        if apk::prune(&root.join("angie"), bundled).is_err() {
+            eprintln!("Could not finish cleaning up superseded Angie updates.");
         }
     }
-    selected(root, state.selected.as_deref(), key)
+    Ok(dir)
 }
 fn info_requires_trial(info: &Details) -> bool {
     info.application_pending || info.engine_pending
@@ -258,7 +314,7 @@ pub(crate) fn ready(
         }
     }
     // Migrate an existing signed installation before accepting new checks.
-    // The bundled image only has a revision, so its order comes from Git.
+    // Keep the highest signed selection independent of the image version.
     if !bundled && st.marker.is_none() {
         let signed = signed_metadata(directory, &VerifyingKey::from_public_key_pem(KEY)?)?;
         if Some(&signed.commit) != commit.as_ref() {
@@ -616,6 +672,10 @@ pub(super) fn restart(service: &str, key: &VerifyingKey) -> Result<()> {
     println!("Restart accepted.");
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "cleanup_tests.rs"]
+mod cleanup_tests;
 
 #[cfg(test)]
 mod tests {

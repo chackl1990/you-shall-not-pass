@@ -125,6 +125,7 @@ pub const PROXY_ONLY: &[&str] = &[
     "offline_html",
     "upstream_http_version",
     "upstream_keepalive",
+    "proxy_buffering",
     "proxy_request_buffering",
     "upstream_verify",
     "upstream_insecure",

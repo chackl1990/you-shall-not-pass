@@ -42,6 +42,7 @@ const FLAGS: &[&str] = &[
     "enabled",
     "proxy_redirect",
     "proxy_buffering",
+    "proxy_request_buffering",
     "acme_passthrough",
     "tcp",
     "udp",
@@ -127,6 +128,7 @@ fn validate(attrs: &Value, kind: &str, current: &Value, admin: bool) -> Result<(
         if k.starts_with("offline_")
             || k.starts_with("maintenance_")
             || k == "upstream_http_version"
+            || crate::routes::BUFFER_FLAGS.contains(&k)
         {
             require(kind == "hosts" && ty == "proxy", 422)?;
         }
@@ -312,6 +314,11 @@ impl Api<'_> {
             if row["type"] == "proxy" {
                 output["upstream_http_version"] =
                     json!(row["upstream_http_version"].as_str().unwrap_or("1.1"));
+                for (key, value) in crate::routes::buffering(row) {
+                    if management::fields::visible(&key, admin) {
+                        output[key] = json!(value);
+                    }
+                }
             }
             return Ok(output);
         };

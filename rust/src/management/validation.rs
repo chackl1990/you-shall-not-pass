@@ -300,6 +300,18 @@ pub(super) fn normalize_host(row: &mut Value, input: &Value, old: &Value) -> Res
         row["upstream_verify"] = json!(true);
     }
     let proxy = row["type"] == "proxy";
+    // A switch-only update (e.g. via the API) must not revive an old size.
+    // Leave absent tuning alone so the legacy timeout defaults still apply.
+    if proxy
+        && let Some(enabled) = input["proxy_request_buffering"].as_bool()
+        && old["proxy_request_buffering"] != enabled
+        && input.get("tuning").is_none()
+        && let Some(size) = row
+            .get_mut("tuning")
+            .and_then(|t| t.get_mut("client_body_buffer_size"))
+    {
+        *size = json!({"enabled":enabled,"value":crate::routes::DEFAULT_BODY_BUFFER});
+    }
     let tls = row["scheme"] == "https";
     let upstream_tls = upstream_tls(row);
     let management = row["type"] == "management";
@@ -348,6 +360,26 @@ pub(super) fn normalize_host(row: &mut Value, input: &Value, old: &Value) -> Res
     }
     Ok(())
 }
+#[test]
+fn toggling_uploads_without_tuning_resets_only_the_request_buffer() -> Result<()> {
+    let update = json!({"proxy_request_buffering":true});
+    let mut row = json!({"type":"proxy","proxy_request_buffering":true});
+    let old = json!({"type":"proxy","proxy_request_buffering":false});
+    normalize_host(&mut row, &update, &old)?;
+    assert!(row.get("tuning").is_none());
+    row["tuning"] = json!({
+        "client_body_buffer_size":{"enabled":true,"value":"512k"},
+        "client_max_body_size":{"enabled":true,"value":"5g"}
+    });
+    normalize_host(&mut row, &update, &old)?;
+    assert_eq!(
+        row["tuning"]["client_body_buffer_size"],
+        json!({"enabled":true,"value":"128k"})
+    );
+    assert_eq!(row["tuning"]["client_max_body_size"]["value"], "5g");
+    Ok(())
+}
+
 fn policy_options(row: &Value) -> Result<()> {
     choice(row, "logic", &["and", "or"])?;
     for key in ["conflict", "default_rule"] {

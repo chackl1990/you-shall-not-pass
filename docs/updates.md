@@ -83,7 +83,7 @@ If an older installation saved the retired `main` channel, the updated superviso
 
 A remote build must be an explicitly published release for the correct repository, commit and CPU architecture. The supervisor requires all seven uploaded assets for the local architecture. It verifies the Ed25519 signature and checks that the signed tag, commit and prerelease flag match the GitHub release and its Git reference. It checks the ELF architecture and SHA-256 of every program before activation. It never needs access to Actions runs or jobs. The updater does not start workflows.
 
-Every channel, including a custom tag, requires a commit strictly ahead of the running revision and the highest previously prepared revision. The supervisor checks GitHub's commit comparison when checking and again before staging. Missing revision information or an inconclusive comparison prevents an update. A signed version tag must also exceed the highest recorded version. For example, `v2.0.0-rc.10` follows `v2.0.0-rc.2`, and `v2.0.0` follows both. Build metadata alone never raises the version. A signed build without a version number retains the previous version threshold.
+Every channel, including a custom tag, requires a commit strictly ahead of the running revision and the highest previously prepared revision. The supervisor checks GitHub's commit comparison when checking and again before staging. Missing revision information or an inconclusive comparison prevents an update. A signed version tag must also exceed both the version in the image and the highest recorded version. For example, `v2.0.0-rc.10` follows `v2.0.0-rc.2`, and `v2.0.0` follows both. Build metadata alone never raises the version. A signed build without a version number retains the previous version threshold.
 
 To stage the verified selection, choose **Prepare application update** and confirm the action. The service rechecks the selection before preparing it. The Docker image tag and the application update channel are separate settings. To follow previews, choose **Latest pre-release** in the console or stage a newer prerelease in the running Compose project. For stable releases use `release`.
 
@@ -120,7 +120,17 @@ Respect the busy indication during certificate jobs, restores and maintenance. W
 
 ## Persistence and recovery
 
-The private `updates` volume keeps verified releases and the selected, previous and trial states. Replacing the base image can leave an explicitly selected signed release in effect. Check **Updates** and `ysnp-supervisor update status`. A null selection uses the bundled application. Preserve this volume with the installation. Never edit its state files or copy unverified binaries into a slot.
+At container startup, the supervisor compares each emergency update with its counterpart in the image. It reads the application version from the signed release manifest and compares Angie package versions including the Alpine revision (`-rN`). This check works offline. A newer compatible patch stays active. When the image provides the same or a newer version, the supervisor switches that component back to the image and removes the superseded package files, including obsolete rollback copies. Application releases without a comparable signed version stay in place.
+
+The private `updates` volume keeps the channel, schedule, highest signed release marker and newer packages. Preserve the volume with the installation. Deleting `selection.json` also discards the downgrade protection recorded there. Startup checks and status queries are read-only. Only a normal container start performs cleanup.
+
+Check **Updates** or run the following command after replacing the image. A null `selected` means the application comes from the image. A null `angie_selected` means the same for Angie. Compare `active.current` with the image revision and `active.angie` with the expected package version.
+
+```sh
+docker compose exec -T --user 0:0 ysnp /usr/local/bin/ysnp-supervisor update details
+```
+
+Images up to and including `v0.1.6` can still start an older selected application. Replace the container with an image that includes the updated supervisor to enable automatic cleanup. An in-app update cannot replace that supervisor.
 
 The supervisor validates a new trial and can return to the previous selection after a failed start. A trusted operator can also request the previous application selection if it is still compatible with the installation.
 

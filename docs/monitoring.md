@@ -41,7 +41,7 @@ Managers see HTTP data only for currently assigned hosts and stream authorizatio
 
 Under **Settings → Angie**, configure the access log read interval from 1 to 60 seconds. The default is 30. Existing settings, including a saved 15-second interval, are preserved. Saving takes effect on the next sampler cycle. The HTTP window spans the last complete seconds at read time, with a minimum of 10 seconds and at least one read interval. The dashboard continues polling every three seconds between batches. Angie status, CPU, RSS and TCP/UDP sampling remain independent.
 
-The runtime batches Angie events into a private directory on the container's `/tmp` tmpfs. Startup refuses a disk-backed /tmp. Each worker buffers 32 KiB for up to 500 ms. The sampler reopens the input after 2 MiB or 60 seconds and unlinks the previous name. Short-lived open descriptors catch late writes. Temporary proxy and request body buffers share the 128 MiB limit. Increase the mount size for large buffered requests. A full mount can cause missing measurements and failed requests. No disk fallback is used.
+Angie sends monitoring events through a private Unix socket. Temporary request files use a separate tmpfs at `/opt/angie/var/cache/angie` in the container. Compose allocates up to 96 MiB for this cache across all hosts. A full cache can cause buffered transfers to fail. For large transfers, check the [buffering switches](proxy.md#uploads-and-request-buffering) under **Hosts → Edit → Advanced**.
 
 With monitoring enabled, Angie keeps producing events in RAM even when **Persist access logs** is off. Dashboard and Prometheus counters continue updating. SQLite stores hourly traffic totals independently of [individual access events](#saving-access-events).
 
@@ -442,7 +442,9 @@ Query strings, raw request headers, quoted request fragments, local paths and re
 
 **Management unavailable** identifies Angie connection errors involving the private console or access-check socket. Compare the time with startup and application restarts. For persistent failures, check the [service health](../README.md#operator-commands) and the container log. A different upstream socket may belong to another service. A single request can produce several diagnostics.
 
-A response buffered to a temporary file can complete successfully. Check free space on the shared `/tmp` tmpfs. The configuration warning `worker_connections exceed open file resource limit` compares the configured connection count with the process file limit. Compose sets soft and hard `nofile` to 8192 for 2048 configured connections per worker. Recreate the container for changed limits to apply. An actual shortage of connection slots is shown separately as **Connection capacity**.
+A temporary file warning means that Angie wrote part of a request or response to the cache. The transfer can still complete successfully. If transfers fail, check free space on `/opt/angie/var/cache/angie`. For HTTP 413, check **Maximum request size** separately.
+
+The configuration warning `worker_connections exceed open file resource limit` compares the configured connection count with the process file limit. Compose sets soft and hard `nofile` to 8192 for 2048 configured connections per worker. Recreate the container for changed limits to apply. An actual shortage of connection slots is shown separately as **Connection capacity**.
 
 ## Isolation status
 

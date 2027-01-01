@@ -429,7 +429,7 @@ fn summary(kind: &str, id: i64, v: &Value) -> Option<Value> {
             _ => "unknown",
         };
         let buffering = if host_type == "proxy" {
-            v["proxy_request_buffering"].as_bool()
+            Some(crate::routes::buffering(v)["proxy_request_buffering"])
         } else {
             None
         };

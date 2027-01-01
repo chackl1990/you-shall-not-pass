@@ -389,7 +389,12 @@ fn section(kind: &str, k: &str) -> &'static str {
         }
         "login" | "user_list_ids" | "bypass_ids" | "otp_bypass_ids" | "forward_auth" => "Login",
         "manager_ids" => "Managers",
-        "advanced" | "locations" | "tuning" | "upstream_keepalive" => "Advanced",
+        "advanced"
+        | "locations"
+        | "tuning"
+        | "upstream_keepalive"
+        | "proxy_request_buffering"
+        | "proxy_buffering" => "Advanced",
         "global_ids"
         | "trusted_proxies"
         | "dns_servers"
@@ -642,6 +647,7 @@ fn render_field(
         return Ok(());
     }
     let size = match k {
+        "proxy_request_buffering" | "proxy_buffering" => "col-12",
         "allow_ids" => "col-md-6 rule-allow",
         "bypass_ids" if resource(kind) => "col-md-6 rule-allow",
         "deny_ids" | "global_ids" => "col-md-6 rule-deny",
@@ -826,6 +832,15 @@ fn render_field(
     }
     if k == "filter_code" {
         out.push_str(r#"<div class="form-hint">Used for Deny in host and location sets. 444 closes the connection without a response.</div>"#);
+    }
+    if k == "proxy_request_buffering" {
+        out.push_str(r#"<div class="form-hint">Leave off to stream uploads to the destination. The maximum request size applies either way.</div>"#);
+    }
+    if k == "proxy_buffering" {
+        out.push_str(r#"<div class="form-hint">Leave off to stream responses to the client. Enable to let Angie buffer responses from a faster destination.</div>"#);
+    }
+    if kind == "hosts" && k == "advanced" {
+        out.push_str(r#"<div class="form-hint">Explicit buffering directives here take precedence over the buffering controls. A custom location can override them for its own path.</div>"#);
     }
     if kind == "settings" && k == "blocked_response" {
         out.push_str(r#"<div class="form-hint">Applies to blocked IP addresses and denied requests. With 444, Angie closes the connection without sending an HTTP response.</div>"#);
@@ -1681,6 +1696,9 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
             "allow_ids",
             "logic",
             "enabled",
+            "proxy_request_buffering",
+            "proxy_buffering",
+            "tuning",
         ];
         let keys = fields::keys(kind);
         for &k in ordered
@@ -2077,6 +2095,24 @@ fn dns_settings_render_defaults_and_keep_resolver_order() -> Result<()> {
     );
     assert_eq!(row["proxy_dns_grace"], 42);
     Ok(())
+}
+
+#[test]
+fn buffering_controls_are_off_in_advanced_and_separate_from_the_body_limit() {
+    let row = ysnp::management::defaults("hosts");
+    for key in ["proxy_request_buffering", "proxy_buffering"] {
+        assert_eq!(section("hosts", key), "Advanced");
+        assert_eq!(row[key], false);
+    }
+    let tuning = &row["tuning"];
+    assert_eq!(
+        tuning["client_body_buffer_size"],
+        json!({"enabled":false,"value":"128k"})
+    );
+    assert_eq!(
+        tuning["client_max_body_size"],
+        json!({"enabled":true,"value":"100m"})
+    );
 }
 
 #[test]

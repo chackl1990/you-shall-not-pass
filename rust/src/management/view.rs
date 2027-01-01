@@ -12,7 +12,7 @@ pub fn defaults(kind: &str) -> Value {
             "default_rule":"allow","conflict":"deny","logic":"and","locations":[],"tuning":{
                 "proxy_connect_timeout":{"enabled":true,"value":"5s"},"proxy_read_timeout":{"enabled":true,"value":"3600s"},
                 "proxy_send_timeout":{"enabled":true,"value":"30s"},"send_timeout":{"enabled":true,"value":"30s"},
-                "client_body_buffer_size":{"enabled":true,"value":"128k"},"client_max_body_size":{"enabled":true,"value":"100m"}}})
+                "client_body_buffer_size":{"enabled":false,"value":crate::routes::DEFAULT_BODY_BUFFER},"client_max_body_size":{"enabled":true,"value":"100m"}}})
         }
         "streams" => {
             json!({"enabled":true,"tcp":true,"udp":false,"login":"none","connection_mode":"restricted","timeout":30,"http3":true,
@@ -44,6 +44,13 @@ pub fn public(kind: &str, row: &Value, admin: bool) -> Value {
         }
         if let Some(value) = row.get(k) {
             result[k] = value.clone();
+        }
+    }
+    if kind == "hosts" && row["type"] == "proxy" {
+        for (key, value) in crate::routes::buffering(row) {
+            if fields::visible(&key, admin) {
+                result[key] = json!(value);
+            }
         }
     }
     for k in [

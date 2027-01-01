@@ -62,6 +62,8 @@ A native creation defaults to disabled. The response is 201 with the new ID. Use
 
 Native hosts accept `filter_ids` as an ordered array of existing [request filter](request-filters.md) IDs and `filter_code` as an integer, for example `{"filter_ids":[12,8],"filter_code":404}`. An empty array removes the host assignment. Use the console to manage sets and location overrides.
 
+Native proxy hosts accept independent boolean fields for uploads (`proxy_request_buffering`, administrator only for changes) and responses (`proxy_buffering`). Both default to `false` on new, existing and imported hosts. GET reflects explicit host directives. Enabling request buffering starts with a `128k` buffer. Use [Hosts → Edit → Advanced](proxy.md#uploads-and-request-buffering) to change its size. The upload limit applies in both modes.
+
 Native hosts accept separate boolean `http2` and `http3` fields for client connections. Both default to `true` when the host serves HTTPS, including with HTTP backends. GET reports both as `false` on HTTP-only hosts. Send `{"http2":false}` or `{"http3":false}` in a partial PUT to disable one. Streams accept `http3` for the HTTPS sign-in page. The setting does not affect the TCP or UDP stream itself.
 
 On `POST /api/v1/hosts`, omit `certificate_id` or send `null` to match all source domains automatically. A matching wildcard takes priority over an exact certificate. An explicit certificate ID takes precedence. If there is no match, the ID stays empty. On update, omitting the ID preserves the assignment and sending `null` clears it.

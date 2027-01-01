@@ -8,6 +8,7 @@ use std::{collections::BTreeSet, fmt::Write, net::IpAddr};
 mod directives;
 pub(crate) use directives::importable;
 pub mod live;
+mod network;
 pub mod protocol;
 mod responses;
 pub use directives::validate as validate_directives;

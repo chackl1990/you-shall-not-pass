@@ -113,6 +113,9 @@ fn with<T>(key: &str, f: impl FnOnce(&Projection) -> Result<T>) -> Result<T> {
     }
     let now = Instant::now();
     if let Some(item) = map.get(key)
+        // After an address is revoked Angie delegates to this lookup.
+        // Recheck the inode now so the old IP cannot use a cached match.
+        && !key.starts_with("dns:")
         && item.checked.elapsed() < Duration::from_secs(1)
     {
         return f(&item.entry.as_ref().ok_or("source unavailable")?.1);

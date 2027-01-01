@@ -67,6 +67,8 @@ services:
       - /run/ysnp-jobs:rw,noexec,nosuid,nodev,size=16m,uid=0,gid=0,mode=0700
       - /opt/angie/run/ysnp:rw,noexec,nosuid,nodev,size=1m,uid=100,gid=111,mode=2750
       - /opt/angie/run/console:rw,noexec,nosuid,nodev,size=1m,uid=110,gid=101,mode=2750
+      # Only empty, expiring DNS membership markers. No source data or keys.
+      - /opt/angie/run/acl:rw,noexec,nosuid,nodev,size=4m,nr_inodes=8192,uid=0,gid=101,mode=2750
       - /opt/angie/run/config:rw,noexec,nosuid,nodev,size=16m,uid=0,gid=101,mode=2750
       - /opt/angie/run/gateway:rw,noexec,nosuid,nodev,size=1m,uid=111,gid=101,mode=2750
       - /opt/angie/run/certificates:rw,noexec,nosuid,nodev,size=1m,uid=112,gid=101,mode=2750

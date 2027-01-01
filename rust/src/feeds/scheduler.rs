@@ -420,8 +420,9 @@ fn restore(db: &Connection, key: &str, job: &Job) -> Result<()> {
         if entries.is_empty() {
             return Err("empty cached source".into());
         }
-        table::publish(
+        native::publish(
             key,
+            job.dns_policy().map(AsRef::as_ref),
             &entries,
             if key.starts_with("feed:") { 0 } else { expires },
         )?;
@@ -436,6 +437,14 @@ fn jobs(
     let plan = lease.read(data, |db, _| plan(db, data))?;
     let keys = plan.keys().cloned().collect::<BTreeSet<_>>();
     table::cleanup(&keys)?;
+    let ids = plan
+        .iter()
+        .filter_map(|(key, job)| {
+            let policy = job.dns_policy()?;
+            (!policy.proxy).then(|| policy.version(key))
+        })
+        .collect();
+    native::cleanup(&ids)?;
     loaded.retain(|k, _| keys.contains(k));
     lease.read(data, |db, _| {
         let mut jobs = BTreeMap::new();
@@ -477,8 +486,9 @@ fn update(data: &Path, lease: &Lease, agent: &Https, key: &str, job: &Job) -> Re
         if let Some((_, bytes, _)) = downloaded.geo {
             table::write(Path::new(DIRECTORY), "geoip", &bytes, false)?;
         } else {
-            table::publish(
+            native::publish(
                 key,
+                job.dns_policy().map(AsRef::as_ref),
                 &downloaded.entries,
                 if key.starts_with("feed:") {
                     0
@@ -593,6 +603,10 @@ pub fn serve(fd: i32) -> Result<()> {
     let write = 2 | 4 | 8 | 32 | 256 | 16384;
     let mut paths = crate::isolation::database()?;
     paths.extend([(GEOIP, write), (DIRECTORY, write)]);
+    if Path::new(native::DIRECTORY).try_exists()? {
+        crate::isolation::gateway_dir(native::DIRECTORY, 0)?;
+        paths.push((native::DIRECTORY, write | 16 | 128));
+    }
     for old in ["/data/country.mmdb", "/data/country.ipdeny"] {
         if Path::new(old).try_exists()? {
             paths.push((old, 4));
@@ -605,6 +619,9 @@ pub fn serve(fd: i32) -> Result<()> {
     }
     crate::isolation::landlock(&paths)?;
     drop(crate::isolation::exec_gate()?);
+    // A worker can restart without the supervisor. Reconstruct only proofs
+    // backed by a valid cached answer under the current resolver policy.
+    native::cleanup(&BTreeSet::new())?;
     run(data, &lease, socket)
 }
 

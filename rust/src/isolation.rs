@@ -206,6 +206,7 @@ fn runtime_paths() -> Result<Vec<(&'static str, u64)>> {
         ("/opt/angie/usr/sbin", LIST | EXEC),
         ("/opt/angie/run/engine", REGULAR | EXEC),
         ("/opt/angie/run/config", SOCKETS),
+        (crate::feeds::native::DIRECTORY, REGULAR),
         ("/opt/angie/run/console", SOCKETS),
         ("/opt/angie/run/gateway", SOCKETS),
         ("/opt/angie/run/ysnp", SOCKETS),

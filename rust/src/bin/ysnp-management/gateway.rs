@@ -456,6 +456,15 @@ fn prepare(
         let actual = generation(&process, &active, &http01);
         let routes_match = compatible_config(&active, &plan.config, pinned, actual)
             || (pinned == Some(actual)
+                && plan.config.contains("map $ysnp_net_result ")
+                && !active.contains("map $ysnp_net_result ")
+                && compatible_config(
+                    &active,
+                    &routes::live::previous_gateway_config(data.ok_or("missing gateway data")?)?,
+                    pinned,
+                    actual,
+                ))
+            || (pinned == Some(actual)
                 && active.contains("location @ysnp_basic {")
                 && !active.contains("location @ysnp_basic_reply {")
                 && compatible_config(

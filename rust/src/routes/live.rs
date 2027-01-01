@@ -1,5 +1,5 @@
 //! Live Angie configuration. Angie selects a normalized prefix, then asks
-//! the gateway for that exact, server-selected policy before proxying. Even
+//! a private access location for the exact policy before proxying. Even
 //! redirects, HTTPS upgrades, maintenance and the default site are guarded.
 use super::{
     directives::Snippet,
@@ -78,6 +78,9 @@ proxy_buffers 4 8k;
 proxy_set_header X-Gate-Cookie $ysnp_mixed_cookie;
 "#;
 fn auth_location(index: usize, path: &str, basic: bool, upgrade: bool) -> String {
+    check_location(index, path, basic, upgrade, "")
+}
+fn check_location(index: usize, path: &str, basic: bool, upgrade: bool, local: &str) -> String {
     let credential = if basic && !upgrade {
         "proxy_set_header Authorization $http_authorization;\n"
     } else {
@@ -89,12 +92,20 @@ fn auth_location(index: usize, path: &str, basic: bool, upgrade: bool) -> String
         ""
     };
     format!(
-        "location = /_nrg/check/{index} {{\n{CHECKS}{credential}{redirect}proxy_pass http://unix:/run/gateway/checks.sock:{path};\n}}\n"
+        "location = /_nrg/check/{index} {{\n{CHECKS}{credential}{redirect}{local}proxy_pass http://unix:/run/gateway/checks.sock:{path};\n}}\n"
     )
 }
 fn auth(index: usize) -> String {
+    access_check(index, false)
+}
+fn access_check(index: usize, local: bool) -> String {
+    let (reason, status) = if local {
+        ("$ysnp_check_reason", "$ysnp_check_status")
+    } else {
+        ("$upstream_http_x_gate_block", "$upstream_status")
+    };
     format!(
-        "auth_request /_nrg/check/{index};\nrecursive_error_pages on;\nauth_request_set $ysnp_visitor $upstream_http_x_gate_visitor;\nauth_request_set $ysnp_change $upstream_http_x_gate_redirect;\nauth_request_set $ysnp_reason $upstream_http_x_gate_block;\nauth_request_set $ysnp_auth_status $upstream_status;\n"
+        "auth_request /_nrg/check/{index};\nrecursive_error_pages on;\nauth_request_set $ysnp_visitor $upstream_http_x_gate_visitor;\nauth_request_set $ysnp_change $upstream_http_x_gate_redirect;\nauth_request_set $ysnp_reason {reason};\nauth_request_set $ysnp_auth_status {status};\n"
     )
 }
 fn guarded(target: &str, index: usize, location: &str) -> String {
@@ -746,6 +757,7 @@ fn filter_guard(
     i: usize,
     errors: &str,
     internal: &mut String,
+    access: &str,
 ) -> Result<String> {
     let Some(var) = filters.var(host, route)? else {
         return Ok(String::new());
@@ -762,7 +774,7 @@ fn filter_guard(
     writeln!(
         internal,
         "location = /_nrg/filter/{i} {{\ninternal;\n{}{errors}\nroot /;\ntry_files /_ysnp_absent @ysnp_filter_result;\n}}",
-        auth(i)
+        access
     )?;
     Ok(format!(
         "set $ysnp_filter {var};\nif ($ysnp_filter ~ ^(deny|not_found|redirect|drop)_) {{ rewrite ^ /_nrg/filter/{i} last; }}\n"
@@ -771,6 +783,7 @@ fn filter_guard(
 
 struct Renderer<'a> {
     filters: crate::filters::Maps,
+    networks: Option<super::network::Maps<'a>>,
     legacy_basic: bool,
     local: LocalAddresses,
     settings: &'a Value,
@@ -864,6 +877,21 @@ impl Renderer<'_> {
             return Err("invalid host kind".into());
         }
         let custom = Snippet::parse(field(row, "advanced", "")?)?;
+        let mut local = HashMap::new();
+        if let Some(networks) = &mut self.networks
+            && custom.text.is_empty()
+            && row["type"] == "proxy"
+        {
+            for (i, route, own, _) in &routes {
+                if field(route, "advanced", "")?.trim().is_empty() {
+                    let policy = own.as_ref().unwrap_or(row);
+                    let check = networks.for_route(policy, &scope)?;
+                    if !check.is_empty() {
+                        local.insert(*i, check);
+                    }
+                }
+            }
+        }
         let pool = flag(row, "upstream_keepalive", false)?;
         if (responses.maintenance || pool) && !custom.text.is_empty() {
             return Err("incompatible host directives".into());
@@ -1013,7 +1041,13 @@ return 401 'Request failed';
             } else if !console {
                 server += "location ^~ /_gate/ { return 404; }\n";
             }
-            server += &auth_location(0, &base, row["login"] == "basic", stream);
+            server += &check_location(
+                0,
+                &base,
+                row["login"] == "basic",
+                stream,
+                local.get(&0).map_or("", String::as_str),
+            );
             if stream {
                 server += &guarded("ysnp_stream", 0, "/");
                 server +=
@@ -1041,7 +1075,13 @@ return 401 'Request failed';
                         let policy = own.as_ref().unwrap_or(row);
                         let basic = policy["login"] == "basic";
                         if *i > 0 {
-                            server += &auth_location(*i, check, basic, false);
+                            server += &check_location(
+                                *i,
+                                check,
+                                basic,
+                                false,
+                                local.get(i).map_or("", String::as_str),
+                            );
                         }
                         let effective = location_effective(row, route, policy, *i)?;
                         let extra = if *i > 0 {
@@ -1058,10 +1098,18 @@ return 401 'Request failed';
                         } else {
                             String::new()
                         };
-                        let filter =
-                            filter_guard(&self.filters, row, route, *i, &errors, &mut internal)?;
+                        let access = access_check(*i, local.contains_key(i));
+                        let filter = filter_guard(
+                            &self.filters,
+                            row,
+                            route,
+                            *i,
+                            &errors,
+                            &mut internal,
+                            &access,
+                        )?;
                         for (matched, uri) in mappings(route, &prefixes)? {
-                            writeln!(server, "location {matched} {{\n{}", auth(*i))?;
+                            writeln!(server, "location {matched} {{\n{access}")?;
                             server += &filter;
                             if basic && self.legacy_basic {
                                 writeln!(server, "auth_delay {}s;", basic_delay(self.settings)?)?;
@@ -1137,7 +1185,8 @@ return 401 'Request failed';
                         }
                     }
                 } else {
-                    let filter = filter_guard(&self.filters, row, row, 0, "", &mut internal)?;
+                    let filter =
+                        filter_guard(&self.filters, row, row, 0, "", &mut internal, &auth(0))?;
                     server += &guarded_with_filter("ysnp_destination", 0, "/", &filter);
                     let action = if row["type"] == "dead" {
                         "return 404;".to_string()
@@ -1167,16 +1216,26 @@ pub(crate) fn stream_portal(row: &Value) -> bool {
 }
 
 pub fn render(data: &GatewayData, ipv6: bool) -> Result<Routes> {
-    render_config(data, ipv6, false)
+    render_config(data, ipv6, false, true)
 }
 
 // Comparison only. An application-only restart can keep the previously
 // validated Basic prompt behavior until Angie takes a new configuration.
 pub fn previous_basic_config(data: &GatewayData) -> Result<String> {
-    Ok(render_config(data, data.settings["ysnp_ipv6"] != false, true)?.config)
+    Ok(render_config(data, data.settings["ysnp_ipv6"] != false, true, false)?.config)
 }
 
-fn render_config(data: &GatewayData, ipv6: bool, legacy_basic: bool) -> Result<Routes> {
+/// Comparison only for application-only updates. An older pinned Angie
+/// configuration still sends every decision to the current gateway.
+pub fn previous_gateway_config(data: &GatewayData) -> Result<String> {
+    Ok(render_config(data, data.settings["ysnp_ipv6"] != false, false, false)?.config)
+}
+fn render_config(
+    data: &GatewayData,
+    ipv6: bool,
+    legacy_basic: bool,
+    native_acl: bool,
+) -> Result<Routes> {
     let s = &data.settings;
     let status = field(s, "blocked_response", "444")?;
     let native = flag(s, "monitoring_enabled", true)? && flag(s, "native_metrics", true)?;
@@ -1234,6 +1293,9 @@ fn render_config(data: &GatewayData, ipv6: bool, legacy_basic: bool) -> Result<R
     result.config += &defaults(&local, s, status, quic, native, ipv6, &mut result.files)?;
     let mut renderer = Renderer {
         filters,
+        networks: (native_acl && custom.text.is_empty())
+            .then(|| super::network::Maps::new(data))
+            .transpose()?,
         legacy_basic,
         local,
         settings: s,
@@ -1266,15 +1328,26 @@ fn render_config(data: &GatewayData, ipv6: bool, legacy_basic: bool) -> Result<R
         // Keep private startup diagnostics actionable without logging the
         // domain, upstream address or the contents of the record.
         let id = id(row)?;
-        renderer
-            .add(row, false)
-            .map_err(|error| format!("hosts:{id}: {error}"))?;
+        if let Err(error) = renderer.add(row, false) {
+            // Optional inline checks must never push a valid host over the
+            // route budget and cause it to be disabled during recovery.
+            if native_acl && renderer.result.config.len() > 6 * 1024 * 1024 {
+                return render_config(data, ipv6, legacy_basic, false);
+            }
+            return Err(format!("hosts:{id}: {error}").into());
+        }
     }
     if renderer.pools.len() > 64 {
         return Err("too many keepalive pools".into());
     }
     let mut config = renderer.pools.into_iter().collect::<String>();
+    if let Some(networks) = renderer.networks {
+        config += &networks.config();
+    }
     config += &renderer.result.config;
+    if config.len() > 6 * 1024 * 1024 && native_acl {
+        return render_config(data, ipv6, legacy_basic, false);
+    }
     renderer.result.config = if s["monitoring_enabled"] != false {
         proof_logs(&config)
     } else {

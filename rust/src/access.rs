@@ -6,7 +6,8 @@
 use crate::{Result, feeds};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 
@@ -80,6 +81,36 @@ impl Range {
             IpAddr::V4(v) => Ipv4Addr::from_bits(v.to_bits().saturating_add(1)).into(),
             IpAddr::V6(v) => Ipv6Addr::from_bits(v.to_bits().saturating_add(1)).into(),
         }
+    }
+
+    // Both inputs are compact, sorted and inclusive. Keep a covering range
+    // for the next input interval when it straddles both. IPv4 and IPv6
+    // occupy separate parts of the IpAddr ordering.
+    fn excluding(ranges: &[Self], mut higher: &[Self]) -> Vec<Self> {
+        let mut result = Vec::new();
+        'range: for &Self(mut start, end) in ranges {
+            while let Some((cut, rest)) = higher.split_first() {
+                if cut.0 > end {
+                    break;
+                }
+                if cut.1 >= start {
+                    if cut.0 > start {
+                        let before = match cut.0 {
+                            IpAddr::V4(v) => Ipv4Addr::from_bits(v.to_bits() - 1).into(),
+                            IpAddr::V6(v) => Ipv6Addr::from_bits(v.to_bits() - 1).into(),
+                        };
+                        result.push(Self(start, before));
+                    }
+                    if cut.1 >= end {
+                        continue 'range;
+                    }
+                    start = cut.adjacent_end();
+                }
+                higher = rest;
+            }
+            result.push(Self(start, end));
+        }
+        result
     }
 
     fn contains(&self, ip: IpAddr) -> bool {
@@ -654,11 +685,7 @@ impl Resource {
         })
     }
 
-    fn decide(&self, ip: IpAddr, lock: Option<Lock>, now: i64) -> Decision {
-        let (Ok(allow), Ok(deny)) = (self.allow.matches(ip, now), self.deny.matches(ip, now))
-        else {
-            return Decision::Deny(Reason::SourceUnavailable);
-        };
+    fn list_decision(&self, allow: bool, deny: bool) -> Decision {
         let permitted = match (allow, deny) {
             (true, true) => self.conflict_allow,
             (false, false) => self.default_allow,
@@ -672,6 +699,18 @@ impl Resource {
             } else {
                 Decision::Deny(Reason::DefaultDeny)
             };
+        }
+        Decision::Allow
+    }
+
+    fn decide(&self, ip: IpAddr, lock: Option<Lock>, now: i64) -> Decision {
+        let (Ok(allow), Ok(deny)) = (self.allow.matches(ip, now), self.deny.matches(ip, now))
+        else {
+            return Decision::Deny(Reason::SourceUnavailable);
+        };
+        let decision = self.list_decision(allow, deny);
+        if decision != Decision::Allow {
+            return decision;
         }
         if self.login == Login::None
             || self.either
@@ -801,7 +840,86 @@ impl<'a> PolicyCompiler<'a> {
     }
 }
 
+/// A projection of the already validated policy. No caller reinterprets
+/// list JSON, inheritance, disabled children, defaults or conflict rules.
+pub(crate) struct NetworkPolicy<'a> {
+    pub sets: [NetworkSet<'a>; 3],
+    resource: &'a Resource,
+}
+
+pub(crate) struct NetworkSet<'a> {
+    pub ranges: Cow<'a, [Range]>,
+    pub names: Vec<&'a str>,
+}
+
+impl NetworkPolicy<'_> {
+    pub fn decide(&self, global: bool, allow: bool, deny: bool) -> Decision {
+        if global {
+            Decision::Deny(Reason::GlobalBlock)
+        } else {
+            self.resource.list_decision(allow, deny)
+        }
+    }
+}
+
 impl Policy {
+    pub(crate) fn network_policy(&self, max_names: usize) -> Option<NetworkPolicy<'_>> {
+        let r = self.resource.as_ref()?;
+        let common = &self.common;
+        if r.pending
+            || !r.enabled
+            || r.cloudflare_only
+            || r.login != Login::None
+            || self.scoped.is_some()
+            || common.locks.is_some()
+            || !common.trusted.0.is_empty()
+            || !common.trusted.1.is_empty()
+        {
+            return None;
+        }
+        let sets = [&common.global, &r.allow, &r.deny];
+        if sets.iter().all(|s| s.0.is_empty() && s.1.is_empty())
+            || sets
+                .iter()
+                .any(|s| !s.2.is_empty() || s.1.iter().any(|k| !k.starts_with("dns:")))
+        {
+            return None;
+        }
+        // Resolve overlaps only in this route's projection. Never edit a
+        // shared list or fold a DNS name into its current numeric answer.
+        // The global block always wins, then this route's conflict rule.
+        let order = if r.conflict_allow {
+            [0, 1, 2]
+        } else {
+            [0, 2, 1]
+        };
+        let mut projected = sets.map(|s| NetworkSet {
+            ranges: Cow::Borrowed(s.0.as_slice()),
+            names: Vec::new(),
+        });
+        let mut names = HashSet::new();
+        for (pos, &index) in order.iter().enumerate() {
+            let set = &mut projected[index];
+            for &higher in &order[..pos] {
+                if !set.ranges.is_empty() && !sets[higher].0.is_empty() {
+                    set.ranges = Cow::Owned(Range::excluding(&set.ranges, &sets[higher].0));
+                }
+            }
+            for key in &sets[index].1 {
+                if names.insert(key) {
+                    if names.len() > max_names {
+                        return None;
+                    }
+                    set.names.push(key);
+                }
+            }
+        }
+        Some(NetworkPolicy {
+            sets: projected,
+            resource: r,
+        })
+    }
+
     /// Scope is admin/global without a resource, hosts:ID or streams:ID
     /// with a resource. Pass all list records and at least global and scope
     /// lock records. The caller must handle Err as an access refusal.

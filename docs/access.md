@@ -37,11 +37,15 @@ With authentication enabled, **AND** requires a permitted address and a successf
 
 ## Native IP checks
 
-Angie selects the host and location, then asks the Rust gateway for an authorization decision over a private Unix socket. The gateway checks the effective client IP against global restrictions, locks and the selected service policy. An allowed IP can still require sign-in, depending on the combination mode and configured exceptions.
+For direct requests to a proxy host or location with sign-in disabled, Angie can check IPv4 and IPv6 addresses, CIDRs and inclusive ranges inside the private access check. This happens automatically. The same rules determine global blocks, the default decision and which list wins a conflict. Request filters, rate limits, denial responses and access logging still apply.
 
-Local IP and CIDR entries, explicit ranges, country data and external feeds share the same access policy. Forwarded addresses apply only behind trusted proxies. Browser sessions and Basic credentials are checked separately from the network decision.
+The generator combines duplicate and overlapping ranges separately for each host and each location with its own policy. A global block takes priority. Where Allow and Deny overlap, the host or location's conflict rule determines which side keeps that part of the range. Two hosts can use the same lists with opposite conflict rules. The saved lists stay unchanged. Identical DNS names are checked once per policy and remain independent of any static address that happens to match today.
 
-When management applies a change, the gateway prepares the new policies. The supervisor checks any changed Angie files with `angie -t` before activation. Check the activation result and investigate any rejected configuration before relying on a new policy. The gateway checks live authorization for subsequent requests.
+The Rust gateway handles sign-in, locks, whitelists, trusted proxies, Cloudflare checks, country data and external feeds. It also handles forwarded client headers, cookies that need cleaning, custom directives and policies that exceed [the native limits](ip-filtering.md#enforce-and-verify). An allowed IP can still require sign-in, depending on the combination mode and configured exceptions.
+
+For DynDNS, recreate the container with the current Compose file for [Docker Hub](../compose.dockerhub.yaml) or [a local build](../compose.yaml) to provide the private `/opt/angie/run/acl` tmpfs. The resolver updates address entries only when the set of addresses changes. An identical answer renews the validity period. Neither operation reloads Angie. Angie can confirm a match while the entry is valid. For missing or uncertain matches, near expiry or without the mount, Rust checks the current source and its exact deadline. The [DNS settings](#dynamic-data) also apply when the resolver is unavailable.
+
+When management applies a policy change, the supervisor checks any changed Angie files with `angie -t` before activation. Check the activation result and investigate any rejected configuration before relying on a new policy.
 
 ## Evaluation order
 

@@ -58,7 +58,9 @@ A full login exception skips authentication for permitted clients. An OTP-only e
 
 ## Enforce and verify
 
-[Generated Angie routes](../rust/src/routes/live.rs) match each request to a server-selected policy. The Rust gateway evaluates IP and CIDR groups alongside explicit ranges, dynamic lists and authentication. Verify the policy with a client from each affected network after applying a change.
+[Generated Angie routes](../rust/src/routes/live.rs) match each request to a server-selected policy. For [simple network checks](access.md#native-ip-checks), the [route generator](../rust/src/routes/network.rs) uses the same compiled ranges and decision table as the Rust gateway. It shares identical maps across hosts and limits the generated maps to 4,096 prefixes, 256 variables and 512 KiB. Larger policies use the gateway.
+
+The [source worker](../rust/src/feeds/native.rs) publishes temporary, empty files for positive DNS matches under the current resolver settings. Angie checks their presence and validity. A missing file cannot establish that an address is absent from a deny list. The gateway resolves uncertain decisions, including lists with more than eight DNS references per policy or names with more than 64 addresses. Test both a permitted and a denied client on each affected network after applying a change.
 
 For [authenticated streams](proxy.md#tcp-and-udp), keep the browser grant open even when a network exception applies. Check the source address and current grant. A one-minute admission window controls new connections independently of login throttling. Established relays periodically recheck permission.
 

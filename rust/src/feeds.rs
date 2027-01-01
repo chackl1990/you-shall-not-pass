@@ -2,7 +2,9 @@
 //! Network requests, parsing and replacement happen out of the request path.
 //! SQLite retains the last complete source and the original Ruby source keys.
 mod countries;
+pub(crate) mod native;
 mod resolver;
+pub(crate) use native::{DNS_CLOCK, native_dns_id};
 mod rows;
 mod scheduler;
 mod table;
@@ -22,6 +24,11 @@ pub const DIRECTORY: &str = "/run/ysnp-sources";
 pub const GEOIP: &str = "/data/geoip";
 pub fn prepare_storage() -> Result<()> {
     use std::{fs, os::unix::fs::DirBuilderExt};
+    // Never trust a marker left by an earlier service generation.
+    if std::path::Path::new(native::DIRECTORY).try_exists()? {
+        crate::isolation::gateway_dir(native::DIRECTORY, 0)?;
+        native::cleanup(&Default::default())?;
+    }
     match fs::DirBuilder::new().mode(0o700).create(GEOIP) {
         Ok(()) => (),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),

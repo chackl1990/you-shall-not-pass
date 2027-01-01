@@ -268,6 +268,8 @@ Click a name to open the site in another tab. Click the rest of the row to edit 
 
 Under **Access lists**, add validated addresses in batches or search for countries by name or two-letter code. Select all, remove all or invert the country selection. An active search limits these actions to matching countries. [Access list guide](docs/access.md#lists)
 
+Angie checks simple IPv4 and IPv6 lists directly on eligible proxy hosts and locations. This includes CIDRs, address ranges and confirmed DynDNS matches. Each host's generated configuration combines duplicates and resolves overlaps using its conflict rule. Shared lists stay unchanged. A DynDNS address change takes effect without reloading Angie. Sign-in, locks, trusted proxies and more complex rules keep the full gateway check. See [how IP checks work](docs/access.md#native-ip-checks) for the Compose requirement and DNS expiry behavior.
+
 | Addresses and networks | Country selection |
 | --- | --- |
 | ![Add and remove addresses](docs/screenshots/access-addresses.png) | ![Search by country name or code](docs/screenshots/access-countries.png) |

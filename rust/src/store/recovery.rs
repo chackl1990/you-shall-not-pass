@@ -262,6 +262,12 @@ mod tests {
             CREATE TABLE identities(scope TEXT);
             INSERT INTO records VALUES (1,'settings','{\"id\":1}',1);",
         )?;
+        // The live renderer now compiles the referenced IP lists as well.
+        add(
+            &db,
+            "lists",
+            json!({"id":900,"type":"ip","name":"office","entries":["192.0.2.42"]}),
+        )?;
         Ok((db, Secrets::new(&[5; 32])?))
     }
 
@@ -275,7 +281,7 @@ mod tests {
 
     fn host(id: i64) -> Value {
         json!({"id":id,"enabled":true,"type":"proxy","domains":[format!("host-{id}.test")],
-            "scheme":"http","target":"192.0.2.1","port":8080,"default_rule":"deny","allow_ids":[42]})
+            "scheme":"http","target":"192.0.2.1","port":8080,"default_rule":"deny","allow_ids":[900]})
     }
 
     fn view(db: &Connection, key: &Secrets, s: &Selection) -> Result<GatewayData> {
@@ -290,7 +296,7 @@ mod tests {
             let mut row = host(45);
             row["advanced"] = json!("");
             row["locations"] = json!([{"path":"/docs","scheme":"http","target":"192.0.2.2","port":8081,
-                "access":{"login":"none","default_rule":"deny","allow_ids":[42],"logic":"and"}}]);
+                "access":{"login":"none","default_rule":"deny","allow_ids":[900],"logic":"and"}}]);
             let raw = "access_log off; # private-marker";
             if nested {
                 row["locations"][0]["advanced"] = json!(raw);

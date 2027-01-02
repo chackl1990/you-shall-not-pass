@@ -386,11 +386,10 @@ impl Context<'_> {
                 }
                 crate::logbook::victoria::configure(&mut row, &old, self.key, secret)?;
                 self.validate_settings(&mut row)?;
-                if old["geoip_source"] != row["geoip_source"]
-                    || old["geoip_url"] != row["geoip_url"]
-                    || row["geoip_source"] == "ipdeny"
-                        && old["geoip_interval_hours"].as_i64().unwrap_or(6)
-                            != row["geoip_interval_hours"].as_i64().unwrap_or(6)
+                row.as_object_mut().unwrap().remove("geoip_interval_hours");
+                let source = crate::feeds::source(self.db, self.dir, &row)?;
+                if crate::feeds::source(self.db, self.dir, &old)? != source
+                    || source == "mmdb" && old["geoip_url"] != row["geoip_url"]
                 {
                     self.db.execute(
                         "UPDATE access_sources SET refresh_at=0 WHERE key='geoip'",

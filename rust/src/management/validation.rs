@@ -709,7 +709,7 @@ impl Context<'_> {
         }
         self.locations(row)?;
         let settings = get(self.db, "settings", 1)?;
-        crate::routes::validate_tuning(row)?;
+        crate::routes::validate_tuning(row, old)?;
         crate::routes::live::check_keepalive(row, &settings)?;
         crate::routes::pages(row, &settings)?;
         if row["acme_passthrough"] == true {
@@ -812,7 +812,6 @@ impl Context<'_> {
             ("log_interval", 1, 60),
             ("dns_grace", 0, 86400),
             ("proxy_dns_grace", 0, 86400),
-            ("geoip_interval_hours", 1, 24),
             ("worker_count", 1, 8),
         ] {
             range(row, k, min, max)?;
@@ -825,7 +824,7 @@ impl Context<'_> {
             "default_site",
             &["block", "444", "403", "404", "welcome", "redirect", "html"],
         )?;
-        choice(row, "geoip_source", &["ipdeny", "mmdb", "paused"])?;
+        choice(row, "geoip_source", &["dbip", "ipdeny", "mmdb", "paused"])?;
         if let Some(mode) = row.get("landlock_mode")
             && mode != "strict"
         {

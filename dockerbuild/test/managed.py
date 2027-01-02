@@ -239,6 +239,74 @@ def log_views(page, base):
     print("PASS unified access decisions and independent auto-scroll including unassigned HTTP")
 
 
+def service_editors(page, base):
+    def tab(name):
+        page.get_by_role("tab", name=name, exact=True).click()
+
+    def login(mode):
+        page.select_option("#f-login", mode, force=True)
+
+    for kind in ("hosts", "streams"):
+        page.goto(base + "/" + kind + "/new")
+        editor = page.locator("form.resource-editor")
+        assert editor.locator("[data-field]:not(:has(.field-info))").count() == 0
+        tab("Login")
+        assert page.locator("[data-field=login]").is_visible()
+        assert page.locator("[data-field=bypass_ids]:visible, #panel-protection:visible").count() == 0
+        login("gui")
+        assert page.locator("[data-field=user_list_ids]").is_visible()
+        assert page.locator("[data-field=bypass_ids]").is_visible()
+        if kind == "streams":
+            tab("General")
+            assert page.locator("#f-auth_domain").is_visible()
+            tab("Login")
+            login("none")
+            tab("General")
+            assert page.locator("#f-auth_domain").is_hidden()
+            assert page.locator("#f-timeout").is_hidden()
+            assert page.locator("#f-connection_limit").is_visible()
+            continue
+        page.check("#f-forward_auth")
+        login("none")
+        assert page.locator("#f-forward_auth").is_hidden()
+        assert not page.is_checked("#f-forward_auth")
+        login("gui")
+        assert not page.is_checked("#f-forward_auth")
+        login("none")
+        tab("Pages")
+        for key in ("maintenance_enabled", "offline_action", "error_page_mode"):
+            assert editor.locator("[data-field=" + key + "]").is_visible()
+        tab("Filters")
+        assert editor.locator("#filter-order").is_visible()
+        tab("Advanced")
+        page.locator("[data-help=proxy_request_buffering]").click()
+        assert not page.is_checked("#f-proxy_request_buffering")
+        tip = page.get_by_role("tooltip")
+        assert tip.inner_text().startswith("proxy_request_buffering off:")
+        page.keyboard.press("Escape")
+        assert tip.is_hidden() and editor.is_visible()
+        timeout = editor.locator("#f-proxy_read_timeout")
+        timeout.fill("0ms")
+        assert timeout.evaluate("el => !el.validity.valid")
+        timeout.fill("60m")
+        warning = editor.locator("[data-timeout-warning=proxy_read_timeout]")
+        assert warning.is_hidden()
+        timeout.fill("2s")
+        assert warning.is_visible() and "3600s to 2s" in warning.inner_text()
+        editor.locator("[data-tuning=proxy_read_timeout] input[type=checkbox]").uncheck()
+        assert "3600s to 60s" in warning.inner_text()
+        editor.locator("[data-help=proxy_read_timeout]").hover()
+        assert tip.inner_text().startswith("proxy_read_timeout 60s:")
+        page.click("#location-add")
+        assert page.locator("#location-rows [data-help=path]").is_visible()
+        assert page.locator("#location-rows [data-help=forward_auth]").count() == 1
+    page.goto(base + "/logs?log=access")
+    sources = page.locator('nav[aria-label="Log sources"]').inner_text().splitlines()
+    assert "Public" in sources and "Unassigned" in sources
+    assert "Hourly error totals" not in sources
+    print("PASS service field help, login controls, pages, filters, timeout safeguards and log navigation")
+
+
 def buffering_editor(page, base):
     page.goto(base + "/hosts/new")
     page.get_by_role("tab", name="Advanced", exact=True).click()
@@ -294,6 +362,28 @@ def request_filter_editor(page, base):
     assert not paths.last.evaluate("field => field.checkValidity()")
     assert editor.locator("#filter-add").is_disabled()
     print("PASS request filter overlay, example, per-rule settings and list limit")
+
+
+def country_settings(page, base, password):
+    def network():
+        page.goto(base + "/settings")
+        page.get_by_role("tab", name="Network", exact=True).click()
+
+    network()
+    source = page.locator("#f-geoip_source")
+    assert source.input_value() == "dbip"
+    assert page.locator("#f-geoip_interval_hours").count() == 0
+    assert "every 24 hours" in page.locator("[data-field=geoip_source]").inner_text()
+    assert page.locator("#f-geoip_url").is_hidden()
+    source.select_option("mmdb", force=True)
+    assert page.locator("#f-geoip_url").is_visible()
+    for choice in ("ipdeny", "paused", "dbip"):
+        source.select_option(choice, force=True)
+        assert page.locator("#f-geoip_url").is_hidden()
+        accept(page, 'form[data-kind="settings"] button[type=submit]', password)
+        network()
+        assert source.input_value() == choice
+    print("PASS daily country providers, default, custom URL and paused updates")
 
 
 def dns_settings(page, base, password):
@@ -470,11 +560,13 @@ def browser_checks(page, base, endpoint, code):
             print("PASS emergency update notices and Docker host instructions")
     print("PASS first administrator and authenticated navigation")
     log_views(page, base)
+    service_editors(page, base)
     buffering_editor(page, base)
     request_filter_editor(page, base)
     metrics_policy(page, base, endpoint, password)
     monitor_pause(page, base, endpoint, password)
     dns_settings(page, base, password)
+    country_settings(page, base, password)
     victoria_unavailable(page, base, password)
     backup_confirmation(page, base, password)
     assert exposed and not any(exposed) and not errors

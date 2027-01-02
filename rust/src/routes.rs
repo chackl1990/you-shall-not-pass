@@ -277,8 +277,48 @@ fn redirect(host: &Value) -> Result<String> {
 
 pub(crate) const DEFAULT_BODY_BUFFER: &str = "128k";
 
-pub(crate) fn validate_tuning(row: &Value) -> Result<()> {
-    tuning(row, &mut String::new(), false)
+pub(crate) fn validate_tuning(row: &Value, old: &Value) -> Result<()> {
+    tuning(row, &mut String::new(), false)?;
+    // Reject new immediate timeouts on writes only. Existing routes must
+    // still load and unrelated changes must remain possible.
+    if let Some(options) = row["tuning"].as_object() {
+        for (key, item) in options {
+            if key.ends_with("_timeout")
+                && item["enabled"] == true
+                && item != &old["tuning"][key]
+                && item["value"]
+                    .as_str()
+                    .is_some_and(|s| !s.contains(|c: char| matches!(c, '1'..='9')))
+            {
+                return Err("zero proxy timeout".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn prevent_new_zero_timeouts_without_breaking_saved_routes() -> Result<()> {
+    let mut row =
+        serde_json::json!({"tuning":{"client_max_body_size":{"enabled":true,"value":"0"}}});
+    validate_tuning(&row, &Value::Null)?;
+    for key in [
+        "proxy_connect_timeout",
+        "proxy_read_timeout",
+        "proxy_send_timeout",
+        "send_timeout",
+    ] {
+        for zero in ["0", "00ms", "0s", "0m", "0h", "0d"] {
+            row["tuning"][key] = serde_json::json!({"enabled":true,"value":zero});
+            assert!(validate_tuning(&row, &Value::Null).is_err());
+            validate_tuning(&row, &row)?;
+            row["tuning"][key]["enabled"] = Value::Bool(false);
+            validate_tuning(&row, &Value::Null)?;
+        }
+        row["tuning"][key] = serde_json::json!({"enabled":true,"value":"1ms"});
+        validate_tuning(&row, &Value::Null)?;
+    }
+    Ok(())
 }
 fn tuning(host: &Value, out: &mut String, ws: bool) -> Result<()> {
     let request = flag(host, "proxy_request_buffering", false)?;

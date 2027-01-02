@@ -27,6 +27,10 @@ When you finish entering a source, **SSL/TLS → Certificate** selects a current
 
 Under **Advanced**, new proxy hosts use a 5-second connect timeout, 30-second send timeouts and a 100 MiB request body limit. The read timeout is 3600 seconds for hosts created with WebSocket upgrade enabled and 60 seconds otherwise. Turning off a timeout or the request size limit in the editor omits that directive and leaves Angie to inherit its value.
 
+An upstream timeout while reading response headers means the backend did not send the next data in time. Check **Advanced → Upstream read timeout** (`proxy_read_timeout`) and compare it with the backend response times. This timeout limits gaps between reads, including the first response, and can affect idle WebSockets. The built-in inherited value is 60 seconds. Check custom directives for location overrides. Increasing the connect timeout does not extend the wait for response headers.
+
+The editor warns before shortening a timeout, including when you turn off an override. A bare number means seconds. Use explicit units such as `250ms`, `60s` or `2m`. New timeout overrides must be positive. The separate maximum request size still accepts zero to remove its limit.
+
 ### Uploads and request buffering
 
 Open **Hosts → Edit → Advanced**. New, existing and imported proxy hosts stream uploads and responses by default. YSNP generates `proxy_request_buffering off` and `proxy_buffering off` unless you explicitly enable either option. Each switch works independently. Saved settings remain in effect. Explicit Angie directives on the host take precedence over the controls. A custom location can override them for its own path.
@@ -128,7 +132,7 @@ Angie evaluates lazy maps for a classic HTTP/1.1 GET with `Upgrade: websocket` a
 
 Select **No authentication** to leave sign-in to the application. Angie still checks network rules, global blocks and locks with the gateway over `checks.sock`. This internal HTTP check sends no request body. Public forms use a separate listener and retain their own size limits.
 
-For applications such as Portainer that send a Bearer token after sign-in, enable **Login → Pass Authorization to upstream** for that trusted application. A successful login followed by HTTP 401 on API calls can indicate that the header is missing. This switch also forwards Basic credentials if the host uses Basic authentication.
+Selecting **No authentication** in the host editor switches off **Pass Authorization to upstream** when you save. Check applications that need Bearer tokens or Basic credentials, since they may respond with HTTP 401 without this header. Enabling gateway authentication again leaves forwarding off until you explicitly enable it for a trusted backend. A location with an independent access policy has its own forwarding setting.
 
 ### Local management console
 
@@ -184,9 +188,9 @@ Enabled sites advertise HTTP/3 through `Alt-Svc` for one hour. Disabling it stop
 - With monitoring enabled, the [RAM collector](monitoring.md) processes events even when access log persistence is off. Saving individual requests to disk after parsing requires **Persist access logs** on that host or stream. This defaults to on and increases disk writes. Explicit opt-outs are preserved. Angie diagnostics are classified separately.
 - Keep [all internal listeners](architecture.md#host-and-stream-portal) private. Calling an internal service directly bypasses trusted header generation. Publish only the configured Angie and stream ports.
 
-## Request filters
+## Filters
 
-Assign ordered [request filter sets](request-filters.md) under **Hosts → Edit → Request filters**. Angie evaluates the original normalized path before upstream prefix replacement. The first match wins. Select a response for **Deny** on the host. A location can replace the host order with its own sets.
+Assign ordered [request filter sets](request-filters.md) under **Hosts → Edit → Filters**. Angie evaluates the original normalized path before upstream prefix replacement. The first match wins. Select a response for **Deny** on the host. A location can replace the host order with its own sets.
 
 ## Custom locations
 
@@ -222,7 +226,7 @@ Omit `access` to inherit all host authentication and network rules. To require a
 
 Under **Hosts**, select **Pause** to disable a host or **Play** to enable it. The striped barrier toggles maintenance mode for a proxy. Amber means that maintenance is selected. An enabled host in maintenance displays **Maintenance** in the status column. A disabled host stays **Disabled** until enabled again. Only administrators see the trash button. Each action requires confirmation and checks the current version of the host.
 
-To change the response, open **Hosts → Edit → Availability**. The default **Neutral page** returns HTTP 503. Maintenance starts off. Switching it off preserves the selected response for the next maintenance window. A pending or failed certificate renewal keeps the currently assigned certificate selected. Check **Certificates** for the failure details and the expiry date.
+To change the response, open **Hosts → Edit → Pages**. The default **Neutral page** returns HTTP 503. Maintenance starts off. Switching it off preserves the selected response for the next maintenance window. A pending or failed certificate renewal keeps the currently assigned certificate selected. Check **Certificates** for the failure details and the expiry date.
 
 - **When the destination is unavailable:** choose a neutral error, an alternative HTTP/HTTPS destination (hostname or IP and port), or custom HTML. Angie handles this passively when the primary connection fails and produces a gateway 502/504 before the response is sent. No additional polling is required. Actual HTTP 502/504 responses from an available application are passed through as before. The default preserves 502/504 and uses the configured gateway error page (neutral by default); an explicit offline custom page returns 503.
 - **Enable maintenance mode:** requests stop reaching the primary and custom-location destinations after the configuration is validated and reloaded. Choose a neutral maintenance message (503), custom HTML (503), or an alternative destination. Turn maintenance off to resume the configured destination. In-flight requests or upgraded connections on old workers can finish during a graceful reload.
@@ -232,7 +236,7 @@ To change the response, open **Hosts → Edit → Availability**. The default **
 
 ## Custom gateway error pages
 
-In **Settings → Error pages / codes**, administrators can choose the neutral built-in response or enter custom HTML. In **Hosts → Edit → Error pages**, proxy, redirect and 404 hosts can inherit the global preference (default), force the neutral response, or supply their own HTML. Assigned managers can edit their own hosts. The management console, stream authorization portal and metrics endpoint remain neutral.
+In **Settings → Error pages / codes**, administrators can choose the neutral built-in response or enter custom HTML. In **Hosts → Edit → Pages**, proxy, redirect and 404 hosts can inherit the global preference (default), force the neutral response, or supply their own HTML. Assigned managers can edit their own hosts. The management console, stream authorization portal and metrics endpoint remain neutral.
 
 Angie serves a content-addressed, internal static file generated by the route renderer when configuration is applied. The page requires no call to `ysnp-public` or polling. HTML is limited to 256 KiB, is not interpolated into Angie directives, and is delivered with no-store and sandbox CSP (inline CSS and embedded data images only). The original gateway HTTP status is preserved. Ordinary upstream application responses are passed through, including HTTP errors. Login prompts, redirects, ACME responses, private policy responses and silent 444 closes are not replaced. Unassigned malformed HTTP requests remain silent 444; early TLS protocol errors remain neutral. Explicit offline alternatives/custom HTML and maintenance responses take precedence. Existing database records need no migration.
 

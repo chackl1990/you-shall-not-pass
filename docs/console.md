@@ -46,9 +46,11 @@ Angie replaces the prefix using the URI in `proxy_pass` after checking access. P
 
 Keep each domain in one enabled host record. Disjoint paths on the same domain may share that record. Custom locations are relative to each source and keep their own access rules. For GUI sign-in on a path-only domain, the authorized return to `/` leads to its first source folder. Applications generating absolute links may need their public base URL configured.
 
+In host and stream editors, hover over an information icon, focus it with the keyboard or tap it to see the Angie directive and its effect. Fields handled by YSNP identify the responsible component. **Pages** groups maintenance, offline fallback and gateway error responses. **No authentication** hides the application sign-in controls and turns off host Authorization forwarding on save. Network access rules still apply.
+
 **Managers** assigns management accounts to a service. Management permission does not grant application access.
 
-**Request filters** assigns ordered [path rules](request-filters.md) and a deny response to the host. Administrators maintain reusable sets under **Access → Request filters** in the sidebar. Use **Advanced → Custom locations** for a separate order under a prefix.
+**Filters** assigns ordered [path rules](request-filters.md) and a deny response to the host. Administrators maintain reusable sets under **Access → Filters** in the sidebar. Use **Advanced → Custom locations** for a separate order under a prefix.
 
 **Access** controls the network decision. **Login** selects authentication and eligible application user lists. For hosts, **Skip login for permitted clients on these lists** appears in Login immediately before **Skip OTP only · IP and network lists**. Streams keep the full login exception in Access. **Combine network and login** applies when a login method is active.
 
@@ -61,7 +63,7 @@ The [HTTP-01 exception](access.md#evaluation-order) is shown below the deny list
 
 For example, to allow an office network without a password and require everyone else to sign in, set **Default deny**, select the office list under **Allow lists**, choose **OR** and enable a login method. To restrict access to signed-in office users, keep the same network settings and choose **AND** without exemptions.
 
-In the **Login** tab, **Sign-in protection** below the save controls shows locks and whitelist entries for the selected host or stream. Save a new service first so it has its own scope. Administrators manage the rules. Assigned managers can release soft locks for that service. Rules are submitted separately from the service editor. Save other edits before changing a lock.
+When application authentication is enabled, the **Login** tab’s **Sign-in protection** section below the save controls shows locks and whitelist entries for the selected host or stream. Save a new service first so it has its own scope. Administrators manage the rules. Assigned managers can release soft locks for that service. Rules are submitted separately from the service editor. Save other edits before changing a lock.
 
 ## User lists and access lists
 
@@ -93,7 +95,7 @@ For remote logs, configure [Settings → VictoriaLogs](victorialogs.md). Remote 
 
 By default, **Logs** reads the [archives in `/data/logs`](monitoring.md#saving-access-events). Managers can inspect events in their assigned scope. Administrators can also review service errors, certificate activity and historical logs carried forward from an older installation. Keep access archives private.
 
-The newest entries appear at the bottom. Turn off **Follow** to keep your reading position during refreshes. Every text log opens with **Follow** enabled, including **Unassigned HTTP**. Access events refresh on the interval set under **Settings → Angie**, other text logs every five seconds.
+The newest entries appear at the bottom. Turn off **Follow** to keep your reading position during refreshes. Every text log opens with **Follow** enabled, including **Unassigned**. Access events refresh on the interval set under **Settings → Angie**, other text logs every five seconds.
 
 Administrators can select **Management** under **Logs → Access → Scope** to inspect console requests. **Logs → Management** contains only internal Rust service notices. Both are restricted to administrators.
 

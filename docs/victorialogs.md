@@ -32,7 +32,7 @@ For remote-only operation, enable sending and reading, then turn off local stora
 
 The category switches filter outgoing events. Monitoring and per-service **Persist access logs** settings still control collection. The same URL policies and redaction rules apply to both destinations. Disabling a category does not remove historical records in VictoriaLogs. Manage remote retention and deletion there.
 
-Managers retain their assigned scopes. In remote read mode the overview and certificate pages link to **Logs** for details. The local compatibility endpoints for log tails and audit records return HTTP 503 in this mode. Hourly error totals remain available from the local aggregates.
+Managers retain their assigned scopes. In remote read mode the overview and certificate pages link to **Logs** for details. The local compatibility endpoints for log tails and audit records return HTTP 503 in this mode. YSNP keeps hourly aggregates locally without a separate log tab.
 
 ## Management activity
 

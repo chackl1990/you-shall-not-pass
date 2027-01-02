@@ -9,6 +9,7 @@
   // Enhance the server's expanded sections only when the tab controls
   // are available. Keep each field in the same form throughout.
   const sections = [...form.querySelectorAll(':scope > details[data-panel]')];
+  let pagesTab;
   let activate = () => {};
   if (sections.length > 1) {
     const nav = document.createElement('div');
@@ -36,6 +37,7 @@
       tab.setAttribute('aria-selected', String(index === 0));
       panel.setAttribute('aria-labelledby', tab.id);
       nav.append(tab);
+      if (section.dataset.panel === 'Pages') pagesTab = tab;
       if (section.dataset.panel === 'Login') loginTab = tab;
       if (section.dataset.panel === 'VictoriaLogs' && location.hash === '#victoria')
         requestAnimationFrame(() => tab.click());
@@ -48,12 +50,16 @@
       // The rule forms are siblings of the editor and keep their own CSRF,
       // confirmation and submission. Only their visibility follows Login.
       loginTab.setAttribute('aria-controls', loginTab.getAttribute('aria-controls') + ' ' + protection.id);
-      const syncProtection = () => { protection.hidden = !loginTab.classList.contains('active'); };
+      const login = form.querySelector('#f-login');
+      const syncProtection = () => {
+        protection.hidden = !loginTab.classList.contains('active') || login.value === 'none';
+      };
+      login.addEventListener('change', syncProtection);
       nav.addEventListener('shown.bs.tab', syncProtection);
       syncProtection();
       if (location.hash === '#panel-protection') {
         loginTab.click();
-        requestAnimationFrame(() => protection.scrollIntoView({block: 'nearest'}));
+        requestAnimationFrame(() => !protection.hidden && protection.scrollIntoView({block: 'nearest'}));
       }
     }
     activate = element => {
@@ -65,8 +71,8 @@
   const field = key => form.querySelector('#f-' + key);
   const visible = (keys, show) => {
     for (const key of keys.split(' ')) {
-      const row = form.querySelector('[data-field="' + key + '"]');
-      if (row) row.hidden = !show;
+      for (const row of form.querySelectorAll(`[data-field="${key}"], [data-heading-for="${key}"]`))
+        row.hidden = !show;
     }
   };
   const entry = key => field(key)?.tagName === 'FIELDSET'
@@ -198,10 +204,14 @@
       const type = entry('type') || form.dataset.type;
       const proxy = type === 'proxy';
       const consoleHost = type === 'management';
-      visible('scheme port target upstream_http_version proxy_redirect proxy_buffering proxy_request_buffering upstream_keepalive cache websockets tuning forward_auth maintenance_enabled offline_action', proxy);
+      const login = entry('login') !== 'none';
+      if (!login && field('forward_auth')) field('forward_auth').checked = false;
+      visible('forward_auth', login && proxy);
+      visible('scheme port target upstream_http_version proxy_redirect proxy_buffering proxy_request_buffering upstream_keepalive cache websockets tuning maintenance_enabled offline_action', proxy);
       visible('redirect_code redirect_url preserve_path', type === 'redirect');
       visible('acme_passthrough', proxy);
       visible('force_ssl error_page_mode persist_access_log access_log_url', !consoleHost);
+      if (pagesTab) pagesTab.hidden = consoleHost;
       protocols(proxy, consoleHost);
       visible('acme_port', proxy && checked('acme_passthrough'));
       visible('upstream_host', proxy);
@@ -227,9 +237,6 @@
     }
     if (kind === 'settings') {
       visible('geoip_url', entry('geoip_source') === 'mmdb');
-      const ipdeny = entry('geoip_source') === 'ipdeny';
-      visible('geoip_interval_hours', ipdeny);
-      if (field('geoip_interval_hours')) field('geoip_interval_hours').disabled = !ipdeny;
       visible('default_redirect_url', entry('default_site') === 'redirect');
       visible('default_html', entry('default_site') === 'html');
       visible('worker_count', entry('worker_mode') === 'custom');
@@ -238,10 +245,18 @@
       visible('error_html', entry('error_page_mode') === 'html' && entry('type') !== 'management');
     if (kind === 'hosts' || kind === 'streams') {
       const login = entry('login');
+      const authenticated = login !== 'none';
+      const portal = kind === 'streams' && authenticated;
+      visible('bypass_ids logic remove_keys', authenticated);
+      for (const input of form.querySelectorAll('[name=remove_keys]')) input.disabled = !authenticated;
+      if (field('new_key')) field('new_key').disabled = login !== 'totp';
+      if (kind === 'streams') {
+        visible('auth_domain auth_certificate_id http3 connection_mode timeout access_log_url', portal);
+      }
       visible('user_list_ids', ['basic', 'gui', 'gui_totp'].includes(login));
       visible('otp_bypass_ids', ['gui', 'gui_totp', 'totp'].includes(login));
       visible('new_key', login === 'totp');
-      visible('access_log_paths', entry('access_log_url') === 'allowlist' && entry('type') !== 'management');
+      visible('access_log_paths', entry('access_log_url') === 'allowlist' && (portal || kind === 'hosts' && (entry('type') || form.dataset.type) !== 'management'));
       const warning = form.querySelector('#or-warning');
       if (warning) warning.hidden = entry('logic') !== 'or' || entry('default_rule') !== 'allow';
     }
@@ -341,18 +356,30 @@
     show(options[key]?.enabled ? options[key].value : standard);
     request.closest('label').after(controls);
   }
+  // Angie treats a bare number as seconds. Disabling an override restores
+  // the HTTP defaults in ysnp.conf, even on a WebSocket host.
+  const millis = text => {
+    const match = /^([0-9]{1,9})(ms|s|m|h|d)?$/.exec(text);
+    return match ? Number(match[1]) * ({ms:1, s:1000, m:60000, h:3600000, d:86400000})[match[2] || 's'] : NaN;
+  };
   const definitions = [
     ['proxy_connect_timeout', 'Connect timeout', '5s'],
-    ['proxy_read_timeout', 'Upstream read timeout', checked('websockets') ? '3600s' : '60s'],
+    ['proxy_read_timeout', 'Upstream read timeout', '60s'],
     ['proxy_send_timeout', 'Upstream send timeout', '30s'],
     ['send_timeout', 'Client send timeout', '30s'],
     ['client_max_body_size', 'Maximum request size', '100m']
   ];
   const box = document.createElement('div');
   box.className = 'row g-2';
+  const units = document.createElement('div');
+  units.className = 'col-12 form-hint';
+  units.id = 'timeout-units';
+  units.textContent = 'Timeouts accept ms, s, m, h or d. A number alone means seconds.';
+  box.append(units);
   for (const [key, title, example] of definitions) {
     const row = document.createElement('div');
     row.className = 'col-md-6 col-xl-4 proxy-tuning';
+    row.dataset.tuning = key;
     const label = document.createElement('label');
     label.className = 'form-check form-switch';
     const enabled = document.createElement('input');
@@ -368,9 +395,31 @@
     input.placeholder = example;
     input.className = 'form-control';
     input.pattern = key.endsWith('timeout') ? '[0-9]{1,9}(ms|s|m|h|d)?' : '[0-9]{1,9}[kKmMgG]?';
+    const original = enabled.checked ? input.value : example;
+    const hint = document.createElement('div');
+    hint.className = 'form-hint';
+    hint.id = input.id + '-hint';
+    const warning = document.createElement('div');
+    warning.className = 'text-warning small';
+    warning.dataset.timeoutWarning = key;
+    warning.id = input.id + '-warning';
+    warning.hidden = true;
+    if (key.endsWith('timeout')) input.setAttribute('aria-describedby', units.id + ' ' + hint.id + ' ' + warning.id);
     const controls = () => {
       input.readOnly = !enabled.checked;
       input.required = enabled.checked;
+      if (!key.endsWith('timeout')) return;
+      const next = enabled.checked ? input.value : example;
+      const duration = millis(next);
+      input.dataset.duration = next;
+      input.setCustomValidity(duration === 0 && next !== original ? 'Enter a positive duration or turn off the override.' : '');
+      hint.hidden = enabled.checked;
+      hint.textContent = 'Built-in default ' + example + '. The saved override is inactive.';
+      const shorter = duration > 0 && duration < millis(original);
+      warning.hidden = !shorter;
+      warning.textContent = shorter ? title + ' reduced from ' + original + ' to ' + next + '. ' +
+        (key === 'proxy_read_timeout' ? 'Slow response headers or gaps between reads can cause a 504 or interrupt a WebSocket.'
+          : 'Slow connections may time out earlier.') : '';
     };
     const sync = () => {
       controls();
@@ -381,6 +430,7 @@
     input.addEventListener('input', sync);
     controls();
     row.append(label, input);
+    if (key.endsWith('timeout')) row.append(hint, warning);
     box.append(row);
   }
   raw.hidden = true;
@@ -407,7 +457,11 @@
     const note = dialog.querySelector('#credential-note');
     const target = container.closest('[data-label]')?.dataset.label;
     const form = container.closest('form');
-    const warnings = [];
+    const warnings = Array.from(form.querySelectorAll('[data-timeout-warning]:not([hidden])'),
+      node => node.closest('[data-field]').hidden ? '' : node.textContent).filter(Boolean);
+    const forward = form.querySelector('#f-forward_auth');
+    if (forward?.defaultChecked && !forward.checked && form.elements.login.value === 'none')
+      warnings.push('No authentication turns off Authorization forwarding. Applications that require Basic or Bearer headers may return 401.');
     if (form.id === 'monitoring-settings') {
       const enabled = form.elements.monitoring_enabled;
       const key = form.elements.require_key;
@@ -466,6 +520,9 @@
       for (const field of credentials.querySelectorAll('[data-secret]')) field.required = false;
     }
     const original = routine && new FormData(form);
+    // Initial UI synchronization may already have cleared a saved switch.
+    if (original && form.querySelector('#f-forward_auth')?.defaultChecked && !original.getAll('forward_auth').includes('1'))
+      original.append('forward_auth', '1');
     form.addEventListener('formdata', event => {
       const data = event.formData;
       // Location radio names group the visual control. Only the JSON is stored.

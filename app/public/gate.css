@@ -171,6 +171,7 @@ pre.log-window{
 .proxy-tuning{display:grid;grid-template-columns:minmax(0,1fr) clamp(5rem,24%,9rem);align-items:center;gap:.5rem;padding:.25rem 0}
 .proxy-tuning .form-check-label{overflow-wrap:anywhere;font-size:.81rem}
 .proxy-tuning .form-control{min-width:0}
+.proxy-tuning :is(.form-hint,[data-timeout-warning]){grid-column:1/-1}
 .upload-buffer .form-control{width:7rem}
 .proxy-tuning:has(input:not(:checked)[type=checkbox]) .form-control{color:var(--tblr-secondary);background:var(--tblr-bg-surface-secondary)}
 
@@ -310,3 +311,9 @@ dialog.certificate-dialog:has(textarea){width:min(700px,96vw)}
   #filter-rules .filter-examples span {margin-bottom:.4rem}
   #filter-rules .filter-options .form-check {margin:0}
 }
+
+/* Field help stays inside the editor's modal layer, above scrolling panels. */
+.field-info{display:inline-grid;place-items:center;vertical-align:middle;flex:none;margin-inline-start:.4rem;border:1px solid currentColor;border-radius:50%;width:1.05rem;height:1.05rem;cursor:help;color:var(--tblr-primary);font:600 .75rem/1 system-ui}
+.field-info::before{content:"i"}
+.field-info:is(:hover,:focus-visible){color:white;background:var(--tblr-primary)}
+.field-tooltip{position:fixed;z-index:1100;pointer-events:none;width:max-content;max-width:min(23rem,100vw - 1rem);padding:.55rem .75rem;border-radius:.375rem;background:#182433;color:white;box-shadow:0 .25rem .75rem #0003;font-size:.875rem;line-height:1.4;overflow-wrap:anywhere}

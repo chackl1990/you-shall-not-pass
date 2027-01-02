@@ -32,21 +32,37 @@ pub fn status(db: &Connection, key: &str) -> Result<Value> {
         .unwrap_or_else(||json!({"status":"Pending","count":0})))
 }
 
-fn ipdeny_interval(settings: &Value) -> i64 {
-    settings["geoip_interval_hours"]
-        .as_i64()
-        .filter(|n| (1..=24).contains(n))
-        .unwrap_or(6)
-        * 3600
-}
+const COUNTRY_DAY: i64 = 24 * 60 * 60;
+
+#[derive(PartialEq)]
 enum Job {
     Name(String, Arc<resolver::Policy>),
     Cloudflare,
     List(Value),
-    IpDeny(i64),
+    IpDeny,
     Mmdb(String),
 }
 impl Job {
+    fn country(source: &str, url: &str) -> Option<Self> {
+        match source {
+            "dbip" => Some(Self::Mmdb(COUNTRY_URL.into())),
+            "ipdeny" => Some(Self::IpDeny),
+            "mmdb" => Some(Self::Mmdb(url.into())),
+            _ => None,
+        }
+    }
+
+    fn scheduled_country(db: &Connection, data: &Path, settings: &Value) -> Result<Option<Self>> {
+        Ok(Self::country(
+            source(db, data, settings)?,
+            settings["geoip_url"].as_str().unwrap_or(""),
+        ))
+    }
+
+    fn daily_country(&self) -> bool {
+        matches!(self, Self::IpDeny) || matches!(self, Self::Mmdb(url) if url == COUNTRY_URL)
+    }
+
     fn dns_policy(&self) -> Option<&Arc<resolver::Policy>> {
         match self {
             Self::Name(_, policy) => Some(policy),
@@ -85,10 +101,10 @@ impl Job {
                 }
                 result.entries = parse(&download(agent, url, MAX)?, list)?;
             }
-            Self::IpDeny(ttl) => {
+            Self::IpDeny => {
                 let (bytes, version) = countries::fetch(agent)?;
                 result.geo = Some(("country.ipdeny", bytes, version));
-                result.ttl = *ttl;
+                result.ttl = COUNTRY_DAY;
             }
             Self::Mmdb(template) => {
                 let time = time::OffsetDateTime::now_utc();
@@ -98,13 +114,15 @@ impl Job {
                 countries::check_mmdb(&bytes).map_err(|_| {
                     countries::invalid("MMDB", "expected a valid country or city database")
                 })?;
-                let version = if url.starts_with("https://download.db-ip.com/") {
+                let version = if template == COUNTRY_URL {
                     "db-ip".into()
                 } else {
                     account::hash(template)
                 };
                 result.geo = Some(("country.mmdb", bytes, version));
-                result.ttl = if template.contains("{YYYY-MM}") {
+                // DB-IP publishes monthly files. Check the current file every day,
+                // including after a month rollover or a failed download.
+                result.ttl = if !self.daily_country() && template.contains("{YYYY-MM}") {
                     let date = time.date().replace_day(1)? + time::Duration::days(32);
                     (date
                         .replace_day(1)?
@@ -114,15 +132,17 @@ impl Job {
                         - time.unix_timestamp())
                     .max(60)
                 } else {
-                    86400
+                    COUNTRY_DAY
                 }
             }
         }
         Ok(result)
     }
     fn retry(&self) -> i64 {
+        if self.daily_country() {
+            return COUNTRY_DAY;
+        }
         match self {
-            Self::IpDeny(ttl) => *ttl,
             Self::Mmdb(t) if t.contains("{YYYY-MM}") => 21600,
             Self::Mmdb(_) => 3600,
             _ => 60,
@@ -135,17 +155,9 @@ impl Job {
                 resolver::Policy::read(&settings, policy.proxy)? == **policy
             }
             Self::List(list) => get(db, "lists", id(list)?).is_ok_and(|r| &r == list),
-            Self::IpDeny(_) | Self::Mmdb(_) => {
+            Self::IpDeny | Self::Mmdb(_) => {
                 let settings = get(db, "settings", 1)?;
-                match self {
-                    Self::IpDeny(ttl) => {
-                        source(data, &settings) == "ipdeny" && ipdeny_interval(&settings) == *ttl
-                    }
-                    Self::Mmdb(url) => {
-                        source(data, &settings) == "mmdb" && settings["geoip_url"] == **url
-                    }
-                    _ => false,
-                }
+                Self::scheduled_country(db, data, &settings)?.as_ref() == Some(self)
             }
             _ => true,
         })
@@ -161,23 +173,23 @@ fn country_failure(error: &(dyn std::error::Error + 'static)) -> String {
 // Reuse the scheduled reader including TLS, size caps and parser checks.
 // This operation never publishes a file, changes the timer or saves a URL.
 pub(crate) fn test_country(source: &str, url: &str) -> Value {
-    let (job, success) = match source {
-        "ipdeny" => (
-            Job::IpDeny(21600),
-            "IPdeny IPv4 and IPv6 archives downloaded and validated.",
-        ),
-        "mmdb" => (Job::Mmdb(url.into()), "MMDB downloaded and validated."),
-        "paused" => {
-            return match table::active_country() {
-                Ok(name) => {
-                    json!({"ok":true,"message":format!("Local {name} database validated. Downloads are paused.")})
-                }
-                Err(_) => {
-                    json!({"ok":false,"message":"No readable country database is active. Downloads are paused."})
-                }
-            };
-        }
-        _ => return json!({"ok":false,"message":"Choose a country source."}),
+    if source == "paused" {
+        return match table::active_country() {
+            Ok(name) => {
+                json!({"ok":true,"message":format!("Local {name} database validated. Downloads are paused.")})
+            }
+            Err(_) => {
+                json!({"ok":false,"message":"No readable country database is active. Downloads are paused."})
+            }
+        };
+    }
+    let Some(job) = Job::country(source, url) else {
+        return json!({"ok":false,"message":"Choose a country source."});
+    };
+    let success = match source {
+        "dbip" => "DB-IP Country Lite downloaded and validated.",
+        "ipdeny" => "IPdeny IPv4 and IPv6 archives downloaded and validated.",
+        _ => "MMDB downloaded and validated.",
     };
     match job.fetch(&Https::default()) {
         Ok(_) => json!({"ok":true,"message":success}),
@@ -197,21 +209,32 @@ fn current_geo(data: &Path) -> std::path::PathBuf {
         data.to_owned()
     }
 }
-pub fn source<'a>(data: &Path, s: &'a Value) -> &'a str {
+pub fn source<'a>(db: &Connection, data: &Path, s: &'a Value) -> Result<&'a str> {
     if let Some(value) = s["geoip_source"].as_str() {
-        return value;
+        return Ok(value);
     }
-    let data = current_geo(data);
+    if s["geoip_disabled"] == true {
+        return Ok("paused");
+    }
     match s["geoip_url"].as_str().unwrap_or("") {
-        COUNTRY_URL => "ipdeny",
-        "" if s["geoip_disabled"] == true
-            || data.join("country.mmdb").exists() && !data.join("country.ipdeny").exists() =>
-        {
-            "paused"
-        }
-        "" => "ipdeny",
-        _ => "mmdb",
+        COUNTRY_URL => return Ok("dbip"),
+        "" => (),
+        _ => return Ok("mmdb"),
     }
+    // Older settings may have no source field. Do not mistake our first
+    // automatic DB-IP download for a manually installed local database.
+    let dir = current_geo(data);
+    if dir.join("country.mmdb").exists()
+        && !dir.join("country.ipdeny").exists()
+        && !db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM access_sources WHERE key='geoip' AND version='db-ip')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
+        return Ok("paused");
+    }
+    Ok("dbip")
 }
 
 #[derive(Default)]
@@ -396,17 +419,8 @@ fn plan(db: &Connection, data: &Path) -> Result<BTreeMap<String, Job>> {
     if cf||db.query_row("SELECT EXISTS(SELECT 1 FROM records WHERE kind IN ('hosts','streams') AND json_extract(payload,'$.cloudflare_only')=1)",[],|r|r.get::<_,bool>(0))?{
         plan.insert("cloudflare".into(),Job::Cloudflare);
     }
-    match source(data, &settings) {
-        "ipdeny" => {
-            plan.insert("geoip".into(), Job::IpDeny(ipdeny_interval(&settings)));
-        }
-        "mmdb" => {
-            plan.insert(
-                "geoip".into(),
-                Job::Mmdb(settings["geoip_url"].as_str().unwrap_or("").into()),
-            );
-        }
-        _ => (),
+    if let Some(job) = Job::scheduled_country(db, data, &settings)? {
+        plan.insert("geoip".into(), job);
     }
     Ok(plan)
 }
@@ -464,9 +478,7 @@ fn jobs(
                 }
                 loaded.insert(k.clone(), policy);
             }
-            if let Job::IpDeny(ttl) = &job
-                && due > now() + ttl
-            {
+            if job.daily_country() && due > now() + COUNTRY_DAY {
                 due = 0
             }
             jobs.insert(k, (due, job));
@@ -528,7 +540,7 @@ pub fn run(data: &Path, lease: &Lease, socket: UnixDatagram) -> Result<()> {
             .filter(|(_, job)| job.0 <= at)
             .map(|(k, _)| k.clone())
             .collect();
-        // IPdeny downloads are large. Refresh admission sources first.
+        // Country downloads are large. Refresh admission sources first.
         due.sort_by_key(|k| k == "geoip");
         let mut reload = false;
         for key in due {
@@ -680,17 +692,69 @@ mod tests {
     }
 
     #[test]
-    fn ipdeny_intervals_and_safe_diagnostics() {
-        for (hours, seconds) in [
-            (Value::Null, 21600),
-            (json!(1), 3600),
-            (json!(6), 21600),
-            (json!(24), 86400),
-        ] {
-            let ttl = ipdeny_interval(&json!({"geoip_interval_hours":hours}));
-            assert_eq!(ttl, seconds);
-            assert_eq!(Job::IpDeny(ttl).retry(), seconds);
-        }
+    fn country_defaults_and_daily_schedule_survive_restarts() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE records(id INTEGER PRIMARY KEY, kind TEXT, payload TEXT, updated INTEGER);")?;
+        db.execute_batch(include_str!("../store/schema.sql"))?;
+        db.execute(
+            "INSERT INTO records VALUES (1,'settings','{\"id\":1}',0)",
+            [],
+        )?;
+        let data = std::env::temp_dir().join(crate::store::managed::random_hex::<16>()?);
+        fs::create_dir_all(data.join("geoip"))?;
+        let jobs = plan(&db, &data)?;
+        let default = &jobs["geoip"];
+        assert!(matches!(default, Job::Mmdb(url) if url == COUNTRY_URL));
+        assert_eq!(default.retry(), 86400);
+        assert!(default.current(&db, &data)?);
+        assert_eq!(
+            source(&db, &data, &json!({"geoip_url":COUNTRY_URL}))?,
+            "dbip"
+        );
+        assert_eq!(
+            source(&db, &data, &json!({"geoip_disabled":true}))?,
+            "paused"
+        );
+        assert_eq!(
+            source(
+                &db,
+                &data,
+                &json!({"geoip_url":"https://example.org/c.mmdb"})
+            )?,
+            "mmdb"
+        );
+        assert!(Job::country("paused", "").is_none());
+        assert!(Job::country("dbip", "https://example.org/other").as_ref() == Some(default));
+
+        fs::write(data.join("geoip/country.mmdb"), b"local")?;
+        assert!(!plan(&db, &data)?.contains_key("geoip"));
+        let update = Update {
+            geo: Some(("country.mmdb", b"downloaded".to_vec(), "db-ip".into())),
+            ttl: COUNTRY_DAY,
+            ..Default::default()
+        };
+        assert!(update.save(&db, &data, "geoip", default)?);
+        assert!(!update.save(&db, &data, "geoip", default)?);
+        assert!(default.current(&db, &data)?);
+        let state = status(&db, "geoip")?;
+        assert_eq!(
+            state["refresh_at"].as_i64().unwrap() - state["updated_at"].as_i64().unwrap(),
+            86400
+        );
+        db.execute(
+            "UPDATE records SET payload=? WHERE id=1",
+            [json!({"id":1,"geoip_source":"ipdeny","geoip_interval_hours":1}).to_string()],
+        )?;
+        assert!(!default.current(&db, &data)?);
+        let jobs = plan(&db, &data)?;
+        assert!(matches!(jobs["geoip"], Job::IpDeny));
+        assert_eq!(jobs["geoip"].retry(), 86400);
+        fs::remove_dir_all(data)?;
+        Ok(())
+    }
+
+    #[test]
+    fn safe_country_diagnostics() {
         let failure = test_country("mmdb", "http://127.0.0.1/secret");
         assert_eq!(failure["ok"], false);
         assert!(!failure.to_string().contains("secret"));

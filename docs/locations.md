@@ -15,9 +15,9 @@ For example, set the path prefix to `/api/`, use HTTP, enter `backend/v2/` as th
 
 Angie selects the longest matching configured prefix. A custom root `/` takes precedence over the host's default upstream. Prefixes must be unique. The namespaces `/_gate`, `/_nrg` and `/.well-known/acme-challenge` are reserved.
 
-## Request filters
+## Filters
 
-A location inherits the ordered [request filter sets](request-filters.md) from its host. Expand the location and choose **Request filters → Add set** to replace the host order. Test the complete incoming path including the location prefix. Remove all local sets to inherit again. The host supplies the response for **Deny**.
+A location inherits the ordered [request filter sets](request-filters.md) from its host. Expand the location and choose **Filters → Add set** to replace the host order. Test the complete incoming path including the location prefix. Remove all local sets to inherit again. The host supplies the response for **Deny**.
 
 ## Access policy
 

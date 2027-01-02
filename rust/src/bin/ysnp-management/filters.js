@@ -35,6 +35,14 @@
     const box = add(parent, 'div', 'mt-3 border-top pt-3');
     const label = add(box, 'label', 'd-block form-label', 'Test a normalized path without query or fragment');
     const path = add(label, 'input', 'form-control font-monospace mt-1');
+    if (host) {
+      const info = add(label, 'span', 'field-info');
+      info.dataset.help = 'tester';
+      info.tabIndex = 0;
+      info.setAttribute('role', 'button');
+      info.setAttribute('aria-label', 'About the path test');
+      path.before(info);
+    }
     path.placeholder = '/images/example.php';
     path.maxLength = 2048;
     const result = add(box, 'div', 'my-2 text-break');
@@ -109,7 +117,7 @@
         }
         plus.disabled = select.disabled = !select.length || ids.length >= 16;
         picker.classList.toggle('d-none', plus.disabled);
-        if (!sets.size) add(list, 'div', 'form-hint', 'An administrator can create sets under Request filters.');
+        if (!sets.size) add(list, 'div', 'form-hint', 'An administrator can create sets under Filters.');
       }
       draw();
       if (host.dataset.admin === 'true' && sets.size)

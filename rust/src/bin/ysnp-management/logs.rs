@@ -425,13 +425,12 @@ impl Console {
         ];
         if actor.admin {
             kinds.extend([
-                ("default", "Unassigned HTTP"),
+                ("default", "Unassigned"),
                 ("tls_rejected", "Rejected TLS"),
                 ("errors", "Angie errors"),
-                ("error_counts", "Hourly error totals"),
                 ("acme", "Certificates"),
                 ("management", "Management"),
-                ("public", "Public login"),
+                ("public", "Public"),
                 ("relay", "Stream relay"),
             ]);
         }

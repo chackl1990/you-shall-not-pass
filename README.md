@@ -266,6 +266,8 @@ Click a name to open the site in another tab. Click the rest of the row to edit 
 <details>
 <summary><strong>Access and Login</strong> · Restrict a host and exempt the office network from TOTP</summary>
 
+Under **Settings → Network → Country source**, [DB-IP Country Lite](https://db-ip.com/db/download/ip-to-country-lite) is the default. You can also select IPdeny. The gateway checks the selected provider every 24 hours and retains the last valid database if an update fails. See [country data and access rules](docs/access.md). [IP Geolocation by DB-IP](https://db-ip.com/) is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
 Under **Access lists**, add validated addresses in batches or search for countries by name or two-letter code. Select all, remove all or invert the country selection. An active search limits these actions to matching countries. [Access list guide](docs/access.md#lists)
 
 Angie checks simple IPv4 and IPv6 lists directly on eligible proxy hosts and locations. This includes CIDRs, address ranges and confirmed DynDNS matches. Each host's generated configuration combines duplicates and resolves overlaps using its conflict rule. Shared lists stay unchanged. A DynDNS address change takes effect without reloading Angie. Sign-in, locks, trusted proxies and more complex rules keep the full gateway check. See [how IP checks work](docs/access.md#native-ip-checks) for the Compose requirement and DNS expiry behavior.
@@ -322,7 +324,7 @@ The browser panel refreshes every three seconds. In either mode, **Block new con
 
 ![Password confirmation for a single host change](docs/screenshots/security-confirmation.png)
 
-**[Request filters](docs/request-filters.md)** let you apply ordered path rules directly in Angie. Open **Request filters** and paste one pattern per line in **Text list** or choose **Example filters**. Use `*.php` at any depth or `/*.php` at the root. Switch to **Individual rules** to change the order, action or case sensitivity of a single path. Assign the set and choose a deny response under **Hosts → Edit → Request filters**. Custom locations inherit the host order until you assign their own sets. Use **Test path** before saving and check the set and rule hit counts afterwards.
+**[Filters](docs/request-filters.md)** let you apply ordered path rules directly in Angie. Open **Filters** and paste one pattern per line in **Text list** or choose **Example filters**. Use `*.php` at any depth or `/*.php` at the root. Switch to **Individual rules** to change the order, action or case sensitivity of a single path. Assign the set and choose a deny response under **Hosts → Edit → Filters**. Custom locations inherit the host order until you assign their own sets. Use **Test path** before saving and check the set and rule hit counts afterwards.
 
 **Hosts → General → Connection and TLS diagnostics → Test upstream connection** checks the unsaved primary destination. [Troubleshoot TLS failures and empty HTTP 200 responses](docs/proxy.md#test-the-primary-destination). The test shows HTTP/1.1, HTTP/2, HTTP/3 and WebSockets separately. Enter a WebSocket path if the application uses a dedicated endpoint. A new host selects the highest confirmed eligible version unless you choose one manually. Existing hosts get a recommendation. WebSocket upgrade defaults to on.
 
@@ -530,7 +532,7 @@ Browse the [handbook](docs/README.md) or open the `docs` folder as an Obsidian v
 | Trace Allow, Deny, whitelist and lock decisions | [IP filtering](docs/ip-filtering.md) |
 | Understand throttling and recent successful logins | [Login limits](docs/login-throttling.md) |
 | Remove a management lock or global blocklist assignment | [Shell recovery](docs/recovery.md#unblock-from-the-shell) |
-| Filter paths, choose responses and inspect hits | [Request filters](docs/request-filters.md) |
+| Filter paths, choose responses and inspect hits | [Filters](docs/request-filters.md) |
 | Configure access rules, GeoIP, IP feeds and locks | [Network policies](docs/access.md) |
 | Issue and replace TLS certificates | [Certificate services](docs/certificates.md) |
 | Configure DNS-01 for all 90 catalog entries (built-in adapters and custom JSON) | [DNS providers](docs/dns-providers.md) |

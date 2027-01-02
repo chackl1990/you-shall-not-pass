@@ -30,7 +30,7 @@ pub fn defaults(kind: &str) -> Value {
             "monitoring_enabled":true,"native_metrics":true,"log_interval":30,"stream_check_interval":3,"default_site":"block","error_page_mode":"neutral",
             "blocked_response":"444","login_delay":5,"admin_remember":false,"session_hours":12,"remember_days":30,"api_token_days":7,
             "retention":30,"dns_grace":crate::feeds::DNS_GRACE,"proxy_dns_grace":crate::feeds::DNS_GRACE,
-            "dns_servers":crate::feeds::DNS_SERVERS,"geoip_source":"ipdeny","geoip_interval_hours":6})
+            "dns_servers":crate::feeds::DNS_SERVERS,"geoip_source":"dbip"})
         }
         _ => json!({}),
     }
@@ -280,7 +280,8 @@ fn records(
                     view["startup_http"] = history[0]["previous"]["advanced_http"].clone();
                 }
                 if record.get("geoip_source").is_none() {
-                    record["geoip_source"] = json!(crate::feeds::source(Path::new("/data"), &row));
+                    record["geoip_source"] =
+                        json!(crate::feeds::source(db, Path::new("/data"), &row)?);
                 }
                 view["country"] = crate::feeds::status(db, "geoip")?;
                 view["edge"] = crate::feeds::status(db, "cloudflare")?;

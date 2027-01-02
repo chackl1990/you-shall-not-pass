@@ -122,6 +122,9 @@ fn host_issue(reason: &str) -> Option<&'static str> {
         "record changed since it was opened" => {
             "This host changed after the page was opened. Reload Hosts and try again."
         }
+        "zero proxy timeout" => {
+            "Set each enabled timeout in Advanced to a positive duration, or turn off its override."
+        }
         "maintenance requires proxy" => "Maintenance mode is available for proxy hosts only.",
         "remove custom directives before enabling maintenance"
         | "incompatible host directives"
@@ -138,7 +141,7 @@ fn host_issue(reason: &str) -> Option<&'static str> {
         | "alternative port required"
         | "missing alternative"
         | "invalid alternative destination" => {
-            "Check the alternative destination and port under Availability."
+            "Check the alternative destination and port under Pages."
         }
         "review the imported service first" => "Review this imported host before enabling it.",
         "import requires certificate assignment" => {

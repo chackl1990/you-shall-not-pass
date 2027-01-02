@@ -28,7 +28,7 @@ fn uri(kind: &str) -> String {
 fn title(kind: &str) -> &'static str {
     match kind {
         "hosts" => "Hosts",
-        "filters" => "Request filters",
+        "filters" => "Filters",
         "streams" => "Streams",
         "users" => "Management users",
         "user_lists" => "User lists",
@@ -233,7 +233,35 @@ fn input(form: &BTreeMap<String, String>, kind: &str) -> Result<Value> {
         };
         result[k] = data;
     }
+    if kind == "hosts" && result["login"] == "none" {
+        result["forward_auth"] = json!(false);
+    }
     Ok(result)
+}
+
+#[test]
+fn no_authentication_turns_off_header_forwarding() -> Result<()> {
+    let mut form = BTreeMap::from([
+        ("login".into(), "none".into()),
+        ("forward_auth".into(), "1".into()),
+    ]);
+    assert_eq!(input(&form, "hosts")?["forward_auth"], false);
+    form.insert("login".into(), "basic".into());
+    assert_eq!(input(&form, "hosts")?["forward_auth"], true);
+    Ok(())
+}
+
+#[test]
+fn service_editor_help_covers_every_field() {
+    let help = include_str!("field-help.js");
+    for kind in ["hosts", "streams"] {
+        for key in fields::keys(kind) {
+            assert!(
+                help.contains(&format!("\n    {key}: ")),
+                "missing help for {kind}.{key}"
+            );
+        }
+    }
 }
 
 fn options(kind: &str, k: &str) -> Vec<(&'static str, &'static str)> {
@@ -342,6 +370,7 @@ fn options(kind: &str, k: &str) -> Vec<(&'static str, &'static str)> {
             ("html", "Custom HTML"),
         ],
         "geoip_source" => vec![
+            ("dbip", "DB-IP Country Lite · Default"),
             ("ipdeny", "IPdeny · OpenWrt banIP"),
             ("mmdb", "Custom MMDB URL"),
             ("paused", "Keep local data · no downloads"),
@@ -367,7 +396,7 @@ fn section(kind: &str, k: &str) -> &'static str {
         return "VictoriaLogs";
     }
     if k.starts_with("maintenance_") || k.starts_with("offline_") {
-        return "Availability";
+        return "Pages";
     }
     match k {
         "blocked_response"
@@ -380,8 +409,8 @@ fn section(kind: &str, k: &str) -> &'static str {
         {
             "Error pages / codes"
         }
-        "filter_ids" | "filter_code" => "Request filters",
-        "error_page_mode" | "error_html" => "Error pages",
+        "filter_ids" | "filter_code" => "Filters",
+        "error_page_mode" | "error_html" => "Pages",
         "auth_certificate_id"
         | "stream_tls"
         | "certificate_id"
@@ -403,14 +432,8 @@ fn section(kind: &str, k: &str) -> &'static str {
         | "upstream_keepalive"
         | "proxy_request_buffering"
         | "proxy_buffering" => "Advanced",
-        "global_ids"
-        | "trusted_proxies"
-        | "dns_servers"
-        | "proxy_dns_grace"
-        | "dns_grace"
-        | "geoip_source"
-        | "geoip_interval_hours"
-        | "geoip_url" => "Network",
+        "global_ids" | "trusted_proxies" | "dns_servers" | "proxy_dns_grace" | "dns_grace"
+        | "geoip_source" | "geoip_url" => "Network",
         "worker_mode"
         | "worker_count"
         | "native_metrics"
@@ -675,8 +698,7 @@ fn render_field(
         "bypass_ids" if resource(kind) => "col-md-6 rule-allow",
         "deny_ids" | "global_ids" => "col-md-6 rule-deny",
         "cloudflare_only" => "col-12",
-        "geoip_source" => "col-md-8",
-        "geoip_interval_hours" => "col-md-4",
+        "geoip_source" => "col-12",
         "geoip_url" => "col-12",
         _ => size,
     };
@@ -804,7 +826,8 @@ fn render_field(
             }
             out.push_str("</select>");
             if k == "geoip_source" {
-                out.push_str(r#"<button type="button" class="btn btn-outline-primary" id="test-country">Test source</button></div><div class="form-hint text-break" id="country-test-result" role="status"></div>"#);
+                out.push_str(r#"<button type="button" class="btn btn-outline-primary" id="test-country">Test source</button></div><div class="form-hint text-break" id="country-test-result" role="status"></div>
+<div class="form-hint">DB-IP Country Lite and IPdeny are checked every 24 hours. DB-IP publishes monthly. If an update fails, the last valid database stays active. <a href="https://db-ip.com/" target="_blank" rel="noreferrer">IP Geolocation by DB-IP</a> · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a></div>"#);
             }
         } else if area {
             let value = if matches!(k, "locations" | "tuning") && !v.is_null() {
@@ -843,7 +866,6 @@ fn render_field(
                 "login_delay" => r#"min="2" max="60" required"#,
                 "dns_grace" | "proxy_dns_grace" => r#"min="0" max="86400" step="1" required"#,
                 "worker_count" => r#"min="1" max="8" required"#,
-                "geoip_interval_hours" => r#"min="1" max="24" step="1" required"#,
                 _ => "",
             };
             write!(
@@ -890,7 +912,7 @@ fn render_field(
     match k{
         "dns_servers" => out.push_str(r#"<div class="form-hint">Enter up to 16 IP addresses or <code>local</code> (system DNS), one per line. The first server returning addresses wins. Use only internal resolvers for private names.</div>"#),
         "proxy_dns_grace" => out.push_str(r#"<div class="form-hint">After the DNS record expires, keep the last valid proxy addresses for this long. The default is 300 seconds (5 minutes). Set 0 to stop trusting expired addresses immediately.</div>"#),
-        "type" if kind=="hosts" => out.push_str(r#"<div id="console-description" hidden class="form-hint">Public signs you in with a management account over HTTPS. This hostname is reserved for the console.</div><div id="console-conflict" class="alert alert-warning" role="alert" hidden>Remove assigned managers, request filters, custom locations and custom directives before changing the host to a management console.</div>"#),
+        "type" if kind=="hosts" => out.push_str(r#"<div id="console-description" hidden class="form-hint">Public signs you in with a management account over HTTPS. This hostname is reserved for the console.</div><div id="console-conflict" class="alert alert-warning" role="alert" hidden>Remove assigned managers, filters, custom locations and custom directives before changing the host to a management console.</div>"#),
         "login" if kind=="hosts" => out.push_str(r#"<div id="console-login" hidden class="form-hint">Public always requires a management account and its configured second factor. Choose “Management account only” for a single sign-in. Other choices add a separate application login.</div>"#),
         "port" if kind=="hosts" => out.push_str(r#"<div id="console-port-hint" class="form-hint" hidden>To publish this management console on port 81, select Management console for the host type.</div>"#),
         "acme_port" => out.push_str(r#"<div class="form-hint" id="acme-routing"></div>"#),
@@ -1147,7 +1169,7 @@ fn list(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
         String::new()
     };
     if kind == "filters" {
-        html.push_str(r#"<p>Create reusable lists of request paths, then assign them under <strong>Hosts → Edit → Request filters</strong>. For example, <code>*.php</code> matches PHP files at any depth. Changes to a shared set apply to all hosts and locations using it.</p>"#);
+        html.push_str(r#"<p>Create reusable lists of request paths, then assign them under <strong>Hosts → Edit → Filters</strong>. For example, <code>*.php</code> matches PHP files at any depth. Changes to a shared set apply to all hosts and locations using it.</p>"#);
     }
     let mut columns = match kind {
         "filters" => vec![
@@ -1575,9 +1597,9 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
     let has_certificate = row["certificate_id"].as_i64().is_some_and(|id| id > 0);
     let heading_text = if kind == "filters" {
         if id.is_some() {
-            "Edit request filter"
+            "Edit filter"
         } else {
-            "Add request filter"
+            "Add filter"
         }
     } else if kind == "settings" {
         "Configuration"
@@ -1693,12 +1715,11 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
         "Management",
         "Account",
         "Network",
-        "Availability",
-        "Error pages",
+        "Pages",
         "Error pages / codes",
         "SSL/TLS",
         "Access",
-        "Request filters",
+        "Filters",
         "Login",
         "Managers",
         "Advanced",
@@ -1742,13 +1763,27 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
             if section(kind, k) != name || !admin && fields::ADMIN.contains(&k) {
                 continue;
             }
+            if name == "Pages" {
+                let heading = match k {
+                    "maintenance_enabled" => Some("Maintenance"),
+                    "offline_action" => Some("Offline fallback"),
+                    "error_page_mode" => Some("Error pages"),
+                    _ => None,
+                };
+                if let Some(title) = heading {
+                    write!(
+                        body,
+                        r#"<h3 class="col-12 mb-0" data-heading-for="{k}">{title}</h3>"#
+                    )?;
+                }
+            }
             render_field(&mut body, kind, k, row, view, admin)?;
         }
         if name == "Login" && resource(kind) {
             for (i, key) in row["keys"].as_array().into_iter().flatten().enumerate() {
                 write!(
                     body,
-                    r#"<div class="col-md-4"><label class="form-check"><input class="form-check-input" type="checkbox" name="remove_keys" value="{i}">Remove authenticator · {}</label></div>"#,
+                    r#"<div class="col-md-4" data-field="remove_keys"><label class="form-check"><input class="form-check-input" type="checkbox" name="remove_keys" value="{i}">Remove authenticator · {}</label></div>"#,
                     text_value(key)
                 )?;
             }
@@ -2229,7 +2264,7 @@ fn filter_forms_preserve_order_and_offer_the_same_response_codes_as_angie() -> R
     assert_eq!(kind("/filters"), Some("filters"));
     assert!(html.contains("Filter set name"));
     assert!(html.contains(r#"<dialog id="record-editor""#));
-    assert!(html.contains("Add request filter"));
+    assert!(html.contains("Add filter"));
     assert!(html.contains(r#"data-layout="list""#));
     assert!(html.contains(r#"data-layout="single""#));
     // Check the examples displayed by the editor against the production parser.
@@ -2251,14 +2286,14 @@ fn filter_forms_preserve_order_and_offer_the_same_response_codes_as_angie() -> R
     view["record"]["id"] = json!(7);
     view["hits"] = json!({"1":1,"2":3,"total":4});
     let existing = edit(&editor, "filters", &view)?;
-    assert!(existing.contains("Edit request filter"));
+    assert!(existing.contains("Edit filter"));
     assert!(existing.contains("4 saved hits"));
     let listing = list(
         &editor,
         "filters",
         &json!({"admin":true,"writable":true,"rows":[]}),
     )?;
-    assert!(listing.contains("Hosts → Edit → Request filters"));
+    assert!(listing.contains("Hosts → Edit → Filters"));
     view["record"] = ysnp::management::defaults("hosts");
     view["record"]["filter_ids"] = json!([9, 2]);
     view["record"]["locations"] =
@@ -2266,7 +2301,7 @@ fn filter_forms_preserve_order_and_offer_the_same_response_codes_as_angie() -> R
     view["filters"] =
         json!([{"id":2,"name":"Block"},{"id":9,"name":"Public"},{"id":4,"name":"Watch"}]);
     let html = edit(&editor, "hosts", &view)?;
-    assert!(html.contains("data-panel=\"Request filters\""));
+    assert!(html.contains("data-panel=\"Filters\""));
     assert!(html.contains("class=\"loc-filters\""));
     assert!(html.contains("name=\"filter_ids\" value=\"9\""));
 

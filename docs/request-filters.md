@@ -1,11 +1,11 @@
 ---
 aliases:
-  - "Request filters"
+  - "Filters"
 tags:
   - ysnp/routing
 ---
 
-# Request filters
+# Filters
 
 [Handbook](README.md) · [Hosts](proxy.md) · [Custom locations](locations.md) · [Logs](monitoring.md)
 
@@ -13,7 +13,7 @@ A filter set is a named, ordered list of path rules. Assign the same set to seve
 
 ## Edit a filter set
 
-Open **Request filters → Add request filter** or select **Edit** on an existing set. The dialog opens in **Text list** mode. Paste one path pattern per line. For example, these three lines create three rules.
+Open **Filters → Add filter** or select **Edit** on an existing set. The dialog opens in **Text list** mode. Paste one path pattern per line. For example, these three lines create three rules.
 
 ```text
 *.php
@@ -29,11 +29,11 @@ Expand **Example filters** and select a pattern to append a case-sensitive Deny 
 
 ## Block PHP files except one endpoint
 
-1. As an administrator, open **Request filters → Add request filter**. Name the set `PHP paths`. Leave **If no rule matches** at **Continue to the next set**.
+1. As an administrator, open **Filters → Add filter**. Name the set `PHP paths`. Leave **If no rule matches** at **Continue to the next set**.
 2. Expand **Example filters**. Under **PHP with an exception**, choose **Add both rules**.
 3. Check the order. The first rule allows exactly `/health.php`. The second denies `*.php` with **Case sensitive** cleared.
 4. Use **Test path** with `/health.php`, `/HEALTH.PHP`, `/app/index.php` and `/app/index.html`. Expect Allow, Deny, Deny and no match. Save the set.
-5. Open **Hosts → Edit → Request filters**. Choose **404 · Not found** under **Response for Deny**. Select `PHP paths`, click **Add set** and move it into position with **↑** and **↓**. Test the order and save the host.
+5. Open **Hosts → Edit → Filters**. Choose **404 · Not found** under **Response for Deny**. Select `PHP paths`, click **Add set** and move it into position with **↑** and **↓**. Test the order and save the host.
 
 To use different filters under `/reports/`, open **Advanced → Custom locations**, expand that location and add its own sets. The first local assignment replaces the complete host order for this location. Removing the last local assignment restores inheritance. The host response code applies in both cases. Location access and sign-in policies are independent of filter inheritance.
 
@@ -81,7 +81,7 @@ Filters run in Angie on application routes for proxy, redirect and dead hosts. T
 
 **Test path** evaluates the current draft in the set editor. The host and location testers use the selected order, saved sets and current host response. Enter a normalized, decoded ASCII path starting with `/`, up to 2,048 characters, without a query string or fragment. The tester checks the selected rules only. It makes no upstream request, performs no login and does not increment counters.
 
-With monitoring enabled, **Request filters** shows total hits per set. Open a set for rule counts and any default-deny hits. A match counts once across all assignments, even if an access check changes the final status. A miss that continues adds no hit. Changes to rules, their order or the default reset the set's counters. Renaming a set or reordering assignments on a host preserves them.
+With monitoring enabled, **Filters** shows total hits per set. Open a set for rule counts and any default-deny hits. A match counts once across all assignments, even if an access check changes the final status. A miss that continues adds no hit. Changes to rules, their order or the default reset the set's counters. Renaming a set or reordering assignments on a host preserves them.
 
 The collector writes counts in batches. Allow one log interval and reopen the page to see updates. Detailed access logs follow the existing host privacy and retention settings. For example, `filter=PHP paths #12/2 deny` identifies set 12, rule 2 and its action. Rule 0 means default deny. The filter label contains no submitted path or query string. Turning monitoring off pauses logging and counting while Angie keeps enforcing the rules.
 

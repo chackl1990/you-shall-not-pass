@@ -337,27 +337,46 @@ impl Maps {
                 continue;
             }
             let epoch = epoch(row)?;
-            writeln!(maps, "map $uri $ysnp_rf_{id} {{")?;
+            let mut rules = String::new();
             if row["filter_default"] == "deny" {
-                writeln!(maps, "default deny_{id}_0_{epoch};")?;
+                writeln!(rules, "default deny_{id}_0_{epoch};")?;
             } else {
-                maps += "default \"\";\n";
+                rules += "default \"\";\n";
             }
             for (i, c) in compile(row, false)?.iter().enumerate() {
                 let mode = if c.rule.case_sensitive { "~" } else { "~*" };
                 let token = format!("{}_{id}_{}_{epoch}", c.rule.action, i + 1);
-                writeln!(maps, "\"{mode}{}\" {token};", c.regex.replace('\\', "\\\\"))?;
+                writeln!(
+                    rules,
+                    "\"{mode}{}\" {token};",
+                    c.regex.replace('\\', "\\\\")
+                )?;
                 if c.rule.action == "redirect" {
                     writeln!(redirects, "{token} \"{}\";", c.rule.target)?;
                 }
             }
-            maps += "}\n";
+            // On ordinary requests reuse the original result, without running
+            // any rules twice. Only the original result is logged and counted.
+            writeln!(maps, "map $uri $ysnp_rf_{id} {{\n{rules}}}")?;
+            writeln!(
+                maps,
+                "map $ysnp_policy_path $ysnp_clean_rf_{id} {{\n\"\" $ysnp_rf_{id};\n{rules}}}"
+            )?;
             if maps.len() + redirects.len() + result.config.len() > 6 * 1024 * 1024 {
                 return Err("generated route limit exceeded".into());
             }
         }
         if !result.known.is_empty() {
             return Err("missing request filter".into());
+        }
+        // Treat an explicit allow and falling through to allow identically.
+        // Redirects must agree on the destination as well as the action.
+        maps += "map $request $ysnp_clean_filter { default \"\"; }\n";
+        for prefix in ["", "clean_"] {
+            writeln!(
+                maps,
+                "map $ysnp_{prefix}filter $ysnp_{prefix}action {{\n{redirects}~^allow_ pass;\n~^log_ log;\n~^deny_ deny;\n~^drop_ drop;\n~^not_found_ not_found;\ndefault pass;\n}}"
+            )?;
         }
         if !redirects.is_empty() {
             writeln!(
@@ -389,6 +408,12 @@ impl Maps {
                 writeln!(
                     self.config,
                     "map $ysnp_rf_{n} {var} {{ \"\" {tail}; default $ysnp_rf_{n}; }}"
+                )?;
+                let clean_tail = tail.replacen("$ysnp_", "$ysnp_clean_", 1);
+                writeln!(
+                    self.config,
+                    "map $ysnp_clean_rf_{n} $ysnp_clean_chain_{} {{ \"\" {clean_tail}; default $ysnp_clean_rf_{n}; }}",
+                    self.chains.len()
                 )?;
                 tail = var;
             }

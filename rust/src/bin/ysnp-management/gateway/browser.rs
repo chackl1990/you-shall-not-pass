@@ -1477,6 +1477,9 @@ mod tests {
         };
         let login = b.sign_in(&binding, 1, "user", false, NOW)?;
         let token = session(binding.scope, login[1]["set-cookie"].as_str().unwrap()).unwrap();
+        assert!(b.valid("streams:1", binding.ip, token, NOW));
+        assert!(!b.valid("streams:2", binding.ip, token, NOW));
+        assert!(!b.valid("hosts:1", binding.ip, token, NOW));
         for n in 0..MAX_NETWORK / NETWORK_PER_PEER {
             for i in 1..=NETWORK_PER_PEER + 1 {
                 binding.ip = if n == 0 {

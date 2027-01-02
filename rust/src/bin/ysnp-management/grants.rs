@@ -579,6 +579,39 @@ mod tests {
     }
 
     #[test]
+    fn a_browser_grant_is_bound_to_its_stream_and_client_for_tcp_and_udp() -> Result<()> {
+        let (notice, _rx) = UnixStream::pair()?;
+        let mut grants = Grants::default();
+        let rows = [4, 5].map(|id| {
+            json!({"id":id, "login":"gui", "enabled":true,
+                   "tcp":true, "udp":true, "incoming_port":4430+id})
+        });
+        grants.register(&rows, notice)?;
+        let ip = "192.0.2.3".parse()?;
+        let other_ip = "192.0.2.4".parse()?;
+        grants.touch(
+            Browser {
+                client: (4, ip),
+                session: "tab",
+                uid: 3,
+                expires: 1000,
+                network: false,
+            },
+            "start",
+            &"a".repeat(64),
+            100,
+        )?;
+        for protocol in ["tcp", "udp"] {
+            let mut allowed =
+                |id, peer| grants.permit(id, peer, Some(protocol), Decision::Login, 100);
+            assert!(allowed(4, ip).is_string());
+            assert_eq!(allowed(5, ip), false);
+            assert_eq!(allowed(4, other_ip), false);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn updating_one_listener_revokes_only_its_browser_grants() -> Result<()> {
         let (notice, _rx) = UnixStream::pair()?;
         let mut grants = Grants::default();

@@ -627,11 +627,18 @@ fn eligible(host: &Value, settings: &Value) -> Result<()> {
 // Location selection and filters use $uri, while proxy_pass can preserve
 // the original request target. Check the original path before any rewrite.
 // Stop at the first literal '?' and keep dots inside ordinary names valid.
+// Servlet backends may strip path parameters before resolving dot segments.
 // Double backslashes survive Angie's quoted-string parser as PCRE escapes.
 const REQUEST_GUARD: &str = r#"if ($http_host = "") { return 444; }
 if ($http_host !~* "^(?:[a-z0-9._-]+|\\[[a-f0-9:.]+\\])(?::(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$") { return 400 'Request failed'; }
 if ($request ~* "^[^ ]+ +[a-z][a-z0-9+.-]*:") { return 444; }
-if ($request_uri ~* "^[^?]*(?:[\\x00-\\x1f\\x7f]|%(?:[01][0-9a-f]|7f)|(?:[/\\x5c]|%2f|%5c)(?:[.]|%2e){1,2}(?:[/?\\x5c]|%2f|%5c|$))") { return 400 'Request failed'; }
+if ($request_uri ~* "^[^?]*(?:[\\x00-\\x1f\\x7f]|%(?:[01][0-9a-f]|7f)|(?:[/\\x5c]|%2f|%5c)(?:[.]|%2e){1,2}(?:[/?;\\x5c]|%2f|%5c|%3b|$))") { return 400 'Request failed'; }
+"#;
+// Empty parameter-only segments and private endpoints have no unambiguous
+// upstream path. $uri is decoded and excludes the query string.
+const PUBLIC_PATH_GUARD: &str = r#"if ($uri ~ "(?:/;|^/(?:_gate|_access|_nrg|[.]well-known/acme-challenge)(?:;|/.*;))") { return 400 'Request failed'; }
+"#;
+const INTERNAL_PATH_GUARD: &str = r#"if ($uri ~ ";") { return 400 'Request failed'; }
 "#;
 const TLS_GUARD: &str = "if ($ssl_server_name != $host) { return 421 'Request failed'; }\n";
 
@@ -786,7 +793,7 @@ location / {{
     );
     if flag(host, "block_exploits", false)? {
         body.push_str(r#"if ($args ~* "(union.+select|base64_decode|proc/self/environ|(%3c|<)script|=\.\./|=https?://)") { return 403; }
-if ($uri ~* "/(\.env|\.git|\.svn)(/|$)") { return 403; }
+if ($uri ~* "/(\.env|\.git|\.svn)(/|;|$)") { return 403; }
 "#);
     }
     match field(host, "type", "")? {
@@ -858,11 +865,11 @@ if ($uri ~* "/(\.env|\.git|\.svn)(/|$)") { return 403; }
     Ok(format!(
         "{pool}{map}server {{
 listen 127.0.0.1:19080;
-{zone}{REQUEST_GUARD}{common}{http01}{plain}}}
+{zone}{REQUEST_GUARD}{PUBLIC_PATH_GUARD}{common}{http01}{plain}}}
 server {{
 listen 127.0.0.1:19443 ssl;
 listen 127.0.0.1:19443 quic;
-{zone}{REQUEST_GUARD}{common}{TLS_GUARD}http2 {http2};
+{zone}{REQUEST_GUARD}{PUBLIC_PATH_GUARD}{common}{TLS_GUARD}http2 {http2};
 {http3}
 {headers}
 location ^~ /.well-known/acme-challenge/ {{ return 404; }}
@@ -890,7 +897,9 @@ mod tests {
             .build()?;
         for sep in ["/", "%2f", "%2F", r"\", "%5c", "%5C"] {
             for dots in [".", "..", "%2E", ".%2e", "%2E.", "%2e%2E"] {
-                for end in ["", "?q=a", "/", "%2F", "%5c", r"\"] {
+                for end in [
+                    "", "?q=a", ";", ";p/x", "%3b", "%3Bfoo/x", "/", "%2F", "%5c", r"\",
+                ] {
                     let path = format!("/a{sep}{dots}{end}");
                     assert!(guard.is_match(&path), "{path:?}");
                 }
@@ -906,10 +915,14 @@ mod tests {
             "/v1.2/a..b",
             "/.hidden",
             "/file%2Etxt",
+            "/public/x;jsessionid=1",
+            "/file%3Bversion=2",
             "/a%2fb",
             "/%20",
             "/...",
             "/ok?q=/../&v=%0A",
+            "/ok?q=/..;/x&v=.%3B",
+            "/_gate/login?next=/a;b&x=%3b",
         ] {
             assert!(!guard.is_match(path), "{path:?}");
         }

@@ -11,7 +11,15 @@ tags:
 
 A filter set is a named, ordered list of path rules. Assign the same set to several hosts or combine several sets on one host. There is no global assignment. A new set has no effect until someone assigns it. Editing a shared set changes every assignment on the next successful configuration apply.
 
-Before location selection or forwarding, Angie rejects original request paths containing a single or double dot segment or a control byte (including percent-encoded forms) with HTTP 400. This applies even without assigned filters. Dots inside filenames and query parameters are unaffected. Recreate the container to load the updated Angie configuration.
+Before selecting a location, Angie rejects single and double dot segments and control bytes in the original path with HTTP 400. This includes percent-encoded forms and dot segments followed by a semicolon. Dots inside filenames are allowed. Recreate the container to load the updated Angie configuration.
+
+## Path parameters
+
+Some application servers remove semicolon parameters before routing. For example, they may treat `/shop/item;version=2` as `/shop/item`. Angie compares both paths against the generated locations and their filter rules. Both must select the same location and access policy and produce the same filter action, including the destination of a redirect. The comparison never rewrites the forwarded request. Existing target folder mappings still apply. Only the original filter result contributes to hit counts.
+
+An application URL such as `/shop/item;jsessionid=abc` can therefore continue to work. A conflicting decision returns HTTP 400 before forwarding. Angie also rejects parameter-only segments, paths with parameters on more than eight segments, and parameterized paths on hosts with custom routing directives that it cannot compare. These checks cover literal and percent-encoded semicolons. Semicolons in query strings and cookies are unaffected.
+
+Management, sign-in endpoints and stream portals do not accept path parameters. TCP and UDP traffic has no URL path. A browser grant remains scoped to the selected stream and client IP.
 
 ## Edit a filter set
 

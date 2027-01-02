@@ -58,7 +58,7 @@ limit_conn_log_level info;
 const PUBLIC_LIMITS: &str =
     "limit_req zone=ysnp_requests burst=120 nodelay;\nlimit_conn ysnp_connections 64;\n";
 const EXPLOITS: &str = r#"if ($args ~* "(union.+select|base64_decode|proc/self/environ|(%3c|<)script|=\.\./|=https?://)") { return 403; }
-if ($uri ~* "/(\.env|\.git|\.svn)(/|$)") { return 403; }
+if ($uri ~* "/(\.env|\.git|\.svn)(/|;|$)") { return 403; }
 "#;
 const CHECKS: &str = r#"internal;
 client_max_body_size 0;
@@ -199,6 +199,55 @@ fn source_names(row: &Value) -> Result<BTreeMap<Vec<String>, BTreeSet<String>>> 
         out.entry(prefixes).or_default().insert(name);
     }
     Ok(out)
+}
+
+// Only requests carrying path parameters need a second policy lookup.
+// Each stage removes the parameters of one segment. Keep the work bounded
+// and fail closed on overflow. Never rewrite the actual upstream URI.
+fn parameter_maps(out: &mut String) -> Result<()> {
+    out.push_str("map $uri $ysnp_parameterized { default \"\"; \"~;\" $uri; }\n");
+    let mut previous = "$ysnp_parameterized".to_owned();
+    for i in 1..=8 {
+        let next = format!("$ysnp_strip_{i}");
+        writeln!(
+            out,
+            r#"map {previous} {next} {{ default {previous}; "~^([^;]*);[^/]*(.*)$" "$1$2"; }}"#
+        )?;
+        previous = next;
+    }
+    writeln!(
+        out,
+        "map $ysnp_parameterized $ysnp_policy_path {{ \"\" \"\"; default {previous}; }}"
+    )?;
+    Ok(())
+}
+
+// Mirror the generated, case-sensitive exact and longest-prefix locations.
+// Distinct mappings also have distinct target path translations. Compare
+// them before an HTTP upgrade, auth_request or a local network shortcut.
+fn compare_routes(out: &mut String, serial: i64, mut paths: Vec<String>) -> Result<String> {
+    paths.sort_by_key(|s| (!s.starts_with("= "), std::cmp::Reverse(s.len())));
+    let mut entries = String::new();
+    for (i, path) in paths.iter().enumerate() {
+        let (path, end) = path
+            .strip_prefix("= ")
+            .map_or((path.as_str(), ""), |s| (s, "$"));
+        // mappings() restricts paths to the allowed_path alphabet.
+        let literal = path.replace('.', "[.]").replace('+', "[+]");
+        writeln!(entries, "\"~^{literal}{end}\" {i};")?;
+    }
+    for (suffix, input) in [
+        ("raw", "$ysnp_parameterized"),
+        ("clean", "$ysnp_policy_path"),
+    ] {
+        writeln!(
+            out,
+            "map {input} $ysnp_route_{serial}_{suffix} {{\n\"\" none;\ndefault outside;\n{entries}}}"
+        )?;
+    }
+    Ok(format!(
+        "if ($ysnp_route_{serial}_raw != $ysnp_route_{serial}_clean) {{ return 400 'Request failed'; }}\n"
+    ))
 }
 
 fn mappings(route: &Value, prefixes: &[String]) -> Result<Vec<(String, String)>> {
@@ -454,7 +503,7 @@ server_name _;
 absolute_redirect off;
 set $gate_log_scope admin;
 error_log stderr emerg;
-{PUBLIC_LIMITS}{REQUEST_GUARD}if ($ysnp_console_sni != $host) {{ return 421 'Request failed'; }}
+{PUBLIC_LIMITS}{REQUEST_GUARD}{INTERNAL_PATH_GUARD}if ($ysnp_console_sni != $host) {{ return 421 'Request failed'; }}
 ssl_certificate /run/config/management.pem;
 ssl_certificate_key /run/config/management.key;
 error_page 400 403 404 405 408 413 414 421 429 494 495 496 497 500 501 502 503 504 505 @ysnp_failure;
@@ -775,8 +824,9 @@ fn filter_guard(
         "location = /_nrg/filter/{i} {{\ninternal;\n{}{errors}\nroot /;\ntry_files /_ysnp_absent @ysnp_filter_result;\n}}",
         access
     )?;
+    let clean = var.replacen("$ysnp_", "$ysnp_clean_", 1);
     Ok(format!(
-        "set $ysnp_filter {var};\nif ($ysnp_filter ~ ^(deny|not_found|redirect|drop)_) {{ rewrite ^ /_nrg/filter/{i} last; }}\n"
+        "set $ysnp_filter {var};\nset $ysnp_clean_filter {clean};\nif ($ysnp_action != $ysnp_clean_action) {{ return 400 'Request failed'; }}\nif ($ysnp_filter ~ ^(deny|not_found|redirect|drop)_) {{ rewrite ^ /_nrg/filter/{i} last; }}\n"
     ))
 }
 
@@ -836,6 +886,7 @@ impl Renderer<'_> {
             self.result.config += &console_maps(n);
         }
         let mut routes = Vec::new();
+        let mut snippets = vec![Snippet::default()];
         let mut paths = HashSet::new();
         if row["type"] == "proxy" {
             for (i, route) in row["locations"]
@@ -866,6 +917,7 @@ impl Renderer<'_> {
                 } else {
                     base.clone()
                 };
+                snippets.push(Snippet::parse(field(route, "advanced", "")?)?);
                 routes.push((i + 1, route, policy, check));
             }
             if !paths.contains("/") {
@@ -895,6 +947,12 @@ impl Renderer<'_> {
         if (responses.maintenance || pool) && !custom.text.is_empty() {
             return Err("incompatible host directives".into());
         }
+        // Custom routing cannot be mirrored by the generated prefix table.
+        let custom_routing = std::iter::once(&custom).chain(&snippets).any(|s| {
+            ["location", "rewrite", "try_files", "proxy_pass"]
+                .iter()
+                .any(|name| s.names.contains(*name))
+        });
         for (prefixes, names) in groups {
             for name in &names {
                 if !self.names.insert(name.clone())
@@ -915,10 +973,27 @@ impl Renderer<'_> {
             let names = names.iter().cloned().collect::<Vec<_>>().join(" ");
             self.result.config += &guard.map;
             let mut common = format!(
-                "server_name {names};\nabsolute_redirect off;\nset $gate_log_scope {};\n{PUBLIC_LIMITS}{REQUEST_GUARD}{}",
+                "server_name {names};\nabsolute_redirect off;\nset $gate_log_scope {};\n{PUBLIC_LIMITS}{REQUEST_GUARD}",
                 if console { "admin" } else { &scope },
-                guard.common
             );
+            if console || stream || custom_routing {
+                common += INTERNAL_PATH_GUARD;
+            } else {
+                common += PUBLIC_PATH_GUARD;
+                common += "if ($ysnp_policy_path ~ \";\") { return 400 'Request failed'; }\n";
+                if !paths.is_empty() || prefixes.iter().any(|p| !p.is_empty()) {
+                    let mut matched = Vec::new();
+                    for (_, route, _, _) in &routes {
+                        matched.extend(
+                            mappings(route, &prefixes)?
+                                .into_iter()
+                                .map(|(path, _)| path),
+                        );
+                    }
+                    common += &compare_routes(&mut self.result.config, self.serial, matched)?;
+                }
+            }
+            common += &guard.common;
             if self.native && !console {
                 common += &metrics(&scope.replace(':', "_"));
             }
@@ -1083,11 +1158,7 @@ return 401 'Request failed';
                             );
                         }
                         let mut effective = location_effective(row, route, policy, *i)?;
-                        let extra = if *i > 0 {
-                            Snippet::parse(field(route, "advanced", "")?)?
-                        } else {
-                            Snippet::default()
-                        };
+                        let extra = &snippets[*i];
                         if (responses.maintenance || pool) && !extra.text.is_empty() {
                             return Err("incompatible location directives".into());
                         }
@@ -1273,6 +1344,7 @@ fn render_config(
         result.config +=
             &native_metrics(data.hosts.iter().filter(active).count() + portals.len() + 1);
     }
+    parameter_maps(&mut result.config)?;
     let filters = crate::filters::Maps::new(&data.filters, &data.hosts)?;
     result.config += &filters.config;
     result.config += &crate::logbook::directives(data, !filters.config.is_empty())?;
@@ -1445,16 +1517,34 @@ fn every_http_host_checks_the_request_and_every_tls_host_checks_sni() -> Result<
         "hosts":[{"id":1,"type":"management","domains":["admin.test"],"login":"none"},
                  {"id":2,"type":"proxy","domains":["web.test","alias.test"],"target":"127.0.0.1","port":8080,"certificate_id":10},
                  {"id":3,"type":"proxy","domains":["*.wild.test"],"target":"127.0.0.1","port":8080,"force_ssl":true},
-                 {"id":4,"type":"proxy","domains":["plain.test"],"target":"127.0.0.1","port":8080}],
+                 {"id":4,"type":"proxy","domains":["plain.test"],"target":"127.0.0.1","port":8080},
+                 {"id":6,"type":"proxy","domains":["login.test"],"target":"127.0.0.1","port":8080,"login":"gui"},
+                 {"id":7,"type":"management","domains":["outer.test"],"login":"gui"}],
         "streams":[{"id":5,"auth_domain":"stream.test","login":"gui"}],
         "lists":[], "locks":[], "members":[], "user_lists":[], "certificates":[]
     }))?;
     let config = render(&data, false)?.config;
+    for scope in ["hosts:6", "hosts:7", "streams:5"] {
+        assert!(config.contains(&format!("scgi_param GATE_SCOPE {scope};")));
+    }
     let mut listeners = [0; 3];
+    let mut management_port = false;
     for server in config.split("server {\n").skip(1) {
         assert_eq!(server.matches(PUBLIC_LIMITS).count(), 1);
         assert_eq!(server.matches(REQUEST_GUARD).count(), 1);
+        let before_locations = server.split_once("location ").unwrap().0;
+        assert!(before_locations.contains(REQUEST_GUARD));
+        if ["admin.test", "outer.test", "stream.test"]
+            .iter()
+            .any(|name| server.contains(&format!("server_name {name};")))
+            || server.contains("listen 0.0.0.0:81 ssl")
+        {
+            assert!(before_locations.contains(INTERNAL_PATH_GUARD));
+        } else if server.contains("server_name login.test;") {
+            assert!(before_locations.contains(PUBLIC_PATH_GUARD));
+        }
         if server.contains("listen 0.0.0.0:81 ssl") {
+            management_port = true;
             assert!(server.contains("if ($ysnp_console_sni != $host) { return 421"));
             continue;
         }
@@ -1478,6 +1568,7 @@ fn every_http_host_checks_the_request_and_every_tls_host_checks_sni() -> Result<
             _ => panic!("missing HTTP listener"),
         }
     }
+    assert!(management_port);
     assert!(listeners.into_iter().all(|n| n > 0));
     Ok(())
 }
@@ -1584,6 +1675,68 @@ fn host_and_location_buffering_directives_override_only_their_own_scope() -> Res
 }
 
 #[test]
+fn path_parameters_cannot_change_the_selected_location() -> Result<()> {
+    let mut maps = String::new();
+    parameter_maps(&mut maps)?;
+    let guard = compare_routes(
+        &mut maps,
+        1,
+        ["/", "/secret/", "/public/", "/public/a.b+/", "= /folder"]
+            .map(String::from)
+            .to_vec(),
+    )?;
+    assert!(guard.contains("$ysnp_route_1_raw != $ysnp_route_1_clean"));
+    let mut rules = Vec::new();
+    for suffix in ["raw", "clean"] {
+        let start = format!("$ysnp_route_1_{suffix} {{\n");
+        let entries = maps
+            .split_once(&start)
+            .unwrap()
+            .1
+            .split_once('}')
+            .unwrap()
+            .0;
+        rules.push(entries);
+    }
+    assert_eq!(rules[0], rules[1]);
+    let patterns = rules[0]
+        .lines()
+        .filter_map(|line| line.strip_prefix("\"~")?.split_once('"'))
+        .map(|(pattern, _)| regex_lite::Regex::new(pattern))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let route = |path: &str| patterns.iter().position(|p| p.is_match(path)).unwrap();
+    let strip = maps
+        .lines()
+        .find(|line| line.starts_with("map $ysnp_parameterized $ysnp_strip_1 "))
+        .unwrap();
+    let strip = regex_lite::Regex::new(
+        strip
+            .split_once("\"~")
+            .unwrap()
+            .1
+            .split_once('"')
+            .unwrap()
+            .0,
+    )?;
+    for (path, same) in [
+        ("/secret;a/x", false),
+        ("/public;a/x", false),
+        ("/folder;a", false),
+        ("/public/a.b+;v=1/x", false),
+        ("/public/axb+;v=1/x", true),
+        ("/public/x;jsessionid=1", true),
+        ("/secret/x;v=2/y;v=1", true),
+    ] {
+        let mut clean = path.to_owned();
+        for _ in 0..8 {
+            clean = strip.replace(&clean, "$1$2").into_owned();
+        }
+        assert_eq!(route(path) == route(&clean), same, "{path}");
+    }
+    Ok(())
+}
+
+#[test]
 fn request_filters_share_maps_and_preserve_location_authorization() -> Result<()> {
     let mut data: GatewayData = serde_json::from_value(json!({
         "settings":{"monitoring_enabled":true},
@@ -1607,6 +1760,16 @@ fn request_filters_share_maps_and_preserve_location_authorization() -> Result<()
     }))?;
     let config = render(&data, false)?.config;
     assert_eq!(config.matches("map $uri $ysnp_rf_11 ").count(), 1);
+    assert_eq!(
+        config
+            .matches("map $ysnp_policy_path $ysnp_clean_rf_11 ")
+            .count(),
+        1
+    );
+    assert!(config.contains("set $ysnp_clean_filter $ysnp_clean_rf_11;"));
+    assert!(config.contains("set $ysnp_clean_filter $ysnp_clean_chain_"));
+    assert!(config.contains("if ($ysnp_action != $ysnp_clean_action) { return 400"));
+    assert!(config.contains("if ($ysnp_route_1_raw != $ysnp_route_1_clean) { return 400"));
     assert!(config.contains("set $ysnp_filter $ysnp_rf_11;"));
     assert!(config.contains("location = /_nrg/filter/1 {\ninternal;\nauth_request /_nrg/check/1;"));
     assert!(config.contains("return 410 'Request failed';"));

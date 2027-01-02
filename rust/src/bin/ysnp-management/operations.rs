@@ -165,8 +165,8 @@ fn host_issue(reason: &str) -> Option<&'static str> {
         "upstream HTTP/2 or HTTP/3 requires TLS" => {
             "HTTP/2 and HTTP/3 upstreams require HTTPS for clients, the primary destination and every custom location."
         }
-        "explicit TLS verification policy required" => {
-            "Choose the verification policy for the HTTPS upstream under General."
+        "explicit upstream TLS policy required" => {
+            "Under General, enable Verify HTTPS upstream certificate or explicitly turn it off and accept the risk. Reload the editor if the controls are missing."
         }
         "invalid domain or folder" | "missing domain" | "missing source" => {
             "Check Domains / Sources. Enter a valid hostname and optional folder on each line."

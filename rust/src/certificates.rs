@@ -516,11 +516,11 @@ pub fn initialize(dir: &Path, lease: &Lease) -> Result<()> {
     files::init(dir)?;
     let mut changes = Changes::default();
     lease.write(dir, |db, key| {
-        files::migrate(dir, "management", "management")?;
-        files::migrate(dir, "fallback", "0")?;
+        files::check_layout(dir, "management", "management")?;
+        files::check_layout(dir, "fallback", "0")?;
         let rows = all(db, KIND)?;
         for row in &rows {
-            files::migrate(dir, &live_certs::folder(row)?, &row["id"].to_string())?;
+            files::check_layout(dir, &live_certs::folder(row)?, &row["id"].to_string())?;
         }
         let mut settings = get(db, "settings", 1)?;
         if settings.get("acme_enabled").is_none() {

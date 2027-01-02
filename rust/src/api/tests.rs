@@ -1,4 +1,4 @@
-//! Same user-facing round trips as app/test/api_test.rb, with an isolated
+//! User-facing round trips with an isolated
 //! installation instead of an external server, DNS service or ACME account.
 use super::*;
 use std::{fs, os::unix::fs::DirBuilderExt, path::PathBuf};
@@ -87,6 +87,83 @@ impl Site {
     fn delete(&self, url: &str) {
         self.call("DELETE", url, Value::Null, 200);
     }
+}
+
+#[test]
+fn unsupported_schema_is_not_upgraded_on_startup() -> Result<()> {
+    let site = Site::new()?;
+    site.lease.write(&site.dir, |db, _| {
+        db.execute_batch("ALTER TABLE leases DROP COLUMN generation")?;
+        Ok(())
+    })?;
+    assert_eq!(
+        site.lease.initialize(&site.dir).unwrap_err().to_string(),
+        "unsupported installation schema"
+    );
+    site.lease.read(&site.dir, |db, _| {
+        assert!(db.prepare("SELECT generation FROM leases").is_err());
+        Ok(())
+    })
+}
+
+#[test]
+fn http_hosts_switch_to_https_with_a_complete_policy() -> Result<()> {
+    let site = Site::new()?;
+    site.lease.write(&site.dir, |db, key| {
+        let user = managed::actor(db, "alice")?;
+        let ctx = Context {
+            db,
+            key,
+            dir: &site.dir,
+            user: &user,
+        };
+        let host = json!({"type":"proxy","domains":["device.test"],"target":"192.0.2.20",
+            "scheme":"http","port":81,"acme_passthrough":true,"acme_port":80,
+            "websockets":true,"enabled":true,"force_ssl":true});
+        let mut original = ctx.put("hosts", host, false, true)?;
+        assert_eq!(original["upstream_verify"], true);
+        let id = id(&original)?;
+        let change = json!({"id":id,"scheme":"https","port":5001,"upstream_tls_name":""});
+        for stored in [None, Some(false), Some(true)] {
+            original.as_object_mut().unwrap().remove("upstream_verify");
+            if let Some(value) = stored {
+                original["upstream_verify"] = json!(value);
+            }
+            for (verify, risk) in [
+                (None, false),
+                (Some(true), false),
+                (Some(false), true),
+                (Some(false), false),
+                (None, true),
+                (Some(true), true),
+            ] {
+                save(db, "hosts", &mut original)?;
+                let mut input = change.clone();
+                if let Some(value) = verify {
+                    input["upstream_verify"] = json!(value);
+                }
+                input["upstream_insecure"] = json!(risk);
+                let result = ctx.put("hosts", input, false, true);
+                if risk != (verify == Some(false)) {
+                    assert_eq!(
+                        result.unwrap_err().to_string(),
+                        "explicit upstream TLS policy required"
+                    );
+                    assert_eq!(get(db, "hosts", id)?, original);
+                    continue;
+                }
+                let saved = result?;
+                assert_eq!(saved["upstream_verify"], !risk);
+                let data = crate::store::gateway_from(db, key)?;
+                let config = crate::routes::live::render(&data, true)?.config;
+                assert!(config.contains("proxy_pass https://192.0.2.20:5001;"));
+                assert!(config.contains("proxy_pass http://192.0.2.20:80;"));
+                assert_eq!(config.contains("proxy_ssl_verify on;"), !risk);
+                assert_eq!(config.contains("proxy_ssl_verify off;"), risk);
+            }
+        }
+        Ok(())
+    })
 }
 
 #[test]

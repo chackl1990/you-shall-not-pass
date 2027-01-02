@@ -41,6 +41,19 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn unsupported_certificate_layout_is_never_moved_or_replaced() -> Result<()> {
+    let f = Fixture::new()?;
+    let old = files::path(&f.0).join("management");
+    let live = files::live(&f.0, "management");
+    fs::rename(&live, &old)?;
+    let before = fs::read(old.join("fullchain.pem"))?;
+    assert!(initialize(&f.0, &f.1).is_err());
+    assert!(!live.exists());
+    assert_eq!(fs::read(old.join("fullchain.pem"))?, before);
+    Ok(())
+}
+
+#[test]
 fn management_is_stable_and_the_ca_stays_private() -> Result<()> {
     let f = Fixture::new()?;
     let before = files::pair(&f.0, "management")?;

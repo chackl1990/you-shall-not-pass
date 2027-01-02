@@ -714,7 +714,14 @@ fn render_field(
         r#"<div class="{size}{extra}" data-field="{k}" {marker}>"#
     )?;
     if toggle {
-        let checked = if v == true { "checked" } else { "" };
+        // An HTTP host may have no saved TLS choice. Start with verification
+        // enabled and never reuse a dormant exception on a switch to HTTPS.
+        let on = match k {
+            "upstream_verify" if row["scheme"] != "https" => true,
+            "upstream_insecure" if row["scheme"] != "https" => false,
+            _ => v == true,
+        };
+        let checked = if on { "checked" } else { "" };
         write!(
             out,
             r#"<label class="form-check form-switch mb-0"><input type="hidden" name="{k}" value="0"><input type="checkbox" class="form-check-input" id="f-{k}" name="{k}" value="1" {checked}><span class="form-check-label">{label}</span></label>"#
@@ -2187,6 +2194,25 @@ impl Console {
             "",
         ))
     }
+}
+
+#[test]
+fn http_editor_defaults_to_verified_tls_even_for_imported_hosts() -> Result<()> {
+    for row in [
+        json!({"scheme":"http","type":"proxy","npm_origin":"proxy_host #1"}),
+        json!({"scheme":"http","type":"proxy","upstream_verify":false}),
+        json!({"scheme":"https","type":"proxy","upstream_verify":false,"upstream_insecure":true}),
+    ] {
+        for key in ["upstream_verify", "upstream_insecure"] {
+            let mut html = String::new();
+            render_field(&mut html, "hosts", key, &row, &json!({}), true)?;
+            assert_eq!(
+                html.contains(" checked"),
+                (key == "upstream_verify") == (row["scheme"] == "http")
+            );
+        }
+    }
+    Ok(())
 }
 
 #[test]

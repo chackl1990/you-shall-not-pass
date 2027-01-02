@@ -532,7 +532,12 @@
       // the visible off switch even if it matches the editor's initial value.
       const enablingReuse = data.getAll('upstream_keepalive').includes('1') &&
         !original.getAll('upstream_keepalive').includes('1');
+      // A missing switch and an unchecked switch look identical on older hosts.
+      // Keep both halves of the TLS decision when the scheme changes.
+      const switchingToTLS = form.dataset.kind === 'hosts' && data.get('scheme') === 'https' &&
+        original.get('scheme') !== 'https';
       for (const key of new Set(data.keys())) {
+        if (switchingToTLS && (key === 'upstream_verify' || key === 'upstream_insecure')) continue;
         if (enablingReuse && key === 'proxy_redirect') continue;
         if (key.startsWith('_') || ['id', 'action', 'revision'].includes(key)) continue;
         // A form opened on a legacy row can display defaults for absent keys.

@@ -237,45 +237,17 @@ impl Drop for Changes {
     }
 }
 
-/// Upgrade both Ruby layouts without moving account keys or evaluating paths
-/// from the database. Numbered links are kept until activation succeeds.
-pub(super) fn migrate(dir: &Path, label: &str, old: &str) -> Result<()> {
-    let base = path(dir);
-    let target = live(dir, label);
-    let previous = base.join(label);
-    let link = base.join(old);
-    if previous != link && exists(&previous)?
-        || previous == link && previous.symlink_metadata().is_ok_and(|s| s.is_dir())
-    {
-        directory(&previous)?;
-        if exists(&target)? || previous.read_dir()?.count() != 2 {
-            return Err("conflicting legacy pair".into());
-        }
-        material(&previous)?;
-        fs::rename(&previous, &target)?;
-    }
-    if link.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
-        let rel = fs::read_link(&link)?;
-        let prefix = format!(".versions/{old}/");
-        let suffix = rel
-            .to_str()
-            .and_then(|s| s.strip_prefix(&prefix))
-            .ok_or("unsafe legacy link")?;
-        if suffix.len() != 32 || !suffix.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err("unsafe legacy version".into());
-        }
-        directory(&base.join(".versions"))?;
-        directory(&base.join(".versions").join(old))?;
-        let data = material(&base.join(rel))?;
-        if exists(&target)? {
-            let current = material(&target)?;
-            if data.fullchain != current.fullchain || data.private_key != current.private_key {
-                return Err("conflicting legacy pair".into());
+/// Never issue a replacement for a pair that exists only outside live/.
+pub(super) fn check_layout(dir: &Path, label: &str, number: &str) -> Result<()> {
+    if !has_pair(dir, label)? {
+        for name in [label, number] {
+            match path(dir).join(name).symlink_metadata() {
+                Ok(_) => {
+                    return Err("unsupported certificate layout: expected certificates/live".into());
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e.into()),
             }
-        } else {
-            let mut changes = Changes::default();
-            changes.publish(dir, label, &data)?;
-            changes.commit();
         }
     }
     Ok(())

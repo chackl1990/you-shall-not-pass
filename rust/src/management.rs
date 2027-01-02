@@ -786,7 +786,7 @@ pub fn execute(dir: &Path, lease: &Lease, name: &str, kind: &str, change: Change
                     if old.get("upstream_http_version").is_none() {
                         old["upstream_http_version"] = json!("1.1");
                     }
-                    // Encrypted Ruby revisions bypass the normal record reader.
+                    // Encrypted host revisions bypass the normal record reader.
                     // Do not inherit a later host's exception, CA or SNI on merge.
                     crate::store::default_legacy_upstream_tls(&mut old);
                     if old.get("upstream_verify").is_none() {

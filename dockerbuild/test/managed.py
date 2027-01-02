@@ -15,6 +15,35 @@ ROOT = Path(__file__).resolve().parents[2]
 IMAGE = "ysnp:local"
 
 
+def upstream_form_check(page):
+    # Exercise the real differential form serializer without contacting a server.
+    page.set_content("""
+    <form data-sealed data-kind="hosts">
+      <div data-routine></div>
+      <input name="id" value="42">
+      <input name="target" value="192.0.2.20">
+      <input name="scheme" value="http"><input name="port" value="81">
+      <input type="hidden" name="upstream_verify" value="0">
+      <input type="checkbox" name="upstream_verify" value="1" checked>
+      <input type="hidden" name="upstream_insecure" value="0">
+      <input type="checkbox" name="upstream_insecure" value="1">
+    </form>""")
+    page.add_script_tag(path=str(ROOT / "rust/src/bin/ysnp-management/forms.js"))
+    form = page.locator("form")
+    fields = "() => [...new FormData(document.querySelector('form'))]"
+    assert page.evaluate(fields) == [["id", "42"]]
+    form.locator("[name=scheme]").fill("https")
+    form.locator("[name=port]").fill("5001")
+    expected = [["id", "42"], ["scheme", "https"], ["port", "5001"]]
+    assert page.evaluate(fields) == expected + [
+        ["upstream_verify", "0"], ["upstream_verify", "1"], ["upstream_insecure", "0"]]
+    form.locator("[type=checkbox][name=upstream_verify]").uncheck()
+    form.locator("[type=checkbox][name=upstream_insecure]").check()
+    assert page.evaluate(fields) == expected + [
+        ["upstream_verify", "0"], ["upstream_insecure", "0"], ["upstream_insecure", "1"]]
+    print("PASS HTTPS switch preserves explicit verification and acknowledgement")
+
+
 def port():
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -602,6 +631,7 @@ def main():
                                          args=["--no-proxy-server", "--disable-background-networking"])
             try:
                 page = browser.new_page(ignore_https_errors=True, accept_downloads=False)
+                upstream_form_check(page)
                 browser_checks(page, f"https://127.0.0.1:{site.admin}",
                                f"http://127.0.0.1:{site.metrics}/metrics", token)
             finally:

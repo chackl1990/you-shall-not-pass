@@ -66,7 +66,7 @@ The [builder](rust-migration.md#build-cpu-limit) limits CPU use to half of the D
 
 Use the [Docker Hub image or the architecture-specific Docker archive](dockerhub.md) from the published release. [Verify the image or archive](dockerhub.md#verify-a-signed-build) before installation. The workflow also publishes the individual programs and signed manifests used by the supervisor.
 
-**If you installed the original unsigned `v0.1.0`**, replace the image once using the [Docker Hub instructions](../README.md#backups-and-updates). Its supervisor still requires the retired Ruby workflow. Keep the existing data and update volumes. The signed [v0.1.0 prerelease](https://github.com/chackl1990/you-shall-not-pass/releases/tag/v0.1.0) contains the updated supervisor.
+**If you installed the original unsigned `v0.1.0`**, replace the image once using the [Docker Hub instructions](../README.md#backups-and-updates). Its supervisor still requires the retired update workflow. Keep the existing data and update volumes. The signed [v0.1.0 prerelease](https://github.com/chackl1990/you-shall-not-pass/releases/tag/v0.1.0) contains the updated supervisor.
 
 To distinguish the builds, check the running container's image revision. The original starts with `e96e3fb`. The signed rebuild starts with `9666838`.
 
@@ -171,7 +171,7 @@ Use these exports before installation or recreation. If you already use custom f
 
 Publishing a release or prerelease on a `vMAJOR.MINOR.PATCH` tag runs the [release workflow](../.github/workflows/dockerhub.yml). Both native builds must finish before signing. The workflow checks that the tag resolves to the checked-out commit on `main` and that the live release still matches the event. The signing job compares the manifest produced by each image's supervisor with the files in the matching binary archive.
 
-The `production-signing` environment uses the existing `YSNP_SIGNING_PRIVATE_KEY` secret from the Ruby releases. The unencrypted Ed25519 PEM must match [the embedded public key](../dockerbuild/update-signing.pub). A missing or mismatched key stops publication. The signing step sends the key to OpenSSL on standard input. Docker and the publication job receive only public material.
+The `production-signing` environment uses the existing `YSNP_SIGNING_PRIVATE_KEY` secret. The unencrypted Ed25519 PEM must match [the embedded public key](../dockerbuild/update-signing.pub). A missing or mismatched key stops publication. The signing step sends the key to OpenSSL on standard input. Docker and the publication job receive only public material.
 
 The `dockerhub-production` job uses GitHub OIDC for Cosign and GitHub artifact attestations. It verifies the signatures on the archives, checksums and Docker digests before attaching the signed files to the release. Use the [verification commands](dockerhub.md#verify-a-signed-build) for these artifacts.
 

@@ -1,4 +1,4 @@
--- Additive tables normally created lazily by the Ruby services.
+-- Tables shared by the management and gateway services.
 CREATE TABLE IF NOT EXISTS identities(verifier TEXT PRIMARY KEY, scope TEXT NOT NULL, uid INTEGER, fingerprint TEXT NOT NULL, step TEXT NOT NULL, pending TEXT, boot TEXT, expires INTEGER, confirmed_until INTEGER);
 CREATE INDEX IF NOT EXISTS identities_uid_index ON identities(uid);
 CREATE INDEX IF NOT EXISTS identities_expires_index ON identities(expires);

@@ -38,8 +38,10 @@ Preserve the existing Compose project name and any override files. A separate cl
 1. In the existing console, create and verify a backup. Keep an encrypted copy outside the host. Save the original Compose files, environment and separately mounted secrets.
 2. In the original project, stop the current service with `docker compose stop ysnp` (or `docker compose stop gate` before the service rename). Keep the stopped container so the upgrade script can inspect its mount. A consistent offline copy must include hidden files, certificate directories and the matching `master.key`. Never point two gateways at the same data.
 3. For a rehearsal, securely copy the entire stopped directory with ownership, modes and links intact. Keep this copy isolated from production traffic, certificate authorities and DNS provider APIs. Existing scheduled work can resume on startup.
-4. Choose one path below. The Rust supervisor takes the installation lock, checks the database against its key, applies additive schema changes and discards temporary grants. A partial database or an incorrect key stops startup. Keep the untouched snapshot for recovery.
+4. Choose one path below. The Rust supervisor takes the installation lock, checks the database against its key, creates missing service tables, checks required columns and discards temporary grants. A partial database or an incorrect key stops startup. Keep the untouched snapshot for recovery.
 5. Sign in with the previous administrator. Check the management certificate fingerprint, host assignments, application lists, certificate coverage and backups before introducing traffic.
+
+**Storage compatibility.** The service no longer adds missing columns to older identity, token, lease or hourly traffic tables. Certificate pairs must already be under `certificates/live/`. Startup stops if it finds an unsupported schema or a pair available only in the previous layout. Before upgrading such an installation, use a compatible earlier release on an isolated copy to complete the conversion and verify the resulting backup.
 
 ### Existing directory on a new host
 

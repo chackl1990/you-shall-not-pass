@@ -1,4 +1,4 @@
-//! Writable installations share the Ruby lock, key, AES-GCM envelope and
+//! Writable installations share the lock, key, AES-GCM envelope and
 //! SQLite schema. Only the supervisor holds the lease for the service lifetime.
 //! A short-lived management helper gets the same open file description.
 use super::*;
@@ -173,15 +173,14 @@ impl Lease {
         }
         self.write(dir,|db,_|{
             db.execute_batch(include_str!("schema.sql"))?;
-            // Columns added by the Ruby release on first use of these features.
-            for (table,column,decl) in [
-                ("identities","confirmed_until","INTEGER"),("api_tokens","absolute_expires","INTEGER"),
-                ("api_tokens","confirmed_until","INTEGER"),("leases","generation","TEXT"),
-                ("leases","tcp_until","REAL"),("leases","udp_until","REAL"),("http_hours","received","INTEGER NOT NULL DEFAULT 0")
-            ]{
-                if !db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name=?)",(table,column),|r|r.get::<_,bool>(0))?{
-                    db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl}"))?;
-                }
+            // Reject incomplete tables before starting workers or clearing grants.
+            for query in [
+                "SELECT confirmed_until FROM identities LIMIT 0",
+                "SELECT absolute_expires, confirmed_until FROM api_tokens LIMIT 0",
+                "SELECT generation, tcp_until, udp_until FROM leases LIMIT 0",
+                "SELECT received FROM http_hours LIMIT 0",
+            ] {
+                db.prepare(query).map_err(|_| "unsupported installation schema")?;
             }
             db.execute_batch("DELETE FROM leases; DELETE FROM form_keys; DELETE FROM identities WHERE boot IS NOT NULL OR expires<=unixepoch(); DELETE FROM api_tokens WHERE expires<=unixepoch();")?;
             Ok(())

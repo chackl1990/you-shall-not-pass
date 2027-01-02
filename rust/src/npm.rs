@@ -555,6 +555,7 @@ pub fn process(
                                     .is_some_and(|s| s.eq_ignore_ascii_case("on"))
                         );
                     }
+                    rec["upstream_verify"] = json!(true);
                     rec["target"] = h["forward_host"].clone();
                     rec["port"] = h["forward_port"].clone();
                     rec["scheme"] = json!(h["forward_scheme"].as_str().unwrap_or("http"));
@@ -693,6 +694,9 @@ mod tests {
         let hash = bcrypt::hash("management password", 4)?;
         let secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
         npm.execute_batch(r#"
+            ALTER TABLE proxy_host ADD COLUMN forward_host TEXT DEFAULT '192.0.2.20';
+            ALTER TABLE proxy_host ADD COLUMN forward_port INTEGER DEFAULT 81;
+            ALTER TABLE proxy_host ADD COLUMN forward_scheme TEXT DEFAULT 'http';
             ALTER TABLE proxy_host ADD COLUMN locations TEXT;
             ALTER TABLE proxy_host ADD COLUMN certificate_id INTEGER;
             ALTER TABLE proxy_host ADD COLUMN proxy_buffering INTEGER;
@@ -770,6 +774,7 @@ mod tests {
             secret.as_bytes()
         );
         let hosts = records("hosts")?;
+        assert!(hosts.iter().all(|host| host["upstream_verify"] == true));
         assert_eq!(hosts[0]["proxy_request_buffering"], false);
         assert_eq!(hosts[0]["proxy_buffering"], false);
         assert_eq!(hosts[1]["proxy_buffering"], true);
@@ -807,6 +812,24 @@ mod tests {
         assert!(!v.matches(Some(&hashes[1]), "legacyA"));
         assert!(v.matches(Some(&hashes[1]), "legacyB"));
         assert_eq!(db.query_row("SELECT COUNT(*) FROM records WHERE kind='hosts' AND json_extract(payload,'$.enabled')=0 AND json_extract(payload,'$.migration_blocked')=1",[],|r|r.get::<_,i64>(0))?,2);
+        // A scheme-only update must retain verification and the review lock.
+        let actor = json!({"admin":true,"enabled":true,"username":"admin","id":2});
+        let ctx = crate::management::Context {
+            db: &db,
+            key: &secrets,
+            dir: &dir,
+            user: &actor,
+        };
+        let edited = ctx.put(
+            "hosts",
+            json!({"id":hosts[1]["id"],"scheme":"https","port":5001}),
+            false,
+            true,
+        )?;
+        assert_eq!(edited["upstream_verify"], true);
+        assert_eq!(edited["enabled"], false);
+        assert_eq!(edited["migration_blocked"], true);
+        assert_eq!(digest(&src)?, sha);
         fs::remove_dir_all(dir)?;
         Ok(())
     }

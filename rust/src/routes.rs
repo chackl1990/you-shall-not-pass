@@ -364,12 +364,17 @@ fn tuning(host: &Value, out: &mut String, ws: bool) -> Result<()> {
     Ok(())
 }
 
-fn upstream_tls(host: &Value, out: &mut String) -> Result<()> {
+pub(crate) fn upstream_verification(host: &Value) -> Result<bool> {
     let insecure = flag(host, "upstream_insecure", false)?;
     let verify = flag(host, "upstream_verify", false)?;
     if insecure == verify || (insecure && host["upstream_verify"] != false) {
         return Err("explicit upstream TLS policy required".into());
     }
+    Ok(verify)
+}
+
+fn upstream_tls(host: &Value, out: &mut String) -> Result<()> {
+    let verify = upstream_verification(host)?;
     let raw = field(host, "upstream_ca_pem", "")?;
     let ca = if raw.is_empty() {
         "/etc/ssl/certs/ca-certificates.crt"

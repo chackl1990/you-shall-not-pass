@@ -300,7 +300,7 @@ fn record(row: &rusqlite::Row<'_>) -> Result<(i64, Value)> {
     Ok((id, v))
 }
 
-// Older Ruby proxies can lack a TLS selection, or store "verify: false"
+// Existing proxies can lack a TLS selection, or store "verify: false"
 // without the separate risk acknowledgement. Resolve these rows on read,
 // both for the gateway and for GUI/API edits. Never persist a migration on
 // startup. New writes and contradictory switches still use strict validation.

@@ -297,10 +297,18 @@ pub(super) fn normalize_host(row: &mut Value, input: &Value, old: &Value) -> Res
     if row["http2"] == false && row["http3"] != false {
         row["http2"] = json!(true);
     }
-    if old.is_null() && row.get("upstream_verify").is_none() {
+    let proxy = row["type"] == "proxy";
+    let entering_tls =
+        proxy && row["scheme"] == "https" && (old["type"] != "proxy" || old["scheme"] != "https");
+    if entering_tls && (input["upstream_insecure"] == true) != (input["upstream_verify"] == false) {
+        return Err("explicit upstream TLS policy required".into());
+    }
+    // Never inherit a dormant exception from an HTTP destination.
+    if entering_tls && input.get("upstream_verify").is_none()
+        || old.is_null() && row.get("upstream_verify").is_none()
+    {
         row["upstream_verify"] = json!(true);
     }
-    let proxy = row["type"] == "proxy";
     // A switch-only update (e.g. via the API) must not revive an old size.
     // Leave absent tuning alone so the legacy timeout defaults still apply.
     if proxy
@@ -737,11 +745,8 @@ impl Context<'_> {
             {
                 live_certs::ca_bundle(pem.as_bytes())?;
             }
-            if row["scheme"] == "https"
-                && row["upstream_verify"] != true
-                && row["upstream_insecure"] != true
-            {
-                return Err("explicit TLS verification policy required".into());
+            if row["scheme"] == "https" {
+                crate::routes::upstream_verification(row)?;
             }
             if row["maintenance_enabled"] == true
                 && std::iter::once(row)

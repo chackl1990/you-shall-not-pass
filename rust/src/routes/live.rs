@@ -225,6 +225,9 @@ fn parameter_maps(out: &mut String) -> Result<()> {
 // Mirror the generated, case-sensitive exact and longest-prefix locations.
 // Distinct mappings also have distinct target path translations. Compare
 // them before an HTTP upgrade, auth_request or a local network shortcut.
+fn literal(path: &str) -> String {
+    path.replace('.', "[.]").replace('+', "[+]")
+}
 fn compare_routes(out: &mut String, serial: i64, mut paths: Vec<String>) -> Result<String> {
     paths.sort_by_key(|s| (!s.starts_with("= "), std::cmp::Reverse(s.len())));
     let mut entries = String::new();
@@ -233,8 +236,7 @@ fn compare_routes(out: &mut String, serial: i64, mut paths: Vec<String>) -> Resu
             .strip_prefix("= ")
             .map_or((path.as_str(), ""), |s| (s, "$"));
         // mappings() restricts paths to the allowed_path alphabet.
-        let literal = path.replace('.', "[.]").replace('+', "[+]");
-        writeln!(entries, "\"~^{literal}{end}\" {i};")?;
+        writeln!(entries, "\"~^{}{end}\" {i};", literal(path))?;
     }
     for (suffix, input) in [
         ("raw", "$ysnp_parameterized"),
@@ -248,6 +250,67 @@ fn compare_routes(out: &mut String, serial: i64, mut paths: Vec<String>) -> Resu
     Ok(format!(
         "if ($ysnp_route_{serial}_raw != $ysnp_route_{serial}_clean) {{ return 400 'Request failed'; }}\n"
     ))
+}
+
+// Many application servers ignore case when routing. Angie does not, so
+// /ADMIN/ would fall through to a less restrictive parent location. Reject a
+// path if ignoring case selects a location with different access or filters.
+// Spellings that only differ in their destination or buffering stay valid.
+fn compare_case(out: &mut String, serial: i64, routes: &[(String, usize)]) -> Result<String> {
+    if routes.iter().all(|(_, policy)| *policy == routes[0].1) {
+        return Ok(String::new());
+    }
+    let mut paths = routes.to_vec();
+    for (path, policy) in routes {
+        // Angie redirects /admin to a generated /admin/ location.
+        if let Some(bare) = path.strip_suffix('/').filter(|p| !p.is_empty()) {
+            let exact = format!("= {bare}");
+            if !routes.iter().any(|(p, _)| p == bare || *p == exact) {
+                paths.push((exact, *policy));
+            }
+        }
+    }
+    paths.sort_by_key(|(s, _)| {
+        (
+            !s.starts_with("= "),
+            std::cmp::Reverse(s.len()),
+            s.to_ascii_lowercase(),
+        )
+    });
+    let pattern = |path: &str| {
+        path.strip_prefix("= ").map_or_else(
+            || format!("^{}", literal(path)),
+            |s| format!("^{}$", literal(s)),
+        )
+    };
+    let (mut strict, mut folded) = (String::new(), String::new());
+    for group in paths.chunk_by(|a, b| a.0.eq_ignore_ascii_case(&b.0)) {
+        for (path, policy) in group {
+            let line = format!("\"~{}\" {policy};\n", pattern(path));
+            strict += &line;
+            folded += &line;
+        }
+        // Configured spellings keep their own policy. Any other spelling is
+        // ambiguous if those policies differ.
+        let (path, policy) = &group[0];
+        let other = if group.iter().all(|(_, p)| p == policy) {
+            policy.to_string()
+        } else {
+            "ambiguous".into()
+        };
+        writeln!(folded, "\"~*{}\" {other};", pattern(path))?;
+    }
+    writeln!(
+        out,
+        "map $uri $ysnp_policy_{serial} {{\ndefault outside;\n{strict}}}\nmap $uri $ysnp_policy_{serial}_case {{\ndefault outside;\n{folded}}}\nmap $ysnp_policy_path $ysnp_policy_{serial}_clean {{\n\"\" $ysnp_policy_{serial};\ndefault outside;\n{folded}}}"
+    )?;
+    Ok(["case", "clean"]
+        .map(|kind| {
+            format!(
+                "if ($ysnp_policy_{serial} != $ysnp_policy_{serial}_{kind}) {{ return 400 'Request failed'; }}\n"
+            )
+        })
+        .concat())
 }
 
 fn mappings(route: &Value, prefixes: &[String]) -> Result<Vec<(String, String)>> {
@@ -993,6 +1056,50 @@ impl Renderer<'_> {
                     common += &compare_routes(&mut self.result.config, self.serial, matched)?;
                 }
             }
+            // A host directive can add its own locations next to the generated
+            // ones. Their access cannot be compared here.
+            if !paths.is_empty() && !custom.names.contains("location") {
+                let mut policies: Vec<(String, Option<&str>, &str)> = Vec::new();
+                let mut matched = Vec::new();
+                for (i, route, own, _) in &routes {
+                    let restricted = [
+                        "allow",
+                        "deny",
+                        "satisfy",
+                        "auth_basic",
+                        "auth_basic_user_file",
+                        "auth_request",
+                        "limit_except",
+                        "internal",
+                        "if",
+                        "return",
+                    ]
+                    .iter()
+                    .any(|name| snippets[*i].names.contains(*name));
+                    let policy = (
+                        own.as_ref().map(Value::to_string).unwrap_or_default(),
+                        self.filters.var(row, route)?,
+                        if restricted {
+                            field(route, "advanced", "")?
+                        } else {
+                            ""
+                        },
+                    );
+                    let index = policies
+                        .iter()
+                        .position(|p| *p == policy)
+                        .unwrap_or_else(|| {
+                            policies.push(policy);
+                            policies.len() - 1
+                        });
+                    matched.extend(
+                        mappings(route, &prefixes)?
+                            .into_iter()
+                            .map(|(path, _)| (path, index)),
+                    );
+                }
+                common += &compare_case(&mut self.result.config, self.serial, &matched)?;
+            }
             common += &guard.common;
             if self.native && !console {
                 common += &metrics(&scope.replace(':', "_"));
@@ -1732,6 +1839,125 @@ fn path_parameters_cannot_change_the_selected_location() -> Result<()> {
             clean = strip.replace(&clean, "$1$2").into_owned();
         }
         assert_eq!(route(path) == route(&clean), same, "{path}");
+    }
+    Ok(())
+}
+
+#[test]
+fn letter_case_cannot_select_a_different_access_policy() -> Result<()> {
+    type Rules = Vec<(Option<regex_lite::Regex>, String)>;
+    let rules = |config: &str, name: &str| -> Result<Rules> {
+        let (_, rest) = config.split_once(&format!(" {name} {{\n")).unwrap();
+        rest.split_once("\n}")
+            .unwrap()
+            .0
+            .lines()
+            .filter_map(|line| line.strip_suffix(';')?.rsplit_once(' '))
+            .filter(|(key, _)| *key != "\"\"")
+            .map(|(key, policy)| {
+                let regex = match key.trim_matches('"').strip_prefix('~') {
+                    Some(raw) => Some(
+                        regex_lite::RegexBuilder::new(raw.trim_start_matches('*'))
+                            .case_insensitive(raw.starts_with('*'))
+                            .build()?,
+                    ),
+                    None => None,
+                };
+                Ok((regex, policy.to_owned()))
+            })
+            .collect()
+    };
+    fn select<'a>(rules: &'a Rules, path: &str) -> &'a str {
+        rules
+            .iter()
+            .find(|(r, _)| r.as_ref().is_some_and(|r| r.is_match(path)))
+            .or_else(|| rules.iter().find(|(r, _)| r.is_none()))
+            .map(|(_, policy)| policy.as_str())
+            .unwrap()
+    }
+    let routes = [
+        ("/", 0),
+        ("/app/admin/", 1),
+        ("/files/", 0),
+        ("/v1.2/", 1),
+        ("/Team/", 0),
+        ("/team/", 1),
+        ("= /folder", 1),
+        ("/bare", 1),
+        ("/bare/", 0),
+    ]
+    .map(|(path, policy)| (path.to_owned(), policy));
+    let mut config = String::new();
+    let guard = compare_case(&mut config, 7, &routes)?;
+    assert_eq!(guard.matches("return 400").count(), 2);
+    let strict = rules(&config, "$ysnp_policy_7")?;
+    let folded = rules(&config, "$ysnp_policy_7_case")?;
+    let clean = rules(&config, "$ysnp_policy_7_clean")?;
+    for (path, accepted) in [
+        ("/app/admin/x", true),
+        ("/app/admin", true),
+        ("/app/ADMIN/x", false),
+        ("/App/admin/x", false),
+        ("/app/ADMIN", false),
+        ("/app/administrator", true),
+        ("/APP/other", true),
+        ("/FILES/x", true),
+        ("/V1.2/x", false),
+        ("/V1x2/x", true),
+        ("/Team/x", true),
+        ("/team/x", true),
+        ("/TEAM/x", false),
+        ("/FOLDER", false),
+        ("/FOLDER/x", true),
+        ("/bare", true),
+        ("/bare/x", true),
+        ("/BARE/x", true),
+        ("/BARE", false),
+    ] {
+        assert_eq!(
+            select(&strict, path) == select(&folded, path),
+            accepted,
+            "{path}"
+        );
+    }
+    // The application can strip parameters and ignore case at the same time.
+    for (path, stripped, accepted) in [
+        ("/app;a/ADMIN/x", "/app/ADMIN/x", false),
+        ("/app;a/admin", "/app/admin", false),
+        ("/app/admin/x;a", "/app/admin/x", true),
+        ("/Files;a/x", "/Files/x", true),
+    ] {
+        assert_eq!(
+            select(&strict, path) == select(&clean, stripped),
+            accepted,
+            "{path}"
+        );
+    }
+
+    let site = |locations: Value| -> Result<String> {
+        let data: GatewayData = serde_json::from_value(json!({
+            "settings":{}, "hosts":[{"id":1,"type":"proxy","domains":["web.test"],
+                "target":"127.0.0.1","port":27885,"locations":locations}],
+            "filters":[{"id":11,"filter_default":"allow","filter_epoch":"abcdef0123456789",
+                "filter_rules":[{"pattern":"*.php","case_sensitive":false,"action":"deny"}]}],
+            "streams":[],"lists":[],"locks":[],"members":[],"user_lists":[],"certificates":[]
+        }))?;
+        Ok(render(&data, false)?.config)
+    };
+    let location = json!({"path":"/app/admin/","scheme":"http","target":"127.0.0.1","port":27885});
+    let plain = site(json!([location]))?;
+    assert!(!plain.contains("$ysnp_policy_1 "));
+    for (key, value) in [
+        ("access", json!({"login":"none","default_rule":"deny"})),
+        ("filter_ids", json!([11])),
+        ("advanced", json!("return 403;")),
+    ] {
+        let mut changed = location.clone();
+        changed[key] = value;
+        let config = site(json!([changed]))?;
+        let guard = "if ($ysnp_policy_1 != $ysnp_policy_1_case) { return 400 'Request failed'; }";
+        let (before, _) = config.split_once("location /app/admin/ {").unwrap();
+        assert!(before.contains(guard), "{key}");
     }
     Ok(())
 }

@@ -15,6 +15,8 @@ For example, set the path prefix to `/api/`, use HTTP, enter `backend/v2/` as th
 
 Angie selects the longest matching configured prefix. A custom root `/` takes precedence over the host's default upstream. Prefixes must be unique. The namespaces `/_gate`, `/_nrg` and `/.well-known/acme-challenge` are reserved.
 
+Prefixes are case-sensitive, but many application servers ignore case. If ignoring case would select a location with a different access policy, filter order or access directive, Angie rejects the request with HTTP 400. With a protected `/admin/` location, `/ADMIN/` is therefore refused. Configure another spelling as its own location if the application needs it. Locations that differ only in their destination are not affected. Hosts with their own `location` directives under additional Angie directives are excluded from this check.
+
 ## Filters
 
 A location inherits the ordered [request filter sets](request-filters.md) from its host. Expand the location and choose **Filters → Add set** to replace the host order. Test the complete incoming path including the location prefix. Remove all local sets to inherit again. The host supplies the response for **Deny**.

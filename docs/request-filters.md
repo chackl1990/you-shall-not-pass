@@ -53,7 +53,7 @@ Administrators create, edit, test and delete sets and configure custom locations
 
 ## Path matching
 
-Angie selects the location and evaluates the normalized path (`$uri`) before replacing the upstream prefix. For a location `/reports/`, use `/reports/private/**` to match its private subtree. A source folder also remains part of the path. Query strings, headers, request methods and bodies play no part in the match. Each rule has its own **Case sensitive** switch.
+Angie selects the location and evaluates the normalized path (`$uri`) before replacing the upstream prefix. For a location `/reports/`, use `/reports/private/**` to match its private subtree. A source folder also remains part of the path. Query strings, headers, request methods and bodies play no part in the match. Each rule has its own **Case sensitive** switch. Clear it for **Deny** rules if the application ignores case. Otherwise `/ADMIN/users` passes a rule for `/admin/**`.
 
 | Pattern | Matches | Outside the match |
 | --- | --- | --- |

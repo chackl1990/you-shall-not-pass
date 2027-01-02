@@ -11,6 +11,8 @@ tags:
 
 A filter set is a named, ordered list of path rules. Assign the same set to several hosts or combine several sets on one host. There is no global assignment. A new set has no effect until someone assigns it. Editing a shared set changes every assignment on the next successful configuration apply.
 
+Before location selection or forwarding, Angie rejects original request paths containing a single or double dot segment or a control byte (including percent-encoded forms) with HTTP 400. This applies even without assigned filters. Dots inside filenames and query parameters are unaffected. Recreate the container to load the updated Angie configuration.
+
 ## Edit a filter set
 
 Open **Filters → Add filter** or select **Edit** on an existing set. The dialog opens in **Text list** mode. Paste one path pattern per line. For example, these three lines create three rules.

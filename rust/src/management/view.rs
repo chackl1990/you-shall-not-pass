@@ -29,7 +29,7 @@ pub fn defaults(kind: &str) -> Value {
             json!({"vl_auth":"none","vl_enabled":false,"vl_send":true,"vl_read":false,"vl_local":true,"vl_verify":true,"vl_access_allow":true,"vl_access_blocked":true,"vl_default":true,"vl_tls_rejected":true,"vl_errors":true,"vl_login_logs":true,"vl_audit":true,"vl_acme":true,"vl_management":true,"vl_public":true,"vl_relay":true,"timezone":"Europe/Vienna","worker_mode":"balanced","worker_count":2,"quic_gso":false,"tls_session_cache":false,
             "monitoring_enabled":true,"native_metrics":true,"log_interval":30,"stream_check_interval":3,"default_site":"block","error_page_mode":"neutral",
             "blocked_response":"444","login_delay":5,"admin_remember":false,"session_hours":12,"remember_days":30,"api_token_days":7,
-            "retention":30,"dns_grace":crate::feeds::DNS_GRACE,"proxy_dns_grace":crate::feeds::DNS_GRACE,
+            "retention":30,"log_limit_gib":5,"dns_grace":crate::feeds::DNS_GRACE,"proxy_dns_grace":crate::feeds::DNS_GRACE,
             "dns_servers":crate::feeds::DNS_SERVERS,"geoip_source":"dbip"})
         }
         _ => json!({}),

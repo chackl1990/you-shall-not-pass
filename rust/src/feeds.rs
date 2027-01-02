@@ -52,7 +52,7 @@ pub(crate) fn validate_resolvers(settings: &Value) -> Result<()> {
 }
 
 // Keep proxy trust independent from ordinary DNS lists, even if a name is
-// used in both. List misses are optional, proxy resolution errors are not.
+// used in both. Only positive list permissions can ignore missing DNS records.
 pub(crate) fn proxy_key(host: &str) -> String {
     format!("proxy:{}", host.to_ascii_lowercase())
 }

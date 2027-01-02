@@ -156,13 +156,28 @@ impl Ranges {
         self.1.push(format!("dns:{}", rule.to_ascii_lowercase()));
     }
     fn matches(&self, ip: IpAddr, now: i64) -> std::result::Result<bool, Reason> {
-        if self.contains(ip) {
-            return Ok(true);
-        }
+        self.match_sources(ip, now, false)
+    }
+    fn match_sources(
+        &self,
+        ip: IpAddr,
+        now: i64,
+        permission: bool,
+    ) -> std::result::Result<bool, Reason> {
+        let mut matched = self.contains(ip);
         for key in &self.1 {
-            if feeds::lookup(key, ip, now).map_err(|_| Reason::SourceUnavailable)? {
-                return Ok(true);
+            let dns = key.starts_with("dns:");
+            if matched && (permission || !dns) {
+                continue;
             }
+            match feeds::lookup(key, ip, now) {
+                Ok(found) => matched |= found,
+                Err(_) if dns && permission => (),
+                Err(_) => return Err(Reason::SourceUnavailable),
+            }
+        }
+        if matched {
+            return Ok(true);
         }
         if !self.2.is_empty() {
             let code = feeds::country(ip).map_err(|_| Reason::SourceUnavailable)?;
@@ -431,9 +446,15 @@ impl Locks {
         Ok(result)
     }
 
-    fn get(&self, ip: IpAddr, now: i64) -> Option<Lock> {
+    fn get(&self, ip: IpAddr, now: i64) -> std::result::Result<Option<Lock>, Reason> {
+        let mut dynamic = None;
+        for (end, kind, key) in &self.hosts {
+            if (*end == 0 || *end > now) && lock_matches(*kind, key, ip, now)? {
+                dynamic = dynamic.max(Some(*kind));
+            }
+        }
         let fixed = if self.white.contains(ip) {
-            return Some(Lock::White);
+            return Ok(Some(Lock::White));
         } else if self.hard.contains(ip) {
             Some(Lock::Hard)
         } else if self.soft.contains(ip) {
@@ -441,26 +462,27 @@ impl Locks {
         } else {
             None
         };
-        let fixed = self
-            .hosts
-            .iter()
-            .filter(|(end, _, _)| *end == 0 || *end > now)
-            .filter(|(_, _, key)| feeds::lookup(key, ip, now).unwrap_or(false))
-            .map(|(_, k, _)| *k)
-            .max()
-            .max(fixed);
+        let fixed = dynamic.max(fixed);
         if self.last_expiry <= now || fixed == Some(Lock::White) {
-            return fixed;
+            return Ok(fixed);
         }
         let end = self.timed.partition_point(|entry| entry.range.0 <= ip);
-        self.timed[..end]
+        Ok(self.timed[..end]
             .iter()
             .rev()
             .take_while(|entry| entry.max_end >= ip)
             .filter(|entry| entry.expires > now && entry.range.1 >= ip)
             .map(|entry| entry.kind)
             .max()
-            .max(fixed)
+            .max(fixed))
+    }
+}
+
+fn lock_matches(kind: Lock, key: &str, ip: IpAddr, now: i64) -> std::result::Result<bool, Reason> {
+    match feeds::lookup(key, ip, now) {
+        Ok(found) => Ok(found),
+        Err(_) if kind == Lock::White => Ok(false),
+        Err(_) => Err(Reason::SourceUnavailable),
     }
 }
 
@@ -572,7 +594,13 @@ pub fn record_in(
             let (kind, expiry, rule) = lock_fields(&value)?;
             if (expiry == 0 || expiry > now)
                 && if feeds::name(rule) {
-                    feeds::lookup(&format!("dns:{}", rule.to_ascii_lowercase()), visitor, now)?
+                    lock_matches(
+                        kind,
+                        &format!("dns:{}", rule.to_ascii_lowercase()),
+                        visitor,
+                        now,
+                    )
+                    .map_err(|_| "lock source unavailable")?
                 } else {
                     Range::parse(rule)?.contains(visitor)
                 }
@@ -707,8 +735,10 @@ impl Resource {
     }
 
     fn decide(&self, ip: IpAddr, lock: Option<Lock>, now: i64) -> Decision {
-        let (Ok(allow), Ok(deny)) = (self.allow.matches(ip, now), self.deny.matches(ip, now))
-        else {
+        let (Ok(allow), Ok(deny)) = (
+            self.allow.match_sources(ip, now, true),
+            self.deny.matches(ip, now),
+        ) else {
             return Decision::Deny(Reason::SourceUnavailable);
         };
         let decision = self.list_decision(allow, deny);
@@ -717,7 +747,7 @@ impl Resource {
         }
         if self.login == Login::None
             || self.either
-            || match self.bypass.matches(ip, now) {
+            || match self.bypass.match_sources(ip, now, true) {
                 Ok(v) => v,
                 Err(e) => return Decision::Deny(e),
             }
@@ -856,6 +886,12 @@ pub(crate) struct NetworkSet<'a> {
 }
 
 impl NetworkPolicy<'_> {
+    // When allow wins, a shared name may be projected into the allow
+    // set. A positive match must still require every deny source to be live.
+    pub fn requires_freshness(&self, key: &str) -> bool {
+        self.resource.conflict_allow && self.resource.deny.1.iter().any(|k| k == key)
+    }
+
     pub fn decide(&self, global: bool, allow: bool, deny: bool) -> Decision {
         if global {
             Decision::Deny(Reason::GlobalBlock)
@@ -945,12 +981,12 @@ impl Policy {
         PolicyCompiler::new(settings, lists, locks, true)?.policy(resource, scope)
     }
 
-    fn lock_at(&self, ip: IpAddr, now: i64) -> Option<Lock> {
-        self.common
-            .locks
-            .as_ref()
-            .and_then(|locks| locks.get(ip, now))
-            .max(self.scoped.as_ref().and_then(|locks| locks.get(ip, now)))
+    fn lock_at(&self, ip: IpAddr, now: i64) -> std::result::Result<Option<Lock>, Reason> {
+        let mut state = None;
+        for locks in self.common.locks.iter().chain(self.scoped.iter()) {
+            state = state.max(locks.get(ip, now)?);
+        }
+        Ok(state)
     }
 
     /// Headers are untrusted until their immediate sender matches the local
@@ -1058,7 +1094,7 @@ impl Policy {
         };
         let decision = if verified
             && (self.common.global.matches(edge, now).unwrap_or(true)
-                || self.lock_at(edge, now) == Some(Lock::Hard))
+                || matches!(self.lock_at(edge, now), Err(_) | Ok(Some(Lock::Hard))))
         {
             Err(Reason::GlobalBlock)
         } else {
@@ -1087,7 +1123,8 @@ impl Policy {
         if now < 0 {
             return Err("invalid policy time".into());
         }
-        Ok(self.lock_at(address(ip)?, now))
+        self.lock_at(address(ip)?, now)
+            .map_err(|_| "lock source unavailable".into())
     }
 
     /// A soft lock leaves the login challenge visible but rejects even
@@ -1174,7 +1211,7 @@ impl Policy {
         if !verified_edge && self.resource.as_ref().is_some_and(|r| r.cloudflare_only) {
             return Err(Reason::CloudflareRequired);
         }
-        let state = self.lock_at(ip, now);
+        let state = self.lock_at(ip, now)?;
         if state == Some(Lock::Hard) {
             return Err(Reason::HardLock);
         }
@@ -1555,6 +1592,36 @@ mod tests {
             )
             .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn missing_dns_blocks_only_dependent_scopes_and_never_grants_exemptions() -> Result<()> {
+        let lists = [
+            json!({"id":1,"name":"dns","type":"dns","entries":["missing.invalid"]}),
+            json!({"id":2,"name":"group","type":"combined","list_ids":[1]}),
+        ];
+        let policy = |row: Value| Policy::current(&json!({}), Some(&row), "hosts:2", &lists, &[]);
+        let unavailable = Deny(Reason::SourceUnavailable);
+        assert_eq!(policy(json!({"deny_ids":[2]}))?.check(IP, NOW), unavailable);
+        assert_eq!(
+            policy(json!({"allow_ids":[2],"default_rule":"deny"}))?.check(IP, NOW),
+            Deny(Reason::DefaultDeny)
+        );
+        assert_eq!(
+            Policy::current(&json!({"global_ids":[2]}), None, "admin", &lists, &[])?.check(IP, NOW),
+            unavailable
+        );
+        for kind in ["soft", "hard", "white"] {
+            let locks =
+                [json!({"scope":"global","rule":"missing.invalid","type":kind,"expires_at":NOW+1})];
+            let p = Policy::current(&json!({}), None, "admin", &[], &locks)?;
+            assert_eq!(
+                p.check(IP, NOW),
+                if kind == "white" { Allow } else { unavailable }
+            );
+            assert_eq!(p.check(IP, NOW + 1), Allow);
+        }
         Ok(())
     }
 

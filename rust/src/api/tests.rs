@@ -136,6 +136,35 @@ fn legacy_proxy_tls_is_secure_when_restoring_an_encrypted_host_revision() -> Res
 }
 
 #[test]
+fn failed_action_consumes_confirmation_without_granting_a_window() -> Result<()> {
+    use hmac::{Hmac, Mac};
+    let site = Site::new()?;
+    site.lease.write(&site.dir, |db, key| {
+        let mut user = managed::actor(db, site.browser)?;
+        user["totp_secret"] = json!(key.encrypt(b"JBSWY3DPEHPK3PXP")?);
+        save(db, "users", &mut user)?;
+        db.execute(
+            "UPDATE api_tokens SET confirmed_until=0,fp=?",
+            [fingerprint(&user)],
+        )?;
+        Ok(())
+    })?;
+    let mut mac = Hmac::<sha1::Sha1>::new_from_slice(b"Hello!\xde\xad\xbe\xef")?;
+    mac.update(&(now() / 30).to_be_bytes());
+    let bytes = mac.finalize().into_bytes();
+    let i = usize::from(bytes[19] & 15);
+    let code = (u32::from_be_bytes(bytes[i..i + 4].try_into()?) & 0x7fffffff) % 1000000;
+    for (value, status) in [("invalid", 422), ("404", 403)] {
+        let mut req = site.request("PUT", "settings/default-site", json!({"value":value}));
+        req.password = Some("demo-test-password".into());
+        req.code = format!("{code:06}");
+        assert_eq!(site.send(req, status)["attempt"], status == 422);
+    }
+    assert_eq!(site.get("settings")[0]["value"], "444");
+    Ok(())
+}
+
+#[test]
 fn management_bearer_only_and_recent_confirmation() -> Result<()> {
     let mut site = Site::new()?;
     for path in [

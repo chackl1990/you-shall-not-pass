@@ -2,7 +2,7 @@
 //! No request header, path or DNS answer can supply Angie directives.
 use super::{GatewayData, HashMap, IpAddr, Result, Value};
 use std::net::ToSocketAddrs;
-use ysnp::routes::{LocalAddresses, live_port};
+use ysnp::routes::{LocalAddresses, link_local, live_port};
 
 fn dns(key: &str) -> bool {
     !key.is_empty()
@@ -26,12 +26,13 @@ const MAX_PINS: u64 = 512 * 1024;
 type Pins = std::collections::BTreeMap<String, IpAddr>;
 
 fn valid(ip: &IpAddr) -> bool {
-    !ip.is_multicast()
+    !link_local(*ip)
+        && !ip.is_multicast()
         && !ip.is_unspecified()
         && !ip.is_loopback()
         && match ip {
-            IpAddr::V4(v) => !v.is_link_local() && !v.is_broadcast() && v.octets()[0] != 0,
-            IpAddr::V6(v) => v.to_ipv4_mapped().is_none() && !v.is_unicast_link_local(),
+            IpAddr::V4(v) => !v.is_broadcast() && v.octets()[0] != 0,
+            IpAddr::V6(v) => v.to_ipv4_mapped().is_none(),
         }
 }
 
@@ -89,7 +90,14 @@ fn destination(
         return Ok(());
     };
     let (source, path) = raw.split_at(raw.find('/').unwrap_or(raw.len()));
-    if source.parse::<IpAddr>().is_ok() || !dns(source) {
+    if let Ok(ip) = source.parse::<IpAddr>() {
+        return if link_local(ip) {
+            Err("link-local HTTP destination".into())
+        } else {
+            Ok(())
+        };
+    }
+    if !dns(source) {
         return Ok(());
     }
     let name = source.to_ascii_lowercase();
@@ -99,6 +107,9 @@ fn destination(
     else {
         return Ok(());
     };
+    if link_local(ip) {
+        return Err("link-local HTTP destination".into());
+    }
     // Pins from a previous configuration can now belong to this container.
     // The renderer also checks literal IPs, ACME and stream listeners.
     let port_key = match field {
@@ -247,6 +258,15 @@ fn pins_the_endpoint_and_preserves_tls_identity_and_path() -> Result<()> {
     );
     assert_eq!(pinned["target"], "origin.test/a");
     assert!(pinned.get("upstream_tls_name").is_none());
+    for address in ["169.254.1.1", "::ffff:169.254.1.1", "fe80::1"] {
+        cache.insert("origin.test".into(), Some(address.parse()?));
+        for target in [address, "origin.test"] {
+            let mut item = json!({"target":format!("{target}/assets"),"port":8080});
+            assert!(
+                destination(&mut item, "target", "upstream_tls_name", &mut cache, &local).is_err()
+            );
+        }
+    }
     for invalid in [
         "",
         "1024.1",

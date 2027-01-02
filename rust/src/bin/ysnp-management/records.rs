@@ -863,6 +863,7 @@ fn render_field(
                 "username" if !row["id"].is_null() => "readonly",
                 "stream_check_interval" => r#"inputmode="decimal" required"#,
                 "log_interval" => r#"min="1" max="60" required"#,
+                "log_limit_gib" => r#"min="1" max="1024" required"#,
                 "login_delay" => r#"min="2" max="60" required"#,
                 "dns_grace" | "proxy_dns_grace" => r#"min="0" max="86400" step="1" required"#,
                 "worker_count" => r#"min="1" max="8" required"#,
@@ -2186,6 +2187,25 @@ impl Console {
             "",
         ))
     }
+}
+
+#[test]
+fn log_limit_renders_and_round_trips_as_gib() -> Result<()> {
+    let row = ysnp::management::defaults("settings");
+    let mut html = String::new();
+    render_field(
+        &mut html,
+        "settings",
+        "log_limit_gib",
+        &row,
+        &json!({}),
+        true,
+    )?;
+    assert!(html.contains(r#"name="log_limit_gib" value="5""#));
+    assert!(html.contains(r#"min="1" max="1024""#));
+    let form = BTreeMap::from([("log_limit_gib".into(), "9".into())]);
+    assert_eq!(input(&form, "settings")?["log_limit_gib"], 9);
+    Ok(())
 }
 
 #[test]

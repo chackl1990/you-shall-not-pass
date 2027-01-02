@@ -186,7 +186,7 @@ impl Console {
         }
         req.ip = peer;
         req.soft = !allowed;
-        let name = req.name().filter(|v| v.len() <= 512).map(str::to_owned);
+        // The payload identity is only a login credential. Charge the authenticated account.
         let stage = if req.path.ends_with("/2fa") || req.path.contains("/2fa/") {
             Stage::Otp
         } else if req.login() {
@@ -196,7 +196,7 @@ impl Console {
         };
         req.limited = state
             .limits
-            .wait("admin", peer, name.as_deref(), stage)
+            .wait("admin", peer, Some(&browser), stage)
             .is_some();
         let reply = match self.perform(&browser, Operation::Api { request: req }) {
             Ok(reply) => reply,
@@ -210,12 +210,12 @@ impl Console {
             if !accepted {
                 state
                     .limits
-                    .record_failure("admin", peer, name.as_deref(), stage, delay);
+                    .record_failure("admin", peer, Some(&browser), stage, delay);
                 if ok {
                     return json_response(&error(403));
                 }
-            } else if let Some(name) = name {
-                state.limits.remember_success("admin", peer, &name);
+            } else {
+                state.limits.remember_success("admin", peer, &browser);
             }
         }
         if let Some(archive) = reply["archive"].as_str() {

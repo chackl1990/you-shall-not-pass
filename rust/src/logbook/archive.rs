@@ -220,24 +220,90 @@ pub(super) fn render(
     buf.push('\n');
     Ok(())
 }
-pub fn append(rows: &[Value], labels: &BTreeMap<String, String>) -> Result<()> {
-    let mut output: BTreeMap<(&str, i64), String> = BTreeMap::new();
-    let mut time = super::Timestamp::default();
-    for row in rows {
-        let at = row["at"].as_i64().ok_or("invalid event")?;
-        let scope = row["scope"].as_str().ok_or("missing scope")?;
-        let buf = output.entry((scope, at.div_euclid(86400))).or_default();
-        render(row, labels, buf, time.get(at)?)?;
+const PART_BYTES: u64 = 64 * 1024 * 1024;
+
+fn write_part(file: &Path, date: &str, service: bool, content: &[u8], max: u64) -> Result<()> {
+    if content.len() as u64 > max {
+        return Err("oversized log batch".into());
     }
-    for ((scope, date), content) in output {
-        if content.is_empty() {
-            continue;
+    let mut out = open(file, true)?;
+    let meta = out.metadata()?;
+    if meta.len().saturating_add(content.len() as u64) > max {
+        let stem = file
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .ok_or("invalid log name")?;
+        let base = if service {
+            format!("{stem}-{date}")
+        } else {
+            stem.to_owned()
+        };
+        let part = file.with_file_name(format!(
+            "{base}-part-{:020}{:09}{:020}.log",
+            meta.mtime(),
+            meta.mtime_nsec(),
+            meta.ino()
+        ));
+        if part.try_exists()? || part.with_extension("log.gz").try_exists()? {
+            return Err("log part exists".into());
         }
-        let label = labels.get(scope).map(String::as_str).unwrap_or("");
-        let file = path(scope, label, &day(date * 86400)?)?;
-        open(&file, true)?.write_all(content.as_bytes())?;
+        drop(out);
+        fs::rename(file, part)?;
+        out = open(file, true)?;
     }
+    out.write_all(content)?;
     Ok(())
+}
+
+impl Quota {
+    pub(super) fn append(
+        &mut self,
+        rows: &[Value],
+        labels: &BTreeMap<String, String>,
+        limit: u64,
+    ) -> Result<()> {
+        let mut output: BTreeMap<(&str, i64), String> = BTreeMap::new();
+        let mut time = super::Timestamp::default();
+        for row in rows {
+            let at = row["at"].as_i64().ok_or("invalid event")?;
+            let scope = row["scope"].as_str().ok_or("missing scope")?;
+            let buf = output.entry((scope, at.div_euclid(86400))).or_default();
+            render(row, labels, buf, time.get(at)?)?;
+        }
+        let incoming = output.values().map(|s| s.len() as u64).sum::<u64>();
+        if incoming == 0 {
+            return Ok(());
+        }
+        let root = Path::new(ROOT);
+        let guard = File::open(root)?;
+        guard.lock()?;
+        if self.limit != limit || self.remaining < incoming {
+            self.remaining = reclaim(
+                root,
+                limit
+                    .checked_sub(incoming)
+                    .ok_or("log batch exceeds quota")?,
+            )? + incoming;
+            self.limit = limit;
+        }
+        self.remaining -= incoming;
+        for ((scope, date), content) in output {
+            if content.is_empty() {
+                continue;
+            }
+            let label = labels.get(scope).map(String::as_str).unwrap_or("");
+            let date = day(date * 86400)?;
+            let file = path(scope, label, &date)?;
+            write_part(
+                &file,
+                &date,
+                source(scope).is_some(),
+                content.as_bytes(),
+                PART_BYTES,
+            )?;
+        }
+        Ok(())
+    }
 }
 fn log_name(name: &str) -> bool {
     name.len() <= 255
@@ -330,6 +396,20 @@ impl LogFile {
         } else {
             name.trim_end_matches(".gz").to_owned()
         };
+        // The active path gets reused on a size split. Keep the previous
+        // cursor attached to its original inode, including after gzip.
+        let stem = base.trim_end_matches(".log");
+        if let Some((prefix, stamp)) = stem.rsplit_once("-part-")
+            && stamp.len() == 49
+            && numeric(stamp)
+        {
+            return crate::management::account::hash(&format!("{prefix}:{}", &stamp[29..]));
+        }
+        if !name.ends_with(".gz")
+            && let Ok(meta) = self.path.symlink_metadata()
+        {
+            return crate::management::account::hash(&format!("{stem}:{:020}", meta.ino()));
+        }
         crate::management::account::hash(&base)
     }
 }
@@ -357,8 +437,7 @@ pub(super) fn files(
             let current = name == ".log" && source(scope).is_some();
             if let Some(today) = live_day
                 && !current
-                && (kind != "access"
-                    || !name.strip_prefix('-').is_some_and(|s| s.starts_with(today)))
+                && !name.strip_prefix('-').is_some_and(|s| s.starts_with(today))
             {
                 continue;
             }
@@ -578,14 +657,7 @@ fn compress(file: &Path) -> Result<()> {
     }
     result
 }
-pub fn maintain(at: i64, retention: i64) -> Result<()> {
-    let root = Path::new(ROOT);
-    if !root.try_exists()? {
-        return Ok(());
-    }
-    directory(root, false)?;
-    let today = day(at)?;
-    let cutoff = day(at - 86400 * retention)?;
+fn folders(root: &Path, today: Option<&str>) -> Result<Vec<(PathBuf, String)>> {
     let mut folders = Vec::new();
     for kind in ["hosts", "streams"] {
         let p = root.join(kind);
@@ -621,13 +693,95 @@ pub fn maintain(at: i64, retention: i64) -> Result<()> {
         let file = p.join(format!("{stem}.log"));
         if p.try_exists()? {
             directory(&p, false)?;
-            if file.try_exists()? {
-                seal(&file, &today)?
+            if let Some(date) = today
+                && file.try_exists()?
+            {
+                seal(&file, date)?
             }
             folders.push((p, stem.into()))
         }
     }
     folders.push((root.join("legacy"), String::new()));
+    Ok(folders)
+}
+
+// Only the log receiver appends. Cache its remaining byte budget across
+// batches, then recount after compression, a limit change or a full budget.
+#[derive(Default)]
+pub(super) struct Quota {
+    limit: u64,
+    remaining: u64,
+}
+
+fn reclaim(root: &Path, limit: u64) -> Result<u64> {
+    let mut total = 0u64;
+    let mut parts = Vec::new();
+    for (folder, stem) in folders(root, None)? {
+        for file in paths(&folder)? {
+            let Some(name) = file.file_name().and_then(|v| v.to_str()) else {
+                continue;
+            };
+            let date = if stem.is_empty() {
+                dated(name, true)
+            } else {
+                name.strip_prefix(&stem)
+                    .and_then(|s| s.strip_prefix('-'))
+                    .and_then(|s| dated(s, false))
+            };
+            let current = !stem.is_empty() && name.strip_suffix(".log") == Some(stem.as_str());
+            if date.is_none() && !current {
+                continue;
+            }
+            let meta = file.symlink_metadata()?;
+            if !meta.is_file() || meta.nlink() != 1 {
+                continue;
+            }
+            total = total.checked_add(meta.len()).ok_or("log size overflow")?;
+            if meta.len() == 0 {
+                continue;
+            }
+            let date = match date {
+                Some(d) => d.to_owned(),
+                None => day(meta.mtime())?,
+            };
+            let closed = name.contains("-part-") || name.ends_with(".gz") || stem.is_empty();
+            parts.push((
+                date,
+                !closed,
+                meta.mtime(),
+                meta.mtime_nsec(),
+                file,
+                meta.len(),
+            ));
+        }
+    }
+    if total > limit {
+        parts.sort_unstable();
+        for (_, _, _, _, path, len) in parts {
+            if total <= limit {
+                break;
+            }
+            // The writer holds no file across batches. Recheck the file
+            // before removing it and never follow a link out of the archive.
+            if open(&path, false)?.metadata()?.len() != len {
+                return Err("log changed".into());
+            }
+            fs::remove_file(path)?;
+            total -= len;
+        }
+    }
+    Ok(limit.saturating_sub(total))
+}
+
+pub fn maintain(at: i64, retention: i64, limit: u64) -> Result<()> {
+    let root = Path::new(ROOT);
+    if !root.try_exists()? {
+        return Ok(());
+    }
+    directory(root, false)?;
+    let today = day(at)?;
+    let cutoff = day(at - 86400 * retention)?;
+    let folders = folders(root, Some(&today))?;
     for (folder, stem) in folders {
         for file in paths(&folder)? {
             let Some(name) = file.file_name().and_then(|v| v.to_str()) else {
@@ -650,6 +804,9 @@ pub fn maintain(at: i64, retention: i64) -> Result<()> {
             }
         }
     }
+    let guard = File::open(root)?;
+    guard.lock()?;
+    reclaim(root, limit)?;
     Ok(())
 }
 
@@ -779,6 +936,46 @@ pub(super) fn export(db: &rusqlite::Connection, root: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn split_and_reclaim_only_known_logs() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("log-{}", random_hex::<12>()?));
+        let folder = root.join("nginx");
+        directory(&root, true)?;
+        directory(&folder, true)?;
+        let current = folder.join("error.log");
+        let today = day(crate::store::managed::now())?;
+        let unknown = folder.join("other.log");
+        fs::write(&unknown, b"keep")?;
+        let active = LogFile {
+            day: today.clone(),
+            scope: "errors".into(),
+            path: current.clone(),
+            current: true,
+        };
+        write_part(&current, &today, true, b"text\n", 8)?;
+        let key = active.key();
+        write_part(&current, &today, true, b"text\n", 8)?;
+        let part = paths(&folder)?
+            .into_iter()
+            .find(|p| p.to_string_lossy().contains("-part-"))
+            .unwrap();
+        let closed = LogFile {
+            path: part,
+            current: false,
+            ..active.clone()
+        };
+        assert_eq!(key, closed.key());
+        assert_ne!(key, active.key());
+        write_part(&current, &today, true, b"text\n", 8)?;
+        assert_eq!(paths(&folder)?.len(), 4);
+        assert_eq!(reclaim(&root, 10)?, 0);
+        assert_eq!(paths(&folder)?.len(), 3);
+        assert_eq!(fs::read(current)?, b"text\n");
+        assert_eq!(fs::read(unknown)?, b"keep");
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
     #[test]
     fn reverse_windows_keep_boundaries_and_skip_incomplete_lines() -> Result<()> {
         let path = std::env::temp_dir().join(format!("log-{}.log", random_hex::<12>()?));

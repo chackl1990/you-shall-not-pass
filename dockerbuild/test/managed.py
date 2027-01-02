@@ -483,6 +483,16 @@ def backup_confirmation(page, base, password):
         page.get_by_role("button", name="Create backup").click()
     assert delete.count() == 1
     with page.expect_navigation(wait_until="domcontentloaded"):
+        page.locator('a[href^="/backups?restore="]').click()
+    assert "removed managers" in page.locator(".alert-danger").inner_text()
+    page.check("[name=ack]")
+    page.click("form[data-sealed] button.btn-danger")
+    assert not confirm.count() and page.locator("[name=ack_access]:invalid").count()
+    page.check("[name=ack_access]")
+    page.click("form[data-sealed] button.btn-danger")
+    confirm.locator("[value=cancel]").click()
+    page.goto(base + "/backups")
+    with page.expect_navigation(wait_until="domcontentloaded"):
         delete.click()
     page.locator('form[data-sealed] [data-key=backup_id]').wait_for(state="attached")
     page.check("[name=ack]")

@@ -6,7 +6,7 @@ use hmac::{Hmac, Mac};
 use ring::rand::{SecureRandom, SystemRandom};
 use sha2::Sha256;
 use std::{
-    collections::HashSet,
+    collections::HashMap,
     net::IpAddr,
     time::{Duration, Instant},
 };
@@ -18,7 +18,7 @@ const CAPACITY: usize = 512;
 struct Window {
     key: Zeroizing<[u8; 32]>,
     created: Instant,
-    tags: HashSet<[u8; 32]>,
+    tags: HashMap<[u8; 32], Outcome>,
 }
 
 impl Window {
@@ -28,7 +28,7 @@ impl Window {
         Some(Self {
             key,
             created: now,
-            tags: HashSet::new(),
+            tags: HashMap::new(),
         })
     }
 
@@ -44,6 +44,12 @@ impl Window {
         mac.update(authorization.as_bytes());
         mac.finalize().into_bytes().into()
     }
+}
+
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub(super) enum Outcome {
+    Accepted,
+    ChangeRequired,
 }
 
 #[derive(Default)]
@@ -66,14 +72,14 @@ impl Proofs {
         }
     }
 
-    pub(super) fn known(&mut self, path: &str, peer: IpAddr, auth: &str) -> bool {
+    pub(super) fn lookup(&mut self, path: &str, peer: IpAddr, auth: &str) -> Option<Outcome> {
         self.expire(Instant::now());
         self.0
             .as_ref()
-            .is_some_and(|w| w.tags.contains(&w.tag(path, peer, auth)))
+            .and_then(|w| w.tags.get(&w.tag(path, peer, auth)).copied())
     }
 
-    pub(super) fn remember(&mut self, path: &str, peer: IpAddr, auth: &str) {
+    pub(super) fn remember(&mut self, path: &str, peer: IpAddr, auth: &str, outcome: Outcome) {
         let now = Instant::now();
         self.expire(now);
         if self.0.is_none() {
@@ -84,7 +90,7 @@ impl Proofs {
         if let Some(window) = &mut self.0
             && window.tags.len() < CAPACITY
         {
-            window.tags.insert(window.tag(path, peer, auth));
+            window.tags.insert(window.tag(path, peer, auth), outcome);
         }
     }
 }
@@ -95,21 +101,23 @@ fn basic_proofs_are_ephemeral_and_scoped_to_the_request() {
     let ip = IpAddr::from([192, 0, 2, 10]);
     let other = IpAddr::from([192, 0, 2, 11]);
     let path = "/hosts/1";
-    assert!(!cache.known(path, ip, "one"));
-    cache.remember(path, ip, "one");
-    assert!(cache.known(path, ip, "one"));
-    assert!(!cache.known(path, ip, "two"));
-    assert!(!cache.known(path, other, "one"));
-    assert!(!cache.known("/hosts/1/1", ip, "one"));
-    assert!(!cache.known("/hosts/2", ip, "one"));
+    assert!(cache.lookup(path, ip, "one").is_none());
+    cache.remember(path, ip, "one", Outcome::Accepted);
+    assert!(cache.lookup(path, ip, "one") == Some(Outcome::Accepted));
+    cache.remember(path, ip, "forced", Outcome::ChangeRequired);
+    assert!(cache.lookup(path, ip, "forced") == Some(Outcome::ChangeRequired));
+    assert!(cache.lookup(path, ip, "two").is_none());
+    assert!(cache.lookup(path, other, "one").is_none());
+    assert!(cache.lookup("/hosts/1/1", ip, "one").is_none());
+    assert!(cache.lookup("/hosts/2", ip, "one").is_none());
     cache.clear();
-    assert!(!cache.known(path, ip, "one"));
+    assert!(cache.lookup(path, ip, "one").is_none());
     for i in 0..=CAPACITY {
-        cache.remember(path, ip, &i.to_string());
+        cache.remember(path, ip, &i.to_string(), Outcome::Accepted);
     }
     assert_eq!(cache.0.as_ref().unwrap().tags.len(), CAPACITY);
     let at = cache.0.as_ref().unwrap().created;
-    assert!(cache.known(path, ip, "0"));
+    assert!(cache.lookup(path, ip, "0").is_some());
     cache.expire(at + LIFETIME);
-    assert!(!cache.known(path, ip, "0"));
+    assert!(cache.lookup(path, ip, "0").is_none());
 }

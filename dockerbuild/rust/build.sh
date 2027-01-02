@@ -29,6 +29,7 @@ printf 'Build CPU limit: 50%% of %s logical CPUs, quota %s/%s us, %s Cargo jobs,
 # Do not use --use or change the global Buildx selection. A fixed name prevents
 # a second installation on the same host from launching a competing worker.
 docker buildx create --name "$builder" --driver docker-container \
+    --driver-opt "image=moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c" \
     --driver-opt "cpu-period=$period" --driver-opt "cpu-quota=$quota" \
     --driver-opt cpu-shares=2 --driver-opt restart-policy=no >/dev/null
 archive_dir=''

@@ -73,6 +73,13 @@ pub const HTTP01: &str = concat!(
     "    proxy_set_header X-Gate-Passthrough 0;\n}\n"
 );
 
+pub fn link_local(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(v) => v.is_link_local(),
+        IpAddr::V6(v) => v.is_unicast_link_local(),
+    }
+}
+
 /// External links and HTTP/3 advertisements can differ from the
 /// container's fixed listeners, e.g. with the development port mappings.
 pub fn published_port(listener: u16) -> u16 {
@@ -146,7 +153,8 @@ fn challenge(host: &Value, live: bool, local: &LocalAddresses) -> Result<String>
     let address = target.split_once('/').map_or(target, |(ip, _)| ip);
     let ip = address.parse::<IpAddr>()?.to_canonical();
     let port = host.get("acme_port").map(number).transpose()?.unwrap_or(80);
-    if ip.is_unspecified()
+    if link_local(ip)
+        || ip.is_unspecified()
         || ip.is_multicast()
         || (live || port != 80) && local.listener(ip, port, live)
     {
@@ -418,7 +426,8 @@ fn proxy_location(
     let (ip, folder) = raw.split_once('/').unwrap_or((raw, ""));
     let ip = ip.parse::<IpAddr>()?.to_canonical();
     let port = number(&host["port"])?;
-    if ip.is_unspecified() || ip.is_multicast() || local.listener(ip, port, live) {
+    if link_local(ip) || ip.is_unspecified() || ip.is_multicast() || local.listener(ip, port, live)
+    {
         return Err("invalid or recursive destination".into());
     }
     let mut target = std::net::SocketAddr::new(ip, port).to_string();
@@ -615,8 +624,14 @@ fn eligible(host: &Value, settings: &Value) -> Result<()> {
 
 // Angie may select a virtual server from an absolute request target before
 // it sees Host. Require a host and reject a second authority on every route.
+// Location selection and filters use $uri, while proxy_pass can preserve
+// the original request target. Check the original path before any rewrite.
+// Stop at the first literal '?' and keep dots inside ordinary names valid.
+// Double backslashes survive Angie's quoted-string parser as PCRE escapes.
 const REQUEST_GUARD: &str = r#"if ($http_host = "") { return 444; }
+if ($http_host !~* "^(?:[a-z0-9._-]+|\\[[a-f0-9:.]+\\])(?::(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$") { return 400 'Request failed'; }
 if ($request ~* "^[^ ]+ +[a-z][a-z0-9+.-]*:") { return 444; }
+if ($request_uri ~* "^[^?]*(?:[\\x00-\\x1f\\x7f]|%(?:[01][0-9a-f]|7f)|(?:[/\\x5c]|%2f|%5c)(?:[.]|%2e){1,2}(?:[/?\\x5c]|%2f|%5c|$))") { return 400 'Request failed'; }
 "#;
 const TLS_GUARD: &str = "if ($ssl_server_name != $host) { return 421 'Request failed'; }\n";
 
@@ -860,6 +875,57 @@ location ^~ /.well-known/acme-challenge/ {{ return 404; }}
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn original_path_guard_rejects_dot_segments_and_control_bytes_only_in_path() -> Result<()> {
+        // Exercise the emitted rule, including the config quoting layer.
+        let pattern = REQUEST_GUARD
+            .lines()
+            .find_map(|line| line.strip_prefix("if ($request_uri ~* \""))
+            .and_then(|line| line.strip_suffix("\") { return 400 'Request failed'; }"))
+            .expect("missing original path guard")
+            .replace(r"\\", r"\");
+        let guard = regex_lite::RegexBuilder::new(&pattern)
+            .case_insensitive(true)
+            .build()?;
+        for sep in ["/", "%2f", "%2F", r"\", "%5c", "%5C"] {
+            for dots in [".", "..", "%2E", ".%2e", "%2E.", "%2e%2E"] {
+                for end in ["", "?q=a", "/", "%2F", "%5c", r"\"] {
+                    let path = format!("/a{sep}{dots}{end}");
+                    assert!(guard.is_match(&path), "{path:?}");
+                }
+            }
+        }
+        for byte in (0..=31u8).chain([127]) {
+            assert!(guard.is_match(&format!("/a%{byte:02X}b")));
+            assert!(guard.is_match(&format!("/a{}b", char::from(byte))));
+        }
+        for path in [
+            "/",
+            "/.well-known/acme-challenge/token",
+            "/v1.2/a..b",
+            "/.hidden",
+            "/file%2Etxt",
+            "/a%2fb",
+            "/%20",
+            "/...",
+            "/ok?q=/../&v=%0A",
+        ] {
+            assert!(!guard.is_match(path), "{path:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn http_link_local_destinations_are_invalid() {
+        for target in ["169.254.1.1", "::ffff:169.254.1.1", "fe80::1", "febf::1"] {
+            let mut h = host();
+            h["target"] = json!(target);
+            assert!(render(&h, &json!({}), &[], &[]).is_err());
+        }
+        assert!(!link_local("192.168.0.10".parse().unwrap()));
+        assert!(!link_local("fd00::1".parse().unwrap()));
+    }
 
     fn host() -> Value {
         json!({"id":7,"enabled":true,"type":"proxy","domains":["proxy.example.org"],

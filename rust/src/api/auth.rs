@@ -154,7 +154,7 @@ pub(super) fn login(
     } else {
         require(body["scope"].is_null() || body["scope"] == "user", 422)?;
         let mut user = req
-            .name()
+            .login_identity()
             .and_then(|n| managed::actor(db, n).ok())
             .filter(|row| id(row).ok() == Some(uid));
         let hash = user
@@ -197,6 +197,50 @@ pub(super) fn login(
     }
 }
 
+fn needs_code(actor: &Value) -> bool {
+    actor["totp_required"] == true || actor["totp_secret"].as_str().is_some_and(|s| !s.is_empty())
+}
+
+fn password_matches(actor: &Value, password: &str) -> Result<bool> {
+    Ok(identity::Verifier::new()?.matches(
+        actor["password_hash"]
+            .as_str()
+            .filter(|s| crate::basic::usable(s)),
+        password,
+    ))
+}
+
+// Request-local proof only. Revalidate the bearer, owner and account state
+// in the action transaction before using it. Never grant a confirmation
+// window until the action commits.
+pub(super) struct Proof {
+    verifier: String,
+    fingerprint: String,
+}
+
+pub(super) fn consume(
+    db: &Connection,
+    key: &Secrets,
+    browser: &str,
+    req: &Request,
+    work: &Work,
+) -> Result<Option<Proof>> {
+    let owner = managed::actor(db, browser).map_err(|_| Status(403))?;
+    let session = lookup(db, req)?;
+    require(!session.preview && session.owner == id(&owner)?, 403)?;
+    if session.confirmed > now() || !needs_code(&session.actor) {
+        return Ok(None);
+    }
+    let valid = password_matches(&session.actor, req.password.as_deref().ok_or(Status(403))?)?
+        && management::account::verify(db, key, &session.actor, &req.code, false)?;
+    work.attempt.set(Some(valid));
+    require(valid, 403)?;
+    Ok(Some(Proof {
+        verifier: session.verifier,
+        fingerprint: fingerprint(&session.actor),
+    }))
+}
+
 impl Api<'_> {
     pub(super) fn rotate(&self) -> Result<Value> {
         if self.request.get() {
@@ -228,15 +272,11 @@ impl Api<'_> {
             return fail(403);
         };
         let actor = self.actor();
-        let valid = identity::Verifier::new()?.matches(
-            actor["password_hash"]
-                .as_str()
-                .filter(|s| crate::basic::usable(s)),
-            password,
-        ) && (recent
-            || actor["totp_required"] != true
-                && actor["totp_secret"].as_str().is_none_or(str::is_empty)
-            || management::account::verify(self.db(), self.ctx.key, actor, &req.code, false)?);
+        let valid = if let Some(proof) = self.work.proof.borrow().as_ref() {
+            proof.verifier == self.session.verifier && proof.fingerprint == fingerprint(actor)
+        } else {
+            password_matches(actor, password)? && (recent || !needs_code(actor))
+        };
         self.work.attempt.set(Some(valid));
         require(valid, 403)?;
         if !recent {

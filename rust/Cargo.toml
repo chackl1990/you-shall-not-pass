@@ -23,7 +23,7 @@ base64 = "0.22"
 hmac = "0.12"
 sha1 = "0.10"
 subtle = "2"
-rusqlite = {version = "0.37", features = ["bundled","backup"]}
+rusqlite = {version = "0.41", features = ["bundled","backup","fallible_uint"]}
 
 socket2 = "0.6"
 tokio = {version = "1", features = ["rt","time","net","macros","io-util","sync","signal"]}

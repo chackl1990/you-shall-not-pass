@@ -98,6 +98,7 @@ impl<'a> Maps<'a> {
     fn check(&mut self, net: NetworkPolicy<'_>) -> Option<String> {
         let mut local = String::new();
         let mut inputs = String::from("$ysnp_direct_peer");
+        let mut guarded = false;
         for (i, set) in net.sets.iter().enumerate() {
             let keys = &set.names;
             let value = self.geo(&set.ranges, if keys.is_empty() { "0" } else { "x" })?;
@@ -113,13 +114,25 @@ impl<'a> Maps<'a> {
                 for key in keys {
                     let token = feeds::native_dns_id(self.settings, key).ok()?;
                     let path = format!("/run/acl/{token}");
-                    writeln!(local, "set $ysnp_fresh {dest};").unwrap();
+                    let required = net.requires_freshness(key);
+                    if required {
+                        if !guarded {
+                            guarded = true;
+                            local += "set $ysnp_sources_ok 1;\n";
+                        }
+                        local += "set $ysnp_fresh 0;\n";
+                    } else {
+                        writeln!(local, "set $ysnp_fresh {dest};").unwrap();
+                    }
                     for slot in ["fine", "coarse"] {
                         writeln!(
                             local,
                             "if (-f {path}/{slot}-$ysnp_{slot}) {{ set $ysnp_fresh 1; }}"
                         )
                         .unwrap();
+                    }
+                    if required {
+                        local += "if ($ysnp_fresh = 0) { set $ysnp_sources_ok 0; }\n";
                     }
                     writeln!(
                         local,
@@ -146,6 +159,9 @@ impl<'a> Maps<'a> {
         map += "}\n";
         let result = self.variable(map, 0)?;
         writeln!(local, "set $ysnp_net_result {result};").unwrap();
+        if guarded {
+            local += "if ($ysnp_sources_ok = 0) { set $ysnp_net_result \"\"; }\n";
+        }
         local += "if ($ysnp_net_result = pass) { return 204; }\nif ($ysnp_net_result) { return 403 'Blocked'; }\n";
         Some(local)
     }
@@ -364,6 +380,10 @@ mod tests {
             let config = live::render(&data, false)?.config;
             assert_eq!(config.matches("/ip-$remote_addr").count(), 1);
             assert!(config.contains(&format!("set $ysnp_match_{index} x;")));
+            assert_eq!(
+                config.contains("if ($ysnp_sources_ok = 0)"),
+                conflict == "allow"
+            );
         }
         data.lists[2]["type"] = json!("dns");
         data.lists[2]["entries"] = json!(["office.example.org"]);

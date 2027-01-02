@@ -10,7 +10,7 @@ fn time(v: &Value) -> String {
 pub(super) fn allowed(key: &str) -> bool {
     matches!(
         key,
-        "_form" | "_sealed" | "action" | "interval" | "keep" | "backup_id" | "ack"
+        "_form" | "_sealed" | "action" | "interval" | "keep" | "backup_id" | "ack" | "ack_access"
     )
 }
 fn page(e: &Editor<'_>, view: &Value) -> Result<String> {
@@ -45,6 +45,12 @@ fn page(e: &Editor<'_>, view: &Value) -> Result<String> {
                 "Restore and restart",
             )
         };
+        let access_warning = if deleting {
+            ""
+        } else {
+            r#"<div class="alert alert-danger mt-3">Restoring an older backup can give removed managers access again and reactivate old Authenticator keys. Review accounts and replace outdated keys before reopening access.</div>
+            <label class="form-check"><input class="form-check-input" type="checkbox" name="ack_access" value="1" required><span class="form-check-label">I understand that former managers and old Authenticator keys may regain access.</span></label>"#
+        };
         return Ok(format!(
             r#"<section class="card"><div class="card-header"><h2 class="card-title">{title}</h2></div>
         <form class="card-body" method="post" action="/backups" data-sealed data-label="{name}">{}
@@ -52,6 +58,7 @@ fn page(e: &Editor<'_>, view: &Value) -> Result<String> {
         <p>Selected snapshot <code>{name}</code></p>
         <div class="alert alert-warning">{warning}</div>
         <label class="form-check"><input class="form-check-input" type="checkbox" name="ack" value="1" required><span class="form-check-label">{ack}</span></label>
+        {access_warning}
         {}<div class="d-flex gap-2"><button class="btn btn-danger">{button}</button><a class="btn" href="/backups">Cancel</a></div>
         </form></section>"#,
             e.signed(),
@@ -169,7 +176,14 @@ fn command(e: &Editor<'_>, post: bool) -> Result<Command> {
             if action == "delete" {
                 Command::Delete { name, ack: true }
             } else {
-                Command::Restore { name, ack: true }
+                if !e.checkbox("ack_access")? {
+                    return Err("confirm restored accounts and keys".into());
+                }
+                Command::Restore {
+                    name,
+                    ack: true,
+                    ack_access: true,
+                }
             }
         }
         _ => return Err("invalid snapshot action".into()),
@@ -221,15 +235,17 @@ mod tests {
     #[test]
     fn backup_changes_require_an_admin_and_explicit_reauthentication() {
         for action in ["delete", "schedule", "restore"] {
-            for (admin, confirmed, ack) in [
-                (false, true, "1"),
-                (true, false, "1"),
-                (true, true, "0"),
-                (true, true, "1"),
+            for (admin, confirmed, ack, access) in [
+                (false, true, "1", "1"),
+                (true, false, "1", "1"),
+                (true, true, "0", "1"),
+                (true, true, "1", "0"),
+                (true, true, "1", "1"),
             ] {
                 let input = BTreeMap::from([
                     ("action".into(), action.into()),
                     ("ack".into(), ack.into()),
+                    ("ack_access".into(), access.into()),
                     ("interval".into(), "weekly".into()),
                     ("keep".into(), "2".into()),
                 ]);
@@ -244,7 +260,10 @@ mod tests {
                     input: &input,
                     secrets: BTreeMap::from([("backup_id".into(), "example.zip".into())]),
                 };
-                assert_eq!(command(&e, true).is_ok(), admin && confirmed && ack == "1");
+                assert_eq!(
+                    command(&e, true).is_ok(),
+                    admin && confirmed && ack == "1" && (action != "restore" || access == "1")
+                );
                 if action != "schedule" {
                     e.secrets.clear();
                     assert!(command(&e, true).is_err());

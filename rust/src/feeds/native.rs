@@ -91,7 +91,7 @@ fn reconcile(
         if fs::OpenOptions::new()
             .create_new(true)
             .write(true)
-            .mode(0)
+            .mode(0o000)
             .open(path.join(file))
             .is_err()
         {

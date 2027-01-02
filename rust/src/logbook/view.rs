@@ -207,7 +207,7 @@ fn merge_page(
         };
         if budget < 16384 {
             let end = if end == u64::MAX && file.path.extension().is_none_or(|ext| ext != "gz") {
-                file.path.symlink_metadata()?.len()
+                file.path.symlink_metadata().map_or(0, |s| s.len())
             } else {
                 end
             };
@@ -216,14 +216,24 @@ fn merge_page(
             }
             continue;
         }
-        let window = archive::tail(&file.path, end, &mut budget)?;
+        // A missing, corrupt or oversized historical part cannot prevent
+        // access to the other authorized sources or earlier days.
+        let Ok(window) = archive::tail(&file.path, end, &mut budget) else {
+            continue;
+        };
         let mut source = Candidates {
             key,
             file,
             window,
             head: None,
         };
-        if let Some(timestamp) = source.advance(&mut budget, &mut checked)? {
+        if let Some(timestamp) = source
+            .advance(&mut budget, &mut checked)
+            .unwrap_or_else(|_| {
+                source.window.next = 0;
+                None
+            })
+        {
             page.ends.insert(source.key.clone(), source.window.end);
             newest.push((timestamp, sources.len()));
             sources.push(source);
@@ -236,7 +246,13 @@ fn merge_page(
         let source = &mut sources[i];
         let (offset, line) = source.head.take().ok_or("missing log position")?;
         lines.push(line);
-        let end = if let Some(timestamp) = source.advance(&mut budget, &mut checked)? {
+        let end = if let Some(timestamp) =
+            source
+                .advance(&mut budget, &mut checked)
+                .unwrap_or_else(|_| {
+                    source.window.next = 0;
+                    None
+                }) {
             newest.push((timestamp, i));
             offset
         } else {
@@ -273,9 +289,11 @@ fn live_revision(
         ),
     )?;
     for file in files {
-        let st = file.path.symlink_metadata()?;
+        let Ok(st) = file.path.symlink_metadata() else {
+            continue;
+        };
         if !st.is_file() || st.nlink() != 1 {
-            return Err("unsafe log file".into());
+            continue;
         }
         serde_json::to_writer(
             &mut hash,
@@ -307,7 +325,6 @@ fn paginate_files(
     } else {
         q.log.as_str()
     };
-    let access = kind == "access";
     let filter = search::Search::parse(if matches!(kind, "access" | "default") {
         &q.search
     } else {
@@ -347,7 +364,7 @@ fn paginate_files(
             ends: BTreeMap::new(),
         }
     } else {
-        files.retain(|f| if access { f.day == today } else { f.current });
+        files.retain(|f| f.day == today || f.current);
         let day = files
             .first()
             .map_or_else(|| today.clone(), |f| f.day.clone());
@@ -952,6 +969,10 @@ mod tests {
                 current: false,
             });
         }
+        let mut broken = files[0].clone();
+        broken.path = root.join("broken.log.gz");
+        std::fs::write(&broken.path, b"bad")?;
+        files.push(broken);
         let query = Query {
             log: "access".into(),
             ip: "192.0.2.1".into(),

@@ -53,6 +53,8 @@ Use `YSNP_PORTAL_WORKERS=2` in the Compose environment for a smaller Public work
 
 New proxy hosts start with HTTP on port 80 and **Persist access logs** enabled. When you select HTTPS and all destinations support a secure configuration, the editor selects **Up to HTTP/3 (QUIC)**. Enter the port used by your backend. Saved hosts keep their original settings.
 
+HTTP destinations cannot use IPv4 or IPv6 link-local addresses. This includes mapped IPv4 addresses, DNS results, existing hosts, location overrides, alternative pages and HTTP-01 forwarding. Private LAN addresses remain supported. Replace link-local destinations before upgrading.
+
 The gateway checks loopback and all local IPv4 and IPv6 interface addresses when preparing routes. A destination cannot point back to a gateway listener through the container's own address, a DNS name or a previously saved address. This includes custom locations, alternate targets and HTTP-01 forwarding. Other local services can use a separate port. Stream targets also cannot point to a local stream listener using the same transport protocol.
 
 The icons at the top right of **Edit** let you enable or disable a host, switch maintenance mode on or off for proxies, view the host's logs or close the editor. Host actions apply to the saved configuration. Save any edits first.

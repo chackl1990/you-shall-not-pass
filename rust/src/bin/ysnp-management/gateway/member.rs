@@ -380,16 +380,25 @@ pub(in crate::gateway) fn basic(
     {
         return Ok(401);
     }
-    let known = checks.proofs.known(path, ip, auth);
+    use super::super::basic_cache::Outcome;
+    let change = if path.matches('/').count() == 2 {
+        470
+    } else {
+        403
+    };
+    let known = match checks.proofs.lookup(path, ip, auth) {
+        Some(Outcome::ChangeRequired) => return Ok(change),
+        Some(Outcome::Accepted) => true,
+        None => false,
+    };
     let mut verified = known;
     let mut reusable = false;
     if !known && let Some(m) = account(checks, path)?.select(name, password, false)? {
         if m.forced {
-            return Ok(if path.matches('/').count() == 2 {
-                470
-            } else {
-                403
-            });
+            checks
+                .proofs
+                .remember(path, ip, auth, Outcome::ChangeRequired);
+            return Ok(change);
         }
         rehash(checks, path, name, &m, password)?;
         verified = true;
@@ -400,7 +409,7 @@ pub(in crate::gateway) fn basic(
         return Ok(401);
     }
     if reusable {
-        checks.proofs.remember(path, ip, auth);
+        checks.proofs.remember(path, ip, auth, Outcome::Accepted);
     }
     Ok(204)
 }

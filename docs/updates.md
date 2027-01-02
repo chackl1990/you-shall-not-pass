@@ -11,6 +11,10 @@ tags:
 
 Use [Docker Hub](dockerhub.md) for a published image or a local rebuild for unpublished changes from `main`. The **Updates** page manages signed application assets, vendor-signed Angie packages and restarts. A push to this branch does not publish an application bundle or a container image. The gateway runs in one container without a source mount or a Docker socket.
 
+Release downloads and Angie package checks run under separate unprivileged user IDs with no capabilities. Landlock excludes installation data and backups. Only the local coordinator can change the update selection. It checks signed application files again before activation. Downloaded Angie packages pass through a separate offline verification directory.
+
+If the updater cannot establish its sandbox, use a manual container replacement on the Docker host. There is no unrestricted network fallback. The proxy does not depend on a successful update check. Recreate the container to install supervisor changes.
+
 ## Replace the container image
 
 ### Switch to main

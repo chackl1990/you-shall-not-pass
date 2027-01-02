@@ -809,6 +809,7 @@ impl Context<'_> {
             ("remember_days", 1, 90),
             ("api_token_days", 1, 30),
             ("retention", 1, 365),
+            ("log_limit_gib", 1, 1024),
             ("log_interval", 1, 60),
             ("dns_grace", 0, 86400),
             ("proxy_dns_grace", 0, 86400),

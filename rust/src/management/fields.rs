@@ -122,6 +122,7 @@ pub const NUM: &[&str] = &[
     "api_token_days",
     "log_interval",
     "retention",
+    "log_limit_gib",
     "expires_at",
     "interval",
     "worker_count",
@@ -326,6 +327,7 @@ pub fn keys(kind: &str) -> &'static [&'static str] {
             "geoip_source",
             "geoip_url",
             "retention",
+            "log_limit_gib",
             "advanced_http",
             "default_site",
             "default_redirect_url",
@@ -448,6 +450,9 @@ pub fn label(key: &str) -> String {
         "redirect_code" => "HTTP status".into(),
         "redirect_url" => "Redirect destination".into(),
         "remember_days" => "Remembered session lifetime (days, 1–90)".into(),
+        "log_limit_gib" => {
+            "Local detail log limit in GiB (1–1024, oldest files removed first)".into()
+        }
         "retention" => "Log retention in days, including saved access".into(),
         "scheme" => "Upstream protocol".into(),
         "session_hours" => "Normal session lifetime (hours, 1–24)".into(),

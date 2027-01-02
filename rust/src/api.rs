@@ -51,7 +51,7 @@ impl Request {
                 "/api/tokens" | "/api/tokens/2fa" | "/api/v1/tokens" | "/api/v1/tokens/2fa"
             )
     }
-    pub fn name(&self) -> Option<&str> {
+    fn login_identity(&self) -> Option<&str> {
         self.payload.as_ref()?.get("identity")?.as_str()
     }
     pub fn body(&self) -> Result<Value> {
@@ -177,6 +177,7 @@ fn preview_enabled() -> bool {
 struct Work {
     status: Cell<u16>,
     attempt: Cell<Option<bool>>,
+    proof: RefCell<Option<auth::Proof>>,
     refresh: Cell<bool>,
     apply: Cell<bool>,
     certificate: RefCell<Option<certificates::Task>>,
@@ -186,6 +187,7 @@ impl Work {
         Self {
             status: Cell::new(200),
             attempt: Cell::new(None),
+            proof: RefCell::new(None),
             refresh: Cell::new(false),
             apply: Cell::new(false),
             certificate: RefCell::new(None),
@@ -366,7 +368,22 @@ pub fn execute(dir: &Path, lease: &Lease, browser: &str, req: Request) -> Value 
     {
         lease.read(dir, |db, key| Ok(run(db, key)?.0))
     } else {
-        lease.publish(dir, run)
+        let consume = !req.login()
+            && req.password.is_some()
+            && !req.code.is_empty()
+            && !req.limited
+            && !req.soft
+            && req.path.starts_with("/api/")
+            && (std::env::var("NPM_API").as_deref() != Ok("0") || req.path.starts_with("/api/v1/"));
+        let proof = if consume {
+            lease.write(dir, |db, key| auth::consume(db, key, browser, &req, &work))
+        } else {
+            Ok(None)
+        };
+        proof.and_then(|proof| {
+            work.proof.replace(proof);
+            lease.publish(dir, run)
+        })
     };
     let outcome = result.and_then(|body| {
         if let Some(task) = work.certificate.take() {

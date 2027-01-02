@@ -201,7 +201,7 @@ fn resolve_with(
             let mut entries: Vec<_> = rows.into_iter().map(|(a, _)| a.to_string()).collect();
             entries.sort_unstable();
             entries.dedup();
-            return Ok((entries, ttl.max(60).into()));
+            return Ok((entries, ttl.clamp(60, 86400).into()));
         }
     }
     Err("empty DNS answer".into())
@@ -210,6 +210,18 @@ fn resolve_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dns_ttl_is_bounded() -> Result<()> {
+        for (raw, expected) in [(0, 60), (123, 123), (u32::MAX, 86400)] {
+            let (_, ttl) =
+                resolve_with("edge.example", vec!["192.0.2.1".parse()?], |_, _, _, _| {
+                    Ok(vec![("192.0.2.2".parse()?, raw)])
+                })?;
+            assert_eq!(ttl, expected);
+        }
+        Ok(())
+    }
+
     #[test]
     fn defaults_local_order_and_first_usable_answer() -> Result<()> {
         let local = "search example\nnameserver 192.0.2.1\nnameserver 2001:db8::1\n";

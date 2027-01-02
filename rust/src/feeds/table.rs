@@ -136,7 +136,7 @@ fn valid_source(key: &str, expires: i64, now: i64) -> bool {
     expires > now || expires == 0 && key.starts_with("feed:")
 }
 pub fn lookup(key: &str, ip: IpAddr, now: i64) -> Result<bool> {
-    let answer = with(key, |db| {
+    with(key, |db| {
         let Projection::Ranges {
             bytes,
             split,
@@ -149,12 +149,7 @@ pub fn lookup(key: &str, ip: IpAddr, now: i64) -> Result<bool> {
             return Err("empty or expired source".into());
         }
         Ok(search(bytes, 16, *split, ip, 0).is_some())
-    });
-    if key.starts_with("dns:") {
-        Ok(answer.unwrap_or(false))
-    } else {
-        answer
-    }
+    })
 }
 pub(super) fn active_country() -> Result<&'static str> {
     with("geoip", |db| match db {

@@ -244,6 +244,10 @@ Search accepts up to 16 terms and 256 characters. The console checks current per
 
 ### Rotation and retention
 
+The log writer splits each local detail file at 64 MiB between batches. **Settings → Local detail log limit in GiB** defaults to 5 GiB and accepts 1–1024 GiB. It covers recognized local log files across all services, including compressed parts. The oldest files are removed to make room, preferring closed parts for the same day. This may shorten the configured retention period. Database statistics, counters, lock state, backups and remote VictoriaLogs storage are outside this limit. Keep free space for compression and the database.
+
+The viewer skips unreadable files and oversized legacy gzip archives so other logs and earlier days stay accessible. Inspect a skipped archive directly on the Docker host.
+
 Live log views pause polling while the tab is hidden and check for updates when it becomes visible. For local files, each refresh verifies permissions, filters and file metadata. If these inputs are unchanged, the server skips reading and sending the same lines again. VictoriaLogs views still query the remote store on each visible refresh so they can pick up events from other writers.
 
 Once a day after midnight UTC, the writer compresses the previous day with fast gzip compression. Startup catches up on missed rotations. The access files keep their date and gain `.gz`. Other files rotate to date-stamped names such as `nginx/error-2026-12-22.log.gz` and new events go to `nginx/error.log`. All these archives use **Settings → Log retention in days** (1–365, default 30). Rotation and retention continue when monitoring is off. Late arrivals can create an additional part. Older shared files move from `/data/access-logs` to `/data/logs/legacy` on upgrade. Choose **Load older entries** to pause refresh and prepend up to 500 matching lines. The first click continues before the displayed entries in the active `.log` files, including filtered views. Older daily archives follow only after those files are exhausted. The server keeps up to 256 recent positions in RAM without log contents. If a position expires, choose **Return to latest**. A scan can return zero matches and still have an earlier window to search. Each click searches up to 4 MiB of uncompressed text. Large gzip files may take longer because decompression starts at the beginning. No decompressed file is written. Choose **Return to latest** to resume live updates.
@@ -269,6 +273,8 @@ Use `http://SERVER-IP:82/metrics`. The HTTPS console on port 81 and the optional
 No selection permits all source IPs. With a selection, the peer must match at least one enabled list. A selected empty or disabled list grants no access. Global blocks, management hard locks and the independent bearer key setting still apply. The filter only affects `/metrics`. It works with a mounted key and with keyless scraping. Changes take effect on the next request without a restart.
 
 ### Configure the scraper
+
+The metrics listener handles connections sequentially. A slow client can delay other scrapes. Keep port 82 internal. For a scraper on the Docker host with bridge networking, set `YSNP_METRICS_PORT=127.0.0.1:82` in the Compose environment, recreate the container and scrape `http://127.0.0.1:82/metrics`. For a remote scraper use a private address and restrict the published Docker port to its source IP in the firewall. Host networking ignores port mappings, so enforce this restriction on the host. Keep the bearer key and the metrics allow list enabled.
 
 **Network protection.** The HTTP connection carries the bearer key and metric values in clear text. Restrict access to your scraper over a private network or VPN. Remove the port mapping if only containers on the same Compose network need to scrape `http://ysnp:82/metrics`.
 

@@ -155,7 +155,8 @@ fn apk(work: &Path, online: bool, args: &[&str]) -> Result<Vec<u8>> {
     ]);
     // Do not open the container root. Landlock grants only the supervisor's
     // private workspace. Absolute --keys-dir still points at the pinned key.
-    c.arg("--root").arg(work);
+    c.arg("--root").arg(".");
+    super::update_sandbox::apk(&mut c, work, online)?;
     if online {
         c.args(["--repository", REPO]);
     } else {
@@ -214,25 +215,15 @@ fn stage_pair(tmp: &Path, version: &str, source: Option<&Path>) -> Result<()> {
         fs::create_dir(out.join(folder))?;
         fs::set_permissions(out.join(folder), fs::Permissions::from_mode(0o755))?;
     }
-    if let Some(archives) = source {
-        private(archives)?;
-        for (name, _) in FILES {
-            let file = format!("{name}-{version}.apk");
-            let path = archives.join(&file);
-            let meta = path.symlink_metadata()?;
-            if !meta.is_file()
-                || meta.nlink() != 1
-                || meta.uid() != 0
-                || meta.len() > 32 * 1024 * 1024
-                || meta.mode() & 0o077 != 0
-            {
-                return Err("untrusted Angie archive".into());
-            }
-            fs::copy(path, tmp.join(file))?;
-        }
+    // Never use a network-writable directory for verification or activation.
+    let download;
+    let archives = if let Some(source) = source {
+        private(source)?;
+        source
     } else {
+        download = Temporary::new()?;
         apk(
-            tmp,
+            &download.0.join("client"),
             true,
             &[
                 "fetch",
@@ -244,7 +235,36 @@ fn stage_pair(tmp: &Path, version: &str, source: Option<&Path>) -> Result<()> {
                 "angie-module-headers-more",
             ],
         )?;
+        &download.0
+    };
+    let work = tmp.join("client");
+    for (name, _) in FILES {
+        let file = format!("{name}-{version}.apk");
+        let path = if source.is_some() {
+            archives.join(&file)
+        } else {
+            archives.join("client").join(&file)
+        };
+        let input = fs::File::options()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+            .open(path)?;
+        let meta = input.metadata()?;
+        if !meta.is_file()
+            || meta.nlink() != 1
+            || meta.len() > 32 * 1024 * 1024
+            || source.is_some() && (meta.uid() != 0 || meta.mode() & 0o077 != 0)
+        {
+            return Err("untrusted Angie archive".into());
+        }
+        let mut dest = fs::File::create_new(tmp.join(&file))?;
+        if io::copy(&mut input.take(meta.len()), &mut dest)? != meta.len() {
+            return Err("short archive".into());
+        }
+        fs::copy(tmp.join(&file), work.join(&file))?;
+        fs::set_permissions(work.join(&file), fs::Permissions::from_mode(0o444))?;
     }
+    let tmp = work.as_path();
     let mut baseline = String::new();
     for (name, file) in FILES {
         let pkg = format!("{name}-{version}.apk");
@@ -264,6 +284,7 @@ fn stage_pair(tmp: &Path, version: &str, source: Option<&Path>) -> Result<()> {
         )?;
         let extracted = tmp.join(name);
         fs::create_dir(&extracted)?;
+        fs::set_permissions(&extracted, fs::Permissions::from_mode(0o777))?;
         apk(
             tmp,
             false,
@@ -350,7 +371,7 @@ pub(super) fn latest() -> std::result::Result<String, CheckIssue> {
     let floor = number(installed.trim()).map_err(|_| CheckIssue::Local)?;
     let temp = Temporary::new().map_err(|_| CheckIssue::Local)?;
     let index = apk(
-        &temp.0,
+        &temp.0.join("client"),
         true,
         &[
             "query",
@@ -389,10 +410,18 @@ impl Temporary {
         let temp = Self(path);
         // Even a read-only query needs an empty package database. Never
         // install into it. Drop removes the database along with the job.
+        // The parent is root-only (0700). The client enters its own
+        // directory before dropping UID; no global CHOWN capability needed.
+        let client = temp.0.join("client");
+        fs::create_dir(&client)?;
+        fs::set_permissions(&client, fs::Permissions::from_mode(0o777))?;
+        for dir in ["etc", "etc/apk", "lib", "lib/apk", "lib/apk/db"] {
+            fs::create_dir(client.join(dir))?;
+            fs::set_permissions(client.join(dir), fs::Permissions::from_mode(0o755))?;
+        }
         for file in ["etc/apk/world", "lib/apk/db/installed"] {
-            let file = temp.0.join(file);
-            fs::create_dir_all(file.parent().unwrap())?;
-            fs::File::create_new(file)?;
+            fs::File::create_new(client.join(file))?
+                .set_permissions(fs::Permissions::from_mode(0o444))?;
         }
         Ok(temp)
     }

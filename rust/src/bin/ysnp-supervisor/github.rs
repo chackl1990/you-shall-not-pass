@@ -23,7 +23,7 @@ use std::{
 use ysnp::store::managed::now;
 use zeroize::Zeroizing;
 pub(super) const SECRET: &str = "/run/secrets/ysnp_github_token";
-pub(super) struct Github {
+struct Client {
     agent: ureq::Agent,
     token: Option<Zeroizing<String>>,
     quota: Cell<Quota>,
@@ -292,8 +292,8 @@ fn ahead(base: &str, comparison: &Value) -> Result<bool> {
     }
 }
 
-impl Github {
-    pub(super) fn new() -> Result<Self> {
+impl Client {
+    fn new(token: Option<Zeroizing<String>>) -> Result<Self> {
         ysnp::tls_provider();
         let config = ureq::Agent::config_builder()
             .proxy(None)
@@ -308,7 +308,7 @@ impl Github {
             .build();
         Ok(Self {
             agent: config.into(),
-            token: token()?,
+            token,
             quota: Cell::new(Quota::default()),
             assets: RefCell::new(BTreeMap::new()),
         })
@@ -450,6 +450,124 @@ impl Github {
             self.observe(&response, false);
         }
         copy_body(&mut response, output, limit)
+    }
+}
+
+// Each helper handles a single bounded request. The token travels only
+// through the anonymous input pipe. Package bytes stream directly into the
+// existing signed staging path, never into a coordinator-sized buffer.
+#[derive(Serialize, Deserialize)]
+enum Job {
+    Resolve(String, Option<String>),
+    Ahead(String, String),
+    Asset(String, String, u64, u64),
+}
+
+pub(super) fn fetch() -> Result<()> {
+    use ed25519_dalek::pkcs8::DecodePublicKey;
+    if unsafe {
+        libc::geteuid() != super::update_sandbox::FETCH_UID
+            || libc::prctl(libc::PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) != 1
+    } {
+        return Err("isolated update client required".into());
+    }
+    let mut input = Zeroizing::new(Vec::new());
+    io::stdin().take(4097).read_to_end(&mut input)?;
+    if input.len() > 4096 {
+        return Err("invalid update request".into());
+    }
+    let (job, secret): (Job, Option<String>) = serde_json::from_slice(&input)?;
+    let client = Client::new(secret.map(Zeroizing::new))?;
+    let result = match job {
+        Job::Resolve(channel, tag) => {
+            let key = ed25519_dalek::VerifyingKey::from_public_key_pem(super::KEY)?;
+            client
+                .resolve(&channel, tag.as_deref(), &key)
+                .ok()
+                .map(|m| serde_json::json!([m, client.assets.borrow().clone()]))
+        }
+        Job::Ahead(base, target) => client.newer(&base, &target).ok().map(Value::Bool),
+        Job::Asset(tag, name, id, limit) => {
+            client.assets.borrow_mut().insert(name.clone(), id);
+            return client.asset(&tag, &name, &mut io::stdout().lock(), limit);
+        }
+    };
+    serde_json::to_writer(io::stdout().lock(), &(client.quota(), result))?;
+    Ok(())
+}
+
+pub(super) struct Github {
+    token: Option<Zeroizing<String>>,
+    quota: Cell<Quota>,
+    assets: RefCell<BTreeMap<String, u64>>,
+}
+
+impl Github {
+    pub(super) fn new() -> Result<Self> {
+        Ok(Self {
+            token: token()?,
+            quota: Cell::default(),
+            assets: RefCell::default(),
+        })
+    }
+    pub(super) fn quota(&self) -> Quota {
+        self.quota.get()
+    }
+    fn run(&self, job: Job, out: &mut dyn Write, limit: u64) -> Result<()> {
+        use std::process::Stdio;
+        let input = Zeroizing::new(serde_json::to_vec(&(job, self.token.as_deref()))?);
+        let mut child = super::update_sandbox::github()?
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let sent = child.stdin.take().ok_or("missing input")?.write_all(&input);
+        let copied = io::copy(
+            &mut child.stdout.take().ok_or("missing output")?.take(limit + 1),
+            out,
+        );
+        let status = child.wait()?;
+        sent?;
+        if !status.success() || !(1..=limit).contains(&copied?) {
+            return Err("isolated release fetch failed".into());
+        }
+        Ok(())
+    }
+    fn query<T: serde::de::DeserializeOwned>(&self, job: Job) -> Result<T> {
+        let mut bytes = Vec::new();
+        self.run(job, &mut bytes, 65536)?;
+        let (quota, answer): (Quota, Option<T>) = serde_json::from_slice(&bytes)?;
+        self.quota.set(quota);
+        answer.ok_or_else(|| "release check unavailable".into())
+    }
+    pub(super) fn resolve(
+        &self,
+        channel: &str,
+        custom: Option<&str>,
+        _key: &ed25519_dalek::VerifyingKey,
+    ) -> Result<super::Manifest> {
+        let (manifest, assets) =
+            self.query(Job::Resolve(channel.into(), custom.map(str::to_owned)))?;
+        self.assets.replace(assets);
+        Ok(manifest)
+    }
+    pub(super) fn newer(&self, base: &str, target: &str) -> Result<bool> {
+        self.query(Job::Ahead(base.into(), target.into()))
+    }
+    pub(super) fn asset(
+        &self,
+        tag: &str,
+        name: &str,
+        out: &mut dyn Write,
+        limit: u64,
+    ) -> Result<()> {
+        let id = self
+            .assets
+            .borrow()
+            .get(name)
+            .copied()
+            .ok_or("missing release asset")?;
+        self.run(Job::Asset(tag.into(), name.into(), id, limit), out, limit)
     }
 }
 

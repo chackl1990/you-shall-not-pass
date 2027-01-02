@@ -32,6 +32,8 @@ const VERIFY_TTL: i64 = 300;
 // named member and cannot expose account details or revoke anyone else.
 const ANONYMOUS: i64 = 0;
 const MAX_SESSIONS: usize = 4096;
+const MAX_NETWORK: usize = 512;
+const NETWORK_PER_PEER: usize = 32;
 type Key = [u8; 32];
 type Fields = BTreeMap<String, String>;
 
@@ -60,6 +62,8 @@ pub(super) struct Browser {
     pub(super) grants: grants::Shared,
     forms: Forms,
     sessions: HashMap<Key, Session>,
+    network: HashMap<Key, Session>,
+    network_expiry: BTreeSet<(i64, Key)>,
     pending: HashMap<Key, Pending>,
     deadlines: BTreeSet<(i64, Key)>,
     expiry: BTreeSet<(i64, Key)>,
@@ -88,6 +92,8 @@ impl Browser {
             grants: Default::default(),
             forms: Forms::new()?,
             sessions: HashMap::new(),
+            network: HashMap::new(),
+            network_expiry: BTreeSet::new(),
             pending: HashMap::new(),
             deadlines: BTreeSet::new(),
             expiry: BTreeSet::new(),
@@ -101,6 +107,8 @@ impl Browser {
     // streams before the next browser request can use any of these tickets.
     pub(super) fn inherit_streams(&mut self, previous: &mut Self) {
         self.grants = previous.grants.clone();
+        self.network = std::mem::take(&mut previous.network);
+        self.network_expiry = std::mem::take(&mut previous.network_expiry);
         let old = std::mem::take(&mut previous.sessions);
         for (key, ticket) in old {
             if ticket.scope.starts_with("streams:")
@@ -115,6 +123,9 @@ impl Browser {
 
     pub(super) fn clear_stream(&mut self, id: u64) -> Result<()> {
         let scope = format!("streams:{id}");
+        self.network.retain(|_, s| s.scope != scope);
+        self.network_expiry
+            .retain(|(_, k)| self.network.contains_key(k));
         self.sessions.retain(|_, s| s.scope != scope);
         self.expiry
             .retain(|(_, key)| self.sessions.contains_key(key));
@@ -128,6 +139,13 @@ impl Browser {
         Ok(())
     }
     fn expire(&mut self, now: i64) {
+        while let Some(&(expires, key)) = self.network_expiry.first() {
+            if expires > now {
+                break;
+            }
+            self.network_expiry.pop_first();
+            self.network.remove(&key);
+        }
         while let Some(&(expires, key)) = self.expiry.first() {
             if expires > now {
                 break;
@@ -152,7 +170,10 @@ impl Browser {
         let token = URL_SAFE_NO_PAD.encode(bytes);
         let key: Key = Sha256::digest(&token).into();
         self.expire(now);
-        if self.sessions.contains_key(&key) || self.pending.contains_key(&key) {
+        if self.sessions.contains_key(&key)
+            || self.network.contains_key(&key)
+            || self.pending.contains_key(&key)
+        {
             return Err("session unavailable".into());
         }
         Ok((key, token))
@@ -195,9 +216,12 @@ impl Browser {
         }
         self.expire(now);
         let key: Key = Sha256::digest(token).into();
-        self.sessions.get(&key).filter(|s| {
-            s.scope == scope && s.ip == ip.to_canonical() && s.issued <= now && now < s.expires
-        })
+        self.sessions
+            .get(&key)
+            .or_else(|| self.network.get(&key))
+            .filter(|s| {
+                s.scope == scope && s.ip == ip.to_canonical() && s.issued <= now && now < s.expires
+            })
     }
 
     /// The caller checks today's network policy and persistent locks first.
@@ -232,7 +256,20 @@ impl Browser {
         };
         let expires = now.checked_add(duration).ok_or("invalid session expiry")?;
         let (key, token) = self.token(now)?;
-        if self.sessions.len() >= MAX_SESSIONS
+        if uid == NETWORK {
+            // Network-only admissions must never evict a credentialed session.
+            let peer = ysnp::throttle::network(binding.ip);
+            if self.network.len() >= MAX_NETWORK
+                || self
+                    .network
+                    .values()
+                    .filter(|s| ysnp::throttle::network(s.ip) == peer)
+                    .nth(NETWORK_PER_PEER - 1)
+                    .is_some()
+            {
+                return Ok(denied(None));
+            }
+        } else if self.sessions.len() >= MAX_SESSIONS
             && let Some((_, oldest)) = self.expiry.pop_first()
         {
             self.sessions.remove(&oldest);
@@ -257,7 +294,12 @@ impl Browser {
                 return Err("session refused".into());
             }
         }
-        self.sessions.insert(
+        let (sessions, expiry) = if uid == NETWORK {
+            (&mut self.network, &mut self.network_expiry)
+        } else {
+            (&mut self.sessions, &mut self.expiry)
+        };
+        sessions.insert(
             key,
             Session {
                 scope: binding.scope.into(),
@@ -268,7 +310,7 @@ impl Browser {
                 expires,
             },
         );
-        self.expiry.insert((expires, key));
+        expiry.insert((expires, key));
         let cookie = cookie(binding.scope, &token, remember.then_some(duration));
         if binding.scope.starts_with("streams:") {
             return Ok(json!([303,{"set-cookie":cookie,"location":STREAM},null]));
@@ -311,7 +353,9 @@ impl Browser {
                 });
             } else {
                 let key: Key = Sha256::digest(token).into();
-                if let Some(row) = self.sessions.remove(&key) {
+                if let Some(row) = self.network.remove(&key) {
+                    self.network_expiry.remove(&(row.expires, key));
+                } else if let Some(row) = self.sessions.remove(&key) {
                     self.expiry.remove(&(row.expires, key));
                 }
             }
@@ -1417,6 +1461,42 @@ mod tests {
             );
         }
         assert!(checks.verifier.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn network_stream_sessions_are_isolated_and_bounded() -> Result<()> {
+        let mut b = Browser::new()?;
+        let mut binding = Binding {
+            scope: "streams:1",
+            ip: IP.parse()?,
+            csrf: CSRF,
+            session: None,
+            operation: STREAM,
+            login: None,
+        };
+        let login = b.sign_in(&binding, 1, "user", false, NOW)?;
+        let token = session(binding.scope, login[1]["set-cookie"].as_str().unwrap()).unwrap();
+        for n in 0..MAX_NETWORK / NETWORK_PER_PEER {
+            for i in 1..=NETWORK_PER_PEER + 1 {
+                binding.ip = if n == 0 {
+                    IP.parse()?
+                } else {
+                    format!("2001:db8:{n}::{i}").parse()?
+                };
+                let response = b.sign_in(&binding, NETWORK, "", false, NOW)?;
+                assert_eq!(response[0] == 303, i <= NETWORK_PER_PEER);
+            }
+        }
+        binding.ip = "192.0.2.254".parse()?;
+        assert_ne!(b.sign_in(&binding, NETWORK, "", false, NOW)?[0], 303);
+        assert_eq!(b.network.len(), MAX_NETWORK);
+        assert!(b.valid(binding.scope, IP.parse()?, token, NOW));
+        let mut next = Browser::new()?;
+        next.inherit_streams(&mut b);
+        assert_eq!(next.network.len(), MAX_NETWORK);
+        next.expire(NOW + 43200);
+        assert!(next.network.is_empty() && next.network_expiry.is_empty());
         Ok(())
     }
 

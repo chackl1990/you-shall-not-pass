@@ -177,6 +177,7 @@ struct Policy {
     errors: bool,
     tls: bool,
     retention: i64,
+    limit: u64,
     interval: u64,
     markers: Vec<String>,
     labels: BTreeMap<String, String>,
@@ -283,6 +284,11 @@ impl Policy {
                 details: settings["access_log"] != false,
                 errors: settings["persist_errors"] != false,
                 tls: settings["persist_tls_rejected"] != false,
+                limit: settings["log_limit_gib"]
+                    .as_u64()
+                    .unwrap_or(5)
+                    .clamp(1, 1024)
+                    << 30,
                 retention: settings["retention"].as_i64().unwrap_or(30).clamp(1, 365),
                 interval: settings["log_interval"].as_u64().unwrap_or(30).clamp(1, 60),
                 labels,
@@ -441,6 +447,7 @@ struct State {
     no_local: bool,
     recent: VecDeque<Vec<u8>>,
     pending: Vec<Value>,
+    quota: archive::Quota,
     bytes: usize,
     dirty: bool,
     traffic: bool,
@@ -797,7 +804,7 @@ impl State {
             self.remote.submit(&batch, &p.labels);
             if p.local {
                 batch.retain(|row| row["scope"] != "login_logs");
-                archive::append(&batch, &p.labels)?;
+                self.quota.append(&batch, &p.labels, p.limit)?;
             }
         }
         self.recorded = last;
@@ -930,7 +937,12 @@ impl State {
     fn flush(&mut self, lease: &Lease, p: &Policy) -> Result<()> {
         if !self.pending.is_empty() {
             self.remote.submit(&self.pending, &p.labels);
-            if p.local && archive::append(&self.pending, &p.labels).is_err() {
+            if p.local
+                && self
+                    .quota
+                    .append(&self.pending, &p.labels, p.limit)
+                    .is_err()
+            {
                 eprintln!("Could not write access events. Check log storage.")
             }
             self.pending.clear();
@@ -1036,7 +1048,7 @@ fn prune(lease: &Lease, p: &Policy, at: i64) -> Result<()> {
         db.execute("DELETE FROM form_keys WHERE expires<=?", [at])?;
         Ok(())
     })?;
-    archive::maintain(at, p.retention)
+    archive::maintain(at, p.retention, p.limit)
 }
 pub(crate) fn retention(lease: &Lease) -> Result<()> {
     archive::directory(Path::new(archive::ROOT), true)?;
@@ -1268,6 +1280,7 @@ mod tests {
             errors: true,
             tls: true,
             retention: 30,
+            limit: 5 << 30,
             interval: 10,
             markers: config::MARKERS.split('|').map(str::to_string).collect(),
             labels: BTreeMap::from([("hosts:1".into(), "Example".into())]),

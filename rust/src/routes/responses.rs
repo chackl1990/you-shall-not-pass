@@ -89,6 +89,7 @@ fn alternate(host: &Value, mode: &str, live: bool, local: &LocalAddresses) -> Re
         .to_canonical();
     let port = number(&host[format!("{mode}_port")])?;
     if !matches!(scheme, "http" | "https")
+        || super::link_local(ip)
         || ip.is_unspecified()
         || ip.is_multicast()
         || local.listener(ip, port, live)

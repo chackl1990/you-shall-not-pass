@@ -98,7 +98,7 @@ if [ "$1" != compose ] && [ "$1" != inspect ]; then
             esac
             exit "${COMPILE:-0}" ;;
         'buildx inspect ysnp-rust-dev-half'|'container inspect buildx_buildkit_ysnp-rust-dev-half0') exit "${EXISTS:-1}" ;;
-        'buildx create --name ysnp-rust-dev-half --driver docker-container --driver-opt cpu-period=100000 --driver-opt cpu-quota='*' --driver-opt cpu-shares=2 --driver-opt restart-policy=no') exit "${CREATE:-0}" ;;
+        'buildx create --name ysnp-rust-dev-half --driver docker-container --driver-opt image=moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c --driver-opt cpu-period=100000 --driver-opt cpu-quota='*' --driver-opt cpu-shares=2 --driver-opt restart-policy=no') exit "${CREATE:-0}" ;;
         'buildx inspect --bootstrap ysnp-rust-dev-half') exit "${BOOT:-0}" ;;
         'container inspect --format {{.HostConfig.CpuQuota}} {{.HostConfig.CpuPeriod}} {{.HostConfig.CpuShares}} buildx_buildkit_ysnp-rust-dev-half0') echo "${QUOTA:-400000} 100000 ${DRIVER_SHARES:-2}" ;;
         'exec buildx_buildkit_ysnp-rust-dev-half0 cat /sys/fs/cgroup/cpu.weight') echo "${WEIGHT:-1}" ;;

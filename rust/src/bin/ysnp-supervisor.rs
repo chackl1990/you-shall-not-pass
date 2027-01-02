@@ -12,6 +12,8 @@ mod guard;
 mod releases;
 #[path = "ysnp-supervisor/runtime.rs"]
 mod runtime;
+#[path = "ysnp-supervisor/update_sandbox.rs"]
+mod update_sandbox;
 use ed25519_dalek::{Signature, VerifyingKey, pkcs8::DecodePublicKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -377,6 +379,7 @@ fn main() -> Result<()> {
             let binary = releases::maintenance::application()?.join("ysnp-management");
             operator(&binary, rest)
         }
+        [op] if op == "fetch-release" => github::fetch(),
         [op, ops @ ..] if op == "update" => update(ops),
         _ => Err("Usage: ysnp-supervisor launch run|check, run, check or update COMMAND".into()),
     }
@@ -408,7 +411,27 @@ fn update(args: &[String]) -> Result<()> {
         ),
         _ => {
             // docker compose exec starts outside the running PID 1's domain.
-            ysnp::isolation::supervisor()?;
+            if matches!(
+                args.first().map(String::as_str),
+                Some("watch" | "check" | "configure" | "stage" | "angie")
+            ) {
+                if update_sandbox::coordinator().is_err() {
+                    if args == ["watch"] {
+                        eprintln!(
+                            "Update sandbox unavailable. Update the container on the Docker host."
+                        );
+                        loop {
+                            std::thread::park();
+                        }
+                    }
+                    return Err(
+                        "Update sandbox unavailable. Update the container on the Docker host."
+                            .into(),
+                    );
+                }
+            } else {
+                ysnp::isolation::supervisor()?;
+            }
             releases::command(args, &VerifyingKey::from_public_key_pem(KEY)?)
         }
     }

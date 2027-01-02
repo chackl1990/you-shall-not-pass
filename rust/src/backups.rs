@@ -319,6 +319,7 @@ pub enum Command {
     Restore {
         name: String,
         ack: bool,
+        ack_access: bool,
     },
 }
 #[derive(Serialize, Deserialize)]
@@ -468,7 +469,11 @@ fn perform(data: &Path, lease: &Lease, actor: &str, command: Command) -> Result<
             let message = format!("Deleted backup {name}");
             (name, None, message)
         }
-        Command::Restore { name, ack: true } => {
+        Command::Restore {
+            name,
+            ack: true,
+            ack_access: true,
+        } => {
             let safety = restore::stage(data, lease, &dir, &name, actor)?;
             if data == Path::new("/data") {
                 if let Err(e) = crate::activation::restart(b'R') {

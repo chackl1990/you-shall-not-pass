@@ -68,6 +68,15 @@ fn restores_checked_data_only_and_rolls_back_an_incomplete_start() -> Result<()>
     assert!(
         s.run(Command::Restore {
             name: name.clone(),
+            ack: true,
+            ack_access: false
+        })
+        .is_err()
+    );
+    assert!(
+        s.run(Command::Restore {
+            ack_access: true,
+            name: name.clone(),
             ack: false
         })
         .is_err()
@@ -78,6 +87,7 @@ fn restores_checked_data_only_and_rolls_back_an_incomplete_start() -> Result<()>
             &s.1,
             "manager",
             Command::Restore {
+                ack_access: true,
                 name: name.clone(),
                 ack: true
             }
@@ -85,6 +95,7 @@ fn restores_checked_data_only_and_rolls_back_an_incomplete_start() -> Result<()>
         .is_err()
     );
     s.run(Command::Restore {
+        ack_access: true,
         name: name.clone(),
         ack: true,
     })?;
@@ -118,6 +129,7 @@ fn modified_archives_and_expired_confirmation_are_not_activated() -> Result<()> 
     let name = s.make()?;
     s.update()?;
     s.run(Command::Restore {
+        ack_access: true,
         name: name.clone(),
         ack: true,
     })?;

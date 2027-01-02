@@ -1980,7 +1980,7 @@ fn request_filters_share_maps_and_preserve_location_authorization() -> Result<()
             {"pattern":"/drop","case_sensitive":true,"action":"drop"},
             {"pattern":"/watch","case_sensitive":true,"action":"log"}]},
             {"id":11,"filter_default":"allow","filter_epoch":"abcdef0123456789","filter_rules":[
-            {"pattern":"*.php","case_sensitive":false,"action":"deny"},
+            {"pattern":"*.php","case_sensitive":true,"action":"deny"},
             {"pattern":"~ ^/api/v[0-9]+/","case_sensitive":true,"action":"not_found"}]}],
         "streams":[], "lists":[], "locks":[], "members":[], "user_lists":[], "certificates":[]
     }))?;
@@ -1992,6 +1992,17 @@ fn request_filters_share_maps_and_preserve_location_authorization() -> Result<()
             .count(),
         1
     );
+    // Both the original and normalized path maps must honor existing Deny rules.
+    for (token, mode) in [("deny_11_1_", "~*"), ("allow_10_2_", "~")] {
+        let entries = config
+            .lines()
+            .filter(|line| line.contains(token))
+            .collect::<Vec<_>>();
+        assert_eq!(entries.len(), 2);
+        for entry in entries {
+            assert!(entry.starts_with(&format!("\"{mode}^")), "{entry}");
+        }
+    }
     assert!(config.contains("set $ysnp_clean_filter $ysnp_clean_rf_11;"));
     assert!(config.contains("set $ysnp_clean_filter $ysnp_clean_chain_"));
     assert!(config.contains("if ($ysnp_action != $ysnp_clean_action) { return 400"));

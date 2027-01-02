@@ -37,13 +37,13 @@ Each nonempty line becomes a separate rule. The lines in a text box share the ac
 
 Switch to **Individual rules** to reorder one path, change its action or case setting, or see its own hit count. Switching back groups only adjacent rules with identical settings, preserving the evaluation order. The limit of 64 rules applies to the whole set.
 
-Expand **Example filters** and select a pattern to append a case-sensitive Deny rule. The examples only change the open draft. Use **Test path** to check it, then **Save changes** to apply it or **Cancel** to discard it.
+Expand **Example filters** and select a pattern to append a case-insensitive Deny rule. The examples only change the open draft. Use **Test path** to check it, then **Save changes** to apply it or **Cancel** to discard it.
 
 ## Block PHP files except one endpoint
 
 1. As an administrator, open **Filters → Add filter**. Name the set `PHP paths`. Leave **If no rule matches** at **Continue to the next set**.
 2. Expand **Example filters**. Under **PHP with an exception**, choose **Add both rules**.
-3. Check the order. The first rule allows exactly `/health.php`. The second denies `*.php` with **Case sensitive** cleared.
+3. Check the order. The first rule allows exactly `/health.php`. The second denies `*.php` in any letter case.
 4. Use **Test path** with `/health.php`, `/HEALTH.PHP`, `/app/index.php` and `/app/index.html`. Expect Allow, Deny, Deny and no match. Save the set.
 5. Open **Hosts → Edit → Filters**. Choose **404 · Not found** under **Response for Deny**. Select `PHP paths`, click **Add set** and move it into position with **↑** and **↓**. Test the order and save the host.
 
@@ -53,7 +53,7 @@ Administrators create, edit, test and delete sets and configure custom locations
 
 ## Path matching
 
-Angie selects the location and evaluates the normalized path (`$uri`) before replacing the upstream prefix. For a location `/reports/`, use `/reports/private/**` to match its private subtree. A source folder also remains part of the path. Query strings, headers, request methods and bodies play no part in the match. Each rule has its own **Case sensitive** switch. Clear it for **Deny** rules if the application ignores case. Otherwise `/ADMIN/users` passes a rule for `/admin/**`.
+Angie selects the location and evaluates the normalized path (`$uri`) before replacing the upstream prefix. For a location `/reports/`, use `/reports/private/**` to match its private subtree. A source folder also remains part of the path. Query strings, headers, request methods and bodies play no part in the match. **Deny** always ignores letter case, including for previously saved rules. For example, `*.php` also denies `/app/index.PHP` and `/app/index.PhP`. Other actions retain their **Case sensitive** setting. An earlier matching Allow rule still takes priority.
 
 | Pattern | Matches | Outside the match |
 | --- | --- | --- |

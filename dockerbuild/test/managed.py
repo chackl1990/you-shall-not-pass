@@ -381,13 +381,20 @@ def request_filter_editor(page, base):
     paths.last.fill("*.php\n\n*.php5")
     editor.locator('[data-layout="single"]').click()
     assert paths.count() == 3
-    editor.locator("#filter-rows input[type=checkbox]").last.check()
+    sensitive = editor.locator("#filter-rows input[type=checkbox]")
+    assert sensitive.first.is_checked() and sensitive.first.is_enabled()
+    assert sensitive.last.is_disabled() and not sensitive.last.is_checked()
+    action = editor.locator("#filter-rows select").last
+    action.select_option("allow", force=True)
+    assert sensitive.last.is_enabled() and sensitive.last.is_checked()
+    action.select_option("deny", force=True)
+    assert sensitive.last.is_disabled() and not sensitive.last.is_checked()
     editor.locator('[data-layout="list"]').click()
-    assert paths.count() == 3
+    assert paths.count() == 2
     data = json.loads(editor.locator('[name=filter_rules]').input_value())
     assert [(r["pattern"], r["action"], r["case_sensitive"]) for r in data] == [
-        ("/health.php", "allow", True), ("*.php", "deny", False), ("*.php5", "deny", True)]
-    paths.last.fill("\n".join(f"/file{i}" for i in range(63)))
+        ("/health.php", "allow", True), ("*.php", "deny", False), ("*.php5", "deny", False)]
+    paths.last.fill("\n".join(f"/file{i}" for i in range(64)))
     assert not paths.last.evaluate("field => field.checkValidity()")
     assert editor.locator("#filter-add").is_disabled()
     print("PASS request filter overlay, example, per-rule settings and list limit")

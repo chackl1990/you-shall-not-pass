@@ -129,6 +129,9 @@
 
   if (rules) {
     const original = JSON.parse(rules.value);
+    for (const rule of original) {
+      if (rule.action === 'deny') rule.case_sensitive = false;
+    }
     const counts = JSON.parse(rules.dataset.hits) || {};
     const container = form.querySelector('#filter-rules');
     const list = container.querySelector('#filter-rows');
@@ -137,7 +140,7 @@
     const examples = container.querySelector('#filter-examples');
     const pair = examples.querySelector('#filter-php-example');
     const limit = 64;
-    const deny = pattern => ({pattern, action: 'deny', case_sensitive: true});
+    const deny = pattern => ({pattern, action: 'deny', case_sensitive: false});
     const sameOptions = (a, b) => a.action === b.action && a.case_sensitive === b.case_sensitive && a.target === b.target;
     let multiline = true;
     let groups = [];
@@ -226,6 +229,7 @@
         const sensitive = add(match, 'input', 'form-check-input');
         sensitive.type = 'checkbox';
         sensitive.checked = item.case_sensitive;
+        sensitive.disabled = item.action === 'deny';
         add(match, 'span', 'form-check-label', 'Case sensitive');
         const line = add(card, 'label', 'form-label mt-2', 'Local path or HTTPS URL');
         const target = add(line, 'input', 'form-control mt-1');
@@ -235,7 +239,11 @@
         line.hidden = !target.required;
         function edit() {
           item.pattern = pattern.value;
+          // Keep Allow exceptions narrow when editing a former Deny rule.
+          if (item.action === 'deny' && action.value !== 'deny') sensitive.checked = true;
           item.action = action.value;
+          sensitive.disabled = item.action === 'deny';
+          if (sensitive.disabled) sensitive.checked = false;
           item.case_sensitive = sensitive.checked;
           line.hidden = item.action !== 'redirect';
           target.required = !line.hidden;
@@ -272,7 +280,7 @@
       const sample = event.target.closest('button');
       if (!sample) return;
       const extra = sample === pair
-        ? [{pattern: '/health.php', action: 'allow', case_sensitive: true}, {...deny('*.php'), case_sensitive: false}]
+        ? [{pattern: '/health.php', action: 'allow', case_sensitive: true}, deny('*.php')]
         : [deny(sample.dataset.example)];
       // Only replace an untouched placeholder. Keep every other draft in place.
       const last = groups.at(-1);

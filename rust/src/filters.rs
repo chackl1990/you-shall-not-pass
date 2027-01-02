@@ -183,7 +183,11 @@ fn compile(row: &Value, verify: bool) -> Result<Vec<Compiled>> {
         .enumerate()
         .map(|(i, raw)| {
             let parse = || -> Result<Compiled> {
-                let rule: Rule = serde_json::from_value(raw.clone())?;
+                let mut rule: Rule = serde_json::from_value(raw.clone())?;
+                // Apply the same semantics to drafts and previously saved sets.
+                if rule.action == "deny" {
+                    rule.case_sensitive = false;
+                }
                 check_target(&rule)?;
                 let regex = expression(&rule.pattern)?;
                 if verify {
@@ -527,6 +531,33 @@ mod tests {
         }
         Ok(())
     }
+    #[test]
+    fn deny_ignores_case_without_widening_allow_exceptions() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        let mut draft = json!({"filter_default":"allow","filter_rules":[
+            {"action":"allow","case_sensitive":true,"pattern":"/health.php"},
+            {"action":"deny","case_sensitive":true,"pattern":"*.php"},
+            {"action":"deny","case_sensitive":true,"pattern":"/Admin/**"},
+            {"action":"deny","case_sensitive":true,"pattern":"~ ^/private/"}
+        ]});
+        for path in [
+            "/index.php",
+            "/INDEX.PHP",
+            "/sub/page.PhP",
+            "/HEALTH.PHP",
+            "/admin/x",
+            "/PRIVATE/x",
+        ] {
+            draft["path"] = json!(path);
+            assert_eq!(test(&db, &draft)?["action"], "deny", "{path}");
+        }
+        for path in ["/health.php", "/index.php.txt", "/app/index.html"] {
+            draft["path"] = json!(path);
+            assert_eq!(test(&db, &draft)?["action"], "allow", "{path}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn invalid_patterns_targets_and_orders() {
         let mut row = json!({"name":"Test","filter_default":"allow","filter_rules":[{"action":"deny","case_sensitive":true,"pattern":""}]});

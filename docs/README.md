@@ -50,7 +50,7 @@ Follow [the request path](architecture.md#request-path) to see how Angie and the
 - [Login limits and protection against account lockout](login-throttling.md)
 - [Local recovery](recovery.md)
 - [Security hardening validation](security-hardening.md)
-- [Anonymized security audit for v0.1.0](security-audit-v0.1.0.md)
+- [Anonymized security audit for v0.1.9](security-audit-v0.1.9.md)
 
 ### Routing and certificates
 

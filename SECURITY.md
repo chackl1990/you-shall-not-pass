@@ -73,7 +73,7 @@ A provider timeout, interrupted order or changed panel can leave records behind.
 
 ## AI-assisted development and security
 
-The [anonymized security audit for v0.1.0](docs/security-audit-v0.1.0.md) documents the December 31, 2026 review of the public login forms and Angie OSS. The report distinguishes observations confirmed against the source or build from those based on code inspection alone.
+The [anonymized security audit for v0.1.9](docs/security-audit-v0.1.9.md) covers the January 2, 2027 follow-up review. It separates the reviewed fixes from a later addendum and lists remaining risks and test limits. The reviewer also authored the corrections. The report does not establish which fixes shipped in the tagged release.
 
 Three AI-assisted repository security scans with OpenAI Codex Security were completed on December 23, 2026, on earlier development revisions. Multiple AI systems and manual checks have also informed ongoing hardening, particularly of the public application and stream authorization forms and the management login forms.
 

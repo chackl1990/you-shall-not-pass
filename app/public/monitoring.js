@@ -108,7 +108,7 @@
     body.replaceChildren();
     if (!rows.length) {
       const cell = body.insertRow().insertCell();
-      cell.colSpan = 5;
+      cell.colSpan = 6;
       cell.className = 'text-center text-secondary';
       cell.textContent = countries ? 'No events recorded' : 'No current sample';
     }
@@ -118,7 +118,7 @@
       label.className = 'text-start';
       label.textContent = countryName(code);
       label.title = code;
-      for (const field of ['tls_rejected', 'unassigned_http', 'host_4xx', 'host_5xx']) {
+      for (const field of ['tls_rejected', 'unassigned_http', 'host_2xx', 'host_4xx', 'host_5xx']) {
         const cell = row.insertCell();
         cell.dataset.sortValue = counts[field];
         cell.textContent = number.format(counts[field]);

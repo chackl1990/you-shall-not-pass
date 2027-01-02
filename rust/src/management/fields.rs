@@ -39,7 +39,7 @@ pub(crate) fn visible(key: &str, admin: bool) -> bool {
                 | "udp"
                 | "proxy_request_buffering"
         )
-        || (!ADMIN.contains(&key) && key != "advanced_http")
+        || (!key.starts_with("vl_") && !ADMIN.contains(&key) && key != "advanced_http")
 }
 
 pub const ROUTINE: &[&str] = &[
@@ -51,6 +51,22 @@ pub const ROUTINE: &[&str] = &[
     "access_log_paths",
 ];
 pub const BOOL: &[&str] = &[
+    "vl_enabled",
+    "vl_send",
+    "vl_read",
+    "vl_local",
+    "vl_verify",
+    "vl_access_allow",
+    "vl_access_blocked",
+    "vl_default",
+    "vl_tls_rejected",
+    "vl_errors",
+    "vl_login_logs",
+    "vl_audit",
+    "vl_acme",
+    "vl_management",
+    "vl_public",
+    "vl_relay",
     "upstream_insecure",
     "upstream_verify",
     "admin_remember",
@@ -266,6 +282,30 @@ pub fn keys(kind: &str) -> &'static [&'static str] {
             "description",
         ],
         "settings" => &[
+            "vl_enabled",
+            "vl_send",
+            "vl_read",
+            "vl_local",
+            "vl_verify",
+            "vl_instance",
+            "vl_url",
+            "vl_read_url",
+            "vl_account",
+            "vl_project",
+            "vl_auth",
+            "vl_username",
+            "vl_ca",
+            "vl_access_allow",
+            "vl_access_blocked",
+            "vl_default",
+            "vl_tls_rejected",
+            "vl_errors",
+            "vl_login_logs",
+            "vl_audit",
+            "vl_acme",
+            "vl_management",
+            "vl_public",
+            "vl_relay",
             "blocked_response",
             "login_delay",
             "admin_remember",
@@ -306,6 +346,31 @@ pub fn keys(kind: &str) -> &'static [&'static str] {
 }
 pub fn label(key: &str) -> String {
     match key {
+        "vl_enabled" => "Enable VictoriaLogs".into(),
+        "vl_send" => "Send logs to VictoriaLogs".into(),
+        "vl_read" => "Read logs from VictoriaLogs".into(),
+        "vl_local" => "Store detailed logs locally".into(),
+        "vl_verify" => "Verify TLS certificate".into(),
+        "vl_instance" => "Instance".into(),
+        "vl_url" => "Write URL / single-node URL".into(),
+        "vl_read_url" => "Read URL (optional)".into(),
+        "vl_account" => "AccountID (optional)".into(),
+        "vl_project" => "ProjectID (optional)".into(),
+        "vl_auth" => "Authentication".into(),
+        "vl_username" => "Basic username".into(),
+        "vl_ca" => "Custom CA certificates (PEM, optional)".into(),
+        "vl_access_allow" => "Access Allowed".into(),
+        "vl_access_blocked" => "Access Blocked".into(),
+        "vl_default" => "Unassigned HTTP".into(),
+        "vl_tls_rejected" => "Rejected TLS".into(),
+        "vl_errors" => "Angie errors".into(),
+        "vl_login_logs" => "Sign-ins".into(),
+        "vl_audit" => "Changes".into(),
+        "vl_acme" => "Certificates".into(),
+        "vl_management" => "Management".into(),
+        "vl_public" => "Public login".into(),
+        "vl_relay" => "Stream relay".into(),
+
         "access_log_redact_terms" => "Additional URL redaction terms".into(),
         "acme_port" => "HTTP challenge destination port".into(),
         "admin" => "Administrator".into(),

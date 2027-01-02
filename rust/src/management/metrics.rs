@@ -81,6 +81,9 @@ pub fn apply(data: &Path, lease: &Lease, name: &str, command: Change) -> Result<
                 }
             }
             view["lists"] = json!(choices);
+            if settings["vl_enabled"] == true && settings["vl_send"] != false {
+                view["victoria"] = crate::logbook::counters()["victoria"].clone();
+            }
             Ok(view)
         });
     }

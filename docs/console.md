@@ -89,11 +89,15 @@ Administrators can open **Operations → Monitoring** to copy the generated key 
 
 ## Text logs
 
-**Logs** reads the [archives in `/data/logs`](monitoring.md#saving-access-events). Managers can inspect events in their assigned scope. Administrators can also review service errors, certificate activity and historical logs carried forward from an older installation. Keep access archives private.
+For remote logs, configure [Settings → VictoriaLogs](victorialogs.md). Remote reads use the configured instance and never substitute local results. Use **Logs** for sign-in and certificate detail in this mode.
 
-The newest entries appear at the bottom. Turn off **Auto-scroll** to keep your reading position during refreshes. The browser remembers this setting across log tabs. Access events refresh on the interval set under **Settings → Angie**, other text logs every five seconds.
+By default, **Logs** reads the [archives in `/data/logs`](monitoring.md#saving-access-events). Managers can inspect events in their assigned scope. Administrators can also review service errors, certificate activity and historical logs carried forward from an older installation. Keep access archives private.
 
-In **Logs → Access**, [search by country, URL or status](monitoring.md#searching-access-logs). For example, `AT /api 5xx | DE 404` matches Austrian server errors under `/api` or German 404 responses. The info icon explains how to combine terms.
+The newest entries appear at the bottom. Turn off **Follow** to keep your reading position during refreshes. Every text log opens with **Follow** enabled, including **Unassigned HTTP**. Access events refresh on the interval set under **Settings → Angie**, other text logs every five seconds.
+
+Administrators can select **Management** under **Logs → Access → Scope** to inspect console requests. **Logs → Management** contains only internal Rust service notices. Both are restricted to administrators.
+
+In **Logs → Access**, select **All**, **Blocked** or **Allowed** under **Decision** and [search by country, URL or status](monitoring.md#searching-access-logs). For example, `AT /api 5xx | DE 404` matches Austrian server errors under `/api` or German 404 responses. The info icon explains how to combine terms.
 
 ## Trusted reverse proxies
 
@@ -105,8 +109,8 @@ Only trust proxies that sanitize forwarding headers. The gateway walks X-Forward
 
 The signed-in sidebar shows the running application’s package version (for example, **v0.1.4**), Rust compiler version and Angie version. **Updates → Running** also shows the full Git revision when available. Local builds use the version in `rust/Cargo.toml`. Staging a release leaves the running version unchanged until activation. Public sign-in pages omit the version panel.
 
-Text log windows have a dedicated vertical scrollbar. **Logs → Sign-ins** shows management and service sign-ins in a table with result filters and lock controls. All other log tabs, including **Changes**, display up to 500 matching entries as text, oldest first. Turn off **Auto-scroll** to read earlier entries while updates continue. The scope filter also applies to configuration changes.
+Text log windows have a dedicated vertical scrollbar. **Logs → Sign-ins** shows management and service sign-ins in a table with result filters and lock controls. All other log tabs, including **Changes**, display up to 500 matching entries as text, oldest first. Turn off **Follow** to read earlier entries while updates continue. The scope filter also applies to configuration changes.
 
-**Logs → Access** shows the original UTC lines from each service’s daily file in `/data/logs`. Use **Load older entries** to read rotated files and **Return to latest** to resume live refresh. Use **General → Persist access logs** on each host or stream. This switch defaults to on, as do the separate **Unassigned HTTP** and **TLS rejected** switches under **Monitoring**. Monitoring must be active. Turning persistence off leaves earlier lines available until expiry. See [saving access events](monitoring.md#saving-access-events) for filtering, retention and disk usage.
+With local reads, **Access** shows the original UTC lines from each service’s daily file in `/data/logs`. Use **Load older entries** to read rotated files and **Return to latest** to resume live refresh. Use **General → Persist access logs** on each host or stream. This switch defaults to on, as do the separate **Unassigned HTTP** and **TLS rejected** switches under **Monitoring**. Monitoring must be active. Turning persistence off leaves earlier lines available until expiry. See [saving access events](monitoring.md#saving-access-events) for filtering, retention and disk usage.
 
-On **Certificates**, expand **Certificate checks · ACME & DNS request log** to see up to 500 events from the current UTC day, oldest first. Use **Refresh log** to load new events. The window shares the **Auto-scroll** setting with **Logs**. Turn it off to keep your scroll position when refreshing.
+On **Certificates**, expand **Certificate checks · ACME & DNS request log** to see up to 500 events from the current UTC day, oldest first. Use **Refresh log** to load new events. The window opens at the latest entry.

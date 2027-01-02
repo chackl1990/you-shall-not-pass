@@ -449,6 +449,17 @@ pub(super) fn change(root: &Path, key: &VerifyingKey, op: &str, args: &[String])
             publish(&state)?;
             println!("Verified Angie {version}. Restart Angie to activate.");
         }
+        ("interval", [hours]) => {
+            let hours = hours.parse::<u16>()?;
+            if !(1..=168).contains(&hours) {
+                return Err("select one to 168 hours".into());
+            }
+            state.info.hours = Some(hours);
+            save(root, &state)?;
+            publish(&state)?;
+            wake();
+            println!("Update check interval saved ({hours} hours).");
+        }
         ("configure", [hours, source @ ..]) => {
             let hours = hours.parse::<u16>()?;
             if !(1..=168).contains(&hours) {

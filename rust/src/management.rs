@@ -191,12 +191,16 @@ impl Context<'_> {
         }
         Ok(row)
     }
-    pub fn put(
+    pub fn put(&self, kind: &str, attrs: Value, review: bool, confirmed: bool) -> Result<Value> {
+        self.put_with_secret(kind, attrs, review, confirmed, "")
+    }
+    fn put_with_secret(
         &self,
         kind: &str,
         mut attrs: Value,
         review: bool,
         confirmed: bool,
+        secret: &str,
     ) -> Result<Value> {
         if !KINDS.contains(&kind) || !attrs.is_object() {
             return Err("invalid resource".into());
@@ -380,6 +384,7 @@ impl Context<'_> {
                 if attrs.get("advanced_http").is_some() {
                     row.as_object_mut().unwrap().remove("startup_recovery");
                 }
+                crate::logbook::victoria::configure(&mut row, &old, self.key, secret)?;
                 self.validate_settings(&mut row)?;
                 if old["geoip_source"] != row["geoip_source"]
                     || old["geoip_url"] != row["geoip_url"]
@@ -692,7 +697,7 @@ pub fn execute(dir: &Path, lease: &Lease, name: &str, kind: &str, change: Change
                     }
                     attrs["management_domain"] = json!(domain);
                 }
-                let saved = ctx.put(kind, attrs, review, confirmed)?;
+                let saved = ctx.put_with_secret(kind, attrs, review, confirmed, &password)?;
                 // Compare the validated output inside the write transaction.
                 // The log policy and actual routes still require a full apply.
                 if resource(kind) && !old.is_null() {

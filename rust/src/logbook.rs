@@ -3,45 +3,62 @@ use crate::Result;
 use serde_json::Value;
 use std::{
     fs::File,
-    io::{BufRead, BufReader, ErrorKind, Read},
+    io::{ErrorKind, Read},
     os::unix::fs::OpenOptionsExt,
 };
 pub const EVENTS: &str = "/run/ysnp-jobs/http.log";
 pub const MAX_BYTES: u64 = 4 * 1024 * 1024;
 pub fn recent_http() -> Result<Vec<Value>> {
+    let mut out = Vec::new();
+    visit_recent(|row| {
+        out.push(row);
+        Ok(true)
+    })?;
+    Ok(out)
+}
+fn visit_recent(mut visit: impl FnMut(Value) -> Result<bool>) -> Result<()> {
     let file = match File::options()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW)
         .open(EVENTS)
     {
         Ok(f) => f,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e.into()),
     };
     if !file.metadata()?.is_file() {
         return Err("invalid log".into());
     }
-    let mut out = Vec::new();
-    for line in BufReader::new(file.take(MAX_BYTES)).lines() {
-        let line = line?;
-        if line.len() <= 4096
-            && let Ok(v) = serde_json::from_str::<Value>(&line)
-            && v.is_object()
+    let mut data = Vec::new();
+    file.take(MAX_BYTES).read_to_end(&mut data)?;
+    for line in data.rsplit(|b| *b == b'\n') {
+        if !line.is_empty()
+            && line.len() <= 4096
+            && let Ok(row) = serde_json::from_slice::<Value>(line)
+            && row.is_object()
+            && !visit(row)?
         {
-            out.push(v);
+            break;
         }
     }
-    out.reverse();
-    Ok(out)
+    Ok(())
 }
 
 // Events go to an isolated local consumer. Sending cannot stall admission
 // when monitoring is busy or disabled. Only projected stream data is sent.
 pub fn stream(msg: &Value) {
-    if let Ok(data) = serde_json::to_vec(msg)
+    // Keep an unconnected sender. send_to resolves the current socket
+    // even after an independent collector restart.
+    static SENDER: std::sync::OnceLock<UnixDatagram> = std::sync::OnceLock::new();
+    if SENDER.get().is_none()
+        && let Ok(socket) = UnixDatagram::unbound()
+        && socket.set_nonblocking(true).is_ok()
+    {
+        let _ = SENDER.set(socket);
+    }
+    if let Some(sender) = SENDER.get()
+        && let Ok(data) = serde_json::to_vec(msg)
         && data.len() <= 2048
-        && let Ok(sender) = UnixDatagram::unbound()
-        && sender.set_nonblocking(true).is_ok()
     {
         let _ = sender.send_to(&data, STREAM_SOCKET);
     }
@@ -92,6 +109,7 @@ mod config;
 mod diagnostic;
 mod receiver;
 mod search;
+pub mod victoria;
 mod view;
 pub use config::directives;
 pub(crate) use receiver::retention;
@@ -162,10 +180,28 @@ pub(super) fn day(at: i64) -> Result<String> {
 pub fn stamp(at: i64) -> Result<String> {
     let d = time::OffsetDateTime::from_unix_timestamp(at)?;
     Ok(format!(
-        "{}T{:02}:{:02}:{:02}Z",
-        day(at)?,
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+        d.year(),
+        u8::from(d.month()),
+        d.day(),
         d.hour(),
         d.minute(),
         d.second()
     ))
+}
+
+// Most records in a batch share the same UTC second.
+#[derive(Default)]
+struct Timestamp {
+    at: Option<i64>,
+    text: String,
+}
+impl Timestamp {
+    fn get(&mut self, at: i64) -> Result<&str> {
+        if self.at != Some(at) {
+            self.text = stamp(at)?;
+            self.at = Some(at);
+        }
+        Ok(&self.text)
+    }
 }

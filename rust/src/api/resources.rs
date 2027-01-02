@@ -526,6 +526,7 @@ impl Api<'_> {
     pub(super) fn index(&self, endpoint: &str, n: Option<i64>) -> Result<Value> {
         self.require_admin()?;
         let kind = if endpoint == "audit-log" {
+            require(!crate::logbook::victoria::remote_reads(self.db())?, 503)?;
             "audit"
         } else {
             endpoint

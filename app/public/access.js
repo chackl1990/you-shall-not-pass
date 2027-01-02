@@ -189,7 +189,7 @@
   }
 
   const filters = document.getElementById('log-filters')
-  filters?.querySelector('select[name="scope"]').addEventListener('change', () => filters.requestSubmit())
+  filters?.querySelector('select[name="scope"]')?.addEventListener('change', () => filters.requestSubmit())
   filters?.addEventListener('formdata', ({formData}) => {
     if (formData.get('search') === '') formData.delete('search')
   })
@@ -274,33 +274,21 @@
   const follow = document.getElementById('log-follow');
   const box = follow && document.getElementById(follow.getAttribute('aria-controls'));
   if (!box) return;
-  // The control still works for the current page if browser storage is blocked.
-  try { follow.checked = localStorage.getItem('log-follow') !== 'off'; } catch {}
-  const scroll = () => { if (follow.checked) box.scrollTop = box.scrollHeight; };
-  follow.addEventListener('change', () => {
-    try { localStorage.setItem('log-follow', follow.checked ? 'on' : 'off'); } catch {}
-    scroll();
-  });
-  scroll();
-  // The certificate log starts collapsed and refreshes only on request.
-  box.closest('details')?.addEventListener('toggle', scroll);
-  const reload = document.getElementById('certificate-log-refresh');
-  if (reload) {
-    try {
-      const top = sessionStorage.getItem('certificate-log-top');
-      sessionStorage.removeItem('certificate-log-top');
-      if (!follow.checked && top !== null) box.scrollTop = Number(top);
-    } catch {}
-    reload.addEventListener('click', () => {
-      if (!follow.checked) {
-        try { sessionStorage.setItem('certificate-log-top', String(box.scrollTop)); } catch {}
-      }
-    });
-    return;
-  }
+  // Every log opens at the latest entry, even after history restoration or
+  // a late font/layout change. Pausing Follow affects only this view.
+  let stopped = false;
+  const scroll = () => {
+    if (follow.checked && !stopped) box.scrollTop = box.scrollHeight;
+  };
+  const latest = () => requestAnimationFrame(scroll);
+  follow.checked = true;
+  follow.addEventListener('change', latest);
+  window.addEventListener('pageshow', latest);
+  document.fonts.ready.then(latest);
+  new ResizeObserver(latest).observe(box);
+  latest();
   const status = document.getElementById('log-status');
   const older = document.getElementById('log-older');
-  let stopped = false;
   let cursor = older?.dataset.cursor || '';
   let historyStarted = false;
   older?.addEventListener('click', async () => {
@@ -335,9 +323,25 @@
   url.searchParams.set('format', 'lines');
   url.searchParams.set('window', '1');
   const delay = Number(box.dataset.interval) * 1000;
+  let revision = box.dataset.revision || '';
+  let timer;
+  let fetching = false;
+  function schedule(wait) {
+    clearTimeout(timer);
+    if (!document.hidden && !stopped && !fetching) timer = setTimeout(refresh, wait);
+  }
+  document.addEventListener('visibilitychange', () => schedule(0));
   async function refresh() {
     try {
       if (stopped || document.hidden) return;
+      fetching = true;
+      if (revision) {
+        url.searchParams.set('revision', revision);
+        url.searchParams.set('cursor', cursor);
+      } else {
+        url.searchParams.delete('revision');
+        url.searchParams.delete('cursor');
+      }
       const response = await fetch(url, {redirect:'error', cache:'no-store'});
       if (response.status === 204) {
         stopped = true;
@@ -347,20 +351,25 @@
       if (!response.ok) throw new Error();
       const page = await response.json();
       if (stopped) return;
+      if (page.unchanged) return;
+      revision = page.revision || '';
       const lines = page.lines;
       cursor = page.cursor;
       const text = lines.length ? lines.map(([, line]) => line).join('') : 'No matching records.';
       if (box.textContent !== text) {
         const top = box.scrollTop;
         box.textContent = text;
-        box.scrollTop = follow.checked ? box.scrollHeight : top;
+        if (follow.checked) latest();
+        else box.scrollTop = top;
       }
       status.textContent = lines.length + ' entries · Updated ' + new Date().toLocaleTimeString();
     } catch {
-      status.textContent = 'Refresh failed. Retrying…';
+      revision = '';
+      if (!stopped) status.textContent = 'Refresh failed. Retrying…';
     } finally {
-      if (!stopped) setTimeout(refresh, delay);
+      fetching = false;
+      schedule(delay);
     }
   }
-  setTimeout(refresh, delay);
+  schedule(delay);
 })();

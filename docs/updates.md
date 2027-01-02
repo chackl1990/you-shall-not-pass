@@ -77,7 +77,7 @@ docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revisi
 >
 > The patch is temporary. On the Docker host, [build or pull the patched image and recreate the container](#replace-the-container-image) as soon as possible. Restarting the existing container alone leaves the old image in place. Check the running version and the selected update after replacement.
 
-Open **Updates** as an administrator. Review the running revision, the verified target and the selection for the next startup. Choose **Latest release**, **Latest pre-release** or **Custom release** with a published tag. The check interval is 1–168 hours and defaults to 6. **Check now** refreshes eligibility. Automatic checks report availability only.
+Open **Updates** as an administrator. Review the running revision, the verified target and the selection for the next startup. Choose **Latest release**, **Latest pre-release** or **Custom release** with a published tag. The check interval is 1–168 hours and defaults to 6. **Save interval** stores only the hours. It preserves the saved source and last check, and does not request a manual check. **Check now** refreshes eligibility. Automatic checks report availability only.
 
 If an older installation saved the retired `main` channel, the updated supervisor switches to **Latest release** at startup and clears the previous check result. This preserves the selected build, rollback selection, version threshold and check interval. On an older supervisor, save a supported source and run a fresh check. To install unpublished changes from the `main` branch, [rebuild the image](#replace-the-container-image).
 

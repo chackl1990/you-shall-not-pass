@@ -274,6 +274,15 @@ impl Request {
             } => writer()?.write(data, |db, _| {
                 managed::admin(db, name)?;
                 let action = match task.as_str() {
+                    "interval" if (1..=168).contains(&hours) => {
+                        let mut settings = managed::all(db, "updates")?
+                            .into_iter()
+                            .next()
+                            .unwrap_or(json!({}));
+                        settings["interval_hours"] = json!(hours);
+                        managed::save(db, "updates", &mut settings)?;
+                        "Saved update check interval"
+                    }
                     "check" => {
                         if !(1..=168).contains(&hours)
                             || !matches!(source.as_str(), "latest" | "preview" | "custom")
@@ -309,9 +318,7 @@ impl Request {
                 ysnp::management::account::action(data, writer()?, name, &stamp, command)
             }
             Attempt { .. } => unreachable!(),
-            Logs { query } => {
-                store::verified_read(data, |db| ysnp::logbook::activity(db, name, &query))
-            }
+            Logs { query } => ysnp::logbook::victoria::logs(data, name, &query),
             Monitoring { command } => {
                 ysnp::management::metrics::apply(data, writer()?, name, command)
             }
@@ -553,6 +560,13 @@ pub(super) fn command() -> Result<()> {
     ) {
         files.push(("/data/certificates", ysnp::certificates::renewal::FILES));
     }
+    if matches!(request.operation, Operation::Logs { .. }) {
+        for path in ["/etc/hosts", "/etc/resolv.conf"] {
+            if Path::new(path).is_file() {
+                files.push((path, 4))
+            }
+        }
+    }
     if matches!(request.operation, Operation::Logs { .. }) && Path::new("/data/logs").is_dir() {
         files.push(("/data/logs", 4 | 8));
     }
@@ -562,6 +576,7 @@ pub(super) fn command() -> Result<()> {
     if matches!(
         request.operation,
         Operation::Api { .. }
+            | Operation::Monitoring { .. }
             | Operation::Logs { .. }
             | Operation::History { .. }
             | Operation::Live

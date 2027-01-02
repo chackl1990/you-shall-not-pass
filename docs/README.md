@@ -63,6 +63,7 @@ Follow [the request path](architecture.md#request-path) to see how Angie and the
 ### Operations
 
 - [Angie monitoring](monitoring.md)
+- [VictoriaLogs](victorialogs.md)
 - [Backup and restore](backup.md)
 - [Application updates](updates.md)
 - [Management scheduling](management-timers.md)

@@ -16,7 +16,7 @@ const FIELDS: &[&str] = &[
     "subrequest",
 ];
 
-pub(super) fn payload<'a>(raw: &'a [u8], tag: &str) -> Option<&'a str> {
+pub(super) fn payload(raw: &[u8]) -> Option<(&str, &str)> {
     let s = std::str::from_utf8(raw).ok()?;
     let (pri, body) = s.strip_prefix('<')?.split_once('>')?;
     if !(1..=3).contains(&pri.len()) || pri.parse::<u8>().ok()? > 191 {
@@ -28,11 +28,8 @@ pub(super) fn payload<'a>(raw: &'a [u8], tag: &str) -> Option<&'a str> {
     {
         return None;
     }
-    body.get(15..)?
-        .strip_prefix(' ')?
-        .strip_prefix(tag)?
-        .strip_prefix(": ")
-        .map(str::trim_end)
+    let (tag, text) = body.get(15..)?.strip_prefix(' ')?.split_once(": ")?;
+    Some((tag, text.trim_end()))
 }
 
 pub(super) fn hello(raw: &str) -> Option<(u64, u64, String)> {
@@ -88,10 +85,15 @@ pub(super) fn parse(text: &str) -> Option<Diagnostic<'_>> {
     } else {
         (None, raw)
     };
-    let offset = FIELDS
-        .iter()
-        .filter_map(|k| body.find(&format!(", {k}: ")))
-        .min()
+    let offset = body
+        .match_indices(", ")
+        .find_map(|(offset, _)| {
+            let rest = &body[offset + 2..];
+            FIELDS
+                .iter()
+                .any(|key| rest.strip_prefix(key).is_some_and(|s| s.starts_with(": ")))
+                .then_some(offset)
+        })
         .unwrap_or(body.len());
     let (message, mut more) = body.split_at(offset);
     let mut fields = BTreeMap::new();
@@ -139,7 +141,7 @@ const DETAILS: &[(&str, &str)] = &[
         "Proxy headers do not fit the configured hash limits",
     ),
     (
-        "empty URI in redirect to named location",
+        "empty uri in redirect to named location",
         "The error handler had no request URI",
     ),
     ("connection refused", "Connection refused"),
@@ -187,7 +189,7 @@ const PHASES: &[(&str, &str)] = &[
     ),
     ("while reading upstream", "Reading response body"),
     ("while sending request to upstream", "Sending request"),
-    ("while SSL handshaking", "TLS handshake"),
+    ("while ssl handshaking", "TLS handshake"),
     ("while reading client request", "Reading client request"),
 ];
 const HINTS: &[(&str, &str)] = &[
@@ -600,6 +602,9 @@ impl Diagnostic<'_> {
     pub(super) fn server(&self) -> &str {
         self.fields.get("server").copied().unwrap_or("")
     }
+    pub(super) fn category(&self) -> &'static str {
+        category(&self.message.to_ascii_lowercase())
+    }
     pub(super) fn render(
         &self,
         at: i64,
@@ -613,7 +618,7 @@ impl Diagnostic<'_> {
         let label = |table: &[(&str, &'static str)]| {
             table
                 .iter()
-                .find_map(|(k, v)| lower.contains(&k.to_ascii_lowercase()).then_some(*v))
+                .find_map(|(k, v)| lower.contains(k).then_some(*v))
         };
         let hint = HINTS.iter().find_map(|(k, v)| (*k == kind).then_some(*v));
         let mut line = format!("[{}] {}#{}:", self.severity, self.pid, self.tid);

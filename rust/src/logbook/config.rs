@@ -33,6 +33,33 @@ pub fn markers(s: &Value) -> Result<Vec<String>> {
     }
     Ok(extra)
 }
+// Only these fixed route names may leave Angie for console requests.
+// Omit query parameters, dynamic identifiers, private paths and form data.
+pub(super) const ADMIN_PATHS: &[&str] = &[
+    "/",
+    "/login",
+    "/login/challenge",
+    "/_gate/setup",
+    "/_gate/verify",
+    "/_gate/logout",
+    "/account",
+    "/hosts",
+    "/streams",
+    "/filters",
+    "/lists",
+    "/users",
+    "/user_lists",
+    "/certificates",
+    "/dns-providers",
+    "/config",
+    "/logs",
+    "/locks",
+    "/settings",
+    "/monitoring",
+    "/updates",
+    "/backups",
+    "/diagnostics",
+];
 const FORMAT: &str = r#"
 map $request_uri $event_input {
   default /[redacted];
@@ -58,8 +85,13 @@ map $host $unassigned_name {
   default /;
   "~^(?=[a-z0-9.-]{1,253}$)(?=[0-9.-]*[a-z])[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:[.][a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$" $host;
 }
+map $uri $ysnp_admin_path {
+  default /[redacted];
+  @ADMIN_PATHS@
+}
 map $gate_log_scope $event_url {
   default $assigned_url;
+  admin $ysnp_admin_path;
   ~^default$ @UNASSIGNED@;
 }
 map $gate_log_scope $event_details {
@@ -102,9 +134,13 @@ map $ysnp_reason $event_block {
   default_deny default_deny;
   source_unavailable source_unavailable;
 }
+map $arg_format $ysnp_log_navigation { default 1; lines 0; history 0; }
 map "$gate_log_scope:$uri" $event_needed {
   default 1;
   "admin:/metrics" 0;
+  "admin:/logs" $ysnp_log_navigation;
+  "admin:/monitoring/history" 0;
+  ~^admin:/(?:_gate|login)/.*[.](?:js|css|woff2|svg|ico)$ 0;
   "admin:/monitoring/live" 0;
 }
 log_format safe escape=json '{"scope":"$gate_log_scope","ip":"$event_ip","method":"$event_method","bytes":$body_bytes_sent,"duration":$request_time,"long_lived":$log_long_lived,"status":$status,"url":"$event_url","received":$request_length,"source":"$log_source","scheme":"$log_protocol$log_proxy_suffix","block":"$event_block"@FILTER@}';
@@ -176,7 +212,13 @@ pub fn directives(data: &GatewayData, filtered: bool) -> Result<String> {
             writeln!(urls, "{kind}:{n} \"$scheme://$forward_host{suffix}\";")?;
         }
     }
+    let admin_paths = ADMIN_PATHS
+        .iter()
+        .map(|path| format!("{path} {path};"))
+        .collect::<Vec<_>>()
+        .join("\n  ");
     Ok(FORMAT
+        .replace("@ADMIN_PATHS@", &admin_paths)
         .replace(
             "@FILTER@",
             if filtered {

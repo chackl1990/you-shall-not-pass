@@ -156,11 +156,11 @@ fn content(e: &Editor<'_>, v: &Value, message: &str) -> Result<String> {
 <dt class="col-sm-3">Last check</dt><dd class="col-sm-9">{}</dd>
 <dt class="col-sm-3">Verified target</dt><dd class="col-sm-9 text-break">{} · {}</dd>
 <dt class="col-sm-3">Next startup</dt><dd class="col-sm-9 text-break">{}</dd></dl>
-<form action="/updates" method="post" class="row g-2 align-items-end">{}<input type="hidden" name="action" value="check">
+<form action="/updates" method="post" class="row g-2 align-items-end">{}
 <div class="col-md-4"><label class="form-label">Source<select class="form-select" name="source" id="update-source">{options}</select></label></div>
 <div class="col-md-3" id="release-tag"><label class="form-label">Custom tag<input id="update-tag" type="text" class="form-control" name="tag" placeholder="v1.2.3" maxlength="128" value="{}"></label></div>
 <div class="col-md-3"><label class="form-label">Check interval (hours)<input type="number" class="form-control" min="1" max="168" name="interval_hours" required value="{}"></label></div>
-<div class="col-md-2 mb-2"><button class="btn btn-primary" type="submit" {disabled}>Check now</button></div></form>
+<div class="col-12 d-flex gap-2"><button class="btn btn-outline-primary" type="submit" name="action" value="interval" formnovalidate {disabled}>Save interval</button><button class="btn btn-primary" type="submit" name="action" value="check" {disabled}>Check now</button></div></form>
 <p class="text-secondary">Automatic checks report availability only. Updates require a signed manifest matching this architecture, the published tag and its commit. The supervisor verifies all five programs before activation.</p>"#,
         ui::emergency_update("Application updates", "the application"),
         stamp(&v["checked"]),
@@ -290,6 +290,9 @@ impl Console {
             let source = e.get("source");
             let hours = e.get("interval_hours");
             let args = match task {
+                "interval" if hours.parse::<u16>().is_ok_and(|n| (1..=168).contains(&n)) => {
+                    vec!["interval", hours]
+                }
                 "check" if view["staged"] == false => {
                     if !hours.parse::<u16>().is_ok_and(|n| (1..=168).contains(&n)) {
                         return Err("select one to 168 hours".into());

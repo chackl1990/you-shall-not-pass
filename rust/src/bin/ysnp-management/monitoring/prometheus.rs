@@ -189,9 +189,15 @@ pub(super) fn append(out: &mut String, v: &Value) {
             continue;
         }
         tls = tls.saturating_add(n(&row[0]));
-        for (i, event) in ["tls_rejected", "unassigned_http", "host_4xx", "host_5xx"]
-            .iter()
-            .enumerate()
+        for (i, event) in [
+            "tls_rejected",
+            "unassigned_http",
+            "host_4xx",
+            "host_5xx",
+            "host_2xx",
+        ]
+        .iter()
+        .enumerate()
         {
             let _ = writeln!(
                 out,

@@ -138,6 +138,8 @@ GET `/api/settings` lists the default site. GET and PUT `/api/settings/default-s
 GET /api/logs/tail?type=host&host_type=proxy&host_id=12&channel=error&lines=50
 ```
 
+When [VictoriaLogs](victorialogs.md) is the selected read source, the local-only endpoints `/api/logs/tail` and `/api/audit-log` (including individual records) return HTTP 503. Use the console **Logs** views for remote data.
+
 Host logs expose sanitized access summaries. The error channel selects HTTP statuses of 400 and higher. Administrators may also request `type=system` for audit events or `type=letsencrypt` for current ACME status. These sources use projected fields. Raw Angie diagnostics and external Certbot logs remain unavailable. Up to 1,000 matching lines can be selected in the bounded source window. Use `search` for case-insensitive text filtering within these summaries. Host, user, access list and certificate collections support a `query` filter.
 
 ### Application revisions and read-only manager preview

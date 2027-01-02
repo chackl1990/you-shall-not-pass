@@ -378,7 +378,6 @@ location @ysnp_signin {{
     proxy_pass http://unix:/run/console/auth.sock;
 }}
 location @ysnp_console_reply {{
-    access_log off;
     error_log stderr emerg;
     proxy_pass http://unix:/run/console/auth.sock;
     proxy_http_version 1.1;
@@ -453,7 +452,7 @@ server {{
 {bind}
 server_name _;
 absolute_redirect off;
-access_log off;
+set $gate_log_scope admin;
 error_log stderr emerg;
 {PUBLIC_LIMITS}{REQUEST_GUARD}if ($ysnp_console_sni != $host) {{ return 421 'Request failed'; }}
 ssl_certificate /run/config/management.pem;
@@ -916,9 +915,9 @@ impl Renderer<'_> {
             let names = names.iter().cloned().collect::<Vec<_>>().join(" ");
             self.result.config += &guard.map;
             let mut common = format!(
-                "server_name {names};\nabsolute_redirect off;\n{PUBLIC_LIMITS}{REQUEST_GUARD}{}set $gate_log_scope {};\n",
-                guard.common,
-                if console { "admin" } else { &scope }
+                "server_name {names};\nabsolute_redirect off;\nset $gate_log_scope {};\n{PUBLIC_LIMITS}{REQUEST_GUARD}{}",
+                if console { "admin" } else { &scope },
+                guard.common
             );
             if self.native && !console {
                 common += &metrics(&scope.replace(':', "_"));
@@ -1430,6 +1429,9 @@ fn login_delays_use_private_access_checks_and_bodyless_lookups() -> Result<()> {
             .unwrap()
             .0;
         assert!(body.contains(id));
+        if location == "console" {
+            assert!(!body.contains("access_log off;"));
+        }
         assert!(body.contains(&format!("{protocol}_pass_request_body off;")));
         assert!(body.contains(&format!("{protocol}_pass_request_headers off;")));
     }

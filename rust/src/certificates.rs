@@ -719,15 +719,20 @@ pub fn listing(db: &Connection, writable: bool) -> Result<Value> {
     )?;
     // Pick the newest 100, then display them in insertion order. Using
     // IDs keeps start and completion in order even within the same second.
-    let events = q.query_map([], |r|r.get::<_,String>(0))?
+    let remote = settings["vl_enabled"] == true && settings["vl_read"] == true;
+    let events = if remote {
+        vec![]
+    } else {
+        q.query_map([], |r|r.get::<_,String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?
         .into_iter().rev()
         .filter_map(|s| {
             let row:Value=serde_json::from_str(&s).ok()?;
             Some(json!({"at":row["at"],"message":row["message"],"certificate_id":row["certificate_id"]}))
-        }).collect::<Vec<_>>();
+        }).collect::<Vec<_>>()
+    };
     Ok(
-        json!({"records":records,"providers":dns::catalog::list(db)?,"events":events,"requests":settings["acme_enabled"]==true,"divisor":divisor(&settings),"writable":writable}),
+        json!({"records":records,"providers":dns::catalog::list(db)?,"remote":remote,"events":events,"requests":settings["acme_enabled"]==true,"divisor":divisor(&settings),"writable":writable}),
     )
 }
 fn validate_display(s: &str) -> Result<()> {

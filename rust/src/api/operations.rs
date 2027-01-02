@@ -216,6 +216,8 @@ impl Api<'_> {
         Ok(out)
     }
     fn tail(&self) -> Result<Value> {
+        // This compatibility API only represents local records.
+        require(!crate::logbook::victoria::remote_reads(self.db())?, 503)?;
         let params = &self.request.query;
         require(
             params.keys().all(|k| {

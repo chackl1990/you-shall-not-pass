@@ -250,8 +250,8 @@ impl Lease {
         })?;
         // Validate the key on the same connection and snapshot as the write.
         super::verify_key(&tx, &secrets)?;
-        // The separate log process can only consume committed rows. It receives
-        // a wake-up byte, never untrusted message text from a caller.
+        // Notify the log worker after commit. When local storage is off,
+        // committed events are handed over from a private in-memory table.
         let track = write && dir == Path::new("/data");
         let before = if track {
             tx.query_row("SELECT COALESCE(max(id),0) FROM records", [], |row| {
@@ -261,7 +261,7 @@ impl Lease {
             0
         };
         let (result, changed) = operation(&tx, &secrets)?;
-        let notify=track && tx.last_insert_rowid()!=0 && tx.query_row("SELECT EXISTS(SELECT 1 FROM records WHERE kind IN ('audit','certificate_events') AND id>?)",[before],|row|row.get::<_,bool>(0))?;
+        let notify=track && tx.last_insert_rowid()!=0 && tx.query_row("SELECT EXISTS(SELECT 1 FROM records WHERE kind IN ('audit','certificate_events','login_logs') AND id>?)",[before],|row|row.get::<_,bool>(0))?;
         let changed = changed.into();
         let prepared = crate::activation::Prepared::begin(dir, &tx, &secrets, changed)?;
         let commit = tx.commit();
@@ -272,6 +272,9 @@ impl Lease {
             crate::logbook::wake();
         }
         commit?;
+        if track && db.last_insert_rowid() != 0 {
+            crate::logbook::victoria::committed(&db);
+        }
         if notify {
             crate::logbook::notice(crate::logbook::Notice::Audit);
         }
@@ -293,6 +296,9 @@ fn connect(path: &Path) -> Result<Connection> {
 }
 
 pub fn save(db: &Connection, kind: &str, value: &mut Value) -> Result<i64> {
+    if crate::logbook::victoria::volatile(db, kind, value)? {
+        return Ok(0);
+    }
     if !value.is_object() {
         return Err("invalid record".into());
     }

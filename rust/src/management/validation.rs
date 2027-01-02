@@ -56,7 +56,8 @@ pub(super) fn field(k: &str, v: &Value) -> Result<()> {
         true
     } else if matches!(
         k,
-        "advanced"
+        "vl_ca"
+            | "advanced"
             | "advanced_http"
             | "maintenance_html"
             | "offline_html"

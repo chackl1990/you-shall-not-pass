@@ -238,6 +238,11 @@ fn input(form: &BTreeMap<String, String>, kind: &str) -> Result<Value> {
 
 fn options(kind: &str, k: &str) -> Vec<(&'static str, &'static str)> {
     match k {
+        "vl_auth" => vec![
+            ("none", "None"),
+            ("basic", "Basic Auth"),
+            ("bearer", "Bearer token"),
+        ],
         "filter_default" => vec![
             ("allow", "Continue to the next set"),
             ("deny", "Deny with host response"),
@@ -358,6 +363,9 @@ fn options(kind: &str, k: &str) -> Vec<(&'static str, &'static str)> {
 }
 
 fn section(kind: &str, k: &str) -> &'static str {
+    if kind == "settings" && k.starts_with("vl_") {
+        return "VictoriaLogs";
+    }
     if k.starts_with("maintenance_") || k.starts_with("offline_") {
         return "Availability";
     }
@@ -588,9 +596,24 @@ fn render_field(
     if k == "type" && kind == "user_lists" {
         return Ok(());
     }
+    if k == "vl_enabled" {
+        out.push_str(r#"<div class="col-12"><p>Use one base URL for a single node. For a cluster, enter separate base URLs for vlinsert and vlselect. YSNP adds the API paths. Use HTTPS for credentials.</p>
+<p class="text-secondary">Use a unique instance name with letters, digits, dots, underscores or hyphens. Remote reads have no local fallback.</p>
+<button type="button" class="btn btn-outline-primary" id="vl-check">Test connection</button> <span class="form-hint">Tests the saved endpoints. Save changes first.</span></div>"#);
+    }
+    if k == "vl_instance" {
+        out.push_str(r#"<div class="col-12"><p class="form-hint">Turning off local storage stops new detail logs even if remote delivery fails. Existing files expire normally. Hourly totals, filter counts and security locks stay local.</p></div>"#);
+    }
+    if k == "vl_ca" {
+        out.push_str(r#"<div class="col-md-6"><label class="form-label">Password or bearer token<input type="password" class="form-control" autocomplete="new-password" name="secret" data-secret disabled maxlength="1024"></label><p class="form-hint">Leave blank to keep the saved credential. Re-enter it when changing endpoints, tenant, authentication or TLS. Select None to clear.</p></div>"#);
+    }
+    if k == "vl_access_allow" {
+        out.push_str(r#"<div class="col-12"><h3>Send these log categories</h3><p class="form-hint">Access includes console requests. Management sends internal Rust events only. Host and stream logging preferences still apply.</p></div>"#);
+    }
     let area = matches!(
         k,
-        "advanced_http"
+        "vl_ca"
+            | "advanced_http"
             | "default_html"
             | "domains"
             | "upstream_ca_pem"
@@ -1031,7 +1054,16 @@ fn service_editor_header(
             r#"<a class="btn btn-icon btn-sm host-action" href="{target}" title="{title}" aria-label="{title}" {close}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{path}"/></svg></a>"#
         )
     };
-    if kind == "streams" || row["type"] != "management" {
+    if kind == "hosts" && row["type"] == "management" {
+        if admin {
+            link(
+                "View management access",
+                "/logs?log=access&amp;scope=admin",
+                ui::LOG_ICON,
+                "",
+            )?;
+        }
+    } else {
         link(
             "View logs",
             &format!("/logs?log=access&amp;scope={kind}:{id}"),
@@ -1672,6 +1704,7 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
         "Advanced",
         "Angie",
         "Monitoring",
+        "VictoriaLogs",
         "Security",
     ];
     for name in sections {
@@ -1770,6 +1803,13 @@ fn edit(e: &Editor<'_>, kind: &str, view: &Value) -> Result<String> {
     } else {
         html.push_str(&footer);
         html.push_str("</form>");
+        if admin && kind == "settings" {
+            write!(
+                html,
+                r#"<form id="vl-test" method="post" action="/settings">{}<input type="hidden" name="action" value="victoria_test"></form>"#,
+                e.plain()
+            )?;
+        }
     }
     if admin
         && kind == "user_lists"
@@ -1954,6 +1994,39 @@ impl Console {
         }
         let revision = e.get("revision").to_string();
         let action = e.get("action");
+        if action == "victoria_test" && e.admin && kind == "settings" {
+            let reply = self.perform(
+                e.name,
+                Operation::Logs {
+                    query: ysnp::logbook::Query {
+                        log: "victoria_test".into(),
+                        ..Default::default()
+                    },
+                },
+            )?;
+            let (level, note) = if reply["ok"] == true {
+                ("success", "VictoriaLogs connection successful.")
+            } else {
+                (
+                    "danger",
+                    "VictoriaLogs connection failed. Check the saved URLs, tenant, TLS and credentials.",
+                )
+            };
+            return Ok(response(
+                "200 OK",
+                "",
+                &ui::workspace(
+                    "VictoriaLogs",
+                    &e.plain(),
+                    "/settings",
+                    &format!(
+                        r#"<div class="alert alert-{level}" role="alert">{note}</div><a href="/settings#victoria">Back to VictoriaLogs</a>"#
+                    ),
+                    true,
+                    e.name,
+                ),
+            ));
+        }
         if action == "refresh" && kind == "lists" && e.admin {
             let id = e.id()?;
             let reply = self.perform(e.name, Operation::RefreshFeed { id, revision })?;
@@ -1984,7 +2057,13 @@ impl Console {
                     attrs,
                     revision,
                     confirmed: e.confirmed,
-                    password: e.secret("password").into(),
+                    password: e
+                        .secret(if kind == "settings" {
+                            "secret"
+                        } else {
+                            "password"
+                        })
+                        .into(),
                     reset_totp: e.checkbox("reset_totp")?,
                     review: e.checkbox("review_import")?,
                     new_key: e.get("new_key").into(),

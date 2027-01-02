@@ -17,7 +17,7 @@ const REASONS: &[&str] = &[
     "upstream_empty_response",
 ];
 const SOURCES: &[&str] = &[
-    "acme-ruby",
+    "acme-ruby", // Historical files only.
     "acme-local",
     "acme-passthrough",
     "acme-missing",
@@ -36,10 +36,58 @@ pub(super) struct Fields<'a> {
     status: &'a str,
     source: &'a str,
     reason: &'a str,
+    action: &'a str,
     url: &'a str,
 }
 fn code(v: &str) -> bool {
     v.len() == 2 && v.bytes().all(|b| b.is_ascii_uppercase())
+}
+// Earlier versions copied generic host denial summaries to Management.
+// Keep the original archive intact while omitting these duplicate entries.
+pub(super) fn management_line(line: &str) -> bool {
+    !line
+        .split_once("  ")
+        .is_some_and(|(_, text)| text.split_whitespace().nth(1) == Some("management"))
+        && !line
+            .split_once("  Access check ")
+            .is_some_and(|(_, v)| v.contains(" · default · ") || v.contains(" · hosts:"))
+}
+// Convert only the previous fixed console format. The ordinary access
+// parser revalidates the resulting line before filtering or display.
+pub(super) fn legacy_console(line: &str) -> Option<String> {
+    let (at, text) = line.split_once("  ")?;
+    let mut parts = text.split(' ');
+    let protocol = parts.next()?;
+    if !receiver::protocol(protocol) || parts.next()? != "management" {
+        return None;
+    }
+    let country = parts.next()?;
+    let ip = parts.next()?;
+    let method = parts.next()?;
+    let path = parts.next()?;
+    if !console_path(path) {
+        return None;
+    }
+    let status = parts.next()?;
+    let bytes = parts.next()?;
+    let mut output = format!("{at} {protocol} management {country} {ip} {method} {status} {bytes}");
+    if let Some(detail) = parts.next() {
+        if REASONS.contains(&detail) {
+            output.push_str(" reason=");
+        } else if SOURCES.contains(&detail) {
+            output.push(' ');
+        } else {
+            return None;
+        }
+        output.push_str(detail);
+    }
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(format!("{output} {path}"))
+}
+fn console_path(path: &str) -> bool {
+    path == "/[redacted]" || super::config::ADMIN_PATHS.contains(&path)
 }
 pub(super) fn service(scope: &str) -> bool {
     scope.split_once(':').is_some_and(|(kind, id)| {
@@ -88,6 +136,10 @@ impl<'a> Fields<'a> {
             status,
             source: field("source"),
             reason: row["block"].as_str().unwrap_or_else(|| field("reason")),
+            action: field("filter")
+                .split_whitespace()
+                .next_back()
+                .unwrap_or_default(),
             url: field("url"),
         }
     }
@@ -162,7 +214,43 @@ impl<'a> Fields<'a> {
                 }
             }
         }
-        if let Some(v) = words.next_if(|s| s.starts_with("http")) {
+        // Archive format: filter=<sanitized name> #<set>/<rule> <action>.
+        if let Some(first) = words.next_if(|s| s.starts_with("filter=")) {
+            let mut length = 0;
+            let mut name = &first[7..];
+            loop {
+                length += name.chars().count();
+                if length > 80
+                    || !name
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || "._-".contains(c))
+                {
+                    return None;
+                }
+                let next = words.next()?;
+                if let Some(ids) = next.strip_prefix('#') {
+                    let (set, rule) = ids.split_once('/')?;
+                    if set.parse::<i64>().ok()? <= 0 || rule.parse::<u8>().ok()? > 64 {
+                        return None;
+                    }
+                    break;
+                }
+                length += 1;
+                name = next;
+            }
+            fields.action = words.next()?;
+            if !matches!(
+                fields.action,
+                "allow" | "deny" | "log" | "not_found" | "redirect" | "drop"
+            ) {
+                return None;
+            }
+        }
+        if fields.label == "management"
+            && let Some(path) = words.next_if(|s| console_path(s))
+        {
+            fields.url = path;
+        } else if let Some(v) = words.next_if(|s| s.starts_with("http")) {
             if !url(v) {
                 return None;
             }
@@ -178,6 +266,25 @@ impl<'a> Fields<'a> {
         }
         Some(fields)
     }
+    pub fn blocked(&self) -> bool {
+        // A backend can return 403 even after the gateway granted access.
+        self.source == "access-denied"
+            || matches!(
+                self.reason,
+                "global_block"
+                    | "hard_lock"
+                    | "deny_list"
+                    | "default_deny"
+                    | "cloudflare_required"
+                    | "source_unavailable"
+                    | "invalid_request"
+                    | "unassigned_host"
+            )
+            || matches!(self.action, "deny" | "drop" | "not_found")
+            || matches!(self.source, "" | "angie" | "nginx")
+                && matches!(self.status, "401" | "403" | "429" | "444")
+    }
+
     pub fn authorized(
         &self,
         scopes: &BTreeSet<String>,
@@ -185,6 +292,12 @@ impl<'a> Fields<'a> {
         label: Option<&str>,
         all: bool,
     ) -> bool {
+        if folder == "admin" || self.url.starts_with('/') {
+            return folder == "admin"
+                && scopes.contains("admin")
+                && self.label == "management"
+                && console_path(self.url);
+        }
         if service(self.label) {
             (folder.is_empty() || folder == self.label) && (all || scopes.contains(self.label))
         } else {
@@ -338,6 +451,33 @@ pub(super) fn audit(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn gateway_blocks_are_distinct_from_upstream_errors() {
+        for (detail, blocked) in [
+            ("403 0 upstream", false),
+            ("403 0 acme-passthrough", false),
+            ("200 4 acme-ruby", false),
+            ("502 0 angie reason=upstream_gateway_error", false),
+            ("401 0 access-denied", true),
+            ("444 0 angie reason=deny_list", true),
+            ("403 0", true),
+            ("429 0 angie", true),
+            (
+                "410 0 angie filter=My rules #7/1 deny https://example.test/a",
+                true,
+            ),
+            ("404 0 angie filter=My rules #7/2 not_found", true),
+            ("200 1 filter=My rules #7/3 log", false),
+            ("301 0 filter=Site #7/4 redirect", false),
+        ] {
+            let line = format!("2026-12-10T00:00:00Z Managed DE 192.0.2.1 GET {detail}");
+            assert_eq!(Fields::parse(&line).unwrap().blocked(), blocked, "{detail}");
+        }
+        assert!(
+            Fields::parse("2026-12-10T00:00:00Z Managed DE 192.0.2.1 GET 403 0 filter=x #7/1 fake")
+                .is_none()
+        );
+    }
     #[test]
     fn search_mixed_country_orders_protocol_pairs_and_legacy_rows() -> Result<()> {
         let lines = [

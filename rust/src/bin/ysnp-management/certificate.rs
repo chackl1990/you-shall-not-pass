@@ -399,32 +399,36 @@ fn page(e: &Editor<'_>, view: &Value, notice: &str, latest: &str) -> String {
         } else {
             ""
         };
-        let refresh = detail.map_or_else(
-            || "/certificates?log=1".to_string(),
-            |id| format!("/certificates/{id}"),
-        );
-        let _ = write!(
-            html,
-            r#"</tbody></table></div></section><details class="card card-body"{open}><summary class="fw-semibold">ACME and DNS request log</summary>
-<a href="{refresh}" class="my-2">Refresh log</a><pre class="log-window" id="certificate-events">"#
-        );
-        for event in view["events"].as_array().into_iter().flatten() {
-            if detail.is_some_and(|n| event["certificate_id"] != n) {
-                continue;
-            }
+        if view["remote"] == true {
+            html.push_str(r#"</tbody></table></div></section><a href="/logs?log=acme" class="my-2">View certificate logs in VictoriaLogs</a>"#);
+        } else {
+            let refresh = detail.map_or_else(
+                || "/certificates?log=1".to_string(),
+                |id| format!("/certificates/{id}"),
+            );
             let _ = write!(
                 html,
-                r#"<time data-time="{}"></time> · {}{}
-"#,
-                event["at"].as_i64().unwrap_or(0),
-                event["certificate_id"]
-                    .as_i64()
-                    .map(|id| format!("Certificate ID {id} · "))
-                    .unwrap_or_default(),
-                escape(event["message"].as_str().unwrap_or(""))
+                r#"</tbody></table></div></section><details class="card card-body"{open}><summary class="fw-semibold">ACME and DNS request log</summary>
+<a href="{refresh}" class="my-2">Refresh log</a><pre class="log-window" id="certificate-events">"#
             );
+            for event in view["events"].as_array().into_iter().flatten() {
+                if detail.is_some_and(|n| event["certificate_id"] != n) {
+                    continue;
+                }
+                let _ = write!(
+                    html,
+                    r#"<time data-time="{}"></time> · {}{}
+"#,
+                    event["at"].as_i64().unwrap_or(0),
+                    event["certificate_id"]
+                        .as_i64()
+                        .map(|id| format!("Certificate ID {id} · "))
+                        .unwrap_or_default(),
+                    escape(event["message"].as_str().unwrap_or(""))
+                );
+            }
+            html.push_str("</pre></details>");
         }
-        html.push_str("</pre></details>");
     }
     ui::workspace(
         "Certificates",

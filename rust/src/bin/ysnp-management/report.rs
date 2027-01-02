@@ -138,6 +138,21 @@ fn settings(e: &Editor<'_>, view: &Value) -> Result<String> {
       - targets: ["proxy.example.test:{port}"]</code></pre></div></section>"#,
         e.confirm()
     )?;
+    if let Some(stats) = view.get("victoria") {
+        let lost = number(&stats["lost"]);
+        let failed = number(&stats["failures"]);
+        let active = stats["active"] == true;
+        let level = if active && lost == 0 && failed == 0 {
+            "info"
+        } else {
+            "warning"
+        };
+        let state = if active { "enabled" } else { "unavailable" };
+        write!(
+            html,
+            r#"<div role="status" class="alert alert-{level} mt-3">VictoriaLogs sender {state} · {lost} dropped events · {failed} failed attempts since log worker startup</div>"#
+        )?;
+    }
     Ok(html)
 }
 fn number(v: &Value) -> u64 {
@@ -363,7 +378,9 @@ fn services(view: &Value, admin: bool) -> Result<String> {
     html.push_str(r#"</div></div></div><div class="col-xl-4"><div class="card">
 <div class="card-header"><h2 class="card-title">Management · Sign-ins</h2><a href="/logs?log=login" class="ms-auto">View log</a></div>"#);
     let attempts = view["attempts"].as_array().ok_or("missing sign-ins")?;
-    if attempts.is_empty() {
+    if view["remote"] == true {
+        html.push_str(r#"<div class="card-body text-secondary">Open the sign-in log to read entries from VictoriaLogs.</div>"#);
+    } else if attempts.is_empty() {
         html.push_str(
             r#"<div class="card-body text-secondary">No sign-in attempts recorded.</div>"#,
         );

@@ -504,6 +504,9 @@ pub struct Attempt {
 }
 
 fn append_record(tx: &Connection, kind: &str, data: Value, now: i64) -> Result<()> {
+    if crate::logbook::victoria::volatile(tx, kind, &data)? {
+        return Ok(());
+    }
     tx.execute(
         "INSERT INTO records(kind,payload,updated) VALUES(?1,'{}',?2)",
         params![kind, now],
@@ -1220,6 +1223,28 @@ mod tests {
              CREATE TABLE failed_attempts(scope TEXT NOT NULL,ip TEXT NOT NULL,attempts INTEGER NOT NULL,PRIMARY KEY(scope,ip));",
         )?;
         Ok(db)
+    }
+
+    #[test]
+    fn disabling_local_logs_preserves_failed_attempts_and_locks() -> Result<()> {
+        let mut db = login_db()?;
+        db.execute_batch(r#"INSERT INTO records VALUES(1,'settings','{"vl_local":false}',0)"#)?;
+        for attempt in 1..=5 {
+            assert_eq!(
+                record_attempt(&mut db, "hosts:2", IP, false, false, NOW)?.new_soft_lock,
+                attempt == 5
+            );
+        }
+        assert!(!record_attempt(&mut db, "hosts:2", IP, true, false, NOW)?.accepted);
+        for (kind, expected) in [("login_logs", 0), ("locks", 1)] {
+            assert_eq!(
+                db.query_row("SELECT count(*) FROM records WHERE kind=?", [kind], |r| {
+                    r.get::<_, usize>(0)
+                })?,
+                expected
+            );
+        }
+        Ok(())
     }
 
     #[test]

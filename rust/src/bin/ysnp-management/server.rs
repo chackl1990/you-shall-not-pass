@@ -776,6 +776,7 @@ impl Console {
                         | "check"
                         | "inventory"
                         | "compatibility"
+                        | "interval"
                         | "configure"
                         | "angie"
                         | "restart",
@@ -793,6 +794,7 @@ impl Console {
                     | ysnp::diagnostics::Command::Country { .. }
                     | ysnp::diagnostics::Command::Http01 { .. }
             } | Operation::Preview
+                | Operation::Logs { .. }
                 | Operation::Import { .. }
         );
         let msg = serde_json::to_vec(&operations::Request {
@@ -1029,7 +1031,7 @@ impl Console {
                         &r,
                         actor,
                         peer,
-                        r.post && get("action") != "check",
+                        r.post && !matches!(get("action"), "check" | "interval"),
                     )?;
                     drop(state);
                     return self.updates(&e, r.post);

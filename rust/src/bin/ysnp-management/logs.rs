@@ -15,6 +15,7 @@ pub(super) fn query(raw: &str) -> Result<BTreeMap<String, String>> {
                 | "format"
                 | "window"
                 | "cursor"
+                | "revision"
                 | "before"
                 | "page"
         ) || input.len() > 1024
@@ -52,7 +53,7 @@ fn lines_json(data: &Value, window: bool, history: bool) -> Result<String> {
         }
     }
     let body = if window || history {
-        json!({"lines":entries,"day":data["day"],"cursor":data["cursor"]})
+        json!({"lines":entries,"day":data["day"],"cursor":data["cursor"],"revision":data["revision"]})
     } else {
         Value::Array(entries)
     };
@@ -114,13 +115,16 @@ fn signins(html: &mut String, data: &Value, q: &ysnp::logbook::Query) -> Result<
 fn window(html: &mut String, data: &Value, q: &ysnp::logbook::Query) -> Result<()> {
     let source = q.log.as_str();
     let on = matches!(source, "audit" | "acme") || data["enabled"] == true;
-    let delay = if source == "access" {
+    let delay = if q.is_access() {
         data["interval"].as_u64().unwrap_or(30)
     } else {
         5
     };
     let interval = if on && q.cursor.is_empty() && source != "error_counts" {
-        format!(r#"data-interval="{delay}""#)
+        format!(
+            r#"data-interval="{delay}" data-revision="{}""#,
+            escape(data["revision"].as_str().unwrap_or(""))
+        )
     } else {
         String::new()
     };
@@ -163,18 +167,35 @@ fn window(html: &mut String, data: &Value, q: &ysnp::logbook::Query) -> Result<(
 
 fn filters(html: &mut String, data: &Value, q: &ysnp::logbook::Query) -> Result<()> {
     let auth = q.log == "login_logs";
-    let access = matches!(q.log.as_str(), "access" | "saved_access");
+    let access = q.is_access();
     let search = access || q.log == "default";
     let scoped = auth || access || q.log == "audit";
     if !scoped && !search {
         return Ok(());
     }
-    write!(
-        html,
-        r#"<div class="card-body"><form id="log-filters" class="row g-2 align-items-end" action="/logs" method="get">
-<input type="hidden" name="log" value="{}">"#,
-        escape(&q.log)
-    )?;
+    html.push_str(r#"<div class="card-body"><form id="log-filters" class="row g-2 align-items-end" action="/logs" method="get">"#);
+    if access {
+        // Keep existing bookmarks and bind history cursors to the selected decision.
+        html.push_str(r#"<label class="col-md-2"><span class="form-label">Decision</span><select id="access-decision" class="form-select" name="log">"#);
+        for (value, label) in [
+            ("access", "All"),
+            ("access_blocked", "Blocked"),
+            ("access_allow", "Allowed"),
+        ] {
+            let selected = if q.log == value { " selected" } else { "" };
+            write!(
+                html,
+                r#"<option value="{value}"{selected}>{label}</option>"#
+            )?;
+        }
+        html.push_str("</select></label>");
+    } else {
+        write!(
+            html,
+            r#"<input type="hidden" name="log" value="{}">"#,
+            escape(&q.log)
+        )?;
+    }
     if scoped {
         html.push_str(r#"<label class="col-md-4"><span class="form-label">Scope</span><select id="scope" class="form-select" name="scope"><option value="">All available scopes</option>"#);
         for (k, v) in data["scopes"].as_object().ok_or("missing scopes")? {
@@ -220,7 +241,10 @@ fn filters(html: &mut String, data: &Value, q: &ysnp::logbook::Query) -> Result<
     write!(
         html,
         r#"<div class="col-auto"><button type="submit" class="btn btn-primary">Filter</button> <a class="btn" href="{}">Reset filters</a></div></form>"#,
-        link(&[("log", &q.log), ("scope", "")])
+        link(&[
+            ("log", if access { "access" } else { &q.log }),
+            ("scope", "")
+        ])
     )?;
     if access {
         for (group, terms) in [
@@ -230,12 +254,7 @@ fn filters(html: &mut String, data: &Value, q: &ysnp::logbook::Query) -> Result<
             ),
             (
                 "HTTP-01 source",
-                &[
-                    "acme-local",
-                    "acme-passthrough",
-                    "acme-missing",
-                    "acme-ruby",
-                ][..],
+                &["acme-local", "acme-passthrough", "acme-missing"][..],
             ),
         ] {
             write!(
@@ -335,6 +354,9 @@ impl Console {
         csrf: &str,
     ) -> Result<String> {
         let mut q: ysnp::logbook::Query = serde_json::from_value(serde_json::to_value(&r.form)?)?;
+        if q.log == "victoria_test" {
+            return Ok(response("403 Forbidden", "", ""));
+        }
         if matches!(q.log.as_str(), "" | "login" | "logins") {
             q.log = "login_logs".into();
         }
@@ -345,19 +367,38 @@ impl Console {
             return Ok(response("422 Unprocessable Entity", "", ""));
         }
         let auth = q.log == "login_logs";
-        if !auth && !matches!(q.log.as_str(), "access" | "saved_access" | "default") {
+        if !auth && !q.is_access() && q.log != "default" {
             q.ip.clear();
         }
-        if !matches!(q.log.as_str(), "access" | "saved_access" | "default") {
+        if !q.is_access() && q.log != "default" {
             q.search.clear();
         }
         if !auth && q.format.is_empty() {
             q.window = "1".into();
         }
+        // The live cursor is a hint only. Rebuild a full page if another
+        // tab evicted its saved offsets or the console was restarted.
+        if q.format == "lines" && q.window == "1" && !q.revision.is_empty() {
+            if q.cursor.starts_with("live-") {
+                let key = binding(actor, &q);
+                let pages = PAGES.lock().map_err(|_| "log positions unavailable")?;
+                if !pages
+                    .iter()
+                    .any(|p| p.token == q.cursor && p.binding == key)
+                {
+                    q.revision.clear();
+                }
+            }
+            q.cursor.clear();
+        }
         if next_page(actor, &mut q).is_err() {
             return Ok(response("422 Unprocessable Entity", "", ""));
         }
         let mut data = self.perform(&actor.name, Operation::Logs { query: q.clone() })?;
+        let unavailable = data["remote_error"] == true;
+        if unavailable && !q.format.is_empty() {
+            return Ok(response("503 Service Unavailable", "", ""));
+        }
         remember(actor, &q, &mut data)?;
         if data.get("error").is_some() {
             return Ok(response("403 Forbidden", "", ""));
@@ -368,6 +409,12 @@ impl Console {
                 && !matches!(q.log.as_str(), "audit" | "login_logs" | "acme")
             {
                 return Ok(response("204 No Content", "", ""));
+            }
+            if data["unchanged"] == true {
+                return Ok(diagnostics::json_reply(
+                    "200 OK",
+                    &json!({"unchanged":true}),
+                ));
             }
             return lines_json(&data, q.window == "1", q.format == "history");
         }
@@ -392,7 +439,7 @@ impl Console {
             r#"<section class="card"><div class="card-header"><nav class="nav nav-tabs card-header-tabs" aria-label="Log sources">"#,
         );
         for (kind, title) in kinds {
-            let on = kind == q.log || kind == "access" && q.log == "saved_access";
+            let on = kind == q.log || kind == "access" && q.is_access();
             let active = if on { " active" } else { "" };
             let mut args = vec![("log", kind), ("scope", &q.scope)];
             if kind == "access" && !q.ip.is_empty() {
@@ -408,6 +455,24 @@ impl Console {
             )?;
         }
         html.push_str("</nav></div>");
+        if unavailable {
+            html.push_str(r#"<div class="alert alert-danger m-3" role="alert">VictoriaLogs is unavailable. Check the connection and try again. No local logs were loaded.</div></section>"#);
+            return Ok(response(
+                "503 Service Unavailable",
+                "",
+                &ui::workspace(
+                    "Logs",
+                    &ui::hidden(csrf),
+                    "/logs",
+                    &html,
+                    actor.admin,
+                    &actor.name,
+                ),
+            ));
+        }
+        if data["remote"] == true {
+            html.push_str(r#"<div class="px-3 pt-2 text-secondary">Source · VictoriaLogs</div>"#);
+        }
         filters(&mut html, &data, &q)?;
         if auth {
             signins(&mut html, &data, &q)?;

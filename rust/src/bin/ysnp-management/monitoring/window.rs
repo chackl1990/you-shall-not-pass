@@ -227,11 +227,12 @@ pub(crate) fn project(access: &Value, sample: &Value, now: i64) -> Value {
         if iso.len() != 2 || !iso.bytes().all(|b| b.is_ascii_uppercase()) {
             continue;
         }
-        if let Ok([rejected, default, client, server]) =
-            serde_json::from_value::<[u64; 4]>(values.clone())
+        if let Some(row) = values.as_array()
+            && let [rejected, default, client, server, ..] = row.as_slice()
+            && row.iter().all(Value::is_u64)
         {
-            countries[iso] = json!({"tls_rejected":rejected,"unassigned_http":default,"host_4xx":client,"host_5xx":server});
-            tls = tls.saturating_add(rejected);
+            countries[iso] = json!({"tls_rejected":rejected,"unassigned_http":default,"host_2xx":row.get(4).and_then(Value::as_u64).unwrap_or_default(),"host_4xx":client,"host_5xx":server});
+            tls = tls.saturating_add(rejected.as_u64().unwrap_or_default());
         }
     }
     out["countries"] = countries;

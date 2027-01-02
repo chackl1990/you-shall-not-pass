@@ -33,6 +33,7 @@ fn allowed(args: &[String]) -> bool {
             "status" | "details" | "display" | "check" | "stage" | "inventory" | "compatibility"
         ),
         [op, src] => match op.as_str() {
+            "interval" => src.parse::<u16>().is_ok_and(|n| (1..=168).contains(&n)),
             "channel" => matches!(src.as_str(), "release" | "prerelease"),
             "restart" => matches!(src.as_str(), "app" | "angie" | "docker"),
             "stage" => super::releases::commit_id(src),
@@ -325,6 +326,10 @@ pub(super) fn serve(
 
 #[test]
 fn narrow_admin_protocol() {
+    assert!(allowed(&["interval".into(), "6".into()]));
+    for invalid in ["0", "169", "-1", "main"] {
+        assert!(!allowed(&["interval".into(), invalid.into()]));
+    }
     assert!(allowed(&["compatibility".into()]));
     assert!(!allowed(&["compatibility".into(), "1".into()]));
     assert!(allowed(&["inventory".into()]));

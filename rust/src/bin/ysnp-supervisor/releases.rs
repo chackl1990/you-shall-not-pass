@@ -338,7 +338,12 @@ pub(super) fn command(args: &[String], key: &VerifyingKey) -> Result<()> {
             maintenance::publish(&state)?;
             println!("Channel saved. Run check or stage separately.");
         }
-        [op, rest @ ..] if matches!(op.as_str(), "check" | "stage" | "configure" | "angie") => {
+        [op, rest @ ..]
+            if matches!(
+                op.as_str(),
+                "check" | "stage" | "interval" | "configure" | "angie"
+            ) =>
+        {
             maintenance::change(root, key, op, rest)?
         }
         _ => return Err("Use channel, check, stage, status, rollback or angie VERSION".into()),

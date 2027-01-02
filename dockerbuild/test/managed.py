@@ -193,6 +193,52 @@ def failed_login(browser, base):
         guest.close()
 
 
+def log_views(page, base):
+    # Fill the real log window without seeding personal data in the archive.
+    def populate(route):
+        response = route.fetch()
+        assert response.status == 200
+        text = response.text()
+        text, count = re.subn(r'(<pre id="log-text"[^>]*>).*?</pre>',
+                              lambda m: m[1] + "test line\n" * 250 + "</pre>", text, flags=re.S)
+        assert count == 1
+        route.fulfill(response=response, body=text)
+
+    views = re.compile(r"/logs[?]log=(access|access_allow|access_blocked|default|errors)$")
+    page.route(views, populate)
+    try:
+        for kind in ("access", "access_allow", "access_blocked", "default", "errors"):
+            page.goto(base + "/logs?log=" + kind)
+            page.wait_for_function("""() => {
+                const b = document.getElementById('log-text');
+                return b.scrollTop > 0 && b.scrollHeight - b.clientHeight - b.scrollTop < 2;
+            }""")
+            assert page.locator("#log-follow").is_checked()
+            assert page.get_by_role("link", name="acme-ruby", exact=True).count() == 0
+            assert page.get_by_role("link", name="Access", exact=True).is_visible()
+            assert page.get_by_role("link", name="Access Blocked", exact=True).count() == 0
+            if kind.startswith("access"):
+                decision = page.locator("#access-decision")
+                assert decision.input_value() == kind
+                assert decision.locator("option").all_text_contents() == ["All", "Blocked", "Allowed"]
+            page.locator("#log-follow").uncheck()
+    finally:
+        page.unroute(views, populate)
+    page.goto(base + "/logs?log=access")
+    for value in ("access_blocked", "access_allow"):
+        page.select_option("#access-decision", value, force=True)
+        page.fill("#ip", "192.0.2.1")
+        page.fill("#log-search", "403")
+        with page.expect_navigation(wait_until="domcontentloaded"):
+            page.locator("#log-filters button[type=submit]").click()
+        assert page.locator("#access-decision").input_value() == value
+        assert page.locator("#ip").input_value() == "192.0.2.1"
+        assert page.locator("#log-search").input_value() == "403"
+    page.get_by_role("link", name="Reset filters").click()
+    assert page.locator("#access-decision").input_value() == "access"
+    print("PASS unified access decisions and independent auto-scroll including unassigned HTTP")
+
+
 def buffering_editor(page, base):
     page.goto(base + "/hosts/new")
     page.get_by_role("tab", name="Advanced", exact=True).click()
@@ -252,6 +298,12 @@ def request_filter_editor(page, base):
 
 def dns_settings(page, base, password):
     page.goto(base + "/settings")
+    page.get_by_role("tab", name="VictoriaLogs", exact=True).click()
+    for field in ("send", "local", "verify"):
+        assert page.is_checked("#f-vl_" + field)
+    for field in ("enabled", "read"):
+        assert not page.is_checked("#f-vl_" + field)
+    assert page.get_by_role("button", name="Test connection", exact=True).is_visible()
     page.get_by_role("tab", name="Network", exact=True).click()
     servers = page.locator("#f-dns_servers")
     grace = page.locator("#f-proxy_dns_grace")
@@ -264,6 +316,63 @@ def dns_settings(page, base, password):
     assert servers.input_value().splitlines() == ["local", "192.0.2.1", "2001:db8::1"]
     assert grace.input_value() == "42"
     print("PASS resolver order and trusted proxy grace persist")
+    # Applying settings flushes the previous batch, including the GET above.
+    assert page.goto(base + "/logs?log=management").status == 200
+    notices = page.locator("#log-text").inner_text()
+    assert " · default · " not in notices
+    assert "GET /settings" not in notices and " management " not in notices
+    revision = page.locator("#log-text").get_attribute("data-revision")
+    assert re.fullmatch(r"[a-f0-9]{64}", revision)
+    refresh = base + "/logs?log=management&format=lines&window=1&revision="
+    for _ in range(2):
+        result = page.request.get(refresh + revision).json()
+        if result == {"unchanged": True}:
+            break
+        revision = result["revision"]  # An update may have arrived after the settings change.
+    assert result == {"unchanged": True}
+    assert "lines" in page.request.get(refresh.replace("log=management", "log=relay") + revision).json()
+    assert page.goto(base + "/logs?log=access&scope=admin").status == 200
+    assert page.locator("#scope option:checked").text_content() == "Management"
+    entries = page.locator("#log-text").inner_text()
+    assert re.search(r" management [A-Z]{2} [0-9a-fA-F.:]+ GET 200 [0-9]+ /settings", entries)
+    assert "unassigned-http" not in entries
+    assert page.goto(base + "/logs?log=access_blocked&scope=admin").status == 200
+    blocked = page.locator("#log-text").inner_text()
+    assert len(re.findall(r" management [A-Z]{2} [0-9a-fA-F.:]+ POST 403 [0-9]+ access-denied /login$", blocked, re.M)) == 1
+    print("PASS management access is separate from internal Rust notices")
+
+
+def victoria_unavailable(page, base, password):
+    def settings():
+        page.goto(base + "/settings")
+        page.get_by_role("tab", name="VictoriaLogs", exact=True).click()
+
+    def save():
+        accept(page, 'form[data-kind="settings"] button[type=submit]', password)
+        assert "Changes saved" in page.locator("body").inner_text()
+
+    settings()
+    page.check("#f-vl_enabled")
+    page.uncheck("#f-vl_send")
+    page.check("#f-vl_read")
+    page.fill("#f-vl_url", "http://127.0.0.1:1")
+    page.fill("#f-vl_instance", "offline-test")
+    save()
+    # Local records exist, but failed reads must never display them.
+    for log in ("login_logs", "audit", "access"):
+        response = page.goto(base + "/logs?log=" + log)
+        assert response.status == 503
+        assert "No local logs were loaded." in page.locator("body").inner_text()
+    assert page.goto(base + "/logs?log=error_counts").status == 200
+    settings()
+    page.uncheck("#f-vl_enabled")
+    page.check("#f-vl_send")
+    page.uncheck("#f-vl_read")
+    page.fill("#f-vl_url", "")
+    page.fill("#f-vl_instance", "")
+    save()
+    assert page.goto(base + "/logs?log=login_logs").status == 200
+    print("PASS VictoriaLogs read failure keeps local records hidden and totals available")
 
 
 def backup_confirmation(page, base, password):
@@ -348,6 +457,8 @@ def browser_checks(page, base, endpoint, code):
         assert response.status == 200 and page.locator("#navigation").count(), path
         assert code not in page.content()
         if path == "/updates":
+            assert page.get_by_role("button", name="Save interval", exact=True).is_visible()
+            assert page.locator("input[name=interval_hours]").input_value() == "6"
             for title in ("Application updates", "Angie OSS Update"):
                 heading = page.get_by_role("heading", name=title, exact=True)
                 section = page.locator("section").filter(has=heading).last
@@ -358,11 +469,13 @@ def browser_checks(page, base, endpoint, code):
                 assert "temporary" in note and "Docker host" in note and "recreate the container" in note
             print("PASS emergency update notices and Docker host instructions")
     print("PASS first administrator and authenticated navigation")
+    log_views(page, base)
     buffering_editor(page, base)
     request_filter_editor(page, base)
     metrics_policy(page, base, endpoint, password)
     monitor_pause(page, base, endpoint, password)
     dns_settings(page, base, password)
+    victoria_unavailable(page, base, password)
     backup_confirmation(page, base, password)
     assert exposed and not any(exposed) and not errors
     page.remove_listener("response", headers)

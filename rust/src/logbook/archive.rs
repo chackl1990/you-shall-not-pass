@@ -6,7 +6,7 @@ use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use std::{
     collections::BTreeMap,
     fs::{self, DirBuilder, File, OpenOptions},
-    io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
+    io::{Read, Seek, SeekFrom, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
@@ -19,6 +19,7 @@ pub fn source(kind: &str) -> Option<&'static str> {
         "errors" => "nginx/error",
         "acme" => "acme/acme",
         "audit" => "changes/changes",
+        "admin" => "management/access",
         "management" => "management/management",
         "public" => "public/public",
         "relay" => "relay/relay",
@@ -142,80 +143,98 @@ fn seal(file: &Path, today: &str) -> Result<()> {
     Ok(fs::rename(file, name)?)
 }
 
+pub(super) fn render(
+    row: &Value,
+    labels: &BTreeMap<String, String>,
+    buf: &mut String,
+    time: &str,
+) -> Result<()> {
+    use std::fmt::Write as _;
+    let scope = row["scope"].as_str().ok_or("missing scope")?;
+    if scope == "errors" {
+        buf.push_str(time);
+        for k in [
+            "severity", "service", "category", "detail", "phase", "hint", "message",
+        ] {
+            buf.push_str("  ");
+            buf.push_str(row[k].as_str().filter(|v| !v.is_empty()).unwrap_or("-"));
+        }
+        buf.push('\n');
+        return Ok(());
+    }
+    if matches!(scope, "public" | "management" | "relay" | "acme" | "audit") {
+        if let Some(text) = row["message"]
+            .as_str()
+            .filter(|v| !v.chars().any(char::is_control))
+        {
+            writeln!(buf, "{time}  {text}")?;
+        }
+        return Ok(());
+    }
+    let Some(ip) = row["ip"].as_str() else {
+        return Ok(());
+    };
+    let method = row["method"].as_str().unwrap_or("OTHER");
+    let country = row["country"].as_str().unwrap_or("ZZ");
+    if scope == "tls_rejected" {
+        let name = row["sni"]
+            .as_str()
+            .filter(|name| super::receiver::visible_name(name))
+            .unwrap_or("/");
+        writeln!(
+            buf,
+            "{time} TLS rejected {country} {ip}  No matching HTTPS host (SNI missing or unrecognized) sni={name}"
+        )?;
+        return Ok(());
+    }
+    let label = match scope {
+        "admin" => "management",
+        _ => match labels.get(scope) {
+            Some(label) => label,
+            None => return Ok(()),
+        },
+    };
+    buf.push_str(time);
+    if let Some(value) = row["scheme"].as_str() {
+        buf.push(' ');
+        buf.push_str(value)
+    }
+    write!(
+        buf,
+        " {label} {country} {ip} {method} {} {}",
+        row["status"], row["bytes"]
+    )?;
+    for (k, prefix) in [
+        ("source", " "),
+        ("reason", " reason="),
+        ("block", " reason="),
+        ("filter", " filter="),
+        ("url", " "),
+        ("requested_host", " host="),
+    ] {
+        if let Some(s) = row[k].as_str().filter(|s| !s.is_empty()) {
+            buf.push_str(prefix);
+            buf.push_str(s)
+        }
+    }
+    buf.push('\n');
+    Ok(())
+}
 pub fn append(rows: &[Value], labels: &BTreeMap<String, String>) -> Result<()> {
-    let mut output: BTreeMap<(String, String), String> = BTreeMap::new();
+    let mut output: BTreeMap<(&str, i64), String> = BTreeMap::new();
+    let mut time = super::Timestamp::default();
     for row in rows {
         let at = row["at"].as_i64().ok_or("invalid event")?;
         let scope = row["scope"].as_str().ok_or("missing scope")?;
-        let date = day(at)?;
-        let buf = output.entry((scope.into(), date)).or_default();
-        let time = stamp(at)?;
-        if scope == "errors" {
-            buf.push_str(&time);
-            for k in [
-                "severity", "service", "category", "detail", "phase", "hint", "message",
-            ] {
-                buf.push_str("  ");
-                buf.push_str(row[k].as_str().filter(|v| !v.is_empty()).unwrap_or("-"));
-            }
-            buf.push('\n');
-            continue;
-        }
-        if matches!(scope, "public" | "management" | "relay" | "acme" | "audit") {
-            if let Some(text) = row["message"]
-                .as_str()
-                .filter(|v| !v.chars().any(char::is_control))
-            {
-                buf.push_str(&format!("{time}  {text}\n"));
-            }
-            continue;
-        }
-        let Some(ip) = row["ip"].as_str() else {
-            continue;
-        };
-        let method = row["method"].as_str().unwrap_or("OTHER");
-        let country = row["country"].as_str().unwrap_or("ZZ");
-        if scope == "tls_rejected" {
-            let name = row["sni"]
-                .as_str()
-                .filter(|name| super::receiver::visible_name(name))
-                .unwrap_or("/");
-            buf.push_str(&format!("{time} TLS rejected {country} {ip}  No matching HTTPS host (SNI missing or unrecognized) sni={name}\n"));
-            continue;
-        }
-        let Some(label) = labels.get(scope) else {
-            continue;
-        };
-        buf.push_str(&time);
-        if let Some(value) = row["scheme"].as_str() {
-            buf.push(' ');
-            buf.push_str(value)
-        }
-        buf.push_str(&format!(
-            " {label} {country} {ip} {method} {} {}",
-            row["status"], row["bytes"]
-        ));
-        for (k, prefix) in [
-            ("source", " "),
-            ("reason", " reason="),
-            ("block", " reason="),
-            ("filter", " filter="),
-            ("url", " "),
-            ("requested_host", " host="),
-        ] {
-            if let Some(s) = row[k].as_str().filter(|s| !s.is_empty()) {
-                buf.push_str(prefix);
-                buf.push_str(s)
-            }
-        }
-        buf.push('\n');
+        let buf = output.entry((scope, at.div_euclid(86400))).or_default();
+        render(row, labels, buf, time.get(at)?)?;
     }
-    for ((scope, day), content) in output {
+    for ((scope, date), content) in output {
         if content.is_empty() {
             continue;
         }
-        let label = labels.get(&scope).map(String::as_str).unwrap_or("");
-        let file = path(&scope, label, &day)?;
+        let label = labels.get(scope).map(String::as_str).unwrap_or("");
+        let file = path(scope, label, &day(date * 86400)?)?;
         open(&file, true)?.write_all(content.as_bytes())?;
     }
     Ok(())
@@ -318,6 +337,7 @@ pub(super) fn files(
     kind: &str,
     allowed: &std::collections::BTreeSet<String>,
     unrestricted: bool,
+    live_day: Option<&str>,
 ) -> Result<Vec<LogFile>> {
     let root = Path::new(ROOT);
     if !root.try_exists()? {
@@ -335,6 +355,13 @@ pub(super) fn files(
                 continue;
             };
             let current = name == ".log" && source(scope).is_some();
+            if let Some(today) = live_day
+                && !current
+                && (kind != "access"
+                    || !name.strip_prefix('-').is_some_and(|s| s.starts_with(today)))
+            {
+                continue;
+            }
             let date = if current {
                 day(p.symlink_metadata()?.mtime())?
             } else if let Some(d) = name.strip_prefix('-').and_then(|v| dated(v, false)) {
@@ -355,7 +382,16 @@ pub(super) fn files(
         let (folder, name) = stem.split_once('/').unwrap();
         collect(&root.join(folder), name, kind)?;
     } else if kind == "access" {
+        if allowed.contains("admin") {
+            let folder = root.join("management");
+            collect(&folder, "access", "admin")?;
+            // Older versions interleaved console HTTP requests with Rust notices.
+            collect(&folder, "management", "management")?;
+        }
         for kind in ["hosts", "streams"] {
+            if !unrestricted && !allowed.iter().any(|s| s.starts_with(kind)) {
+                continue;
+            }
             let parent = root.join(kind);
             if !parent.try_exists()? {
                 continue;
@@ -389,6 +425,7 @@ pub(super) fn files(
                 .file_name()
                 .and_then(|v| v.to_str())
                 .and_then(|v| dated(v, true))
+                && live_day.is_none_or(|today| date == today)
             {
                 out.push(LogFile {
                     day: date.to_owned(),
@@ -402,68 +439,118 @@ pub(super) fn files(
     out.sort_unstable_by(|a, b| b.cmp(a));
     Ok(out)
 }
-// Bound both decompression and memory per request. A seekable plain log
-// only reads the requested window. Compressed archives are streamed.
+// Scan plain logs backwards in bounded chunks. A filtered page can read
+// further back, but a full page never needs the rest of a large file.
+// Compressed files have to be decoded forwards, once per window.
 pub(super) struct Window {
     pub end: u64,
     pub next: u64,
-    pub rows: Vec<(u64, String)>,
+    file: Option<File>,
+    data: Vec<u8>,
+    begin: u64,
+    pos: usize,
 }
-pub(super) fn tail(path: &Path, end: u64, limit: usize) -> Result<Window> {
-    let mut file = open(path, false)?;
-    let gzip = path.extension().is_some_and(|e| e == "gz");
-    let len = file.metadata()?.len();
-    let size = if gzip {
-        if len < 8 {
-            return Err("truncated log".into());
+impl Window {
+    fn refill(&mut self, budget: &mut usize) -> Result<bool> {
+        if self.next == 0 || *budget < 16384 {
+            return Ok(false);
         }
-        file.seek(SeekFrom::End(-4))?;
-        let mut raw = [0; 4];
-        file.read_exact(&mut raw)?;
-        u32::from_le_bytes(raw) as u64
-    } else {
-        len
-    };
-    let end = end.min(size);
-    let begin = end.saturating_sub(limit.min(4 * 1024 * 1024) as u64);
-    file.seek(SeekFrom::Start(if gzip { 0 } else { begin }))?;
-    let reader: Box<dyn Read> = if gzip {
-        if begin > 128 * 1024 * 1024 {
-            return Err("oversized compressed log".into());
+        let Some(file) = &mut self.file else {
+            return Ok(false);
+        };
+        let len = self.next.min((*budget).min(65536) as u64) as usize;
+        let begin = self.next - len as u64;
+        file.seek(SeekFrom::Start(begin))?;
+        self.data.resize(len, 0);
+        file.read_exact(&mut self.data)?;
+        *budget -= len;
+        if begin == 0 {
+            self.file = None;
         }
-        let mut decoder = GzDecoder::new(file);
-        std::io::copy(&mut (&mut decoder).take(begin), &mut std::io::sink())?;
-        Box::new(decoder)
-    } else {
-        Box::new(file)
-    };
-    let mut r = BufReader::new(reader.take(end - begin));
-    let mut start = begin;
-    let mut next = begin;
-    let mut lines = Vec::new();
-    let mut raw = Vec::new();
-    while r.read_until(b'\n', &mut raw)? > 0 {
-        // Include the partial line in the next window. Do not lose a
-        // complete line straddling a read boundary.
-        if start == begin && begin > 0 && raw.ends_with(b"\n") && raw.len() <= 10000 {
-            next = begin + raw.len() as u64;
-        }
-        if (start == 0 || start > begin)
-            && raw.len() <= 10000
-            && raw.ends_with(b"\n")
-            && let Ok(text) = std::str::from_utf8(&raw)
-        {
-            lines.push((start, text.trim_end().into()));
-        }
-        start += raw.len() as u64;
-        raw.clear();
+        self.reset(begin);
+        Ok(true)
     }
-    lines.reverse();
-    Ok(Window {
-        end,
-        next,
-        rows: lines,
-    })
+    fn reset(&mut self, begin: u64) {
+        self.begin = begin;
+        self.pos = self
+            .data
+            .iter()
+            .rposition(|b| *b == b'\n')
+            .map_or(0, |i| i + 1);
+        // Include the line straddling a chunk boundary in the next read.
+        // Overlong records cannot keep the cursor from making progress.
+        self.next = if begin == 0 {
+            0
+        } else {
+            begin
+                + self
+                    .data
+                    .iter()
+                    .take(10000)
+                    .position(|b| *b == b'\n')
+                    .map_or(0, |i| i + 1) as u64
+        };
+    }
+    pub fn next_line(&mut self, budget: &mut usize) -> Result<Option<(u64, String)>> {
+        loop {
+            if self.pos == 0 || self.begin + self.pos as u64 <= self.next {
+                if !self.refill(budget)? {
+                    return Ok(None);
+                }
+                continue;
+            }
+            let end = self.pos - 1;
+            self.pos = self.data[..end]
+                .iter()
+                .rposition(|b| *b == b'\n')
+                .map_or(0, |i| i + 1);
+            if self.pos == 0 && self.begin != 0 {
+                continue;
+            }
+            if end - self.pos < 10000
+                && let Ok(text) = std::str::from_utf8(&self.data[self.pos..end])
+            {
+                return Ok(Some((self.begin + self.pos as u64, text.trim_end().into())));
+            }
+        }
+    }
+}
+pub(super) fn tail(path: &Path, end: u64, budget: &mut usize) -> Result<Window> {
+    let mut file = open(path, false)?;
+    let len = file.metadata()?.len();
+    let mut window = Window {
+        end: end.min(len),
+        next: end.min(len),
+        file: None,
+        data: Vec::new(),
+        begin: 0,
+        pos: 0,
+    };
+    if path.extension().is_none_or(|e| e != "gz") {
+        window.file = Some(file);
+        window.refill(budget)?;
+        return Ok(window);
+    }
+    if len < 8 {
+        return Err("truncated log".into());
+    }
+    file.seek(SeekFrom::End(-4))?;
+    let mut raw = [0; 4];
+    file.read_exact(&mut raw)?;
+    window.end = end.min(u32::from_le_bytes(raw) as u64);
+    let begin = window.end.saturating_sub(*budget as u64);
+    if begin > 128 * 1024 * 1024 {
+        return Err("oversized compressed log".into());
+    }
+    file.rewind()?;
+    let mut decoder = GzDecoder::new(file);
+    std::io::copy(&mut (&mut decoder).take(begin), &mut std::io::sink())?;
+    let len = (window.end - begin) as usize;
+    window.data.resize(len, 0);
+    decoder.read_exact(&mut window.data)?;
+    *budget -= len;
+    window.reset(begin);
+    Ok(window)
 }
 fn compress(file: &Path) -> Result<()> {
     let mut reader = open(file, false)?;
@@ -524,6 +611,7 @@ pub fn maintain(at: i64, retention: i64) -> Result<()> {
         "errors",
         "acme",
         "audit",
+        "admin",
         "management",
         "public",
         "relay",
@@ -692,6 +780,55 @@ pub(super) fn export(db: &rusqlite::Connection, root: &Path) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn reverse_windows_keep_boundaries_and_skip_incomplete_lines() -> Result<()> {
+        let path = std::env::temp_dir().join(format!("log-{}.log", random_hex::<12>()?));
+        let mut lines = Vec::new();
+        let mut data = Vec::new();
+        for i in 0..2350 {
+            let line = format!("{i} {}", "example".repeat(i % 31));
+            data.extend_from_slice(line.as_bytes());
+            data.push(b'\n');
+            lines.push(line.trim_end().to_owned());
+            if i == 400 {
+                data.extend_from_slice(&[b'x'; 10001]);
+                data.extend_from_slice(b"\n\xff\n");
+            }
+        }
+        data.extend_from_slice(b"incomplete");
+        fs::write(&path, data)?;
+        lines.reverse();
+        for compressed in [false, true] {
+            if compressed {
+                compress(&path)?;
+            }
+            let file = if compressed {
+                path.with_extension("log.gz")
+            } else {
+                path.clone()
+            };
+            for limit in [65536, 4 * 1024 * 1024] {
+                let mut end = u64::MAX;
+                let mut found = Vec::new();
+                while end > 0 {
+                    let mut budget = limit;
+                    let mut window = tail(&file, end, &mut budget)?;
+                    while let Some((_, line)) = window.next_line(&mut budget)? {
+                        found.push(line)
+                    }
+                    assert!(window.next < end);
+                    end = window.next;
+                }
+                assert_eq!(found.len(), lines.len());
+                for (got, expected) in found.iter().zip(&lines) {
+                    assert_eq!(got, expected);
+                }
+            }
+        }
+        fs::remove_file(path.with_extension("log.gz"))?;
+        Ok(())
+    }
+
+    #[test]
     fn legacy_export_is_repeatable_and_failure_keeps_table() -> Result<()> {
         let root = std::env::temp_dir().join(format!("log-{}", random_hex::<12>()?));
         directory(&root, true)?;
@@ -715,9 +852,15 @@ mod tests {
             export(&db, &target)?;
             let logs = paths(&target.join("legacy"))?;
             assert_eq!(logs.len(), 1);
-            let lines = tail(&logs[0], u64::MAX, 5000)?.rows;
-            assert_eq!(lines.len(), 1);
-            assert!(lines[0].1.ends_with(" hosts:3 192.0.2.1 GET 200 42"));
+            let mut budget = 65536;
+            let mut rows = tail(&logs[0], u64::MAX, &mut budget)?;
+            assert!(
+                rows.next_line(&mut budget)?
+                    .unwrap()
+                    .1
+                    .ends_with(" hosts:3 192.0.2.1 GET 200 42")
+            );
+            assert!(rows.next_line(&mut budget)?.is_none());
             assert!(dated(logs[0].file_name().unwrap().to_str().unwrap(), true).is_some());
         }
         assert!(dated("2026-01-02-other.log", false).is_none());

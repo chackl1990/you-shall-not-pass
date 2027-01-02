@@ -117,7 +117,60 @@ fn receive(s: &UnixDatagram, uid: u32, raw: &mut [u8]) -> Result<Option<usize>> 
         },
     ))
 }
+use super::victoria::{self, Queue};
+fn project(kind: &str, record: &Value, p: &Policy) -> Option<Value> {
+    let at = record["at"].as_i64().unwrap_or_else(now);
+    super::day(at).ok()?;
+    if kind == "login_logs" {
+        return Some(
+            json!({"scope":"login_logs","resource":record["scope"],"at":at,"ip":record["ip"],"success":record["success"],"setup":record["setup"]}),
+        );
+    }
+    let field = |k: &str| {
+        record[k]
+            .as_str()
+            .unwrap_or("-")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .take(320)
+            .collect::<String>()
+    };
+    let (scope, message) = if kind == "audit" {
+        let scope = field("scope");
+        let label = p
+            .names
+            .get(&scope)
+            .filter(|s| !s.trim().is_empty())
+            .and_then(|name| {
+                let (kind, id) = scope.split_once(':')?;
+                let kind = if kind == "hosts" { "Host" } else { "Stream" };
+                Some(format!(
+                    "{} [{kind} {id}]",
+                    name.split_whitespace().collect::<Vec<_>>().join(" ")
+                ))
+            })
+            .unwrap_or(scope);
+        (
+            "audit",
+            format!("{label}  {}  {}", field("actor"), field("action")),
+        )
+    } else {
+        let number = record["certificate_id"]
+            .as_i64()
+            .map(|n| format!("Certificate #{n} · "))
+            .unwrap_or_default();
+        ("acme", format!("{number}{}", field("message")))
+    };
+    Some(
+        json!({"scope":scope,"at":at,"message":message,"resource":record["scope"],"certificate_id":record["certificate_id"]}),
+    )
+}
 struct Policy {
+    local: bool,
+    remote: Option<(String, victoria::Client)>,
     filters: BTreeMap<String, (i64, usize, String, String)>,
     enabled: bool,
     details: bool,
@@ -133,7 +186,7 @@ struct Policy {
 }
 impl Policy {
     fn load(lease: &Lease) -> Result<Self> {
-        lease.read(Path::new(DATA), |db, _| {
+        lease.read(Path::new(DATA), |db, key| {
             let settings = managed::get(db, "settings", 1)?;
             let mut filters = BTreeMap::new();
             for row in managed::all(db, "filters")? {
@@ -223,6 +276,8 @@ impl Policy {
             let mut markers: Vec<_> = config::MARKERS.split('|').map(str::to_string).collect();
             markers.extend(config::markers(&settings)?);
             Ok(Self {
+                local: settings["vl_local"] != false,
+                remote: victoria::sender(&settings, key),
                 filters,
                 enabled: settings["monitoring_enabled"] != false,
                 details: settings["access_log"] != false,
@@ -261,9 +316,9 @@ pub(super) fn url(raw: &str, v: &Value, markers: &[String]) -> Option<String> {
     if mode == "disabled" {
         return None;
     }
-    let base = raw[..raw.len() - path.len()].to_string();
+    let base = &raw[..raw.len() - path.len()];
     if path.is_empty() || mode == "domain" {
-        return Some(base);
+        return Some(base.to_owned());
     }
     let allowed = mode == "allowlist";
     if allowed
@@ -271,7 +326,7 @@ pub(super) fn url(raw: &str, v: &Value, markers: &[String]) -> Option<String> {
             .as_array()
             .is_some_and(|paths| paths.iter().any(|p| p == path))
     {
-        return Some(base);
+        return Some(base.to_owned());
     }
     if path == ACME || path == REDACTED {
         return Some(raw.into());
@@ -287,7 +342,7 @@ pub(super) fn url(raw: &str, v: &Value, markers: &[String]) -> Option<String> {
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"._~+/,:!=-".contains(&c))
     {
-        return Some(base + REDACTED);
+        return Some(format!("{base}{REDACTED}"));
     }
     let mut first = None;
     for marker in markers {
@@ -308,9 +363,9 @@ pub(super) fn url(raw: &str, v: &Value, markers: &[String]) -> Option<String> {
     }
     if let Some((i, len)) = first {
         if allowed {
-            return Some(base);
+            return Some(base.to_owned());
         }
-        return Some(base + &path[..i + len] + REDACTED);
+        return Some(format!("{base}{}{REDACTED}", &path[..i + len]));
     }
     Some(raw.into())
 }
@@ -358,9 +413,8 @@ pub(super) fn visible_name(host: &str) -> bool {
                     .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
         })
 }
-fn event(raw: &[u8]) -> Option<Event> {
-    let payload = diagnostic::payload(raw, "ysnp_access")?;
-    let row: Event = serde_json::from_str(payload.trim_end()).ok()?;
+fn event(payload: &str) -> Option<Event> {
+    let row: Event = serde_json::from_str(payload).ok()?;
     if !(100..=599).contains(&row.status)
         || row.bytes > i64::MAX as u64
         || row.received > i64::MAX as u64
@@ -383,6 +437,8 @@ fn country(ip: IpAddr) -> String {
 }
 #[derive(Default)]
 struct State {
+    remote: Queue,
+    no_local: bool,
     recent: VecDeque<Vec<u8>>,
     pending: Vec<Value>,
     bytes: usize,
@@ -396,18 +452,19 @@ struct State {
     since: BTreeMap<String, i64>,
     recorded: i64,
     more_records: bool,
-    denials: BTreeMap<(String, String), i64>,
     stats: [[i64; 5]; 2],
     http: [u64; 7],
     unassigned: [u64; 7],
     responses: BTreeMap<String, [u64; 5]>,
     services: BTreeMap<String, [u64; 9]>,
-    country_events: BTreeMap<String, [u64; 4]>,
+    country_events: BTreeMap<String, [u64; 5]>,
     blocks: BTreeMap<String, BTreeMap<String, u64>>,
 }
 impl State {
     fn append(&mut self, row: Value, persist: bool) {
-        if row["status"].is_number()
+        if !self.no_local
+            && row["scope"] != "admin"
+            && row["status"].is_number()
             && let Ok(mut encoded) = serde_json::to_vec(&row)
             && encoded.len() <= 4096
         {
@@ -422,8 +479,12 @@ impl State {
             }
             self.dirty = true;
         }
-        if persist && self.pending.len() < 4096 {
-            self.pending.push(row)
+        if persist && (!self.no_local || self.remote.active()) {
+            if self.pending.len() >= 4096 && self.remote.active() {
+                Queue::lost(1);
+            } else if self.pending.len() < 4096 {
+                self.pending.push(row)
+            }
         }
     }
     // The scope is bound to the receiving socket and the kernel UID.
@@ -453,7 +514,6 @@ impl State {
         if service.is_none() && !matches!(key.as_str(), "default" | "admin") {
             return;
         }
-        self.dirty = true;
         let peer = if row.ip.is_empty() && !stream {
             None
         } else if let Ok(ip) = address(&row.ip) {
@@ -467,6 +527,7 @@ impl State {
         let timed =
             row.status != 101 && !(row.method == "CONNECT" && row.status == 200) && !row.long_lived;
         if !stream && key != "admin" {
+            self.dirty = true;
             self.traffic = true;
             let item = self.services.entry(key.clone()).or_default();
             item[status] = item[status].saturating_add(1);
@@ -488,10 +549,10 @@ impl State {
         if !stream && service.is_some() {
             if key.starts_with("hosts:") {
                 self.responses.entry(key.clone()).or_default()[status] += 1;
-                if status >= 3 {
+                if status == 1 || status >= 3 {
                     self.country_events
                         .entry(code.get_or_insert_with(location).clone())
-                        .or_default()[status - 1] += 1;
+                        .or_default()[if status == 1 { 4 } else { status - 1 }] += 1;
                 }
             }
             let bucket = self
@@ -530,27 +591,13 @@ impl State {
                 row.block = "unassigned_host".into()
             }
             if !row.block.is_empty() {
+                self.dirty = true;
                 *self
                     .blocks
                     .entry(key.clone())
                     .or_default()
                     .entry(format!("{}:{}", row.status, row.block))
                     .or_default() += 1;
-                if key.starts_with("hosts:") || key == "default" {
-                    let reason = (key.clone(), row.block.clone());
-                    if self.denials.len() >= 256 {
-                        self.denials.retain(|_, expiry| *expiry > at);
-                    }
-                    if self.denials.len() < 256
-                        && self
-                            .denials
-                            .get(&reason)
-                            .is_none_or(|&expires| expires <= at)
-                    {
-                        self.denials.insert(reason, at + 60);
-                        self.append(json!({"at":at,"scope":"management","message":format!("Access check {} · {} · {}",row.status,key,row.block)}),true);
-                    }
-                }
             }
         }
         let mut filter = None;
@@ -571,6 +618,19 @@ impl State {
         let Some(ip) = peer else { return };
         let persist = self.since.get(key).is_some_and(|start| *start <= at);
         if !persist && (!p.details || service.is_some_and(|s| s["access_log"] == false)) {
+            return;
+        }
+        // Accounting above is independent of every detail sink. For
+        // ephemeral local access the recent buffer still needs the row.
+        if self.no_local
+            && (!self.remote.active()
+                || !persist && key != "admin"
+                || if key == "default" {
+                    !self.remote.accepts("default")
+                } else {
+                    !self.remote.accepts("access_allow") && !self.remote.accepts("access_blocked")
+                })
+        {
             return;
         }
         let method = match row.method.as_str() {
@@ -615,6 +675,19 @@ impl State {
         {
             out["reason"] = json!("upstream_empty_response");
         }
+        if key == "admin" {
+            // The console is the gateway itself. A final rejection from
+            // the private sign-in responder is a gateway block.
+            if matches!(row.status, 401 | 403 | 429 | 444) {
+                out["source"] = json!("access-denied");
+            }
+            out["url"] = json!(if config::ADMIN_PATHS.contains(&row.url.as_str()) {
+                row.url.as_str()
+            } else {
+                "/[redacted]"
+            });
+            return self.append(out, true);
+        }
         if persist {
             if key == "default" {
                 out["requested_host"] = json!(if visible_name(&row.url) {
@@ -632,13 +705,20 @@ impl State {
     }
 
     fn angie(&mut self, raw: &[u8], at: i64, p: &Policy) {
-        if let Some(row) = event(raw) {
-            return self.observe(row, at, p, false);
+        let Some((tag, payload)) = diagnostic::payload(raw) else {
+            return;
+        };
+        if tag == "ysnp_access" {
+            if let Some(row) = event(payload) {
+                self.observe(row, at, p, false);
+            }
+            return;
         }
-        if let Some((pid, id, sni)) =
-            diagnostic::payload(raw, "ysnp_sni").and_then(diagnostic::hello)
-        {
-            if p.tls {
+        if tag == "ysnp_sni" {
+            if p.tls
+                && (!self.no_local || self.remote.accepts("tls_rejected"))
+                && let Some((pid, id, sni)) = diagnostic::hello(payload)
+            {
                 if self.hellos.len() >= 64 {
                     self.hellos.retain(|_, v| v.2 >= at);
                 }
@@ -649,7 +729,10 @@ impl State {
             }
             return;
         }
-        let Some(item) = diagnostic::payload(raw, "ysnp_error").and_then(diagnostic::parse) else {
+        if tag != "ysnp_error" {
+            return;
+        }
+        let Some(item) = diagnostic::parse(payload) else {
             return;
         };
         if let Some(ip) = item.rejected() {
@@ -661,10 +744,17 @@ impl State {
                 .remove(&item.pid)
                 .filter(|(id, _, until)| Some(*id) == item.connection && *until >= at)
                 .map(|(_, name, _)| name);
-            if p.tls {
+            if p.tls && (!self.no_local || self.remote.accepts("tls_rejected")) {
                 self.append(json!({"at":at,"scope":"tls_rejected","ip":ip,"country":code,"sni":name.as_deref().unwrap_or("/")}),true)
             }
         } else if item.severity != "info" {
+            if !p.errors || self.no_local && !self.remote.accepts("errors") {
+                *self
+                    .errors
+                    .entry((at / 3600 * 3600, item.severity, item.category()))
+                    .or_default() += 1;
+                return;
+            }
             let service = p
                 .servers
                 .get(&item.server().to_ascii_lowercase())
@@ -686,40 +776,32 @@ impl State {
     // committed fields to the traditional daily logs, in ID order.
     fn records(&mut self, lease: &Lease, p: &Policy) -> Result<()> {
         let start = self.recorded;
-        let (last,batch)=lease.read(Path::new(DATA),|db,_|{
-            let mut query=db.prepare("SELECT id,kind,payload FROM records WHERE kind IN ('audit','certificate_events') AND id>? ORDER BY id LIMIT 512")?;
+        let (last, count, mut batch)=lease.read(Path::new(DATA),|db,_|{
+            let mut query=db.prepare("SELECT id,kind,payload FROM records WHERE kind IN ('audit','certificate_events','login_logs') AND id>? ORDER BY id LIMIT 512")?;
             let mut rows=query.query([start])?;
             let mut last=start;
+            let mut count=0;
             let mut batch=Vec::new();
             while let Some(row)=rows.next()? {
+                count+=1;
                 last=row.get(0)?;
                 let kind=row.get_ref(1)?.as_str()?;
+                if kind=="login_logs" && !self.remote.accepts(kind) {continue}
                 let record:Value=serde_json::from_str(row.get_ref(2)?.as_str()?)?;
-                let at=record["at"].as_i64().unwrap_or_else(now);
-                if super::day(at).is_err(){continue}
-                let field=|k:&str|record[k].as_str().unwrap_or("-").split_whitespace().collect::<Vec<_>>().join(" ").chars().filter(|ch|!ch.is_control()).take(320).collect::<String>();
-                let (scope,message)=if kind=="audit"{
-                    let scope=field("scope");
-                    let label=p.names.get(&scope).filter(|s|!s.trim().is_empty()).and_then(|name| {
-                        let (kind,id)=scope.split_once(':')?;
-                        let kind=if kind=="hosts"{"Host"}else{"Stream"};
-                        Some(format!("{} [{kind} {id}]",name.split_whitespace().collect::<Vec<_>>().join(" ")))
-                    }).unwrap_or(scope);
-                    ("audit",format!("{label}  {}  {}",field("actor"),field("action")))
-                }else{
-                    let number=record["certificate_id"].as_i64().map(|n|format!("Certificate #{n} · ")).unwrap_or_default();
-                    ("acme",format!("{number}{}",field("message")))
-                };
-                batch.push(json!({"scope":scope,"at":at,"message":message}));
+                if let Some(item)=project(kind,&record,p){batch.push(item)}
+
             }
-            Ok((last,batch))
+            Ok((last,count,batch))
         })?;
-        let n = batch.len();
-        if n > 0 {
-            archive::append(&batch, &p.labels)?;
+        if !batch.is_empty() {
+            self.remote.submit(&batch, &p.labels);
+            if p.local {
+                batch.retain(|row| row["scope"] != "login_logs");
+                archive::append(&batch, &p.labels)?;
+            }
         }
         self.recorded = last;
-        self.more_records = n == 512;
+        self.more_records = count == 512;
         Ok(())
     }
     fn notice(&mut self, code: &[u8], at: i64, p: &Policy) {
@@ -763,8 +845,9 @@ impl State {
                         .filter(|n| (j == 0 || *n >= 0) && n.unsigned_abs() <= i64::MAX as u64 / 2)
                     {
                         let slot = &mut self.stats[i][j];
-                        *slot = slot.saturating_add(n).max(0);
-                        self.dirty = true;
+                        let updated = slot.saturating_add(n).max(0);
+                        self.dirty |= *slot != updated;
+                        *slot = updated;
                     }
                 }
             }
@@ -799,7 +882,7 @@ impl State {
         }
     }
     fn snapshot(&mut self, p: &Policy) -> Result<()> {
-        if !self.dirty {
+        if !self.dirty && !self.remote.changed() {
             return Ok(());
         }
         // Counters can change without a new access event. Never copy or
@@ -815,18 +898,20 @@ impl State {
         }
         #[derive(serde::Serialize)]
         struct Stats<'a> {
+            victoria: Value,
             at: i64,
             tcp: [i64; 5],
             udp: [i64; 5],
             http: [u64; 7],
             blocked: &'a BTreeMap<String, BTreeMap<String, u64>>,
-            countries: &'a BTreeMap<String, [u64; 4]>,
+            countries: &'a BTreeMap<String, [u64; 5]>,
             names: &'a BTreeMap<String, String>,
             responses: &'a BTreeMap<String, [u64; 5]>,
             unassigned: [u64; 7],
             services: &'a BTreeMap<String, [u64; 9]>,
         }
         let stats = Stats {
+            victoria: self.remote.status(),
             at: now(),
             tcp: self.stats[0],
             udp: self.stats[1],
@@ -844,10 +929,11 @@ impl State {
     }
     fn flush(&mut self, lease: &Lease, p: &Policy) -> Result<()> {
         if !self.pending.is_empty() {
-            let batch = std::mem::take(&mut self.pending);
-            if archive::append(&batch, &p.labels).is_err() {
+            self.remote.submit(&self.pending, &p.labels);
+            if p.local && archive::append(&self.pending, &p.labels).is_err() {
                 eprintln!("Could not write access events. Check log storage.")
             }
+            self.pending.clear();
         }
         if self.totals.is_empty() && self.errors.is_empty() && self.filter_hits.is_empty() {
             return Ok(());
@@ -882,6 +968,12 @@ impl State {
         Ok(())
     }
     fn refresh(&mut self, p: &Policy, at: i64) {
+        self.no_local = !p.local;
+        self.remote.configure(p.remote.as_ref());
+        if !p.local {
+            self.recent.clear();
+            self.bytes = 0;
+        }
         self.since
             .retain(|name, _| p.labels.contains_key(name) && p.enabled);
         if p.enabled {
@@ -897,7 +989,6 @@ impl State {
         self.services
             .retain(|name, _| name == "default" || p.scopes.contains_key(name));
         self.hellos.clear();
-        self.denials.clear();
         if !p.enabled {
             self.traffic = false;
             self.recent.clear();
@@ -984,16 +1075,22 @@ pub fn serve(fd: i32) -> Result<()> {
         ("/run/ysnp-jobs", rules),
         (crate::feeds::DIRECTORY, 4),
     ]);
+    for path in ["/etc/hosts", "/etc/resolv.conf"] {
+        if Path::new(path).is_file() {
+            files.push((path, 4))
+        }
+    }
     crate::isolation::landlock(&files)?;
     drop(crate::isolation::exec_gate()?);
-    if lease
-        .write(data, |db, _| archive::export(db, Path::new(archive::ROOT)))
-        .is_err()
+    let mut policy = Policy::load(&lease)?;
+    if policy.local
+        && lease
+            .write(data, |db, _| archive::export(db, Path::new(archive::ROOT)))
+            .is_err()
     {
         eprintln!("Previous access rows retained for a later export.");
     }
     let mut state = State::default();
-    let mut policy = Policy::load(&lease)?;
     state.refresh(&policy, 0);
     state.recorded = lease.read(data, |db, _| {
         Ok(
@@ -1065,7 +1162,21 @@ pub fn serve(fd: i32) -> Result<()> {
                     if &buf[..n] == b"A" {
                         state.more_records = true;
                     }
-                    state.notice(&buf[..n], at, &policy);
+                    if buf[0] == b'[' {
+                        if state.remote.active()
+                            && let Ok((kind, record)) =
+                                serde_json::from_slice::<(String, Value)>(&buf[..n])
+                            && matches!(
+                                kind.as_str(),
+                                "audit" | "certificate_events" | "login_logs"
+                            )
+                            && let Some(row) = project(&kind, &record, &policy)
+                        {
+                            state.remote.submit(&[row], &policy.labels);
+                        }
+                    } else {
+                        state.notice(&buf[..n], at, &policy);
+                    }
                 } else if policy.enabled {
                     match i {
                         1 => state.angie(&buf[..n], at, &policy),
@@ -1149,6 +1260,8 @@ mod tests {
     }
     fn policy() -> Policy {
         Policy {
+            local: true,
+            remote: None,
             filters: BTreeMap::new(),
             enabled: true,
             details: true,
@@ -1169,6 +1282,97 @@ mod tests {
             3600,
             p,
         );
+    }
+    #[test]
+    fn quiet_streams_and_console_do_not_republish_metrics() {
+        let p = policy();
+        let mut state = State::default();
+        state.stream(
+            br#"["stats",{"udp":{"active":0,"opened_total":0}}]"#,
+            3600,
+            &p,
+        );
+        observe(
+            &mut state,
+            &p,
+            "access",
+            r#"{"ip":"192.0.2.1","method":"GET","status":200,"scope":"admin","bytes":42,"url":"/logs"}"#,
+        );
+        assert!(!state.dirty && !state.recent_dirty);
+        assert_eq!(state.pending.len(), 1);
+        state.stream(br#"["stats",{"tcp":{"active":1}}]"#, 3600, &p);
+        assert!(state.dirty);
+        assert_eq!(state.stats[0][0], 1);
+    }
+
+    #[test]
+    fn disabled_details_preserve_hourly_errors_and_tls_counts() {
+        let mut p = policy();
+        p.local = false;
+        let mut state = State::default();
+        state.refresh(&p, 0);
+        observe(
+            &mut state,
+            &p,
+            "error",
+            r#"2026/12/22 01:02:03 [error] 20#21: *146 upstream timed out while reading response header from upstream, client: "192.0.2.1""#,
+        );
+        observe(
+            &mut state,
+            &p,
+            "error",
+            r#"2026/12/22 01:02:03 [info] 11#11: *1 handshake rejected while SSL handshaking, client: "192.0.2.1""#,
+        );
+        assert_eq!(state.errors[&(3600, "error", "Upstream timeout")], 1);
+        assert_eq!(state.country_events.values().next().unwrap()[0], 1);
+        assert!(state.pending.is_empty() && state.recent.is_empty());
+    }
+    #[test]
+    fn console_details_are_separate_from_unassigned_and_host_denials() {
+        let mut p = policy();
+        p.labels.insert("default".into(), "unassigned-http".into());
+        let mut state = State::default();
+        state.refresh(&p, 0);
+        for scope in ["hosts:1", "default", "admin"] {
+            let row = json!({"ip":"192.0.2.1","method":"GET","status":403,"bytes":42,"scope":scope,"url":"/settings","block":"hard_lock"});
+            observe(&mut state, &p, "access", &row.to_string());
+        }
+        assert_eq!(state.pending.len(), 3);
+        assert_eq!(state.pending[0]["scope"], "hosts:1");
+        assert_eq!(state.pending[1]["scope"], "default");
+        assert_eq!(state.pending[2]["scope"], "admin");
+        let mut line = String::new();
+        archive::render(
+            &state.pending[2],
+            &p.labels,
+            &mut line,
+            &super::super::stamp(3600).unwrap(),
+        )
+        .unwrap();
+        assert!(line.contains("192.0.2.1 GET 403 42 access-denied reason=hard_lock /settings"));
+        assert!(
+            super::super::search::Fields::parse(line.trim())
+                .unwrap()
+                .blocked()
+        );
+        assert_eq!(state.recent.len(), 2);
+        assert_eq!(state.blocks["default"]["403:hard_lock"], 1);
+        let row = json!({"ip":"192.0.2.1","method":"POST","status":200,"bytes":21,"scope":"admin","url":"/login?private=hidden"});
+        observe(&mut state, &p, "access", &row.to_string());
+        assert!(!state.pending[3].to_string().contains("hidden"));
+        assert_eq!(state.pending[3]["url"], "/[redacted]");
+    }
+    #[test]
+    fn host_country_2xx_survives_without_local_details() {
+        let mut p = policy();
+        p.local = false;
+        let mut state = State::default();
+        state.refresh(&p, 0);
+        for status in [200, 204, 299, 301, 404, 502] {
+            observe(&mut state,&p,"access",&json!({"ip":"192.0.2.1","method":"GET","bytes":12,"status":status,"scope":"hosts:1"}).to_string());
+        }
+        assert_eq!(state.country_events.values().next(), Some(&[0, 0, 1, 1, 3]));
+        assert!(state.recent.is_empty() && state.pending.is_empty());
     }
     #[test]
     fn filter_log_and_anonymous_hits_accept_only_known_tokens() {

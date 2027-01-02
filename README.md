@@ -371,7 +371,7 @@ Proxy hosts stream uploads and responses by default, including existing and impo
 
 </details>
 
-**Logs → Access** shows the incoming protocol as `http`, `https`, `http1.1`, `https1.1`, `http2` or `http3`. When a proxy upstream returns headers, Angie appends the outgoing HTTP version. For example, `http3-http1.1` means HTTP/3 in and HTTP/1.1 out. [Filter by client protocol or exact pair](docs/monitoring.md#searching-access-logs).
+**Logs → Access** combines requests for visible services. Administrators can select **Management** under **Scope** for console requests. **Logs → Management** shows only internal Rust service events. Filter by **Decision** to see only **Blocked** or **Allowed** requests. The log shows the incoming protocol as `http`, `https`, `http1.1`, `https1.1`, `http2` or `http3`. When a proxy upstream returns headers, Angie appends the outgoing HTTP version. For example, `http3-http1.1` means HTTP/3 in and HTTP/1.1 out. [Filter by client protocol or exact pair](docs/monitoring.md#searching-access-logs).
 
 
 This example publishes a Git service and requires an approved network and a user login.
@@ -495,6 +495,8 @@ Open **Overview** for HTTP traffic, per-host responses, process CPU and memory, 
 Under **Angie · HTTP history without Management Console**, choose **24 hours** or **7 days**. The three [per-host charts](docs/monitoring.md#http-history-by-host) show requests, bytes sent and bytes received separately. Each host keeps the same color. Select a bar segment for details or focus the bar to read the interval breakdown.
 
 Prometheus uses `http://SERVER-IP:82/metrics`. If an earlier deployment still publishes only on loopback, follow the [port mapping checks](docs/monitoring.md#configure-the-scraper). A bearer key is required by default. Copy it under **Monitoring** and select an IP allow list for the scraper. An empty selection adds no IP restriction. HTTP carries the key and metrics in clear text, including host and certificate names. Keep port 82 on a trusted network. See [Prometheus configuration and metrics](docs/monitoring.md).
+
+The administrator dashboard shows **Host 2xx** by country alongside host errors, unassigned requests and TLS rejections. Under **Settings → VictoriaLogs**, [connect a single node or cluster](docs/victorialogs.md). Sending, reading and local detail storage are separate choices. Remote reads never fall back to local logs. Counters, hourly totals and locks stay local.
 
 Monitoring is on by default. Angie writes temporary access data in RAM. **Turning off monitoring stops all access logs** and removes the temporary access files. Existing archives and per-service preferences are retained. **Persist access logs** defaults to on for hosts and streams. **Monitoring** also enables persistent logs for unassigned HTTP requests and rejected TLS handshakes by default. Existing explicit choices are preserved. [Review log storage](docs/monitoring.md#saving-access-events) before upgrading. These files contain IP addresses and can include URL paths. Busy services can generate heavy disk writes.
 

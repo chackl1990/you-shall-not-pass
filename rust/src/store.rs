@@ -913,6 +913,10 @@ fn gateway_projected(
         .pop()
         .filter(|v| v["id"] == 1)
         .ok_or("missing gateway settings")?;
+    settings
+        .as_object_mut()
+        .ok_or("invalid settings")?
+        .retain(|k, _| !k.starts_with("vl_"));
     project(&mut settings);
     let mut hosts = collect("hosts", 512)?;
     let mut streams = collect("streams", 512)?;

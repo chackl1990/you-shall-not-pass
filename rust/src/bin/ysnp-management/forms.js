@@ -4,6 +4,8 @@
   const form = document.querySelector('form.resource-editor');
   if (!form) return;
   const kind = form.dataset.kind;
+  document.getElementById('vl-check')?.addEventListener('click', () =>
+    document.getElementById('vl-test').requestSubmit());
   // Enhance the server's expanded sections only when the tab controls
   // are available. Keep each field in the same form throughout.
   const sections = [...form.querySelectorAll(':scope > details[data-panel]')];
@@ -35,6 +37,8 @@
       panel.setAttribute('aria-labelledby', tab.id);
       nav.append(tab);
       if (section.dataset.panel === 'Login') loginTab = tab;
+      if (section.dataset.panel === 'VictoriaLogs' && location.hash === '#victoria')
+        requestAnimationFrame(() => tab.click());
       panel.append(section.querySelector(':scope > div'));
       content.append(panel);
       section.remove();

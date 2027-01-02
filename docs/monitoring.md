@@ -9,6 +9,8 @@ tags:
 
 [Handbook](README.md) · [Backup and restore](backup.md) · [CPU and memory measurements](performance.md)
 
+See [VictoriaLogs](victorialogs.md) for remote storage, log queries and how to switch off local detail logs while keeping counters and locks.
+
 Open **Operations → Monitoring** to configure traffic collection, allowed source IP lists and API key access. Select **Save** and confirm once. The server applies all three sections together. If another administrator has changed the settings, reload the page and review the current values before saving again. A mounted bearer token always takes precedence.
 
 ![All monitoring settings share a single Save button](screenshots/monitoring-settings.png)
@@ -144,7 +146,9 @@ With monitoring and TLS rejection persistence enabled, Angie sends filtered SNI 
 
 After updating a running installation, restart Angie to load the packaged `angie-debug` executable. A configuration reload alone cannot switch binaries. Future emergency patches use the same build variant. An older active patch without debug support continues to return `/` until replaced. Filtering adds work per TLS handshake. No raw ClientHello or certificate contents are saved.
 
-**Logs → Access** and **View logs** read the same files in `/data/logs/` (`./data/logs/` with the default mount). Each service gets its own directory on its first saved event. The folder and file prefix use the first domain without the path, or the stream authorization domain, with the service name as fallback. Unsafe filename characters are replaced and a wildcard becomes `wildcard.`. The numeric ID preserves access control across renames.
+**Logs → Access** combines both decisions by default. Choose **Blocked** under **Decision** to show gateway denials, including network policy blocks, failed access checks and request filter actions **Deny**, **Not found** and **Drop**. **Allowed** shows the remaining requests, including errors returned by the destination. For example, an upstream 403 appears under **Allowed**. If an older record has no source, the viewer treats 401, 403, 429 and 444 as blocked.
+
+With local reads, **Access** reads the files in `/data/logs/` (`./data/logs/` with the default mount). Each service gets its own directory on its first saved event. The folder and file prefix use the first domain without the path, or the stream authorization domain, with the service name as fallback. Unsafe filename characters are replaced and a wildcard becomes `wildcard.`. The numeric ID preserves access control across renames.
 
 | View | Example active file under `/data/logs/` |
 | --- | --- |
@@ -154,10 +158,17 @@ After updating a running installation, restart Angie to load the packaged `angie
 | Unassigned HTTP | `nginx/unassigned-http.log` |
 | TLS rejected | `nginx/tls-rejected.log` |
 | Angie errors | `nginx/error.log` |
-| Management | `management/management.log` |
+| Management console access (administrators only) | `management/access.log` |
+| Management service notices | `management/management.log` |
 | Public | `public/public.log` |
 | Relay | `relay/relay.log` |
 | Changes | `changes/changes.log` |
+
+**Logs → Management** shows internal Rust service notices such as startup, configuration reloads and updates. Only administrators can view these notices.
+
+**Logs → Access** includes HTTP requests to port 81 and all configured management console hosts for administrators only. Choose **Management** in the **Scope** filter to isolate these requests. Managers cannot see this scope or its entries, even in the combined view. With access details enabled, request entries show UTC time, protocol, country, client IP, method, a fixed route name, status and response bytes. Paths outside the route list are redacted. Query strings, request bodies and credentials are omitted. Live chart and log refreshes are excluded. The viewer also separates older console request lines from internal notices when reading archived logs.
+
+Requests to unknown sites belong to **Unassigned HTTP**. Service denials appear in **Access** with **Blocked** selected. The Management viewer skips duplicate host denial summaries written by older builds. Existing archives remain intact.
 
 Files appear when an event is written. Each diagnostic has its own line. Angie errors show the configured name and stable ID when the server matches a known host or stream. Older ID-only lines stay unchanged. New proxy hosts use a 100 MiB request body limit. For existing hosts, open [Advanced → client_max_body_size](proxy.md) to set the limit. With the switch off, Angie inherits the configured limit (1 MiB by default). The `client_body_buffer_size` setting controls buffering only. The GUI reads these text files directly, including the ACME panel on **Certificates**. The process files contain selected application diagnostics. Raw console output can contain setup secrets. Changes are recorded after a successful transaction. Host and stream entries preserve the name at the time of the change, followed by a stable identifier such as `example.org [Host 39]`. Scope filters also match older ID-only entries. Managers only see changes on assigned services, with other operators anonymized. Sign-ins remain in a separate table.
 
@@ -229,9 +240,11 @@ For a more specific search, combine protocols, country codes, URL fragments and 
 - `DE 404 | AT 403` finds German requests with status 404 or Austrian requests with status 403.
 - `url:js` looks for the fragment `js` in the saved URL. Use this prefix when a fragment looks like a country code or status.
 
-Search accepts up to 16 terms and 256 characters. The console checks current permissions and filters on each request. It preserves UTC timestamps, spacing and exact byte counts. The live view searches up to 4 MiB of today's logs and shows up to 500 matches. Disable **Auto-scroll** to keep your reading position.
+Search accepts up to 16 terms and 256 characters. The console checks current permissions and filters on each request. It preserves UTC timestamps, spacing and exact byte counts. The live view searches up to 4 MiB of today's logs and shows up to 500 matches. Disable **Follow** to keep your reading position.
 
 ### Rotation and retention
+
+Live log views pause polling while the tab is hidden and check for updates when it becomes visible. For local files, each refresh verifies permissions, filters and file metadata. If these inputs are unchanged, the server skips reading and sending the same lines again. VictoriaLogs views still query the remote store on each visible refresh so they can pick up events from other writers.
 
 Once a day after midnight UTC, the writer compresses the previous day with fast gzip compression. Startup catches up on missed rotations. The access files keep their date and gain `.gz`. Other files rotate to date-stamped names such as `nginx/error-2026-12-22.log.gz` and new events go to `nginx/error.log`. All these archives use **Settings → Log retention in days** (1–365, default 30). Rotation and retention continue when monitoring is off. Late arrivals can create an additional part. Older shared files move from `/data/access-logs` to `/data/logs/legacy` on upgrade. Choose **Load older entries** to pause refresh and prepend up to 500 matching lines. The first click continues before the displayed entries in the active `.log` files, including filtered views. Older daily archives follow only after those files are exhausted. The server keeps up to 256 recent positions in RAM without log contents. If a position expires, choose **Return to latest**. A scan can return zero matches and still have an earlier window to search. Each click searches up to 4 MiB of uncompressed text. Large gzip files may take longer because decompression starts at the beginning. No decompressed file is written. Choose **Return to latest** to resume live updates.
 
@@ -342,7 +355,7 @@ The endpoint returns [Prometheus text format 0.0.4](https://prometheus.io/docs/i
 | `youshallnotpass_update_available` | Gauge | 1 when the stored check reports an available app update, including one staged for restart. 0 when current, unchecked or the check failed. Scraping never contacts GitHub. |
 | `youshallnotpass_last_sample_timestamp_seconds` | Gauge | Unix time of the latest probe attempt |
 | `youshallnotpass_access_log_up` | Gauge | RAM log available and collector caught up, regardless of persistence |
-| `youshallnotpass_country_events_total` | Counter | Logged IP country and event type for TLS rejections, unassigned HTTP requests and host errors |
+| `youshallnotpass_country_events_total` | Counter | Logged IP country and event type for TLS rejections, unassigned HTTP requests and host 2xx, 4xx and 5xx responses |
 | `youshallnotpass_tls_handshakes_rejected_total` | Counter | Explicit TLS handshake rejections at the default HTTPS listener, before HTTP |
 | `youshallnotpass_unassigned_http_requests_total` | Counter | Requests logged by the Angie default site |
 | `youshallnotpass_unassigned_http_responses_total` | Counter | Default site responses split by `status_class` (1xx through 5xx) |
@@ -358,16 +371,17 @@ Certificate gauges use `certificate_id` and `certificate_name` for each record i
 
 **TLS handshakes rejected** on the administrator dashboard is a cumulative count since monitoring started. With monitoring enabled, the default HTTPS server sends filtered rejection events to the existing nonblocking pipe. The reader counts explicit `ssl_reject_handshake` events such as missing or unrecognized SNI. It discards the raw message and unrelated informational events. There are no IP or hostname labels, database writes or extra polling jobs. Other TLS failures and client disconnects are excluded. Under heavy load a full pipe can drop events. Monitoring pauses collection while disabled. To graph rejections over five minutes use `increase(youshallnotpass_tls_handshakes_rejected_total[5m])`.
 
-Expand **Angie · Requests and TLS rejections by country** on the administrator dashboard. Totals start with the monitoring process. The dashboard shows English country names. Hover over a name to see the two-letter code used in the Prometheus `country` label. **Unassigned HTTP** counts requests handled by the Angie default site across all response codes, for example when no configured hostname matches. **Host 5xx** and the `host_5xx` country metric exclude Angie gateway errors (502 or 504 with no complete response headers from the final upstream attempt). This includes connection failures and timeouts. A backend that returns its own 502 or 504 still counts. Host totals and access logs retain both cases. For host errors the country uses the verified Cloudflare visitor address when available. Other events use the direct peer address. `ZZ` means unknown, private, missing address or unavailable database. The default [country source](access.md) is IPdeny, checked every six hours for IPv4 and IPv6 updates. Previously counted events retain their original code.
+Expand **Angie · Requests and TLS rejections by country** on the administrator dashboard. Totals start with the monitoring process. The dashboard shows English country names. Hover over a name to see the two-letter code used in the Prometheus `country` label. **Unassigned HTTP** counts requests handled by the Angie default site across all response codes, for example when no configured hostname matches. **Host 5xx** and the `host_5xx` country metric exclude Angie gateway errors (502 or 504 with no complete response headers from the final upstream attempt). This includes connection failures and timeouts. A backend that returns its own 502 or 504 still counts. Host totals and access logs retain both cases. For host responses the country uses the verified Cloudflare visitor address when available. Other events use the direct peer address. `ZZ` means unknown, private, missing address or unavailable database. The default [country source](access.md) is IPdeny, checked every six hours for IPv4 and IPv6 updates. Previously counted events retain their original code.
 
 | `event` | Counted once for |
 | --- | --- |
 | `tls_rejected` | An explicit handshake rejection on the default HTTPS listener |
 | `unassigned_http` | Any request on the default HTTP site, including its 404 responses |
+| `host_2xx` | A configured host returning HTTP 200–299 |
 | `host_4xx` | A configured host returning a client error |
 | `host_5xx` | A configured host returning a server error, excluding Angie 502/504 failures before upstream headers |
 
-Management, stream sign-in pages and successful assigned requests are excluded. The [country lookup](../rust/src/feeds/table.rs) reads the local IPdeny or MMDB data. Country totals use aggregated labels. They do not export individual client addresses.
+Management, stream sign-in pages and assigned 1xx and 3xx responses are excluded. The [country lookup](../rust/src/feeds/table.rs) reads the local IPdeny or MMDB data. Country totals use aggregated labels. They do not export individual client addresses.
 
 ```promql
 sum by (country, event) (increase(youshallnotpass_country_events_total[5m]))
@@ -420,7 +434,7 @@ With persistence enabled, saved host, stream portal and unassigned HTTP lines in
 
 **Console login only.** If the login page opens through a proxy hostname but `POST /login/challenge` returns 403, try the direct HTTPS console on port 81. A regular proxy to this same gateway removes private cookies before forwarding the challenge. Use the [Management console host type](proxy.md#local-management-console) for this hostname. Keep CSRF protection enabled.
 
-With monitoring enabled, correlate the host and time under **Logs → Access** with the [blocked request reason](#blocked-http-requests). Review the affected resource and its matching network, lock and sign-in policy. Management accounts and application list members have separate authentication rules.
+With monitoring enabled, correlate the host and time under **Logs → Access** with **Blocked** selected with the [blocked request reason](#blocked-http-requests). Review the affected resource and its matching network, lock and sign-in policy. Management accounts and application list members have separate authentication rules.
 
 An HTTP 403 can also originate in an Angie directive or in the application behind the proxy. The access log's response size alone cannot distinguish the source. When both the HTTP redirect and HTTPS application are denied for several hosts, check the global entries first.
 
@@ -463,6 +477,6 @@ See the [runtime isolation policy](architecture.md#filesystem-access) and [opera
 
 ## Upstream failure reasons
 
-Search **Logs → Access** for `reason=upstream_empty_response` (proxied GET, status 200, zero body bytes sent), `reason=upstream_gateway_error` (local 502) or `reason=upstream_timeout` (local 504). An empty response can be intentional. The byte count describes the downstream transfer. A 502 returned by the backend with complete headers retains the source `upstream`. These conditions do not increment policy block counters.
+Search **Logs → Access** with **Allowed** selected for `reason=upstream_empty_response` (proxied GET, status 200, zero body bytes sent), `reason=upstream_gateway_error` (local 502) or `reason=upstream_timeout` (local 504). An empty response can be intentional. The byte count describes the downstream transfer. A 502 returned by the backend with complete headers retains the source `upstream`. These conditions do not increment policy block counters.
 
 In **Logs → Angie errors**, look for `reason=upstream_certificate_untrusted`, `upstream_certificate_name_mismatch`, `upstream_certificate_expired`, `upstream_certificate_not_yet_valid`, `upstream_tls_error`, `upstream_connection_refused`, `upstream_connection_failed`, `upstream_timeout` or `upstream_closed`. Only recognized diagnostic prefixes receive a reason. The access stream does not carry the TLS verification error. Matching the streams by IP or timestamp can confuse concurrent requests, so details stay with the original diagnostic. Use [the manual test](proxy.md#test-the-primary-destination) to check a specific destination.

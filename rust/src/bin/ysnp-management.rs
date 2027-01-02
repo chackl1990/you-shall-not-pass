@@ -75,7 +75,10 @@ fn main() -> ysnp::Result<()> {
         }
         Some("unblock") if std::env::args().len() == 3 => {
             let ip = std::env::args().nth(2).ok_or("expected an IP address")?;
-            if ip.parse::<std::net::IpAddr>().is_err() {
+            if locks::network_base(&ip)
+                .parse::<std::net::IpAddr>()
+                .is_err()
+            {
                 operator::usage();
             }
             if !console_store()?.unblock(&ip)? {

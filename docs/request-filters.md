@@ -11,7 +11,9 @@ tags:
 
 A filter set is a named, ordered list of path rules. Assign the same set to several hosts or combine several sets on one host. There is no global assignment. A new set has no effect until someone assigns it. Editing a shared set changes every assignment on the next successful configuration apply.
 
-Before selecting a location, Angie rejects single and double dot segments and control bytes in the original path with HTTP 400. This includes percent-encoded forms and dot segments followed by a semicolon. Dots inside filenames are allowed. Recreate the container to load the updated Angie configuration.
+Before selecting a location, Angie rejects single and double dot segments and control bytes in the original path with HTTP 400. This includes percent-encoded forms and dot segments followed by a semicolon. Dots inside filenames are allowed.
+
+Angie also rejects original paths that application servers can route differently: a leading double slash, backslashes, segments ending in exactly two dots and path parameters containing an encoded slash. Percent-encoded forms are included. These rules apply to every host, even without filters. Query strings are unaffected. An application that needs such a path, for example a file name with a backslash, cannot receive it through the gateway. Recreate the container to load the updated Angie configuration.
 
 ## Path parameters
 

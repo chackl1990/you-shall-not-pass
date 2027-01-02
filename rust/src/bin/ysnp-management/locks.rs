@@ -56,9 +56,9 @@ impl Locks {
                 "SELECT EXISTS(SELECT 1 FROM records WHERE kind='locks'
              AND json_extract(payload,'$.scope')='admin'
              AND json_extract(payload,'$.type')='soft'
-             AND json_extract(payload,'$.rule')=?1)",
+             AND json_extract(payload,'$.rule') IN (?1,?2))",
             )?
-            .query_row([peer.to_canonical().to_string()], |r| r.get(0))?)
+            .query_row(covering(peer)?, |r| r.get(0))?)
     }
 
     // Whitelists are immutable snapshot policy. Never save them as local
@@ -210,7 +210,7 @@ impl Locks {
         while let Some(row) = rows.next()? {
             result.push(super::ui::ConsoleEntry {
                 id: row.get(0)?,
-                ip: access::address(row.get_ref(1)?.as_str()?)?,
+                ip: canonical(row.get_ref(1)?.as_str()?)?,
                 at: row.get(2)?,
                 success: row.get(3)?,
             });
@@ -230,10 +230,9 @@ impl Locks {
         let Some(rule) = rule else {
             return Ok(false);
         };
-        let ip = access::address(&rule)?.to_string();
         tx.execute(
             "DELETE FROM failed_attempts WHERE scope='admin' AND ip=?1",
-            [ip],
+            [canonical(&rule)?],
         )?;
         tx.commit()?;
         Ok(true)
@@ -251,7 +250,7 @@ impl Locks {
         let mut addresses = Vec::new();
         let mut rows = query.query([scope])?;
         while let Some(row) = rows.next()? {
-            addresses.push(access::address(row.get_ref(0)?.as_str()?)?.to_string());
+            addresses.push(canonical(row.get_ref(0)?.as_str()?)?);
         }
         addresses.sort_unstable();
         addresses.dedup();
@@ -262,15 +261,17 @@ impl Locks {
         self.unblock_scope("admin", ip)
     }
     pub(super) fn unblock_scope(&mut self, scope: &str, ip: &str) -> Result<bool> {
-        let ip = access::address(ip)?.to_string();
+        // Any address in a locked IPv6 network selects the network lock. Also
+        // accept the network in the form printed by blocked.
+        let [ip, network] = covering(access::address(network_base(ip))?)?;
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let locks = tx.execute(
             "DELETE FROM records WHERE kind='locks'
                AND json_extract(payload,'$.scope')=?2 AND json_extract(payload,'$.type')='soft'
-               AND json_type(payload,'$.automatic')='true' AND json_extract(payload,'$.rule')=?1",
-            [ip.as_str(), scope],
+               AND json_type(payload,'$.automatic')='true' AND json_extract(payload,'$.rule') IN (?1,?3)",
+            [ip.as_str(), scope, network.as_str()],
         )?;
         let counters = tx.execute(
             "DELETE FROM failed_attempts WHERE scope=?2 AND ip=?1",
@@ -279,6 +280,24 @@ impl Locks {
         tx.commit()?;
         Ok(locks + counters > 0)
     }
+}
+
+// The exact address and, for IPv6, the network used by automatic locks.
+fn covering(ip: IpAddr) -> Result<[String; 2]> {
+    let ip = ip.to_canonical().to_string();
+    let network = access::rate_address(&ip)?;
+    Ok([ip, network])
+}
+pub(super) fn network_base(rule: &str) -> &str {
+    rule.strip_suffix("/64")
+        .filter(|ip| ip.contains(':'))
+        .unwrap_or(rule)
+}
+// Automatic locks contain an exact address or a complete IPv6 /64.
+fn canonical(rule: &str) -> Result<String> {
+    let base = network_base(rule);
+    let [ip, network] = covering(access::address(base)?)?;
+    Ok(if base == rule { ip } else { network })
 }
 
 #[cfg(test)]
@@ -344,7 +363,7 @@ mod tests {
         }
         let rows = locks.activity(true, i64::MAX)?;
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].ip.to_string(), "2001:db8::4");
+        assert_eq!(rows[0].ip, "2001:db8::4");
         assert!(!locks.unlock_id(first[0].id)?);
         assert!(locks.unlock_id(rows[0].id)?);
         assert!(!locks.unlock_id(rows[0].id)?);
@@ -435,6 +454,38 @@ mod tests {
                     .get::<_, usize>(0))?,
             3
         );
+        Ok(())
+    }
+
+    #[test]
+    fn network_locks_can_be_listed_and_released() -> Result<()> {
+        let dir = Directory::create()?;
+        let mut locks = dir.open()?;
+        let peer = "2001:db8::abcd".parse()?;
+        let lock = |locks: &mut Locks| -> Result<()> {
+            for i in 1..=16 {
+                for _ in 0..5 {
+                    assert!(!locks.attempt(format!("2001:db8::{i:x}").parse()?, false)?);
+                }
+            }
+            Ok(())
+        };
+        assert!(!locks.blocked_peer(peer)?);
+        for selector in ["2001:db8::/64", "2001:db8::7"] {
+            lock(&mut locks)?;
+            assert_eq!(locks.blocked()?, ["2001:db8::/64"]);
+            assert!(locks.blocked_peer(peer)? && !locks.attempt(peer, true)?);
+            assert!(!locks.blocked_peer("2001:db8:0:1::1".parse()?)?);
+            assert!(!locks.unblock("2001:db8:0:1::1")?);
+            assert!(locks.unblock(selector)?);
+            assert!(!locks.blocked_peer(peer)? && locks.attempt(peer, true)?);
+        }
+        lock(&mut locks)?;
+        let rows = locks.activity(true, i64::MAX)?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].ip, "2001:db8::/64");
+        assert!(locks.unlock_id(rows[0].id)?);
+        assert!(locks.blocked()?.is_empty());
         Ok(())
     }
 

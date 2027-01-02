@@ -35,7 +35,7 @@ On Cloudflare-only hosts verify the actual edge against current Cloudflare range
 
 Type takes priority over prefix length. For example, a host whitelist for `192.0.2.7` can override a global hard lock on `192.0.2.0/24` on that host alone. Removing the exception exposes the original lock again if still active. A global blocklist covering the same subnet wins throughout. Review the scope before whitelisting any shared address.
 
-Lock rules can identify an address, CIDR, inclusive range or DNS name. Choose a finite lifetime (one hour, one day or seven days) or no expiry. Automatic soft locks use an exact IP and have no expiry. [Recent login history](login-throttling.md) affects only temporary account limits.
+Lock rules can identify an address, CIDR, inclusive range or DNS name. Choose a finite lifetime (one hour, one day or seven days) or no expiry. Automatic soft locks use an exact IP, or an IPv6 /64 after [repeated locks in that network](login-throttling.md#persistent-failures-and-recovery), and have no expiry. [Recent login history](login-throttling.md) affects only temporary account limits.
 
 ## Combine lists and login
 

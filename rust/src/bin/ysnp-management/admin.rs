@@ -33,7 +33,13 @@ const SCOPE: &str = "admin";
 const LOGIN: &str = "/login";
 const VERIFY: &str = "/_gate/verify";
 const CHALLENGE: &str = "/login/challenge";
-const MAX_SESSIONS: usize = 512;
+const MAX_SESSIONS: usize = 4096;
+// One account can only replace its own sessions, never use up the table.
+// A password alone opens a pending session. Limit those separately, and per
+// network first, so a stolen password cannot easily displace its owner.
+const ACCOUNT_SESSIONS: usize = 16;
+const ACCOUNT_PENDING: usize = 32;
+const NETWORK_PENDING: usize = 4;
 const PROFILE_MAX: u64 = 8 * 1024 * 1024;
 type Key = [u8; 32];
 
@@ -79,6 +85,7 @@ struct Ticket {
     name: String,
     ip: IpAddr,
     csrf: Key,
+    issued: Instant,
     expires: Instant,
     remember: bool,
     pending: bool,
@@ -665,6 +672,58 @@ impl Profile {
         }
     }
 
+    // Oldest sessions of the same account and kind that make room for one more.
+    fn surplus(&self, name: &str, ip: IpAddr, pending: bool) -> Vec<Key> {
+        let mut own: Vec<_> = self
+            .tickets
+            .iter()
+            .filter(|(_, t)| t.pending == pending && t.name == name)
+            .collect();
+        own.sort_unstable_by_key(|(key, t)| (t.issued, t.expires, **key));
+        let mut evicted = Vec::new();
+        if pending {
+            let network = ysnp::throttle::network(ip);
+            let near: Vec<_> = own
+                .iter()
+                .filter(|(_, t)| ysnp::throttle::network(t.ip) == network)
+                .map(|(key, _)| **key)
+                .collect();
+            evicted.extend(&near[..(near.len() + 1).saturating_sub(NETWORK_PENDING)]);
+        }
+        let limit = if pending {
+            ACCOUNT_PENDING
+        } else {
+            ACCOUNT_SESSIONS
+        };
+        for (key, _) in &own {
+            if own.len() - evicted.len() < limit {
+                break;
+            }
+            if !evicted.contains(*key) {
+                evicted.push(**key);
+            }
+        }
+        evicted
+    }
+
+    // A remembered session must also leave the store, or a restart revives it.
+    fn forget(&mut self, key: &Key, console: Option<&Console>) -> Result<()> {
+        if let Some(t) = self.tickets.get(key)
+            && self.managed
+            && t.remember
+            && !t.pending
+        {
+            let token = key.iter().map(|b| format!("{b:02x}")).collect();
+            self.action(
+                console.ok_or("session store required")?,
+                &t.name,
+                Action::Logout { token },
+            )?;
+        }
+        self.tickets.remove(key);
+        Ok(())
+    }
+
     fn issue(
         &mut self,
         ip: IpAddr,
@@ -690,7 +749,8 @@ impl Profile {
         };
         let now = Instant::now();
         self.tickets.retain(|_, t| t.expires > now);
-        if self.tickets.len() >= MAX_SESSIONS {
+        let evicted = self.surplus(&name, ip, pending);
+        if self.tickets.len() - evicted.len() >= MAX_SESSIONS {
             return Err("session limit".into());
         }
         let key: Key = Sha256::digest(&id).into();
@@ -713,12 +773,16 @@ impl Profile {
         {
             return Err("cannot remember session".into());
         }
+        for old in evicted {
+            self.forget(&old, console)?;
+        }
         self.tickets.insert(
             key,
             Ticket {
                 name,
                 ip,
                 csrf: Sha256::digest(&csrf).into(),
+                issued: now,
                 expires: now + Duration::from_secs(ttl),
                 remember,
                 pending,
@@ -820,19 +884,8 @@ impl Profile {
         let key: Key = Sha256::digest(token).into();
         let ticket = self.ticket(token, &nonce, ip).cloned();
         let path = r.path.as_str();
-        if path == "/logout"
-            && let Some(t) = &ticket
-        {
-            if self.managed && t.remember && !t.pending {
-                self.action(
-                    console.ok_or("missing store")?,
-                    &t.name,
-                    Action::Logout {
-                        token: ysnp::management::account::hash(token),
-                    },
-                )?;
-            }
-            self.tickets.remove(&key);
+        if path == "/logout" && ticket.is_some() {
+            self.forget(&key, console)?;
             return Ok(redirect(
                 if self.managed { LOGIN } else { "/" },
                 &(cookie(COOKIE, "") + &cookie(CSRF, "")),
@@ -1343,6 +1396,114 @@ mod tests {
                 && !failed.contains("data-retry-after")
         );
         assert!(state.tickets.values().all(|t| t.pending));
+        Ok(())
+    }
+
+    #[test]
+    fn one_account_cannot_use_up_the_session_table() -> Result<()> {
+        let mut db = database()?;
+        let mut value = profile()?;
+        let mut other = value["users"][0].clone();
+        other["id"] = json!(3);
+        other["username"] = json!("bob");
+        value["users"].as_array_mut().unwrap().push(other);
+        let mut state = Profile::load(value, &mut db)?.unwrap();
+        let ip: IpAddr = IP.parse()?;
+        let count = |state: &Profile, name: &str, pending: bool| {
+            state
+                .tickets
+                .values()
+                .filter(|t| t.name == name && t.pending == pending)
+                .count()
+        };
+        let issue = |state: &mut Profile, name: &str, ip: IpAddr, pending: bool| -> Result<Key> {
+            let text = reply(state.issue(ip, name.into(), pending, false, None)?);
+            Ok(Sha256::digest(cookie_value(&text, COOKIE)).into())
+        };
+        let bob = issue(&mut state, "bob", ip, false)?;
+        let waiting = issue(&mut state, "bob", ip, true)?;
+        let owner = issue(&mut state, "alice", "192.0.2.1".parse()?, true)?;
+        let first = issue(&mut state, "alice", ip, false)?;
+        let mut newest = first;
+        for _ in 0..600 {
+            newest = issue(&mut state, "alice", ip, false)?;
+            issue(&mut state, "alice", ip, true)?;
+        }
+        assert_eq!(count(&state, "alice", false), ACCOUNT_SESSIONS);
+        // The network limit protects a second step started elsewhere.
+        assert_eq!(count(&state, "alice", true), NETWORK_PENDING + 1);
+        assert!(!state.tickets.contains_key(&first));
+        for key in [&newest, &owner, &bob, &waiting] {
+            assert!(state.tickets.contains_key(key));
+        }
+        for i in 0..100 {
+            issue(
+                &mut state,
+                "alice",
+                format!("2001:db8:1:{i:x}::1").parse()?,
+                true,
+            )?;
+        }
+        assert_eq!(count(&state, "alice", true), ACCOUNT_PENDING);
+        for key in [&newest, &bob, &waiting] {
+            assert!(state.tickets.contains_key(key));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn replaced_remembered_sessions_leave_the_store() -> Result<()> {
+        use std::io::Read;
+        let mut db = database()?;
+        let mut value = profile()?;
+        value["managed"] = json!(true);
+        let mut state = Profile::load(value, &mut db)?.unwrap();
+        let (control, mut peer) = UnixStream::pair()?;
+        let broker = std::thread::spawn(move || {
+            let mut store = Vec::new();
+            let mut size = [0; 4];
+            while peer.read_exact(&mut size).is_ok() {
+                let mut raw = vec![0; u32::from_be_bytes(size) as usize];
+                peer.read_exact(&mut raw).unwrap();
+                let request: Value = serde_json::from_slice(&raw).unwrap();
+                let command = &request["operation"]["command"];
+                let token = command["token"].as_str().unwrap().to_owned();
+                match command["op"].as_str().unwrap() {
+                    "remember" => store.push(token),
+                    "logout" => {
+                        let before = store.len();
+                        store.retain(|s| *s != token);
+                        assert_eq!(store.len() + 1, before);
+                    }
+                    other => panic!("unexpected {other}"),
+                }
+                let reply = br#"{"ok":true}"#;
+                peer.write_all(&(reply.len() as u32).to_be_bytes()).unwrap();
+                peer.write_all(reply).unwrap();
+            }
+            store
+        });
+        let console = Console {
+            last_probe: Mutex::new(None),
+            batch: Mutex::new(control.try_clone()?),
+            locks: Mutex::new(db),
+            access: Arc::new(Mutex::new(Access::default())),
+            control: Mutex::new(control),
+        };
+        for _ in 0..ACCOUNT_SESSIONS + 5 {
+            state.issue(IP.parse()?, "alice".into(), false, true, Some(&console))?;
+        }
+        drop(console);
+        let mut store = broker.join().unwrap();
+        let mut active: Vec<String> = state
+            .tickets
+            .keys()
+            .map(|key| key.iter().map(|b| format!("{b:02x}")).collect())
+            .collect();
+        store.sort();
+        active.sort();
+        assert_eq!(active.len(), ACCOUNT_SESSIONS);
+        assert_eq!(store, active);
         Ok(())
     }
 

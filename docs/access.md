@@ -120,7 +120,7 @@ The OTP exception never overrides a global block, Cloudflare requirement, hard l
 
 ## Locks and logs
 
-Five consecutive failures for one client IP on the same host, stream or management scope produce a permanent soft lock. Successful authentication before the fifth failure clears that counter. Removing an automatic lock starts a fresh count. TOTP Only always imposes a five-second delay on incorrect codes. Even a valid code cannot start a session from a soft-locked IP. Temporary account throttling is separate for each service. See [sign-in protection](auth.md). A whitelist preserves overlapping locks, so removing that exemption can reactivate an earlier block.
+Five consecutive failures for one client IP on the same host, stream or management scope produce a permanent soft lock. Successful authentication before the fifth failure clears that counter. If 16 addresses in one IPv6 /64 are locked on the same service, a single lock for the whole /64 replaces them. Removing an automatic lock starts a fresh count. TOTP Only always imposes a five-second delay on incorrect codes. Even a valid code cannot start a session from a soft-locked IP. Temporary account throttling is separate for each service. See [sign-in protection](auth.md). A whitelist preserves overlapping locks, so removing that exemption can reactivate an earlier block.
 
 Use **Security** to manage rules or view them inside an assigned host or stream. Under **Logs**, select a tab and narrow results by scope where available. Sign-ins use pages of ten with browser-local times. File views show the latest 500 matching lines in UTC.
 

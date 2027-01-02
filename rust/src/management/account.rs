@@ -176,7 +176,9 @@ pub fn action(dir: &Path, lease: &Lease, name: &str, stamp: &str, action: Action
     })
 }
 pub fn remembered(db: &Connection, key: &Secrets) -> Result<Value> {
-    let mut q=db.prepare("SELECT verifier,uid,fingerprint,pending,expires FROM identities WHERE scope='admin' AND boot IS NULL AND expires>unixepoch() AND step='active' AND pending IS NOT NULL ORDER BY expires DESC LIMIT 512")?;
+    // Match the session limits of the console. One account with many sessions
+    // must not displace the remembered sessions of everyone else.
+    let mut q=db.prepare("SELECT verifier,uid,fingerprint,pending,expires FROM (SELECT *,row_number() OVER (PARTITION BY uid ORDER BY expires DESC) AS place FROM identities WHERE scope='admin' AND boot IS NULL AND expires>unixepoch() AND step='active' AND pending IS NOT NULL) WHERE place<=16 ORDER BY expires LIMIT 4096")?;
     let mut cursor = q.query([])?;
     let mut tickets = Vec::new();
     while let Some(row) = cursor.next()? {
@@ -196,4 +198,37 @@ pub fn remembered(db: &Connection, key: &Secrets) -> Result<Value> {
         tickets.push(item);
     }
     Ok(Value::Array(tickets))
+}
+
+#[test]
+fn remembered_sessions_are_bounded_per_account() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    db.execute_batch(
+        "CREATE TABLE identities(verifier TEXT PRIMARY KEY,scope TEXT,uid INTEGER,
+         fingerprint TEXT,step TEXT,pending TEXT,boot TEXT,expires INTEGER);",
+    )?;
+    let key = Secrets::new(&[2; 32])?;
+    let pending = key.encrypt(b"{}")?;
+    let add = |uid: i64, id: i64| {
+        db.execute(
+            "INSERT INTO identities VALUES(?,'admin',?,'test','active',?,NULL,unixepoch()+?)",
+            (format!("{uid}-{id}"), uid, &pending, 1000 * uid + id),
+        )
+    };
+    add(1, 1)?;
+    for id in 0..600 {
+        add(2, id)?;
+    }
+    let rows = remembered(&db, &key)?;
+    let ids: Vec<_> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["verifier"].as_str().unwrap().to_owned())
+        .collect();
+    // Oldest first, so the console can keep replacing the oldest session.
+    assert_eq!(ids.len(), 17);
+    assert_eq!(ids[0], "1-1");
+    assert_eq!((ids[1].as_str(), ids[16].as_str()), ("2-584", "2-599"));
+    Ok(())
 }

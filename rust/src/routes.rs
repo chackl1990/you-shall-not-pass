@@ -628,11 +628,15 @@ fn eligible(host: &Value, settings: &Value) -> Result<()> {
 // the original request target. Check the original path before any rewrite.
 // Stop at the first literal '?' and keep dots inside ordinary names valid.
 // Servlet backends may strip path parameters before resolving dot segments.
+// Backends can read a leading '//' as an authority and '\' as a separator.
+// A name ending in '..' can become a dot segment behind a target folder, and
+// an encoded slash ends a path parameter in $uri but not on the backend.
 // Double backslashes survive Angie's quoted-string parser as PCRE escapes.
 const REQUEST_GUARD: &str = r#"if ($http_host = "") { return 444; }
 if ($http_host !~* "^(?:[a-z0-9._-]+|\\[[a-f0-9:.]+\\])(?::(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$") { return 400 'Request failed'; }
 if ($request ~* "^[^ ]+ +[a-z][a-z0-9+.-]*:") { return 444; }
 if ($request_uri ~* "^[^?]*(?:[\\x00-\\x1f\\x7f]|%(?:[01][0-9a-f]|7f)|(?:[/\\x5c]|%2f|%5c)(?:[.]|%2e){1,2}(?:[/?;\\x5c]|%2f|%5c|%3b|$))") { return 400 'Request failed'; }
+if ($request_uri ~* "^(?:/|%2f){2}|^[^?]*(?:[\\x5c]|%5c|[^./?](?:[.]|%2e){2}(?:[/?;]|%2f|%3b|$)|(?:;|%3b)[^/?]*%2f)") { return 400 'Request failed'; }
 "#;
 // Empty parameter-only segments and private endpoints have no unambiguous
 // upstream path. $uri is decoded and excludes the query string.
@@ -883,31 +887,44 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    // Exercise the emitted rules, including the config quoting layer.
+    fn original_path_rejected(path: &str) -> bool {
+        let mut rules = 0;
+        let mut rejected = false;
+        for line in REQUEST_GUARD.lines() {
+            let Some(rule) = line.strip_prefix("if ($request_uri ~* \"") else {
+                continue;
+            };
+            let pattern = rule
+                .strip_suffix("\") { return 400 'Request failed'; }")
+                .expect("unexpected original path guard")
+                .replace(r"\\", r"\");
+            rules += 1;
+            rejected |= regex_lite::RegexBuilder::new(&pattern)
+                .case_insensitive(true)
+                .build()
+                .expect("invalid original path guard")
+                .is_match(path);
+        }
+        assert_eq!(rules, 2);
+        rejected
+    }
+
     #[test]
-    fn original_path_guard_rejects_dot_segments_and_control_bytes_only_in_path() -> Result<()> {
-        // Exercise the emitted rule, including the config quoting layer.
-        let pattern = REQUEST_GUARD
-            .lines()
-            .find_map(|line| line.strip_prefix("if ($request_uri ~* \""))
-            .and_then(|line| line.strip_suffix("\") { return 400 'Request failed'; }"))
-            .expect("missing original path guard")
-            .replace(r"\\", r"\");
-        let guard = regex_lite::RegexBuilder::new(&pattern)
-            .case_insensitive(true)
-            .build()?;
+    fn original_path_guard_rejects_dot_segments_and_control_bytes_only_in_path() {
         for sep in ["/", "%2f", "%2F", r"\", "%5c", "%5C"] {
             for dots in [".", "..", "%2E", ".%2e", "%2E.", "%2e%2E"] {
                 for end in [
                     "", "?q=a", ";", ";p/x", "%3b", "%3Bfoo/x", "/", "%2F", "%5c", r"\",
                 ] {
                     let path = format!("/a{sep}{dots}{end}");
-                    assert!(guard.is_match(&path), "{path:?}");
+                    assert!(original_path_rejected(&path), "{path:?}");
                 }
             }
         }
         for byte in (0..=31u8).chain([127]) {
-            assert!(guard.is_match(&format!("/a%{byte:02X}b")));
-            assert!(guard.is_match(&format!("/a{}b", char::from(byte))));
+            assert!(original_path_rejected(&format!("/a%{byte:02X}b")));
+            assert!(original_path_rejected(&format!("/a{}b", char::from(byte))));
         }
         for path in [
             "/",
@@ -924,9 +941,59 @@ mod tests {
             "/ok?q=/..;/x&v=.%3B",
             "/_gate/login?next=/a;b&x=%3b",
         ] {
-            assert!(!guard.is_match(path), "{path:?}");
+            assert!(!original_path_rejected(path), "{path:?}");
         }
-        Ok(())
+    }
+
+    #[test]
+    fn original_path_guard_rejects_paths_that_backends_route_differently() {
+        for path in [
+            // A leading double slash reads as an authority.
+            "//open/secret",
+            "///open/secret",
+            "/%2fopen/secret",
+            "/%2Fopen/secret",
+            "//",
+            // URL parsers and some servers treat a backslash as a slash.
+            r"/app\admin\x",
+            r"/\open/secret",
+            "/app%5cadmin/x",
+            "/app%5Cadmin/x",
+            // Appended to a target folder, the rest becomes a dot segment.
+            "/api..",
+            "/api..?q=a",
+            "/api../secret",
+            "/api..%2fsecret",
+            "/api.%2e/secret",
+            "/api%2E./secret",
+            "/api%2e%2E%2Fsecret",
+            "/api..;a/secret",
+            "/api..%3Ba/secret",
+            // The decoded slash hides the remaining parameter from $uri.
+            "/app;a%2fb/admin/x",
+            "/app;%2Fb/admin/x",
+            "/app;a%3bb%2fc/admin/x",
+            "/app%3ba%2fb/admin/x",
+            "/app;a;b%2fc/admin/x",
+            "/x.bak;a%2fb",
+        ] {
+            assert!(original_path_rejected(path), "{path:?}");
+        }
+        for path in [
+            "/open//x",
+            "/open/x;jsessionid=1",
+            "/open/x;v=1/a%2fb",
+            "/open/a%2fb;v=1",
+            "/compare/a..b",
+            "/compare/a...b",
+            "/wait...",
+            "/v1./x",
+            "/open/x?next=//a/../b&c=..",
+            r"/open/x?next=\a&b=%5c&c=;%2f",
+            "/open/x?..",
+        ] {
+            assert!(!original_path_rejected(path), "{path:?}");
+        }
     }
 
     #[test]

@@ -18,7 +18,7 @@ A service is the management console (`admin`), one host (`hosts:<id>`) or one st
 | Temporary account limit | Service, digest of lowercase username, stage | 5 failures in a fixed 60-second window |
 | Temporary network limit | Service, IPv4 address or IPv6 /64, stage | 5 failures in a fixed 60-second window |
 | Temporary service limit | Service and stage | 60 failures in a fixed 60-second window |
-| Automatic soft lock | Service and exact client IP, across usernames | 5 consecutive recorded failures, persists until released |
+| Automatic soft lock | Service and exact client IP, across usernames. IPv6 /64 after 16 locked addresses | 5 consecutive recorded failures, persists until released |
 
 Each temporary window starts with its first recorded failure. Later failures do not extend its deadline. Check all applicable budgets before verifying credentials. If several are exhausted, use the longest remaining wait, rounded up to whole seconds. A rejected retry does not constitute another password check. A busy form can return HTTP 429 with `Retry-After`. The delay on a wrong credential is a separate control (default 5 seconds, configurable from 2 to 60 seconds). TOTP Only always delays a wrong code by 5 seconds.
 
@@ -53,6 +53,10 @@ Without another successful login the original exception expires at 09:00 the fol
 ## Persistent failures and recovery
 
 [The login handler](../rust/src/access.rs) updates the exact address counter in a database transaction. A successful authentication before the fifth failure clears that consecutive count. Temporary budgets retain their own deadlines. A matching lock or whitelist suppresses further automatic lock counting. The fifth recorded failure creates a soft lock with no automatic expiry. Even correct credentials then fail on a new login. Waiting a minute or restarting the application cannot remove that record.
+
+An IPv6 client can change its address within its /64 at will. Once 16 addresses in the same /64 are locked on one service, a single lock for the whole /64 replaces them. This can affect everyone behind the same connection. Locks created by an administrator stay unchanged.
+
+Automatic locks never expire or replace older ones. They are limited to 8,192 per service and 32,768 in total, half of the overall lock limit. At the limit existing locks stay active and correct sign-ins from other addresses keep working. Further addresses remain subject to the temporary limits but get no new permanent lock, and the container log reports `Automatic lock limit reached`. The exception is an address in an IPv6 /64 with an existing automatic lock on that service. Then the whole /64 is locked. Remove obsolete locks to free space.
 
 Check [lock precedence](ip-filtering.md) first. Managers can release soft locks for assigned resources. Use an administrator for hard locks and whitelist changes. For a locked management console follow [shell recovery](recovery.md#unblock-from-the-shell).
 

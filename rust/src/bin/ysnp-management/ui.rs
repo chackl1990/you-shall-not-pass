@@ -469,7 +469,7 @@ pub(super) fn workspace(
 
 pub(super) struct ConsoleEntry {
     pub id: i64,
-    pub ip: std::net::IpAddr,
+    pub ip: String,
     pub at: i64,
     pub success: bool,
 }
@@ -1451,7 +1451,7 @@ mod tests {
             .rev()
             .map(|id| ConsoleEntry {
                 id,
-                ip: peer,
+                ip: peer.to_string(),
                 at: 1_700_000_000 + id,
                 success: id % 2 == 0,
             })

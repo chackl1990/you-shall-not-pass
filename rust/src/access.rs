@@ -3,7 +3,7 @@
 //! A compilation error must disable access, never retain an older grant. There
 //! is no DNS, HTTP or database work on the request path.
 
-use crate::{Result, feeds};
+use crate::{Result, feeds, throttle::network};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::Value;
 use std::borrow::Cow;
@@ -16,6 +16,13 @@ const MAX_DEPTH: usize = 32; // edges below each assigned list
 const MAX_REFERENCES: usize = 65_536; // per selection, including its roots
 const MAX_ENTRIES: usize = 65_536; // per selection, each leaf counted once
 const MAX_LOCKS: usize = 65_536;
+// Anonymous clients create automatic locks. Keep them well below the record
+// limit, so they can never stop a sign-in, a policy load or a restart. Half
+// of MAX_LOCKS stays available for rules from administrators.
+const MAX_AUTOMATIC: usize = 32_768;
+const MAX_AUTOMATIC_SCOPE: usize = 8_192;
+// Lock the whole IPv6 /64 once this many of its addresses are locked.
+const NETWORK_LOCKS: usize = 16;
 const MAX_EXPIRING: usize = 4096;
 const MAX_HOPS: usize = 64;
 
@@ -23,7 +30,8 @@ pub fn address(input: &str) -> Result<IpAddr> {
     Ok(input.parse::<IpAddr>()?.to_canonical())
 }
 
-/// For quotas only. Never collapse IPv6 ACL, lock, grant or audit addresses.
+/// For quotas and automatic locks on repeatedly abused IPv6 networks only.
+/// Never collapse IPv6 ACL, grant or audit addresses.
 pub fn rate_address(input: &str) -> Result<String> {
     Ok(match address(input)? {
         IpAddr::V4(v) => v.to_string(),
@@ -561,6 +569,14 @@ pub fn record_attempt(
     tx.commit()?;
     Ok(result)
 }
+fn automatic_locks(tx: &Connection) -> Result<usize> {
+    Ok(tx
+        .prepare_cached(
+            "SELECT count(*) FROM records WHERE kind='locks'
+             AND json_type(payload,'$.automatic')='true'",
+        )?
+        .query_row([], |row| row.get(0))?)
+}
 pub fn record_in(
     tx: &Connection,
     scope: &str,
@@ -577,9 +593,11 @@ pub fn record_in(
     let exact = visitor.to_string();
     // Load only applicable locks. This uses the legacy locks_by_scope index
     // and cannot race another success, failed attempt or administrator edit.
+    let mut automatic = 0;
+    let mut siblings = Vec::new();
     let state = {
         let mut query = tx.prepare_cached(
-            "SELECT payload FROM records WHERE kind='locks'
+            "SELECT id,payload FROM records WHERE kind='locks'
              AND json_extract(payload,'$.scope') IN ('global',?1) LIMIT ?2",
         )?;
         let mut rows = query.query(params![scope, (MAX_LOCKS + 1) as i64])?;
@@ -590,8 +608,18 @@ pub fn record_in(
             if count > MAX_LOCKS {
                 return Err("lock count limit exceeded".into());
             }
-            let value: Value = serde_json::from_str(row.get_ref(0)?.as_str()?)?;
+            let value: Value = serde_json::from_str(row.get_ref(1)?.as_str()?)?;
             let (kind, expiry, rule) = lock_fields(&value)?;
+            if value["automatic"] == true && value["scope"] == scope {
+                automatic += 1;
+                if kind == Lock::Soft
+                    && expiry == 0
+                    && visitor.is_ipv6()
+                    && address(rule).is_ok_and(|ip| network(ip) == network(visitor))
+                {
+                    siblings.push(row.get::<_, i64>(0)?);
+                }
+            }
             if (expiry == 0 || expiry > now)
                 && if feeds::name(rule) {
                     lock_matches(
@@ -627,17 +655,36 @@ pub fn record_in(
             .optional()?
             .unwrap_or(0);
         if previous >= 4 {
-            tx.execute(
-                "DELETE FROM failed_attempts WHERE scope=?1 AND ip=?2",
-                params![scope, exact],
-            )?;
-            append_record(
-                &tx,
-                "locks",
-                serde_json::json!({"scope":scope, "type":"soft", "rule":exact, "automatic":true, "at":now}),
-                now,
-            )?;
-            new_soft_lock = true;
+            // Existing locks never expire or make room for newer ones. At the
+            // limit only replace addresses by their network. Otherwise keep
+            // the failure count, so the next failure can lock once released.
+            let full = automatic >= MAX_AUTOMATIC_SCOPE || automatic_locks(tx)? >= MAX_AUTOMATIC;
+            let widen = siblings.len() + 1 >= NETWORK_LOCKS || full && !siblings.is_empty();
+            if widen || !full {
+                let rule = if widen {
+                    let mut delete =
+                        tx.prepare_cached("DELETE FROM records WHERE kind='locks' AND id=?1")?;
+                    for id in siblings {
+                        delete.execute([id])?;
+                    }
+                    rate_address(&exact)?
+                } else {
+                    exact.clone()
+                };
+                tx.execute(
+                    "DELETE FROM failed_attempts WHERE scope=?1 AND ip=?2",
+                    params![scope, exact],
+                )?;
+                append_record(
+                    tx,
+                    "locks",
+                    serde_json::json!({"scope":scope, "type":"soft", "rule":rule, "automatic":true, "at":now}),
+                    now,
+                )?;
+                new_soft_lock = true;
+            } else {
+                eprintln!("Automatic lock limit reached. Review the sign-in locks.");
+            }
         } else {
             tx.execute(
                 "INSERT INTO failed_attempts(scope,ip,attempts) VALUES(?1,?2,?3)
@@ -1324,6 +1371,104 @@ mod tests {
                 .get::<_, i64>(0))?,
             0
         );
+        Ok(())
+    }
+
+    fn lock_rules(db: &Connection, scope: &str) -> Result<Vec<String>> {
+        Ok(db
+            .prepare(
+                "SELECT json_extract(payload,'$.rule') FROM records WHERE kind='locks'
+                 AND json_extract(payload,'$.scope')=? ORDER BY id",
+            )?
+            .query_map([scope], |r| r.get(0))?
+            .collect::<std::result::Result<_, _>>()?)
+    }
+    fn fail(db: &mut Connection, scope: &str, ip: &str) -> Result<bool> {
+        for _ in 0..4 {
+            assert!(!record_attempt(db, scope, ip, false, false, NOW)?.new_soft_lock);
+        }
+        Ok(record_attempt(db, scope, ip, false, false, NOW)?.new_soft_lock)
+    }
+    fn fill(db: &Connection, scope: &str, prefix: &str, count: usize) -> Result<()> {
+        db.execute(
+            "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<?3)
+             INSERT INTO records(kind,payload,updated) SELECT 'locks',
+             json_object('scope',?1,'type','soft','rule',?2||printf('%x::1',i),'automatic',json('true')),0
+             FROM seq",
+            params![scope, prefix, count],
+        )?;
+        db.execute_batch("UPDATE records SET payload=json_set(payload,'$.id',id)")?;
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_locks_cover_the_ipv6_network_only_in_their_scope() -> Result<()> {
+        let mut db = login_db()?;
+        for i in 1..NETWORK_LOCKS {
+            assert!(fail(&mut db, "hosts:2", &format!("2001:db8:0:1::{i:x}"))?);
+        }
+        // Neighbors, other services and manual locks stay separate.
+        assert!(fail(&mut db, "hosts:2", "2001:db8:0:2::1")?);
+        assert!(fail(&mut db, "hosts:3", "2001:db8:0:1::1")?);
+        append_record(
+            &db,
+            "locks",
+            json!({"scope":"hosts:2","type":"soft","rule":"2001:db8:0:1::ffff"}),
+            NOW,
+        )?;
+        assert!(record_attempt(&mut db, "hosts:2", "2001:db8:0:1::99", true, false, NOW)?.accepted);
+        assert!(fail(&mut db, "hosts:2", "2001:db8:0:1::99")?);
+        assert_eq!(
+            lock_rules(&db, "hosts:2")?,
+            ["2001:db8:0:2::1", "2001:db8:0:1::ffff", "2001:db8:0:1::/64"]
+        );
+        assert_eq!(lock_rules(&db, "hosts:3")?, ["2001:db8:0:1::1"]);
+        for (ip, accepted) in [
+            ("2001:db8:0:1::abcd", false),
+            ("2001:db8:0:1:ffff::1", false),
+            ("2001:db8:0:2::2", true),
+            ("2001:db8::1", true),
+        ] {
+            assert_eq!(
+                record_attempt(&mut db, "hosts:2", ip, true, false, NOW)?.accepted,
+                accepted
+            );
+        }
+        for i in 1..=NETWORK_LOCKS {
+            assert!(fail(&mut db, "hosts:2", &format!("192.0.2.{i}"))?);
+        }
+        assert!(record_attempt(&mut db, "hosts:2", "192.0.2.99", true, false, NOW)?.accepted);
+        Ok(())
+    }
+
+    #[test]
+    fn full_automatic_locks_keep_old_locks_and_valid_sign_ins() -> Result<()> {
+        let mut db = login_db()?;
+        fill(&db, "hosts:2", "2001:db8:1:", MAX_AUTOMATIC_SCOPE)?;
+        assert!(!fail(&mut db, "hosts:2", IP)?);
+        assert!(!record_attempt(&mut db, "hosts:2", IP, false, false, NOW)?.new_soft_lock);
+        assert_eq!(lock_rules(&db, "hosts:2")?.len(), MAX_AUTOMATIC_SCOPE);
+        assert!(!record_attempt(&mut db, "hosts:2", "2001:db8:1:1::1", true, false, NOW)?.accepted);
+        assert!(record_attempt(&mut db, "hosts:2", "192.0.2.9", true, false, NOW)?.accepted);
+        // Replacing an address by its network needs no free slot.
+        assert!(fail(&mut db, "hosts:2", "2001:db8:1:1::2")?);
+        let rules = lock_rules(&db, "hosts:2")?;
+        assert_eq!(rules.len(), MAX_AUTOMATIC_SCOPE);
+        assert!(rules.contains(&"2001:db8:1:1::/64".into()));
+        assert!(!rules.contains(&"2001:db8:1:1::1".into()));
+        // Other services have their own share until the total is used up.
+        assert!(fail(&mut db, "hosts:3", IP)?);
+        db.execute("DELETE FROM records WHERE kind='locks' AND id=(SELECT min(id) FROM records WHERE kind='locks')", [])?;
+        assert!(record_attempt(&mut db, "hosts:2", IP, false, false, NOW)?.new_soft_lock);
+        fill(
+            &db,
+            "hosts:4",
+            "2001:db8:2:",
+            MAX_AUTOMATIC - automatic_locks(&db)?,
+        )?;
+        assert!(!fail(&mut db, "hosts:5", IP)?);
+        assert!(record_attempt(&mut db, "hosts:5", "192.0.2.9", true, false, NOW)?.accepted);
+        assert!(crate::store::managed::all(&db, "locks")?.len() < MAX_LOCKS);
         Ok(())
     }
 

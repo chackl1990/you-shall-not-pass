@@ -90,6 +90,7 @@ impl Profile {
                 Ticket {
                     name: name.clone(),
                     ip,
+                    issued: Instant::now(),
                     expires,
                     remember: true,
                     pending: false,

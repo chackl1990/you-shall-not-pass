@@ -435,7 +435,10 @@ fn perform(data: &Path, lease: &Lease, actor: &str, command: Command) -> Result<
     if blocked {
         return Err("restore pending".into());
     }
-    sweep(&dir)?;
+    // A folder that cannot be removed must not block backups or a restore.
+    if sweep(&dir).is_err() {
+        eprintln!("An interrupted backup could not be removed. Check /data/backups.");
+    }
     if let Command::Verify { name } | Command::Delete { name, .. } | Command::Restore { name, .. } =
         &command
     {

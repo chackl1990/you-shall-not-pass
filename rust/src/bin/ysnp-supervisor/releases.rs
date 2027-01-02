@@ -52,8 +52,9 @@ impl State {
         // An unrelated interruption also ends a trial. Permit an explicit
         // second attempt at exactly that release, but never an older one.
         let retry = self.info.retry.as_deref() == Some(commit);
-        if self.marked() == Some(commit) {
-            return retry && github::version(tag).is_none_or(|version| !covered_by_image(&version));
+        let marked = self.marked() == Some(commit);
+        if marked && !retry {
+            return false;
         }
         let Some(candidate) = github::version(tag) else {
             return true; // Legacy tags still require a strict Git descendant.
@@ -63,7 +64,10 @@ impl State {
                 .marker
                 .as_ref()
                 .and_then(|m| m.version.as_ref())
-                .is_none_or(|floor| candidate.cmp_precedence(floor).is_gt())
+                .is_none_or(|floor| {
+                    let order = candidate.cmp_precedence(floor);
+                    order.is_gt() || marked && order.is_eq()
+                })
     }
 
     fn mark(&mut self, manifest: &Manifest) {

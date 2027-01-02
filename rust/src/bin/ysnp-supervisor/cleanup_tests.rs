@@ -210,6 +210,8 @@ fn an_interrupted_trial_can_be_prepared_again_but_never_downgraded() -> Result<(
     // Neither older nor differently built releases gain anything.
     assert!(!st.permits(&older, "v98.0.0") && !st.permits(&older, "v99.0.0"));
     assert!(!st.permits(&id, ysnp::APP_VERSION));
+    // A lower tag on the same commit must not lower the recorded version.
+    assert!(!st.permits(&id, "v98.0.0"));
     // A damaged package is rejected again before it can be selected.
     let binary = root.join(&id).join(FILES[0]);
     let original = fs::read(&binary)?;

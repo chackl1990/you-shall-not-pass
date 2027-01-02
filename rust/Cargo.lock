@@ -2390,7 +2390,7 @@ dependencies = [
 
 [[package]]
 name = "ysnp"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "aes-gcm",
  "argon2",

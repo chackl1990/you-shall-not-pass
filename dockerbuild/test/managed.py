@@ -387,7 +387,9 @@ def request_filter_editor(page, base):
     action = editor.locator("#filter-rows select").last
     action.select_option("allow", force=True)
     assert sensitive.last.is_enabled() and sensitive.last.is_checked()
-    action.select_option("deny", force=True)
+    for blocking in ("not_found", "drop", "deny"):
+        action.select_option(blocking, force=True)
+        assert sensitive.last.is_disabled() and not sensitive.last.is_checked()
     assert sensitive.last.is_disabled() and not sensitive.last.is_checked()
     editor.locator('[data-layout="list"]').click()
     assert paths.count() == 2

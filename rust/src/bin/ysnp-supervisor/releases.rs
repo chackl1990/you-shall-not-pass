@@ -46,8 +46,14 @@ impl State {
     }
 
     fn permits(&self, commit: &str, tag: &str) -> bool {
-        if self.selected.as_deref() == Some(commit) || self.marked() == Some(commit) {
+        if self.selected.as_deref() == Some(commit) {
             return false;
+        }
+        // An unrelated interruption also ends a trial. Permit an explicit
+        // second attempt at exactly that release, but never an older one.
+        let retry = self.info.retry.as_deref() == Some(commit);
+        if self.marked() == Some(commit) {
+            return retry && github::version(tag).is_none_or(|version| !covered_by_image(&version));
         }
         let Some(candidate) = github::version(tag) else {
             return true; // Legacy tags still require a strict Git descendant.
@@ -66,6 +72,7 @@ impl State {
             version: github::version(&manifest.tag)
                 .or_else(|| self.marker.as_ref()?.version.clone()),
         });
+        self.info.retry = None;
         self.info.clear();
     }
 }

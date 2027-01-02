@@ -174,3 +174,63 @@ fn cleanup_after_manual_reset_only_removes_known_package_files() -> Result<()> {
     fs::remove_dir_all(root)?;
     Ok(())
 }
+
+#[test]
+fn an_interrupted_trial_can_be_prepared_again_but_never_downgraded() -> Result<()> {
+    let (root, key) = fixture()?;
+    let public = key.verifying_key();
+    let id = package(&root, &key, "a", "v99.0.0")?;
+    let release = signed_metadata(&root.join(&id), &public)?;
+    let older = "b".repeat(40);
+    let running = "c".repeat(40);
+    let stage = |release: &Manifest| {
+        prepare_verified(
+            &root,
+            &public,
+            &release.tag,
+            release.prerelease,
+            Some(release),
+            |name, out, _| Ok(out.write_all(&fs::read(root.join(&release.commit).join(name))?)?),
+        )
+    };
+    save(&root, &State::default())?;
+    stage(&release)?;
+    assert!(stage(&release).is_err());
+    assert_eq!(startup(&root, &public, "run", ENGINE)?, root.join(&id));
+    // Power fails before ready(). The next start returns to the image.
+    assert_eq!(startup(&root, &public, "run", ENGINE)?, Path::new(STOCK));
+    let st = read(&root)?;
+    assert!(st.info.reverted && st.selected.is_none());
+    assert_eq!(st.marked(), Some(id.as_str()));
+    assert!(st.permits(&id, "v99.0.0"));
+    assert!(newer(&st, &running, &release, |base, target| {
+        assert_eq!((base, target), (running.as_str(), id.as_str()));
+        Ok(true)
+    })?);
+    // Neither older nor differently built releases gain anything.
+    assert!(!st.permits(&older, "v98.0.0") && !st.permits(&older, "v99.0.0"));
+    assert!(!st.permits(&id, ysnp::APP_VERSION));
+    // A damaged package is rejected again before it can be selected.
+    let binary = root.join(&id).join(FILES[0]);
+    let original = fs::read(&binary)?;
+    fs::write(&binary, b"damaged")?;
+    assert!(stage(&release).is_err() && read(&root)?.selected.is_none());
+    fs::write(&binary, original)?;
+    stage(&release)?;
+    let st = read(&root)?;
+    assert_eq!(st.selected.as_deref(), Some(id.as_str()));
+    assert!(st.info.application_pending && st.info.retry.is_none());
+    // A deliberate rollback still requires a newer release.
+    rollback_marks(&root, &public, &id)?;
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+fn rollback_marks(root: &Path, key: &VerifyingKey, id: &str) -> Result<()> {
+    let mut st = read(root)?;
+    st.info.application_pending = false;
+    save(root, &st)?;
+    let _ = rollback(root, key);
+    assert!(!read(root)?.permits(id, "v99.0.0"));
+    Ok(())
+}

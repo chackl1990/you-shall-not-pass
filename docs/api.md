@@ -41,7 +41,7 @@ The native and NPM-compatible endpoints require confirmation for host and stream
 | GET, PUT, DELETE | `/api/v1/{hosts,streams}/{id}` | Read, update supplied fields or delete a resource |
 | POST | `/api/v1/{hosts,streams}/{id}/{enable,disable}` | Change activation state |
 
-Send a JSON object up to 1 MiB. Certificate validation and upload also accept multipart forms. Use numeric IDs, JSON booleans and arrays of integers for references. Administrators may create and delete. Managers can update their assigned resources subject to management restrictions. Native and NPM-compatible responses apply the console's field visibility rules to lists, details and saved records. Managers cannot read manager assignments, custom locations, private CA bundles or ACME passthrough settings.
+Send a JSON object up to 1 MiB. Certificate validation and upload also accept multipart forms. Use numeric IDs, JSON booleans and arrays of integers for references. Administrators may create and delete. Managers can update their assigned resources subject to management restrictions. Native and NPM-compatible responses apply the console's field visibility rules to lists, details and saved records. Managers cannot read manager assignments, custom locations, private CA bundles or ACME passthrough settings. While passthrough is enabled, a manager cannot change the destination address of the host.
 
 A native creation defaults to disabled. The response is 201 with the new ID. Use the following body to stage an example host with `POST /api/v1/hosts`.
 

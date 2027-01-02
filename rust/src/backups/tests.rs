@@ -294,3 +294,60 @@ fn failed_verification_never_publishes_or_replaces_a_snapshot() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn interrupted_work_is_removed_without_touching_other_entries() -> Result<()> {
+    let s = Site::new()?;
+    let kept = s.make()?;
+    let dir = s.0.join("backups");
+    let outside = s.0.join("outside");
+    mkdir(&outside)?;
+    write_file(&outside.join("file"), b"keep")?;
+    let leave = || -> Result<Vec<PathBuf>> {
+        ["snapshot", "prepare", "finished"]
+            .iter()
+            .map(|label| {
+                // Forgetting the guard is what SIGKILL does to a real job.
+                let work = Temporary::new(&dir, label)?;
+                let path = work.0.clone();
+                mkdir(&path.join("files"))?;
+                write_file(&path.join("files/master.key"), b"secret")?;
+                std::os::unix::fs::symlink(&outside, path.join("files/link"))?;
+                std::mem::forget(work);
+                Ok(path)
+            })
+            .collect()
+    };
+    let other = [
+        ".snapshot-0123456789AB",
+        ".snapshot-0123456789abc",
+        ".other-0123456789ab",
+        "snapshot-0123456789ab",
+    ];
+    for name in other {
+        mkdir(&dir.join(name))?;
+    }
+    let link = dir.join(".snapshot-0123456789ab");
+    std::os::unix::fs::symlink(&outside, &link)?;
+
+    let paths = leave()?;
+    // An active job owns the lock. A pending restore still needs its folder.
+    let busy = reserve(&s.0)?;
+    assert!(recover(&s.0).is_err_and(|e| e.is::<Busy>()));
+    drop(busy);
+    mkdir(&s.0.join(STAGE))?;
+    recover(&s.0)?;
+    assert!(paths.iter().all(|p| p.exists()));
+    fs::remove_dir(s.0.join(STAGE))?;
+    recover(&s.0)?;
+    assert!(paths.iter().all(|p| !p.exists()));
+    // A console operation also cleans up, without waiting for the next hour.
+    let paths = leave()?;
+    s.run(Command::Verify { name: kept.clone() })?;
+    assert!(paths.iter().all(|p| !p.exists()));
+
+    assert!(dir.join(kept).is_file() && outside.join("file").is_file());
+    assert!(link.symlink_metadata()?.is_symlink());
+    assert!(other.iter().all(|name| dir.join(name).is_dir()));
+    Ok(())
+}

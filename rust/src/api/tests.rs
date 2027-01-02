@@ -519,6 +519,19 @@ fn manager_only_sees_assigned_resources_and_visible_fields() -> Result<()> {
     ] {
         site.call("PUT", &format!("v1/hosts/{}", id(&visible)?), reserved, 403);
     }
+    // Passthrough sends certificate proofs to this address. A manager may
+    // change its port or folder, but never point it at another machine.
+    for (path, key) in [(&native, "target"), (&compat, "forward_host")] {
+        site.call("PUT", path, json!({key:"192.0.2.66"}), 422);
+        assert_eq!(site.get(path)[key], "backend");
+    }
+    site.put(&native, json!({"target":"backend/app","port":81}));
+    site.token = admin.clone();
+    site.browser = "alice";
+    site.put(&native, json!({"acme_passthrough":false}));
+    site.browser = "member@example.org";
+    site.token = site.login("member@example.org", "new-member-password");
+    site.put(&native, json!({"target":"192.0.2.66"}));
     site.call(
         "PUT",
         "users/me/auth",

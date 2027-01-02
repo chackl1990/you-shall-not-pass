@@ -93,6 +93,9 @@ const LIMIT: usize = 4096;
 const WINDOW: Duration = Duration::from_secs(60);
 const RECENT: Duration = Duration::from_secs(86_400);
 const CHALLENGE: Duration = Duration::from_secs(5);
+/// Correct passwords are costly to verify as well. Only someone who knows
+/// the password can use up this budget of the account.
+const VERIFIED: u8 = 30;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Stage {
@@ -157,6 +160,7 @@ pub struct FormLimits {
     deadlines: Bounded<(DigestKey, IpAddr), Instant>,
     failures: Bounded<(DigestKey, Stage, Bucket), Window>,
     successful: Bounded<Account, Vec<(IpAddr, Instant)>>,
+    verified: Bounded<Account, Window>,
 }
 
 struct Window {
@@ -281,6 +285,38 @@ impl FormLimits {
             }
         }
         (wait > 0).then_some(wait)
+    }
+
+    /// Remaining wait after too many correct passwords for one account.
+    pub fn busy(&self, scope: &str, name: &str) -> Option<u64> {
+        self.busy_at(scope, name, Instant::now())
+    }
+
+    fn busy_at(&self, scope: &str, name: &str, now: Instant) -> Option<u64> {
+        let key = (Sha256::digest(scope.as_bytes()).into(), account_name(name));
+        self.verified
+            .get(&key)
+            .filter(|w| w.count >= VERIFIED && w.until > now)
+            .map(|w| seconds(w.until, now))
+    }
+
+    /// Call after each correct application password, before the second step.
+    pub fn record_verified(&mut self, scope: &str, name: &str) {
+        self.verified_at(scope, name, Instant::now());
+    }
+
+    fn verified_at(&mut self, scope: &str, name: &str, now: Instant) {
+        let key = (Sha256::digest(scope.as_bytes()).into(), account_name(name));
+        let mut slot = self
+            .verified
+            .take(&key)
+            .filter(|w| w.until > now)
+            .unwrap_or(Window {
+                until: now + WINDOW,
+                count: 0,
+            });
+        slot.count = slot.count.saturating_add(1);
+        self.verified.put(key, slot);
     }
 
     /// Only call after completing all factors of a named login.
@@ -446,6 +482,22 @@ mod tests {
     }
 
     #[test]
+    fn correct_passwords_have_a_budget_per_account_and_service() {
+        let mut f = FormLimits::default();
+        let start = Instant::now();
+        for _ in 0..VERIFIED {
+            assert_eq!(f.busy_at(HOST, "alice", start), None);
+            f.verified_at(HOST, "Alice", start);
+        }
+        assert_eq!(f.busy_at(HOST, "alice", t(start, 20)), Some(40));
+        assert_eq!(f.busy_at(HOST, "bob", start), None);
+        assert_eq!(f.busy_at("hosts:9", "alice", start), None);
+        assert_eq!(f.busy_at(HOST, "alice", t(start, 60)), None);
+        f.verified_at(HOST, "alice", t(start, 60));
+        assert_eq!(f.busy_at(HOST, "alice", t(start, 60)), None);
+    }
+
+    #[test]
     fn unnamed_service_limit_applies_even_to_recent_networks() {
         let mut f = FormLimits::default();
         let start = Instant::now();
@@ -566,6 +618,7 @@ mod tests {
             f.remember_success(HOST, addr, &name);
             f.record_failure(HOST, addr, Some(&name), Confirmation, 5);
             f.challenge_allowed(addr);
+            f.record_verified(HOST, &name);
         }
         for _ in 0..20 {
             f.wait(HOST, ip(1), Some("test"), Confirmation);
@@ -573,6 +626,7 @@ mod tests {
         assert_eq!(f.successful.entries.len(), LIMIT);
         assert_eq!(f.deadlines.entries.len(), LIMIT);
         assert_eq!(f.clients.entries.len(), LIMIT);
+        assert_eq!(f.verified.entries.len(), LIMIT);
         assert_eq!(f.failures.entries.len(), LIMIT);
         assert_eq!(f.failures.order.len(), LIMIT);
         assert!(

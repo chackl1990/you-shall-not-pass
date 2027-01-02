@@ -102,6 +102,45 @@ impl Drop for Temporary {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
+// A killed process never reaches Drop. Its folder can hold the master key in
+// plain text, while neither the console nor retention knows about it.
+fn leftover(name: &str) -> bool {
+    ["snapshot", "prepare", "finished"].iter().any(|label| {
+        name.strip_prefix('.')
+            .and_then(|s| s.strip_prefix(label))
+            .and_then(|s| s.strip_prefix('-'))
+            .is_some_and(|tag| {
+                tag.len() == 12 && tag.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            })
+    })
+}
+/// Call with the backup lock held, and never while a restore is pending.
+fn sweep(dir: &Path) -> Result<()> {
+    let mut failed = false;
+    for item in dir.read_dir()? {
+        let item = item?;
+        if item.file_name().to_str().is_some_and(leftover)
+            && item.path().symlink_metadata()?.is_dir()
+        {
+            failed |= fs::remove_dir_all(item.path()).is_err();
+        }
+    }
+    if failed {
+        return Err("could not remove an interrupted backup".into());
+    }
+    Ok(())
+}
+fn recover(data: &Path) -> Result<()> {
+    let _guard = lock(&data.join(".backups.lock"))?;
+    if !pending(data)? && exists(&data.join("backups"))? {
+        sweep(&root(data)?)?;
+    }
+    Ok(())
+}
+/// Keep the result until the restart. It excludes every backup operation.
+pub fn reserve(data: &Path) -> Result<File> {
+    lock(&data.join(".backups.lock"))
+}
 #[derive(Debug)]
 struct Busy;
 impl std::fmt::Display for Busy {
@@ -396,6 +435,7 @@ fn perform(data: &Path, lease: &Lease, actor: &str, command: Command) -> Result<
     if blocked {
         return Err("restore pending".into());
     }
+    sweep(&dir)?;
     if let Command::Verify { name } | Command::Delete { name, .. } | Command::Restore { name, .. } =
         &command
     {
@@ -594,6 +634,11 @@ pub fn serve(fd: i32) -> Result<()> {
         let at = std::time::Instant::now();
         if crate::logbook::retention(&lease).is_err() {
             eprintln!("Log retention could not finish. Check storage.")
+        }
+        if let Err(e) = recover(data)
+            && !e.is::<Busy>()
+        {
+            eprintln!("An interrupted backup could not be removed. Check /data/backups.")
         }
         if let Err(e) = tick(data, &lease, now())
             && !e.is::<Busy>()

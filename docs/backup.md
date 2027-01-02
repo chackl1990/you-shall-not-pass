@@ -35,6 +35,8 @@ snapshot cannot recover a lost volume.
 
 The service keeps the owner, mode and ACL of an existing `/data` or `/data/backups` mount. It rejects links in place of these directories. Check for a writable filesystem, available space, working file locks and a usable UID mapping if creating a backup fails. Landlock limits the service's filesystem access. Host users with access to this directory can still read or replace files.
 
+Working folders named `.snapshot-…`, `.prepare-…` or `.finished-…` hold an unencrypted copy of the installation while a job runs. If a job is killed, for example by a power failure, the supervisor removes its folder at the next start, before the next console operation or within about an hour. **Restart application** and **Restart Docker** are refused while a backup job is active. Try again when it has finished. An external `docker compose restart` does not wait.
+
 To delete a backup, select **Delete**, check the filename and tick the confirmation box. To change the schedule, including turning it off or changing retention, review the frequency and number to keep, then tick the confirmation box. Both operations require your management password and, if enrolled, a fresh authenticator code. Cancel to leave the existing backups and schedule unchanged. **Create backup** and **Verify** remain available without this extra confirmation.
 
 The scheduler starts disabled. Select **Hourly**, **Daily** or **Weekly** and

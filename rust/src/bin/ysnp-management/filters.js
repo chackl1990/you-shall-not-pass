@@ -128,9 +128,11 @@
   }
 
   if (rules) {
+    // Actions that stop a request ignore letter case on the server.
+    const blocks = action => ['deny', 'not_found', 'drop'].includes(action);
     const original = JSON.parse(rules.value);
     for (const rule of original) {
-      if (rule.action === 'deny') rule.case_sensitive = false;
+      if (blocks(rule.action)) rule.case_sensitive = false;
     }
     const counts = JSON.parse(rules.dataset.hits) || {};
     const container = form.querySelector('#filter-rules');
@@ -229,7 +231,7 @@
         const sensitive = add(match, 'input', 'form-check-input');
         sensitive.type = 'checkbox';
         sensitive.checked = item.case_sensitive;
-        sensitive.disabled = item.action === 'deny';
+        sensitive.disabled = blocks(item.action);
         add(match, 'span', 'form-check-label', 'Case sensitive');
         const line = add(card, 'label', 'form-label mt-2', 'Local path or HTTPS URL');
         const target = add(line, 'input', 'form-control mt-1');
@@ -239,10 +241,10 @@
         line.hidden = !target.required;
         function edit() {
           item.pattern = pattern.value;
-          // Keep Allow exceptions narrow when editing a former Deny rule.
-          if (item.action === 'deny' && action.value !== 'deny') sensitive.checked = true;
+          // Keep Allow exceptions narrow when editing a former blocking rule.
+          if (blocks(item.action) && action.value === 'allow') sensitive.checked = true;
           item.action = action.value;
-          sensitive.disabled = item.action === 'deny';
+          sensitive.disabled = blocks(item.action);
           if (sensitive.disabled) sensitive.checked = false;
           item.case_sensitive = sensitive.checked;
           line.hidden = item.action !== 'redirect';

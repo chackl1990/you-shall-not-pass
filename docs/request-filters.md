@@ -43,7 +43,7 @@ Expand **Example filters** and select a pattern to append a case-insensitive Den
 
 1. As an administrator, open **Filters → Add filter**. Name the set `PHP paths`. Leave **If no rule matches** at **Continue to the next set**.
 2. Expand **Example filters**. Under **PHP with an exception**, choose **Add both rules**.
-3. Check the order. The first rule allows exactly `/health.php`. The second denies `*.php` in any letter case.
+3. Check the order. The first rule allows exactly `/health.php`. The second denies `*.php` in any letter case, including an appended path such as `/index.php/extra`.
 4. Use **Test path** with `/health.php`, `/HEALTH.PHP`, `/app/index.php` and `/app/index.html`. Expect Allow, Deny, Deny and no match. Save the set.
 5. Open **Hosts → Edit → Filters**. Choose **404 · Not found** under **Response for Deny**. Select `PHP paths`, click **Add set** and move it into position with **↑** and **↓**. Test the order and save the host.
 
@@ -53,12 +53,14 @@ Administrators create, edit, test and delete sets and configure custom locations
 
 ## Path matching
 
-Angie selects the location and evaluates the normalized path (`$uri`) before replacing the upstream prefix. For a location `/reports/`, use `/reports/private/**` to match its private subtree. A source folder also remains part of the path. Query strings, headers, request methods and bodies play no part in the match. **Deny** always ignores letter case, including for previously saved rules. For example, `*.php` also denies `/app/index.PHP` and `/app/index.PhP`. Other actions retain their **Case sensitive** setting. An earlier matching Allow rule still takes priority.
+Angie selects the location and evaluates the normalized path (`$uri`) before replacing the upstream prefix. For a location `/reports/`, use `/reports/private/**` to match its private subtree. A source folder also remains part of the path. Query strings, headers, request methods and bodies play no part in the match. The blocking actions **Deny**, **404** and **Drop** always ignore letter case, including for previously saved rules. For example, `*.php` also blocks `/app/index.PHP` and `/app/index.PhP`. **Allow**, **Log only** and **Redirect** retain their **Case sensitive** setting, so a redirect can lead from `/Docs` to `/docs`. Do not use Redirect to protect a path. An earlier matching Allow rule still takes priority.
+
+Many application servers run `/index.php` for a request such as `/index.php/extra` (PATH_INFO). A blocking glob that ends in a file extension therefore also covers every path below that file. The extension must start with a letter, `?` or a character class, so `/v1.0` and `*.*` keep their usual scope. To keep one of these paths reachable, add an Allow rule before it. Regular expressions are never extended. Use `~ [.]php/` as an additional rule next to `~ [.]php$`.
 
 | Pattern | Matches | Outside the match |
 | --- | --- | --- |
 | `/login` | `/login` | `/login/` |
-| `*.php` | `/index.php`, `/app/index.php` | `/file.php.txt` |
+| `*.php` | `/index.php`, `/app/index.php`, `/index.php/extra` when blocking | `/file.php.txt` |
 | `/*.php` | `/index.php` | `/app/index.php` |
 | `/*` | `/images` | `/`, `/images/icon.svg` |
 | `/**` | The root and every depth | — |

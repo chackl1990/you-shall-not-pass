@@ -1992,17 +1992,24 @@ fn request_filters_share_maps_and_preserve_location_authorization() -> Result<()
             .count(),
         1
     );
-    // Both the original and normalized path maps must honor existing Deny rules.
-    for (token, mode) in [("deny_11_1_", "~*"), ("allow_10_2_", "~")] {
+    // Both the original and normalized path maps must honor saved blocking rules.
+    for (token, mode) in [
+        ("deny_11_1_", "~*"),
+        ("not_found_11_2_", "~*"),
+        ("drop_10_5_", "~*"),
+        ("redirect_10_4_", "~"),
+        ("allow_10_2_", "~"),
+    ] {
         let entries = config
             .lines()
-            .filter(|line| line.contains(token))
+            .filter(|line| line.starts_with("\"~") && line.contains(token))
             .collect::<Vec<_>>();
         assert_eq!(entries.len(), 2);
         for entry in entries {
             assert!(entry.starts_with(&format!("\"{mode}^")), "{entry}");
         }
     }
+    assert_eq!(config.matches(r"\.php(?:/|$)").count(), 2);
     assert!(config.contains("set $ysnp_clean_filter $ysnp_clean_rf_11;"));
     assert!(config.contains("set $ysnp_clean_filter $ysnp_clean_chain_"));
     assert!(config.contains("if ($ysnp_action != $ysnp_clean_action) { return 400"));

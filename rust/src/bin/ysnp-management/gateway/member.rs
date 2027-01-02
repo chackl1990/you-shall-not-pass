@@ -386,30 +386,30 @@ pub(in crate::gateway) fn basic(
     } else {
         403
     };
-    let known = match checks.proofs.lookup(path, ip, auth) {
+    let known = match checks.proofs.lookup(path, &decoded) {
         Some(Outcome::ChangeRequired) => return Ok(change),
         Some(Outcome::Accepted) => true,
         None => false,
     };
     let mut verified = known;
-    let mut reusable = false;
     if !known && let Some(m) = account(checks, path)?.select(name, password, false)? {
         if m.forced {
             checks
                 .proofs
-                .remember(path, ip, auth, Outcome::ChangeRequired);
+                .remember(path, &decoded, Outcome::ChangeRequired);
             return Ok(change);
         }
         rehash(checks, path, name, &m, password)?;
         verified = true;
-        reusable = !m.legacy;
     }
     // Even a known password requires the current transactional lock check.
     if !attempt(checks, path, ip, Limit::Password, name, verified, now)? {
         return Ok(401);
     }
-    if reusable {
-        checks.proofs.remember(path, ip, auth, Outcome::Accepted);
+    // Locations never upgrade an imported bcrypt hash. Remember those checks
+    // too, since each of them costs more than the current format.
+    if verified && !known {
+        checks.proofs.remember(path, &decoded, Outcome::Accepted);
     }
     Ok(204)
 }
@@ -507,7 +507,11 @@ pub(super) fn decide(
     match action {
         Action::Submit => {
             let name = &fields["username"];
-            if let Some(wait) = checks.limits.wait(scope, ip, Some(name), Limit::Password) {
+            if let Some(wait) = checks
+                .limits
+                .wait(scope, ip, Some(name), Limit::Password)
+                .max(checks.limits.busy(scope, name))
+            {
                 return Ok(retry(wait));
             }
             let Ok(secrets) = browser.forms.open(
@@ -529,6 +533,7 @@ pub(super) fn decide(
                     checks.limits.wait(scope, ip, Some(name), Limit::Password),
                 );
             };
+            checks.limits.record_verified(scope, name);
             rehash(checks, &path, name, &m, password)?;
             let remember = fields.contains_key("remember") && !stream;
             if m.required && !skip {

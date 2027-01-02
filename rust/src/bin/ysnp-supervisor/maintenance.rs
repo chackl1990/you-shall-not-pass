@@ -42,6 +42,9 @@ pub(super) struct Details {
     application_trial: bool,
     engine_trial: bool,
     reverted: bool,
+    // The release of an application trial that never became ready.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) retry: Option<String>,
 }
 impl Details {
     fn hours(&self) -> u16 {
@@ -55,6 +58,7 @@ impl Details {
                     || c.from.as_deref().is_some_and(|id| !commit_id(id))
                     || c.marker.as_deref().is_some_and(|id| !commit_id(id))
             })
+            || self.retry.as_deref().is_some_and(|id| !commit_id(id))
         {
             return Err("invalid update preferences".into());
         }
@@ -191,6 +195,7 @@ pub(super) fn startup(
         let info = &mut state.info;
         if info.application_trial {
             selected(root, state.previous.as_deref(), key)?;
+            info.retry = state.selected.take();
             state.selected = state.previous.take();
             info.application_pending = false;
             info.application_trial = false;
@@ -330,6 +335,7 @@ pub(crate) fn ready(
     if st.info.application_trial {
         st.info.application_pending = false;
         st.info.application_trial = false;
+        st.info.retry = None;
         changed = true;
     }
     if st.info.engine_trial {
@@ -363,7 +369,11 @@ fn newer(
     {
         return Ok(false);
     }
-    if let Some(marker) = st.marked().filter(|id| *id != running) {
+    // Only a permitted retry reaches this point with the marked release.
+    if let Some(marker) = st
+        .marked()
+        .filter(|id| *id != running && *id != target.commit)
+    {
         return ahead(marker, &target.commit);
     }
     Ok(true)

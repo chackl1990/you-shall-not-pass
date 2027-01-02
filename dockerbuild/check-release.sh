@@ -3,6 +3,12 @@
 set -euo pipefail
 [[ $GITHUB_REPOSITORY == chackl1990/you-shall-not-pass ]]
 [[ $GITHUB_REF_NAME =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+# The updater compares release tags with the version compiled into the image.
+version=$(sed -n '/^\[package\]$/,/^\[/s/^version = "\(.*\)"$/\1/p' rust/Cargo.toml)
+[[ "v$version" == "$GITHUB_REF_NAME" ]] || {
+  echo "rust/Cargo.toml is at ${version:-an unknown version}, the release tag is $GITHUB_REF_NAME" >&2
+  exit 1
+}
 [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
 git merge-base --is-ancestor "$GITHUB_SHA" origin/main
 api="repos/$GITHUB_REPOSITORY"

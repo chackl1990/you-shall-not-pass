@@ -4,12 +4,12 @@
     <h3 class="m-0 me-auto">Path rules</h3>
     <span class="text-secondary">{total} saved hits</span>
   </div>
-  <p class="mb-2">Angie checks the path without the query string, from top to bottom. <strong>The first match wins.</strong> Deny ignores letter case and uses the host’s response code. Allow and Log only end filtering. Access and sign-in checks still apply.</p>
+  <p class="mb-2">Angie checks the path without the query string, from top to bottom. <strong>The first match wins.</strong> Deny, 404 and Drop ignore letter case. Deny uses the host’s response code. Allow and Log only end filtering. Access and sign-in checks still apply.</p>
   <details id="filter-examples" class="mb-3">
     <summary class="text-primary fw-medium">Example filters · <code>*.php</code>, <code>/*.php</code>, <code>/admin/**</code> and more</summary>
     <p class="form-hint mb-2">Choose a pattern to append a Deny rule to your draft. You can change the action before saving.</p>
     <div class="filter-examples">
-      <button type="button" class="btn btn-sm" data-example="*.php">*.php</button><span>PHP files at any depth, including <code>/app/index.php</code> and <code>/INDEX.PHP</code>.</span>
+      <button type="button" class="btn btn-sm" data-example="*.php">*.php</button><span>PHP files at any depth, including <code>/app/index.php</code>, <code>/INDEX.PHP</code> and <code>/index.php/extra</code>.</span>
       <button type="button" class="btn btn-sm" data-example="/*.php">/*.php</button><span>PHP files at the root, such as <code>/index.php</code>.</span>
       <button type="button" class="btn btn-sm" data-example="/*">/*</button><span>One segment at the root, such as <code>/shop</code>. Excludes <code>/</code> and <code>/shop/cart</code>.</span>
       <button type="button" class="btn btn-sm" data-example="/admin/*">/admin/*</button><span>One level under <code>/admin/</code>, such as <code>/admin/users</code>.</span>
@@ -19,7 +19,7 @@
     </div>
     <div class="border-top mt-2 pt-2">
       <strong>PHP with an exception</strong>
-      <p class="mb-2">Allow exactly <code>/health.php</code>, then deny <code>*.php</code> in any letter case. Earlier rules keep priority.</p>
+      <p class="mb-2">Allow exactly <code>/health.php</code>, then deny <code>*.php</code> in any letter case and with any appended path. Earlier rules keep priority.</p>
       <button type="button" class="btn btn-sm btn-outline-primary" id="filter-php-example">Add both rules</button>
     </div>
   </details>

@@ -257,6 +257,15 @@ impl Context<'_> {
                 self.admin()?;
             }
             validation::normalize_host(&mut row, &attrs, &old)?;
+            // Passthrough shares this address with a device that an
+            // administrator trusts to obtain certificates for the host.
+            let address = |v: &Value| {
+                let target = v["target"].as_str().unwrap_or_default();
+                target.split('/').next().unwrap_or_default().to_owned()
+            };
+            if !admin && old["acme_passthrough"] == true && address(&old) != address(&row) {
+                return Err("an administrator must change this destination".into());
+            }
         } else if kind == "streams" {
             // A stream's TCP certificate must always be an explicit selection.
             // When splitting a legacy assignment, keep its sign-in certificate

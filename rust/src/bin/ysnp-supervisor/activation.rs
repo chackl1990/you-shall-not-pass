@@ -25,7 +25,7 @@ pub(super) struct Runtime<'a> {
     pub(super) public: renderer::Renderer,
     pub restart_at: std::cell::Cell<Option<Instant>>,
     pub app_restart: std::cell::Cell<bool>,
-    pub reserved: std::cell::RefCell<Option<(UnixStream, File)>>,
+    pub reserved: std::cell::RefCell<Option<(UnixStream, File, Option<File>)>>,
     pub engine: std::cell::RefCell<crate::apk::Engine>,
     pub socket: Option<UnixListener>,
 }
@@ -407,11 +407,17 @@ impl Runtime<'_> {
             client.read_exact(&mut first)?;
             // Reject a service restart if any certificate operation has an
             // active reservation. Keep both locks until shutdown or handoff.
-            let request = (|| -> Result<(UnixStream, File)> {
+            let request = (|| -> Result<(UnixStream, File, Option<File>)> {
                 let lock = maintenance::exclusive()?;
                 if ysnp::backups::pending(Path::new("/data"))? != (first[0] == b'R') {
                     return Err("conflicting restart".into());
                 }
+                // Stopping a backup would leave its plain copy behind. During
+                // a restore request the calling helper owns this lock itself.
+                // An Angie restart does not stop the backup helpers.
+                let backup = matches!(first[0], b'U' | b'D')
+                    .then(|| ysnp::backups::reserve(Path::new("/data")))
+                    .transpose()?;
                 let reservation = ysnp::certificates::reserve_restart()?;
                 if first == [b'U'] {
                     let dir = maintenance::application()?;
@@ -421,7 +427,7 @@ impl Runtime<'_> {
                 } else if first == [b'D'] {
                     maintenance::application()?;
                 }
-                Ok((reservation, lock))
+                Ok((reservation, lock, backup))
             })();
             let Ok(reserved) = request else {
                 let _ = client.write_all(b"X");

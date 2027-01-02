@@ -122,6 +122,9 @@ fn host_issue(reason: &str) -> Option<&'static str> {
         "record changed since it was opened" => {
             "This host changed after the page was opened. Reload Hosts and try again."
         }
+        "an administrator must change this destination" => {
+            "ACME passthrough uses this destination for certificate challenges. Ask an administrator to change its address."
+        }
         "zero proxy timeout" => {
             "Set each enabled timeout in Advanced to a positive duration, or turn off its override."
         }

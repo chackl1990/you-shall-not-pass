@@ -18,11 +18,14 @@ A service is the management console (`admin`), one host (`hosts:<id>`) or one st
 | Temporary account limit | Service, digest of lowercase username, stage | 5 failures in a fixed 60-second window |
 | Temporary network limit | Service, IPv4 address or IPv6 /64, stage | 5 failures in a fixed 60-second window |
 | Temporary service limit | Service and stage | 60 failures in a fixed 60-second window |
+| Correct password limit | Application service and digest of lowercase username | 30 correct passwords on the sign-in form in a fixed 60-second window |
 | Automatic soft lock | Service and exact client IP, across usernames. IPv6 /64 after 16 locked addresses | 5 consecutive recorded failures, persists until released |
 
 Each temporary window starts with its first recorded failure. Later failures do not extend its deadline. Check all applicable budgets before verifying credentials. If several are exhausted, use the longest remaining wait, rounded up to whole seconds. A rejected retry does not constitute another password check. A busy form can return HTTP 429 with `Retry-After`. The delay on a wrong credential is a separate control (default 5 seconds, configurable from 2 to 60 seconds). TOTP Only always delays a wrong code by 5 seconds.
 
 Password and OTP stages have separate budgets. Count unknown names the same way as existing names. Two lists with the same username on one host share the account budget. A failure on another host uses its own budget. No temporary counter creates a permanent ban on a username.
+
+Checking a correct password costs as much as checking a wrong one. The correct password limit keeps one account from occupying the access checks of all services. Only someone who knows the password can reach it. HTTP Basic clients repeat their credentials on every request, so an identical successful check is remembered for up to 30 seconds per route, independent of the client address. IP rules, limits and locks are still evaluated for each request.
 
 ## How recent successful logins protect a user
 

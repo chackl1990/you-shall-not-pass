@@ -165,6 +165,25 @@ fn check_target(rule: &Rule) -> Result<()> {
     }
 }
 
+// Blocking rules must cover every spelling a backend may still resolve to the
+// same resource. Allow and Log only keep their exact scope. So does Redirect,
+// where /Docs may lead to /docs and a wider match would never end.
+fn blocks(action: &str) -> bool {
+    matches!(action, "deny" | "not_found" | "drop")
+}
+
+// Application servers can run /index.php for /index.php/extra (PATH_INFO).
+// A glob whose last segment ends in a file extension names such a resource.
+fn names_file(pattern: &str) -> bool {
+    let last = pattern.rsplit('/').next().unwrap_or_default();
+    !pattern.starts_with('~')
+        && !last.contains("**")
+        && last.rsplit_once('.').is_some_and(|(stem, extension)| {
+            !stem.is_empty()
+                && extension.starts_with(|c: char| c.is_ascii_alphabetic() || "[?".contains(c))
+        })
+}
+
 struct Compiled {
     rule: Rule,
     regex: String,
@@ -185,11 +204,15 @@ fn compile(row: &Value, verify: bool) -> Result<Vec<Compiled>> {
             let parse = || -> Result<Compiled> {
                 let mut rule: Rule = serde_json::from_value(raw.clone())?;
                 // Apply the same semantics to drafts and previously saved sets.
-                if rule.action == "deny" {
+                if blocks(&rule.action) {
                     rule.case_sensitive = false;
                 }
                 check_target(&rule)?;
-                let regex = expression(&rule.pattern)?;
+                let mut regex = expression(&rule.pattern)?;
+                if blocks(&rule.action) && names_file(&rule.pattern) {
+                    regex.pop();
+                    regex.push_str("(?:/|$)");
+                }
                 if verify {
                     matcher(&regex, rule.case_sensitive)?;
                 }
@@ -554,6 +577,51 @@ mod tests {
         for path in ["/health.php", "/index.php.txt", "/app/index.html"] {
             draft["path"] = json!(path);
             assert_eq!(test(&db, &draft)?["action"], "allow", "{path}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn every_blocking_action_covers_letter_case_and_appended_paths() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        let run = |action: &str, pattern: &str, path: &str| -> Result<bool> {
+            let mut rule = json!({"action":action,"case_sensitive":true,"pattern":pattern});
+            if action == "redirect" {
+                rule["target"] = json!("/new");
+            }
+            let set = json!({"filter_default":"allow","filter_rules":[rule],"path":path});
+            Ok(test(&db, &set)?["rule"] == 1)
+        };
+        for action in ["deny", "not_found", "drop"] {
+            for (pattern, path) in [
+                ("/admin/**", "/ADMIN/users"),
+                ("~ ^/private/", "/Private/x"),
+                ("*.php", "/secret.php/"),
+                ("*.php", "/app/SECRET.PHP/x/y"),
+                ("/*.php", "/index.php/x"),
+                ("*.php[3-8]", "/index.php5/x"),
+                ("*.ph*", "/index.phtml/x"),
+            ] {
+                assert!(run(action, pattern, path)?, "{action} {pattern} {path}");
+            }
+            for (pattern, path) in [
+                ("*.php", "/index.php.txt"),
+                ("*.php", "/index.phpx/y"),
+                ("/*.php", "/app/index.php/x"),
+                ("/login", "/login/x"),
+                ("/v1.0", "/v1.0/users"),
+                ("*.*", "/v1.0/users"),
+                ("/.well-known", "/.well-known/x"),
+                ("~ [.]php$", "/index.php/x"),
+            ] {
+                assert!(!run(action, pattern, path)?, "{action} {pattern} {path}");
+            }
+        }
+        for action in ["allow", "log", "redirect"] {
+            assert!(run(action, "/health.php", "/health.php")?);
+            for path in ["/HEALTH.PHP", "/health.php/x", "/health.php/"] {
+                assert!(!run(action, "/health.php", path)?, "{action} {path}");
+            }
         }
         Ok(())
     }
